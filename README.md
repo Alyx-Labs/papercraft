@@ -12,17 +12,25 @@
   <a href="#downloads"><img alt="Downloads for Windows, Linux, and macOS" src="https://img.shields.io/badge/downloads-Windows%20%7C%20Linux%20%7C%20macOS-10b981?style=flat-square"></a>
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e?style=flat-square&logo=rust">
   <a href="https://web.papercraft.ink/"><img alt="Live Web Demo" src="https://img.shields.io/badge/live%20demo-web.papercraft.ink-2f7bf5?style=flat-square"></a>
+  <a href="https://discord.gg/JheXRPpWgV"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/discord-join%20the%20community-5865f2?style=flat-square&logo=discord&logoColor=white"></a>
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-3a3a3a?style=flat-square">
 </p>
 
 <p align="center">
-  <img src="docs/images/cover.png" alt="PaperCraft writing workspace in dark theme with page thumbnails, writing toolbar, floating color dock, handwritten notes, and interactive ruler" width="100%">
+  <a href="https://web.papercraft.ink/"><img alt="Try PaperCraft in your browser — no installation required" src="https://img.shields.io/badge/TRY_IT_NOW-web.papercraft.ink-2f7bf5?style=for-the-badge&logo=googlechrome&logoColor=white"></a>
   <br>
-  <sub>The notebook workspace, with the page sidebar, writing toolbar, floating color dock, and interactive ruler.</sub>
+  <sub>No installation — runs 100% client-side in your browser.</sub>
+</p>
+
+<p align="center">
+  <a href="https://web.papercraft.ink/"><img src="docs/images/cover.png" alt="PaperCraft writing workspace in dark theme with page thumbnails, writing toolbar, floating color dock, handwritten notes, and interactive ruler" width="100%"></a>
+  <br>
+  <sub>The notebook workspace, with the page sidebar, writing toolbar, floating color dock, and interactive ruler. · <a href="https://web.papercraft.ink/"><b>Try it live in your browser →</b></a></sub>
 </p>
 
 <p align="center">
   <a href="https://web.papercraft.ink/">🌐 Live Demo</a> ·
+  <a href="https://discord.gg/JheXRPpWgV">💬 Discord</a> ·
   <a href="#downloads">⬇️ Downloads</a> ·
   <a href="#project-status--vision-initial-alpha">Alpha &amp; Vision</a> ·
   <a href="#features">Features</a> ·
@@ -76,7 +84,8 @@ PaperCraft is built around three simple principles:
 
 ## Downloads
 
-> **Live Web Demo:** Try PaperCraft directly in your browser at **[https://web.papercraft.ink/](https://web.papercraft.ink/)** — runs 100% client-side via WebAssembly with no installation required.
+> [!TIP]
+> **Try PaperCraft right now — no installation required:** open **[web.papercraft.ink](https://web.papercraft.ink/)** and start writing in your browser. It runs 100% client-side via WebAssembly.
 
 Pre-built binaries are published on [GitHub Releases (`v0.8.2-alpha`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, and **macOS**. PaperCraft ships as **two separate standalone apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
 
@@ -421,6 +430,10 @@ See the [Command Reference](docs/COMMANDS.md) for CLI automation (`papercraft-cl
 ## Contributing & AI-assisted development
 
 Community participation is at the heart of this initial alpha—bug reports, usability feedback, documentation improvements, and pull requests are all welcome.
+
+<a href="https://discord.gg/JheXRPpWgV"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/discord-join%20the%20community-5865f2?style=flat-square&logo=discord&logoColor=white"></a>
+
+Join the community on **[Discord](https://discord.gg/JheXRPpWgV)** to ask questions, share handwriting feedback, report issues, and follow development.
 
 > [!IMPORTANT]
 > **AI coding assistants are highly recommended—with strict adherence to [`AGENTS.md`](AGENTS.md).**
