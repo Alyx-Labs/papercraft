@@ -31,7 +31,7 @@ const FEATURES: [FeatureItem; 4] = [
     },
     FeatureItem {
         icon: Icon::Eye,
-        label: "Protects readable WCAG\ncontrast at every tint",
+        label: "Protects body text contrast\nat every tint",
     },
     FeatureItem {
         icon: Icon::Notebook,
@@ -277,7 +277,7 @@ mod tests {
         assert!(rendered_text.contains("How the hue & saturation matrix adapts your UI:"));
         assert!(rendered_text.contains("Rotate hue 0°–360° &"));
         assert!(rendered_text.contains("Layers smoothly atop"));
-        assert!(rendered_text.contains("Protects readable WCAG"));
+        assert!(rendered_text.contains("Protects body text contrast"));
         assert!(rendered_text.contains("UI only — paper, ink,"));
         assert!(rendered_text.contains(expected_cta));
 

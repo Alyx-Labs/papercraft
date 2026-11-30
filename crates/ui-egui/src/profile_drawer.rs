@@ -382,7 +382,11 @@ pub(crate) fn draw_header_sync_button(
                     status_color.gamma_multiply(0.85),
                     hover_t,
                 ),
-                status_color,
+                if t.is_dark {
+                    status_color
+                } else {
+                    Color32::WHITE
+                },
             )
         };
         let p = ui.painter();

@@ -297,13 +297,17 @@ fn inactive_tab_fg(hover_t: f32, muted_at_rest: bool, t: &Tokens) -> Color32 {
     } else {
         t.tab_strip_fg
     };
-    let hover_bg = crate::motion::lerp_color(t.tab_strip_bg, t.header_bg, 0.72);
-    let hover_target = if crate::theme::wcag_contrast(t.header_fg, hover_bg)
-        > crate::theme::wcag_contrast(t.tab_strip_fg, hover_bg)
-    {
-        t.header_fg
+    let hover_target = if t.is_dark {
+        let hover_bg = crate::motion::lerp_color(t.tab_strip_bg, t.header_bg, 0.72);
+        if crate::theme::wcag_contrast(t.header_fg, hover_bg)
+            > crate::theme::wcag_contrast(t.tab_strip_fg, hover_bg)
+        {
+            t.header_fg
+        } else {
+            t.tab_strip_fg
+        }
     } else {
-        t.tab_strip_fg
+        Color32::WHITE
     };
     crate::motion::lerp_color(rest, hover_target, hover_t)
 }

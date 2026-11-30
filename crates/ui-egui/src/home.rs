@@ -4394,12 +4394,11 @@ mod tests {
     }
 
     #[test]
-    fn brand_wordmark_uses_display_font_and_blue_craft_in_light_and_dark_themes() {
+    fn brand_wordmark_uses_display_font_and_theme_appropriate_craft_color() {
         let brand_cyan = Color32::from_rgb(0x82, 0xCA, 0xF2);
-        let light_brand_blue = Color32::from_rgb(0x0A, 0x46, 0x6B);
         for (theme, expected_craft_color) in [
             (papercraft_doc::UiTheme::Dark, brand_cyan),
-            (papercraft_doc::UiTheme::Light, light_brand_blue),
+            (papercraft_doc::UiTheme::Light, Color32::WHITE),
         ] {
             let mut app = PaperCraftApp::default();
             app.session
@@ -4458,16 +4457,24 @@ mod tests {
 
             let expected_family = egui::FontFamily::Name(crate::BRAND_DISPLAY_FAMILY.into());
             let tokens = Tokens::for_theme(theme);
-            assert_eq!(
-                wordmark_sections,
+            let expected_sections = if tokens.header_fg == expected_craft_color {
+                vec![(
+                    "Paper Craft".to_string(),
+                    expected_family,
+                    expected_craft_color,
+                )]
+            } else {
                 vec![
                     (
                         "Paper ".to_string(),
                         expected_family.clone(),
-                        tokens.header_fg
+                        tokens.header_fg,
                     ),
                     ("Craft".to_string(), expected_family, expected_craft_color),
-                ],
+                ]
+            };
+            assert_eq!(
+                wordmark_sections, expected_sections,
                 "unexpected header wordmark styling for {theme:?}"
             );
         }

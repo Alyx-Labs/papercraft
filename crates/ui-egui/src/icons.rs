@@ -628,7 +628,11 @@ fn draw_styled_icon_button(
                 } else {
                     Color32::TRANSPARENT
                 };
-                let act_s = t.accent;
+                let act_s = if t.is_dark {
+                    t.accent
+                } else {
+                    t.header_active_fg
+                };
                 (
                     t.header_control_hover,
                     t.header_active_bg,
@@ -871,7 +875,11 @@ fn paint_sidebar_edge_chrome(
     let m = chrome.m;
     let (closed_fill, active_fill, closed_stroke, open_stroke, rest_rail, active_rail) =
         if chrome.on_header {
-            let act_accent = t.accent;
+            let act_accent = if t.is_dark {
+                t.accent
+            } else {
+                t.header_active_fg
+            };
             (
                 crate::motion::lerp_color(t.header_track_bg, t.header_control_hover, hover_t),
                 t.header_active_bg,
@@ -1417,7 +1425,11 @@ pub fn segmented_switch(
         let on_header = matches!(layout, SwitchLayout::Toolbar);
         let (track_bg, track_border, active_fill, active_border, fg_muted, fg_rest, active_fg) =
             if on_header {
-                let act_border = t.accent;
+                let act_border = if t.is_dark {
+                    t.accent
+                } else {
+                    t.header_active_fg
+                };
                 (
                     t.header_track_bg,
                     t.header_border,
