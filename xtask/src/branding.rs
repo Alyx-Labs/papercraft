@@ -4,10 +4,13 @@ use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 
+use color_quant::NeuQuant;
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageFormat, ImageReader, Rgba, RgbaImage};
+use image::{ImageReader, Rgba, RgbaImage};
 
 const PNG_SIZES: [u32; 9] = [16, 24, 32, 48, 64, 128, 256, 512, 1024];
+const PNG_PALETTE_COLORS: usize = 256;
+const PNG_QUANT_SAMPLE_FACTOR: i32 = 1;
 const WINDOWS_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 const APPLE_SIZES: [(u32, &[u8; 4]); 7] = [
     (16, b"icp4"),
@@ -109,10 +112,40 @@ fn resize_square(source: &RgbaImage, size: u32) -> RgbaImage {
 }
 
 fn encode_png(image: RgbaImage) -> Result<Vec<u8>, String> {
+    let quantizer = NeuQuant::new(PNG_QUANT_SAMPLE_FACTOR, PNG_PALETTE_COLORS, image.as_raw());
+    let mut indices = Vec::with_capacity(image.width() as usize * image.height() as usize);
+    for pixel in image.pixels() {
+        let index = quantizer.index_of(&pixel.0);
+        indices.push(
+            u8::try_from(index)
+                .map_err(|_| "palette index exceeds the 8-bit PNG range".to_string())?,
+        );
+    }
+
+    let mut palette = Vec::with_capacity(PNG_PALETTE_COLORS * 3);
+    let mut transparency = Vec::with_capacity(PNG_PALETTE_COLORS);
+    for index in 0..PNG_PALETTE_COLORS {
+        let color = quantizer.lookup(index).unwrap_or([0, 0, 0, 0]);
+        palette.extend_from_slice(&color[..3]);
+        transparency.push(color[3]);
+    }
+
     let mut output = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image)
-        .write_to(&mut output, ImageFormat::Png)
-        .map_err(|err| format!("could not encode PNG icon: {err}"))?;
+    {
+        let mut encoder = png::Encoder::new(&mut output, image.width(), image.height());
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_palette(palette);
+        encoder.set_trns(transparency);
+        encoder.set_compression(png::Compression::Best);
+        encoder.set_filter(png::FilterType::Sub);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|err| format!("could not write PNG icon header: {err}"))?;
+        writer
+            .write_image_data(&indices)
+            .map_err(|err| format!("could not encode PNG icon: {err}"))?;
+    }
     Ok(output.into_inner())
 }
 

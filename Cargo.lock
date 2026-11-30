@@ -5663,8 +5663,10 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.8.2"
 dependencies = [
+ "color_quant",
  "image",
  "papercraft-updater",
+ "png 0.17.16",
  "serde_json",
  "sha2",
 ]

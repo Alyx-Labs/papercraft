@@ -377,9 +377,28 @@ jobs:
           out_path = assets_dir / "latest.json"
           out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           print(f"Wrote {out_path} for {tag}")
+      - name: Check for custom release notes
+        id: release_notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          generate=true
+          if body="$(gh release view "$RELEASE_TAG" --json body --jq '.body // ""' 2>/dev/null)"; then
+            if [[ "$body" =~ [^[:space:]] ]]; then
+              generate=false
+              echo "Custom release notes found; automatic generation is disabled."
+            fi
+          fi
+          if [[ "$generate" == true ]]; then
+            echo "No custom release notes found; automatic generation is enabled."
+          fi
+          echo "generate=$generate" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
         with:
           name: PaperCraft ${{ github.ref_name }}
           files: release-assets/*
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.release_notes.outputs.generate }}
           prerelease: ${{ contains(github.ref_name, '-') }}

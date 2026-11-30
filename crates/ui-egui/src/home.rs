@@ -400,8 +400,6 @@ fn draw_home_brand(ui: &mut egui::Ui, show_subtitle: bool, t: &Tokens) {
             logo_tex.id(),
             logo_tex.size_vec2(),
         ))
-        .uv(Rect::from_min_max(pos2(0.045, 0.06), pos2(0.955, 0.97)))
-        .corner_radius(CornerRadius::same(9))
         .paint_at(ui, badge_rect);
     } else {
         ui.painter()

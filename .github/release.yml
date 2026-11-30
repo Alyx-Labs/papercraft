@@ -1,0 +1,50 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - release-skip
+      - internal
+      - automation
+      - chore
+      - ci
+      - docs
+      - documentation
+      - build
+      - test
+      - tests
+      - style
+      - dependencies
+    authors:
+      - dependabot
+      - renovate
+      - github-actions
+  categories:
+    - title: Features
+      labels:
+        - feature
+        - feat
+        - enhancement
+        - "type: feature"
+        - "type: feat"
+    - title: Bug Fixes
+      labels:
+        - bug
+        - fix
+        - bugfix
+        - defect
+        - regression
+        - "type: bug"
+        - "type: fix"
+    - title: Improvements
+      labels:
+        - improvement
+        - improvements
+        - perf
+        - performance
+        - refactor
+        - "type: improvement"
+        - "type: perf"
+        - "type: refactor"
+        # Keep meaningful uncategorized pull requests without adding a noisy
+        # fallback section. Earlier feature and bug-fix labels take precedence.
+        - "*"
