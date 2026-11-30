@@ -387,6 +387,29 @@ fn event_modifiers(ev: &web_sys::PointerEvent) -> egui::Modifiers {
     }
 }
 
+fn pointer_event_is_inside_canvas(
+    canvas: &web_sys::HtmlCanvasElement,
+    ev: &web_sys::PointerEvent,
+) -> bool {
+    let rect = canvas.get_bounding_client_rect();
+    let x = f64::from(ev.client_x());
+    let y = f64::from(ev.client_y());
+    let left = rect.left();
+    let top = rect.top();
+    let right = rect.right();
+    let bottom = rect.bottom();
+    x.is_finite()
+        && y.is_finite()
+        && left.is_finite()
+        && top.is_finite()
+        && right.is_finite()
+        && bottom.is_finite()
+        && x >= left
+        && x < right
+        && y >= top
+        && y < bottom
+}
+
 fn decode_pen_flags(phase: PointerPhase, button: i16, buttons: u16) -> (bool, bool, bool) {
     let is_down = phase == PointerPhase::Down;
     let is_release = matches!(
@@ -664,6 +687,26 @@ fn handle_pointer_event(
     let mut g = state.lock().unwrap_or_else(PoisonError::into_inner);
     if pointer_type != "pen" {
         return handle_non_pen_pointer(&mut g, &pointer_type, ev, phase, now_ms);
+    }
+
+    // A browser can emit pointerleave immediately after pointerup when the pen leaves
+    // digitizer range, even though its last position is still inside the canvas. Preserve
+    // hover in that case so the compatibility mouseleave/PointerGone cannot erase the reticle.
+    if phase == PointerPhase::Leave && !g.pen_down && pointer_event_is_inside_canvas(canvas, ev) {
+        let needs_repaint =
+            g.barrel_down || g.secondary_barrel_down || g.pen_end_eraser == Some(true);
+        g.barrel_down = false;
+        g.secondary_barrel_down = false;
+        g.pen_end_eraser = Some(false);
+        push_bounded_sample(
+            &mut g.samples,
+            PenSample {
+                pressure: 0.0,
+                time_ms: Some(now_ms),
+                ..Default::default()
+            },
+        );
+        return needs_repaint;
     }
 
     if matches!(phase, PointerPhase::Cancel | PointerPhase::Leave) {

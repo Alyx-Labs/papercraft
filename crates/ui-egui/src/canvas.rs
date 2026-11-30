@@ -10513,17 +10513,21 @@ mod tests {
     #[test]
     fn hover_cursor_stays_glued_to_pen_after_contact_ends_without_palm_or_mouse_jumps() {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
         let ctx = egui::Context::default();
         let os_pen = Arc::new(AtomicU64::new(9));
         let os_pen_hook = Arc::clone(&os_pen);
+        let pen_proximity = Arc::new(AtomicBool::new(true));
+        let pen_proximity_hook = Arc::clone(&pen_proximity);
 
         let mut app = setup_editor_app(&ctx);
         app.hooks.pen_pointer_id = Some(Box::new(move || {
             let v = os_pen_hook.load(Ordering::Relaxed);
             (v != u64::MAX).then_some(v)
         }));
+        app.hooks.pen_in_proximity =
+            Some(Box::new(move || pen_proximity_hook.load(Ordering::Relaxed)));
 
         let dev = egui::TouchDeviceId(1);
         let pen_id = egui::TouchId(9);
@@ -10566,7 +10570,9 @@ mod tests {
         out_draw.drop_without_applying_deltas();
         assert!(app.session.live_stroke.is_some());
 
-        // 2. Stylus contact ends while pen stays in OS hover proximity (os_pen == 9).
+        // 2. Browser contact end clears its touch id before the raw-input hook runs, while
+        // explicit pen proximity remains true. The hover cursor must survive PointerGone.
+        os_pen.store(u64::MAX, Ordering::Relaxed);
         let out_lift = run_editor_frame_with_hooks(
             &ctx,
             &mut app,
@@ -10607,7 +10613,32 @@ mod tests {
         );
         out_lift.drop_without_applying_deltas();
 
-        // 3. After contact ends, palm touch + stale OS PointerMoved + hovering pen Move arrive together.
+        // 3. Immediate browser hover motion must not be held back by the post-contact
+        // stale-mouse grace period while explicit pen proximity is still active.
+        let out_immediate_hover = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.040,
+            vec![egui::Event::PointerMoved(pos2(532.0, 318.0))],
+        );
+        assert_eq!(
+            ctx.input(|i| i.pointer.latest_pos()),
+            Some(pos2(532.0, 318.0))
+        );
+        let mut immediate_hover_circles = Vec::new();
+        for cs in &out_immediate_hover.shapes {
+            collect_circles(&cs.shape, &mut immediate_hover_circles);
+        }
+        assert!(
+            immediate_hover_circles
+                .iter()
+                .any(|c| c.center.distance(pos2(532.0, 318.0)) < 0.5),
+            "expected immediate hover cursor motion after pen lift"
+        );
+        out_immediate_hover.drop_without_applying_deltas();
+
+        // 4. After contact ends, palm touch + stale OS PointerMoved + hovering pen Move arrive together.
+        os_pen.store(9, Ordering::Relaxed);
         let out_hover = run_editor_frame_with_hooks(
             &ctx,
             &mut app,
@@ -10676,8 +10707,9 @@ mod tests {
         );
         out_hover.drop_without_applying_deltas();
 
-        // 4. Pen leaves OS proximity (os_pen -> None) -> hover cursor disappears cleanly, then mouse resumes.
+        // 5. Pen leaves explicit proximity -> hover cursor disappears cleanly, then mouse resumes.
         os_pen.store(u64::MAX, Ordering::Relaxed);
+        pen_proximity.store(false, Ordering::Relaxed);
         let out_exit = run_editor_frame_with_hooks(&ctx, &mut app, 0.064, Vec::new());
         out_exit.drop_without_applying_deltas();
         assert_eq!(ctx.input(|i| i.pointer.latest_pos()), None);

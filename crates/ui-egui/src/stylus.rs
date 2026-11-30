@@ -1134,6 +1134,7 @@ impl Stylus {
         }
 
         let within_grace = !explicit_mouse
+            && !self.pen_in_proximity
             && os_pen_id.is_none()
             && matches!(
                 (now_s, self.last_pen_activity_s),
@@ -1419,7 +1420,7 @@ impl Stylus {
         let (id, phase, pos) = touch;
         self.last_pen_touch_id = Some(id);
         self.last_pen_pos = Some(pos);
-        let pen_still_hovering = self.os_pen_id == Some(id.0);
+        let pen_still_hovering = self.pen_in_proximity;
 
         let mut saw_moved = false;
         let mut saw_gone = false;
