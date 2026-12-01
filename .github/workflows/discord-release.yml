@@ -21,6 +21,7 @@ concurrency:
 jobs:
   announce:
     name: Announce Published Release
+    if: github.event.release.tag_name != 'v0.9.1'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
