@@ -154,6 +154,12 @@ const EDITING_SHORTCUTS: &[ShortcutEntry] = &[
         tool: None,
     },
     ShortcutEntry {
+        icon: Icon::Eraser,
+        label: "Scribble Erase",
+        keys: &["Scribble"],
+        tool: None,
+    },
+    ShortcutEntry {
         icon: Icon::GridView,
         label: "Bypass Snap",
         keys: &["Alt", "Drag"],

@@ -1404,15 +1404,17 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         _ => return Err(EngineError::UnknownCommand(id.to_string())),
     };
     if result.is_ok() {
-        let mark_dirty =
-            if matches!(id, "theme.set" | "pen.setDrawAndHold" | "pen.setScribbleToErase") {
-                params
-                    .get("persist")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true)
-            } else {
-                true
-            };
+        let mark_dirty = if matches!(
+            id,
+            "theme.set" | "pen.setDrawAndHold" | "pen.setScribbleToErase"
+        ) {
+            params
+                .get("persist")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        } else {
+            true
+        };
         if mark_dirty
             && (id.starts_with("palette.")
                 || id.starts_with("preset.")
@@ -6199,6 +6201,7 @@ fn cmd_preset_save(session: &mut Session, id: &str, params: &Value) -> Result<Va
         remember_pen_size(session, kind, applied.size);
         remember_pen_smoothing(session, kind, &applied.smoothing);
         session.set_active_tool(ToolKind::Pen(kind));
+        session.set_active_custom_preset(kind, Some(saved.id.clone()));
     }
 
     let _ = session.save_prefs();
@@ -6233,6 +6236,7 @@ fn cmd_preset_apply_custom(
     remember_pen_size(session, kind, applied.size);
     remember_pen_smoothing(session, kind, &applied.smoothing);
     session.set_active_tool(ToolKind::Pen(kind));
+    session.set_active_custom_preset(kind, Some(preset.id.clone()));
     Ok(json!({
         "id": preset.id,
         "kind": kind,
@@ -6259,6 +6263,7 @@ fn cmd_preset_delete(
         return Err(invalid(id, format!("unknown custom preset `{req_id}`")));
     };
     session.prefs.custom_presets.remove(pos);
+    session.clear_active_custom_preset_by_id(&req_id);
     let _ = session.save_prefs();
     Ok(json!({
         "deleted": req_id,
@@ -6553,8 +6558,8 @@ fn cmd_canvas_set_snap_settings(
         ));
     }
     if p.reset {
-        session.prefs.snap_to_grid = false;
-        session.prefs.snap_to_alignment_guides = false;
+        session.prefs.snap_to_grid = true;
+        session.prefs.snap_to_alignment_guides = true;
     }
     if let Some(snap_to_grid) = p.snap_to_grid {
         session.prefs.snap_to_grid = snap_to_grid;

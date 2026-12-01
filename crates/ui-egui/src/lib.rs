@@ -213,6 +213,14 @@ pub struct LaserPoint {
     pub stroke_break: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct ScribbleEraseGhost {
+    pub page_key: (usize, usize),
+    pub polylines: Vec<(Vec<papercraft_geom::Point>, f32)>,
+    pub color: papercraft_color::Color,
+    pub started_s: Option<f64>,
+}
+
 pub(crate) fn effective_doc_ink_context(app: &PaperCraftApp) -> (bool, papercraft_doc::PaperColor) {
     if app.session.doc.pdf_backdrop.is_some() {
         (false, papercraft_doc::PaperColor::PureWhite)
@@ -458,18 +466,12 @@ pub struct ViewState {
     pub laser_trail_mode: bool,
     pub laser_color: papercraft_color::Color,
     pub laser_points: Vec<LaserPoint>,
+    pub scribble_erase_ghosts: Vec<ScribbleEraseGhost>,
     pub elements_popover_open: bool,
     pub smoothing_popover_open: bool,
     pub smoothing_popover_anchor: Option<egui::Rect>,
     pub snap_popover_open: bool,
     pub snap_popover_anchor: Option<egui::Rect>,
-    pub presets_popover_open: bool,
-    pub presets_popover_anchor: Option<egui::Rect>,
-    pub preset_editor_open: bool,
-    pub preset_editing_id: Option<String>,
-    pub preset_name_draft: String,
-    pub preset_include_color_draft: bool,
-    pub preset_capture_active_draft: bool,
     pub active_snap_guides: snap::ActiveSnapGuides,
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
     pub stickers_tab: StickersTab,
@@ -659,18 +661,12 @@ impl Default for ViewState {
             laser_trail_mode: true,
             laser_color: papercraft_color::Color::from_rgba8(0xEF, 0x44, 0x44, 255),
             laser_points: Vec::new(),
+            scribble_erase_ghosts: Vec::new(),
             elements_popover_open: false,
             smoothing_popover_open: false,
             smoothing_popover_anchor: None,
             snap_popover_open: false,
             snap_popover_anchor: None,
-            presets_popover_open: false,
-            presets_popover_anchor: None,
-            preset_editor_open: false,
-            preset_editing_id: None,
-            preset_name_draft: String::new(),
-            preset_include_color_draft: true,
-            preset_capture_active_draft: true,
             active_snap_guides: snap::ActiveSnapGuides::default(),
             shape_snap_targets: None,
             stickers_tab: StickersTab::Starter,
@@ -714,12 +710,6 @@ impl ViewState {
         self.shape_drag_touch_id = None;
         self.shape_snap_targets = None;
         self.active_snap_guides.clear();
-    }
-
-    pub fn close_presets_popover(&mut self) {
-        self.presets_popover_open = false;
-        self.preset_editor_open = false;
-        self.preset_editing_id = None;
     }
 }
 
@@ -2817,7 +2807,6 @@ impl PaperCraftApp {
                     self.view.shape_insert_mode = false;
                     self.view.clear_shape_drag();
                     self.view.snap_popover_open = false;
-                    self.view.close_presets_popover();
                     let _ = self
                         .session
                         .execute("tool.select", &json!({ "tool": tool }));
@@ -3153,7 +3142,6 @@ impl PaperCraftApp {
                 toolbar::show_elements_popover(self, ui);
                 toolbar::show_smoothing_popover(self, ui);
                 toolbar::show_snap_popover(self, ui);
-                toolbar::show_presets_popover(self, ui);
             }
         }
         if self.view.motion.screen.rendered != self.view.screen
@@ -3279,7 +3267,6 @@ impl PaperCraftApp {
         self.view.shape_insert_mode = false;
         self.view.clear_shape_drag();
         self.view.snap_popover_open = false;
-        self.view.close_presets_popover();
         self.view.ruler_drag_mode = None;
         self.view.ruler_drag_touch_id = None;
         self.view.ruler_drag_anchor = None;
@@ -3721,7 +3708,6 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.snap_popover_open = false;
-    app.view.close_presets_popover();
     app.view.ruler_active = false;
     app.view.ruler_initialized = false;
     app.view.ruler_depth = 0.0;
@@ -3778,7 +3764,6 @@ pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.snap_popover_open = false;
-    app.view.close_presets_popover();
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -4399,7 +4384,6 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.snap_popover_open = false;
-    app.view.close_presets_popover();
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;

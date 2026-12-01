@@ -173,6 +173,7 @@ pub struct Session {
     pub active_tool: ToolKind,
     pub last_pen_kind: PenKind,
     pub pens: [PenSettings; 5],
+    pub active_custom_presets: [Option<String>; 5],
     pub eraser_mode: EraserMode,
     pub eraser_size: f32,
     pub eraser_highlighter_only: bool,
@@ -215,6 +216,7 @@ impl Session {
                 PenSettings::highlighter(),
                 PenSettings::pencil(),
             ],
+            active_custom_presets: [None, None, None, None, None],
             eraser_mode: EraserMode::StrokeEraser,
             eraser_size: 22.0,
             eraser_highlighter_only: false,
@@ -272,6 +274,30 @@ impl Session {
 
     pub fn pen_mut(&mut self, kind: PenKind) -> &mut PenSettings {
         &mut self.pens[kind.index()]
+    }
+
+    /// Returns the currently selected custom preset ID for `kind` if it still exists in `prefs`.
+    #[must_use]
+    pub fn active_custom_preset(&self, kind: PenKind) -> Option<&str> {
+        let id = self.active_custom_presets[kind.index()].as_deref()?;
+        self.prefs
+            .custom_presets
+            .iter()
+            .any(|preset| preset.id == id && preset.settings.kind == kind)
+            .then_some(id)
+    }
+
+    /// Sets the selected custom preset ID for `kind`.
+    pub fn set_active_custom_preset(&mut self, kind: PenKind, id: Option<String>) {
+        self.active_custom_presets[kind.index()] = id;
+    }
+
+    pub(crate) fn clear_active_custom_preset_by_id(&mut self, id: &str) {
+        for slot in &mut self.active_custom_presets {
+            if slot.as_deref() == Some(id) {
+                *slot = None;
+            }
+        }
     }
 
     fn read_only_key(doc: &Document, index: usize) -> String {
@@ -558,7 +584,8 @@ impl Session {
             return false;
         }
         let dynamics = extract_straight_line_dynamics(&live.raw_points);
-        let Some(endpoints) = build_straight_line_endpoints(&live.raw_points, Some(dynamics)) else {
+        let Some(endpoints) = build_straight_line_endpoints(&live.raw_points, Some(dynamics))
+        else {
             return false;
         };
         live.straight_line = true;
@@ -1141,7 +1168,13 @@ fn extract_straight_line_dynamics(raw_points: &[StrokeSample]) -> StraightLineDy
         }
     });
 
-    let clean_tilt = |v: f32| if v.is_finite() { v.clamp(-90.0, 90.0) } else { 0.0 };
+    let clean_tilt = |v: f32| {
+        if v.is_finite() {
+            v.clamp(-90.0, 90.0)
+        } else {
+            0.0
+        }
+    };
     let clean_pressure = if raw_p.is_finite() {
         raw_p.clamp(0.02, 0.998)
     } else {
@@ -2802,7 +2835,10 @@ mod tests {
         assert_eq!(s.prefs.draw_and_hold_delay_ms, 350);
 
         // Missing or invalid payloads must be rejected cleanly.
-        assert!(s.execute("pen.setDrawAndHold", &serde_json::json!({})).is_err());
+        assert!(
+            s.execute("pen.setDrawAndHold", &serde_json::json!({}))
+                .is_err()
+        );
         assert!(
             s.execute(
                 "pen.setDrawAndHold",
@@ -2900,13 +2936,15 @@ mod tests {
         let committed = &s.doc.strokes[0];
         assert!((committed.pen.size - 12.0).abs() < 1e-4);
         assert!(
-            committed.smoothed_points.iter().all(|pt| pt.pressure >= 0.78),
+            committed
+                .smoothed_points
+                .iter()
+                .all(|pt| pt.pressure >= 0.78),
             "committed straight line pressure collapsed: {:?}",
             committed.smoothed_points
         );
         let nodes = evaluate_spine(&committed.pen, &committed.smoothed_points);
-        let avg_radius =
-            nodes.iter().map(|n| n.radius).sum::<f32>() / nodes.len().max(1) as f32;
+        let avg_radius = nodes.iter().map(|n| n.radius).sum::<f32>() / nodes.len().max(1) as f32;
         assert!(
             avg_radius > 4.5,
             "straightened stylus BrushPen stroke should stay thick, got radius {avg_radius}"
@@ -2968,22 +3006,23 @@ mod tests {
 
     #[test]
     fn draw_and_hold_recognized_shape_preserves_pen_thickness_tilt_and_opacity() {
-        let circle_samples = |cx: f64, cy: f64, r: f64, pressure: f32, tilt_x: f32| -> Vec<StrokeSample> {
-            (0..=40)
-                .map(|i| {
-                    let a = std::f64::consts::TAU * (i as f64 / 40.0);
-                    StrokeSample {
-                        x: cx + r * a.cos(),
-                        y: cy + r * a.sin(),
-                        pressure,
-                        tilt_x,
-                        tilt_y: 0.0,
-                        rotation: 0.0,
-                        time_ms: i as f64 * 10.0,
-                    }
-                })
-                .collect()
-        };
+        let circle_samples =
+            |cx: f64, cy: f64, r: f64, pressure: f32, tilt_x: f32| -> Vec<StrokeSample> {
+                (0..=40)
+                    .map(|i| {
+                        let a = std::f64::consts::TAU * (i as f64 / 40.0);
+                        StrokeSample {
+                            x: cx + r * a.cos(),
+                            y: cy + r * a.sin(),
+                            pressure,
+                            tilt_x,
+                            tilt_y: 0.0,
+                            rotation: 0.0,
+                            time_ms: i as f64 * 10.0,
+                        }
+                    })
+                    .collect()
+            };
 
         // 1. Thick FountainPen (14.0 pt) with medium stylus pressure keeps full 14.0 shape width.
         let mut s = Session::default();
@@ -3139,35 +3178,35 @@ mod tests {
     fn canvas_set_snap_settings_toggles_independently_and_preserves_doc_timestamp() {
         let mut s = Session::default();
         let initial_modified = s.doc.updated_at_ms;
-        assert!(!s.prefs.snap_to_grid);
-        assert!(!s.prefs.snap_to_alignment_guides);
+        assert!(s.prefs.snap_to_grid);
+        assert!(s.prefs.snap_to_alignment_guides);
 
         assert!(
             s.execute("canvas.setSnapSettings", &serde_json::json!({}))
                 .is_err()
         );
 
-        let grid_on = s
+        let grid_off = s
             .execute(
                 "canvas.setSnapSettings",
-                &serde_json::json!({ "snap_to_grid": true }),
+                &serde_json::json!({ "snap_to_grid": false }),
             )
             .unwrap();
-        assert_eq!(grid_on["snap_to_grid"], true);
-        assert_eq!(grid_on["snap_to_alignment_guides"], false);
-        assert!(s.prefs.snap_to_grid);
-        assert!(!s.prefs.snap_to_alignment_guides);
-
-        let both_on = s
-            .execute(
-                "canvas.setSnapSettings",
-                &serde_json::json!({ "snap_to_alignment_guides": true }),
-            )
-            .unwrap();
-        assert_eq!(both_on["snap_to_grid"], true);
-        assert_eq!(both_on["snap_to_alignment_guides"], true);
-        assert!(s.prefs.snap_to_grid);
+        assert_eq!(grid_off["snap_to_grid"], false);
+        assert_eq!(grid_off["snap_to_alignment_guides"], true);
+        assert!(!s.prefs.snap_to_grid);
         assert!(s.prefs.snap_to_alignment_guides);
+
+        let both_off = s
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({ "snap_to_alignment_guides": false }),
+            )
+            .unwrap();
+        assert_eq!(both_off["snap_to_grid"], false);
+        assert_eq!(both_off["snap_to_alignment_guides"], false);
+        assert!(!s.prefs.snap_to_grid);
+        assert!(!s.prefs.snap_to_alignment_guides);
 
         let reset = s
             .execute(
@@ -3175,10 +3214,10 @@ mod tests {
                 &serde_json::json!({ "reset": true }),
             )
             .unwrap();
-        assert_eq!(reset["snap_to_grid"], false);
-        assert_eq!(reset["snap_to_alignment_guides"], false);
-        assert!(!s.prefs.snap_to_grid);
-        assert!(!s.prefs.snap_to_alignment_guides);
+        assert_eq!(reset["snap_to_grid"], true);
+        assert_eq!(reset["snap_to_alignment_guides"], true);
+        assert!(s.prefs.snap_to_grid);
+        assert!(s.prefs.snap_to_alignment_guides);
         assert_eq!(s.doc.updated_at_ms, initial_modified);
     }
 
@@ -3224,10 +3263,7 @@ mod tests {
         assert_eq!(s.prefs.custom_presets[0].name, "Red Calligraphic Brush");
         assert_eq!(s.prefs.custom_presets[0].settings.kind, PenKind::BrushPen);
         assert!((s.prefs.custom_presets[0].settings.size - 8.0).abs() < 1e-4);
-        assert_eq!(
-            s.prefs.custom_presets[0].settings.color.to_hex(),
-            "#DC2626"
-        );
+        assert_eq!(s.prefs.custom_presets[0].settings.color.to_hex(), "#DC2626");
         assert!(
             (s.prefs.custom_presets[0]
                 .settings
@@ -3308,6 +3344,146 @@ mod tests {
             .unwrap();
         assert!(s.prefs.custom_presets.is_empty());
         assert_eq!(s.doc.updated_at_ms, initial_modified);
+    }
+
+    #[test]
+    fn active_custom_preset_tracks_per_tool_and_preserves_original_across_manual_edits() {
+        let mut s = Session::default();
+
+        // 1. Configure BrushPen with custom color, size, opacity, hardness, and smoothing, then save & apply.
+        s.execute("tool.select", &serde_json::json!({ "tool": "BrushPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "color_hex": "#DC2626",
+                "size": 9.5,
+                "opacity": 0.65,
+                "hardness": 0.42,
+            }),
+        )
+        .unwrap();
+        s.execute(
+            "pen.setSmoothing",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "preset": "ArithmeticBuffer10",
+                "stabilizer_strength": 0.80,
+            }),
+        )
+        .unwrap();
+
+        let brush_saved = s
+            .execute(
+                "preset.save",
+                &serde_json::json!({
+                    "name": "Brush · 9.5 pt",
+                    "include_color": true,
+                    "apply_now": true,
+                }),
+            )
+            .unwrap();
+        let brush_id = brush_saved["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            s.active_custom_preset(PenKind::BrushPen),
+            Some(brush_id.as_str())
+        );
+
+        // 2. Manual edits (color, size, smoothing) keep the selected preset active and untouched.
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "color_hex": "#2563EB",
+                "size": 3.0,
+            }),
+        )
+        .unwrap();
+        s.execute(
+            "pen.setSmoothing",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "preset": "ArithmeticBuffer10",
+                "stabilizer_strength": 0.10,
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            s.active_custom_preset(PenKind::BrushPen),
+            Some(brush_id.as_str()),
+            "manual attribute adjustments must not deselect the active preset"
+        );
+        let stored_brush = s
+            .prefs
+            .custom_presets
+            .iter()
+            .find(|p| p.id == brush_id)
+            .unwrap();
+        assert_eq!(stored_brush.settings.color.to_hex(), "#DC2626");
+        assert!((stored_brush.settings.size - 9.5).abs() < 1e-4);
+        assert!((stored_brush.settings.opacity - 0.65).abs() < 1e-4);
+        assert!((stored_brush.settings.hardness - 0.42).abs() < 1e-4);
+        assert!((stored_brush.settings.smoothing.effective_strength() - 0.80).abs() < 0.02);
+
+        // 3. Switching tools tracks each tool's preset independently.
+        s.execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        assert_eq!(s.active_custom_preset(PenKind::FountainPen), None);
+        assert_eq!(
+            s.active_custom_preset(PenKind::BrushPen),
+            Some(brush_id.as_str())
+        );
+
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({
+                "kind": "FountainPen",
+                "color_hex": "#16A34A",
+                "size": 5.0,
+            }),
+        )
+        .unwrap();
+        let fp_saved = s
+            .execute(
+                "preset.save",
+                &serde_json::json!({
+                    "name": "FP · 5 pt",
+                    "include_color": true,
+                    "apply_now": true,
+                }),
+            )
+            .unwrap();
+        let fp_id = fp_saved["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            s.active_custom_preset(PenKind::FountainPen),
+            Some(fp_id.as_str())
+        );
+        assert_eq!(
+            s.active_custom_preset(PenKind::BrushPen),
+            Some(brush_id.as_str())
+        );
+
+        // 4. Re-applying the BrushPen preset restores all original saved attributes.
+        s.execute("preset.applyCustom", &serde_json::json!({ "id": brush_id }))
+            .unwrap();
+        assert_eq!(s.active_tool, ToolKind::Pen(PenKind::BrushPen));
+        assert_eq!(s.active_pen().color.to_hex(), "#DC2626");
+        assert!((s.active_pen().size - 9.5).abs() < 1e-4);
+        assert!((s.active_pen().opacity - 0.65).abs() < 1e-4);
+        assert!((s.active_pen().hardness - 0.42).abs() < 1e-4);
+        assert!((s.active_pen().smoothing.effective_strength() - 0.80).abs() < 0.02);
+
+        // 5. Deleting the active preset clears selection without mutating current pen settings.
+        s.execute("preset.delete", &serde_json::json!({ "id": brush_id }))
+            .unwrap();
+        assert_eq!(s.active_custom_preset(PenKind::BrushPen), None);
+        assert_eq!(
+            s.active_custom_preset(PenKind::FountainPen),
+            Some(fp_id.as_str())
+        );
+        assert_eq!(s.pen(PenKind::BrushPen).color.to_hex(), "#DC2626");
+        assert!((s.pen(PenKind::BrushPen).size - 9.5).abs() < 1e-4);
     }
 
     #[test]
@@ -3958,7 +4134,10 @@ mod tests {
         assert!(!s.sync.prefs_dirty_pending);
 
         let res_reset = s
-            .execute("pen.setScribbleToErase", &serde_json::json!({ "reset": true }))
+            .execute(
+                "pen.setScribbleToErase",
+                &serde_json::json!({ "reset": true }),
+            )
             .unwrap();
         assert_eq!(res_reset["enabled"], true);
         assert!(s.prefs.scribble_to_erase_enabled);

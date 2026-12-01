@@ -3456,11 +3456,7 @@ pub(crate) fn merge_studio_prefs(
         }
     }
     for preset in incoming.custom_presets {
-        if let Some(existing) = target
-            .custom_presets
-            .iter_mut()
-            .find(|p| p.id == preset.id)
-        {
+        if let Some(existing) = target.custom_presets.iter_mut().find(|p| p.id == preset.id) {
             if overwrite_appearance {
                 *existing = preset;
             }

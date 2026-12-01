@@ -1791,9 +1791,105 @@ fn has_active_live(app: &PaperCraftApp) -> bool {
             && (app.view.active_pointer_stroke || app.view.active_touch_id.is_some()))
 }
 
+fn push_scribble_erase_ghost(
+    app: &mut PaperCraftApp,
+    prev_doc: &papercraft_doc::Document,
+    scribble_pts: Vec<Point>,
+    scribble_color: papercraft_color::Color,
+    scribble_width: f32,
+    stroke_ids: &[StrokeId],
+    shape_indices: &[usize],
+) {
+    let mut polylines = Vec::new();
+    if scribble_pts.len() >= 2 {
+        polylines.push((scribble_pts, scribble_width));
+    }
+    for sid in stroke_ids {
+        if let Some(stroke) = prev_doc.strokes.iter().find(|s| s.id == *sid) {
+            let pts: Vec<Point> = stroke
+                .smoothed_points
+                .iter()
+                .map(|s| s.point())
+                .filter(|p| p.is_finite())
+                .collect();
+            if pts.len() >= 2 {
+                polylines.push((pts, stroke.pen.size));
+            }
+        }
+    }
+    for &idx in shape_indices {
+        if let Some(shape) = prev_doc.shapes.get(idx) {
+            let clean = shape.sanitized();
+            for (mut pts, closed) in clean.path_segments() {
+                if closed && let Some(&first) = pts.first() {
+                    pts.push(first);
+                }
+                if pts.len() >= 2 {
+                    polylines.push((pts, clean.width));
+                }
+            }
+        }
+    }
+    if polylines.is_empty() {
+        return;
+    }
+    if app.view.scribble_erase_ghosts.len() >= 12 {
+        app.view.scribble_erase_ghosts.remove(0);
+    }
+    app.view
+        .scribble_erase_ghosts
+        .push(crate::ScribbleEraseGhost {
+            page_key: (
+                app.session.active_notebook,
+                app.session.doc.active_page_index(),
+            ),
+            polylines,
+            color: scribble_color,
+            started_s: None,
+        });
+}
+
 fn finish_active_stroke(app: &mut PaperCraftApp) {
+    let scribble_snapshot = app.session.live_stroke.as_ref().and_then(|live| {
+        (app.session.prefs.scribble_to_erase_enabled
+            && live.pen.kind != PenKind::Highlighter
+            && !live.straight_line
+            && !live.straight_line_locked
+            && live.recognized_shape.is_none()
+            && live.raw_points.len() >= 4)
+            .then(|| {
+                let pts: Vec<Point> = live
+                    .raw_points
+                    .iter()
+                    .map(|s| s.point())
+                    .filter(|p| p.is_finite())
+                    .collect();
+                (
+                    Arc::clone(&app.session.doc),
+                    pts,
+                    live.pen.color,
+                    live.pen.size,
+                )
+            })
+    });
     if app.session.live_stroke.is_some() {
-        let _ = app.session.finish_live_stroke_with_shape();
+        if let Some(papercraft_engine::FinishedLiveDraw::Erased {
+            stroke_ids,
+            shape_indices,
+        }) = app.session.finish_live_stroke_with_shape()
+            && let Some((prev_doc, scribble_pts, scribble_color, scribble_width)) =
+                scribble_snapshot
+        {
+            push_scribble_erase_ghost(
+                app,
+                &prev_doc,
+                scribble_pts,
+                scribble_color,
+                scribble_width,
+                &stroke_ids,
+                &shape_indices,
+            );
+        }
     } else if app.session.live_eraser.is_some() {
         let _ = app.session.finish_live_eraser();
     } else if app.session.active_tool == ToolKind::LaserPointer && !app.view.laser_trail_mode {
@@ -2986,7 +3082,14 @@ fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui:
     }
     app.session.refresh_live_stroke_preview();
 
-    if app.session.prefs.draw_and_hold_enabled
+    if app
+        .session
+        .live_stroke
+        .as_ref()
+        .is_some_and(|l| l.scribble_erase_plan.is_some())
+    {
+        app.view.straighten_candidate_since_s = None;
+    } else if app.session.prefs.draw_and_hold_enabled
         && let Some(since_s) = app.view.straighten_candidate_since_s
         && now_s.is_finite()
         && app.session.live_stroke.is_some()
@@ -10577,6 +10680,143 @@ fn paint_laser_pointer(
     }
 }
 
+fn paint_scribble_erase_feedback(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    avail: Rect,
+    xf: Affine2,
+    t: &Tokens,
+) {
+    let now_s = ctx.input(|i| i.time);
+    let current_page_key = (
+        app.session.active_notebook,
+        app.session.doc.active_page_index(),
+    );
+    const GHOST_LIFETIME_S: f64 = 0.18;
+
+    app.view.scribble_erase_ghosts.retain_mut(|ghost| {
+        if ghost.page_key != current_page_key {
+            return false;
+        }
+        let started = *ghost.started_s.get_or_insert(now_s);
+        if !now_s.is_finite() || !started.is_finite() {
+            return false;
+        }
+        let elapsed = (now_s - started).max(0.0);
+        elapsed < GHOST_LIFETIME_S
+    });
+
+    if !app.view.scribble_erase_ghosts.is_empty() {
+        ctx.request_repaint();
+        for ghost in &app.view.scribble_erase_ghosts {
+            let started = ghost.started_s.unwrap_or(now_s);
+            let elapsed = (now_s - started).clamp(0.0, GHOST_LIFETIME_S);
+            let fade = (1.0 - (elapsed / GHOST_LIFETIME_S) as f32).powi(2);
+            let ghost_color = to_color32(ghost.color).gamma_multiply(0.55 * fade);
+            for (pts, width) in &ghost.polylines {
+                let screen_pts: Vec<Pos2> = pts
+                    .iter()
+                    .map(|pt| {
+                        let sp = xf.to_screen(*pt);
+                        pos2(sp.x as f32, sp.y as f32)
+                    })
+                    .filter(|sp| sp.x.is_finite() && sp.y.is_finite())
+                    .collect();
+                if screen_pts.len() >= 2 {
+                    let stroke_w = (*width * app.view.zoom).clamp(1.2, 32.0);
+                    p.add(Shape::line(screen_pts, Stroke::new(stroke_w, ghost_color)));
+                }
+            }
+        }
+    }
+
+    let Some(live) = app.session.live_stroke.as_ref() else {
+        return;
+    };
+    let Some(plan) = live.scribble_erase_plan.as_ref() else {
+        return;
+    };
+    if !plan.has_targets() {
+        return;
+    }
+
+    let glow_color = t.danger_fg.gamma_multiply(0.32);
+    for sid in &plan.stroke_ids {
+        if let Some(stroke) = app.session.doc.strokes.iter().find(|s| s.id == *sid) {
+            let screen_pts = decimated_stroke_screen_points(stroke, xf);
+            let halo_w = (stroke.pen.size * app.view.zoom + 6.0).clamp(4.0, 42.0);
+            if screen_pts.len() >= 2 {
+                p.add(Shape::line(screen_pts, Stroke::new(halo_w, glow_color)));
+            } else if let Some(first) = stroke.smoothed_points.first() {
+                let sp = xf.to_screen(first.point());
+                let center = pos2(sp.x as f32, sp.y as f32);
+                if center.x.is_finite() && center.y.is_finite() {
+                    p.circle_filled(center, halo_w * 0.5, glow_color);
+                }
+            }
+        }
+    }
+
+    let shape_glow = t.danger_fg.gamma_multiply(0.45);
+    let pad_w = 4.0 / app.view.zoom.max(0.25);
+    for &idx in &plan.shape_indices {
+        if let Some(shape) = app.session.doc.shapes.get(idx) {
+            let mut glow_shape = shape.as_ref().sanitized();
+            glow_shape.width = (glow_shape.width + pad_w).clamp(1.0, 64.0);
+            paint_shape_outline(p, &glow_shape, xf, app.view.zoom, shape_glow, None);
+        }
+    }
+
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    for s in &live.raw_points {
+        let sp = xf.to_screen(s.point());
+        if sp.x.is_finite() && sp.y.is_finite() {
+            min_x = min_x.min(sp.x as f32);
+            max_x = max_x.max(sp.x as f32);
+            min_y = min_y.min(sp.y as f32);
+        }
+    }
+    if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() {
+        let count = plan.stroke_ids.len() + plan.shape_indices.len();
+        let label = if count <= 1 {
+            "Release to erase".to_string()
+        } else {
+            format!("Release to erase · {count}")
+        };
+        let galley = p.layout_no_wrap(label, FontId::proportional(11.0), t.danger_fg);
+        let pill_size = galley.size() + Vec2::new(14.0, 6.0);
+        let clamp_rect = avail.shrink(8.0);
+        let center_x = (min_x + max_x) * 0.5;
+        let left = (center_x - pill_size.x * 0.5).clamp(
+            clamp_rect.left(),
+            (clamp_rect.right() - pill_size.x).max(clamp_rect.left()),
+        );
+        let top = (min_y - pill_size.y - 10.0).clamp(
+            clamp_rect.top(),
+            (clamp_rect.bottom() - pill_size.y).max(clamp_rect.top()),
+        );
+        let pill_rect = Rect::from_min_size(pos2(left, top), pill_size);
+        p.rect(
+            pill_rect,
+            CornerRadius::same(6),
+            t.field_bg,
+            Stroke::new(1.0, t.danger_border),
+            StrokeKind::Inside,
+        );
+        p.galley(
+            pos2(
+                pill_rect.center().x - galley.size().x * 0.5,
+                pill_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            t.danger_fg,
+        );
+    }
+}
+
 pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     app.install_rich_fonts_if_needed(ui.ctx());
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -10732,6 +10972,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 app.canvas_cache.live_ribbon = None;
             }
             paint_laser_pointer(app, ui.ctx(), &p, xf);
+            paint_scribble_erase_feedback(app, ui.ctx(), &p, avail, xf, &t);
 
             if input_active {
                 update_canvas_cursor_icon(app, ui, &resp);
@@ -17003,6 +17244,15 @@ mod tests {
     fn shape_can_start_and_extend_outside_page_bounds_while_thumbnail_stays_cropped_to_sheet() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({
+                    "snap_to_grid": false,
+                    "snap_to_alignment_guides": false,
+                }),
+            )
+            .unwrap();
         app.view.shape_insert_mode = true;
         app.view.selected_shape_kind = ShapeKind::Rectangle;
         app.view.fit_requested = false;
@@ -18107,5 +18357,92 @@ mod tests {
                 < 1e-6
         );
         assert_no_duplicate_polygon_vertices(&app.session.doc.shapes[2]);
+    }
+
+    #[test]
+    fn scribble_to_erase_erases_strokes_on_lift_supports_undo_and_respects_toggle() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "BallPen" }))
+            .unwrap();
+        let target_id = app
+            .session
+            .commit_raw_stroke(
+                PenSettings::ball_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(180.0, 220.0, 0.7),
+                    StrokeSample::from_xy_pressure(280.0, 220.0, 0.7),
+                ],
+            )
+            .unwrap();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        let xf = page_affine(&app);
+        let to_scr = |x: f64, y: f64| {
+            let s = xf.to_screen(Point::new(x, y));
+            pos2(s.x as f32, s.y as f32)
+        };
+        let scribble = [
+            to_scr(185.0, 210.0),
+            to_scr(275.0, 214.0),
+            to_scr(188.0, 221.0),
+            to_scr(272.0, 226.0),
+            to_scr(190.0, 232.0),
+        ];
+        let mut down_events = vec![
+            egui::Event::PointerMoved(scribble[0]),
+            egui::Event::PointerButton {
+                pos: scribble[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        for &pt in &scribble[1..] {
+            down_events.push(egui::Event::PointerMoved(pt));
+        }
+        let out_mid = run_editor_frame_with_hooks(&ctx, &mut app, 1.0, down_events);
+        out_mid.drop_without_applying_deltas();
+        assert_eq!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .and_then(|l| l.scribble_erase_plan.as_ref())
+                .map(|p| p.stroke_ids.clone()),
+            Some(vec![target_id])
+        );
+
+        // Holding after scribble must not snap into Draw & Hold shape/line.
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.0, Vec::new()).drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|l| l.recognized_shape.is_none() && !l.straight_line_locked)
+        );
+
+        // Lifting the pen immediately erases the touched stroke without committing the scribble.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            2.05,
+            vec![egui::Event::PointerButton {
+                pos: *scribble.last().unwrap(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.strokes.is_empty());
+        assert!(!app.view.scribble_erase_ghosts.is_empty());
+
+        // Undo restores the erased stroke cleanly.
+        app.session
+            .execute("edit.undo", &serde_json::Value::Null)
+            .unwrap();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        assert_eq!(app.session.doc.strokes[0].id, target_id);
     }
 }

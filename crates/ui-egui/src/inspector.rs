@@ -183,6 +183,45 @@ fn draw_touch_and_palm_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     });
 }
 
+fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_card_header(
+            ui,
+            Icon::Eraser,
+            "Scribble to Erase",
+            "Erase existing strokes and shapes naturally without switching away from your pen.",
+            t,
+        );
+
+        let mut scribble_erase = app.session.prefs.scribble_to_erase_enabled;
+        let switch_resp = toggle_switch_row(
+            ui,
+            "settings_scribble_to_erase_switch",
+            "Scribble over ink to erase",
+            "Scribble back and forth across written strokes or shape borders with a writing pen to erase them on lift.",
+            &mut scribble_erase,
+            t,
+        );
+        if switch_resp.changed() {
+            let _ = app.session.execute(
+                "pen.setScribbleToErase",
+                &json!({ "enabled": scribble_erase }),
+            );
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Works with Fountain, Ballpoint, Brush, and Pencil pens; the Highlighter stays unaffected so marking over notes never erases them. Turn this off when shading or cross-hatching directly over ink.",
+                )
+                .size(11.0)
+                .color(t.text_muted),
+            )
+            .wrap(),
+        );
+    });
+}
+
 fn draw_snap_and_alignment_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let mut snap_grid = app.session.prefs.snap_to_grid;
     let mut snap_align = app.session.prefs.snap_to_alignment_guides;
@@ -1875,6 +1914,8 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> Rect {
                         SettingsTab::Pen => {
                             draw_touch_and_palm_card(app, ui, &t);
                             ui.add_space(8.0);
+                            draw_scribble_to_erase_card(app, ui, &t);
+                            ui.add_space(8.0);
                             if app.is_stylus_connected() {
                                 draw_stylus_shortcuts_card(app, ui, &t);
                             } else {
@@ -2843,6 +2884,51 @@ mod tests {
         assert!(!app.session.prefs.stylus_only_drawing);
     }
 
+    #[test]
+    fn scribble_to_erase_card_renders_and_toggles_in_pen_settings() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Pen;
+        assert!(app.session.prefs.scribble_to_erase_enabled);
+
+        let mut time_s = 1.0_f64;
+        let _ = auto_contrast_ui_tests::run_editor_frame(
+            &ctx,
+            &mut app,
+            auto_contrast_ui_tests::base_input(),
+            &mut time_s,
+        );
+        let shapes = auto_contrast_ui_tests::run_editor_frame(
+            &ctx,
+            &mut app,
+            auto_contrast_ui_tests::base_input(),
+            &mut time_s,
+        );
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Scribble to Erase")
+                .is_some()
+        );
+        let switch_rect =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Scribble over ink to erase")
+                .expect("Scribble over ink to erase switch should render on Pen tab");
+
+        let shapes_off =
+            auto_contrast_ui_tests::click_at(&ctx, &mut app, switch_rect.center(), &mut time_s);
+        assert!(!app.session.prefs.scribble_to_erase_enabled);
+
+        let switch_rect_off = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &shapes_off,
+            "Scribble over ink to erase",
+        )
+        .expect("Scribble over ink to erase switch should stay visible when disabled");
+        let _ =
+            auto_contrast_ui_tests::click_at(&ctx, &mut app, switch_rect_off.center(), &mut time_s);
+        assert!(app.session.prefs.scribble_to_erase_enabled);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn desktop_shortcut_switch_renders_on_system_tab_and_invokes_hook() {
@@ -3154,13 +3240,21 @@ mod tests {
         assert!(texts.contains("Snap to Grid"));
         assert!(texts.contains("Alignment Guides"));
 
+        assert!(app.session.prefs.snap_to_grid);
+        assert!(app.session.prefs.snap_to_alignment_guides);
+
         let grid_toggle = find_text_center(&shapes, "Snap to Grid").expect("Snap to Grid switch");
         let shapes_grid = click_tall(&ctx, &mut app, grid_toggle, &mut time_s);
-        assert!(app.session.prefs.snap_to_grid);
+        assert!(!app.session.prefs.snap_to_grid);
 
         let align_toggle =
             find_text_center(&shapes_grid, "Alignment Guides").expect("Alignment Guides switch");
-        let _ = click_tall(&ctx, &mut app, align_toggle, &mut time_s);
-        assert!(app.session.prefs.snap_to_alignment_guides);
+        let shapes_align = click_tall(&ctx, &mut app, align_toggle, &mut time_s);
+        assert!(!app.session.prefs.snap_to_alignment_guides);
+
+        let grid_toggle_again =
+            find_text_center(&shapes_align, "Snap to Grid").expect("Snap to Grid switch");
+        let _ = click_tall(&ctx, &mut app, grid_toggle_again, &mut time_s);
+        assert!(app.session.prefs.snap_to_grid);
     }
 }

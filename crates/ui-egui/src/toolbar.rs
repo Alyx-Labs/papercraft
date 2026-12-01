@@ -5,8 +5,8 @@ use papercraft_color::Color;
 use papercraft_doc::{
     CustomPenPreset, EraserMode, HighlighterMode, ListItemKind, MAX_CUSTOM_PRESETS, PaletteTarget,
     PenKind, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset,
-    TextAlignment, TextFont, TextItem, TextStyleAttr, find_text_url_spans,
-    parse_list_line_prefix, sanitize_link_url,
+    TextAlignment, TextFont, TextItem, TextStyleAttr, find_text_url_spans, parse_list_line_prefix,
+    sanitize_link_url,
 };
 use papercraft_engine::ToolKind;
 use papercraft_geom::{Affine2, Point};
@@ -63,6 +63,12 @@ const COLOR_DOCK_SHAPE_SWATCH_SIZE: Vec2 = Vec2::new(26.0, 24.0);
 const COLOR_DOCK_SETTLE_OFFSET_X: f32 = 8.0;
 const COLOR_DOCK_DRAG_SMOOTH_RATE: f32 = 34.0;
 const COLOR_DOCK_GLIDE_SMOOTH_RATE: f32 = 18.0;
+const COLOR_DOCK_COL_DIVIDER_W: f32 = 9.0;
+const PRESET_DOCK_COL_W: f32 = 54.0;
+const PRESET_DOCK_TILE_SIZE: Vec2 = Vec2::new(52.0, 38.0);
+const PRESET_DOCK_ITEM_GAP: f32 = 4.0;
+const PRESET_DOCK_ADD_BTN_SIZE: f32 = 30.0;
+const PRESET_DOCK_DELETE_ICON_SIZE: f32 = 18.0;
 
 #[derive(Clone, Debug)]
 pub(crate) enum ContextTrayMode {
@@ -164,6 +170,7 @@ pub(crate) struct ColorDockState {
     is_dragging: bool,
     pub(crate) last_rect: egui::Rect,
     pub(crate) selected_wildcard: Option<PaletteTarget>,
+    scroll_presets_to_bottom: Option<PenKind>,
 }
 
 impl Default for ColorDockState {
@@ -176,6 +183,7 @@ impl Default for ColorDockState {
             is_dragging: false,
             last_rect: egui::Rect::NOTHING,
             selected_wildcard: None,
+            scroll_presets_to_bottom: None,
         }
     }
 }
@@ -186,6 +194,7 @@ impl ColorDockState {
         self.drag_grab_offset = None;
         self.is_dragging = false;
         self.last_rect = egui::Rect::NOTHING;
+        self.scroll_presets_to_bottom = None;
     }
 
     fn clamp_pos(pos: egui::Pos2, min_pos: egui::Pos2, max_pos: egui::Pos2) -> egui::Pos2 {
@@ -918,7 +927,6 @@ fn clear_overlay_tools(app: &mut PaperCraftApp, close_color_picker: bool) {
     app.view.text_style_open = false;
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
-    app.view.close_presets_popover();
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -995,7 +1003,6 @@ fn toggle_text_insert_tool(app: &mut PaperCraftApp) {
     app.view.text_style_open = false;
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
-    app.view.close_presets_popover();
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -1146,7 +1153,6 @@ fn draw_tool_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 app.view.text_style_open = false;
                 app.view.smoothing_popover_open = false;
                 app.view.snap_popover_open = false;
-                app.view.close_presets_popover();
                 clear_ruler_drag(app);
                 app.view.shape_drag_start = None;
                 app.view.shape_drag_end = None;
@@ -1198,7 +1204,6 @@ fn draw_tool_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         crate::canvas::commit_pending_text(app);
         app.view.smoothing_popover_open = false;
         app.view.snap_popover_open = false;
-        app.view.close_presets_popover();
         app.view.elements_popover_open = !app.view.elements_popover_open;
     }
 }
@@ -1855,6 +1860,8 @@ struct PaletteDockSpec {
 struct ColorDockLayout {
     cols: usize,
     cell_size: Vec2,
+    color_inner_w: f32,
+    preset_col_w: f32,
     inner_w: f32,
     frame_w: f32,
     frame_h: f32,
@@ -1865,6 +1872,7 @@ fn plan_color_dock_layout(
     has_wildcard: bool,
     has_palette_btn: bool,
     has_shape_channels: bool,
+    has_presets_col: bool,
     max_frame_h: f32,
 ) -> ColorDockLayout {
     let shape_block_h = if has_shape_channels {
@@ -1932,7 +1940,7 @@ fn plan_color_dock_layout(
     } else {
         rows as f32 * cell_size.y + (rows - 1) as f32 * COLOR_DOCK_ITEM_GAP
     };
-    let inner_w = grid_w
+    let color_inner_w = grid_w
         .max(COLOR_DOCK_GRIP_SIZE.x)
         .max(if has_shape_channels {
             COLOR_DOCK_SHAPE_SWITCH_W
@@ -1953,9 +1961,21 @@ fn plan_color_dock_layout(
         } else {
             0.0
         });
+    let preset_col_w = if has_presets_col {
+        PRESET_DOCK_COL_W
+    } else {
+        0.0
+    };
+    let inner_w = if has_presets_col {
+        color_inner_w + COLOR_DOCK_COL_DIVIDER_W + preset_col_w
+    } else {
+        color_inner_w
+    };
     ColorDockLayout {
         cols,
         cell_size,
+        color_inner_w,
+        preset_col_w,
         inner_w,
         frame_w: inner_w + COLOR_DOCK_INNER_MARGIN_X * 2.0,
         frame_h: overhead_h + grid_h,
@@ -2263,7 +2283,15 @@ fn draw_color_dock_grip(
 ) -> egui::Response {
     let (grip_slot, _) =
         ui.allocate_exact_size(Vec2::new(inner_w, COLOR_DOCK_GRIP_SIZE.y), Sense::hover());
-    let grip_rect = egui::Rect::from_center_size(grip_slot.center(), COLOR_DOCK_GRIP_SIZE);
+    let grip_w = if inner_w.is_finite() {
+        inner_w.clamp(COLOR_DOCK_GRIP_SIZE.x, 64.0)
+    } else {
+        COLOR_DOCK_GRIP_SIZE.x
+    };
+    let grip_rect = egui::Rect::from_center_size(
+        grip_slot.center(),
+        Vec2::new(grip_w, COLOR_DOCK_GRIP_SIZE.y),
+    );
     let grip_resp = ui.interact(grip_rect, grip_id, Sense::click_and_drag());
     let active_drag = is_dragging || grip_resp.dragged();
     let hov_t = crate::motion::hover_factor(
@@ -2300,9 +2328,9 @@ fn draw_color_dock_grip(
         grip_resp.on_hover_cursor(egui::CursorIcon::Grab)
     };
     if !active_drag {
-        grip_resp.clone().on_hover_text(
-            "Drag to move colors anywhere\nDouble-click to dock back to the left side",
-        )
+        grip_resp
+            .clone()
+            .on_hover_text("Drag to move dock anywhere\nDouble-click to dock back to the left side")
     } else {
         grip_resp
     }
@@ -2317,6 +2345,23 @@ fn draw_color_dock_divider(ui: &mut egui::Ui, inner_w: f32, t: &Tokens) {
             [
                 egui::pos2(rect.left() + 4.0, y),
                 egui::pos2(rect.right() - 4.0, y),
+            ],
+            Stroke::new(1.0, t.border.gamma_multiply(0.8)),
+        );
+    }
+}
+
+fn draw_color_dock_vertical_divider(ui: &mut egui::Ui, height: f32, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(COLOR_DOCK_COL_DIVIDER_W, height.max(0.0)),
+        Sense::hover(),
+    );
+    if ui.is_rect_visible(rect) && rect.height() > 8.0 {
+        let x = rect.center().x;
+        ui.painter().line_segment(
+            [
+                egui::pos2(x, rect.top() + 4.0),
+                egui::pos2(x, rect.bottom() - 4.0),
             ],
             Stroke::new(1.0, t.border.gamma_multiply(0.8)),
         );
@@ -2597,7 +2642,7 @@ fn draw_palette_dock_controls(
     if let Some(channels) = spec.shape_channels {
         if let Some(next_target) = draw_shape_channel_switch(
             ui,
-            layout.inner_w,
+            layout.color_inner_w,
             channels,
             paper_color,
             theme,
@@ -2627,7 +2672,7 @@ fn draw_palette_dock_controls(
                 app.view.color_picker.sync_from_color(sync_col);
             }
         }
-        draw_color_dock_divider(ui, layout.inner_w, t);
+        draw_color_dock_divider(ui, layout.color_inner_w, t);
     }
 
     let matches_wildcard =
@@ -2663,7 +2708,7 @@ fn draw_palette_dock_controls(
             crate::ShapeColorTarget::Fill => "No fill — remove shape interior fill",
         };
         let special_row_w = COLOR_DOCK_SHAPE_SPECIAL_SIZE.x * 2.0 + COLOR_DOCK_ITEM_GAP;
-        let side_pad = ((layout.inner_w - special_row_w) * 0.5).max(0.0);
+        let side_pad = ((layout.color_inner_w - special_row_w) * 0.5).max(0.0);
         let (wc_resp, no_resp) = ui
             .horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
@@ -2701,7 +2746,7 @@ fn draw_palette_dock_controls(
         wildcard_dot_sized(
             ui,
             Vec2::new(
-                layout.inner_w.max(COLOR_DOCK_WILDCARD_SIZE.x),
+                layout.color_inner_w.max(COLOR_DOCK_WILDCARD_SIZE.x),
                 COLOR_DOCK_WILDCARD_SIZE.y,
             ),
             display_wildcard,
@@ -2747,7 +2792,7 @@ fn draw_palette_dock_controls(
             .open_wildcard(spec.picker_kind, wildcard_color, wildcard_resp.rect);
     }
 
-    draw_color_dock_divider(ui, layout.inner_w, t);
+    draw_color_dock_divider(ui, layout.color_inner_w, t);
 
     draw_color_dock_swatch_grid(ui, layout, swatches.len(), |ui, idx, cell_size| {
         let Some(&sw_color) = swatches.get(idx) else {
@@ -2881,6 +2926,435 @@ fn draw_laser_dock_controls(
             app.view.laser_color = color;
         }
     });
+}
+
+enum PresetDockAction {
+    Apply(String),
+    SaveNew,
+    Delete(String),
+}
+
+fn format_preset_pt_size(size: f32) -> String {
+    let clean = if size.is_finite() {
+        size.clamp(0.5, 120.0)
+    } else {
+        4.0
+    };
+    if (clean - clean.round()).abs() < 0.05 {
+        format!("{} pt", clean.round() as i32)
+    } else {
+        format!("{clean:.1} pt")
+    }
+}
+
+fn draw_preset_dock_tile(
+    ui: &mut egui::Ui,
+    preset: &CustomPenPreset,
+    selected: bool,
+    modified_from_saved: bool,
+    display_color: Color,
+    t: &Tokens,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(PRESET_DOCK_TILE_SIZE, Sense::click());
+    let hover_t =
+        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
+    let select_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), selected);
+
+    let clean = preset.settings.sanitized();
+    let rest_fill = crate::motion::lerp_color(t.toolbar_bg, t.border.gamma_multiply(0.45), hover_t);
+    let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, select_t);
+    let rest_border = crate::motion::lerp_color(
+        t.border.gamma_multiply(0.8),
+        t.text_muted.gamma_multiply(0.5),
+        hover_t,
+    );
+    let border_c = crate::motion::lerp_color(rest_border, t.accent, select_t);
+    let border_w = crate::motion::lerp_f32(1.0, 1.5, select_t);
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(COLOR_DOCK_INNER_CORNER_RADIUS),
+            fill,
+            Stroke::new(border_w, border_c),
+            StrokeKind::Inside,
+        );
+
+        let top_cy = rect.top() + 12.5;
+        let icon_rect =
+            egui::Rect::from_center_size(egui::pos2(rect.left() + 12.0, top_cy), Vec2::splat(14.0));
+        let icon_fg = crate::motion::lerp_color(t.text, t.accent, select_t);
+        paint_icon(p, icon_rect, pen_icon(clean.kind), icon_fg);
+
+        let (_, min_s, max_s) = pen_path_size_range(clean.kind);
+        let frac = ((clean.size - min_s) / (max_s - min_s).max(f32::EPSILON)).clamp(0.0, 1.0);
+        let stroke_w = 1.6 + frac * 3.2;
+        let base_color = if preset.include_color {
+            display_color.sanitized()
+        } else {
+            Color::from_rgba8(t.text_muted.r(), t.text_muted.g(), t.text_muted.b(), 255)
+        };
+        let eff_alpha = if preset.include_color {
+            (base_color.a * clean.opacity).clamp(0.22, 1.0)
+        } else {
+            0.85
+        };
+        let stroke_c32 = to_color32(base_color.with_alpha(eff_alpha));
+
+        let x0 = rect.left() + 23.0;
+        let x1 = rect.right() - 6.0;
+        const STEPS: usize = 10;
+        let mut pts = Vec::with_capacity(STEPS + 1);
+        for i in 0..=STEPS {
+            let u = i as f32 / STEPS as f32;
+            let px = x0 + (x1 - x0) * u;
+            let py = top_cy - (u * std::f32::consts::TAU).sin() * 3.5;
+            pts.push(egui::pos2(px, py));
+        }
+        if color_contrast_dist(stroke_c32, fill) < 0.14 {
+            let halo_c = if t.is_dark {
+                Color32::from_white_alpha(64)
+            } else {
+                Color32::from_black_alpha(48)
+            };
+            for pair in pts.windows(2) {
+                p.line_segment([pair[0], pair[1]], Stroke::new(stroke_w + 1.6, halo_c));
+            }
+        }
+        for pair in pts.windows(2) {
+            p.line_segment([pair[0], pair[1]], Stroke::new(stroke_w, stroke_c32));
+        }
+        if let (Some(&first_pt), Some(&last_pt)) = (pts.first(), pts.last()) {
+            p.circle_filled(first_pt, stroke_w * 0.5, stroke_c32);
+            p.circle_filled(last_pt, stroke_w * 0.5, stroke_c32);
+        }
+
+        let pt_label = format_preset_pt_size(clean.size);
+        let label_fg = crate::motion::lerp_color(t.text_muted, t.accent, select_t);
+        let galley = p.layout_no_wrap(pt_label, FontId::proportional(9.5), label_fg);
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.bottom() - 8.5 - galley.size().y * 0.5,
+        );
+        p.galley(text_pos, galley, label_fg);
+    }
+
+    let smooth_label = smoothing_value_label(clean.smoothing.effective_strength());
+    let opacity_pct = (clean.opacity * 100.0).round() as u8;
+    let color_desc = if preset.include_color {
+        format_color_label(clean.color)
+    } else {
+        "Active color".to_string()
+    };
+    let status_note = if selected && modified_from_saved {
+        "\nSelected (currently adjusted — click to restore original preset)"
+    } else if selected {
+        "\nSelected preset"
+    } else {
+        "\nClick to apply preset"
+    };
+    let tip = format!(
+        "{} · {} · {opacity_pct}% opacity · Smooth {smooth_label} · {color_desc}{status_note}",
+        clean.kind.label(),
+        format_preset_pt_size(clean.size),
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
+fn draw_preset_dock_add_button(
+    ui: &mut egui::Ui,
+    kind: PenKind,
+    total_count: usize,
+    can_add: bool,
+    t: &Tokens,
+) -> egui::Response {
+    let sense = if can_add {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(PRESET_DOCK_ADD_BTN_SIZE), sense);
+    let hover_t = if can_add {
+        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered())
+    } else {
+        0.0
+    };
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let radius = (PRESET_DOCK_ADD_BTN_SIZE * 0.5).round() as u8;
+        let fill = if can_add {
+            crate::motion::lerp_color(t.toolbar_bg, t.accent_soft, hover_t)
+        } else {
+            Color32::TRANSPARENT
+        };
+        let stroke_c = if can_add {
+            crate::motion::lerp_color(t.border, t.accent, hover_t)
+        } else {
+            t.border.gamma_multiply(0.45)
+        };
+        let stroke_w = if can_add {
+            crate::motion::lerp_f32(1.0, 1.2, hover_t)
+        } else {
+            1.0
+        };
+        let icon_c = if can_add {
+            crate::motion::lerp_color(t.text, t.accent, hover_t)
+        } else {
+            t.text_muted.gamma_multiply(0.45)
+        };
+        p.rect(
+            rect,
+            CornerRadius::same(radius),
+            fill,
+            Stroke::new(stroke_w, stroke_c),
+            StrokeKind::Inside,
+        );
+        let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+        paint_icon(p, icon_rect, Icon::Plus, icon_c);
+    }
+    let tip = if can_add {
+        format!(
+            "Save current {} settings as a new preset ({total_count}/{MAX_CUSTOM_PRESETS})",
+            kind.label()
+        )
+    } else {
+        format!(
+            "Preset limit reached ({MAX_CUSTOM_PRESETS}/{MAX_CUSTOM_PRESETS}) — delete a preset to add another"
+        )
+    };
+    let resp = if can_add {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    resp.on_hover_text(tip)
+}
+
+fn draw_preset_dock_delete_button(
+    ui: &mut egui::Ui,
+    selected_preset_name: Option<&str>,
+    t: &Tokens,
+) -> egui::Response {
+    let enabled = selected_preset_name.is_some();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE), sense);
+    let hover_t = if enabled {
+        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered())
+    } else {
+        0.0
+    };
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let fill = if enabled {
+            crate::motion::lerp_color(Color32::TRANSPARENT, t.danger_bg, hover_t)
+        } else {
+            Color32::TRANSPARENT
+        };
+        let stroke_c = if enabled {
+            crate::motion::lerp_color(t.border, t.danger_border, hover_t)
+        } else {
+            t.border.gamma_multiply(0.45)
+        };
+        let icon_c = if enabled {
+            t.danger_fg
+        } else {
+            t.text_muted.gamma_multiply(0.45)
+        };
+        p.rect(
+            rect,
+            CornerRadius::same(COLOR_DOCK_INNER_CORNER_RADIUS),
+            fill,
+            Stroke::new(1.0, stroke_c),
+            StrokeKind::Inside,
+        );
+        let icon_rect =
+            egui::Rect::from_center_size(rect.center(), Vec2::splat(PRESET_DOCK_DELETE_ICON_SIZE));
+        paint_icon(p, icon_rect, Icon::Trash, icon_c);
+    }
+    let tip = match selected_preset_name {
+        Some(name) => format!("Delete selected preset ({name})"),
+        None => "Delete preset — select a preset first".to_string(),
+    };
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    resp.on_hover_text(tip)
+}
+
+fn draw_preset_dock_column(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    kind: PenKind,
+    col_w: f32,
+    body_h: f32,
+    t: &Tokens,
+) {
+    let total_count = app.session.prefs.custom_presets.len();
+    let can_add = total_count < MAX_CUSTOM_PRESETS;
+    let tool_presets: Vec<CustomPenPreset> = app
+        .session
+        .prefs
+        .custom_presets
+        .iter()
+        .filter(|p| p.settings.kind == kind)
+        .cloned()
+        .collect();
+    let active_pen = app.session.pen(kind).sanitized();
+    let selected_id = app.session.active_custom_preset(kind).map(str::to_string);
+    let selected_name = selected_id
+        .as_deref()
+        .and_then(|id| tool_presets.iter().find(|p| p.id == id))
+        .map(|p| p.name.clone());
+
+    let (eff_contrast, eff_paper) = crate::effective_doc_ink_context(app);
+    let theme = app.session.prefs.theme;
+    let want_scroll_bottom = app.view.color_dock.scroll_presets_to_bottom == Some(kind);
+
+    let footer_h = COLOR_DOCK_DIVIDER_H + COLOR_DOCK_ITEM_GAP + COLOR_DOCK_PALETTE_BTN_SIZE;
+    let top_h = (body_h - footer_h - COLOR_DOCK_ITEM_GAP).max(PRESET_DOCK_ADD_BTN_SIZE);
+    let scroll_max_h = (top_h - PRESET_DOCK_ADD_BTN_SIZE - PRESET_DOCK_ITEM_GAP).max(0.0);
+
+    let mut action: Option<PresetDockAction> = None;
+    let mut scrolled_to_bottom = false;
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(col_w, top_h),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(Vec2::new(col_w, top_h));
+            ui.set_max_size(Vec2::new(col_w, top_h));
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, PRESET_DOCK_ITEM_GAP);
+
+            if !tool_presets.is_empty() && scroll_max_h > 0.0 {
+                ui.scope(|ui| {
+                    let mut scroll_style = egui::style::ScrollStyle::floating();
+                    scroll_style.bar_width = 4.0;
+                    scroll_style.bar_inner_margin = 1.0;
+                    scroll_style.bar_outer_margin = 0.0;
+                    ui.spacing_mut().scroll = scroll_style;
+
+                    egui::ScrollArea::vertical()
+                        .id_salt(("papercraft_dock_presets_scroll", kind))
+                        .min_scrolled_height(0.0)
+                        .max_height(scroll_max_h)
+                        .auto_shrink([false, true])
+                        .scroll_source(egui::scroll_area::ScrollSource::ALL)
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
+                        .show(ui, |ui| {
+                            ui.set_width(col_w);
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing =
+                                    Vec2::new(0.0, PRESET_DOCK_ITEM_GAP);
+                                let last_idx = tool_presets.len().saturating_sub(1);
+                                for (idx, preset) in tool_presets.iter().enumerate() {
+                                    let disp_color = eff_paper.resolve_ink_color(
+                                        theme,
+                                        eff_contrast,
+                                        preset.settings.color,
+                                        matches!(preset.settings.kind, PenKind::Highlighter),
+                                    );
+                                    let is_selected = selected_id.as_deref() == Some(&preset.id);
+                                    let modified = is_selected && !preset.matches_pen(&active_pen);
+                                    let resp = draw_preset_dock_tile(
+                                        ui,
+                                        preset,
+                                        is_selected,
+                                        modified,
+                                        disp_color,
+                                        t,
+                                    );
+                                    if resp.clicked() && action.is_none() {
+                                        action = Some(PresetDockAction::Apply(preset.id.clone()));
+                                    }
+                                    if want_scroll_bottom && idx == last_idx {
+                                        ui.scroll_to_rect(resp.rect, Some(egui::Align::BOTTOM));
+                                        scrolled_to_bottom = true;
+                                    }
+                                }
+                            });
+                        });
+                });
+            }
+
+            if draw_preset_dock_add_button(ui, kind, total_count, can_add, t).clicked()
+                && action.is_none()
+            {
+                action = Some(PresetDockAction::SaveNew);
+            }
+        },
+    );
+
+    draw_color_dock_divider(ui, col_w, t);
+    if draw_preset_dock_delete_button(ui, selected_name.as_deref(), t).clicked()
+        && let Some(id) = selected_id.as_ref()
+        && action.is_none()
+    {
+        action = Some(PresetDockAction::Delete(id.clone()));
+    }
+
+    if scrolled_to_bottom || (want_scroll_bottom && tool_presets.is_empty()) {
+        app.view.color_dock.scroll_presets_to_bottom = None;
+    }
+
+    if let Some(act) = action {
+        match act {
+            PresetDockAction::Apply(id) => {
+                if app
+                    .session
+                    .execute("preset.applyCustom", &json!({ "id": id }))
+                    .is_ok()
+                {
+                    app.view.color_dock.selected_wildcard = None;
+                    let target = PaletteTarget::for_pen(kind);
+                    let applied_color = app.session.pen(kind).color;
+                    if app.view.color_picker.open && app.view.color_picker.target == target {
+                        if app.view.color_picker.is_wildcard_mode() {
+                            app.view.color_picker.sync_from_color(applied_color);
+                        } else {
+                            crate::color_picker::commit_palette_name_draft(app);
+                            app.view.color_picker.close();
+                        }
+                    }
+                }
+            }
+            PresetDockAction::SaveNew => {
+                let pen = app.session.pen(kind).sanitized();
+                let name = format!(
+                    "{} · {}",
+                    pen.kind.short_label(),
+                    format_preset_pt_size(pen.size)
+                );
+                if app
+                    .session
+                    .execute(
+                        "preset.save",
+                        &json!({
+                            "name": name,
+                            "settings": pen,
+                            "include_color": true,
+                            "apply_now": true,
+                        }),
+                    )
+                    .is_ok()
+                {
+                    app.view.color_dock.scroll_presets_to_bottom = Some(kind);
+                }
+            }
+            PresetDockAction::Delete(id) => {
+                let _ = app.session.execute("preset.delete", &json!({ "id": id }));
+            }
+        }
+    }
 }
 
 fn push_selected_stroke_controls(
@@ -3950,46 +4424,6 @@ fn push_pen_quick_bar(
                 app.view.smoothing_popover_open = !app.view.smoothing_popover_open;
                 app.view.smoothing_popover_anchor = Some(resp.rect);
                 app.view.snap_popover_open = false;
-                app.view.close_presets_popover();
-                app.view.elements_popover_open = false;
-                app.view.color_picker.close();
-            }
-        });
-
-        let active_preset = app
-            .session
-            .prefs
-            .custom_presets
-            .iter()
-            .find(|p| p.matches_pen(&pen));
-        let presets_open = app.view.presets_popover_open;
-        let presets_active = presets_open || active_preset.is_some();
-        let presets_tip = if let Some(preset) = active_preset {
-            format!(
-                "Custom presets — active: {}\nSave and switch reusable tool, color, thickness, and smoothing combos.",
-                preset.name
-            )
-        } else {
-            "Custom presets — save and switch reusable tool, color, thickness, and smoothing combos."
-                .to_string()
-        };
-        let presets_w = tray_icon_button_width(ui, "Presets");
-        flow.divider();
-        flow.push(presets_w, move |app, ui, t| {
-            let resp = tray_icon_button(ui, Icon::Preset, Some("Presets"), presets_active, true, t)
-                .on_hover_text(presets_tip);
-            if app.view.presets_popover_open {
-                app.view.presets_popover_anchor = Some(resp.rect);
-            }
-            if resp.clicked() {
-                if app.view.presets_popover_open {
-                    app.view.close_presets_popover();
-                } else {
-                    app.view.presets_popover_open = true;
-                    app.view.presets_popover_anchor = Some(resp.rect);
-                }
-                app.view.smoothing_popover_open = false;
-                app.view.snap_popover_open = false;
                 app.view.elements_popover_open = false;
                 app.view.color_picker.close();
             }
@@ -4617,7 +5051,6 @@ fn push_snap_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFl
             app.view.snap_popover_open = !app.view.snap_popover_open;
             app.view.snap_popover_anchor = Some(resp.rect);
             app.view.smoothing_popover_open = false;
-            app.view.close_presets_popover();
             app.view.elements_popover_open = false;
             app.view.color_picker.close();
         }
@@ -4909,6 +5342,10 @@ fn show_color_dock_in_rect(
     }
 
     let palette_spec = palette_dock_spec(app, &display_mode);
+    let preset_pen_kind = match display_mode {
+        ColorDockMode::Pen(kind) => Some(kind),
+        _ => None,
+    };
     let (swatch_count, has_wildcard, has_palette_btn, has_shape_channels) = match &palette_spec {
         Some(spec) => (
             app.session.prefs.palette(spec.target).len(),
@@ -4928,6 +5365,7 @@ fn show_color_dock_in_rect(
         has_wildcard,
         has_palette_btn,
         has_shape_channels,
+        preset_pen_kind.is_some(),
         max_frame_h,
     );
 
@@ -5067,7 +5505,47 @@ fn show_color_dock_in_rect(
                                 &t,
                             );
                             draw_color_dock_divider(ui, layout.inner_w, &t);
-                            if let Some(spec) = palette_spec.as_ref() {
+                            if let (Some(spec), Some(pen_kind)) =
+                                (palette_spec.as_ref(), preset_pen_kind)
+                            {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                    let left_resp = ui.allocate_ui_with_layout(
+                                        Vec2::new(layout.color_inner_w, 0.0),
+                                        egui::Layout::top_down(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_width(layout.color_inner_w);
+                                            ui.spacing_mut().item_spacing =
+                                                Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                                            draw_palette_dock_controls(app, ui, &layout, spec, &t);
+                                        },
+                                    );
+                                    let body_h = left_resp
+                                        .response
+                                        .rect
+                                        .height()
+                                        .max(COLOR_DOCK_PALETTE_BTN_SIZE);
+                                    draw_color_dock_vertical_divider(ui, body_h, &t);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(layout.preset_col_w, body_h),
+                                        egui::Layout::top_down(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_min_size(Vec2::new(layout.preset_col_w, body_h));
+                                            ui.set_max_size(Vec2::new(layout.preset_col_w, body_h));
+                                            ui.spacing_mut().item_spacing =
+                                                Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                                            draw_preset_dock_column(
+                                                app,
+                                                ui,
+                                                pen_kind,
+                                                layout.preset_col_w,
+                                                body_h,
+                                                &t,
+                                            );
+                                        },
+                                    );
+                                });
+                            } else if let Some(spec) = palette_spec.as_ref() {
                                 draw_palette_dock_controls(app, ui, &layout, spec, &t);
                             } else {
                                 draw_laser_dock_controls(app, ui, &layout, &t);
@@ -6066,635 +6544,6 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         let in_anchor = anchor.is_some_and(|r| r.contains(pos));
         if !in_popover && !in_anchor {
             app.view.snap_popover_open = false;
-        }
-    }
-}
-
-enum PresetPopoverAction {
-    StartNew,
-    Apply(String),
-    Edit(String),
-    Delete(String),
-    SubmitEditor,
-    CancelEditor,
-}
-
-fn preset_pill_button(
-    ui: &mut egui::Ui,
-    label: &str,
-    primary: bool,
-    active: bool,
-    t: &Tokens,
-) -> egui::Response {
-    let (fill, fg, border) = if primary {
-        (t.accent, t.on_accent, t.accent)
-    } else if active {
-        (t.accent_soft, t.accent, t.accent)
-    } else {
-        (t.field_bg, t.text, t.border)
-    };
-    ui.add(
-        egui::Button::new(egui::RichText::new(label).size(11.5).strong().color(fg))
-            .fill(fill)
-            .stroke(Stroke::new(1.0, border))
-            .corner_radius(CornerRadius::same(7)),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn draw_preset_color_dot(
-    ui: &egui::Ui,
-    center: egui::Pos2,
-    radius: f32,
-    include_color: bool,
-    display_color: Color,
-    t: &Tokens,
-) {
-    let p = ui.painter();
-    if include_color {
-        let clean = display_color.sanitized();
-        if clean.a < 0.99 {
-            paint_checkerboard_circle(p, center, radius, t);
-        }
-        p.circle_filled(center, radius, to_color32(clean));
-        p.circle_stroke(center, radius, Stroke::new(1.0, t.border));
-    } else {
-        p.circle_stroke(center, radius - 0.5, Stroke::new(1.3, t.text_muted));
-    }
-}
-
-fn draw_presets_popover_header(
-    ui: &mut egui::Ui,
-    count: usize,
-    editor_open: bool,
-    can_add: bool,
-    t: &Tokens,
-) -> Option<PresetPopoverAction> {
-    let mut action = None;
-    ui.horizontal(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Preset, t.accent);
-        ui.label(
-            egui::RichText::new("Custom Presets")
-                .size(13.0)
-                .strong()
-                .color(t.text),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if can_add
-                && preset_pill_button(ui, "+ Save", false, editor_open, t)
-                    .on_hover_text(
-                        "Save your current tool, color, thickness, and smoothing as a preset",
-                    )
-                    .clicked()
-            {
-                action = Some(PresetPopoverAction::StartNew);
-            }
-            egui::Frame::new()
-                .fill(t.field_bg)
-                .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(5))
-                .inner_margin(egui::Margin::symmetric(7, 2))
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("{count}/{MAX_CUSTOM_PRESETS}"))
-                            .size(11.0)
-                            .strong()
-                            .monospace()
-                            .color(t.text_muted),
-                    );
-                });
-        });
-    });
-    action
-}
-
-fn draw_preset_preview_chip(
-    ui: &mut egui::Ui,
-    settings: &papercraft_doc::PenSettings,
-    include_color: bool,
-    display_color: Color,
-    t: &Tokens,
-) {
-    let clean = settings.sanitized();
-    let smooth_label = smoothing_value_label(clean.smoothing.effective_strength());
-    let summary = format!(
-        "{} · {:.1} pt · Smooth {smooth_label}",
-        clean.kind.short_label(),
-        clean.size
-    );
-    egui::Frame::new()
-        .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                paint_icon(ui.painter(), ir, pen_icon(clean.kind), t.accent);
-                let (dr, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                draw_preset_color_dot(ui, dr.center(), 4.5, include_color, display_color, t);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(summary).size(11.5).color(t.text))
-                        .truncate(),
-                );
-            });
-        });
-}
-
-fn draw_preset_composer(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    kind: PenKind,
-    editing_target: Option<&CustomPenPreset>,
-    t: &Tokens,
-) -> Option<PresetPopoverAction> {
-    let mut action = None;
-    let active_pen = app.session.pen(kind).sanitized();
-    let is_editing = editing_target.is_some();
-    let preview_pen = match editing_target {
-        Some(existing) if !app.view.preset_capture_active_draft => existing.settings.sanitized(),
-        _ => active_pen,
-    };
-    let (eff_contrast, eff_paper) = crate::effective_doc_ink_context(app);
-    let preview_color = eff_paper.resolve_ink_color(
-        app.session.prefs.theme,
-        eff_contrast,
-        preview_pen.color,
-        matches!(preview_pen.kind, PenKind::Highlighter),
-    );
-
-    egui::Frame::new()
-        .fill(t.field_bg)
-        .stroke(Stroke::new(1.0, t.accent))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            draw_preset_preview_chip(
-                ui,
-                &preview_pen,
-                app.view.preset_include_color_draft,
-                preview_color,
-                t,
-            );
-            ui.add_space(6.0);
-            let name_resp = ui.add(
-                egui::TextEdit::singleline(&mut app.view.preset_name_draft)
-                    .id_source("toolbar_preset_name_input")
-                    .char_limit(32)
-                    .desired_width(ui.available_width())
-                    .hint_text("Preset name..."),
-            );
-            if name_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                action = Some(PresetPopoverAction::SubmitEditor);
-            }
-            ui.add_space(6.0);
-            toggle_switch_row(
-                ui,
-                "preset_include_color_switch",
-                "Include color",
-                "Restore the saved color when applying this preset, or turn off to keep your active ink color.",
-                &mut app.view.preset_include_color_draft,
-                t,
-            );
-            if is_editing {
-                ui.add_space(4.0);
-                toggle_switch_row(
-                    ui,
-                    "preset_capture_active_switch",
-                    "Update with active pen",
-                    "Replace the saved tool, color, thickness, and smoothing with your current pen settings.",
-                    &mut app.view.preset_capture_active_draft,
-                    t,
-                );
-            }
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let save_label = if is_editing { "Update" } else { "Save" };
-                if preset_pill_button(ui, save_label, true, false, t).clicked() {
-                    action = Some(PresetPopoverAction::SubmitEditor);
-                }
-                if preset_pill_button(ui, "Cancel", false, false, t).clicked() {
-                    action = Some(PresetPopoverAction::CancelEditor);
-                }
-            });
-        });
-    action
-}
-
-fn draw_preset_delete_button(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
-    let fill = crate::motion::lerp_color(Color32::TRANSPARENT, t.danger_bg, hov);
-    let border = crate::motion::lerp_color(Color32::TRANSPARENT, t.danger_border, hov);
-    let fg = crate::motion::lerp_color(t.text_muted, t.danger_fg, hov);
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        if hov > 0.01 {
-            p.rect_filled(rect, CornerRadius::same(6), fill);
-            p.rect_stroke(
-                rect,
-                CornerRadius::same(6),
-                Stroke::new(1.0, border),
-                StrokeKind::Inside,
-            );
-        }
-        let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(13.0));
-        paint_icon(p, icon_rect, Icon::Trash, fg);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Delete preset")
-}
-
-fn paint_preset_row_info(
-    ui: &mut egui::Ui,
-    info_rect: egui::Rect,
-    preset: &CustomPenPreset,
-    is_active: bool,
-    display_color: Color,
-    t: &Tokens,
-) {
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(info_rect.left() + 9.0, info_rect.center().y),
-        Vec2::splat(16.0),
-    );
-    let icon_color = if is_active { t.accent } else { t.text };
-    paint_icon(
-        ui.painter(),
-        icon_rect,
-        pen_icon(preset.settings.kind),
-        icon_color,
-    );
-
-    let dot_center = egui::pos2(info_rect.left() + 27.0, info_rect.center().y);
-    draw_preset_color_dot(ui, dot_center, 5.0, preset.include_color, display_color, t);
-
-    let text_rect = egui::Rect::from_min_max(
-        egui::pos2(info_rect.left() + 39.0, info_rect.top()),
-        info_rect.max,
-    );
-    let smooth_label = smoothing_value_label(preset.settings.smoothing.effective_strength());
-    let color_note = if preset.include_color {
-        ""
-    } else {
-        " · Active color"
-    };
-    let subtitle = format!(
-        "{} · {:.1} pt · Smooth {smooth_label}{color_note}",
-        preset.settings.kind.short_label(),
-        preset.settings.size
-    );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(&preset.name)
-                    .size(12.5)
-                    .strong()
-                    .color(if is_active { t.accent } else { t.text }),
-            )
-            .truncate(),
-        );
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(subtitle)
-                    .size(11.0)
-                    .color(t.text_muted),
-            )
-            .truncate(),
-        );
-    });
-}
-
-fn draw_preset_row(
-    ui: &mut egui::Ui,
-    preset: &CustomPenPreset,
-    is_active: bool,
-    display_color: Color,
-    t: &Tokens,
-) -> Option<PresetPopoverAction> {
-    let mut action = None;
-    let fill = if is_active { t.accent_soft } else { t.field_bg };
-    let border = if is_active { t.accent } else { t.border };
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            let avail_w = ui.available_width();
-            let actions_w = 48.0_f32;
-            let info_w = (avail_w - actions_w - ui.spacing().item_spacing.x).max(110.0);
-            ui.horizontal(|ui| {
-                let (info_rect, apply_resp) =
-                    ui.allocate_exact_size(Vec2::new(info_w, 34.0), Sense::click());
-                if ui.is_rect_visible(info_rect) {
-                    paint_preset_row_info(ui, info_rect, preset, is_active, display_color, t);
-                }
-                let apply_tip = format!(
-                    "Apply \"{}\" ({} · {:.1} pt · Smooth {})",
-                    preset.name,
-                    preset.settings.kind.label(),
-                    preset.settings.size,
-                    smoothing_value_label(preset.settings.smoothing.effective_strength())
-                );
-                if apply_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(apply_tip)
-                    .clicked()
-                {
-                    action = Some(PresetPopoverAction::Apply(preset.id.clone()));
-                }
-
-                let edit_spec = SquareButtonSpec {
-                    size: 22.0,
-                    icon_dim: 13.0,
-                    corner_radius: 6,
-                };
-                if sized_icon_button(ui, Icon::Edit, edit_spec, false, true, t)
-                    .on_hover_text("Rename or update preset")
-                    .clicked()
-                {
-                    action = Some(PresetPopoverAction::Edit(preset.id.clone()));
-                }
-                if draw_preset_delete_button(ui, t).clicked() {
-                    action = Some(PresetPopoverAction::Delete(preset.id.clone()));
-                }
-            });
-        });
-    action
-}
-
-fn draw_preset_list(
-    app: &PaperCraftApp,
-    ui: &mut egui::Ui,
-    active_pen: &papercraft_doc::PenSettings,
-    presets: &[CustomPenPreset],
-    t: &Tokens,
-) -> Option<PresetPopoverAction> {
-    if presets.is_empty() {
-        egui::Frame::new()
-            .fill(t.field_bg)
-            .stroke(Stroke::new(1.0, t.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(
-                            "No custom presets yet. Click + Save to store your current tool, color, thickness, and smoothing.",
-                        )
-                        .size(11.5)
-                        .color(t.text_muted),
-                    )
-                    .wrap(),
-                );
-            });
-        return None;
-    }
-
-    let (eff_contrast, eff_paper) = crate::effective_doc_ink_context(app);
-    let theme = app.session.prefs.theme;
-    let mut action = None;
-    egui::ScrollArea::vertical()
-        .id_salt("papercraft_presets_popover_scroll")
-        .max_height(240.0)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
-            for preset in presets {
-                let disp_color = eff_paper.resolve_ink_color(
-                    theme,
-                    eff_contrast,
-                    preset.settings.color,
-                    matches!(preset.settings.kind, PenKind::Highlighter),
-                );
-                if let Some(next_action) =
-                    draw_preset_row(ui, preset, preset.matches_pen(active_pen), disp_color, t)
-                    && action.is_none()
-                {
-                    action = Some(next_action);
-                }
-            }
-        });
-    action
-}
-
-fn apply_preset_popover_action(
-    app: &mut PaperCraftApp,
-    kind: PenKind,
-    action: PresetPopoverAction,
-) {
-    match action {
-        PresetPopoverAction::StartNew => {
-            if app.view.preset_editor_open && app.view.preset_editing_id.is_none() {
-                app.view.preset_editor_open = false;
-            } else {
-                let active_pen = app.session.pen(kind);
-                app.view.preset_editor_open = true;
-                app.view.preset_editing_id = None;
-                app.view.preset_name_draft = format!(
-                    "{} · {:.1} pt",
-                    active_pen.kind.short_label(),
-                    active_pen.size
-                );
-                app.view.preset_include_color_draft = true;
-                app.view.preset_capture_active_draft = true;
-            }
-        }
-        PresetPopoverAction::Edit(id) => {
-            if let Some(preset) = app
-                .session
-                .prefs
-                .custom_presets
-                .iter()
-                .find(|p| p.id == id)
-                .cloned()
-            {
-                app.view.preset_editor_open = true;
-                app.view.preset_editing_id = Some(preset.id);
-                app.view.preset_name_draft = preset.name;
-                app.view.preset_include_color_draft = preset.include_color;
-                app.view.preset_capture_active_draft = false;
-            }
-        }
-        PresetPopoverAction::CancelEditor => {
-            app.view.preset_editor_open = false;
-            app.view.preset_editing_id = None;
-        }
-        PresetPopoverAction::SubmitEditor => {
-            let trimmed = app.view.preset_name_draft.trim();
-            let active_pen = app.session.pen(kind).sanitized();
-            let fallback_name = format!(
-                "{} · {:.1} pt",
-                active_pen.kind.short_label(),
-                active_pen.size
-            );
-            let name = if trimmed.is_empty() {
-                &fallback_name
-            } else {
-                trimmed
-            };
-            let include_color = app.view.preset_include_color_draft;
-            let payload = match app.view.preset_editing_id.as_deref() {
-                Some(id) if app.view.preset_capture_active_draft => json!({
-                    "id": id,
-                    "name": name,
-                    "settings": active_pen,
-                    "include_color": include_color,
-                }),
-                Some(id) => json!({
-                    "id": id,
-                    "name": name,
-                    "include_color": include_color,
-                }),
-                None => json!({
-                    "name": name,
-                    "settings": active_pen,
-                    "include_color": include_color,
-                }),
-            };
-            if app.session.execute("preset.save", &payload).is_ok() {
-                app.view.preset_editor_open = false;
-                app.view.preset_editing_id = None;
-            }
-        }
-        PresetPopoverAction::Apply(id) => {
-            let _ = app
-                .session
-                .execute("preset.applyCustom", &json!({ "id": id }));
-        }
-        PresetPopoverAction::Delete(id) => {
-            if app.view.preset_editing_id.as_deref() == Some(id.as_str()) {
-                app.view.preset_editor_open = false;
-                app.view.preset_editing_id = None;
-            }
-            let _ = app.session.execute("preset.delete", &json!({ "id": id }));
-        }
-    }
-}
-
-/// Renders the floating Custom Presets popover anchored to the pen context tray's `Presets` button.
-pub(crate) fn show_presets_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
-    if app.session.is_read_only() || !app.view.presets_popover_open {
-        app.view.close_presets_popover();
-        return;
-    }
-    let ToolKind::Pen(kind) = app.session.active_tool else {
-        app.view.close_presets_popover();
-        return;
-    };
-    if app.view.shape_insert_mode || app.view.text_insert_mode || app.view.text_editing {
-        app.view.close_presets_popover();
-        return;
-    }
-    let ctx = ui.ctx().clone();
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.view.close_presets_popover();
-        return;
-    }
-
-    let t = Tokens::for_prefs(&app.session.prefs);
-    let presets = app.session.prefs.custom_presets.clone();
-    let active_pen = app.session.pen(kind).sanitized();
-    let editing_target = app
-        .view
-        .preset_editing_id
-        .as_deref()
-        .and_then(|id| presets.iter().find(|p| p.id == id))
-        .cloned();
-    let can_add = presets.len() < MAX_CUSTOM_PRESETS || editing_target.is_some();
-
-    let viewport = ctx.content_rect();
-    let pop_w = 304.0_f32;
-    let anchor = app.view.presets_popover_anchor;
-    let pop_x = anchor
-        .map_or(viewport.center().x - pop_w * 0.5, |r| {
-            r.center().x - pop_w * 0.5
-        })
-        .clamp(8.0, (viewport.right() - pop_w - 8.0).max(8.0));
-    let pop_y = anchor
-        .map_or(92.0, |r| r.bottom() + 6.0)
-        .clamp(8.0, (viewport.bottom() - 220.0).max(8.0));
-
-    let mut action: Option<PresetPopoverAction> = None;
-    let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_presets_popover"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(egui::pos2(pop_x, pop_y))
-        .default_size(Vec2::new(pop_w, 200.0))
-        .constrain_to(viewport.shrink(6.0))
-        .fade_in(false)
-        .show(&ctx, |ui| {
-            egui::Frame::new()
-                .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(10))
-                .shadow(egui::Shadow {
-                    offset: [0, 6],
-                    blur: 18,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 110 } else { 32 }),
-                })
-                .inner_margin(egui::Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(pop_w - 24.0);
-                    action = draw_presets_popover_header(
-                        ui,
-                        presets.len(),
-                        app.view.preset_editor_open,
-                        can_add,
-                        &t,
-                    );
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                "Save reusable combinations of tool, color, thickness, and smoothing for one-click switching.",
-                            )
-                            .size(11.0)
-                            .color(t.text_muted),
-                        )
-                        .wrap(),
-                    );
-                    if app.view.preset_editor_open {
-                        ui.add_space(8.0);
-                        if let Some(next_action) = draw_preset_composer(
-                            app,
-                            ui,
-                            kind,
-                            editing_target.as_ref(),
-                            &t,
-                        ) {
-                            action = Some(next_action);
-                        }
-                    }
-                    ui.add_space(8.0);
-                    if let Some(next_action) = draw_preset_list(app, ui, &active_pen, &presets, &t)
-                        && action.is_none()
-                    {
-                        action = Some(next_action);
-                    }
-                });
-        });
-
-    if let Some(act) = action {
-        apply_preset_popover_action(app, kind, act);
-    }
-
-    let pressed_pos = ctx.input(|i| {
-        if i.pointer.any_pressed() {
-            i.pointer.interact_pos()
-        } else {
-            None
-        }
-    });
-    if let Some(pos) = pressed_pos {
-        let in_popover = area_resp.response.rect.contains(pos);
-        let in_anchor = anchor.is_some_and(|r| r.contains(pos));
-        if !in_popover && !in_anchor {
-            app.view.close_presets_popover();
         }
     }
 }
@@ -8468,13 +8317,13 @@ mod tests {
         let top_tray = find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("pen top tray");
         assert!(
             top_tray.width() <= 440.0 && (48.0..=54.0).contains(&top_tray.height()),
-            "pen top tray should only hold thickness dots + horizontal slider + smoothing pill + presets pill (no swatches), got {top_tray:?}"
+            "pen top tray should only hold thickness dots + horizontal slider + smoothing pill (no swatches or presets pill), got {top_tray:?}"
         );
         let dock_rect = app.view.color_dock.last_rect;
-        assert!(dock_rect.is_positive(), "pen mode must show color dock");
+        assert!(dock_rect.is_positive(), "pen mode must show floating dock");
         assert!(
-            dock_rect.height() > dock_rect.width() && (48.0..=54.0).contains(&dock_rect.width()),
-            "color dock should be a slim proportional vertical capsule, got {dock_rect:?}"
+            dock_rect.height() > dock_rect.width() && (104.0..=118.0).contains(&dock_rect.width()),
+            "pen floating dock should expand horizontally for colors + presets without changing height, got {dock_rect:?}"
         );
         assert!(
             (dock_rect.left() - COLOR_DOCK_OUTER_MARGIN).abs() <= 2.0,
@@ -8713,7 +8562,7 @@ mod tests {
         // Click a swatch inside the moved dock -> changes pen color without drawing on canvas.
         let initial_pen_color = app.session.pen(PenKind::FountainPen).color;
         let fourth_swatch_pos = egui::pos2(
-            settled_rect.center().x,
+            settled_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_SWATCH_SIZE.x * 0.5,
             settled_rect.top()
                 + COLOR_DOCK_INNER_MARGIN_Y
                 + COLOR_DOCK_GRIP_SIZE.y
@@ -8823,7 +8672,7 @@ mod tests {
 
         let dock_rect = app.view.color_dock.last_rect;
         let palette_btn_pos = egui::pos2(
-            dock_rect.center().x,
+            dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
             dock_rect.bottom() - COLOR_DOCK_INNER_MARGIN_Y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
         );
         for pressed in [true, false] {
@@ -9112,7 +8961,7 @@ mod tests {
 
         // Click the pinned wildcard dot at the top of the dock (right below grip + divider).
         let wildcard_pos = egui::pos2(
-            initial_dock_rect.center().x,
+            initial_dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_WILDCARD_SIZE.x * 0.5,
             initial_dock_rect.top()
                 + COLOR_DOCK_INNER_MARGIN_Y
                 + COLOR_DOCK_GRIP_SIZE.y
@@ -9152,7 +9001,7 @@ mod tests {
 
         // Click the first Classic palette swatch right below the wildcard divider to switch back.
         let first_swatch_pos = egui::pos2(
-            initial_dock_rect.center().x,
+            initial_dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_SWATCH_SIZE.x * 0.5,
             initial_dock_rect.top()
                 + COLOR_DOCK_INNER_MARGIN_Y
                 + COLOR_DOCK_GRIP_SIZE.y
@@ -9227,7 +9076,7 @@ mod tests {
         }
         let hl_dock = app.view.color_dock.last_rect;
         let hl_wildcard_pos = egui::pos2(
-            hl_dock.center().x,
+            hl_dock.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_WILDCARD_SIZE.x * 0.5,
             hl_dock.top()
                 + COLOR_DOCK_INNER_MARGIN_Y
                 + COLOR_DOCK_GRIP_SIZE.y
@@ -10460,7 +10309,7 @@ mod tests {
         let pen_shapes = settle(&ctx, &mut app, &mut time);
         let pen_dock = app.view.color_dock.last_rect;
         let pen_wc_pos = egui::pos2(
-            pen_dock.center().x,
+            pen_dock.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_WILDCARD_SIZE.x * 0.5,
             pen_dock.top()
                 + COLOR_DOCK_INNER_MARGIN_Y
                 + COLOR_DOCK_GRIP_SIZE.y
@@ -10748,17 +10597,27 @@ mod tests {
         assert!(pop_text.contains("Snap & Alignment"));
         assert!(pop_text.contains("Hold Alt while dragging to bypass snapping."));
 
+        assert!(app.session.prefs.snap_to_grid);
+        assert!(app.session.prefs.snap_to_alignment_guides);
+        assert!(pop_text.contains("Grid + Guides"));
+
         let grid_pos =
             find_text(&pop_shapes, "Snap to Grid").expect("Snap to Grid switch in popover");
         click_at(&ctx, &mut app, &mut time, grid_pos);
-        assert!(app.session.prefs.snap_to_grid);
-        assert!(!app.session.prefs.snap_to_alignment_guides);
+        assert!(!app.session.prefs.snap_to_grid);
+        assert!(app.session.prefs.snap_to_alignment_guides);
 
         let pop_shapes2 = step_full(&ctx, &mut app, &mut time, Vec::new());
         let align_pos = find_text(&pop_shapes2, "Alignment Guides")
             .expect("Alignment Guides switch in popover");
         click_at(&ctx, &mut app, &mut time, align_pos);
-        assert!(app.session.prefs.snap_to_alignment_guides);
+        assert!(!app.session.prefs.snap_to_alignment_guides);
+
+        let pop_shapes3 = step_full(&ctx, &mut app, &mut time, Vec::new());
+        let grid_pos2 =
+            find_text(&pop_shapes3, "Snap to Grid").expect("Snap to Grid switch in popover");
+        click_at(&ctx, &mut app, &mut time, grid_pos2);
+        assert!(app.session.prefs.snap_to_grid);
 
         // Also visible in ShapeInsert context tray.
         app.view.snap_popover_open = false;
@@ -10770,7 +10629,10 @@ mod tests {
         );
     }
 
-    fn find_popover_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+    fn find_popover_text(
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Option<egui::Pos2> {
         fn visit(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
             match shape {
                 egui::Shape::Text(t) if t.galley.text() == needle => {
@@ -10781,28 +10643,6 @@ mod tests {
             }
         }
         shapes.iter().find_map(|c| visit(&c.shape, needle))
-    }
-
-    fn collect_popover_text(shapes: &[egui::epaint::ClippedShape]) -> String {
-        let mut out = String::new();
-        fn visit(shape: &egui::Shape, buf: &mut String) {
-            match shape {
-                egui::Shape::Text(t) => {
-                    buf.push_str(t.galley.text());
-                    buf.push('\n');
-                }
-                egui::Shape::Vec(items) => {
-                    for s in items {
-                        visit(s, buf);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for c in shapes {
-            visit(&c.shape, &mut out);
-        }
-        out
     }
 
     fn step_toolbar_frames(
@@ -10851,34 +10691,79 @@ mod tests {
         last
     }
 
+    fn find_text_inside_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        container: egui::Rect,
+        needle: &str,
+    ) -> Option<egui::Pos2> {
+        fn visit(shape: &egui::Shape, container: egui::Rect, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => {
+                    let center = t.pos + t.galley.rect.center().to_vec2();
+                    container.contains(center).then_some(center)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, container, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| {
+            let visible = c.clip_rect.intersect(container);
+            visible
+                .is_positive()
+                .then(|| visit(&c.shape, visible, needle))
+                .flatten()
+        })
+    }
+
+    fn dock_preset_col_x(dock: egui::Rect) -> f32 {
+        dock.right() - COLOR_DOCK_INNER_MARGIN_X - PRESET_DOCK_COL_W * 0.5
+    }
+
+    fn dock_body_top_y(dock: egui::Rect) -> f32 {
+        dock.top()
+            + COLOR_DOCK_INNER_MARGIN_Y
+            + COLOR_DOCK_GRIP_SIZE.y
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+    }
+
+    fn dock_delete_btn_pos(dock: egui::Rect) -> egui::Pos2 {
+        egui::pos2(
+            dock_preset_col_x(dock),
+            dock.bottom() - COLOR_DOCK_INNER_MARGIN_Y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
+        )
+    }
+
     #[test]
-    fn pen_context_tray_presets_popover_saves_applies_renames_and_deletes_custom_preset() {
+    fn floating_dock_presets_column_saves_and_isolates_per_tool() {
         let mut app = PaperCraftApp::default();
         crate::open_notebook_in_editor(&mut app, 0);
         app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
         let ctx = egui::Context::default();
         let mut time = 0.0_f64;
 
-        // 1. Open Presets popover from the pen context tray -> shows empty state.
-        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
-        let presets_btn =
-            find_popover_text(&shapes, "Presets").expect("Presets pill in pen context tray");
-        click_toolbar_pos(&ctx, &mut app, &mut time, presets_btn);
-        assert!(app.view.presets_popover_open);
+        // Top context tray no longer renders a "Presets" pill; dock hosts presets on the right.
+        let initial_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        assert!(
+            find_popover_text(&initial_shapes, "Presets").is_none(),
+            "top context tray must not contain the old Presets pill"
+        );
+        assert!(app.view.color_dock.last_rect.is_positive());
 
-        let pop_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
-        let pop_texts = collect_popover_text(&pop_shapes);
-        assert!(pop_texts.contains("Custom Presets"));
-        assert!(pop_texts.contains("No custom presets yet"));
-
-        // 2. Configure BrushPen with #DC2626, 8.0 pt, 75% smoothing and save via composer.
+        // Configure BrushPen with #DC2626, 9.5 pt, 0.65 opacity, 75% smoothing and click "+" in dock.
         app.session
             .execute("tool.select", &json!({ "tool": "BrushPen" }))
             .unwrap();
         app.session
             .execute(
                 "pen.setSettings",
-                &json!({ "kind": "BrushPen", "color_hex": "#DC2626", "size": 8.0 }),
+                &json!({
+                    "kind": "BrushPen",
+                    "color_hex": "#DC2626",
+                    "size": 9.5,
+                    "opacity": 0.65,
+                }),
             )
             .unwrap();
         app.session
@@ -10891,62 +10776,315 @@ mod tests {
                 }),
             )
             .unwrap();
-
-        let brush_pop = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
-        let save_btn = find_popover_text(&brush_pop, "+ Save").expect("+ Save header button");
-        click_toolbar_pos(&ctx, &mut app, &mut time, save_btn);
-        assert!(app.view.preset_editor_open);
-
-        let composer_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
-        assert!(collect_popover_text(&composer_shapes).contains("Smooth 75%"));
-        let confirm_pos =
-            find_popover_text(&composer_shapes, "Save").expect("Save button in composer");
-        click_toolbar_pos(&ctx, &mut app, &mut time, confirm_pos);
-        assert!(!app.view.preset_editor_open);
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let brush_dock = app.view.color_dock.last_rect;
+        let add_pos_0 = egui::pos2(
+            dock_preset_col_x(brush_dock),
+            dock_body_top_y(brush_dock) + PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        );
+        click_toolbar_pos(&ctx, &mut app, &mut time, add_pos_0);
         assert_eq!(app.session.prefs.custom_presets.len(), 1);
-        let saved = &app.session.prefs.custom_presets[0];
-        assert_eq!(saved.settings.kind, PenKind::BrushPen);
-        assert_eq!(saved.settings.color.to_hex(), "#DC2626");
-        assert!((saved.settings.size - 8.0).abs() < 1e-4);
-        assert!((saved.settings.smoothing.effective_strength() - 0.75).abs() < 0.02);
-        assert!(saved.include_color);
+        let brush_preset_id = app.session.prefs.custom_presets[0].id.clone();
+        assert_eq!(
+            app.session.active_custom_preset(PenKind::BrushPen),
+            Some(brush_preset_id.as_str())
+        );
+        let saved_brush = &app.session.prefs.custom_presets[0];
+        assert_eq!(saved_brush.settings.kind, PenKind::BrushPen);
+        assert_eq!(saved_brush.settings.color.to_hex(), "#DC2626");
+        assert!((saved_brush.settings.size - 9.5).abs() < 1e-4);
+        assert!((saved_brush.settings.opacity - 0.65).abs() < 1e-4);
+        assert!((saved_brush.settings.smoothing.effective_strength() - 0.75).abs() < 0.02);
+        assert!(saved_brush.include_color);
 
-        // 3. Switch away to FountainPen with different color/size/smoothing, then click saved row.
+        let brush_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert!(
+            find_text_inside_rect(&brush_shapes, app.view.color_dock.last_rect, "9.5 pt").is_some(),
+            "saved BrushPen preset tile must render inside dock"
+        );
+
+        // Switch to FountainPen -> BrushPen preset is hidden; FountainPen shows only its own presets.
         app.session
             .execute("tool.select", &json!({ "tool": "FountainPen" }))
             .unwrap();
+        let fp_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let fp_dock = app.view.color_dock.last_rect;
+        assert!(
+            find_text_inside_rect(&fp_shapes, fp_dock, "9.5 pt").is_none(),
+            "BrushPen preset must not appear under FountainPen"
+        );
         app.session
             .execute(
                 "pen.setSettings",
-                &json!({ "kind": "BrushPen", "color_hex": "#1D4ED8", "size": 2.2 }),
+                &json!({ "kind": "FountainPen", "color_hex": "#16A34A", "size": 5.0 }),
             )
             .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        click_toolbar_pos(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                dock_preset_col_x(fp_dock),
+                dock_body_top_y(fp_dock) + PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+            ),
+        );
+        assert_eq!(app.session.prefs.custom_presets.len(), 2);
+
+        // Switch back to BrushPen -> BrushPen preset returns selected and visible.
         app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let back_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert_eq!(
+            app.session.active_custom_preset(PenKind::BrushPen),
+            Some(brush_preset_id.as_str())
+        );
+        assert!(
+            find_text_inside_rect(&back_shapes, app.view.color_dock.last_rect, "9.5 pt").is_some()
+        );
+    }
+
+    #[test]
+    fn floating_dock_presets_column_preserves_edits_and_deletes_selected_preset() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+
+        let mut brush_ps = papercraft_doc::PenSettings::brush_pen();
+        brush_ps.color = Color::from_rgba8(0xDC, 0x26, 0x26, 0xFF);
+        brush_ps.size = 9.5;
+        let brush_saved = app
+            .session
             .execute(
-                "pen.setSmoothing",
+                "preset.save",
                 &json!({
-                    "kind": "BrushPen",
-                    "preset": "ArithmeticBuffer10",
-                    "stabilizer_strength": 0.0,
+                    "name": "Brush · 9.5 pt",
+                    "settings": brush_ps,
+                    "include_color": true,
+                    "apply_now": true,
                 }),
             )
             .unwrap();
-        let saved_name = app.session.prefs.custom_presets[0].name.clone();
-        let list_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
-        let row_pos = find_popover_text(&list_shapes, &saved_name)
-            .expect("saved preset row in Presets popover");
-        click_toolbar_pos(&ctx, &mut app, &mut time, row_pos);
+        let brush_preset_id = brush_saved["id"].as_str().unwrap().to_string();
 
-        assert_eq!(app.session.active_tool, ToolKind::Pen(PenKind::BrushPen));
-        assert_eq!(app.session.active_pen().color.to_hex(), "#DC2626");
-        assert!((app.session.active_pen().size - 8.0).abs() < 1e-4);
-        assert!((app.session.active_pen().smoothing.effective_strength() - 0.75).abs() < 0.02);
-
-        // 4. Delete the saved preset cleanly via Delete action.
-        let id = app.session.prefs.custom_presets[0].id.clone();
-        app.session
-            .execute("preset.delete", &json!({ "id": id }))
+        let fp_saved = app
+            .session
+            .execute(
+                "preset.save",
+                &json!({
+                    "name": "FP · 5 pt",
+                    "settings": papercraft_doc::PenSettings::fountain_pen(),
+                    "include_color": true,
+                }),
+            )
             .unwrap();
-        assert!(app.session.prefs.custom_presets.is_empty());
+        let fp_preset_id = fp_saved["id"].as_str().unwrap().to_string();
+
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        let brush_dock = app.view.color_dock.last_rect;
+
+        // Change color via color dock swatch & change thickness via pen.setSettings.
+        let swatch_pos = egui::pos2(
+            brush_dock.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_SWATCH_SIZE.x * 0.5,
+            brush_dock.top()
+                + COLOR_DOCK_INNER_MARGIN_Y
+                + COLOR_DOCK_GRIP_SIZE.y
+                + COLOR_DOCK_DIVIDER_H * 2.0
+                + COLOR_DOCK_WILDCARD_SIZE.y
+                + COLOR_DOCK_ITEM_GAP * 4.0
+                + COLOR_DOCK_SWATCH_SIZE.y * 0.5,
+        );
+        click_toolbar_pos(&ctx, &mut app, &mut time, swatch_pos);
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "BrushPen", "size": 3.0 }),
+            )
+            .unwrap();
+        assert_ne!(app.session.active_pen().color.to_hex(), "#DC2626");
+        assert!((app.session.active_pen().size - 3.0).abs() < 1e-4);
+        assert_eq!(
+            app.session.active_custom_preset(PenKind::BrushPen),
+            Some(brush_preset_id.as_str()),
+            "editing color/thickness must keep the base preset selected"
+        );
+        let untouched = app
+            .session
+            .prefs
+            .custom_presets
+            .iter()
+            .find(|p| p.id == brush_preset_id)
+            .unwrap();
+        assert_eq!(untouched.settings.color.to_hex(), "#DC2626");
+        assert!((untouched.settings.size - 9.5).abs() < 1e-4);
+
+        // Clicking the selected preset tile restores its original saved attributes.
+        let after_edit_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let tile_label_pos =
+            find_text_inside_rect(&after_edit_shapes, app.view.color_dock.last_rect, "9.5 pt")
+                .expect("9.5 pt tile visible");
+        click_toolbar_pos(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(dock_preset_col_x(brush_dock), tile_label_pos.y - 8.0),
+        );
+        assert_eq!(app.session.active_pen().color.to_hex(), "#DC2626");
+        assert!((app.session.active_pen().size - 9.5).abs() < 1e-4);
+
+        // Clicking Delete removes the selected preset; clicking again with none selected is a safe no-op.
+        let del_pos = dock_delete_btn_pos(app.view.color_dock.last_rect);
+        click_toolbar_pos(&ctx, &mut app, &mut time, del_pos);
+        assert_eq!(app.session.active_custom_preset(PenKind::BrushPen), None);
+        assert_eq!(app.session.prefs.custom_presets.len(), 1);
+        assert_eq!(app.session.prefs.custom_presets[0].id, fp_preset_id);
+        let del_pos2 = dock_delete_btn_pos(app.view.color_dock.last_rect);
+        click_toolbar_pos(&ctx, &mut app, &mut time, del_pos2);
+        assert_eq!(app.session.prefs.custom_presets.len(), 1);
+    }
+
+    #[test]
+    fn floating_dock_presets_column_scrolls_without_growing_dock_height() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        let height_empty = app.view.color_dock.last_rect.height();
+        for i in 1..=10 {
+            let size = 1.0 + i as f32;
+            let mut ps = papercraft_doc::PenSettings::brush_pen();
+            ps.size = size;
+            ps.color = Color::from_rgba8(0x1D, 0x4E, 0xD8, 0xFF);
+            app.session
+                .execute(
+                    "preset.save",
+                    &json!({
+                        "name": format!("Brush · {:.0} pt", size),
+                        "settings": ps,
+                        "include_color": true,
+                    }),
+                )
+                .unwrap();
+        }
+        let scroll_shapes_top = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+        let height_many = app.view.color_dock.last_rect.height();
+        assert!(
+            (height_many - height_empty).abs() <= 1.0,
+            "dock height must remain constant with many presets: empty={height_empty}, many={height_many}"
+        );
+        let overflowing_dock = app.view.color_dock.last_rect;
+        assert!(
+            find_text_inside_rect(&scroll_shapes_top, overflowing_dock, "2 pt").is_some(),
+            "top preset must initially be visible"
+        );
+        assert!(
+            find_text_inside_rect(&scroll_shapes_top, overflowing_dock, "11 pt").is_none(),
+            "bottom preset must initially be clipped inside scroll area"
+        );
+
+        // Wheel scroll downward reveals the last preset.
+        let scroll_probe = egui::pos2(
+            dock_preset_col_x(overflowing_dock),
+            dock_body_top_y(overflowing_dock) + 50.0,
+        );
+        for _ in 0..8 {
+            time += 0.03;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(scroll_probe),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -60.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let scroll_shapes_wheel = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert!(
+            find_text_inside_rect(&scroll_shapes_wheel, overflowing_dock, "11 pt").is_some(),
+            "mouse wheel must scroll preset list to reveal bottom preset"
+        );
+
+        // Dragging vertically over the preset tiles scrolls back up without accidentally clicking a preset.
+        let selected_before_drag = app
+            .session
+            .active_custom_preset(PenKind::BrushPen)
+            .map(str::to_string);
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![
+                egui::Event::PointerMoved(scroll_probe),
+                egui::Event::PointerButton {
+                    pos: scroll_probe,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for step in 1..=6 {
+            time += 0.03;
+            let drag_y = scroll_probe.y + step as f32 * 40.0;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.03,
+                vec![egui::Event::PointerMoved(egui::pos2(
+                    scroll_probe.x,
+                    drag_y,
+                ))],
+            );
+        }
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(scroll_probe.x, scroll_probe.y + 240.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let scroll_shapes_drag = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(
+            find_text_inside_rect(&scroll_shapes_drag, overflowing_dock, "2 pt").is_some(),
+            "pointer drag must scroll preset list back up to reveal top preset"
+        );
+        assert_eq!(
+            app.session
+                .active_custom_preset(PenKind::BrushPen)
+                .map(str::to_string),
+            selected_before_drag,
+            "drag-scrolling over preset tiles must not trigger a false preset selection"
+        );
     }
 }

@@ -7760,6 +7760,14 @@ fn default_scribble_to_erase_enabled() -> bool {
     true
 }
 
+fn default_snap_to_grid() -> bool {
+    true
+}
+
+fn default_snap_to_alignment_guides() -> bool {
+    true
+}
+
 fn default_draw_and_hold_delay_ms() -> u16 {
     UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS
 }
@@ -8017,9 +8025,9 @@ pub struct UserStudioConfig {
     pub draw_and_hold_delay_ms: u16,
     #[serde(default = "default_scribble_to_erase_enabled")]
     pub scribble_to_erase_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_snap_to_grid")]
     pub snap_to_grid: bool,
-    #[serde(default)]
+    #[serde(default = "default_snap_to_alignment_guides")]
     pub snap_to_alignment_guides: bool,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
@@ -8057,8 +8065,8 @@ impl Default for UserStudioConfig {
             draw_and_hold_enabled: default_draw_and_hold_enabled(),
             draw_and_hold_delay_ms: Self::DEFAULT_DRAW_AND_HOLD_DELAY_MS,
             scribble_to_erase_enabled: default_scribble_to_erase_enabled(),
-            snap_to_grid: false,
-            snap_to_alignment_guides: false,
+            snap_to_grid: default_snap_to_grid(),
+            snap_to_alignment_guides: default_snap_to_alignment_guides(),
             auto_check_updates: default_auto_check_updates(),
             auto_create_desktop_shortcut: default_auto_create_desktop_shortcut(),
         }
@@ -8077,7 +8085,10 @@ impl UserStudioConfig {
     /// Clamps Draw & Hold trigger delay in milliseconds to `200..=2000`.
     #[must_use]
     pub fn sanitize_draw_and_hold_delay_ms(delay_ms: u16) -> u16 {
-        delay_ms.clamp(Self::MIN_DRAW_AND_HOLD_DELAY_MS, Self::MAX_DRAW_AND_HOLD_DELAY_MS)
+        delay_ms.clamp(
+            Self::MIN_DRAW_AND_HOLD_DELAY_MS,
+            Self::MAX_DRAW_AND_HOLD_DELAY_MS,
+        )
     }
 
     pub fn default_pen_smoothings() -> [SmoothingConfig; 5] {
@@ -10018,14 +10029,14 @@ mod tests {
             UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS
         );
         assert_eq!(legacy.draw_and_hold_delay_ms, 350);
-        assert!(!legacy.snap_to_grid);
-        assert!(!legacy.snap_to_alignment_guides);
+        assert!(legacy.snap_to_grid);
+        assert!(legacy.snap_to_alignment_guides);
 
         let custom = UserStudioConfig {
             draw_and_hold_enabled: false,
             draw_and_hold_delay_ms: 1450,
-            snap_to_grid: true,
-            snap_to_alignment_guides: true,
+            snap_to_grid: false,
+            snap_to_alignment_guides: false,
             ..UserStudioConfig::default()
         };
         let encoded = serde_json::to_string(&custom).expect("serialize studio config");
@@ -10033,8 +10044,10 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize studio config");
         assert!(!decoded.draw_and_hold_enabled);
         assert_eq!(decoded.draw_and_hold_delay_ms, 1450);
-        assert!(decoded.snap_to_grid);
-        assert!(decoded.snap_to_alignment_guides);
+        assert!(!decoded.snap_to_grid);
+        assert!(!decoded.snap_to_alignment_guides);
+        assert!(!decoded.sanitized().snap_to_grid);
+        assert!(!decoded.sanitized().snap_to_alignment_guides);
 
         let low_clamped = UserStudioConfig {
             draw_and_hold_delay_ms: 25,

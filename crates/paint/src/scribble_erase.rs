@@ -88,13 +88,8 @@ pub fn evaluate_scribble_erase(
         }
         let stroke_r = f64::from(stroke.pen.size * 0.5).max(0.5);
         let hit_r = scribble_pad + stroke_r;
-        let hit = polylines_within_distance(
-            &analysis.pts,
-            &scribble_chunks,
-            &target_pts,
-            false,
-            hit_r,
-        );
+        let hit =
+            polylines_within_distance(&analysis.pts, &scribble_chunks, &target_pts, false, hit_r);
         if !hit {
             continue;
         }
@@ -205,10 +200,8 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
             || (ratio >= 3.25 && min_turn_dot <= -0.82)
             || (ratio >= 3.05 && min_turn_dot <= -0.94));
 
-    let tight_coil = self_intersections >= 3
-        && ratio >= 3.8
-        && max_axis_revs >= 3
-        && simp.len() >= 8;
+    let tight_coil =
+        self_intersections >= 3 && ratio >= 3.8 && max_axis_revs >= 3 && simp.len() >= 8;
 
     let tier = if compact_back_and_forth || tight_coil {
         ScribbleTier::StrongCompact
@@ -627,9 +620,7 @@ fn polylines_within_distance(
         }
     }
 
-    if b_closed
-        && let (Some(&first), Some(&last)) = (b_pts.first(), b_pts.last())
-    {
+    if b_closed && let (Some(&first), Some(&last)) = (b_pts.first(), b_pts.last()) {
         let close_box = Rect::from_points(last, first).inflated(hit_r);
         for ac in a_chunks {
             if !ac.bounds.intersects(close_box) {
@@ -697,7 +688,11 @@ mod tests {
 
     fn make_stroke(id: u64, kind: PenKind, pts: &[(f64, f64)]) -> Arc<InkStroke> {
         let mut pen = PenSettings::for_kind(kind);
-        pen.size = if kind == PenKind::Highlighter { 16.0 } else { 2.5 };
+        pen.size = if kind == PenKind::Highlighter {
+            16.0
+        } else {
+            2.5
+        };
         let samples: Vec<StrokeSample> = pts
             .iter()
             .map(|&(x, y)| StrokeSample::from_xy_pressure(x, y, 0.7))
@@ -747,19 +742,10 @@ mod tests {
             (215.0, 218.0),
             (230.0, 182.0),
         ]);
-        let plan = evaluate_scribble_erase(
-            &sawtooth,
-            PenKind::FountainPen,
-            2.2,
-            1.0,
-            &strokes,
-            &[],
-        )
-        .expect("sawtooth cross-out across word strokes should erase");
-        assert_eq!(
-            plan.stroke_ids,
-            vec![StrokeId(1), StrokeId(2), StrokeId(3)]
-        );
+        let plan =
+            evaluate_scribble_erase(&sawtooth, PenKind::FountainPen, 2.2, 1.0, &strokes, &[])
+                .expect("sawtooth cross-out across word strokes should erase");
+        assert_eq!(plan.stroke_ids, vec![StrokeId(1), StrokeId(2), StrokeId(3)]);
     }
 
     #[test]
@@ -855,7 +841,7 @@ mod tests {
             2.2,
             1.0,
             &[inner_word],
-            &[Arc::clone(&outer_box)],
+            std::slice::from_ref(&outer_box),
         )
         .expect("inner word should be erased");
         assert_eq!(inner_plan.stroke_ids, vec![StrokeId(1)]);
@@ -900,8 +886,15 @@ mod tests {
             (165.0, 118.0),
             (95.0, 118.0),
         ]);
-        let plan = evaluate_scribble_erase(&uturn, PenKind::Pencil, 1.8, 1.0, &[target.clone()], &[])
-            .expect("rounded U-turn scribble should still detect reversals");
+        let plan = evaluate_scribble_erase(
+            &uturn,
+            PenKind::Pencil,
+            1.8,
+            1.0,
+            std::slice::from_ref(&target),
+            &[],
+        )
+        .expect("rounded U-turn scribble should still detect reversals");
         assert_eq!(plan.stroke_ids, vec![StrokeId(1)]);
 
         // Hostile NaN/Inf inputs never panic
@@ -911,8 +904,15 @@ mod tests {
             StrokeSample::from_xy_pressure(10.0, 10.0, 0.5),
         ];
         assert!(
-            evaluate_scribble_erase(&hostile, PenKind::BallPen, f32::NAN, f32::INFINITY, &[target], &[])
-                .is_none()
+            evaluate_scribble_erase(
+                &hostile,
+                PenKind::BallPen,
+                f32::NAN,
+                f32::INFINITY,
+                &[target],
+                &[]
+            )
+            .is_none()
         );
     }
 
@@ -933,7 +933,7 @@ mod tests {
             PenKind::BallPen,
             2.2,
             1.0,
-            &[Arc::clone(&ink)],
+            std::slice::from_ref(&ink),
             &[],
         )
         .expect("tight multi-loop coil scribble should erase");
@@ -974,7 +974,7 @@ mod tests {
                 PenKind::BallPen,
                 2.2,
                 1.0,
-                &[Arc::clone(&hl)],
+                std::slice::from_ref(&hl),
                 &[],
             )
             .is_none(),
