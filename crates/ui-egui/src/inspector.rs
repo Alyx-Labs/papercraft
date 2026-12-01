@@ -199,7 +199,7 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
             ui,
             "settings_scribble_to_erase_switch",
             "Scribble over ink to erase",
-            "Scribble back and forth across written strokes or shape borders with a writing pen to erase them on lift.",
+            "Scribble quickly back and forth across written strokes or shape borders with a writing pen to erase them on lift.",
             &mut scribble_erase,
             t,
         );
@@ -212,7 +212,7 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
         ui.add(
             egui::Label::new(
                 RichText::new(
-                    "Works with Fountain, Ballpoint, Brush, and Pencil pens; the Highlighter stays unaffected so marking over notes never erases them. Turn this off when shading or cross-hatching directly over ink.",
+                    "Works with Fountain, Ballpoint, Brush, and Pencil pens; deliberate drawing stays ink and the Highlighter stays unaffected. Turn this off when sketching rapid shading directly over ink.",
                 )
                 .size(11.0)
                 .color(t.text_muted),
@@ -3236,6 +3236,8 @@ mod tests {
         let texts = collect_text_shapes(&shapes);
         assert!(!texts.contains("Draw & Hold"));
         assert!(!texts.contains("Auto-snap shapes on hold"));
+        assert!(texts.contains("Scribble to Erase"));
+        assert!(texts.contains("Scribble over ink to erase"));
         assert!(texts.contains("Snap & Alignment"));
         assert!(texts.contains("Snap to Grid"));
         assert!(texts.contains("Alignment Guides"));

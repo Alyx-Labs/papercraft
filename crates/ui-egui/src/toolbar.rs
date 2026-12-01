@@ -3218,7 +3218,7 @@ fn draw_preset_dock_column(
     let theme = app.session.prefs.theme;
     let want_scroll_bottom = app.view.color_dock.scroll_presets_to_bottom == Some(kind);
 
-    let footer_h = COLOR_DOCK_DIVIDER_H + COLOR_DOCK_ITEM_GAP + COLOR_DOCK_PALETTE_BTN_SIZE;
+    let footer_h = 2.0 + COLOR_DOCK_PALETTE_BTN_SIZE;
     let top_h = (body_h - footer_h - COLOR_DOCK_ITEM_GAP).max(PRESET_DOCK_ADD_BTN_SIZE);
     let scroll_max_h = (top_h - PRESET_DOCK_ADD_BTN_SIZE - PRESET_DOCK_ITEM_GAP).max(0.0);
 
@@ -3294,7 +3294,7 @@ fn draw_preset_dock_column(
         },
     );
 
-    draw_color_dock_divider(ui, col_w, t);
+    ui.add_space(2.0);
     if draw_preset_dock_delete_button(ui, selected_name.as_deref(), t).clicked()
         && let Some(id) = selected_id.as_ref()
         && action.is_none()

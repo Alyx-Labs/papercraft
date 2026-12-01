@@ -149,16 +149,17 @@ pub fn evaluate_scribble_erase(
 
 fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<ScribbleAnalysis> {
     let min_step = (1.0 / zoom_scale).clamp(0.35, 2.0);
-    let pts = filter_finite_points(raw_samples, min_step);
-    if pts.len() < 4 {
+    let timed_pts = filter_finite_points(raw_samples, min_step);
+    if timed_pts.len() < 4 {
         return None;
     }
+    let pts: Vec<Point> = timed_pts.iter().map(|(p, _)| *p).collect();
 
     let bbox = Rect::from_point_iter(pts.iter().copied());
     let diag = bbox.w.hypot(bbox.h);
     let total_len = polyline_length(&pts);
-    let min_diag = (10.0 / zoom_scale).clamp(3.0, 16.0);
-    let min_len = (28.0 / zoom_scale).clamp(8.0, 44.0);
+    let min_diag = (14.0 / zoom_scale).clamp(4.0, 20.0);
+    let min_len = (40.0 / zoom_scale).clamp(12.0, 56.0);
     if !diag.is_finite() || !total_len.is_finite() || diag < min_diag || total_len < min_len {
         return None;
     }
@@ -211,6 +212,11 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
         return None;
     };
 
+    let eff_revs = leg_reversals.max(max_axis_revs).max(1);
+    if !is_fast_scribble(&timed_pts, total_len, zoom_scale, eff_revs) {
+        return None;
+    }
+
     Some(ScribbleAnalysis {
         tier,
         pts,
@@ -219,38 +225,84 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
     })
 }
 
-fn filter_finite_points(samples: &[StrokeSample], min_step: f64) -> Vec<Point> {
-    let mut finite: Vec<Point> = Vec::with_capacity(samples.len().min(MAX_INPUT_SAMPLES));
+fn is_fast_scribble(
+    timed_pts: &[(Point, f64)],
+    total_len: f64,
+    zoom_scale: f64,
+    reversal_count: usize,
+) -> bool {
+    let (Some(&(_, first_t)), Some(&(_, last_t))) = (timed_pts.first(), timed_pts.last()) else {
+        return false;
+    };
+    if !first_t.is_finite() || !last_t.is_finite() {
+        return false;
+    }
+    let duration_ms = last_t - first_t;
+    // Samples without multi-frame timestamps (synthetic command inputs / 1-frame bursts) bypass timing.
+    if duration_ms <= 20.0 {
+        return true;
+    }
+    if duration_ms > 3500.0 {
+        return false;
+    }
+    let ms_per_rev = duration_ms / reversal_count.max(1) as f64;
+    if ms_per_rev > 340.0 {
+        return false;
+    }
+    let screen_speed_px_s = (total_len * zoom_scale) / (duration_ms / 1000.0);
+    if !screen_speed_px_s.is_finite() || screen_speed_px_s < 90.0 {
+        return false;
+    }
+    for w in timed_pts.windows(2) {
+        let dt = w[1].1 - w[0].1;
+        if dt.is_finite() && dt > 450.0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn filter_finite_points(samples: &[StrokeSample], min_step: f64) -> Vec<(Point, f64)> {
+    let mut finite: Vec<(Point, f64)> = Vec::with_capacity(samples.len().min(MAX_INPUT_SAMPLES));
+    let push_if_valid = |s: &StrokeSample, dst: &mut Vec<(Point, f64)>| {
+        if s.x.is_finite() && s.y.is_finite() && s.x.abs() <= 1e6 && s.y.abs() <= 1e6 {
+            let t = if s.time_ms.is_finite() && s.time_ms >= 0.0 {
+                s.time_ms
+            } else {
+                0.0
+            };
+            dst.push((Point::new(s.x, s.y), t));
+        }
+    };
     if samples.len() <= MAX_INPUT_SAMPLES {
         for s in samples {
-            if s.x.is_finite() && s.y.is_finite() && s.x.abs() <= 1e6 && s.y.abs() <= 1e6 {
-                finite.push(Point::new(s.x, s.y));
-            }
+            push_if_valid(s, &mut finite);
         }
     } else {
         let last_idx = samples.len() - 1;
         for step in 0..MAX_INPUT_SAMPLES {
             let idx = (step * last_idx) / (MAX_INPUT_SAMPLES - 1);
-            if let Some(s) = samples.get(idx)
-                && s.x.is_finite()
-                && s.y.is_finite()
-                && s.x.abs() <= 1e6
-                && s.y.abs() <= 1e6
-            {
-                finite.push(Point::new(s.x, s.y));
+            if let Some(s) = samples.get(idx) {
+                push_if_valid(s, &mut finite);
             }
         }
     }
 
-    let mut out = Vec::with_capacity(finite.len());
-    for (idx, &p) in finite.iter().enumerate() {
+    let mut out: Vec<(Point, f64)> = Vec::with_capacity(finite.len());
+    for (idx, &(p, t)) in finite.iter().enumerate() {
         let is_last = idx + 1 == finite.len();
         let threshold = if is_last { min_step * 0.25 } else { min_step };
-        if out
-            .last()
-            .is_none_or(|prev: &Point| prev.distance(p) >= threshold)
-        {
-            out.push(p);
+        let is_single = out.len() == 1;
+        match out.last_mut() {
+            None => out.push((p, t)),
+            Some((prev_p, prev_t)) => {
+                if prev_p.distance(p) >= threshold {
+                    out.push((p, t));
+                } else if is_single && t > *prev_t {
+                    // Advance initial timestamp while the stylus rests stationary before scribbling.
+                    *prev_t = t;
+                }
+            }
         }
     }
     out
@@ -993,6 +1045,84 @@ mod tests {
         assert!(
             evaluate_scribble_erase(&star, PenKind::BallPen, 2.2, 1.0, &[hl], &[]).is_none(),
             "5-point star over a highlighter must not erase it"
+        );
+    }
+
+    #[test]
+    fn slow_zigzag_or_tiny_squiggle_never_erases_while_fast_scribble_erases() {
+        let target = make_stroke(1, PenKind::BallPen, &[(100.0, 120.0), (190.0, 120.0)]);
+        let coords = [
+            (105.0, 112.0),
+            (185.0, 115.0),
+            (108.0, 121.0),
+            (182.0, 125.0),
+            (110.0, 129.0),
+        ];
+
+        // Slow deliberate drawing (500ms per pass = 2000ms total) must stay as ink.
+        let slow: Vec<StrokeSample> = coords
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| StrokeSample {
+                x,
+                y,
+                pressure: 0.7,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                rotation: 0.0,
+                time_ms: i as f64 * 500.0,
+            })
+            .collect();
+        assert!(
+            evaluate_scribble_erase(
+                &slow,
+                PenKind::BallPen,
+                2.2,
+                1.0,
+                std::slice::from_ref(&target),
+                &[]
+            )
+            .is_none(),
+            "slow deliberate zigzag must not erase"
+        );
+
+        // Fast scribble (75ms per pass = 300ms total) must erase cleanly.
+        let fast: Vec<StrokeSample> = coords
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| StrokeSample {
+                x,
+                y,
+                pressure: 0.7,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                rotation: 0.0,
+                time_ms: i as f64 * 75.0,
+            })
+            .collect();
+        let plan = evaluate_scribble_erase(
+            &fast,
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            std::slice::from_ref(&target),
+            &[],
+        )
+        .expect("fast scribble must erase");
+        assert_eq!(plan.stroke_ids, vec![StrokeId(1)]);
+
+        // Tiny < 14px casual squiggle at 1.0 zoom must not erase.
+        let tiny_causal = samples_from_xy(&[
+            (140.0, 118.0),
+            (150.0, 119.0),
+            (141.0, 121.0),
+            (149.0, 122.0),
+            (142.0, 124.0),
+        ]);
+        assert!(
+            evaluate_scribble_erase(&tiny_causal, PenKind::BallPen, 2.2, 1.0, &[target], &[])
+                .is_none(),
+            "tiny sub-14px squiggle at normal zoom must not erase"
         );
     }
 }

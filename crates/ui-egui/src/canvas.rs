@@ -10680,20 +10680,18 @@ fn paint_laser_pointer(
     }
 }
 
-fn paint_scribble_erase_feedback(
+fn paint_scribble_erase_ghosts(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
     p: &egui::Painter,
-    avail: Rect,
     xf: Affine2,
-    t: &Tokens,
 ) {
     let now_s = ctx.input(|i| i.time);
     let current_page_key = (
         app.session.active_notebook,
         app.session.doc.active_page_index(),
     );
-    const GHOST_LIFETIME_S: f64 = 0.18;
+    const GHOST_LIFETIME_S: f64 = 0.15;
 
     app.view.scribble_erase_ghosts.retain_mut(|ghost| {
         if ghost.page_key != current_page_key {
@@ -10707,113 +10705,30 @@ fn paint_scribble_erase_feedback(
         elapsed < GHOST_LIFETIME_S
     });
 
-    if !app.view.scribble_erase_ghosts.is_empty() {
-        ctx.request_repaint();
-        for ghost in &app.view.scribble_erase_ghosts {
-            let started = ghost.started_s.unwrap_or(now_s);
-            let elapsed = (now_s - started).clamp(0.0, GHOST_LIFETIME_S);
-            let fade = (1.0 - (elapsed / GHOST_LIFETIME_S) as f32).powi(2);
-            let ghost_color = to_color32(ghost.color).gamma_multiply(0.55 * fade);
-            for (pts, width) in &ghost.polylines {
-                let screen_pts: Vec<Pos2> = pts
-                    .iter()
-                    .map(|pt| {
-                        let sp = xf.to_screen(*pt);
-                        pos2(sp.x as f32, sp.y as f32)
-                    })
-                    .filter(|sp| sp.x.is_finite() && sp.y.is_finite())
-                    .collect();
-                if screen_pts.len() >= 2 {
-                    let stroke_w = (*width * app.view.zoom).clamp(1.2, 32.0);
-                    p.add(Shape::line(screen_pts, Stroke::new(stroke_w, ghost_color)));
-                }
-            }
-        }
-    }
-
-    let Some(live) = app.session.live_stroke.as_ref() else {
-        return;
-    };
-    let Some(plan) = live.scribble_erase_plan.as_ref() else {
-        return;
-    };
-    if !plan.has_targets() {
+    if app.view.scribble_erase_ghosts.is_empty() {
         return;
     }
 
-    let glow_color = t.danger_fg.gamma_multiply(0.32);
-    for sid in &plan.stroke_ids {
-        if let Some(stroke) = app.session.doc.strokes.iter().find(|s| s.id == *sid) {
-            let screen_pts = decimated_stroke_screen_points(stroke, xf);
-            let halo_w = (stroke.pen.size * app.view.zoom + 6.0).clamp(4.0, 42.0);
+    ctx.request_repaint();
+    for ghost in &app.view.scribble_erase_ghosts {
+        let started = ghost.started_s.unwrap_or(now_s);
+        let elapsed = (now_s - started).clamp(0.0, GHOST_LIFETIME_S);
+        let fade = (1.0 - (elapsed / GHOST_LIFETIME_S) as f32).powi(2);
+        let ghost_color = to_color32(ghost.color).gamma_multiply(0.55 * fade);
+        for (pts, width) in &ghost.polylines {
+            let screen_pts: Vec<Pos2> = pts
+                .iter()
+                .map(|pt| {
+                    let sp = xf.to_screen(*pt);
+                    pos2(sp.x as f32, sp.y as f32)
+                })
+                .filter(|sp| sp.x.is_finite() && sp.y.is_finite())
+                .collect();
             if screen_pts.len() >= 2 {
-                p.add(Shape::line(screen_pts, Stroke::new(halo_w, glow_color)));
-            } else if let Some(first) = stroke.smoothed_points.first() {
-                let sp = xf.to_screen(first.point());
-                let center = pos2(sp.x as f32, sp.y as f32);
-                if center.x.is_finite() && center.y.is_finite() {
-                    p.circle_filled(center, halo_w * 0.5, glow_color);
-                }
+                let stroke_w = (*width * app.view.zoom).clamp(1.2, 32.0);
+                p.add(Shape::line(screen_pts, Stroke::new(stroke_w, ghost_color)));
             }
         }
-    }
-
-    let shape_glow = t.danger_fg.gamma_multiply(0.45);
-    let pad_w = 4.0 / app.view.zoom.max(0.25);
-    for &idx in &plan.shape_indices {
-        if let Some(shape) = app.session.doc.shapes.get(idx) {
-            let mut glow_shape = shape.as_ref().sanitized();
-            glow_shape.width = (glow_shape.width + pad_w).clamp(1.0, 64.0);
-            paint_shape_outline(p, &glow_shape, xf, app.view.zoom, shape_glow, None);
-        }
-    }
-
-    let mut min_x = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut min_y = f32::INFINITY;
-    for s in &live.raw_points {
-        let sp = xf.to_screen(s.point());
-        if sp.x.is_finite() && sp.y.is_finite() {
-            min_x = min_x.min(sp.x as f32);
-            max_x = max_x.max(sp.x as f32);
-            min_y = min_y.min(sp.y as f32);
-        }
-    }
-    if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() {
-        let count = plan.stroke_ids.len() + plan.shape_indices.len();
-        let label = if count <= 1 {
-            "Release to erase".to_string()
-        } else {
-            format!("Release to erase · {count}")
-        };
-        let galley = p.layout_no_wrap(label, FontId::proportional(11.0), t.danger_fg);
-        let pill_size = galley.size() + Vec2::new(14.0, 6.0);
-        let clamp_rect = avail.shrink(8.0);
-        let center_x = (min_x + max_x) * 0.5;
-        let left = (center_x - pill_size.x * 0.5).clamp(
-            clamp_rect.left(),
-            (clamp_rect.right() - pill_size.x).max(clamp_rect.left()),
-        );
-        let top = (min_y - pill_size.y - 10.0).clamp(
-            clamp_rect.top(),
-            (clamp_rect.bottom() - pill_size.y).max(clamp_rect.top()),
-        );
-        let pill_rect = Rect::from_min_size(pos2(left, top), pill_size);
-        p.rect(
-            pill_rect,
-            CornerRadius::same(6),
-            t.field_bg,
-            Stroke::new(1.0, t.danger_border),
-            StrokeKind::Inside,
-        );
-        p.galley(
-            pos2(
-                pill_rect.center().x - galley.size().x * 0.5,
-                pill_rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            t.danger_fg,
-        );
     }
 }
 
@@ -10972,7 +10887,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 app.canvas_cache.live_ribbon = None;
             }
             paint_laser_pointer(app, ui.ctx(), &p, xf);
-            paint_scribble_erase_feedback(app, ui.ctx(), &p, avail, xf, &t);
+            paint_scribble_erase_ghosts(app, ui.ctx(), &p, xf);
 
             if input_active {
                 update_canvas_cursor_icon(app, ui, &resp);
@@ -18390,20 +18305,29 @@ mod tests {
             to_scr(272.0, 226.0),
             to_scr(190.0, 232.0),
         ];
-        let mut down_events = vec![
-            egui::Event::PointerMoved(scribble[0]),
-            egui::Event::PointerButton {
-                pos: scribble[0],
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ];
-        for &pt in &scribble[1..] {
-            down_events.push(egui::Event::PointerMoved(pt));
+        let mut time_s = 1.0_f64;
+        for (idx, &pt) in scribble.iter().enumerate() {
+            let mut evs = vec![egui::Event::PointerMoved(pt)];
+            if idx == 0 {
+                evs.push(egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            time_s += 0.06;
+            let out_step = run_editor_frame_with_hooks(&ctx, &mut app, time_s, evs);
+            let mut step_texts = Vec::new();
+            for cs in &out_step.shapes {
+                collect_text_strings(&cs.shape, &mut step_texts);
+            }
+            assert!(
+                !step_texts.iter().any(|t| t.contains("Release to erase")),
+                "scribble-to-erase must not show selection/release popup text"
+            );
+            out_step.drop_without_applying_deltas();
         }
-        let out_mid = run_editor_frame_with_hooks(&ctx, &mut app, 1.0, down_events);
-        out_mid.drop_without_applying_deltas();
         assert_eq!(
             app.session
                 .live_stroke
@@ -18414,7 +18338,8 @@ mod tests {
         );
 
         // Holding after scribble must not snap into Draw & Hold shape/line.
-        run_editor_frame_with_hooks(&ctx, &mut app, 2.0, Vec::new()).drop_without_applying_deltas();
+        let out_hold = run_editor_frame_with_hooks(&ctx, &mut app, time_s + 0.9, Vec::new());
+        out_hold.drop_without_applying_deltas();
         assert!(
             app.session
                 .live_stroke
@@ -18426,7 +18351,7 @@ mod tests {
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            2.05,
+            time_s + 0.95,
             vec![egui::Event::PointerButton {
                 pos: *scribble.last().unwrap(),
                 button: egui::PointerButton::Primary,
@@ -18444,5 +18369,33 @@ mod tests {
             .unwrap();
         assert_eq!(app.session.doc.strokes.len(), 1);
         assert_eq!(app.session.doc.strokes[0].id, target_id);
+
+        // Drawing the same zigzag slowly (> 450ms per pass) keeps both strokes intact as ink.
+        for (idx, &pt) in scribble.iter().enumerate() {
+            let mut evs = vec![egui::Event::PointerMoved(pt)];
+            if idx == 0 {
+                evs.push(egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            time_s += 0.55;
+            run_editor_frame_with_hooks(&ctx, &mut app, time_s, evs).drop_without_applying_deltas();
+        }
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            time_s + 0.05,
+            vec![egui::Event::PointerButton {
+                pos: *scribble.last().unwrap(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 2);
     }
 }

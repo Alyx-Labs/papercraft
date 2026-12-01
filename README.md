@@ -12,7 +12,7 @@
   <a href="#downloads"><img alt="Downloads for Windows, Linux, and macOS" src="https://img.shields.io/badge/downloads-Windows%20%7C%20Linux%20%7C%20macOS-10b981?style=flat-square"></a>
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e?style=flat-square&logo=rust">
   <a href="https://web.papercraft.ink/"><img alt="Live Web Demo" src="https://img.shields.io/badge/live%20demo-web.papercraft.ink-2f7bf5?style=flat-square"></a>
-  <a href="https://discord.gg/JheXRPpWgV"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/discord-join%20the%20community-5865f2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://discord.com/invite/ChmSuyG5tB"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/discord-join%20the%20community-5865f2?style=flat-square&logo=discord&logoColor=white"></a>
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-3a3a3a?style=flat-square">
 </p>
 
@@ -30,7 +30,7 @@
 
 <p align="center">
   <a href="https://web.papercraft.ink/">🌐 Live Demo</a> ·
-  <a href="https://discord.gg/JheXRPpWgV">💬 Discord</a> ·
+  <a href="https://discord.com/invite/ChmSuyG5tB">💬 Discord</a> ·
   <a href="#downloads">⬇️ Downloads</a> ·
   <a href="#project-status--vision-initial-alpha">Alpha &amp; Vision</a> ·
   <a href="#features">Features</a> ·
@@ -431,9 +431,9 @@ See the [Command Reference](docs/COMMANDS.md) for CLI automation (`papercraft-cl
 
 Community participation is at the heart of this initial alpha—bug reports, usability feedback, documentation improvements, and pull requests are all welcome.
 
-<a href="https://discord.gg/JheXRPpWgV"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/discord-join%20the%20community-5865f2?style=flat-square&logo=discord&logoColor=white"></a>
+<a href="https://discord.com/invite/ChmSuyG5tB"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/discord-join%20the%20community-5865f2?style=flat-square&logo=discord&logoColor=white"></a>
 
-Join the community on **[Discord](https://discord.gg/JheXRPpWgV)** to ask questions, share handwriting feedback, report issues, and follow development.
+Join the community on **[Discord](https://discord.com/invite/ChmSuyG5tB)** to ask questions, share handwriting feedback, report issues, and follow development.
 
 > [!IMPORTANT]
 > **AI coding assistants are highly recommended—with strict adherence to [`AGENTS.md`](AGENTS.md).**
