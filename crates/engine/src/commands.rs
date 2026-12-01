@@ -38,7 +38,7 @@ use papercraft_format::{
 };
 use papercraft_geom::Point;
 use papercraft_paint::eraser::erase_along_path_filtered;
-use papercraft_paint::recognize_drawn_shape;
+use papercraft_paint::{evaluate_scribble_erase, recognize_drawn_shape};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -417,6 +417,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Convert a freehand circle, ellipse, rectangle, triangle, arrow, or polygon stroke into a crisp geometric shape",
     },
     CommandSpec {
+        id: "stroke.scribbleErase",
+        label: "Scribble to Erase",
+        description: "Evaluate a pen scribble gesture and erase any intersecting ink strokes or geometric shapes",
+    },
+    CommandSpec {
         id: "text.toggleCheckbox",
         label: "Toggle Checklist Checkbox",
         description: "Toggle a checkbox paragraph inside a text box between unchecked and checked",
@@ -485,6 +490,11 @@ const COMMANDS: &[CommandSpec] = &[
         id: "pen.setDrawAndHold",
         label: "Set Draw & Hold Settings",
         description: "Enable or disable Draw & Hold shape recognition and adjust the hold delay in milliseconds",
+    },
+    CommandSpec {
+        id: "pen.setScribbleToErase",
+        label: "Set Scribble to Erase",
+        description: "Enable or disable erasing existing ink by scribbling over it with a pen tool",
     },
     CommandSpec {
         id: "canvas.setSnapSettings",
@@ -1256,6 +1266,7 @@ fn is_active_doc_edit_command(id: &str) -> bool {
             | "selection.delete"
             | "stroke.erase"
             | "stroke.recognizeShape"
+            | "stroke.scribbleErase"
             | "text.toggleCheckbox"
             | "selection.paste"
             | "selection.duplicate"
@@ -1297,6 +1308,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "selection.delete" => cmd_delete_selection(session, id, params),
         "stroke.erase" => cmd_stroke_erase(session, id, params),
         "stroke.recognizeShape" => cmd_stroke_recognize_shape(session, id, params),
+        "stroke.scribbleErase" => cmd_stroke_scribble_erase(session, id, params),
         "text.toggleCheckbox" => cmd_text_toggle_checkbox(session, id, params),
         "selection.copy" => cmd_selection_copy(session, id, params),
         "selection.paste" => cmd_selection_paste(session, id, params),
@@ -1370,6 +1382,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "stylus.setButtons" => cmd_stylus_set_buttons(session, id, params),
         "stylus.setInputMode" => cmd_stylus_set_input_mode(session, id, params),
         "pen.setDrawAndHold" => cmd_pen_set_draw_and_hold(session, id, params),
+        "pen.setScribbleToErase" => cmd_pen_set_scribble_to_erase(session, id, params),
         "canvas.setSnapSettings" => cmd_canvas_set_snap_settings(session, id, params),
         "updates.setAutoCheck" => cmd_updates_set_auto_check(session, id, params),
         "updates.setDesktopShortcut" => cmd_updates_set_desktop_shortcut(session, id, params),
@@ -1391,14 +1404,15 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         _ => return Err(EngineError::UnknownCommand(id.to_string())),
     };
     if result.is_ok() {
-        let mark_dirty = if id == "theme.set" || id == "pen.setDrawAndHold" {
-            params
-                .get("persist")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-        } else {
-            true
-        };
+        let mark_dirty =
+            if matches!(id, "theme.set" | "pen.setDrawAndHold" | "pen.setScribbleToErase") {
+                params
+                    .get("persist")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+            } else {
+                true
+            };
         if mark_dirty
             && (id.starts_with("palette.")
                 || id.starts_with("preset.")
@@ -1410,6 +1424,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "stylus.setButtons"
                 || id == "stylus.setInputMode"
                 || id == "pen.setDrawAndHold"
+                || id == "pen.setScribbleToErase"
                 || id == "canvas.setSnapSettings"
                 || id == "updates.setAutoCheck"
                 || id == "updates.setDesktopShortcut"
@@ -1428,6 +1443,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "stylus.setButtons"
                     | "stylus.setInputMode"
                     | "pen.setDrawAndHold"
+                    | "pen.setScribbleToErase"
                     | "canvas.setSnapSettings"
                     | "updates.setAutoCheck"
                     | "updates.setDesktopShortcut"
@@ -6477,6 +6493,46 @@ fn cmd_pen_set_draw_and_hold(
 }
 
 #[derive(Deserialize)]
+struct SetScribbleToEraseParams {
+    enabled: Option<bool>,
+    #[serde(default)]
+    reset: bool,
+    persist: Option<bool>,
+}
+
+fn cmd_pen_set_scribble_to_erase(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetScribbleToEraseParams = parse_params(id, params)?;
+    if !p.reset && p.enabled.is_none() {
+        return Err(invalid(
+            id,
+            "requires at least one of `enabled` or `reset: true`",
+        ));
+    }
+    if p.reset {
+        session.prefs.scribble_to_erase_enabled = true;
+    }
+    if let Some(enabled) = p.enabled {
+        session.prefs.scribble_to_erase_enabled = enabled;
+    }
+    if !session.prefs.scribble_to_erase_enabled
+        && let Some(live) = session.live_stroke.as_mut()
+    {
+        live.scribble_erase_plan = None;
+    }
+    if p.persist.unwrap_or(true) {
+        let _ = session.save_prefs();
+    }
+    session.bump_revision();
+    Ok(json!({
+        "enabled": session.prefs.scribble_to_erase_enabled,
+    }))
+}
+
+#[derive(Deserialize)]
 struct SetCanvasSnapParams {
     snap_to_grid: Option<bool>,
     snap_to_alignment_guides: Option<bool>,
@@ -6906,6 +6962,74 @@ fn cmd_stroke_recognize_shape(
     Ok(json!({
         "recognized": true,
         "shape": shape,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ScribbleEraseParams {
+    samples: Vec<StrokeSample>,
+    kind: Option<PenKind>,
+    size: Option<f32>,
+    zoom: Option<f32>,
+}
+
+fn cmd_stroke_scribble_erase(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ScribbleEraseParams = parse_params(id, params)?;
+    if p.samples.is_empty() {
+        return Err(invalid(id, "samples must not be empty"));
+    }
+    if p.samples.len() > MAX_COMMAND_POINTS {
+        return Err(invalid(id, "samples exceed maximum point count"));
+    }
+    if p.size.is_some_and(|s| !s.is_finite() || s <= 0.0) {
+        return Err(invalid(id, "size must be finite and positive"));
+    }
+    if p.zoom.is_some_and(|z| !z.is_finite() || z <= 0.0) {
+        return Err(invalid(id, "zoom must be finite and positive"));
+    }
+
+    let kind = p.kind.unwrap_or_else(|| session.active_pen_kind());
+    let size = p.size.unwrap_or_else(|| session.pen(kind).size);
+    let zoom = p.zoom.unwrap_or(session.zoom);
+    let clean_samples: Vec<StrokeSample> = p.samples.into_iter().map(|s| s.sanitized()).collect();
+
+    let Some(plan) = evaluate_scribble_erase(
+        &clean_samples,
+        kind,
+        size,
+        zoom,
+        &session.doc.strokes,
+        &session.doc.shapes,
+    ) else {
+        return Ok(json!({
+            "erased": false,
+            "erasedStrokeIds": [],
+            "erasedShapeIndices": [],
+            "strokeCount": session.doc.strokes.len(),
+            "shapeCount": session.doc.shapes.len(),
+        }));
+    };
+
+    let Some(erased) = session.apply_scribble_erase_plan(plan) else {
+        return Ok(json!({
+            "erased": false,
+            "erasedStrokeIds": [],
+            "erasedShapeIndices": [],
+            "strokeCount": session.doc.strokes.len(),
+            "shapeCount": session.doc.shapes.len(),
+        }));
+    };
+
+    Ok(json!({
+        "erased": true,
+        "erasedStrokeIds": erased.stroke_ids,
+        "erasedShapeIndices": erased.shape_indices,
+        "strokeCount": session.doc.strokes.len(),
+        "shapeCount": session.doc.shapes.len(),
     }))
 }
 

@@ -42,8 +42,8 @@ use papercraft_paint::spline::{
 };
 use papercraft_paint::stabilizer::StrokeStabilizer;
 use papercraft_paint::{
-    evaluate_spine, finalize_smoothed_samples, recognize_drawn_shape, simplify_committed_spine,
-    smooth_stroke_samples,
+    ScribbleErasePlan, evaluate_scribble_erase, evaluate_spine, finalize_smoothed_samples,
+    recognize_drawn_shape, simplify_committed_spine, smooth_stroke_samples,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -76,7 +76,14 @@ impl Default for ToolKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FinishedLiveDraw {
     Stroke(StrokeId),
-    Shape { index: usize, shape: GeometricShape },
+    Shape {
+        index: usize,
+        shape: GeometricShape,
+    },
+    Erased {
+        stroke_ids: Vec<StrokeId>,
+        shape_indices: Vec<usize>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,12 +103,14 @@ pub struct LiveStroke {
     pub straight_line: bool,
     pub straight_line_locked: bool,
     pub recognized_shape: Option<GeometricShape>,
+    pub scribble_erase_plan: Option<ScribbleErasePlan>,
     pub stabilizer: StrokeStabilizer,
     pub raw_points: Vec<StrokeSample>,
     pub stabilized_points: Vec<StrokeSample>,
     pub smoothed_preview: Vec<StrokeSample>,
     pub preview_dirty: bool,
     pub preview_generation: u64,
+    scribble_eval_raw_len: usize,
     frozen_stabilized_count: usize,
     frozen_preview: Vec<StrokeSample>,
     locked_line_dynamics: Option<StraightLineDynamics>,
@@ -361,12 +370,14 @@ impl Session {
             straight_line,
             straight_line_locked: false,
             recognized_shape: None,
+            scribble_erase_plan: None,
             stabilizer: stab,
             raw_points: vec![s],
             stabilized_points: stabilized,
             smoothed_preview: preview,
             preview_dirty: false,
             preview_generation: 0,
+            scribble_eval_raw_len: 0,
             frozen_stabilized_count: 0,
             frozen_preview: Vec::new(),
             locked_line_dynamics: None,
@@ -381,6 +392,43 @@ impl Session {
     /// the full preview spline, allowing multiple input samples per frame to coalesce.
     pub fn update_live_stroke_deferred(&mut self, sample: StrokeSample) {
         self.update_live_stroke_inner(sample, false);
+    }
+
+    pub(crate) fn refresh_live_scribble_plan(&mut self) {
+        let Some(live) = self.live_stroke.as_ref() else {
+            return;
+        };
+        let straight = live.straight_line_locked
+            || live.straight_line
+            || self.is_straight_line_active(live.pen.kind);
+        let eligible = self.prefs.scribble_to_erase_enabled
+            && !straight
+            && live.recognized_shape.is_none()
+            && live.pen.kind != PenKind::Highlighter
+            && live.raw_points.len() >= 4
+            && (!self.doc.strokes.is_empty() || !self.doc.shapes.is_empty());
+        if !eligible {
+            if let Some(live_mut) = self.live_stroke.as_mut() {
+                live_mut.scribble_erase_plan = None;
+                live_mut.scribble_eval_raw_len = live_mut.raw_points.len();
+            }
+            return;
+        }
+        if live.scribble_eval_raw_len == live.raw_points.len() {
+            return;
+        }
+        let plan = evaluate_scribble_erase(
+            &live.raw_points,
+            live.pen.kind,
+            live.pen.size,
+            live.zoom,
+            &self.doc.strokes,
+            &self.doc.shapes,
+        );
+        if let Some(live_mut) = self.live_stroke.as_mut() {
+            live_mut.scribble_erase_plan = plan;
+            live_mut.scribble_eval_raw_len = live_mut.raw_points.len();
+        }
     }
 
     /// Rebuilds the live stroke preview spline if deferred samples arrived since the last refresh.
@@ -403,6 +451,7 @@ impl Session {
             refresh_live_preview(live);
         }
         live.preview_dirty = false;
+        self.refresh_live_scribble_plan();
     }
 
     fn update_live_stroke_inner(&mut self, sample: StrokeSample, refresh_now: bool) {
@@ -421,6 +470,7 @@ impl Session {
         let s = sample.sanitized();
         live.raw_points.push(s);
         if straight {
+            live.scribble_erase_plan = None;
             if refresh_now
                 && let Some(endpoints) =
                     build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
@@ -439,6 +489,7 @@ impl Session {
         if refresh_now {
             refresh_live_preview(live);
             live.preview_dirty = false;
+            self.refresh_live_scribble_plan();
         } else {
             live.preview_dirty = true;
         }
@@ -449,10 +500,15 @@ impl Session {
     /// while using stabilized samples to estimate pen width.
     /// Returns `true` if a clean closed shape or arrow was recognized and latched.
     pub fn lock_live_stroke_recognized_shape(&mut self) -> bool {
+        self.refresh_live_scribble_plan();
         let Some(live) = self.live_stroke.as_mut() else {
             return false;
         };
-        if live.straight_line || live.straight_line_locked || live.recognized_shape.is_some() {
+        if live.straight_line
+            || live.straight_line_locked
+            || live.recognized_shape.is_some()
+            || live.scribble_erase_plan.is_some()
+        {
             return false;
         }
         let mut pts = live.stabilized_points.clone();
@@ -485,10 +541,14 @@ impl Session {
 
     /// Converts the current live stroke to a line and keeps it straight until release.
     pub fn lock_live_stroke_straight(&mut self) -> bool {
+        self.refresh_live_scribble_plan();
         let Some(live) = self.live_stroke.as_mut() else {
             return false;
         };
-        if live.recognized_shape.is_some() || live.raw_points.len() < 2 {
+        if live.recognized_shape.is_some()
+            || live.scribble_erase_plan.is_some()
+            || live.raw_points.len() < 2
+        {
             return false;
         }
         let (Some(&first), Some(&last)) = (live.raw_points.first(), live.raw_points.last()) else {
@@ -546,11 +606,67 @@ impl Session {
     pub fn finish_live_stroke(&mut self) -> Option<StrokeId> {
         match self.finish_live_stroke_with_shape()? {
             FinishedLiveDraw::Stroke(id) => Some(id),
-            FinishedLiveDraw::Shape { .. } => None,
+            FinishedLiveDraw::Shape { .. } | FinishedLiveDraw::Erased { .. } => None,
         }
     }
 
-    /// Completes the live draw stroke, committing either a snapped [`GeometricShape`] or an [`InkStroke`].
+    pub(crate) fn apply_scribble_erase_plan(
+        &mut self,
+        plan: ScribbleErasePlan,
+    ) -> Option<ScribbleErasePlan> {
+        if self.is_read_only() || !plan.has_targets() {
+            return None;
+        }
+        let stroke_set: HashSet<StrokeId> = plan.stroke_ids.iter().copied().collect();
+        let mut shape_indices: Vec<usize> = plan
+            .shape_indices
+            .iter()
+            .copied()
+            .filter(|&idx| idx < self.doc.shapes.len())
+            .collect();
+        shape_indices.sort_unstable();
+        shape_indices.dedup();
+
+        let before = Arc::clone(&self.doc);
+        let mut next = (*self.doc).clone();
+        let mut removed_strokes = Vec::new();
+        if !stroke_set.is_empty() {
+            next.strokes.retain(|s| {
+                if stroke_set.contains(&s.id) {
+                    removed_strokes.push(s.id);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let mut removed_shapes = shape_indices.clone();
+        for &idx in shape_indices.iter().rev() {
+            next.shapes.remove(idx);
+        }
+        if removed_strokes.is_empty() && removed_shapes.is_empty() {
+            return None;
+        }
+        removed_shapes.sort_unstable();
+        let now = papercraft_sync_protocol::now_unix_ms();
+        if next.created_at_ms == 0 {
+            next.created_at_ms = now;
+        }
+        next.updated_at_ms = now.max(next.updated_at_ms);
+        next.sync_active_to_pages();
+        self.history.record("Scribble to Erase", before);
+        self.doc = Arc::new(next);
+        self.sync_active_notebook_slot();
+        self.mark_active_dirty();
+        self.bump_revision();
+        Some(ScribbleErasePlan {
+            stroke_ids: removed_strokes,
+            shape_indices: removed_shapes,
+        })
+    }
+
+    /// Completes the live draw stroke, committing a snapped [`GeometricShape`],
+    /// applying a scribble-to-erase gesture, or committing an [`InkStroke`].
     pub fn finish_live_stroke_with_shape(&mut self) -> Option<FinishedLiveDraw> {
         let mut live = self.live_stroke.take()?;
         if self.is_read_only() {
@@ -581,6 +697,24 @@ impl Session {
         let straight = live.straight_line_locked
             || live.straight_line
             || self.is_straight_line_active(live.pen.kind);
+        if !straight
+            && self.prefs.scribble_to_erase_enabled
+            && live.pen.kind != PenKind::Highlighter
+            && let Some(plan) = evaluate_scribble_erase(
+                &live.raw_points,
+                live.pen.kind,
+                live.pen.size,
+                live.zoom,
+                &self.doc.strokes,
+                &self.doc.shapes,
+            )
+            && let Some(erased) = self.apply_scribble_erase_plan(plan)
+        {
+            return Some(FinishedLiveDraw::Erased {
+                stroke_ids: erased.stroke_ids,
+                shape_indices: erased.shape_indices,
+            });
+        }
         let densified = if straight
             && let Some(endpoints) =
                 build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
@@ -3801,5 +3935,164 @@ mod tests {
         assert!(s.live_stroke.as_ref().unwrap().frozen_stabilized_count > 0);
         assert!(s.finish_live_stroke().is_some());
         assert_eq!(s.doc.strokes.len(), 1);
+    }
+
+    #[test]
+    fn pen_set_scribble_to_erase_and_command_erasure_with_undo_redo() {
+        let mut s = Session::default();
+        let initial_modified = s.doc.updated_at_ms;
+        assert!(s.prefs.scribble_to_erase_enabled);
+
+        assert!(
+            s.execute("pen.setScribbleToErase", &serde_json::json!({}))
+                .is_err()
+        );
+        let res_off = s
+            .execute(
+                "pen.setScribbleToErase",
+                &serde_json::json!({ "enabled": false, "persist": false }),
+            )
+            .unwrap();
+        assert_eq!(res_off["enabled"], false);
+        assert!(!s.prefs.scribble_to_erase_enabled);
+        assert!(!s.sync.prefs_dirty_pending);
+
+        let res_reset = s
+            .execute("pen.setScribbleToErase", &serde_json::json!({ "reset": true }))
+            .unwrap();
+        assert_eq!(res_reset["enabled"], true);
+        assert!(s.prefs.scribble_to_erase_enabled);
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+
+        // Draw two ink strokes and one geometric shape.
+        let target_id = s
+            .commit_raw_stroke(
+                PenSettings::ball_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(100.0, 120.0, 0.7),
+                    StrokeSample::from_xy_pressure(200.0, 120.0, 0.7),
+                ],
+            )
+            .unwrap();
+        let kept_id = s
+            .commit_raw_stroke(
+                PenSettings::ball_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(100.0, 260.0, 0.7),
+                    StrokeSample::from_xy_pressure(200.0, 260.0, 0.7),
+                ],
+            )
+            .unwrap();
+        s.execute(
+            "shape.insert",
+            &serde_json::json!({ "kind": "Ellipse", "x1": 120.0, "y1": 110.0, "x2": 180.0, "y2": 150.0 }),
+        )
+        .unwrap();
+        assert_eq!(s.doc.strokes.len(), 2);
+        assert_eq!(s.doc.shapes.len(), 1);
+
+        // Execute stroke.scribbleErase across the top stroke + shape.
+        let scribble_pts = vec![
+            StrokeSample::from_xy_pressure(105.0, 108.0, 0.7),
+            StrokeSample::from_xy_pressure(195.0, 114.0, 0.7),
+            StrokeSample::from_xy_pressure(108.0, 122.0, 0.7),
+            StrokeSample::from_xy_pressure(192.0, 130.0, 0.7),
+            StrokeSample::from_xy_pressure(110.0, 145.0, 0.7),
+        ];
+        let erased = s
+            .execute(
+                "stroke.scribbleErase",
+                &serde_json::json!({ "samples": scribble_pts, "kind": "BallPen" }),
+            )
+            .unwrap();
+        assert_eq!(erased["erased"], true);
+        assert_eq!(s.doc.strokes.len(), 1);
+        assert_eq!(s.doc.strokes[0].id, kept_id);
+        assert!(s.doc.shapes.is_empty());
+
+        // Undo restores both erased targets in one step; redo removes them again.
+        let undone = s.execute("edit.undo", &Value::Null).unwrap();
+        assert_eq!(undone["undone"], true);
+        assert_eq!(undone["label"], "Scribble to Erase");
+        assert_eq!(s.doc.strokes.len(), 2);
+        assert!(s.doc.strokes.iter().any(|st| st.id == target_id));
+        assert_eq!(s.doc.shapes.len(), 1);
+
+        let redone = s.execute("edit.redo", &Value::Null).unwrap();
+        assert_eq!(redone["redone"], true);
+        assert_eq!(s.doc.strokes.len(), 1);
+        assert!(s.doc.shapes.is_empty());
+    }
+
+    #[test]
+    fn live_scribble_to_erase_previews_blocks_draw_and_hold_and_respects_toggle() {
+        let mut s = Session::default();
+        let target_id = s
+            .commit_raw_stroke(
+                PenSettings::fountain_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(100.0, 150.0, 0.7),
+                    StrokeSample::from_xy_pressure(190.0, 150.0, 0.7),
+                ],
+            )
+            .unwrap();
+        assert_eq!(s.doc.strokes.len(), 1);
+
+        // Live scribble populates scribble_erase_plan and prevents Draw & Hold from snapping.
+        let pts = [
+            (105.0, 140.0),
+            (185.0, 144.0),
+            (108.0, 151.0),
+            (182.0, 157.0),
+            (110.0, 163.0),
+        ];
+        s.begin_live_stroke(StrokeSample::from_xy_pressure(pts[0].0, pts[0].1, 0.7));
+        for &(x, y) in &pts[1..] {
+            s.update_live_stroke(StrokeSample::from_xy_pressure(x, y, 0.7));
+        }
+        assert_eq!(
+            s.live_stroke
+                .as_ref()
+                .and_then(|l| l.scribble_erase_plan.as_ref())
+                .map(|p| p.stroke_ids.clone()),
+            Some(vec![target_id])
+        );
+        assert!(!s.lock_live_stroke_recognized_shape());
+        assert!(!s.lock_live_stroke_straight());
+
+        let finished = s.finish_live_stroke_with_shape();
+        assert_eq!(
+            finished,
+            Some(FinishedLiveDraw::Erased {
+                stroke_ids: vec![target_id],
+                shape_indices: Vec::new(),
+            })
+        );
+        assert!(s.doc.strokes.is_empty());
+
+        // Restore with undo, turn off scribble_to_erase_enabled, and confirm scribbling draws ink instead.
+        s.execute("edit.undo", &Value::Null).unwrap();
+        assert_eq!(s.doc.strokes.len(), 1);
+        s.execute(
+            "pen.setScribbleToErase",
+            &serde_json::json!({ "enabled": false }),
+        )
+        .unwrap();
+
+        s.begin_live_stroke(StrokeSample::from_xy_pressure(pts[0].0, pts[0].1, 0.7));
+        for &(x, y) in &pts[1..] {
+            s.update_live_stroke(StrokeSample::from_xy_pressure(x, y, 0.7));
+        }
+        assert!(
+            s.live_stroke
+                .as_ref()
+                .and_then(|l| l.scribble_erase_plan.as_ref())
+                .is_none()
+        );
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Stroke(_))
+        ));
+        assert_eq!(s.doc.strokes.len(), 2);
     }
 }

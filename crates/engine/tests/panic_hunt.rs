@@ -59,6 +59,14 @@ fn panic_hunt_all_commands_resist_adversarial_inputs() {
         json!({ "delay_ms": -500.0, "persist": false }),
         json!({ "snap_to_grid": true, "snap_to_alignment_guides": true }),
         json!({ "snap_to_grid": "yes" }),
+        json!({
+            "samples": [
+                { "x": f64::MAX, "y": -1e308, "pressure": -5.0 },
+                { "x": 10.0, "y": 20.0, "pressure": 0.7 }
+            ],
+            "size": 0.0,
+            "zoom": -1.0,
+        }),
     ];
 
     for spec in commands::specs() {

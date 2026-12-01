@@ -7756,6 +7756,10 @@ fn default_draw_and_hold_enabled() -> bool {
     true
 }
 
+fn default_scribble_to_erase_enabled() -> bool {
+    true
+}
+
 fn default_draw_and_hold_delay_ms() -> u16 {
     UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS
 }
@@ -8011,6 +8015,8 @@ pub struct UserStudioConfig {
     pub draw_and_hold_enabled: bool,
     #[serde(default = "default_draw_and_hold_delay_ms")]
     pub draw_and_hold_delay_ms: u16,
+    #[serde(default = "default_scribble_to_erase_enabled")]
+    pub scribble_to_erase_enabled: bool,
     #[serde(default)]
     pub snap_to_grid: bool,
     #[serde(default)]
@@ -8050,6 +8056,7 @@ impl Default for UserStudioConfig {
             stylus_only_drawing: false,
             draw_and_hold_enabled: default_draw_and_hold_enabled(),
             draw_and_hold_delay_ms: Self::DEFAULT_DRAW_AND_HOLD_DELAY_MS,
+            scribble_to_erase_enabled: default_scribble_to_erase_enabled(),
             snap_to_grid: false,
             snap_to_alignment_guides: false,
             auto_check_updates: default_auto_check_updates(),
@@ -8502,6 +8509,7 @@ impl UserStudioConfig {
             draw_and_hold_delay_ms: Self::sanitize_draw_and_hold_delay_ms(
                 self.draw_and_hold_delay_ms,
             ),
+            scribble_to_erase_enabled: self.scribble_to_erase_enabled,
             snap_to_grid: self.snap_to_grid,
             snap_to_alignment_guides: self.snap_to_alignment_guides,
             auto_check_updates: self.auto_check_updates,
@@ -10047,5 +10055,21 @@ mod tests {
             high_clamped.draw_and_hold_delay_ms,
             UserStudioConfig::MAX_DRAW_AND_HOLD_DELAY_MS
         );
+    }
+
+    #[test]
+    fn scribble_to_erase_defaults_true_and_roundtrips() {
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert!(legacy.scribble_to_erase_enabled);
+
+        let custom = UserStudioConfig {
+            scribble_to_erase_enabled: false,
+            ..UserStudioConfig::default()
+        };
+        let encoded = serde_json::to_string(&custom).expect("serialize studio config");
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&encoded).expect("deserialize studio config");
+        assert!(!decoded.scribble_to_erase_enabled);
+        assert!(!decoded.sanitized().scribble_to_erase_enabled);
     }
 }

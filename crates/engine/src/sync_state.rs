@@ -3489,6 +3489,7 @@ pub(crate) fn merge_studio_prefs(
         target.stylus_only_drawing = incoming.stylus_only_drawing;
         target.draw_and_hold_enabled = incoming.draw_and_hold_enabled;
         target.draw_and_hold_delay_ms = incoming.draw_and_hold_delay_ms;
+        target.scribble_to_erase_enabled = incoming.scribble_to_erase_enabled;
         target.snap_to_grid = incoming.snap_to_grid;
         target.snap_to_alignment_guides = incoming.snap_to_alignment_guides;
         target.library_view_mode = incoming.library_view_mode;

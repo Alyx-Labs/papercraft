@@ -14,6 +14,7 @@ pub mod dynamics;
 pub mod eraser;
 pub mod outline;
 pub mod render;
+pub mod scribble_erase;
 pub mod shape_recognition;
 pub mod spline;
 pub mod stabilizer;
@@ -25,6 +26,7 @@ pub use outline::{
     build_stroke_ribbon_scalable,
 };
 pub use render::{graphite_grain_factor, render_stroke_to_surface};
+pub use scribble_erase::{ScribbleErasePlan, evaluate_scribble_erase};
 pub use shape_recognition::recognize_drawn_shape;
 pub use spline::{
     densify_linear, predict_live_tip, resample_adaptive_catmull_rom,
