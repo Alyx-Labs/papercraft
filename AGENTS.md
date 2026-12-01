@@ -44,6 +44,18 @@ PaperCraft is a cross-platform note-taking and handwriting application written i
 2. **Use scoped checks for localized changes**: For small edits contained within one crate, verify with targeted checks (`cargo check -p <crate>`, `cargo test -p <crate>`) rather than running the full workspace suite.
 3. **Save heavy CI commands for the final step**: Run `cargo xtask ci` (plus `wasm32-unknown-unknown` `check` and `clippy` for `papercraft-web` or shared UI/engine changes) only once at the very end when no further requests remain in the batch, and always before opening a PR, pushing `main`, or tagging a release (matching `.github/workflows/ci.yml`).
 
+## Build Cache & Disk Hygiene
+
+1. **Monitor `target/` growth across changes**: Cargo does not automatically garbage-collect stale build artifacts. Frequent `[workspace.package] version` bumps, alternating `cargo check` / `test` / `clippy` / `wasm32-unknown-unknown` / `release` profiles, and heavy GUI crates rapidly accumulate tens of gigabytes in `target/debug/incremental`, `target/debug/deps` (`.exe`, `.pdb`, `.rlib`, `.rmeta`), and `target/wasm32-unknown-unknown`. After substantial batches of edits, `Cargo.toml` version bumps, or `cargo xtask ci` / `web-build` runs, check `target/` disk usage and act when it grows excessive (e.g., `target/` >= **20 GB** or `incremental/` >= **10 GB**).
+2. **Verify no multi-agent or concurrent build activity before cleaning**: Never run `cargo clean` or delete anything under `target/` until you confirm the workspace is idle and no other agent is sharing or relying on the build cache:
+   - **Check in-session agents & tasks**: Confirm no subagents, background tasks, or active swarm workers are running or queued to build/test.
+   - **Check active OS processes**: Inspect running processes (e.g., `Get-Process` on Windows) for active `cargo`, `rustc`, `rust-lld`, `link`, `trunk`, `xtask`, `papercraft`, `papercraft-server`, or `papercraft-server-cli` instances (including background `cargo` checks spawned by `rust-analyzer`).
+   - **Check recent external writes in `target/`**: Inspect recent `LastWriteTime` entries in `target/debug/incremental` and `target/debug/deps` (e.g., modified within the last ~5–10 minutes) that were **not** produced by your own commands; recent writes indicate another conversation, agent, or terminal is actively working in the repo.
+   - If any parallel agent, active build process, or recent external write is detected (or if uncertain), **do not clean `target/`**—report the bloat to the user and defer cleanup until all concurrent work finishes.
+3. **Prefer targeted cleanup over cold rebuilds when safe**:
+   - Once you confirm all agents and build processes are idle, prefer preserving reusable dependency caches when possible: run `cargo sweep -t 1` (if `cargo-sweep` is installed) or remove stale `target/debug/incremental` and `target/wasm32-unknown-unknown/debug/incremental` directories and orphaned artifacts from prior `Cargo.toml` versions.
+   - Reserve a full `cargo clean` for severe bloat (e.g., `target/` >= **40 GB**) when no concurrent work is active, and note any cleanup performed in your final response.
+
 ## UI & UX Design Rules
 
 1. **100% English UI**: Every user-visible string—button labels, tooltips, presets, explanations, dialogs, and status text—must be written in clear, concise English.
