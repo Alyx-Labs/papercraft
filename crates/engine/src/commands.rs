@@ -26,11 +26,11 @@ use papercraft_doc::{
     PdfPageBackdrop, PenKind, PenPreset, PenSettings, PressureCurve, PressureCurvePreset,
     SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode,
     StrokeId, StrokeSample, StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment,
-    TextFont, TextItem, TextSpan, UiTheme, UserStudioConfig, base64_decode_bytes_unbounded,
-    base64_decode_bytes_with_limit, folder_path_suffix, sanitize_folder_path,
-    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
-    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
-    sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
+    TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme, UserStudioConfig,
+    base64_decode_bytes_unbounded, base64_decode_bytes_with_limit, folder_path_suffix,
+    sanitize_folder_path, sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag,
+    sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name,
+    sanitize_preset_description, sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
 };
 use papercraft_format::{
     PackagedTrashEntry, WorkspacePackage, load_document, load_document_bytes, load_package_bytes,
@@ -473,8 +473,8 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "theme.set",
-        label: "Set UI Theme, Infinite Tint, Scale & Contrast",
-        description: "Switch between Light and Dark studio themes, configure Infinite theme hue/saturation, adjust interface scale, or toggle automatic canvas color contrast",
+        label: "Set UI Theme, Infinite Tint, Scale, Contrast & Toolbar Position",
+        description: "Switch between Light and Dark studio themes, configure Infinite theme hue/saturation, adjust interface scale, toggle automatic canvas color contrast, or dock the toolbar on any screen edge",
     },
     CommandSpec {
         id: "stylus.setButtons",
@@ -972,6 +972,7 @@ struct SetThemeParams {
     infinite_enabled: Option<bool>,
     infinite_hue: Option<f32>,
     infinite_saturation: Option<f32>,
+    toolbar_position: Option<ToolbarPosition>,
     persist: Option<bool>,
 }
 
@@ -6279,10 +6280,11 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         && p.infinite_enabled.is_none()
         && p.infinite_hue.is_none()
         && p.infinite_saturation.is_none()
+        && p.toolbar_position.is_none()
     {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, or `infinite_saturation`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, or `toolbar_position`",
         ));
     }
     if let Some(raw_scale) = p.ui_scale
@@ -6320,6 +6322,9 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         session.prefs.infinite_theme.saturation_percent =
             papercraft_doc::InfiniteThemeConfig::sanitize_saturation_percent(raw_sat);
     }
+    if let Some(toolbar_position) = p.toolbar_position {
+        session.prefs.toolbar_position = toolbar_position;
+    }
     if p.persist.unwrap_or(true) {
         let _ = session.save_prefs();
         session.bump_revision();
@@ -6329,6 +6334,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "auto_contrast_with_theme": session.prefs.auto_contrast_with_theme,
         "ui_scale": session.prefs.ui_scale,
         "infinite_theme": session.prefs.infinite_theme,
+        "toolbar_position": session.prefs.toolbar_position,
     }))
 }
 

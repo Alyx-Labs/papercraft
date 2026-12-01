@@ -7238,6 +7238,37 @@ impl UiTheme {
     }
 }
 
+/// Screen edge where the editor toolbar and open notebook tab strip are docked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ToolbarPosition {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl ToolbarPosition {
+    pub const ALL: &[Self] = &[Self::Top, Self::Bottom, Self::Left, Self::Right];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    pub const fn is_horizontal(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+
+    pub const fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
 fn default_infinite_hue_degrees() -> f32 {
     InfiniteThemeConfig::DEFAULT_HUE_DEGREES
 }
@@ -7978,6 +8009,8 @@ pub struct UserStudioConfig {
     pub auto_contrast_with_theme: bool,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    #[serde(default)]
+    pub toolbar_position: ToolbarPosition,
     /// Last selected stroke size for fountain, ball, brush, highlighter, and pencil tools.
     #[serde(
         default = "default_pen_sizes",
@@ -8046,6 +8079,7 @@ impl Default for UserStudioConfig {
             infinite_theme: InfiniteThemeConfig::default(),
             auto_contrast_with_theme: false,
             ui_scale: Self::DEFAULT_UI_SCALE,
+            toolbar_position: ToolbarPosition::default(),
             pen_sizes: Self::DEFAULT_PEN_SIZES,
             pen_smoothings: Self::default_pen_smoothings(),
             ink_palette: Self::default_ink_palette(),
@@ -8500,6 +8534,7 @@ impl UserStudioConfig {
             infinite_theme: self.infinite_theme.sanitized(),
             auto_contrast_with_theme: self.auto_contrast_with_theme,
             ui_scale: Self::sanitize_ui_scale(self.ui_scale),
+            toolbar_position: self.toolbar_position,
             pen_sizes,
             pen_smoothings,
             ink_palette: synced_ink,
@@ -10088,5 +10123,30 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize studio config");
         assert!(!decoded.scribble_to_erase_enabled);
         assert!(!decoded.sanitized().scribble_to_erase_enabled);
+    }
+
+    #[test]
+    fn toolbar_position_defaults_top_and_roundtrips() {
+        let def = UserStudioConfig::default();
+        assert_eq!(def.toolbar_position, ToolbarPosition::Top);
+        assert!(ToolbarPosition::Top.is_horizontal());
+        assert!(ToolbarPosition::Bottom.is_horizontal());
+        assert!(ToolbarPosition::Left.is_vertical());
+        assert!(ToolbarPosition::Right.is_vertical());
+
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert_eq!(legacy.toolbar_position, ToolbarPosition::Top);
+
+        for &pos in ToolbarPosition::ALL {
+            let cfg = UserStudioConfig {
+                toolbar_position: pos,
+                ..UserStudioConfig::default()
+            };
+            let encoded = serde_json::to_string(&cfg).expect("serialize studio config");
+            let decoded: UserStudioConfig =
+                serde_json::from_str(&encoded).expect("deserialize studio config");
+            assert_eq!(decoded.toolbar_position, pos);
+            assert_eq!(decoded.sanitized().toolbar_position, pos);
+        }
     }
 }

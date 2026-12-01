@@ -81,13 +81,21 @@ pub enum AppScreen {
     Editor,
 }
 
-/// Active section tab inside the right-hand Settings studio drawer.
+/// Active section tab inside the Settings studio drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
     #[default]
     Pen,
     Appearance,
     System,
+}
+
+/// Which drawer occupies the unified side slot when the toolbar is docked vertically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SideDrawerKind {
+    #[default]
+    Pages,
+    Settings,
 }
 
 /// Pending drag-and-drop page reorder awaiting modal confirmation.
@@ -468,6 +476,7 @@ pub struct ViewState {
     pub laser_points: Vec<LaserPoint>,
     pub scribble_erase_ghosts: Vec<ScribbleEraseGhost>,
     pub elements_popover_open: bool,
+    pub elements_popover_anchor: Option<egui::Rect>,
     pub smoothing_popover_open: bool,
     pub smoothing_popover_anchor: Option<egui::Rect>,
     pub snap_popover_open: bool,
@@ -494,6 +503,7 @@ pub struct ViewState {
     pub last_canvas_rect: Option<egui::Rect>,
     pub last_home_rect: Option<egui::Rect>,
     pub desktop_shortcut_feedback: Option<(bool, String)>,
+    pub(crate) last_side_drawer: SideDrawerKind,
 }
 
 impl Default for ViewState {
@@ -663,6 +673,7 @@ impl Default for ViewState {
             laser_points: Vec::new(),
             scribble_erase_ghosts: Vec::new(),
             elements_popover_open: false,
+            elements_popover_anchor: None,
             smoothing_popover_open: false,
             smoothing_popover_anchor: None,
             snap_popover_open: false,
@@ -689,6 +700,7 @@ impl Default for ViewState {
             last_canvas_rect: None,
             last_home_rect: None,
             desktop_shortcut_feedback: None,
+            last_side_drawer: SideDrawerKind::default(),
         }
     }
 }
@@ -2822,20 +2834,10 @@ impl PaperCraftApp {
                 }
             }
             KeyboardShortcutAction::ToggleInspector => {
-                self.view.inspector_open = !self.view.inspector_open;
-                if self.view.inspector_open
-                    && ctx.content_rect().width() < DUAL_SIDEBAR_MIN_VIEWPORT
-                {
-                    self.view.pages_sidebar_open = false;
-                }
+                toggle_inspector_sidebar(self, ctx.content_rect().width());
             }
             KeyboardShortcutAction::TogglePagesSidebar => {
-                self.view.pages_sidebar_open = !self.view.pages_sidebar_open;
-                if self.view.pages_sidebar_open
-                    && ctx.content_rect().width() < DUAL_SIDEBAR_MIN_VIEWPORT
-                {
-                    self.view.inspector_open = false;
-                }
+                toggle_pages_sidebar(self, ctx.content_rect().width());
             }
             KeyboardShortcutAction::ReturnToHome => {
                 return_to_home(self);
@@ -3117,6 +3119,7 @@ impl PaperCraftApp {
         let tokens = theme::Tokens::for_prefs(&self.session.prefs);
         let exiting_screen = self.view.motion.screen.is_exiting();
         let tab_out = tab_strip::show(self, ui);
+        let mut editor_tray_rect = None;
         match self.view.motion.screen.rendered {
             AppScreen::Home => {
                 home::show(self, ui);
@@ -3125,19 +3128,43 @@ impl PaperCraftApp {
                     .view
                     .last_home_rect
                     .unwrap_or_else(|| ui.available_rect_before_wrap());
-                shortcuts_modal::show_trigger_button(self, ui, home_rect, &tokens);
+                shortcuts_modal::show_trigger_button(self, ui, home_rect, None, &tokens);
             }
             AppScreen::Editor => {
+                let toolbar_pos = self.session.prefs.toolbar_position;
                 let header_rect = toolbar::show_inner(self, ui);
                 tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
-                pages_sidebar::show(self, ui);
-                inspector::show(self, ui);
+                let workspace_outer_w = ui.available_rect_before_wrap().width();
+                match toolbar_pos {
+                    papercraft_doc::ToolbarPosition::Top
+                    | papercraft_doc::ToolbarPosition::Bottom => {
+                        pages_sidebar::show(self, ui);
+                        inspector::show(self, ui);
+                    }
+                    papercraft_doc::ToolbarPosition::Left => {
+                        let _ = show_unified_editor_side_drawer(
+                            self,
+                            ui,
+                            icons::SidebarEdge::Left,
+                            workspace_outer_w,
+                        );
+                    }
+                    papercraft_doc::ToolbarPosition::Right => {
+                        let _ = show_unified_editor_side_drawer(
+                            self,
+                            ui,
+                            icons::SidebarEdge::Right,
+                            workspace_outer_w,
+                        );
+                    }
+                }
                 let canvas_rect = ui.available_rect_before_wrap();
-                let top_tray_rect =
+                let tray_rect =
                     toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
-                shortcuts_modal::show_trigger_button(self, ui, canvas_rect, &tokens);
+                editor_tray_rect = tray_rect;
+                shortcuts_modal::show_trigger_button(self, ui, canvas_rect, tray_rect, &tokens);
                 canvas::show(self, ui);
-                selection_popup::show(self, ui, canvas_rect, top_tray_rect);
+                selection_popup::show(self, ui, canvas_rect, tray_rect);
                 color_picker::show_popover(self, ui);
                 toolbar::show_elements_popover(self, ui);
                 toolbar::show_smoothing_popover(self, ui);
@@ -3166,10 +3193,11 @@ impl PaperCraftApp {
         if self.view.motion.modal.rendered.is_none() {
             infinite_theme_modal::maybe_open_release_notice(self);
         }
+        let banner_bounds = active_banner_bounds(self, &ctx, editor_tray_rect);
         if let Some(name) = self.view.pdf_import_in_flight.as_deref() {
-            render_importing_pdf_banner(&ctx, name, &tokens);
+            render_importing_pdf_banner(&ctx, banner_bounds, name, &tokens);
         }
-        render_web_storage_banner(self, &ctx, &tokens);
+        render_web_storage_banner(self, &ctx, banner_bounds, &tokens);
         if ctx.output(|o| o.cursor_icon != egui::CursorIcon::None && o.cursor_image.is_some()) {
             ctx.set_cursor_image(None);
         }
@@ -3562,7 +3590,32 @@ fn resolve_web_storage_banner(app: &PaperCraftApp) -> Option<WebStorageBannerKin
     None
 }
 
-fn render_web_storage_banner(app: &mut PaperCraftApp, ctx: &egui::Context, t: &theme::Tokens) {
+fn active_banner_bounds(
+    app: &PaperCraftApp,
+    ctx: &egui::Context,
+    editor_tray_rect: Option<egui::Rect>,
+) -> egui::Rect {
+    let fallback = ctx.content_rect();
+    let ws = match app.view.motion.screen.rendered {
+        AppScreen::Editor => app.view.last_canvas_rect,
+        AppScreen::Home => app.view.last_home_rect,
+    }
+    .filter(|r| r.is_positive() && r.width() >= 240.0)
+    .unwrap_or(fallback);
+    match editor_tray_rect {
+        Some(tr) if tr.is_positive() && tr.center().y <= ws.center().y => {
+            egui::Rect::from_min_max(egui::pos2(ws.left(), tr.bottom().max(ws.top())), ws.max)
+        }
+        _ => ws,
+    }
+}
+
+fn render_web_storage_banner(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    t: &theme::Tokens,
+) {
     let Some(banner) = resolve_web_storage_banner(app) else {
         return;
     };
@@ -3572,7 +3625,6 @@ fn render_web_storage_banner(app: &mut PaperCraftApp, ctx: &egui::Context, t: &t
     } else {
         14.0
     };
-    let rect = ctx.content_rect();
     let max_w = (rect.width() - 32.0).clamp(240.0, 620.0);
 
     egui::Area::new(egui::Id::unique("papercraft_web_storage_banner"))
@@ -3655,8 +3707,12 @@ fn render_web_storage_banner(app: &mut PaperCraftApp, ctx: &egui::Context, t: &t
         });
 }
 
-fn render_importing_pdf_banner(ctx: &egui::Context, name: &str, t: &theme::Tokens) {
-    let rect = ctx.content_rect();
+fn render_importing_pdf_banner(
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    name: &str,
+    t: &theme::Tokens,
+) {
     egui::Area::new(egui::Id::unique("papercraft_pdf_importing_banner"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
@@ -4458,13 +4514,14 @@ pub(crate) const STANDARD_SIDEBAR_WIDTH: f32 = 280.0;
 pub(crate) const DUAL_SIDEBAR_MIN_VIEWPORT: f32 =
     STANDARD_SIDEBAR_WIDTH + inspector::DEFAULT_INSPECTOR_WIDTH + 184.0;
 
-/// Clamps a fixed side-panel width to available horizontal space, shrinking
-/// symmetrically when both left and right panels share a narrow viewport so
-/// neither sidebar starves the opposite panel or the central workspace.
-pub(crate) fn responsive_side_panel_width(
+/// Clamps a fixed side-panel width against `workspace_outer_w` (the horizontal width
+/// available to sidebars after any vertical tab strip or toolbar has been allocated),
+/// shrinking symmetrically when both left and right panels share a narrow viewport.
+pub(crate) fn responsive_side_panel_width_in(
     ui: &egui::Ui,
     default_width: f32,
     peer_open: bool,
+    workspace_outer_w: f32,
 ) -> f32 {
     let target = if default_width.is_finite() {
         default_width.max(0.0)
@@ -4476,9 +4533,8 @@ pub(crate) fn responsive_side_panel_width(
         return target;
     }
     let avail = avail.max(0.0);
-    let content_w = ui.ctx().content_rect().width();
-    let total_w = if content_w.is_finite() && content_w > 0.0 {
-        content_w.max(avail)
+    let total_w = if workspace_outer_w.is_finite() && workspace_outer_w > 0.0 {
+        workspace_outer_w.max(avail)
     } else {
         avail
     };
@@ -4499,6 +4555,35 @@ pub(crate) fn responsive_side_panel_width(
     target.min(budget.min(avail)).max(0.0)
 }
 
+/// Clamps a fixed side-panel width to available horizontal space, shrinking
+/// symmetrically when both left and right panels share a narrow viewport so
+/// neither sidebar starves the opposite panel or the central workspace.
+pub(crate) fn responsive_side_panel_width(
+    ui: &egui::Ui,
+    default_width: f32,
+    peer_open: bool,
+) -> f32 {
+    responsive_side_panel_width_in(
+        ui,
+        default_width,
+        peer_open,
+        ui.ctx().content_rect().width(),
+    )
+}
+
+/// Builds a non-resizable side panel locked to `default_width` (clamped against `workspace_outer_w`).
+pub(crate) fn fixed_side_panel_with_peer_in(
+    ui: &egui::Ui,
+    panel: egui::Panel,
+    default_width: f32,
+    peer_open: bool,
+    workspace_outer_w: f32,
+    frame: egui::Frame,
+) -> egui::Panel {
+    let width = responsive_side_panel_width_in(ui, default_width, peer_open, workspace_outer_w);
+    panel.resizable(false).exact_size(width).frame(frame)
+}
+
 /// Builds a non-resizable side panel locked to `default_width` (clamped responsively).
 pub(crate) fn fixed_side_panel_with_peer(
     ui: &egui::Ui,
@@ -4511,14 +4596,177 @@ pub(crate) fn fixed_side_panel_with_peer(
     panel.resizable(false).exact_size(width).frame(frame)
 }
 
-/// Builds a non-resizable side panel locked to `default_width` (clamped to available space).
-pub(crate) fn fixed_side_panel(
-    ui: &egui::Ui,
-    panel: egui::Panel,
-    default_width: f32,
-    frame: egui::Frame,
-) -> egui::Panel {
-    fixed_side_panel_with_peer(ui, panel, default_width, false, frame)
+pub(crate) fn toggle_pages_sidebar(app: &mut PaperCraftApp, viewport_w: f32) {
+    app.view.pages_sidebar_open = !app.view.pages_sidebar_open;
+    if app.view.pages_sidebar_open {
+        app.view.notebook_title_draft = app.session.doc.title.clone();
+        app.view.last_side_drawer = SideDrawerKind::Pages;
+        if app.session.prefs.toolbar_position.is_vertical()
+            || viewport_w < DUAL_SIDEBAR_MIN_VIEWPORT
+        {
+            app.view.inspector_open = false;
+        }
+    }
+}
+
+pub(crate) fn toggle_inspector_sidebar(app: &mut PaperCraftApp, viewport_w: f32) {
+    app.view.inspector_open = !app.view.inspector_open;
+    if app.view.inspector_open {
+        app.view.last_side_drawer = SideDrawerKind::Settings;
+        if app.session.prefs.toolbar_position.is_vertical()
+            || viewport_w < DUAL_SIDEBAR_MIN_VIEWPORT
+        {
+            app.view.pages_sidebar_open = false;
+        }
+    }
+}
+
+pub(crate) fn apply_toolbar_position(
+    app: &mut PaperCraftApp,
+    next: papercraft_doc::ToolbarPosition,
+) {
+    let _ = app
+        .session
+        .execute("theme.set", &json!({ "toolbar_position": next }));
+    if next.is_vertical() && app.view.pages_sidebar_open && app.view.inspector_open {
+        app.view.pages_sidebar_open = false;
+        app.view.last_side_drawer = SideDrawerKind::Settings;
+    }
+    app.view.elements_popover_open = false;
+    app.view.smoothing_popover_open = false;
+    app.view.snap_popover_open = false;
+    app.view.color_picker.close();
+}
+
+fn active_unified_side_drawer(app: &mut PaperCraftApp) -> Option<SideDrawerKind> {
+    if app.view.pages_sidebar_open && app.view.inspector_open {
+        match app.view.last_side_drawer {
+            SideDrawerKind::Pages => app.view.inspector_open = false,
+            SideDrawerKind::Settings => app.view.pages_sidebar_open = false,
+        }
+    }
+    let active = if app.view.inspector_open {
+        Some(SideDrawerKind::Settings)
+    } else if app.view.pages_sidebar_open {
+        Some(SideDrawerKind::Pages)
+    } else {
+        None
+    };
+    if let Some(kind) = active {
+        app.view.last_side_drawer = kind;
+    }
+    active
+}
+
+fn animate_side_drawer_width(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    panel_id: egui::Id,
+    display_kind: SideDrawerKind,
+    target_w: f32,
+    panel_open: bool,
+) -> f32 {
+    let was_open_id = panel_id.with("was_open");
+    let prev_open = ctx
+        .data(|d| d.get_temp::<bool>(was_open_id))
+        .unwrap_or(false);
+    ctx.data_mut(|d| d.insert_temp(was_open_id, panel_open));
+
+    let dt = ctx.input(|i| i.stable_dt);
+    let morph_id = panel_id.with("morph_w");
+    let animated_w = if !prev_open && panel_open {
+        app.view.motion.side_drawer_fade.sync(display_kind);
+        ctx.animate_value_with_time(morph_id, target_w, 0.0)
+    } else if prev_open && panel_open {
+        if app.view.motion.side_drawer_fade.advance(display_kind, dt) {
+            ctx.request_repaint();
+        }
+        ctx.animate_value_with_time(morph_id, target_w, motion::STANDARD_DURATION_S)
+    } else {
+        ctx.animate_value_with_time(morph_id, target_w, motion::STANDARD_DURATION_S)
+    };
+    if (animated_w - target_w).abs() > 0.25 {
+        ctx.request_repaint();
+    }
+    animated_w
+}
+
+/// Renders the unified single-edge side drawer (Pages OR Settings) on `edge` when the
+/// editor toolbar is docked vertically, morphing width and cross-fading smoothly on swaps.
+pub(crate) fn show_unified_editor_side_drawer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    edge: icons::SidebarEdge,
+    workspace_outer_w: f32,
+) -> egui::Rect {
+    let active_kind = active_unified_side_drawer(app);
+    let display_kind = active_kind.unwrap_or(app.view.last_side_drawer);
+    let was_open = active_kind.is_some();
+    let mut panel_open = was_open;
+
+    let raw_target_w = match display_kind {
+        SideDrawerKind::Pages => pages_sidebar::DEFAULT_SIDEBAR_WIDTH,
+        SideDrawerKind::Settings => inspector::DEFAULT_INSPECTOR_WIDTH,
+    };
+    let target_w = responsive_side_panel_width_in(ui, raw_target_w, false, workspace_outer_w);
+
+    let panel_name = match edge {
+        icons::SidebarEdge::Left => "papercraft_side_drawer_left",
+        icons::SidebarEdge::Right => "papercraft_side_drawer_right",
+    };
+    let panel_id = ui.make_persistent_id(panel_name);
+    let animated_w =
+        animate_side_drawer_width(app, ui.ctx(), panel_id, display_kind, target_w, panel_open);
+
+    let t = theme::Tokens::for_prefs(&app.session.prefs);
+    let reveal = motion::panel_reveal_factor(ui.ctx(), panel_id.with("reveal"), panel_open);
+    let content_opacity =
+        motion::panel_content_opacity(reveal) * app.view.motion.side_drawer_fade.opacity();
+
+    let inner_margin = match display_kind {
+        SideDrawerKind::Pages => egui::Margin::same(10),
+        SideDrawerKind::Settings => egui::Margin::same(12),
+    };
+    let frame = egui::Frame::NONE
+        .fill(t.panel_bg)
+        .stroke(egui::Stroke::new(1.0, t.border))
+        .inner_margin(inner_margin);
+    let panel = match edge {
+        icons::SidebarEdge::Left => egui::Panel::left(panel_name),
+        icons::SidebarEdge::Right => egui::Panel::right(panel_name),
+    }
+    .drag_to_open(false)
+    .resizable(false)
+    .show_separator_line(false)
+    .exact_size(animated_w)
+    .frame(frame);
+
+    let mut drag_drop_target: Option<usize> = None;
+    let rect = panel
+        .show_collapsible(ui, &mut panel_open, |ui| {
+            ui.multiply_opacity(content_opacity);
+            match display_kind {
+                SideDrawerKind::Pages => {
+                    let mut metrics = pages_sidebar::SidebarMetrics::default();
+                    drag_drop_target = pages_sidebar::show_contents(app, ui, &t, &mut metrics);
+                }
+                SideDrawerKind::Settings => {
+                    inspector::show_contents(app, ui, &t);
+                }
+            }
+        })
+        .map_or(egui::Rect::NOTHING, |resp| resp.response.rect);
+
+    if was_open && !panel_open {
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+    }
+    if display_kind == SideDrawerKind::Pages {
+        pages_sidebar::finish_drag_ghost(app, ui.ctx(), panel_open, drag_drop_target, &t);
+    } else {
+        app.view.pages_drag_source = None;
+    }
+    rect
 }
 
 /// Helper used by tests to inspect default pen kind without importing engine internals.
@@ -6156,6 +6404,206 @@ mod tests {
         assert_eq!(
             app.session.active_tool,
             papercraft_engine::ToolKind::Pen(papercraft_doc::PenKind::Highlighter)
+        );
+    }
+
+    fn step_full_ui_frames(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        count: usize,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
+        for _ in 0..count {
+            *time += 0.08;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(*time),
+                    predicted_dt: 0.08,
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+        shapes
+    }
+
+    fn press_editor_key(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        key: egui::Key,
+    ) {
+        *time += 0.04;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(*time),
+                predicted_dt: 0.04,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        out.drop_without_applying_deltas();
+    }
+
+    fn find_shortcuts_trigger_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        canvas: egui::Rect,
+        color_dock_rect: egui::Rect,
+    ) -> Option<egui::Rect> {
+        fn visit(
+            shape: &egui::Shape,
+            canvas: egui::Rect,
+            color_dock_rect: egui::Rect,
+        ) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if (rs.rect.width() - 28.0).abs() <= 1.0
+                        && (rs.rect.height() - 28.0).abs() <= 1.0
+                        && rs.corner_radius == egui::CornerRadius::same(14)
+                        && canvas.contains(rs.rect.center())
+                        && (!color_dock_rect.is_positive()
+                            || !color_dock_rect.contains(rs.rect.center())) =>
+                {
+                    Some(rs.rect)
+                }
+                egui::Shape::Vec(items) => {
+                    items.iter().find_map(|s| visit(s, canvas, color_dock_rect))
+                }
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .find_map(|c| visit(&c.shape, canvas, color_dock_rect))
+    }
+
+    #[test]
+    fn unified_side_drawer_follows_left_and_right_toolbars_and_bottom_keeps_dual_edges() {
+        let mut app = PaperCraftApp::default();
+        open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+
+        // 1. Left toolbar: Pages (`P`) and Settings (`S`) share single Left drawer slot & morph width.
+        apply_toolbar_position(&mut app, papercraft_doc::ToolbarPosition::Left);
+        press_editor_key(&ctx, &mut app, &mut time, egui::Key::P);
+        assert!(app.view.pages_sidebar_open && !app.view.inspector_open);
+        let _ = step_full_ui_frames(&ctx, &mut app, &mut time, 12);
+        let left_pages_canvas = app.view.last_canvas_rect.expect("left-pages canvas");
+        assert!(
+            left_pages_canvas.left() > 46.0 + 88.0 + 200.0 && left_pages_canvas.right() >= 1279.0,
+            "Pages drawer on Left toolbar must occupy left edge only: {left_pages_canvas:?}"
+        );
+
+        press_editor_key(&ctx, &mut app, &mut time, egui::Key::S);
+        assert!(app.view.inspector_open && !app.view.pages_sidebar_open);
+        let _ = step_full_ui_frames(&ctx, &mut app, &mut time, 14);
+        let left_settings_canvas = app.view.last_canvas_rect.expect("left-settings canvas");
+        assert!(
+            left_settings_canvas.left() > left_pages_canvas.left() + 60.0
+                && left_settings_canvas.right() >= 1279.0,
+            "Settings drawer on Left toolbar must morph wider on Left edge only: {left_settings_canvas:?}"
+        );
+
+        // 2. Right toolbar: Pages and Settings share single Right drawer slot, `?` button shifts bottom-left.
+        apply_toolbar_position(&mut app, papercraft_doc::ToolbarPosition::Right);
+        app.view.inspector_open = false;
+        press_editor_key(&ctx, &mut app, &mut time, egui::Key::P);
+        assert!(app.view.pages_sidebar_open && !app.view.inspector_open);
+        let _ = step_full_ui_frames(&ctx, &mut app, &mut time, 12);
+        let right_pages_canvas = app.view.last_canvas_rect.expect("right-pages canvas");
+        assert!(
+            right_pages_canvas.left() <= 1.0
+                && right_pages_canvas.right() < 1280.0 - 46.0 - 88.0 - 200.0,
+            "Pages drawer on Right toolbar must occupy right edge only: {right_pages_canvas:?}"
+        );
+
+        press_editor_key(&ctx, &mut app, &mut time, egui::Key::S);
+        assert!(app.view.inspector_open && !app.view.pages_sidebar_open);
+        let right_shapes = step_full_ui_frames(&ctx, &mut app, &mut time, 14);
+        let right_settings_canvas = app.view.last_canvas_rect.expect("right-settings canvas");
+        assert!(
+            right_settings_canvas.left() <= 1.0
+                && right_settings_canvas.right() < right_pages_canvas.right() - 60.0,
+            "Settings drawer on Right toolbar must morph wider on Right edge only: {right_settings_canvas:?}"
+        );
+        let help_rect = find_shortcuts_trigger_rect(
+            &right_shapes,
+            right_settings_canvas,
+            app.view.color_dock.last_rect,
+        )
+        .expect("shortcuts `?` trigger rect in Right mode");
+        assert!(
+            help_rect.center().x < right_settings_canvas.center().x
+                && help_rect.center().y > right_settings_canvas.center().y,
+            "`?` button must move to bottom-left in Right toolbar mode: {help_rect:?} vs {right_settings_canvas:?}"
+        );
+        for pressed in [true, false] {
+            time += 0.04;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(time),
+                    predicted_dt: 0.04,
+                    events: vec![
+                        egui::Event::PointerMoved(help_rect.center()),
+                        egui::Event::PointerButton {
+                            pos: help_rect.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            app.view.active_modal,
+            Some(modal::ActiveModal::KeyboardShortcuts)
+        );
+        modal::close(&mut app);
+
+        // 3. Bottom toolbar: dual opposite-edge sidebars stay open together above bottom toolbar + tabs.
+        apply_toolbar_position(&mut app, papercraft_doc::ToolbarPosition::Bottom);
+        press_editor_key(&ctx, &mut app, &mut time, egui::Key::P);
+        assert!(app.view.pages_sidebar_open && app.view.inspector_open);
+        let _ = step_full_ui_frames(&ctx, &mut app, &mut time, 12);
+        let bottom_canvas = app.view.last_canvas_rect.expect("bottom dual canvas");
+        assert!(
+            bottom_canvas.left() >= 270.0 && bottom_canvas.right() <= 1280.0 - 360.0,
+            "Bottom toolbar must preserve dual Left Pages + Right Settings sidebars: {bottom_canvas:?}"
+        );
+        assert!(
+            bottom_canvas.bottom() <= 800.0 - tab_strip::TAB_STRIP_HEIGHT - 44.0,
+            "Bottom canvas must sit above both bottom toolbar and outermost bottom tab strip: {bottom_canvas:?}"
         );
     }
 }

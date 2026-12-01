@@ -6,7 +6,7 @@ use egui::{
 };
 use papercraft_doc::{
     InfiniteThemeConfig, PenKind, PenSettings, StylusButtonAction, StylusButtonConfig,
-    UserStudioConfig,
+    ToolbarPosition, UserStudioConfig,
 };
 use serde_json::json;
 
@@ -220,68 +220,6 @@ fn draw_scribble_to_erase_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
             .wrap(),
         );
     });
-}
-
-fn draw_snap_and_alignment_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let mut snap_grid = app.session.prefs.snap_to_grid;
-    let mut snap_align = app.session.prefs.snap_to_alignment_guides;
-    let mut changed = false;
-
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        section_card_header(
-            ui,
-            Icon::GridView,
-            "Snap & Alignment",
-            "Keep shapes, text boxes, images, and selections aligned to paper markings and nearby objects.",
-            t,
-        );
-
-        if toggle_switch_row(
-            ui,
-            "settings_snap_to_grid_switch",
-            "Snap to Grid",
-            "Align object edges, shape endpoints, and resize handles to the active paper grid or ruled lines.",
-            &mut snap_grid,
-            t,
-        )
-        .changed()
-        {
-            changed = true;
-        }
-        ui.add_space(4.0);
-        if toggle_switch_row(
-            ui,
-            "settings_snap_to_alignment_switch",
-            "Alignment Guides",
-            "Show smart guides when aligning edges or centers with other objects or the page center.",
-            &mut snap_align,
-            t,
-        )
-        .changed()
-        {
-            changed = true;
-        }
-        ui.add_space(4.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new("Hold Alt while dragging or resizing to temporarily bypass snapping.")
-                    .size(11.0)
-                    .color(t.text_muted),
-            )
-            .wrap(),
-        );
-    });
-
-    if changed {
-        let _ = app.session.execute(
-            "canvas.setSnapSettings",
-            &json!({
-                "snap_to_grid": snap_grid,
-                "snap_to_alignment_guides": snap_align,
-            }),
-        );
-    }
 }
 
 fn draw_stylus_disconnected_card(ui: &mut egui::Ui, t: &Tokens) {
@@ -1715,10 +1653,73 @@ pub(crate) const fn system_tab_tooltip() -> &'static str {
     }
 }
 
+fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let current = app.session.prefs.toolbar_position;
+    let header_icon = match current {
+        ToolbarPosition::Top => Icon::PanelTop,
+        ToolbarPosition::Bottom => Icon::PanelBottom,
+        ToolbarPosition::Left => Icon::PanelLeft,
+        ToolbarPosition::Right => Icon::PanelRight,
+    };
+    card_frame(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_card_header(
+            ui,
+            header_icon,
+            "Toolbar Position",
+            "Choose which screen edge holds the toolbar and open notebook tabs. Sidebars automatically open from the matching side.",
+            t,
+        );
+        let options = [
+            SwitchOption::new(
+                Some(Icon::PanelTop),
+                Some("Top"),
+                "Dock the toolbar and notebook tabs along the top edge (default)",
+                true,
+            ),
+            SwitchOption::new(
+                Some(Icon::PanelBottom),
+                Some("Bottom"),
+                "Dock the toolbar and notebook tabs along the bottom edge",
+                true,
+            ),
+            SwitchOption::new(
+                Some(Icon::PanelLeft),
+                Some("Left"),
+                "Dock the toolbar and notebook tabs vertically along the left edge; sidebars open from the left",
+                true,
+            ),
+            SwitchOption::new(
+                Some(Icon::PanelRight),
+                Some("Right"),
+                "Dock the toolbar and notebook tabs vertically along the right edge; sidebars open from the right",
+                true,
+            ),
+        ];
+        let active_idx = ToolbarPosition::ALL.iter().position(|&pos| pos == current);
+        let (clicked, _) = segmented_switch(
+            ui,
+            "inspector_toolbar_position_switch",
+            &options,
+            active_idx,
+            SwitchLayout::EqualWidth,
+            t,
+        );
+        if let Some(idx) = clicked
+            && let Some(&next) = ToolbarPosition::ALL.get(idx)
+            && next != current
+        {
+            crate::apply_toolbar_position(app, next);
+        }
+    });
+}
+
 pub(crate) fn draw_appearance_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     draw_appearance_card(app, ui, t);
     ui.add_space(8.0);
     draw_app_scale_card(app, ui, t);
+    ui.add_space(8.0);
+    draw_toolbar_position_card(app, ui, t);
 }
 
 pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -1864,7 +1865,23 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let _ = show_inner(app, ui);
 }
 
+pub(crate) fn show_with_outer_w(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    workspace_outer_w: f32,
+) -> Rect {
+    show_inner_with_outer_w(app, ui, workspace_outer_w)
+}
+
 pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> Rect {
+    show_inner_with_outer_w(app, ui, ui.ctx().content_rect().width())
+}
+
+fn show_inner_with_outer_w(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    workspace_outer_w: f32,
+) -> Rect {
     let t = Tokens::for_prefs(&app.session.prefs);
     let prev_open = app.view.inspector_open;
     let mut panel_open = prev_open;
@@ -1877,68 +1894,72 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> Rect {
         .inner_margin(Margin::same(12))
         .stroke(Stroke::new(1.0, t.border));
 
-    let rect = crate::fixed_side_panel(
+    let rect = crate::fixed_side_panel_with_peer_in(
         ui,
         egui::Panel::right("papercraft_inspector").drag_to_open(false),
         DEFAULT_INSPECTOR_WIDTH,
+        false,
+        workspace_outer_w,
         frame,
     )
     .show_collapsible(ui, &mut panel_open, |ui| {
         ui.multiply_opacity(content_opacity);
-        if app.view.screen == crate::AppScreen::Home {
-            crate::profile_drawer::show_drawer_contents(app, ui, &t);
-            return;
-        }
-
-        let dt = ui.ctx().input(|i| i.stable_dt);
-        let kind = app.session.active_pen_kind();
-        draw_settings_header(app, ui, kind, &t);
-        ui.separator();
-
-        if app
-            .view
-            .motion
-            .settings_tab
-            .advance(app.view.settings_tab, dt)
-        {
-            ui.ctx().request_repaint();
-        }
-        let tab_opacity = app.view.motion.settings_tab.opacity();
-
-        egui::ScrollArea::vertical()
-            .id_salt("papercraft_inspector_settings_scroll")
-            .show(ui, |ui| {
-                ui.scope(|ui| {
-                    ui.multiply_opacity(tab_opacity);
-                    match app.view.settings_tab {
-                        SettingsTab::Pen => {
-                            draw_touch_and_palm_card(app, ui, &t);
-                            ui.add_space(8.0);
-                            draw_scribble_to_erase_card(app, ui, &t);
-                            ui.add_space(8.0);
-                            if app.is_stylus_connected() {
-                                draw_stylus_shortcuts_card(app, ui, &t);
-                            } else {
-                                draw_stylus_disconnected_card(ui, &t);
-                            }
-                            ui.add_space(8.0);
-                            draw_snap_and_alignment_card(app, ui, &t);
-                        }
-                        SettingsTab::Appearance => {
-                            draw_appearance_tab_contents(app, ui, &t);
-                        }
-                        SettingsTab::System => {
-                            draw_system_tab_contents(app, ui, &t);
-                        }
-                    }
-                });
-            });
+        show_contents(app, ui, &t);
     })
     .map_or(Rect::NOTHING, |resp| resp.response.rect);
     if panel_open != prev_open {
         app.view.inspector_open = panel_open;
     }
     rect
+}
+
+pub(crate) fn show_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    if app.view.screen == crate::AppScreen::Home {
+        crate::profile_drawer::show_drawer_contents(app, ui, t);
+        return;
+    }
+
+    let dt = ui.ctx().input(|i| i.stable_dt);
+    let kind = app.session.active_pen_kind();
+    draw_settings_header(app, ui, kind, t);
+    ui.separator();
+
+    if app
+        .view
+        .motion
+        .settings_tab
+        .advance(app.view.settings_tab, dt)
+    {
+        ui.ctx().request_repaint();
+    }
+    let tab_opacity = app.view.motion.settings_tab.opacity();
+
+    egui::ScrollArea::vertical()
+        .id_salt("papercraft_inspector_settings_scroll")
+        .show(ui, |ui| {
+            ui.scope(|ui| {
+                ui.multiply_opacity(tab_opacity);
+                match app.view.settings_tab {
+                    SettingsTab::Pen => {
+                        draw_touch_and_palm_card(app, ui, t);
+                        ui.add_space(8.0);
+                        draw_scribble_to_erase_card(app, ui, t);
+                        ui.add_space(8.0);
+                        if app.is_stylus_connected() {
+                            draw_stylus_shortcuts_card(app, ui, t);
+                        } else {
+                            draw_stylus_disconnected_card(ui, t);
+                        }
+                    }
+                    SettingsTab::Appearance => {
+                        draw_appearance_tab_contents(app, ui, t);
+                    }
+                    SettingsTab::System => {
+                        draw_system_tab_contents(app, ui, t);
+                    }
+                }
+            });
+        });
 }
 
 #[cfg(test)]
@@ -3191,7 +3212,7 @@ mod tests {
     }
 
     #[test]
-    fn pen_tab_hides_draw_and_hold_and_renders_snap_card() {
+    fn pen_tab_hides_draw_and_hold_and_snap_card() {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
         assert!(app.session.prefs.draw_and_hold_enabled);
@@ -3200,6 +3221,41 @@ mod tests {
         app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
         app.view.inspector_open = true;
         app.view.settings_tab = SettingsTab::Pen;
+
+        let mut time_s = 1.0_f64;
+        let tall_input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 1300.0),
+            )),
+            ..Default::default()
+        };
+        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let shapes =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let texts = collect_text_shapes(&shapes);
+        assert!(!texts.contains("Draw & Hold"));
+        assert!(!texts.contains("Auto-snap shapes on hold"));
+        assert!(texts.contains("Scribble to Erase"));
+        assert!(texts.contains("Scribble over ink to erase"));
+        assert!(!texts.contains("Snap & Alignment"));
+        assert!(!texts.contains("Snap to Grid"));
+        assert!(!texts.contains("Alignment Guides"));
+    }
+
+    #[test]
+    fn appearance_toolbar_position_card_switches_edges_and_keeps_settings_open() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.pages_sidebar_open = true;
+        app.view.settings_tab = SettingsTab::Appearance;
+        assert_eq!(
+            app.session.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Top
+        );
 
         let mut time_s = 1.0_f64;
         let tall_input = || egui::RawInput {
@@ -3230,33 +3286,48 @@ mod tests {
                 });
                 auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s)
             };
+
         let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
         let shapes =
             auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
         let texts = collect_text_shapes(&shapes);
-        assert!(!texts.contains("Draw & Hold"));
-        assert!(!texts.contains("Auto-snap shapes on hold"));
-        assert!(texts.contains("Scribble to Erase"));
-        assert!(texts.contains("Scribble over ink to erase"));
-        assert!(texts.contains("Snap & Alignment"));
-        assert!(texts.contains("Snap to Grid"));
-        assert!(texts.contains("Alignment Guides"));
+        assert!(texts.contains("Toolbar Position"));
+        for label in ["Top", "Bottom", "Left", "Right"] {
+            assert!(
+                find_text_center(&shapes, label).is_some(),
+                "missing Toolbar Position segment {label:?} in Appearance tab"
+            );
+        }
 
-        assert!(app.session.prefs.snap_to_grid);
-        assert!(app.session.prefs.snap_to_alignment_guides);
+        let left_btn = find_text_center(&shapes, "Left").expect("Left segment");
+        let _ = click_tall(&ctx, &mut app, left_btn, &mut time_s);
+        assert_eq!(
+            app.session.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Left
+        );
+        assert!(app.view.inspector_open);
+        assert!(!app.view.pages_sidebar_open);
 
-        let grid_toggle = find_text_center(&shapes, "Snap to Grid").expect("Snap to Grid switch");
-        let shapes_grid = click_tall(&ctx, &mut app, grid_toggle, &mut time_s);
-        assert!(!app.session.prefs.snap_to_grid);
+        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let shapes_left =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let right_btn = find_text_center(&shapes_left, "Right").expect("Right segment");
+        let _ = click_tall(&ctx, &mut app, right_btn, &mut time_s);
+        assert_eq!(
+            app.session.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Right
+        );
+        assert!(app.view.inspector_open);
 
-        let align_toggle =
-            find_text_center(&shapes_grid, "Alignment Guides").expect("Alignment Guides switch");
-        let shapes_align = click_tall(&ctx, &mut app, align_toggle, &mut time_s);
-        assert!(!app.session.prefs.snap_to_alignment_guides);
-
-        let grid_toggle_again =
-            find_text_center(&shapes_align, "Snap to Grid").expect("Snap to Grid switch");
-        let _ = click_tall(&ctx, &mut app, grid_toggle_again, &mut time_s);
-        assert!(app.session.prefs.snap_to_grid);
+        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let shapes_right =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let bottom_btn = find_text_center(&shapes_right, "Bottom").expect("Bottom segment");
+        let _ = click_tall(&ctx, &mut app, bottom_btn, &mut time_s);
+        assert_eq!(
+            app.session.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Bottom
+        );
+        assert!(app.view.inspector_open);
     }
 }

@@ -112,6 +112,10 @@ pub enum Icon {
     PageLock,
     PageLockOpen,
     Cut,
+    PanelTop,
+    PanelBottom,
+    PanelLeft,
+    PanelRight,
 }
 
 /// Load the local outline SVG assigned to a semantic icon.
@@ -218,6 +222,10 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::PageLock => include_str!("../assets/icons/lucide/page-lock.svg"),
         Icon::PageLockOpen => include_str!("../assets/icons/lucide/page-lock-open.svg"),
         Icon::Cut => include_str!("../assets/icons/lucide/scissors.svg"),
+        Icon::PanelTop => include_str!("../assets/icons/lucide/panel-top.svg"),
+        Icon::PanelBottom => include_str!("../assets/icons/lucide/panel-bottom.svg"),
+        Icon::PanelLeft => include_str!("../assets/icons/lucide/panel-left.svg"),
+        Icon::PanelRight => include_str!("../assets/icons/lucide/panel-right.svg"),
     }
 }
 
@@ -286,6 +294,7 @@ struct ButtonStyle {
     gap: f32,
     pad_right: f32,
     on_header: bool,
+    borderless_at_rest: bool,
 }
 
 impl ButtonStyle {
@@ -301,6 +310,7 @@ impl ButtonStyle {
             gap: 6.0,
             pad_right: 10.0,
             on_header: false,
+            borderless_at_rest: false,
         }
     }
 
@@ -316,6 +326,7 @@ impl ButtonStyle {
             gap: 4.5,
             pad_right: 8.0,
             on_header: false,
+            borderless_at_rest: false,
         }
     }
 
@@ -331,6 +342,7 @@ impl ButtonStyle {
             gap: 5.5,
             pad_right: 9.5,
             on_header: false,
+            borderless_at_rest: false,
         }
     }
 
@@ -346,10 +358,11 @@ impl ButtonStyle {
             gap: 6.0,
             pad_right: 10.0,
             on_header: true,
+            borderless_at_rest: false,
         }
     }
 
-    fn square(size: f32, icon_dim: f32, corner_radius: u8) -> Self {
+    fn square(size: f32, icon_dim: f32, corner_radius: u8, borderless_at_rest: bool) -> Self {
         let safe_size = if size.is_finite() {
             size.clamp(16.0, 96.0)
         } else {
@@ -371,6 +384,7 @@ impl ButtonStyle {
             gap: 6.0,
             pad_right: 10.0,
             on_header: false,
+            borderless_at_rest,
         }
     }
 }
@@ -495,7 +509,27 @@ pub fn sized_icon_button(
         None,
         selected,
         enabled,
-        &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius),
+        &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, false),
+        t,
+    )
+}
+
+/// Borderless-at-rest icon-only square button that gently reveals a hover fill and border.
+pub fn sized_borderless_icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    spec: SquareButtonSpec,
+    selected: bool,
+    enabled: bool,
+    t: &Tokens,
+) -> Response {
+    draw_styled_icon_button(
+        ui,
+        icon,
+        None,
+        selected,
+        enabled,
+        &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, true),
         t,
     )
 }
@@ -648,11 +682,16 @@ fn draw_styled_icon_button(
                     t.header_active_fg,
                 )
             } else {
+                let (rest_s, hover_s) = if style.borderless_at_rest {
+                    (Color32::TRANSPARENT, t.text_muted.gamma_multiply(0.42))
+                } else {
+                    (t.border, t.text_muted.gamma_multiply(0.5))
+                };
                 (
                     t.border.gamma_multiply(0.45),
                     t.accent_soft,
-                    t.border,
-                    t.text_muted.gamma_multiply(0.5),
+                    rest_s,
+                    hover_s,
                     t.accent,
                     t.accent,
                 )
@@ -710,6 +749,8 @@ pub enum SidebarEdgeSize {
     Standard,
     /// Large `36.0` px pull-tab matching the main editor toolbar controls.
     Toolbar,
+    /// Compact `44.0×36.0` px pull-tab used in vertical editor toolbar rails.
+    ToolbarCompact,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -769,6 +810,19 @@ impl SidebarEdgeSize {
                 chevron_dim: 14.0,
                 pad_inner: 9.0,
                 font_size: 13.0,
+                inner_radius: 18,
+            },
+            Self::ToolbarCompact => EdgeMetrics {
+                height: TOOLBAR_CONTROL_HEIGHT,
+                min_width: 44.0,
+                bar_w: 3.0,
+                pad_outer: 7.0,
+                icon_dim: 18.0,
+                icon_gap: 4.0,
+                chevron_gap: 2.0,
+                chevron_dim: 12.0,
+                pad_inner: 5.0,
+                font_size: 12.0,
                 inner_radius: 18,
             },
         }
@@ -1054,7 +1108,10 @@ pub fn sidebar_edge_button_sized(
     t: &Tokens,
 ) -> Response {
     let m = size.metrics();
-    let on_header = matches!(size, SidebarEdgeSize::Toolbar);
+    let on_header = matches!(
+        size,
+        SidebarEdgeSize::Toolbar | SidebarEdgeSize::ToolbarCompact
+    );
     let base_color = if !spec.enabled {
         if on_header {
             t.header_fg_muted.gamma_multiply(0.55)
@@ -1338,6 +1395,222 @@ pub fn segmented_switch_width(
     compute_switch_track_width(ui, &measured, &metrics, track_pad, gaps_total)
 }
 
+struct SwitchPalette {
+    track_bg: Color32,
+    track_border: Color32,
+    active_fill: Color32,
+    active_border: Color32,
+    fg_muted: Color32,
+    fg_rest: Color32,
+    active_fg: Color32,
+    on_header: bool,
+}
+
+impl SwitchPalette {
+    fn for_layout(layout: SwitchLayout, t: &Tokens) -> Self {
+        let on_header = matches!(layout, SwitchLayout::Toolbar);
+        if on_header {
+            let active_border = if t.is_dark {
+                t.accent
+            } else {
+                t.header_active_fg
+            };
+            Self {
+                track_bg: t.header_track_bg,
+                track_border: t.header_border,
+                active_fill: t.header_active_bg,
+                active_border,
+                fg_muted: t.header_fg_muted,
+                fg_rest: t.header_fg,
+                active_fg: t.header_active_fg,
+                on_header: true,
+            }
+        } else {
+            Self {
+                track_bg: t.toolbar_bg,
+                track_border: t.border,
+                active_fill: t.accent_soft,
+                active_border: t.accent,
+                fg_muted: t.text_muted,
+                fg_rest: t.text,
+                active_fg: t.accent,
+                on_header: false,
+            }
+        }
+    }
+}
+
+struct SwitchPaintCtx<'a> {
+    track_id: egui::Id,
+    track_rect: Rect,
+    seg_rects: &'a [Rect],
+    options: &'a [SwitchOption<'a>],
+    measured: &'a [MeasuredSegment],
+    active: Option<usize>,
+    hovered_flags: &'a [bool],
+    metrics: &'a SwitchMetrics,
+    layout: SwitchLayout,
+}
+
+fn interact_switch_segments(
+    ui: &mut egui::Ui,
+    track_id: egui::Id,
+    options: &[SwitchOption<'_>],
+    seg_rects: &[Rect],
+) -> (Option<usize>, Vec<bool>) {
+    let mut clicked = None;
+    let mut hovered_flags = Vec::with_capacity(options.len());
+    for (idx, opt) in options.iter().enumerate() {
+        let seg_id = track_id.with(("seg", idx));
+        let sense = if opt.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let mut resp = ui.interact(seg_rects[idx], seg_id, sense);
+        if opt.enabled {
+            resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if !opt.tooltip.is_empty() {
+            resp = resp.on_hover_text(opt.tooltip);
+        }
+        if opt.enabled && resp.clicked() {
+            clicked = Some(idx);
+        }
+        hovered_flags.push(opt.enabled && resp.hovered());
+    }
+    (clicked, hovered_flags)
+}
+
+fn animate_active_pill(
+    ctx: &egui::Context,
+    track_id: egui::Id,
+    track_rect: Rect,
+    target_r: Rect,
+    animate_y: bool,
+) -> Rect {
+    let rel_x0 = target_r.left() - track_rect.left();
+    let rel_x1 = target_r.right() - track_rect.left();
+    let anim_x0 = track_rect.left()
+        + ctx.animate_value_with_time(
+            track_id.with("pill_x0"),
+            rel_x0,
+            crate::motion::MICRO_DURATION_S,
+        );
+    let anim_x1 = track_rect.left()
+        + ctx.animate_value_with_time(
+            track_id.with("pill_x1"),
+            rel_x1,
+            crate::motion::MICRO_DURATION_S,
+        );
+    if !animate_y {
+        return Rect::from_min_max(
+            pos2(anim_x0, target_r.top()),
+            pos2(anim_x1, target_r.bottom()),
+        );
+    }
+    let rel_y0 = target_r.top() - track_rect.top();
+    let rel_y1 = target_r.bottom() - track_rect.top();
+    let anim_y0 = track_rect.top()
+        + ctx.animate_value_with_time(
+            track_id.with("pill_y0"),
+            rel_y0,
+            crate::motion::MICRO_DURATION_S,
+        );
+    let anim_y1 = track_rect.top()
+        + ctx.animate_value_with_time(
+            track_id.with("pill_y1"),
+            rel_y1,
+            crate::motion::MICRO_DURATION_S,
+        );
+    Rect::from_min_max(pos2(anim_x0, anim_y0), pos2(anim_x1, anim_y1))
+}
+
+fn paint_switch_track_and_segments(
+    ui: &egui::Ui,
+    paint: &SwitchPaintCtx<'_>,
+    animate_y: bool,
+    t: &Tokens,
+) {
+    if !ui.is_rect_visible(paint.track_rect) {
+        return;
+    }
+    let pal = SwitchPalette::for_layout(paint.layout, t);
+    let p = ui.painter();
+    p.rect(
+        paint.track_rect,
+        CornerRadius::same(paint.metrics.track_radius),
+        pal.track_bg,
+        Stroke::new(1.0, pal.track_border),
+        StrokeKind::Inside,
+    );
+
+    for (idx, opt) in paint.options.iter().enumerate() {
+        let is_active = paint.active == Some(idx);
+        let hover_t = crate::motion::hover_factor(
+            ui.ctx(),
+            paint.track_id.with(("hov", idx)),
+            paint.hovered_flags[idx] && !is_active,
+        );
+        if opt.enabled && hover_t > 0.02 {
+            let hov_fill = if pal.on_header {
+                t.header_control_hover.gamma_multiply(hover_t)
+            } else {
+                t.border.gamma_multiply(0.35 * hover_t)
+            };
+            p.rect_filled(
+                paint.seg_rects[idx],
+                CornerRadius::same(paint.metrics.pill_radius),
+                hov_fill,
+            );
+        }
+    }
+
+    if let Some(active_idx) = paint.active.filter(|&i| i < paint.options.len()) {
+        let pill_rect = animate_active_pill(
+            ui.ctx(),
+            paint.track_id,
+            paint.track_rect,
+            paint.seg_rects[active_idx],
+            animate_y,
+        );
+        p.rect(
+            pill_rect,
+            CornerRadius::same(paint.metrics.pill_radius),
+            pal.active_fill,
+            Stroke::new(1.2, pal.active_border),
+            StrokeKind::Inside,
+        );
+    }
+
+    for (idx, opt) in paint.options.iter().enumerate() {
+        let is_active = paint.active == Some(idx);
+        let fg = if !opt.enabled {
+            pal.fg_muted.gamma_multiply(0.55)
+        } else {
+            let select_t =
+                crate::motion::hover_factor(ui.ctx(), paint.track_id.with(("sel", idx)), is_active);
+            let hover_t = crate::motion::hover_factor(
+                ui.ctx(),
+                paint.track_id.with(("hov", idx)),
+                paint.hovered_flags[idx] && !is_active,
+            );
+            let mix = if pal.on_header { 0.7 } else { 0.35 };
+            let rest_fg = crate::motion::lerp_color(pal.fg_muted, pal.fg_rest, mix);
+            let hovered_fg = crate::motion::lerp_color(rest_fg, pal.fg_rest, hover_t);
+            crate::motion::lerp_color(hovered_fg, pal.active_fg, select_t)
+        };
+        paint_switch_segment_content(
+            p,
+            paint.seg_rects[idx],
+            opt.icon,
+            paint.measured[idx].galley.as_ref(),
+            paint.metrics,
+            fg,
+        );
+    }
+}
+
 /// Renders an animated segmented switch for 2, 3, or more mutually exclusive options.
 ///
 /// Returns `(clicked_index, track_response)` so callers can handle both switching and
@@ -1357,8 +1630,6 @@ pub fn segmented_switch(
 
     let metrics = layout.metrics();
     let track_h = metrics.track_h;
-    let track_radius = metrics.track_radius;
-    let pill_radius = metrics.pill_radius;
     let track_pad = 2.0_f32;
     let seg_gap = 2.0_f32;
     let seg_h = track_h - track_pad * 2.0;
@@ -1405,139 +1676,97 @@ pub fn segmented_switch(
         x += w + seg_gap;
     }
 
-    let mut clicked = None;
-    let mut hovered_flags = Vec::with_capacity(n);
-    for (idx, opt) in options.iter().enumerate() {
-        let seg_id = track_id.with(("seg", idx));
-        let sense = if opt.enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let mut resp = ui.interact(seg_rects[idx], seg_id, sense);
-        if opt.enabled {
-            resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        }
-        if !opt.tooltip.is_empty() {
-            resp = resp.on_hover_text(opt.tooltip);
-        }
-        if opt.enabled && resp.clicked() {
-            clicked = Some(idx);
-        }
-        hovered_flags.push(opt.enabled && resp.hovered());
-    }
-
-    if ui.is_rect_visible(track_rect) {
-        let on_header = matches!(layout, SwitchLayout::Toolbar);
-        let (track_bg, track_border, active_fill, active_border, fg_muted, fg_rest, active_fg) =
-            if on_header {
-                let act_border = if t.is_dark {
-                    t.accent
-                } else {
-                    t.header_active_fg
-                };
-                (
-                    t.header_track_bg,
-                    t.header_border,
-                    t.header_active_bg,
-                    act_border,
-                    t.header_fg_muted,
-                    t.header_fg,
-                    t.header_active_fg,
-                )
-            } else {
-                (
-                    t.toolbar_bg,
-                    t.border,
-                    t.accent_soft,
-                    t.accent,
-                    t.text_muted,
-                    t.text,
-                    t.accent,
-                )
-            };
-        let p = ui.painter();
-        p.rect(
+    let (clicked, hovered_flags) = interact_switch_segments(ui, track_id, options, &seg_rects);
+    paint_switch_track_and_segments(
+        ui,
+        &SwitchPaintCtx {
+            track_id,
             track_rect,
-            CornerRadius::same(track_radius),
-            track_bg,
-            Stroke::new(1.0, track_border),
-            StrokeKind::Inside,
-        );
+            seg_rects: &seg_rects,
+            options,
+            measured: &measured,
+            active,
+            hovered_flags: &hovered_flags,
+            metrics: &metrics,
+            layout,
+        },
+        false,
+        t,
+    );
 
-        for (idx, opt) in options.iter().enumerate() {
-            let is_active = active == Some(idx);
-            let hover_t = crate::motion::hover_factor(
-                ui.ctx(),
-                track_id.with(("hov", idx)),
-                hovered_flags[idx] && !is_active,
-            );
-            if opt.enabled && hover_t > 0.02 {
-                let hov_fill = if on_header {
-                    t.header_control_hover.gamma_multiply(hover_t)
-                } else {
-                    t.border.gamma_multiply(0.35 * hover_t)
-                };
-                p.rect_filled(seg_rects[idx], CornerRadius::same(pill_radius), hov_fill);
-            }
-        }
+    (clicked, track_resp)
+}
 
-        if let Some(active_idx) = active.filter(|&i| i < n) {
-            let target_r = seg_rects[active_idx];
-            let rel_x0 = target_r.left() - track_rect.left();
-            let rel_x1 = target_r.right() - track_rect.left();
-            let anim_x0 = track_rect.left()
-                + ui.ctx().animate_value_with_time(
-                    track_id.with("pill_x0"),
-                    rel_x0,
-                    crate::motion::MICRO_DURATION_S,
-                );
-            let anim_x1 = track_rect.left()
-                + ui.ctx().animate_value_with_time(
-                    track_id.with("pill_x1"),
-                    rel_x1,
-                    crate::motion::MICRO_DURATION_S,
-                );
-            let pill_rect = Rect::from_min_max(
-                pos2(anim_x0, target_r.top()),
-                pos2(anim_x1, target_r.bottom()),
-            );
-            p.rect(
-                pill_rect,
-                CornerRadius::same(pill_radius),
-                active_fill,
-                Stroke::new(1.2, active_border),
-                StrokeKind::Inside,
-            );
-        }
-
-        for (idx, opt) in options.iter().enumerate() {
-            let is_active = active == Some(idx);
-            let fg = if !opt.enabled {
-                fg_muted.gamma_multiply(0.55)
-            } else {
-                let select_t =
-                    crate::motion::hover_factor(ui.ctx(), track_id.with(("sel", idx)), is_active);
-                let hover_t = crate::motion::hover_factor(
-                    ui.ctx(),
-                    track_id.with(("hov", idx)),
-                    hovered_flags[idx] && !is_active,
-                );
-                let mix = if on_header { 0.7 } else { 0.35 };
-                let rest_fg = crate::motion::lerp_color(fg_muted, fg_rest, mix);
-                let hovered_fg = crate::motion::lerp_color(rest_fg, fg_rest, hover_t);
-                crate::motion::lerp_color(hovered_fg, active_fg, select_t)
-            };
-            paint_switch_segment_content(
-                p,
-                seg_rects[idx],
-                opt.icon,
-                measured[idx].galley.as_ref(),
-                &metrics,
-                fg,
-            );
-        }
+/// Measures the exact rendered size of [`segmented_switch_grid`] for `count` items in `cols` columns.
+pub fn segmented_switch_grid_size(count: usize, cols: usize, layout: SwitchLayout) -> Vec2 {
+    if count == 0 {
+        return Vec2::ZERO;
     }
+    let metrics = layout.metrics();
+    let cols = cols.max(1);
+    let rows = count.div_ceil(cols);
+    let track_pad = 2.0_f32;
+    let seg_gap = 2.0_f32;
+    let seg_size = (metrics.track_h - track_pad * 2.0).max(16.0);
+    let w = track_pad * 2.0 + cols as f32 * seg_size + cols.saturating_sub(1) as f32 * seg_gap;
+    let h = track_pad * 2.0 + rows as f32 * seg_size + rows.saturating_sub(1) as f32 * seg_gap;
+    Vec2::new(w, h)
+}
+
+/// Renders an icon-grid segmented switch (`1×N` vertical or `2×N` compact rail) with smooth 2D pill glide.
+pub fn segmented_switch_grid(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    options: &[SwitchOption<'_>],
+    active: Option<usize>,
+    cols: usize,
+    layout: SwitchLayout,
+    t: &Tokens,
+) -> (Option<usize>, Response) {
+    if options.is_empty() {
+        let (_, empty_resp) = ui.allocate_exact_size(Vec2::ZERO, Sense::hover());
+        return (None, empty_resp);
+    }
+    let metrics = layout.metrics();
+    let cols = cols.max(1);
+    let track_pad = 2.0_f32;
+    let seg_gap = 2.0_f32;
+    let seg_size = (metrics.track_h - track_pad * 2.0).max(16.0);
+    let track_size = segmented_switch_grid_size(options.len(), cols, layout);
+
+    let measured: Vec<MeasuredSegment> = options
+        .iter()
+        .map(|opt| measure_switch_segment(ui, opt, &metrics, seg_size))
+        .collect();
+
+    let track_id = ui.make_persistent_id(id_salt);
+    let (track_rect, track_resp) = ui.allocate_exact_size(track_size, Sense::hover());
+    let mut seg_rects = Vec::with_capacity(options.len());
+    for idx in 0..options.len() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let x = track_rect.left() + track_pad + col as f32 * (seg_size + seg_gap);
+        let y = track_rect.top() + track_pad + row as f32 * (seg_size + seg_gap);
+        seg_rects.push(Rect::from_min_size(pos2(x, y), Vec2::splat(seg_size)));
+    }
+
+    let (clicked, hovered_flags) = interact_switch_segments(ui, track_id, options, &seg_rects);
+    paint_switch_track_and_segments(
+        ui,
+        &SwitchPaintCtx {
+            track_id,
+            track_rect,
+            seg_rects: &seg_rects,
+            options,
+            measured: &measured,
+            active,
+            hovered_flags: &hovered_flags,
+            metrics: &metrics,
+            layout,
+        },
+        true,
+        t,
+    );
 
     (clicked, track_resp)
 }
@@ -1708,12 +1937,12 @@ mod tests {
     use super::{
         Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, SwitchLayout, SwitchOption,
         TOOLBAR_CONTROL_HEIGHT, max_width_icon_button, max_width_icon_button_width, paint_icon,
-        segmented_switch, sidebar_edge_button, sidebar_edge_button_sized,
-        sidebar_edge_button_sized_width, sidebar_edge_button_width, toggle_switch,
-        toggle_switch_row, toggle_switch_row_enabled, toolbar_icon_button,
+        segmented_switch, segmented_switch_grid, segmented_switch_grid_size, sidebar_edge_button,
+        sidebar_edge_button_sized, sidebar_edge_button_sized_width, sidebar_edge_button_width,
+        toggle_switch, toggle_switch_row, toggle_switch_row_enabled, toolbar_icon_button,
     };
     use crate::theme::Tokens;
-    use egui::{Color32, Pos2, RawInput, Rect, Vec2, epaint::Primitive};
+    use egui::{Color32, Pos2, RawInput, Rect, Vec2, epaint::Primitive, pos2};
 
     fn all_icons() -> &'static [(Icon, &'static str)] {
         &[
@@ -1816,6 +2045,10 @@ mod tests {
             (Icon::PageLock, "PageLock"),
             (Icon::PageLockOpen, "PageLockOpen"),
             (Icon::Cut, "Cut"),
+            (Icon::PanelTop, "PanelTop"),
+            (Icon::PanelBottom, "PanelBottom"),
+            (Icon::PanelLeft, "PanelLeft"),
+            (Icon::PanelRight, "PanelRight"),
         ]
     }
 
@@ -2547,5 +2780,139 @@ mod tests {
         assert!((edge_right.height() - TOOLBAR_CONTROL_HEIGHT).abs() < 0.01);
         assert!((edge_left.width() - edge_left_w).abs() < 0.01);
         assert!((edge_left.width() - 58.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn toolbar_compact_edge_and_segmented_switch_grid_measure_and_click() {
+        let ctx = egui::Context::default();
+        let t = Tokens::dark();
+        let mut compact_rect = Rect::NOTHING;
+        let mut compact_w = 0.0_f32;
+        let mut grid_1_rect = Rect::NOTHING;
+        let mut grid_2_rect = Rect::NOTHING;
+        let mut grid_2_click = None;
+        let opts = [
+            SwitchOption::new(Some(Icon::Select), None, "Select", true),
+            SwitchOption::new(Some(Icon::FountainPen), None, "Fountain", true),
+            SwitchOption::new(Some(Icon::BallPen), None, "Ball", true),
+            SwitchOption::new(Some(Icon::BrushPen), None, "Brush", true),
+        ];
+
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                compact_rect = sidebar_edge_button_sized(
+                    ui,
+                    SidebarEdgeButtonSpec {
+                        edge: SidebarEdge::Left,
+                        icon: Icon::Notebook,
+                        label: "",
+                        max_width: None,
+                        open: false,
+                        enabled: true,
+                    },
+                    SidebarEdgeSize::ToolbarCompact,
+                    &t,
+                )
+                .rect;
+                compact_w =
+                    sidebar_edge_button_sized_width(ui, "", None, SidebarEdgeSize::ToolbarCompact);
+                grid_1_rect = segmented_switch_grid(
+                    ui,
+                    "grid_1",
+                    &opts,
+                    Some(0),
+                    1,
+                    SwitchLayout::Toolbar,
+                    &t,
+                )
+                .1
+                .rect;
+                let (c, r) = segmented_switch_grid(
+                    ui,
+                    "grid_2",
+                    &opts,
+                    Some(0),
+                    2,
+                    SwitchLayout::Toolbar,
+                    &t,
+                );
+                grid_2_click = c;
+                grid_2_rect = r.rect;
+            },
+        );
+        out.drop_without_applying_deltas();
+
+        assert!(grid_2_click.is_none());
+        assert!((compact_rect.width() - compact_w).abs() < 0.01);
+        assert!((compact_rect.width() - 44.0).abs() < 0.01);
+        assert!((compact_rect.height() - TOOLBAR_CONTROL_HEIGHT).abs() < 0.01);
+
+        let expected_1 = segmented_switch_grid_size(4, 1, SwitchLayout::Toolbar);
+        let expected_2 = segmented_switch_grid_size(4, 2, SwitchLayout::Toolbar);
+        assert!((grid_1_rect.size() - expected_1).length() < 0.1);
+        assert!((grid_2_rect.size() - expected_2).length() < 0.1);
+        assert!((expected_1.x - 36.0).abs() < 0.01);
+        assert!((expected_2.x - 70.0).abs() < 0.01);
+
+        // Clicking cell (col=1, row=1) -> index 3 activates item 3 cleanly.
+        let target_pt = pos2(grid_2_rect.right() - 12.0, grid_2_rect.bottom() - 12.0);
+        for (pressed, time) in [(true, 0.1), (false, 0.15)] {
+            let click_out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0))),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(target_pt),
+                        egui::Event::PointerButton {
+                            pos: target_pt,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = sidebar_edge_button_sized(
+                        ui,
+                        SidebarEdgeButtonSpec {
+                            edge: SidebarEdge::Left,
+                            icon: Icon::Notebook,
+                            label: "",
+                            max_width: None,
+                            open: false,
+                            enabled: true,
+                        },
+                        SidebarEdgeSize::ToolbarCompact,
+                        &t,
+                    );
+                    let _ = segmented_switch_grid(
+                        ui,
+                        "grid_1",
+                        &opts,
+                        Some(0),
+                        1,
+                        SwitchLayout::Toolbar,
+                        &t,
+                    );
+                    let (c, _) = segmented_switch_grid(
+                        ui,
+                        "grid_2",
+                        &opts,
+                        Some(0),
+                        2,
+                        SwitchLayout::Toolbar,
+                        &t,
+                    );
+                    grid_2_click = c;
+                },
+            );
+            click_out.drop_without_applying_deltas();
+        }
+        assert_eq!(grid_2_click, Some(3));
     }
 }

@@ -1131,6 +1131,36 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_position_persists_across_reopen() {
+        let guard = temp_lib_dir("toolbar_position");
+        let dir = guard.0.clone();
+
+        {
+            let mut session = Session::open_library(dir.clone());
+            session
+                .execute("theme.set", &json!({ "theme": "Dark", "ui_scale": 1.25 }))
+                .unwrap();
+            for &pos in papercraft_doc::ToolbarPosition::ALL {
+                let res = session
+                    .execute("theme.set", &json!({ "toolbar_position": pos }))
+                    .unwrap();
+                assert_eq!(res["toolbar_position"], serde_json::to_value(pos).unwrap());
+                assert_eq!(session.prefs.toolbar_position, pos);
+                assert_eq!(session.prefs.theme, papercraft_doc::UiTheme::Dark);
+                assert!((session.prefs.ui_scale - 1.25).abs() < 1e-6);
+            }
+        }
+
+        let reopened = Session::open_library(dir);
+        assert_eq!(
+            reopened.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Right
+        );
+        assert_eq!(reopened.prefs.theme, papercraft_doc::UiTheme::Dark);
+        assert!((reopened.prefs.ui_scale - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
     fn infinite_theme_persists_clamps_and_skips_disk_during_live_preview() {
         let guard = temp_lib_dir("infinite_theme");
         let dir = guard.0.clone();

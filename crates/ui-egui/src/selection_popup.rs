@@ -314,14 +314,18 @@ pub(crate) fn compute_popup_position(
     let safe_left = safe_rect.left().min(canvas_rect.right());
     let safe_right = safe_rect.right().max(safe_left);
     let mut safe_top = safe_rect.top().min(canvas_rect.bottom());
-    let safe_bottom = safe_rect.bottom().max(safe_top);
+    let mut safe_bottom = safe_rect.bottom().max(safe_top);
 
     if let Some(tr) = top_tray_rect
         && tr.is_positive()
         && rect_is_finite(tr)
         && tr.intersects(canvas_rect)
     {
-        safe_top = safe_top.max(tr.bottom() + 8.0).min(safe_bottom);
+        if tr.center().y > canvas_rect.center().y {
+            safe_bottom = safe_bottom.min(tr.top() - 8.0).max(safe_top);
+        } else {
+            safe_top = safe_top.max(tr.bottom() + 8.0).min(safe_bottom);
+        }
     }
 
     let top_clear = if anchor.top_clearance_y.is_finite() {

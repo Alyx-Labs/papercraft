@@ -3474,6 +3474,7 @@ pub(crate) fn merge_studio_prefs(
         target.infinite_theme = incoming.infinite_theme;
         target.auto_contrast_with_theme = incoming.auto_contrast_with_theme;
         target.ui_scale = incoming.ui_scale;
+        target.toolbar_position = incoming.toolbar_position;
         target.pen_sizes = incoming.pen_sizes;
         target.pen_smoothings = incoming.pen_smoothings;
         target.ink_palette = incoming.ink_palette;
@@ -5037,10 +5038,15 @@ mod tests {
         incoming.pen_smoothings[papercraft_doc::PenKind::FountainPen.index()] =
             papercraft_doc::StabilizationPreset::CurvedBezier
                 .to_smoothing_config_with_strength(0.75);
+        incoming.toolbar_position = papercraft_doc::ToolbarPosition::Left;
         super::merge_studio_prefs(&mut target, incoming.clone(), false);
         assert_eq!(
             target.pen_smoothings[papercraft_doc::PenKind::FountainPen.index()].strength_percent(),
             50
+        );
+        assert_eq!(
+            target.toolbar_position,
+            papercraft_doc::ToolbarPosition::Top
         );
         super::merge_studio_prefs(&mut target, incoming, true);
         assert_eq!(
@@ -5050,6 +5056,10 @@ mod tests {
         assert_eq!(
             target.pen_smoothings[papercraft_doc::PenKind::FountainPen.index()].strength_percent(),
             75
+        );
+        assert_eq!(
+            target.toolbar_position,
+            papercraft_doc::ToolbarPosition::Left
         );
     }
 

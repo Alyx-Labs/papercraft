@@ -1304,16 +1304,22 @@ pub(crate) enum NavMode {
 }
 
 /// Draws the docked Library sidebar. Returns its outer rectangle.
-pub(crate) fn show_sidebar_panel(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
+pub(crate) fn show_sidebar_panel_in(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    workspace_outer_w: f32,
+) -> Rect {
     let frame = egui::Frame::NONE
         .fill(t.toolbar_bg)
         .stroke(Stroke::new(1.0, t.border))
         .inner_margin(Margin::symmetric(10, 12));
-    crate::fixed_side_panel_with_peer(
+    crate::fixed_side_panel_with_peer_in(
         ui,
         egui::Panel::left("papercraft_home_library_sidebar").drag_to_open(false),
         SIDEBAR_WIDTH,
         app.view.inspector_open,
+        workspace_outer_w,
         frame,
     )
     .show(ui, |ui| {

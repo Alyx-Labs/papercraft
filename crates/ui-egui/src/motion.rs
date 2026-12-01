@@ -762,6 +762,7 @@ pub struct MotionState {
     pub profile_identity: RevealFade<String>,
     pub account_banner: RevealFade<String>,
     pub settings_tab: TabFadeTransition,
+    pub side_drawer_fade: RevealFade<crate::SideDrawerKind>,
     pub page_fade: PageFadeTransition,
     pub home_scope: RevealFade<String>,
     pub home_view: RevealFade<HomeViewKey>,

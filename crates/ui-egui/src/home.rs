@@ -20,7 +20,7 @@ use crate::library_folders::{
     FolderNode, LibraryAction, LibraryScope, NotebookDragPayload, SIDEBAR_MIN_VIEWPORT,
     apply_library_action, current_scope, display_folder_path, draw_breadcrumb, draw_browse_button,
     draw_subfolder_tiles, folder_depth, folder_leaf, folder_tree, folder_visual_colors, menu_item,
-    move_to_folder_menu_contents, path_within, plural, show_sidebar_panel, subfolders_of,
+    move_to_folder_menu_contents, path_within, plural, show_sidebar_panel_in, subfolders_of,
 };
 use crate::modal::{self, ActiveModal};
 use crate::pages_sidebar::paint_thumbnail_strokes_cached;
@@ -74,15 +74,16 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
     app.install_rich_fonts_if_needed(ui.ctx());
     let t = Tokens::for_prefs(&app.session.prefs);
     let header_rect = draw_home_header(app, ui, &t);
+    let home_outer_w = ui.available_rect_before_wrap().width();
     let min_viewport_for_sidebar = if app.view.inspector_open {
         SIDEBAR_MIN_VIEWPORT
             .max(crate::STANDARD_SIDEBAR_WIDTH + crate::inspector::DEFAULT_INSPECTOR_WIDTH + 280.0)
     } else {
         SIDEBAR_MIN_VIEWPORT
     };
-    let show_sidebar = ui.available_width() >= min_viewport_for_sidebar;
-    let sidebar_rect = show_sidebar.then(|| show_sidebar_panel(app, ui, &t));
-    crate::inspector::show(app, ui);
+    let show_sidebar = home_outer_w >= min_viewport_for_sidebar;
+    let sidebar_rect = show_sidebar.then(|| show_sidebar_panel_in(app, ui, &t, home_outer_w));
+    crate::inspector::show_with_outer_w(app, ui, home_outer_w);
 
     let mut folder_tile_rects = Vec::new();
     let mut grid_metrics = (Vec::new(), None, Rect::NOTHING);

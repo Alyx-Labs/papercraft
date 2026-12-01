@@ -1,7 +1,7 @@
 //! Minimalist bottom-right shortcuts trigger button and single-page Keyboard Shortcuts modal.
 
 use egui::{CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
-use papercraft_doc::PenKind;
+use papercraft_doc::{PenKind, ToolbarPosition};
 use papercraft_engine::ToolKind;
 
 use crate::icons::{Icon, paint_icon};
@@ -242,11 +242,13 @@ const NAVIGATION_SHORTCUTS: &[ShortcutEntry] = &[
     },
 ];
 
-/// Renders the minimalist bottom-right `?` button that opens the Keyboard Shortcuts modal.
+/// Renders the minimalist `?` button that opens the Keyboard Shortcuts modal, keeping clear of
+/// the floating Color Dock (when mirrored Right) and bottom Context Tray.
 pub(crate) fn show_trigger_button(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     workspace_rect: Rect,
+    tray_rect: Option<Rect>,
     t: &Tokens,
 ) {
     if !workspace_rect.is_positive()
@@ -255,10 +257,35 @@ pub(crate) fn show_trigger_button(
     {
         return;
     }
-    let top_left = pos2(
+    let default_top_left = pos2(
         workspace_rect.right() - TRIGGER_MARGIN_RIGHT - TRIGGER_BTN_SIZE,
         workspace_rect.bottom() - TRIGGER_MARGIN_BOTTOM - TRIGGER_BTN_SIZE,
     );
+    let top_left = if app.view.screen == AppScreen::Editor {
+        match app.session.prefs.toolbar_position {
+            ToolbarPosition::Right => pos2(
+                workspace_rect.left() + TRIGGER_MARGIN_RIGHT,
+                default_top_left.y,
+            ),
+            ToolbarPosition::Bottom => {
+                let candidate =
+                    Rect::from_min_size(default_top_left, Vec2::splat(TRIGGER_BTN_SIZE));
+                let hits_tray = tray_rect
+                    .is_some_and(|r| r.is_positive() && r.expand(8.0).intersects(candidate));
+                if hits_tray {
+                    pos2(
+                        default_top_left.x,
+                        workspace_rect.top() + TRIGGER_MARGIN_BOTTOM,
+                    )
+                } else {
+                    default_top_left
+                }
+            }
+            ToolbarPosition::Top | ToolbarPosition::Left => default_top_left,
+        }
+    } else {
+        default_top_left
+    };
     let modal_open = app.view.active_modal == Some(ActiveModal::KeyboardShortcuts);
     let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
     let area_id = ui.make_persistent_id("papercraft_shortcuts_trigger");
