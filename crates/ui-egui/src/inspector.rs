@@ -2849,7 +2849,7 @@ mod tests {
         app.view.inspector_open = true;
         app.view.settings_tab = SettingsTab::Pen;
         assert!(!app.is_stylus_connected());
-        assert!(!app.session.prefs.stylus_only_drawing);
+        assert!(app.session.prefs.stylus_only_drawing);
 
         let mut time_s = 1.0_f64;
         let _ = auto_contrast_ui_tests::run_editor_frame(
@@ -2872,16 +2872,16 @@ mod tests {
             auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Draw with stylus only")
                 .expect("Draw with stylus only switch should render on Pen tab");
 
-        let shapes_on =
+        let shapes_off =
             auto_contrast_ui_tests::click_at(&ctx, &mut app, check_rect.center(), &mut time_s);
-        assert!(app.session.prefs.stylus_only_drawing);
-
-        let check_rect_on =
-            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_on, "Draw with stylus only")
-                .expect("Draw with stylus only switch should remain visible when enabled");
-        let _ =
-            auto_contrast_ui_tests::click_at(&ctx, &mut app, check_rect_on.center(), &mut time_s);
         assert!(!app.session.prefs.stylus_only_drawing);
+
+        let check_rect_off =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_off, "Draw with stylus only")
+                .expect("Draw with stylus only switch should remain visible when disabled");
+        let _ =
+            auto_contrast_ui_tests::click_at(&ctx, &mut app, check_rect_off.center(), &mut time_s);
+        assert!(app.session.prefs.stylus_only_drawing);
     }
 
     #[test]

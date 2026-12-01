@@ -3189,6 +3189,83 @@ fn draw_preset_dock_delete_button(
     resp.on_hover_text(tip)
 }
 
+#[derive(Clone, Copy, Default)]
+struct PresetScrollSnapState {
+    pending_offset: Option<f32>,
+    goal_offset: Option<f32>,
+}
+
+fn step_preset_scroll_snap(
+    ui: &egui::Ui,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<()>,
+    snap: &mut PresetScrollSnapState,
+    stride: f32,
+    visible_slots: usize,
+) {
+    let max_offset = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    if max_offset <= 0.5 || visible_slots == 0 || !stride.is_finite() || stride <= 0.0 {
+        *snap = PresetScrollSnapState::default();
+        return;
+    }
+
+    let area_drag_id = scroll_out.id.with("area");
+    let bar_drag_id = scroll_out.id.with(1_usize);
+    let (pointer_down, is_wheel_scrolling, dt_raw) = ui.ctx().input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.is_scrolling() || i.smooth_scroll_delta.y.abs() > 0.01,
+            i.stable_dt,
+        )
+    });
+    let pointer_over_scroll = ui.rect_contains_pointer(scroll_out.inner_rect);
+    let dragging_area = ui.ctx().is_being_dragged(area_drag_id);
+    let dragging_bar =
+        ui.ctx().is_being_dragged(bar_drag_id) || (pointer_down && pointer_over_scroll);
+    let wheel_active = is_wheel_scrolling && pointer_over_scroll;
+    let rubber_banding = scroll_out.state.overscroll().y.abs() > 0.1;
+
+    if dragging_area || dragging_bar || wheel_active || rubber_banding {
+        snap.goal_offset = None;
+        snap.pending_offset = None;
+        if wheel_active && !dragging_area && !dragging_bar {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(160));
+        }
+        return;
+    }
+
+    let vel_y = scroll_out.state.velocity().y;
+    if vel_y.abs() >= 0.5 && snap.goal_offset.is_none() {
+        return;
+    }
+
+    let cur_offset = scroll_out.state.unclamped_offset().y;
+    let target = if let Some(goal) = snap.goal_offset {
+        goal.clamp(0.0, max_offset)
+    } else {
+        let max_slot = ((max_offset + 1.5) / stride).floor().max(0.0);
+        let nearest_slot = (cur_offset / stride).round().clamp(0.0, max_slot);
+        (nearest_slot * stride).clamp(0.0, max_offset)
+    };
+
+    let delta = target - cur_offset;
+    let dt = crate::motion::sanitize_dt(dt_raw);
+    if delta.abs() <= 0.25 {
+        if delta.abs() > 0.001 {
+            snap.pending_offset = Some(target);
+            ui.ctx().request_repaint();
+        }
+        snap.goal_offset = None;
+    } else if dt <= 0.0 {
+        snap.pending_offset = Some(target);
+        snap.goal_offset = None;
+    } else {
+        let alpha = (1.0 - (-20.0 * dt).exp()).clamp(0.0, 1.0);
+        snap.pending_offset = Some(cur_offset + delta * alpha);
+        ui.ctx().request_repaint();
+    }
+}
+
 fn draw_preset_dock_column(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -3220,10 +3297,20 @@ fn draw_preset_dock_column(
 
     let footer_h = 2.0 + COLOR_DOCK_PALETTE_BTN_SIZE;
     let top_h = (body_h - footer_h - COLOR_DOCK_ITEM_GAP).max(PRESET_DOCK_ADD_BTN_SIZE);
-    let scroll_max_h = (top_h - PRESET_DOCK_ADD_BTN_SIZE - PRESET_DOCK_ITEM_GAP).max(0.0);
+    let stride = PRESET_DOCK_TILE_SIZE.y + PRESET_DOCK_ITEM_GAP;
+    let scroll_avail_h = (top_h - PRESET_DOCK_ADD_BTN_SIZE - PRESET_DOCK_ITEM_GAP).max(0.0);
+    let visible_slots = ((scroll_avail_h + PRESET_DOCK_ITEM_GAP) / stride)
+        .floor()
+        .max(0.0) as usize;
+    let scroll_max_h = if visible_slots == 0 {
+        0.0
+    } else {
+        let exact_slots_h = visible_slots as f32 * PRESET_DOCK_TILE_SIZE.y
+            + (visible_slots - 1) as f32 * PRESET_DOCK_ITEM_GAP;
+        (exact_slots_h + 1.0).min(scroll_avail_h)
+    };
 
     let mut action: Option<PresetDockAction> = None;
-    let mut scrolled_to_bottom = false;
 
     ui.allocate_ui_with_layout(
         Vec2::new(col_w, top_h),
@@ -3234,55 +3321,79 @@ fn draw_preset_dock_column(
             ui.spacing_mut().item_spacing = Vec2::new(0.0, PRESET_DOCK_ITEM_GAP);
 
             if !tool_presets.is_empty() && scroll_max_h > 0.0 {
+                let scroll_id = ui.make_persistent_id(("papercraft_dock_presets_scroll", kind));
+                let snap_state_id = scroll_id.with("snap_state");
+                let mut snap_state = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<PresetScrollSnapState>(snap_state_id))
+                    .unwrap_or_default();
+                if want_scroll_bottom && visible_slots > 0 && tool_presets.len() > visible_slots {
+                    let bottom_offset =
+                        (tool_presets.len().saturating_sub(visible_slots)) as f32 * stride;
+                    snap_state.goal_offset = Some(bottom_offset);
+                }
+
                 ui.scope(|ui| {
                     let mut scroll_style = egui::style::ScrollStyle::floating();
+                    scroll_style.content_margin = egui::Margin::ZERO;
                     scroll_style.bar_width = 4.0;
                     scroll_style.bar_inner_margin = 1.0;
                     scroll_style.bar_outer_margin = 0.0;
+                    scroll_style.fade.strength = 0.0;
+                    scroll_style.kinetic.decay_time = 0.08;
                     ui.spacing_mut().scroll = scroll_style;
 
-                    egui::ScrollArea::vertical()
+                    let mut scroll_area = egui::ScrollArea::vertical()
                         .id_salt(("papercraft_dock_presets_scroll", kind))
                         .min_scrolled_height(0.0)
                         .max_height(scroll_max_h)
                         .auto_shrink([false, true])
+                        .content_margin(egui::Margin::ZERO)
                         .scroll_source(egui::scroll_area::ScrollSource::ALL)
                         .scroll_bar_visibility(
                             egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                        )
-                        .show(ui, |ui| {
-                            ui.set_width(col_w);
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing =
-                                    Vec2::new(0.0, PRESET_DOCK_ITEM_GAP);
-                                let last_idx = tool_presets.len().saturating_sub(1);
-                                for (idx, preset) in tool_presets.iter().enumerate() {
-                                    let disp_color = eff_paper.resolve_ink_color(
-                                        theme,
-                                        eff_contrast,
-                                        preset.settings.color,
-                                        matches!(preset.settings.kind, PenKind::Highlighter),
-                                    );
-                                    let is_selected = selected_id.as_deref() == Some(&preset.id);
-                                    let modified = is_selected && !preset.matches_pen(&active_pen);
-                                    let resp = draw_preset_dock_tile(
-                                        ui,
-                                        preset,
-                                        is_selected,
-                                        modified,
-                                        disp_color,
-                                        t,
-                                    );
-                                    if resp.clicked() && action.is_none() {
-                                        action = Some(PresetDockAction::Apply(preset.id.clone()));
-                                    }
-                                    if want_scroll_bottom && idx == last_idx {
-                                        ui.scroll_to_rect(resp.rect, Some(egui::Align::BOTTOM));
-                                        scrolled_to_bottom = true;
-                                    }
+                        );
+                    if let Some(offset_y) = snap_state.pending_offset.take() {
+                        scroll_area = scroll_area.vertical_scroll_offset(offset_y);
+                    }
+
+                    let scroll_out = scroll_area.show(ui, |ui| {
+                        ui.set_width(col_w);
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(0.0, PRESET_DOCK_ITEM_GAP);
+                            for preset in &tool_presets {
+                                let disp_color = eff_paper.resolve_ink_color(
+                                    theme,
+                                    eff_contrast,
+                                    preset.settings.color,
+                                    matches!(preset.settings.kind, PenKind::Highlighter),
+                                );
+                                let is_selected = selected_id.as_deref() == Some(&preset.id);
+                                let modified = is_selected && !preset.matches_pen(&active_pen);
+                                let resp = draw_preset_dock_tile(
+                                    ui,
+                                    preset,
+                                    is_selected,
+                                    modified,
+                                    disp_color,
+                                    t,
+                                );
+                                if resp.clicked() && action.is_none() {
+                                    action = Some(PresetDockAction::Apply(preset.id.clone()));
                                 }
-                            });
+                            }
                         });
+                    });
+
+                    step_preset_scroll_snap(
+                        ui,
+                        &scroll_out,
+                        &mut snap_state,
+                        stride,
+                        visible_slots,
+                    );
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(snap_state_id, snap_state));
                 });
             }
 
@@ -3302,7 +3413,7 @@ fn draw_preset_dock_column(
         action = Some(PresetDockAction::Delete(id.clone()));
     }
 
-    if scrolled_to_bottom || (want_scroll_bottom && tool_presets.is_empty()) {
+    if want_scroll_bottom {
         app.view.color_dock.scroll_presets_to_bottom = None;
     }
 
@@ -11085,6 +11196,178 @@ mod tests {
                 .map(str::to_string),
             selected_before_drag,
             "drag-scrolling over preset tiles must not trigger a false preset selection"
+        );
+    }
+
+    fn collect_preset_tile_clips(
+        shapes: &[egui::epaint::ClippedShape],
+        dock_rect: egui::Rect,
+    ) -> Vec<(egui::Rect, egui::Rect)> {
+        fn visit(
+            shape: &egui::Shape,
+            clip_rect: egui::Rect,
+            dock_rect: egui::Rect,
+            out: &mut Vec<(egui::Rect, egui::Rect)>,
+        ) {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if (rs.rect.width() - PRESET_DOCK_TILE_SIZE.x).abs() < 0.6
+                        && (rs.rect.height() - PRESET_DOCK_TILE_SIZE.y).abs() < 0.6
+                        && rs.corner_radius
+                            == CornerRadius::same(COLOR_DOCK_INNER_CORNER_RADIUS)
+                        && dock_rect.contains(rs.rect.center())
+                        && rs.rect.intersects(clip_rect) =>
+                {
+                    out.push((rs.rect, clip_rect));
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit(s, clip_rect, dock_rect, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in shapes {
+            visit(&c.shape, c.clip_rect, dock_rect, &mut out);
+        }
+        out
+    }
+
+    fn assert_no_clipped_preset_tiles(
+        shapes: &[egui::epaint::ClippedShape],
+        dock_rect: egui::Rect,
+        context_label: &str,
+    ) {
+        let tiles = collect_preset_tile_clips(shapes, dock_rect);
+        assert!(
+            !tiles.is_empty(),
+            "{context_label}: expected at least one visible preset tile"
+        );
+        for (tile_rect, clip_rect) in tiles {
+            assert!(
+                tile_rect.top() >= clip_rect.top() - 0.5
+                    && tile_rect.bottom() <= clip_rect.bottom() + 0.5,
+                "{context_label}: preset tile {tile_rect:?} must not be clipped by scroll clip {clip_rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn floating_dock_presets_column_snaps_scroll_on_release_so_no_tile_is_clipped() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        for i in 1..=10 {
+            let size = 1.0 + i as f32;
+            let mut ps = papercraft_doc::PenSettings::brush_pen();
+            ps.size = size;
+            app.session
+                .execute(
+                    "preset.save",
+                    &json!({
+                        "name": format!("Brush · {:.0} pt", size),
+                        "settings": ps,
+                        "include_color": true,
+                    }),
+                )
+                .unwrap();
+        }
+
+        // 1. At rest (offset 0), every visible preset tile fits completely without clipping.
+        let rest_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        let dock_rect = app.view.color_dock.last_rect;
+        assert_no_clipped_preset_tiles(&rest_shapes, dock_rect, "initial rest");
+
+        // 2. Drag upward by half a tile (~20 px), then release and settle -> snaps to whole tile!
+        let probe = egui::pos2(
+            dock_preset_col_x(dock_rect),
+            dock_body_top_y(dock_rect) + 50.0,
+        );
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![
+                egui::Event::PointerMoved(probe),
+                egui::Event::PointerButton {
+                    pos: probe,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for step in 1..=2 {
+            time += 0.03;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.03,
+                vec![egui::Event::PointerMoved(egui::pos2(
+                    probe.x,
+                    probe.y - step as f32 * 11.0,
+                ))],
+            );
+        }
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(probe.x, probe.y - 22.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let settled_drag_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        assert_no_clipped_preset_tiles(
+            &settled_drag_shapes,
+            dock_rect,
+            "after fractional drag release",
+        );
+
+        // 3. Scroll by a fractional wheel delta (-22 px) and wait past wheel timeout -> snaps cleanly!
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![
+                egui::Event::PointerMoved(probe),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -22.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let settled_wheel_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        assert_no_clipped_preset_tiles(
+            &settled_wheel_shapes,
+            dock_rect,
+            "after fractional wheel scroll",
         );
     }
 }

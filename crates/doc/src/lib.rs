@@ -7752,6 +7752,10 @@ fn default_auto_create_desktop_shortcut() -> bool {
     true
 }
 
+fn default_stylus_only_drawing() -> bool {
+    true
+}
+
 fn default_draw_and_hold_enabled() -> bool {
     true
 }
@@ -8017,7 +8021,7 @@ pub struct UserStudioConfig {
     pub saved_elements: Vec<SavedElement>,
     #[serde(default)]
     pub stylus_buttons: StylusButtonConfig,
-    #[serde(default)]
+    #[serde(default = "default_stylus_only_drawing")]
     pub stylus_only_drawing: bool,
     #[serde(default = "default_draw_and_hold_enabled")]
     pub draw_and_hold_enabled: bool,
@@ -8061,7 +8065,7 @@ impl Default for UserStudioConfig {
             style_favorites: Vec::new(),
             saved_elements: Vec::new(),
             stylus_buttons: StylusButtonConfig::default(),
-            stylus_only_drawing: false,
+            stylus_only_drawing: default_stylus_only_drawing(),
             draw_and_hold_enabled: default_draw_and_hold_enabled(),
             draw_and_hold_delay_ms: Self::DEFAULT_DRAW_AND_HOLD_DELAY_MS,
             scribble_to_erase_enabled: default_scribble_to_erase_enabled(),
@@ -9798,7 +9802,7 @@ mod tests {
 
         let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
         assert_eq!(legacy.stylus_buttons, def);
-        assert!(!legacy.stylus_only_drawing);
+        assert!(legacy.stylus_only_drawing);
 
         let custom = UserStudioConfig {
             stylus_buttons: StylusButtonConfig {
@@ -9806,15 +9810,15 @@ mod tests {
                 secondary_barrel_button: StylusButtonAction::LassoSelectHold,
                 eraser_end: StylusButtonAction::HighlighterHold,
             },
-            stylus_only_drawing: true,
+            stylus_only_drawing: false,
             ..UserStudioConfig::default()
         };
         let encoded = serde_json::to_string(&custom).expect("serialize stylus config");
         let decoded: UserStudioConfig =
             serde_json::from_str(&encoded).expect("deserialize stylus config");
         assert_eq!(decoded.stylus_buttons, custom.stylus_buttons);
-        assert!(decoded.stylus_only_drawing);
-        assert!(decoded.sanitized().stylus_only_drawing);
+        assert!(!decoded.stylus_only_drawing);
+        assert!(!decoded.sanitized().stylus_only_drawing);
 
         // Non-hold actions on the inverted eraser end sanitize back to EraserHold.
         let dirty = UserStudioConfig {

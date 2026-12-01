@@ -16014,6 +16014,7 @@ mod tests {
     fn web_ordered_pen_touch_events_commit_single_stroke_without_initial_dot() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
         let dev = egui::TouchDeviceId(0);
 
         // Stroke 1: web eframe event ordering with stylus pressure (PointerMoved + PointerButton
@@ -16161,6 +16162,7 @@ mod tests {
     fn web_ordered_single_frame_and_cross_frame_pointer_touch_never_commit_initial_dot() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
         let dev = egui::TouchDeviceId(0);
 
         // Case A: direct canvas input (without raw_input_hook) receiving web-ordered PointerButton
