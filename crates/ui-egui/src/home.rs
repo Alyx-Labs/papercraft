@@ -29,6 +29,7 @@ use crate::theme::Tokens;
 const HEADER_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
 const UTILITY_BAR_ROW_HEIGHT: f32 = 28.0;
 const BRAND_BADGE_SIZE: f32 = HEADER_ROW_HEIGHT;
+const VERTICAL_HOME_HEADER_WIDTH: f32 = 52.0;
 const MIN_CARD_WIDTH: f32 = 232.0;
 const CARD_HEIGHT: f32 = 272.0;
 const CARD_MARGIN: i8 = 12;
@@ -73,6 +74,12 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetrics {
     app.install_rich_fonts_if_needed(ui.ctx());
     let t = Tokens::for_prefs(&app.session.prefs);
+    let toolbar_pos = app.session.prefs.toolbar_position;
+    let inspector_edge = if toolbar_pos == papercraft_doc::ToolbarPosition::Left {
+        SidebarEdge::Left
+    } else {
+        SidebarEdge::Right
+    };
     let header_rect = draw_home_header(app, ui, &t);
     let home_outer_w = ui.available_rect_before_wrap().width();
     let min_viewport_for_sidebar = if app.view.inspector_open {
@@ -81,9 +88,19 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
     } else {
         SIDEBAR_MIN_VIEWPORT
     };
-    let show_sidebar = home_outer_w >= min_viewport_for_sidebar;
-    let sidebar_rect = show_sidebar.then(|| show_sidebar_panel_in(app, ui, &t, home_outer_w));
-    crate::inspector::show_with_outer_w(app, ui, home_outer_w);
+    let show_sidebar = if inspector_edge == SidebarEdge::Left && app.view.inspector_open {
+        false
+    } else {
+        home_outer_w >= min_viewport_for_sidebar
+    };
+    let sidebar_rect = if inspector_edge == SidebarEdge::Left {
+        crate::inspector::show_on_edge_with_outer_w(app, ui, inspector_edge, home_outer_w);
+        show_sidebar.then(|| show_sidebar_panel_in(app, ui, &t, home_outer_w))
+    } else {
+        let sb = show_sidebar.then(|| show_sidebar_panel_in(app, ui, &t, home_outer_w));
+        crate::inspector::show_on_edge_with_outer_w(app, ui, inspector_edge, home_outer_w);
+        sb
+    };
 
     let mut folder_tile_rects = Vec::new();
     let mut grid_metrics = (Vec::new(), None, Rect::NOTHING);
@@ -394,8 +411,8 @@ fn brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(tex)
 }
 
-fn draw_home_brand(ui: &mut egui::Ui, show_subtitle: bool, t: &Tokens) {
-    let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(BRAND_BADGE_SIZE), Sense::hover());
+fn draw_home_brand_badge(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+    let (badge_rect, resp) = ui.allocate_exact_size(Vec2::splat(BRAND_BADGE_SIZE), Sense::hover());
     if let Some(logo_tex) = brand_logo_texture(ui.ctx()) {
         egui::Image::new(egui::load::SizedTexture::new(
             logo_tex.id(),
@@ -412,6 +429,11 @@ fn draw_home_brand(ui: &mut egui::Ui, show_subtitle: bool, t: &Tokens) {
             t.header_active_fg,
         );
     }
+    resp
+}
+
+fn draw_home_brand(ui: &mut egui::Ui, show_subtitle: bool, t: &Tokens) {
+    let _ = draw_home_brand_badge(ui, t);
 
     ui.add_space(2.0);
     ui.add(egui::Label::new(crate::theme::brand_wordmark_job(16.5, t)).selectable(false));
@@ -439,6 +461,16 @@ fn draw_home_brand(ui: &mut egui::Ui, show_subtitle: bool, t: &Tokens) {
 }
 
 fn draw_home_profile_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    draw_home_profile_button_for_edge(app, ui, SidebarEdge::Right, SidebarEdgeSize::Toolbar, t);
+}
+
+fn draw_home_profile_button_for_edge(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    edge: SidebarEdge,
+    size: SidebarEdgeSize,
+    t: &Tokens,
+) {
     let summary = app.session.sync_status_summary();
     let cloud_pending = app.session.cloud_pending_changes_count();
     let (state_label, _) = crate::account_modal::status_badge_style(summary.connection, t);
@@ -475,14 +507,14 @@ fn draw_home_profile_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     let resp = sidebar_edge_button_sized(
         ui,
         SidebarEdgeButtonSpec {
-            edge: SidebarEdge::Right,
+            edge,
             icon: Icon::Account,
             label: "",
             max_width: None,
             open: app.view.inspector_open,
             enabled: true,
         },
-        SidebarEdgeSize::Toolbar,
+        size,
         t,
     );
     if ui.is_rect_visible(resp.rect) {
@@ -491,7 +523,11 @@ fn draw_home_profile_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         } else {
             t.header_track_bg
         };
-        let dot_c = pos2(resp.rect.right() - 8.5, resp.rect.bottom() - 7.5);
+        let dot_x = match edge {
+            SidebarEdge::Right => resp.rect.right() - 8.5,
+            SidebarEdge::Left => resp.rect.left() + 23.5,
+        };
+        let dot_c = pos2(dot_x, resp.rect.bottom() - 7.5);
         ui.painter().circle_filled(dot_c, 4.2, ring_bg);
         ui.painter().circle_filled(dot_c, 3.0, dot_color);
     }
@@ -505,12 +541,25 @@ fn draw_home_profile_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
 }
 
 fn draw_home_package_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    draw_home_package_button_with_align(app, ui, None, t);
+}
+
+fn draw_home_package_button_with_align(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    align: Option<egui::RectAlign>,
+    t: &Tokens,
+) {
     let pkg_resp = toolbar_icon_button(ui, Icon::Library, None, false, true, t).on_hover_text(
         "Package Backup — export or import a complete backup (.pcraftpkg) with all saves and notebooks",
     );
     let mut export_pkg = false;
     let mut import_pkg = false;
-    egui::Popup::menu(&pkg_resp).width(270.0).show(|ui| {
+    let mut popup = egui::Popup::menu(&pkg_resp).width(270.0);
+    if let Some(align) = align {
+        popup = popup.align(align).gap(6.0);
+    }
+    popup.show(|ui| {
         if menu_item(
             ui,
             Icon::Export,
@@ -552,8 +601,195 @@ fn draw_home_open_pcraft_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &
     }
 }
 
+fn home_rail_hairline_divider(ui: &mut egui::Ui, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(24.0, 8.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let y = rect.center().y;
+        ui.painter().line_segment(
+            [pos2(rect.left(), y), pos2(rect.right(), y)],
+            Stroke::new(1.0, t.header_border),
+        );
+    }
+}
+
+fn draw_home_vertical_search_button(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    edge: SidebarEdge,
+    t: &Tokens,
+) {
+    let popup_id = ui.make_persistent_id("papercraft_home_search_popup");
+    let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let searching = !app.view.library_search.trim().is_empty();
+    let tip = if searching {
+        format!(
+            "Search notebooks — filtering by \"{}\"\nClick to edit or clear.",
+            app.view.library_search.trim()
+        )
+    } else if app.view.library_show_trash {
+        "Search Trash...".to_string()
+    } else {
+        "Search notebooks...".to_string()
+    };
+    let search_resp = toolbar_icon_button(ui, Icon::Search, None, was_open || searching, true, t)
+        .on_hover_text(tip);
+    let just_opened = !was_open && search_resp.clicked();
+    let align = if edge == SidebarEdge::Left {
+        egui::RectAlign::RIGHT_START
+    } else {
+        egui::RectAlign::LEFT_START
+    };
+    let popup_frame = egui::Frame::popup(ui.style())
+        .fill(t.header_bg)
+        .stroke(Stroke::new(1.0, t.header_border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(8));
+    egui::Popup::from_toggle_button_response(&search_resp)
+        .id(popup_id)
+        .align(align)
+        .gap(8.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(popup_frame)
+        .width(SEARCH_INPUT_WIDTH)
+        .show(|ui| {
+            draw_search_input_inner(app, ui, t, just_opened);
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                egui::Popup::close_id(ui.ctx(), popup_id);
+            }
+        });
+}
+
+fn draw_home_header_horizontal(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    crate::toolbar::attach_toolbar_position_menu(app, ui, t);
+    let avail_w = ui.available_width();
+    if avail_w >= 760.0 {
+        ui.horizontal(|ui| {
+            ui.set_height(HEADER_ROW_HEIGHT);
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            draw_home_brand(ui, avail_w >= 920.0, t);
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.set_height(HEADER_ROW_HEIGHT);
+                ui.spacing_mut().item_spacing.x = 6.0;
+
+                draw_home_profile_button(app, ui, t);
+                crate::profile_drawer::draw_header_sync_button(app, ui, t);
+                draw_home_package_button(app, ui, t);
+                draw_home_open_pcraft_button(app, ui, t);
+                draw_search_input(app, ui, t);
+            });
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.set_height(HEADER_ROW_HEIGHT);
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            draw_home_brand(ui, false, t);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.set_height(HEADER_ROW_HEIGHT);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                draw_home_profile_button(app, ui, t);
+                crate::profile_drawer::draw_header_sync_button(app, ui, t);
+            });
+        });
+        ui.add_space(6.0);
+        egui::Frame::NONE
+            .inner_margin(Margin {
+                left: 0,
+                right: 12,
+                top: 0,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                crate::theme::studio_wrapped_row(
+                    ui,
+                    Vec2::new(6.0, 6.0),
+                    HEADER_ROW_HEIGHT,
+                    |ui| {
+                        draw_search_input(app, ui, t);
+                        draw_home_open_pcraft_button(app, ui, t);
+                        draw_home_package_button(app, ui, t);
+                    },
+                );
+            });
+    }
+}
+
+fn draw_home_header_vertical(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    edge: SidebarEdge,
+    t: &Tokens,
+) {
+    crate::toolbar::attach_toolbar_position_menu(app, ui, t);
+    let rail_rect = ui.available_rect_before_wrap();
+    let content_w = rail_rect.width().max(VERTICAL_HOME_HEADER_WIDTH - 2.0);
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+    ui.vertical_centered(|ui| {
+        ui.set_width(content_w);
+        ui.spacing_mut().item_spacing = Vec2::splat(2.0);
+        draw_home_brand_badge(ui, t).on_hover_text("PaperCraft (Alpha) — Notebooks Library");
+        ui.add(
+            egui::Label::new(
+                RichText::new("ALPHA")
+                    .size(8.5)
+                    .strong()
+                    .color(t.header_fg_muted),
+            )
+            .selectable(false),
+        )
+        .on_hover_text("Alpha preview — PaperCraft is in early active development ahead of Beta.");
+        ui.add_space(4.0);
+        home_rail_hairline_divider(ui, t);
+    });
+    ui.add_space(4.0);
+
+    ui.vertical_centered(|ui| {
+        ui.set_width(content_w);
+        ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+        draw_home_vertical_search_button(app, ui, edge, t);
+        draw_home_open_pcraft_button(app, ui, t);
+        let menu_align = if edge == SidebarEdge::Left {
+            egui::RectAlign::RIGHT_START
+        } else {
+            egui::RectAlign::LEFT_START
+        };
+        draw_home_package_button_with_align(app, ui, Some(menu_align), t);
+    });
+
+    let bottom_h = 8.0 + 4.0 + HEADER_ROW_HEIGHT + 6.0 + HEADER_ROW_HEIGHT;
+    let rem_h = (rail_rect.bottom() - bottom_h - ui.cursor().top()).max(6.0);
+    ui.add_space(rem_h);
+
+    ui.vertical_centered(|ui| {
+        ui.set_width(content_w);
+        ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+        home_rail_hairline_divider(ui, t);
+        crate::profile_drawer::draw_header_sync_button(app, ui, t);
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.set_width(content_w);
+        ui.set_height(HEADER_ROW_HEIGHT);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if edge == SidebarEdge::Right {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                draw_home_profile_button_for_edge(
+                    app,
+                    ui,
+                    edge,
+                    SidebarEdgeSize::ToolbarCompact,
+                    t,
+                );
+            });
+        } else {
+            draw_home_profile_button_for_edge(app, ui, edge, SidebarEdgeSize::ToolbarCompact, t);
+        }
+    });
+}
+
 fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
-    let frame = egui::Frame::new()
+    let horiz_frame = egui::Frame::new()
         .fill(t.header_bg)
         .inner_margin(Margin {
             left: 12,
@@ -562,73 +798,69 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
             bottom: 8,
         })
         .stroke(Stroke::new(1.0, t.header_border));
-
-    let panel = if app.session.prefs.toolbar_position == papercraft_doc::ToolbarPosition::Bottom {
-        egui::Panel::bottom("papercraft_home_header_bottom").show_separator_line(false)
-    } else {
-        egui::Panel::top("papercraft_home_header")
-    };
-    panel
-        .frame(frame)
-        .show(ui, |ui| {
-            crate::toolbar::attach_toolbar_position_menu(app, ui, t);
-            let avail_w = ui.available_width();
-            if avail_w >= 760.0 {
-                ui.horizontal(|ui| {
-                    ui.set_height(HEADER_ROW_HEIGHT);
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                    draw_home_brand(ui, avail_w >= 920.0, t);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.set_height(HEADER_ROW_HEIGHT);
-                        ui.spacing_mut().item_spacing.x = 6.0;
-
-                        draw_home_profile_button(app, ui, t);
-                        crate::profile_drawer::draw_header_sync_button(app, ui, t);
-                        draw_home_package_button(app, ui, t);
-                        draw_home_open_pcraft_button(app, ui, t);
-                        draw_search_input(app, ui, t);
-                    });
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    ui.set_height(HEADER_ROW_HEIGHT);
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                    draw_home_brand(ui, false, t);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.set_height(HEADER_ROW_HEIGHT);
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        draw_home_profile_button(app, ui, t);
-                        crate::profile_drawer::draw_header_sync_button(app, ui, t);
-                    });
-                });
-                ui.add_space(6.0);
-                egui::Frame::NONE
-                    .inner_margin(Margin {
-                        left: 0,
-                        right: 12,
-                        top: 0,
-                        bottom: 0,
-                    })
-                    .show(ui, |ui| {
-                        crate::theme::studio_wrapped_row(
-                            ui,
-                            Vec2::new(6.0, 6.0),
-                            HEADER_ROW_HEIGHT,
-                            |ui| {
-                                draw_search_input(app, ui, t);
-                                draw_home_open_pcraft_button(app, ui, t);
-                                draw_home_package_button(app, ui, t);
-                            },
-                        );
-                    });
-            }
+    let vert_frame = egui::Frame::new()
+        .fill(t.header_bg)
+        .inner_margin(Margin {
+            left: 0,
+            right: 0,
+            top: 8,
+            bottom: 8,
         })
-        .response
-        .rect
+        .stroke(Stroke::new(1.0, t.header_border));
+
+    match app.session.prefs.toolbar_position {
+        papercraft_doc::ToolbarPosition::Top => {
+            egui::Panel::top("papercraft_home_header")
+                .frame(horiz_frame)
+                .show(ui, |ui| draw_home_header_horizontal(app, ui, t))
+                .response
+                .rect
+        }
+        papercraft_doc::ToolbarPosition::Bottom => {
+            egui::Panel::bottom("papercraft_home_header_bottom")
+                .show_separator_line(false)
+                .frame(horiz_frame)
+                .show(ui, |ui| draw_home_header_horizontal(app, ui, t))
+                .response
+                .rect
+        }
+        papercraft_doc::ToolbarPosition::Left => {
+            egui::Panel::left("papercraft_home_header_left")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(VERTICAL_HOME_HEADER_WIDTH)
+                .frame(vert_frame)
+                .show(ui, |ui| {
+                    draw_home_header_vertical(app, ui, SidebarEdge::Left, t);
+                })
+                .response
+                .rect
+        }
+        papercraft_doc::ToolbarPosition::Right => {
+            egui::Panel::right("papercraft_home_header_right")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(VERTICAL_HOME_HEADER_WIDTH)
+                .frame(vert_frame)
+                .show(ui, |ui| {
+                    draw_home_header_vertical(app, ui, SidebarEdge::Right, t);
+                })
+                .response
+                .rect
+        }
+    }
 }
 
 fn draw_search_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    draw_search_input_inner(app, ui, t, false);
+}
+
+fn draw_search_input_inner(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    focus_now: bool,
+) {
     let avail_w = ui.available_width();
     let search_w = if avail_w.is_finite() {
         avail_w.clamp(120.0, SEARCH_INPUT_WIDTH)
@@ -639,6 +871,9 @@ fn draw_search_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         ui.allocate_exact_size(Vec2::new(search_w, HEADER_ROW_HEIGHT), Sense::hover());
 
     let edit_id = ui.make_persistent_id("papercraft_home_search_input");
+    if focus_now {
+        ui.ctx().memory_mut(|m| m.request_focus(edit_id));
+    }
     let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
     let focus_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("focus_t"), has_focus);
     let hover_t = crate::motion::hover_factor(
@@ -5103,6 +5338,132 @@ mod tests {
         assert!(
             home_rect.top() <= 1.0 && (home_rect.bottom() - header_rect.top()).abs() <= 1.0,
             "Home central panel ({home_rect:?}) should span from top down to bottom header ({header_rect:?})"
+        );
+    }
+
+    #[test]
+    fn home_header_docks_vertically_bridges_tab_and_aligns_drawer_on_left_and_right() {
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Home;
+        let t = crate::theme::Tokens::for_prefs(&app.session.prefs);
+        let viewport = Vec2::new(1280.0, 800.0);
+
+        let run_home = |app: &mut PaperCraftApp, ctx: &egui::Context, time_s: &mut f64| {
+            let mut metrics = None;
+            let mut tab_out = None;
+            for _ in 0..6 {
+                *time_s += 0.08;
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(*time_s),
+                    predicted_dt: 0.08,
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
+                    let strip = crate::tab_strip::show(app, ui);
+                    let m = show_inner(app, ui);
+                    crate::tab_strip::paint_active_tab_bridge(ui, &strip, &t);
+                    metrics = Some(m);
+                    tab_out = Some((strip.bridged, strip.rect));
+                });
+                out.drop_without_applying_deltas();
+            }
+            (
+                tab_out.expect("expected tab strip output"),
+                metrics.expect("expected home metrics"),
+            )
+        };
+
+        // Left position: tab strip on Left + 52px vertical Home rail + Library sidebar on Left when drawer closed.
+        let ctx_left = egui::Context::default();
+        let mut t_left = 0.0;
+        app.session.prefs.toolbar_position = papercraft_doc::ToolbarPosition::Left;
+        app.view.inspector_open = false;
+        let ((left_bridged, left_tab_rect), left_m) = run_home(&mut app, &ctx_left, &mut t_left);
+        assert!(left_bridged);
+        assert!(left_tab_rect.left() <= 1.0);
+        assert!(
+            (left_tab_rect.width() - crate::tab_strip::TAB_STRIP_VERTICAL_WIDTH).abs() <= 1.0,
+            "unexpected Left tab strip rect: {left_tab_rect:?}"
+        );
+        assert!(
+            (left_m.header_rect.left() - left_tab_rect.right()).abs() <= 1.0
+                && (left_m.header_rect.width() - VERTICAL_HOME_HEADER_WIDTH).abs() <= 1.0
+                && left_m.header_rect.top() <= 1.0
+                && left_m.header_rect.bottom() >= 799.0
+                && left_m.header_rect.bottom() <= 800.5,
+            "expected 52px vertical Left Home header flush to tab strip, got {:?}",
+            left_m.header_rect
+        );
+        let left_sb = left_m
+            .sidebar_rect
+            .expect("expected Library sidebar when inspector is closed");
+        assert!(
+            (left_sb.left() - left_m.header_rect.right()).abs() <= 1.0,
+            "Library sidebar ({left_sb:?}) should sit flush after Left Home rail ({:?})",
+            left_m.header_rect
+        );
+        let left_home_rect = app.view.last_home_rect.expect("expected last_home_rect");
+        assert!(
+            (left_home_rect.left() - left_sb.right()).abs() <= 1.0,
+            "Home central area ({left_home_rect:?}) should start right of Library sidebar ({left_sb:?})"
+        );
+
+        // Left + Profile & Settings drawer open: slides in from Left edge beside Left rail without stacking Library sidebar.
+        app.view.inspector_open = true;
+        let ((_, _), left_open_m) = run_home(&mut app, &ctx_left, &mut t_left);
+        assert!(
+            left_open_m.sidebar_rect.is_none(),
+            "Library sidebar should collapse when Left Profile drawer is open: {:?}",
+            left_open_m.sidebar_rect
+        );
+        let left_open_home = app.view.last_home_rect.expect("expected last_home_rect");
+        assert!(
+            left_open_home.left() >= left_open_m.header_rect.right() + 200.0
+                && left_open_home.right() >= 1279.0,
+            "expected Profile drawer on Left edge next to rail ({:?}), leaving home rect {left_open_home:?}",
+            left_open_m.header_rect
+        );
+
+        // Right position: tab strip on Right + 52px vertical Home rail + Library sidebar on Left edge.
+        let ctx_right = egui::Context::default();
+        let mut t_right = 0.0;
+        app.session.prefs.toolbar_position = papercraft_doc::ToolbarPosition::Right;
+        app.view.inspector_open = false;
+        let ((right_bridged, right_tab_rect), right_m) =
+            run_home(&mut app, &ctx_right, &mut t_right);
+        assert!(right_bridged);
+        assert!(right_tab_rect.right() >= 1279.0);
+        assert!(
+            (right_tab_rect.left() - right_m.header_rect.right()).abs() <= 1.0
+                && (right_m.header_rect.width() - VERTICAL_HOME_HEADER_WIDTH).abs() <= 1.0
+                && right_m.header_rect.top() <= 1.0
+                && right_m.header_rect.bottom() >= 799.0
+                && right_m.header_rect.bottom() <= 800.5,
+            "expected 52px vertical Right Home header flush to tab strip, got {:?}",
+            right_m.header_rect
+        );
+        let right_sb = right_m
+            .sidebar_rect
+            .expect("expected Library sidebar on Left edge when toolbar is Right");
+        assert!(right_sb.left() <= 1.0);
+        let right_home_rect = app.view.last_home_rect.expect("expected last_home_rect");
+        assert!(
+            (right_home_rect.right() - right_m.header_rect.left()).abs() <= 1.0,
+            "Home central area ({right_home_rect:?}) should end flush at Right Home rail ({:?})",
+            right_m.header_rect
+        );
+
+        // Right + Profile & Settings drawer open: slides in from Right directly beside Right rail while Library sidebar stays on Left.
+        app.view.inspector_open = true;
+        let ((_, _), right_open_m) = run_home(&mut app, &ctx_right, &mut t_right);
+        assert!(right_open_m.sidebar_rect.is_some());
+        let right_open_home = app.view.last_home_rect.expect("expected last_home_rect");
+        assert!(
+            right_open_home.right() <= right_open_m.header_rect.left() - 200.0,
+            "expected Profile drawer on Right directly beside Right rail ({:?}), leaving home rect {right_open_home:?}",
+            right_open_m.header_rect
         );
     }
 }

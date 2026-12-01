@@ -1717,9 +1717,9 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
 pub(crate) fn draw_appearance_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     draw_appearance_card(app, ui, t);
     ui.add_space(8.0);
-    draw_app_scale_card(app, ui, t);
-    ui.add_space(8.0);
     draw_toolbar_position_card(app, ui, t);
+    ui.add_space(8.0);
+    draw_app_scale_card(app, ui, t);
 }
 
 pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -1865,21 +1865,31 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let _ = show_inner(app, ui);
 }
 
+pub(crate) fn show_on_edge_with_outer_w(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    edge: crate::icons::SidebarEdge,
+    workspace_outer_w: f32,
+) -> Rect {
+    show_inner_with_outer_w(app, ui, edge, workspace_outer_w)
+}
+
 pub(crate) fn show_with_outer_w(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     workspace_outer_w: f32,
 ) -> Rect {
-    show_inner_with_outer_w(app, ui, workspace_outer_w)
+    show_on_edge_with_outer_w(app, ui, crate::icons::SidebarEdge::Right, workspace_outer_w)
 }
 
 pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> Rect {
-    show_inner_with_outer_w(app, ui, ui.ctx().content_rect().width())
+    show_with_outer_w(app, ui, ui.ctx().content_rect().width())
 }
 
 fn show_inner_with_outer_w(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
+    edge: crate::icons::SidebarEdge,
     workspace_outer_w: f32,
 ) -> Rect {
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -1894,9 +1904,16 @@ fn show_inner_with_outer_w(
         .inner_margin(Margin::same(12))
         .stroke(Stroke::new(1.0, t.border));
 
+    let base_panel = match edge {
+        crate::icons::SidebarEdge::Left => egui::Panel::left("papercraft_inspector_left"),
+        crate::icons::SidebarEdge::Right => egui::Panel::right("papercraft_inspector"),
+    }
+    .drag_to_open(false)
+    .show_separator_line(false);
+
     let rect = crate::fixed_side_panel_with_peer_in(
         ui,
-        egui::Panel::right("papercraft_inspector").drag_to_open(false),
+        base_panel,
         DEFAULT_INSPECTOR_WIDTH,
         false,
         workspace_outer_w,
@@ -3292,6 +3309,13 @@ mod tests {
             auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
         let texts = collect_text_shapes(&shapes);
         assert!(texts.contains("Toolbar Position"));
+        let toolbar_pos_center =
+            find_text_center(&shapes, "Toolbar Position").expect("Toolbar Position heading");
+        let app_scale_center = find_text_center(&shapes, "App Scale").expect("App Scale heading");
+        assert!(
+            toolbar_pos_center.y < app_scale_center.y,
+            "Toolbar Position should render above App Scale ({toolbar_pos_center:?} vs {app_scale_center:?})"
+        );
         for label in ["Top", "Bottom", "Left", "Right"] {
             assert!(
                 find_text_center(&shapes, label).is_some(),

@@ -1316,7 +1316,9 @@ pub(crate) fn show_sidebar_panel_in(
         .inner_margin(Margin::symmetric(10, 12));
     crate::fixed_side_panel_with_peer_in(
         ui,
-        egui::Panel::left("papercraft_home_library_sidebar").drag_to_open(false),
+        egui::Panel::left("papercraft_home_library_sidebar")
+            .drag_to_open(false)
+            .show_separator_line(false),
         SIDEBAR_WIDTH,
         app.view.inspector_open,
         workspace_outer_w,

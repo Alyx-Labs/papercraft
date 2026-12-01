@@ -5827,7 +5827,7 @@ mod tests {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
+                    egui::vec2(1280.0, 1300.0),
                 )),
                 time: Some(t),
                 predicted_dt: 0.02,
