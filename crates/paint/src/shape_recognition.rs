@@ -29,11 +29,17 @@ pub fn recognize_drawn_shape(
         return None;
     }
 
-    let first = pts[0];
-    let last = pts[pts.len() - 1];
-    let closure_gap = first.distance(last);
-    let close_thresh = (diag * 0.34).max(32.0);
-    let is_closed = closure_gap <= close_thresh && bbox_w >= 14.0 && bbox_h >= 14.0;
+    let (loop_pts, closure_gap) = trim_closure_tails(&pts, diag);
+    let (loop_min, loop_max) = points_bbox(loop_pts)?;
+    let loop_w = loop_max.x - loop_min.x;
+    let loop_h = loop_max.y - loop_min.y;
+    let loop_diag = loop_w.hypot(loop_h);
+    let close_thresh = (loop_diag * 0.36).max(32.0);
+    let is_closed = loop_diag.is_finite()
+        && loop_diag >= 14.0
+        && loop_w >= 14.0
+        && loop_h >= 14.0
+        && closure_gap <= close_thresh;
 
     let clean_color = color.sanitized();
     let clean_width = if width.is_finite() {
@@ -49,7 +55,8 @@ pub fn recognize_drawn_shape(
     }
 
     if is_closed
-        && let Some(closed_shape) = try_recognize_closed_shape(&pts, diag, clean_color, clean_width)
+        && let Some(closed_shape) =
+            try_recognize_closed_shape(loop_pts, loop_diag, clean_color, clean_width)
     {
         return Some(closed_shape);
     }
@@ -62,6 +69,67 @@ pub fn recognize_drawn_shape(
     }
 
     None
+}
+
+fn trim_closure_tails(pts: &[Point], diag: f64) -> (&[Point], f64) {
+    let raw_gap = pts
+        .first()
+        .zip(pts.last())
+        .map_or(f64::INFINITY, |(a, b)| a.distance(*b));
+    if pts.len() < 8 || !diag.is_finite() || diag <= 1e-6 {
+        return (pts, raw_gap);
+    }
+
+    let mut cum = Vec::with_capacity(pts.len());
+    cum.push(0.0_f64);
+    for w in pts.windows(2) {
+        let prev = cum.last().copied().unwrap_or(0.0);
+        cum.push(prev + w[0].distance(w[1]));
+    }
+    let total_len = cum.last().copied().unwrap_or(0.0);
+    if !total_len.is_finite() || total_len <= 1e-6 {
+        return (pts, raw_gap);
+    }
+
+    let step = (pts.len() / 128).max(1);
+    let mut best_gap = raw_gap;
+    let mut best_i = 0usize;
+    let mut best_j = pts.len() - 1;
+    let mut i = 0usize;
+    while i < pts.len() {
+        let ci = cum.get(i).copied().unwrap_or(total_len);
+        if ci > total_len * 0.22 {
+            break;
+        }
+        let mut j = pts.len() - 1;
+        while j >= i + 5 {
+            let cj = cum.get(j).copied().unwrap_or(0.0);
+            if total_len - cj > total_len * 0.22 || cj - ci < total_len * 0.72 {
+                break;
+            }
+            if let (Some(&pi), Some(&pj)) = (pts.get(i), pts.get(j)) {
+                let d = pi.distance(pj);
+                if d < best_gap {
+                    best_gap = d;
+                    best_i = i;
+                    best_j = j;
+                }
+            }
+            if j < step {
+                break;
+            }
+            j -= step;
+        }
+        i += step;
+    }
+
+    if (best_gap < raw_gap * 0.75 || (best_gap < diag * 0.08 && raw_gap > diag * 0.10))
+        && let Some(trimmed) = pts.get(best_i..=best_j)
+        && trimmed.len() >= 6
+    {
+        return (trimmed, best_gap);
+    }
+    (pts, raw_gap)
 }
 
 fn filter_finite_points(samples: &[StrokeSample]) -> Vec<Point> {
@@ -238,102 +306,129 @@ fn try_recognize_closed_shape(
         return None;
     }
 
-    let uniform = resample_closed_ring(&closed_ring, 64);
-    if uniform.len() < 16 {
+    let closed_uniform = resample_closed_ring(&closed_ring, 64);
+    let drawn_uniform = resample_open_polyline(raw_pts, 64);
+    if closed_uniform.len() < 16 || drawn_uniform.len() < 16 {
         return None;
     }
 
-    let corners = extract_cyclic_corners(&uniform, diag);
-    let poly_err = corners
+    let poly = extract_cyclic_corner_indices(&closed_uniform, diag)
+        .and_then(|c_idxs| analyze_polygon_corners(&closed_uniform, &c_idxs, diag));
+    let ellipse_fit = fit_ellipse_geometric(&drawn_uniform, diag);
+    let ell_mean = ellipse_fit
         .as_ref()
-        .map(|c| mean_polygon_edge_error(&uniform, c) / diag)
-        .unwrap_or(f64::INFINITY);
+        .map_or(f64::INFINITY, |fit| fit.mean_err_diag);
+    let ell_rms = ellipse_fit
+        .as_ref()
+        .map_or(f64::INFINITY, |fit| fit.rms_err_diag);
 
-    let ellipse_fit = fit_ellipse_pca(&uniform);
+    if let Some(ref poly) = poly {
+        let k = poly.corners.len();
 
-    // 3 corners -> upright Triangle or exact 3-vertex Polygon
-    if let Some(ref c) = corners
-        && c.len() == 3
-        && poly_err <= 0.048
-    {
-        return Some(build_triangle_or_polygon(c, color, width));
-    }
-
-    // 4 corners -> oriented Rectangle when near right angles, otherwise 4-vertex Polygon
-    if let Some(ref c) = corners
-        && c.len() == 4
-        && poly_err <= 0.048
-    {
-        if let Some(rect) = try_build_oriented_rectangle(c, color, width) {
-            return Some(rect);
+        // 1. 3 corners -> upright Triangle or exact 3-vertex Polygon
+        if k == 3
+            && poly.poly_err_diag <= 0.048
+            && poly.sharp_count_45 >= 2
+            && poly.median_short_turn >= 55.0
+        {
+            return Some(build_triangle_or_polygon(&poly.corners, color, width));
         }
-        return Some(build_polygon_shape(c, color, width));
-    }
 
-    // Smooth Ellipse / Circle check (compare errors in matching radial-normalized units!)
-    if let Some(fit) = ellipse_fit {
-        let mean_r = ((fit.rx + fit.ry) * 0.5).max(1.0);
-        let poly_r_err = corners
-            .as_ref()
-            .map(|c| mean_polygon_edge_error(&uniform, c) / mean_r)
-            .unwrap_or(f64::INFINITY);
-        let sharp_corners = corners
-            .as_ref()
-            .map(|c| count_sharp_vertices(c, 48.0))
-            .unwrap_or(0);
-        let strongly_polygonal = corners.as_ref().is_some_and(|c| {
-            (5..=7).contains(&c.len())
-                && sharp_corners >= c.len()
-                && fit.radial_rms > 0.025
-                && poly_r_err < fit.radial_rms * 0.45
-        });
-
-        if !strongly_polygonal && fit.radial_rms <= 0.145 && fit.radial_max <= 0.30 {
-            let ratio = fit.rx.max(fit.ry) / fit.rx.min(fit.ry).max(1e-6);
-            if ratio <= 1.20 {
-                let r = (fit.rx + fit.ry) * 0.5;
-                return Some(
-                    GeometricShape {
-                        kind: ShapeKind::Ellipse,
-                        x1: fit.cx - r,
-                        y1: fit.cy - r,
-                        x2: fit.cx + r,
-                        y2: fit.cy + r,
-                        angle_degrees: 0.0,
-                        color,
-                        width,
-                        ..GeometricShape::default()
-                    }
-                    .sanitized(),
-                );
+        // 2. 4 corners -> oriented Rectangle when near right angles, otherwise 4-vertex Polygon
+        if k == 4
+            && poly.poly_err_diag <= 0.045
+            && poly.sharp_count_45 >= 3
+            && poly.median_short_turn >= 52.0
+            && (poly.poly_err_diag < ell_mean * 0.85
+                || ell_rms > 0.028
+                || (poly.min_short_turn >= 48.0 && poly.mean_edge_turn <= 8.0))
+        {
+            if let Some(rect) = try_build_oriented_rectangle(&poly.corners, color, width) {
+                return Some(rect);
             }
-            let snapped_angle = snap_right_angle(fit.angle_deg);
-            return Some(
-                GeometricShape {
-                    kind: ShapeKind::Ellipse,
-                    x1: fit.cx - fit.rx,
-                    y1: fit.cy - fit.ry,
-                    x2: fit.cx + fit.rx,
-                    y2: fit.cy + fit.ry,
-                    angle_degrees: snapped_angle,
-                    color,
-                    width,
-                    ..GeometricShape::default()
-                }
-                .sanitized(),
-            );
+            return Some(build_polygon_shape(&poly.corners, color, width));
+        }
+
+        // 3. Concave polygons (stars, chevrons, L-shapes)
+        if poly.is_concave
+            && (4..=10).contains(&k)
+            && poly.poly_err_diag <= 0.045
+            && poly.sharp_count_45 >= k.saturating_sub(1)
+            && poly.poly_err_diag < ell_mean * 0.65
+        {
+            return Some(build_polygon_shape(&poly.corners, color, width));
+        }
+
+        // 4. Crisp convex Pentagon / Hexagon with genuine corners and straight sides
+        if (5..=6).contains(&k)
+            && poly.poly_err_diag <= 0.028
+            && poly.min_short_turn >= 40.0
+            && poly.median_short_turn >= 48.0
+            && poly.mean_edge_turn <= 10.0
+            && poly.poly_err_diag < ell_mean * 0.55
+        {
+            return Some(build_polygon_shape(&poly.corners, color, width));
         }
     }
 
-    // 5..=10 vertex polygon
-    if let Some(ref c) = corners
-        && (5..=10).contains(&c.len())
-        && poly_err <= 0.055
+    // 5. Smooth Ellipse / Circle
+    if let Some(ref fit) = ellipse_fit
+        && fit.angular_coverage >= 0.75
+        && fit.rms_err_diag <= 0.068
+        && fit.p90_err_diag <= 0.105
+        && fit.rms_err_minor <= 0.24
     {
-        return Some(build_polygon_shape(c, color, width));
+        return Some(build_ellipse_shape(fit, color, width));
+    }
+
+    // 6. Fallback crisp high-vertex polygon (never smooth ovals)
+    if let Some(ref poly) = poly {
+        let k = poly.corners.len();
+        if (5..=10).contains(&k)
+            && poly.poly_err_diag <= 0.032
+            && poly.min_short_turn >= 42.0
+            && poly.median_short_turn >= 52.0
+            && poly.mean_edge_turn <= 8.0
+        {
+            return Some(build_polygon_shape(&poly.corners, color, width));
+        }
     }
 
     None
+}
+
+fn resample_open_polyline(pts: &[Point], count: usize) -> Vec<Point> {
+    if pts.len() < 2 || count < 2 {
+        return Vec::new();
+    }
+    let mut cum = Vec::with_capacity(pts.len());
+    cum.push(0.0_f64);
+    for win in pts.windows(2) {
+        let prev = cum.last().copied().unwrap_or(0.0);
+        cum.push(prev + win[0].distance(win[1]));
+    }
+    let total = cum.last().copied().unwrap_or(0.0);
+    if !total.is_finite() || total <= 1e-6 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(count);
+    let mut seg = 0usize;
+    let denom = (count - 1) as f64;
+    for i in 0..count {
+        let target = total * (i as f64 / denom);
+        while seg + 2 < pts.len() && cum.get(seg + 1).is_some_and(|&c| c < target) {
+            seg += 1;
+        }
+        let d0 = cum.get(seg).copied().unwrap_or(0.0);
+        let d1 = cum.get(seg + 1).copied().unwrap_or(d0);
+        let span = (d1 - d0).max(1e-9);
+        let t = ((target - d0) / span).clamp(0.0, 1.0);
+        let a = pts.get(seg).copied().unwrap_or(pts[0]);
+        let b = pts.get(seg + 1).copied().unwrap_or(a);
+        out.push(Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+    }
+    out
 }
 
 fn polygon_signed_area(closed_ring: &[Point]) -> f64 {
@@ -377,12 +472,23 @@ fn resample_closed_ring(closed_ring: &[Point], count: usize) -> Vec<Point> {
     out
 }
 
-fn extract_cyclic_corners(uniform: &[Point], diag: f64) -> Option<Vec<Point>> {
-    if uniform.len() < 8 {
+struct PolygonAnalysis {
+    corners: Vec<Point>,
+    poly_err_diag: f64,
+    min_short_turn: f64,
+    median_short_turn: f64,
+    sharp_count_45: usize,
+    mean_edge_turn: f64,
+    is_concave: bool,
+}
+
+fn extract_cyclic_corner_indices(uniform: &[Point], diag: f64) -> Option<Vec<usize>> {
+    if uniform.len() < 8 || !diag.is_finite() || diag <= 1e-6 {
         return None;
     }
-    let cx = uniform.iter().map(|p| p.x).sum::<f64>() / uniform.len() as f64;
-    let cy = uniform.iter().map(|p| p.y).sum::<f64>() / uniform.len() as f64;
+    let n = uniform.len();
+    let cx = uniform.iter().map(|p| p.x).sum::<f64>() / n as f64;
+    let cy = uniform.iter().map(|p| p.y).sum::<f64>() / n as f64;
     let center = Point::new(cx, cy);
 
     // Rotate starting index to the point farthest from centroid so seam lands on a real vertex.
@@ -396,51 +502,168 @@ fn extract_cyclic_corners(uniform: &[Point], diag: f64) -> Option<Vec<Point>> {
         }
     }
 
-    let mut rotated = Vec::with_capacity(uniform.len() + 1);
+    let mut rotated = Vec::with_capacity(n + 1);
     rotated.extend_from_slice(&uniform[start_idx..]);
     rotated.extend_from_slice(&uniform[..start_idx]);
     rotated.push(rotated[0]);
 
-    let eps = (diag * 0.052).clamp(5.0, 18.0);
+    let eps = (diag * 0.045).clamp(2.0, 28.0);
     let indices = rdp_indices(&rotated, eps);
-    let mut corners: Vec<Point> = indices
+    let mut c_idxs: Vec<usize> = indices
         .into_iter()
-        .filter_map(|i| rotated.get(i).copied())
+        .filter(|&i| i < n)
+        .map(|i| (start_idx + i) % n)
         .collect();
-    if corners.len() >= 2 && corners[0].distance(corners[corners.len() - 1]) < 1.0 {
-        corners.pop();
+    if c_idxs.len() >= 2
+        && let (Some(&first), Some(&last)) = (c_idxs.first(), c_idxs.last())
+        && uniform[first].distance(uniform[last]) < 1.0
+    {
+        c_idxs.pop();
     }
 
     // Merge consecutive tiny edges and drop near-collinear seam/noise vertices.
-    let min_edge = (diag * 0.08).max(10.0);
+    let min_edge = (diag * 0.08).max(5.0);
     let mut changed = true;
-    while changed && corners.len() >= 3 {
+    while changed && c_idxs.len() >= 3 {
         changed = false;
         let mut i = 0usize;
-        while i < corners.len() && corners.len() >= 3 {
-            let n = corners.len();
-            let prev = corners[(i + n - 1) % n];
-            let curr = corners[i];
-            let next = corners[(i + 1) % n];
+        while i < c_idxs.len() && c_idxs.len() >= 3 {
+            let m = c_idxs.len();
+            let prev = uniform[c_idxs[(i + m - 1) % m]];
+            let curr = uniform[c_idxs[i]];
+            let next = uniform[c_idxs[(i + 1) % m]];
             if curr.distance(next) < min_edge {
-                corners.remove((i + 1) % n);
+                c_idxs.remove((i + 1) % m);
                 changed = true;
                 break;
             }
-            if vertex_turn_angle_deg(prev, curr, next) < 22.0 {
-                corners.remove(i);
+            let turn = vertex_turn_angle_deg(prev, curr, next);
+            if turn < 22.0 {
+                c_idxs.remove(i);
                 changed = true;
                 break;
+            }
+            if turn < 32.0 && m >= 4 {
+                let current_pts: Vec<Point> = c_idxs.iter().map(|&idx| uniform[idx]).collect();
+                let current_err = mean_polygon_edge_error(uniform, &current_pts) / diag;
+                let mut trial_pts = Vec::with_capacity(m - 1);
+                for (k, &idx) in c_idxs.iter().enumerate() {
+                    if k != i {
+                        trial_pts.push(uniform[idx]);
+                    }
+                }
+                let trial_err = mean_polygon_edge_error(uniform, &trial_pts) / diag;
+                if trial_err - current_err <= 0.010 && trial_err <= 0.042 {
+                    c_idxs.remove(i);
+                    changed = true;
+                    break;
+                }
             }
             i += 1;
         }
     }
 
-    if corners.len() >= 3 {
-        Some(corners)
+    if c_idxs.len() >= 3 {
+        Some(c_idxs)
     } else {
         None
     }
+}
+
+fn analyze_polygon_corners(
+    uniform: &[Point],
+    c_idxs: &[usize],
+    diag: f64,
+) -> Option<PolygonAnalysis> {
+    let n = uniform.len();
+    let m = c_idxs.len();
+    if n < 16 || m < 3 || !diag.is_finite() || diag <= 1e-6 {
+        return None;
+    }
+
+    let corners: Vec<Point> = c_idxs
+        .iter()
+        .filter_map(|&i| uniform.get(i).copied())
+        .collect();
+    if corners.len() < 3 {
+        return None;
+    }
+    let poly_err_diag = mean_polygon_edge_error(uniform, &corners) / diag;
+
+    let span = 3usize;
+    let mut short_turns = Vec::with_capacity(m);
+    let mut is_corner_window = vec![false; n];
+    for &idx in c_idxs {
+        let mut best_turn = 0.0_f64;
+        for off in -1_isize..=1_isize {
+            let center = (idx as isize + off).rem_euclid(n as isize) as usize;
+            let back = (center as isize - span as isize).rem_euclid(n as isize) as usize;
+            let fwd = (center as isize + span as isize).rem_euclid(n as isize) as usize;
+            best_turn = best_turn.max(vertex_turn_angle_deg(
+                uniform[back],
+                uniform[center],
+                uniform[fwd],
+            ));
+        }
+        short_turns.push(best_turn);
+        for off in -(span as isize)..=(span as isize) {
+            let mark = (idx as isize + off).rem_euclid(n as isize) as usize;
+            if let Some(slot) = is_corner_window.get_mut(mark) {
+                *slot = true;
+            }
+        }
+    }
+
+    let mut edge_sum = 0.0_f64;
+    let mut edge_count = 0usize;
+    for i in 0..n {
+        if is_corner_window.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let back = (i + n - span) % n;
+        let fwd = (i + span) % n;
+        edge_sum += vertex_turn_angle_deg(uniform[back], uniform[i], uniform[fwd]);
+        edge_count += 1;
+    }
+    let mean_edge_turn = if edge_count > 0 {
+        edge_sum / edge_count as f64
+    } else {
+        0.0
+    };
+
+    let thresh = (diag * 0.04).powi(2);
+    let mut pos_sig = 0usize;
+    let mut neg_sig = 0usize;
+    for k in 0..corners.len() {
+        let a = corners[(k + corners.len() - 1) % corners.len()];
+        let b = corners[k];
+        let c = corners[(k + 1) % corners.len()];
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if cross > thresh {
+            pos_sig += 1;
+        } else if cross < -thresh {
+            neg_sig += 1;
+        }
+    }
+    let is_concave = pos_sig >= 1 && neg_sig >= 1;
+
+    let sharp_count_45 = short_turns.iter().filter(|&&t| t >= 45.0).count();
+    short_turns.sort_by(f64::total_cmp);
+    let min_short_turn = short_turns.first().copied().unwrap_or(0.0);
+    let median_short_turn = short_turns
+        .get(short_turns.len() / 2)
+        .copied()
+        .unwrap_or(0.0);
+
+    Some(PolygonAnalysis {
+        corners,
+        poly_err_diag,
+        min_short_turn,
+        median_short_turn,
+        sharp_count_45,
+        mean_edge_turn,
+        is_concave,
+    })
 }
 
 fn vertex_turn_angle_deg(prev: Point, curr: Point, next: Point) -> f64 {
@@ -471,21 +694,6 @@ fn interior_angle_deg(prev: Point, curr: Point, next: Point) -> f64 {
     dot.acos().to_degrees()
 }
 
-fn count_sharp_vertices(corners: &[Point], min_turn_deg: f64) -> usize {
-    let n = corners.len();
-    if n < 3 {
-        return 0;
-    }
-    (0..n)
-        .filter(|&i| {
-            let prev = corners[(i + n - 1) % n];
-            let curr = corners[i];
-            let next = corners[(i + 1) % n];
-            vertex_turn_angle_deg(prev, curr, next) >= min_turn_deg
-        })
-        .count()
-}
-
 fn mean_polygon_edge_error(samples: &[Point], corners: &[Point]) -> f64 {
     let n = corners.len();
     if n < 3 || samples.is_empty() {
@@ -504,9 +712,35 @@ fn mean_polygon_edge_error(samples: &[Point], corners: &[Point]) -> f64 {
     sum / samples.len() as f64
 }
 
+fn min_polygon_edge_len(corners: &[Point]) -> f64 {
+    let n = corners.len();
+    if n < 2 {
+        return 0.0;
+    }
+    (0..n)
+        .map(|i| corners[i].distance(corners[(i + 1) % n]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn default_recognized_corner_curve(min_edge: f64, width: f32) -> f64 {
+    if !min_edge.is_finite() || min_edge <= 1.0 {
+        return GeometricShape::DEFAULT_SOFT_CORNER_CURVE;
+    }
+    let clean_width = if width.is_finite() {
+        f64::from(width.clamp(0.5, 64.0))
+    } else {
+        2.5
+    };
+    let base = GeometricShape::DEFAULT_SOFT_CORNER_CURVE.max(clean_width * 0.75);
+    let cap = (min_edge * 0.18).max(3.0);
+    base.min(cap).clamp(3.0, 12.0).round()
+}
+
 fn build_polygon_shape(corners: &[Point], color: Color, width: f32) -> GeometricShape {
+    let curve = default_recognized_corner_curve(min_polygon_edge_len(corners), width);
     GeometricShape {
         kind: ShapeKind::Polygon,
+        curve,
         points: corners.to_vec(),
         color,
         width,
@@ -516,6 +750,7 @@ fn build_polygon_shape(corners: &[Point], color: Color, width: f32) -> Geometric
 }
 
 fn build_triangle_or_polygon(corners: &[Point], color: Color, width: f32) -> GeometricShape {
+    let curve = default_recognized_corner_curve(min_polygon_edge_len(corners), width);
     if corners.len() == 3
         && let Some((min_p, max_p)) = points_bbox(corners)
     {
@@ -538,6 +773,7 @@ fn build_triangle_or_polygon(corners: &[Point], color: Color, width: f32) -> Geo
                 y1: min_p.y,
                 x2: max_p.x,
                 y2: max_p.y,
+                curve,
                 color,
                 width,
                 ..GeometricShape::default()
@@ -606,6 +842,7 @@ fn try_build_oriented_rectangle(
     let shift_v = (min_v + max_v) * 0.5;
     let final_cx = cx + shift_u * cos - shift_v * sin;
     let final_cy = cy + shift_u * sin + shift_v * cos;
+    let curve = default_recognized_corner_curve((half_w * 2.0).min(half_h * 2.0), width);
 
     Some(
         GeometricShape {
@@ -615,6 +852,7 @@ fn try_build_oriented_rectangle(
             x2: final_cx + half_w,
             y2: final_cy + half_h,
             angle_degrees: angle_deg,
+            curve,
             color,
             width,
             ..GeometricShape::default()
@@ -623,30 +861,144 @@ fn try_build_oriented_rectangle(
     )
 }
 
+fn build_ellipse_shape(fit: &EllipseFit, color: Color, width: f32) -> GeometricShape {
+    let ratio = fit.rx.max(fit.ry) / fit.rx.min(fit.ry).max(1e-6);
+    if ratio <= 1.18 {
+        let r = (fit.rx + fit.ry) * 0.5;
+        return GeometricShape {
+            kind: ShapeKind::Ellipse,
+            x1: fit.cx - r,
+            y1: fit.cy - r,
+            x2: fit.cx + r,
+            y2: fit.cy + r,
+            angle_degrees: 0.0,
+            color,
+            width,
+            ..GeometricShape::default()
+        }
+        .sanitized();
+    }
+
+    let snapped_angle = snap_right_angle(fit.angle_deg);
+    if (snapped_angle.abs() - 90.0).abs() <= 1e-6 {
+        GeometricShape {
+            kind: ShapeKind::Ellipse,
+            x1: fit.cx - fit.ry,
+            y1: fit.cy - fit.rx,
+            x2: fit.cx + fit.ry,
+            y2: fit.cy + fit.rx,
+            angle_degrees: 0.0,
+            color,
+            width,
+            ..GeometricShape::default()
+        }
+        .sanitized()
+    } else {
+        GeometricShape {
+            kind: ShapeKind::Ellipse,
+            x1: fit.cx - fit.rx,
+            y1: fit.cy - fit.ry,
+            x2: fit.cx + fit.rx,
+            y2: fit.cy + fit.ry,
+            angle_degrees: snapped_angle,
+            color,
+            width,
+            ..GeometricShape::default()
+        }
+        .sanitized()
+    }
+}
+
 struct EllipseFit {
     cx: f64,
     cy: f64,
     rx: f64,
     ry: f64,
     angle_deg: f64,
-    radial_rms: f64,
-    radial_max: f64,
+    mean_err_diag: f64,
+    rms_err_diag: f64,
+    p90_err_diag: f64,
+    rms_err_minor: f64,
+    angular_coverage: f64,
 }
 
-fn fit_ellipse_pca(pts: &[Point]) -> Option<EllipseFit> {
-    if pts.len() < 12 {
+fn ellipse_signed_distance(p: Point, cx: f64, cy: f64, rx: f64, ry: f64, theta: f64) -> f64 {
+    let (sin, cos) = theta.sin_cos();
+    let dx = p.x - cx;
+    let dy = p.y - cy;
+    let u = dx * cos + dy * sin;
+    let v = -dx * sin + dy * cos;
+    let ux = u / rx.max(1e-6);
+    let vy = v / ry.max(1e-6);
+    let rho = ux.hypot(vy);
+    let grad = (ux / rx.max(1e-6)).hypot(vy / ry.max(1e-6));
+    if rho > 1e-6 && grad > 1e-9 {
+        rho * (rho - 1.0) / grad
+    } else {
+        -rx.min(ry)
+    }
+}
+
+fn solve_5x5(a: [[f64; 5]; 5], b: [f64; 5]) -> Option<[f64; 5]> {
+    let mut m = [[0.0_f64; 6]; 5];
+    for r in 0..5 {
+        for c in 0..5 {
+            m[r][c] = a[r][c];
+        }
+        m[r][5] = b[r];
+    }
+    for col in 0..5 {
+        let mut piv = col;
+        let mut best = m[col][col].abs();
+        for (r, row) in m.iter().enumerate().skip(col + 1) {
+            let v = row[col].abs();
+            if v > best {
+                best = v;
+                piv = r;
+            }
+        }
+        if !best.is_finite() || best <= 1e-12 {
+            return None;
+        }
+        if piv != col {
+            m.swap(col, piv);
+        }
+        let div = m[col][col];
+        for cell in &mut m[col][col..6] {
+            *cell /= div;
+        }
+        let (top, bot) = m.split_at_mut(col);
+        if let Some((piv_row, below)) = bot.split_first_mut() {
+            for row in top.iter_mut().chain(below.iter_mut()) {
+                let factor = row[col];
+                for (dst, &src) in row[col..6].iter_mut().zip(&piv_row[col..6]) {
+                    *dst -= factor * src;
+                }
+            }
+        }
+    }
+    let out = [m[0][5], m[1][5], m[2][5], m[3][5], m[4][5]];
+    if out.iter().all(|v| v.is_finite()) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn fit_ellipse_geometric(pts: &[Point], diag: f64) -> Option<EllipseFit> {
+    if pts.len() < 12 || !diag.is_finite() || diag <= 1.0 {
         return None;
     }
     let n = pts.len() as f64;
-    let cx = pts.iter().map(|p| p.x).sum::<f64>() / n;
-    let cy = pts.iter().map(|p| p.y).sum::<f64>() / n;
+    let cx0 = pts.iter().map(|p| p.x).sum::<f64>() / n;
+    let cy0 = pts.iter().map(|p| p.y).sum::<f64>() / n;
 
     let mut cxx = 0.0_f64;
     let mut cyy = 0.0_f64;
     let mut cxy = 0.0_f64;
     for p in pts {
-        let dx = p.x - cx;
-        let dy = p.y - cy;
+        let dx = p.x - cx0;
+        let dy = p.y - cy0;
         cxx += dx * dx;
         cyy += dy * dy;
         cxy += dx * dy;
@@ -655,61 +1007,178 @@ fn fit_ellipse_pca(pts: &[Point]) -> Option<EllipseFit> {
     cyy /= n;
     cxy /= n;
 
-    let trace = cxx + cyy;
-    let diff = cxx - cyy;
-    let disc = (diff * diff + 4.0 * cxy * cxy).sqrt();
-    let lambda1 = (trace + disc) * 0.5;
-    let lambda2 = (trace - disc) * 0.5;
-    if lambda1 <= 1.0 || lambda2 <= 1.0 {
-        return None;
-    }
-    let angle_rad = if cxy.abs() < 1e-9 && diff.abs() < 1e-9 {
+    let init_theta = if cxy.abs() < 1e-9 && (cxx - cyy).abs() < 1e-9 {
         0.0
     } else {
-        0.5 * (2.0 * cxy).atan2(diff)
+        0.5 * (2.0 * cxy).atan2(cxx - cyy)
     };
-    let mut rx = (2.0 * lambda1).sqrt();
-    let mut ry = (2.0 * lambda2).sqrt();
-    if rx < 5.0 || ry < 5.0 {
+    let (sin0, cos0) = init_theta.sin_cos();
+    let mut min_u = f64::INFINITY;
+    let mut max_u = f64::NEG_INFINITY;
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for p in pts {
+        let dx = p.x - cx0;
+        let dy = p.y - cy0;
+        let u = dx * cos0 + dy * sin0;
+        let v = -dx * sin0 + dy * cos0;
+        min_u = min_u.min(u);
+        max_u = max_u.max(u);
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    let mu = 0.5 * (min_u + max_u);
+    let mv = 0.5 * (min_v + max_v);
+    let mut params = [
+        cx0 + mu * cos0 - mv * sin0,
+        cy0 + mu * sin0 + mv * cos0,
+        ((max_u - min_u) * 0.5).max(4.0),
+        ((max_v - min_v) * 0.5).max(4.0),
+        init_theta,
+    ];
+
+    let huber_delta = (diag * 0.05).max(3.0);
+    let huber_loss = |pr: [f64; 5]| -> f64 {
+        let mut tot = 0.0_f64;
+        for &p in pts {
+            let r = ellipse_signed_distance(p, pr[0], pr[1], pr[2], pr[3], pr[4]).abs();
+            tot += if r <= huber_delta {
+                0.5 * r * r
+            } else {
+                huber_delta * (r - 0.5 * huber_delta)
+            };
+        }
+        tot
+    };
+
+    let coord_eps = (diag * 1e-4).max(1e-3);
+    let eps_step = [coord_eps, coord_eps, coord_eps, coord_eps, 1e-4];
+    let mut cur_loss = huber_loss(params);
+    if !cur_loss.is_finite() {
         return None;
     }
+    let mut lam = 1e-2_f64;
+    let center0 = Point::new(cx0, cy0);
 
-    let (sin, cos) = angle_rad.sin_cos();
-    let mut scale_sum = 0.0_f64;
-    for p in pts {
-        let dx = p.x - cx;
-        let dy = p.y - cy;
-        let u = (dx * cos + dy * sin) / rx;
-        let v = (-dx * sin + dy * cos) / ry;
-        scale_sum += u.hypot(v);
-    }
-    let radial_scale = scale_sum / n;
-    if radial_scale.is_finite() && radial_scale > 0.25 {
-        rx *= radial_scale;
-        ry *= radial_scale;
+    for _ in 0..16 {
+        let mut h = [[0.0_f64; 5]; 5];
+        let mut g = [0.0_f64; 5];
+        for &p in pts {
+            let r =
+                ellipse_signed_distance(p, params[0], params[1], params[2], params[3], params[4]);
+            let abs_r = r.abs();
+            let w = if abs_r <= huber_delta {
+                1.0
+            } else {
+                huber_delta / abs_r.max(1e-9)
+            };
+            let mut jac = [0.0_f64; 5];
+            for k in 0..5 {
+                let mut p1 = params;
+                let mut p2 = params;
+                p1[k] += eps_step[k];
+                p2[k] -= eps_step[k];
+                let d1 = ellipse_signed_distance(p, p1[0], p1[1], p1[2], p1[3], p1[4]);
+                let d2 = ellipse_signed_distance(p, p2[0], p2[1], p2[2], p2[3], p2[4]);
+                jac[k] = (d1 - d2) / (2.0 * eps_step[k]);
+            }
+            for i in 0..5 {
+                g[i] += w * jac[i] * r;
+                for j in 0..5 {
+                    h[i][j] += w * jac[i] * jac[j];
+                }
+            }
+        }
+        for (i, row) in h.iter_mut().enumerate() {
+            row[i] += lam * (row[i] + 1e-3);
+        }
+        let Some(step) = solve_5x5(h, [-g[0], -g[1], -g[2], -g[3], -g[4]]) else {
+            lam = (lam * 4.0).min(1e6);
+            continue;
+        };
+        let cand = [
+            params[0] + step[0],
+            params[1] + step[1],
+            params[2] + step[2],
+            params[3] + step[3],
+            params[4] + step[4],
+        ];
+        if !cand.iter().all(|v| v.is_finite())
+            || cand[2] < 4.0
+            || cand[3] < 4.0
+            || cand[2] > diag * 1.5
+            || cand[3] > diag * 1.5
+            || Point::new(cand[0], cand[1]).distance(center0) > diag
+        {
+            lam = (lam * 4.0).min(1e6);
+            continue;
+        }
+        let cand_loss = huber_loss(cand);
+        if cand_loss.is_finite() && cand_loss < cur_loss {
+            let improved = cur_loss - cand_loss;
+            params = cand;
+            cur_loss = cand_loss;
+            lam = (lam * 0.3).max(1e-6);
+            if improved < 1e-6 {
+                break;
+            }
+        } else {
+            lam = (lam * 4.0).min(1e6);
+        }
     }
 
-    let mut err_sq_sum = 0.0_f64;
-    let mut err_max = 0.0_f64;
-    for p in pts {
-        let dx = p.x - cx;
-        let dy = p.y - cy;
-        let u = (dx * cos + dy * sin) / rx;
-        let v = (-dx * sin + dy * cos) / ry;
-        let r_norm = u.hypot(v);
-        let err = (r_norm - 1.0).abs();
-        err_sq_sum += err * err;
-        err_max = err_max.max(err);
+    let [cx, cy, mut rx, mut ry, mut theta] = params;
+    if !cx.is_finite()
+        || !cy.is_finite()
+        || !rx.is_finite()
+        || !ry.is_finite()
+        || !theta.is_finite()
+    {
+        return None;
     }
+    if ry > rx {
+        std::mem::swap(&mut rx, &mut ry);
+        theta += PI * 0.5;
+    }
+    let mut angle_deg = theta.to_degrees().rem_euclid(180.0);
+    if angle_deg > 90.0 {
+        angle_deg -= 180.0;
+    }
+    if angle_deg <= -90.0 {
+        angle_deg += 180.0;
+    }
+
+    let mut dists = Vec::with_capacity(pts.len());
+    let mut sum_abs = 0.0_f64;
+    let mut sum_sq = 0.0_f64;
+    let mut sector_mask = 0_u16;
+    for &p in pts {
+        let d = ellipse_signed_distance(p, cx, cy, rx, ry, theta).abs();
+        dists.push(d);
+        sum_abs += d;
+        sum_sq += d * d;
+        let ang = (p.y - cy).atan2(p.x - cx);
+        let sector = (((ang + PI) / std::f64::consts::TAU) * 16.0)
+            .floor()
+            .clamp(0.0, 15.0) as u32;
+        sector_mask |= 1_u16 << sector;
+    }
+    dists.sort_by(f64::total_cmp);
+    let p90_idx = (dists.len().saturating_sub(1) * 9) / 10;
+    let p90 = dists.get(p90_idx).copied().unwrap_or(0.0);
+    let rms = (sum_sq / n).sqrt();
 
     Some(EllipseFit {
         cx,
         cy,
         rx,
         ry,
-        angle_deg: angle_rad.to_degrees(),
-        radial_rms: (err_sq_sum / n).sqrt(),
-        radial_max: err_max,
+        angle_deg,
+        mean_err_diag: (sum_abs / n) / diag,
+        rms_err_diag: rms / diag,
+        p90_err_diag: p90 / diag,
+        rms_err_minor: rms / ry.max(1.0),
+        angular_coverage: f64::from(sector_mask.count_ones()) / 16.0,
     })
 }
 
@@ -853,5 +1322,224 @@ mod tests {
 
         let hostile = vec![sample(f64::NAN, f64::INFINITY); 12];
         assert!(recognize_drawn_shape(&hostile, Color::BLACK, 2.0, true).is_none());
+    }
+
+    fn polyline_samples(verts: &[(f64, f64)], steps_per_edge: usize) -> Vec<StrokeSample> {
+        let mut out = Vec::new();
+        for w in verts.windows(2) {
+            for s in 0..steps_per_edge {
+                let t = s as f64 / steps_per_edge as f64;
+                out.push(sample(
+                    w[0].0 + (w[1].0 - w[0].0) * t,
+                    w[0].1 + (w[1].1 - w[0].1) * t,
+                ));
+            }
+        }
+        if let Some(last) = verts.last() {
+            out.push(sample(last.0, last.1));
+        }
+        out
+    }
+
+    #[test]
+    fn recognizes_tilted_wobbly_small_gapped_overlapped_and_boxy_ovals_as_ellipse() {
+        // 1. Tilted 2.2:1 oval (~20 deg)
+        let theta = 20.0_f64.to_radians();
+        let (st, ct) = theta.sin_cos();
+        let tilted: Vec<StrokeSample> = (0..=56)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 / 56.0);
+                let x = 88.0 * a.cos();
+                let y = 40.0 * a.sin();
+                sample(250.0 + x * ct - y * st, 250.0 + x * st + y * ct)
+            })
+            .collect();
+        let res_tilted = recognize_drawn_shape(&tilted, Color::BLACK, 3.0, false)
+            .expect("tilted oval should recognize");
+        assert_eq!(res_tilted.kind, ShapeKind::Ellipse);
+        assert!((res_tilted.angle_degrees.abs() - 20.0).abs() < 4.0);
+
+        // 2. Wobbly / egg-shaped oval
+        let egg: Vec<StrokeSample> = (0..=64)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 / 64.0);
+                sample(
+                    220.0 + (45.0 + 14.0 * a.sin()) * a.cos(),
+                    220.0 + 95.0 * a.sin(),
+                )
+            })
+            .collect();
+        let res_egg = recognize_drawn_shape(&egg, Color::BLACK, 3.0, false)
+            .expect("egg oval should recognize");
+        assert_eq!(res_egg.kind, ShapeKind::Ellipse);
+
+        // 3. Choppy 8-segment hand-drawn tilted oval (like a hand-drawn oval sampled coarsely)
+        let oval_8gon = polyline_samples(
+            &[
+                (150.0, 40.0),
+                (180.0, 30.0),
+                (210.0, 60.0),
+                (212.0, 115.0),
+                (178.0, 190.0),
+                (130.0, 210.0),
+                (95.0, 180.0),
+                (98.0, 118.0),
+                (150.0, 40.0),
+            ],
+            6,
+        );
+        let res_8gon = recognize_drawn_shape(&oval_8gon, Color::BLACK, 4.0, false)
+            .expect("8-segment tilted oval should recognize as Ellipse");
+        assert_eq!(res_8gon.kind, ShapeKind::Ellipse);
+
+        // 4. Small 50x28 oval
+        let small_oval: Vec<StrokeSample> = (0..=40)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 / 40.0);
+                sample(120.0 + 25.0 * a.cos(), 120.0 + 14.0 * a.sin())
+            })
+            .collect();
+        let res_small = recognize_drawn_shape(&small_oval, Color::BLACK, 2.0, false)
+            .expect("small oval should recognize");
+        assert_eq!(res_small.kind, ShapeKind::Ellipse);
+
+        // 5. Oval with 18% closing gap
+        let gapped_oval: Vec<StrokeSample> = (0..=50)
+            .map(|i| {
+                let a = std::f64::consts::TAU * 0.82 * (i as f64 / 50.0);
+                sample(200.0 + 90.0 * a.cos(), 200.0 + 42.0 * a.sin())
+            })
+            .collect();
+        let res_gapped = recognize_drawn_shape(&gapped_oval, Color::BLACK, 2.5, false)
+            .expect("gapped oval should recognize");
+        assert_eq!(res_gapped.kind, ShapeKind::Ellipse);
+
+        // 6. Oval with 20% overshoot overlap
+        let overlapped_oval: Vec<StrokeSample> = (0..=70)
+            .map(|i| {
+                let a = std::f64::consts::TAU * 1.20 * (i as f64 / 70.0);
+                sample(200.0 + 90.0 * a.cos(), 200.0 + 42.0 * a.sin())
+            })
+            .collect();
+        let res_overlap = recognize_drawn_shape(&overlapped_oval, Color::BLACK, 2.5, false)
+            .expect("overlapped oval should recognize");
+        assert_eq!(res_overlap.kind, ShapeKind::Ellipse);
+
+        // 7. Boxy superellipse (p = 2.5)
+        let superellipse: Vec<StrokeSample> = (0..=64)
+            .map(|i| {
+                let t = std::f64::consts::TAU * (i as f64 / 64.0);
+                let ct = t.cos();
+                let st = t.sin();
+                let x = 90.0 * ct.abs().powf(2.0 / 2.5) * ct.signum();
+                let y = 45.0 * st.abs().powf(2.0 / 2.5) * st.signum();
+                sample(200.0 + x, 200.0 + y)
+            })
+            .collect();
+        let res_super = recognize_drawn_shape(&superellipse, Color::BLACK, 2.5, false)
+            .expect("boxy superellipse should recognize as Ellipse");
+        assert_eq!(res_super.kind, ShapeKind::Ellipse);
+
+        // 8. Upright vertical oval stays axis-aligned with angle_degrees == 0 and height > width
+        let vert_oval: Vec<StrokeSample> = (0..=48)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 / 48.0);
+                sample(220.0 + 40.0 * a.cos(), 220.0 + 95.0 * a.sin())
+            })
+            .collect();
+        let res_vert = recognize_drawn_shape(&vert_oval, Color::BLACK, 2.5, false)
+            .expect("vertical oval should recognize");
+        assert_eq!(res_vert.kind, ShapeKind::Ellipse);
+        assert_eq!(res_vert.angle_degrees, 0.0);
+        assert!((res_vert.y2 - res_vert.y1) > (res_vert.x2 - res_vert.x1) * 1.8);
+
+        // 9. Open C-arc (60% of circle) must NOT close into an ellipse
+        let c_arc: Vec<StrokeSample> = (0..=40)
+            .map(|i| {
+                let a = std::f64::consts::TAU * 0.60 * (i as f64 / 40.0);
+                sample(200.0 + 70.0 * a.cos(), 200.0 + 70.0 * a.sin())
+            })
+            .collect();
+        assert!(recognize_drawn_shape(&c_arc, Color::BLACK, 2.5, false).is_none());
+    }
+
+    #[test]
+    fn recognizes_straight_edged_shapes_with_subtle_default_corner_curve() {
+        // Hand-drawn rectangle with mid-edge start/end kink and slightly bowed sides
+        let hand_rect = polyline_samples(
+            &[
+                (170.0, 100.0),
+                (240.0, 101.0),
+                (243.0, 145.0),
+                (239.0, 190.0),
+                (170.0, 193.0),
+                (101.0, 189.0),
+                (98.0, 145.0),
+                (100.0, 100.0),
+                (164.0, 106.0),
+            ],
+            8,
+        );
+        let res_rect = recognize_drawn_shape(&hand_rect, Color::BLACK, 3.0, false)
+            .expect("hand-drawn rect should recognize");
+        assert_eq!(res_rect.kind, ShapeKind::Rectangle);
+        assert!(
+            (3.0..=12.0).contains(&res_rect.curve),
+            "expected subtle default corner curve, got {}",
+            res_rect.curve
+        );
+
+        let res_thick_rect = recognize_drawn_shape(&hand_rect, Color::BLACK, 12.0, false)
+            .expect("thick hand-drawn rect should recognize");
+        assert_eq!(res_thick_rect.kind, ShapeKind::Rectangle);
+        assert!(
+            res_thick_rect.curve > res_rect.curve && res_thick_rect.curve <= 12.0,
+            "expected thicker pen to scale default corner curve up gently, got {}",
+            res_thick_rect.curve
+        );
+
+        // Triangle
+        let tri = polyline_samples(
+            &[
+                (200.0, 100.0),
+                (280.0, 220.0),
+                (120.0, 220.0),
+                (200.0, 100.0),
+            ],
+            10,
+        );
+        let res_tri = recognize_drawn_shape(&tri, Color::BLACK, 3.0, false)
+            .expect("triangle should recognize");
+        assert_eq!(res_tri.kind, ShapeKind::Triangle);
+        assert!((3.0..=12.0).contains(&res_tri.curve));
+
+        // Hexagon
+        let hex_verts: Vec<(f64, f64)> = (0..=6)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 / 6.0);
+                (260.0 + 75.0 * a.cos(), 260.0 + 75.0 * a.sin())
+            })
+            .collect();
+        let hex = polyline_samples(&hex_verts, 8);
+        let res_hex = recognize_drawn_shape(&hex, Color::BLACK, 3.0, false)
+            .expect("hexagon should recognize");
+        assert_eq!(res_hex.kind, ShapeKind::Polygon);
+        assert_eq!(res_hex.points.len(), 6);
+        assert!((3.0..=12.0).contains(&res_hex.curve));
+
+        // Concave 5-point star
+        let star_verts: Vec<(f64, f64)> = (0..=10)
+            .map(|i| {
+                let r = if i % 2 == 0 { 80.0 } else { 32.0 };
+                let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * (i as f64 / 10.0);
+                (260.0 + r * a.cos(), 260.0 + r * a.sin())
+            })
+            .collect();
+        let star = polyline_samples(&star_verts, 6);
+        let res_star =
+            recognize_drawn_shape(&star, Color::BLACK, 3.0, false).expect("star should recognize");
+        assert_eq!(res_star.kind, ShapeKind::Polygon);
+        assert_eq!(res_star.points.len(), 10);
+        assert!((3.0..=12.0).contains(&res_star.curve));
     }
 }

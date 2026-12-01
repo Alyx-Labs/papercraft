@@ -445,7 +445,8 @@ impl Session {
     }
 
     /// Evaluates the current live stroke for freehand geometric shape recognition ("Draw & Hold").
-    /// Flushes a clone of the active stabilizer so held endpoints catch up even under buffered smoothing.
+    /// Evaluates `raw_points` directly so buffered smoothing does not blur polygon corners or shrink loops,
+    /// while using stabilized samples to estimate pen width.
     /// Returns `true` if a clean closed shape or arrow was recognized and latched.
     pub fn lock_live_stroke_recognized_shape(&mut self) -> bool {
         let Some(live) = self.live_stroke.as_mut() else {
@@ -462,14 +463,19 @@ impl Session {
         } else {
             live.raw_points.clone()
         };
-        let samples = if caught_up.len() >= 6 {
+        let width_samples = if caught_up.len() >= 6 {
             &caught_up
         } else {
             &live.raw_points
         };
+        let geom_samples = if live.raw_points.len() >= 6 {
+            &live.raw_points
+        } else {
+            width_samples
+        };
         let shape_color = effective_recognized_shape_color(&live.pen);
-        let shape_width = effective_recognized_shape_width(&live.pen, samples);
-        if let Some(shape) = recognize_drawn_shape(samples, shape_color, shape_width, false) {
+        let shape_width = effective_recognized_shape_width(&live.pen, width_samples);
+        if let Some(shape) = recognize_drawn_shape(geom_samples, shape_color, shape_width, false) {
             live.recognized_shape = Some(shape);
             true
         } else {
@@ -2910,6 +2916,88 @@ mod tests {
             "expected highlighter opacity {}, got {}",
             s.pen(PenKind::Highlighter).opacity,
             hl_shape.color.a
+        );
+    }
+
+    #[test]
+    fn draw_and_hold_preserves_shape_geometry_and_full_size_under_max_smoothing() {
+        let mut s = Session::default();
+        s.execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSmoothing",
+            &serde_json::json!({ "kind": "FountainPen", "stabilizer_strength": 1.0 }),
+        )
+        .unwrap();
+        assert_eq!(s.active_pen().smoothing.buffer_size, 20);
+
+        // 1. Quick 33-point rectangle at 100% smoothing (buffer_size = 20) still snaps to Rectangle with soft curve.
+        let verts = [
+            (100.0, 120.0),
+            (260.0, 120.0),
+            (260.0, 220.0),
+            (100.0, 220.0),
+            (100.0, 120.0),
+        ];
+        let mut rect_pts = Vec::new();
+        for w in verts.windows(2) {
+            for step in 0..8 {
+                let t = f64::from(step) / 8.0;
+                rect_pts.push(StrokeSample::from_xy_pressure(
+                    w[0].0 + (w[1].0 - w[0].0) * t,
+                    w[0].1 + (w[1].1 - w[0].1) * t,
+                    0.7,
+                ));
+            }
+        }
+        rect_pts.push(StrokeSample::from_xy_pressure(100.0, 120.0, 0.7));
+        s.begin_live_stroke(rect_pts[0]);
+        for &pt in &rect_pts[1..] {
+            s.update_live_stroke(pt);
+        }
+        assert!(s.lock_live_stroke_recognized_shape());
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Shape { .. })
+        ));
+        assert_eq!(s.doc.shapes[0].kind, papercraft_doc::ShapeKind::Rectangle);
+        assert!(s.doc.shapes[0].curve > 0.0);
+
+        // 2. Tilted oval at 100% smoothing keeps full drawn size without moving-average shrinkage.
+        let theta = (-68.0_f64).to_radians();
+        let (st, ct) = theta.sin_cos();
+        let oval_pts: Vec<StrokeSample> = (0..=40)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 / 40.0);
+                let x = 90.0 * a.cos();
+                let y = 45.0 * a.sin();
+                StrokeSample::from_xy_pressure(
+                    280.0 + x * ct - y * st,
+                    340.0 + x * st + y * ct,
+                    0.7,
+                )
+            })
+            .collect();
+        s.begin_live_stroke(oval_pts[0]);
+        for &pt in &oval_pts[1..] {
+            s.update_live_stroke(pt);
+        }
+        assert!(s.lock_live_stroke_recognized_shape());
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Shape { .. })
+        ));
+        let oval = &s.doc.shapes[1];
+        assert_eq!(oval.kind, papercraft_doc::ShapeKind::Ellipse);
+        assert!(
+            ((oval.x2 - oval.x1) - 180.0).abs() < 12.0,
+            "expected major axis ~180 without buffer shrinkage, got {}",
+            oval.x2 - oval.x1
+        );
+        assert!(
+            ((oval.y2 - oval.y1) - 90.0).abs() < 10.0,
+            "expected minor axis ~90 without buffer shrinkage, got {}",
+            oval.y2 - oval.y1
         );
     }
 

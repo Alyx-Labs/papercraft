@@ -1520,6 +1520,9 @@ impl Default for GeometricShape {
 }
 
 impl GeometricShape {
+    /// Default subtle corner rounding (in page points) for newly created straight-edged shapes.
+    pub const DEFAULT_SOFT_CORNER_CURVE: f64 = 6.0;
+
     pub fn sanitized(&self) -> Self {
         let clean_coord = |value: f64| {
             if value.is_finite() {
@@ -1633,8 +1636,8 @@ impl GeometricShape {
                 let radius_x = (right - left) * 0.5;
                 let radius_y = (bottom - top) * 0.5;
                 let radius = radius_x.max(radius_y).max(1.0);
-                let count = ((std::f64::consts::PI * (radius / 0.35).sqrt()).ceil() as usize)
-                    .clamp(32, 360);
+                let count = ((std::f64::consts::PI * (radius / 0.25).sqrt()).ceil() as usize)
+                    .clamp(48, 360);
                 let points = (0..count)
                     .map(|idx| {
                         let angle = std::f64::consts::TAU * idx as f64 / count as f64;
@@ -1728,11 +1731,11 @@ impl GeometricShape {
 }
 
 fn round_polygon(points: Vec<Point>, radius: f64) -> Vec<Point> {
-    if points.len() < 3 || radius <= 0.0 {
+    if points.len() < 3 || !radius.is_finite() || radius <= 0.0 {
         return points;
     }
-    let samples = 8;
-    let mut rounded = Vec::with_capacity(points.len() * (samples + 1));
+    let max_samples = ((radius.min(256.0) * 0.5).ceil() as usize).clamp(8, 20);
+    let mut rounded = Vec::with_capacity(points.len() * (max_samples + 1));
     for idx in 0..points.len() {
         let previous = points[(idx + points.len() - 1) % points.len()];
         let corner = points[idx];
@@ -1745,6 +1748,16 @@ fn round_polygon(points: Vec<Point>, radius: f64) -> Vec<Point> {
             continue;
         }
         let corner_radius = radius.min(previous_length * 0.5).min(next_length * 0.5);
+        if corner_radius <= 1e-2 {
+            if rounded
+                .last()
+                .is_none_or(|prev: &Point| (prev.x - corner.x).hypot(prev.y - corner.y) > 2e-3)
+            {
+                rounded.push(corner);
+            }
+            continue;
+        }
+        let samples = ((corner_radius * 0.5).ceil() as usize).clamp(8, 20);
         let entry = Point::new(
             corner.x + to_previous.x / previous_length * corner_radius,
             corner.y + to_previous.y / previous_length * corner_radius,
@@ -1762,7 +1775,7 @@ fn round_polygon(points: Vec<Point>, radius: f64) -> Vec<Point> {
             );
             if rounded
                 .last()
-                .is_none_or(|prev: &Point| (prev.x - pt.x).hypot(prev.y - pt.y) > 1e-4)
+                .is_none_or(|prev: &Point| (prev.x - pt.x).hypot(prev.y - pt.y) > 2e-3)
             {
                 rounded.push(pt);
             }
@@ -1772,11 +1785,11 @@ fn round_polygon(points: Vec<Point>, radius: f64) -> Vec<Point> {
         && rounded
             .first()
             .zip(rounded.last())
-            .is_some_and(|(a, b)| (a.x - b.x).hypot(a.y - b.y) <= 1e-4)
+            .is_some_and(|(a, b)| (a.x - b.x).hypot(a.y - b.y) <= 2e-3)
     {
         rounded.pop();
     }
-    rounded
+    if rounded.len() < 3 { points } else { rounded }
 }
 
 /// Maximum number of geometric shapes accepted on one page.
@@ -9561,6 +9574,49 @@ mod tests {
         let rot = &doc.shapes[0];
         assert_eq!(rot.angle_degrees, 90.0);
         assert_eq!(rot.points.len(), 4);
+    }
+
+    #[test]
+    fn shape_soft_corner_curve_and_ellipse_paths_are_smooth_and_duplicate_free() {
+        assert_eq!(GeometricShape::default().curve, 0.0);
+        assert_eq!(GeometricShape::DEFAULT_SOFT_CORNER_CURVE, 6.0);
+
+        for curve in [GeometricShape::DEFAULT_SOFT_CORNER_CURVE, 100.0] {
+            let rect = GeometricShape {
+                kind: ShapeKind::Rectangle,
+                x1: 10.0,
+                y1: 20.0,
+                x2: 110.0,
+                y2: 120.0,
+                curve,
+                ..GeometricShape::default()
+            };
+            let segs = rect.path_segments();
+            assert_eq!(segs.len(), 1);
+            let (pts, closed) = &segs[0];
+            assert!(*closed);
+            assert!(
+                pts.len() >= 32,
+                "expected smooth corner curve points, got {}",
+                pts.len()
+            );
+            for pair in pts.windows(2) {
+                assert!(pair[0].distance(pair[1]) > 1e-3);
+            }
+            assert!(pts[0].distance(pts[pts.len() - 1]) > 1e-3);
+        }
+
+        let small_ellipse = GeometricShape {
+            kind: ShapeKind::Ellipse,
+            x1: 0.0,
+            y1: 0.0,
+            x2: 32.0,
+            y2: 16.0,
+            ..GeometricShape::default()
+        };
+        let (ellipse_pts, closed) = &small_ellipse.path_segments()[0];
+        assert!(*closed);
+        assert!(ellipse_pts.len() >= 48);
     }
 
     #[test]

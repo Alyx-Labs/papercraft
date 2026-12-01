@@ -17929,4 +17929,183 @@ mod tests {
             straight.smoothed_points
         );
     }
+
+    #[test]
+    fn draw_and_hold_tilted_oval_and_default_soft_corners_behave_smoothly() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        assert_eq!(
+            app.view.shape_curve,
+            GeometricShape::DEFAULT_SOFT_CORNER_CURVE
+        );
+
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let xf = page_affine(&app);
+        let to_scr = |px: f64, py: f64| -> Pos2 {
+            let s = xf.to_screen(Point::new(px, py));
+            pos2(s.x as f32, s.y as f32)
+        };
+
+        // 1. Draw & Hold a tilted, slightly imperfect oval -> snaps to smooth Ellipse (not Polygon/Rectangle).
+        let theta = (-68.0_f64).to_radians();
+        let (st, ct) = theta.sin_cos();
+        let oval_pts: Vec<Pos2> = (0..=44)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64 / 44.0);
+                let x = (88.0 + 4.0 * (3.0 * a).sin()) * a.cos();
+                let y = (46.0 + 3.0 * (2.0 * a).cos()) * a.sin();
+                to_scr(240.0 + x * ct - y * st, 240.0 + x * st + y * ct)
+            })
+            .collect();
+        let mut oval_events = vec![
+            egui::Event::PointerMoved(oval_pts[0]),
+            egui::Event::PointerButton {
+                pos: oval_pts[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        for p in &oval_pts[1..] {
+            oval_events.push(egui::Event::PointerMoved(*p));
+        }
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.0, oval_events)
+            .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.50, Vec::new())
+            .drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .and_then(|l| l.recognized_shape.as_ref())
+                .is_some_and(|s| s.kind == ShapeKind::Ellipse),
+            "expected tilted imperfect oval to snap to Ellipse"
+        );
+        let last_oval = *oval_pts.last().unwrap();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.55,
+            vec![egui::Event::PointerButton {
+                pos: last_oval,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert_eq!(app.session.doc.shapes[0].kind, ShapeKind::Ellipse);
+
+        // 2. Draw & Hold a rectangle -> defaults to subtle corner curve > 0, adjustable down to 0.
+        let rect_verts = [
+            (120.0, 360.0),
+            (280.0, 360.0),
+            (280.0, 460.0),
+            (120.0, 460.0),
+            (120.0, 360.0),
+        ];
+        let mut rect_pts = Vec::new();
+        for w in rect_verts.windows(2) {
+            for s in 0..8 {
+                let t = f64::from(s) / 8.0;
+                rect_pts.push(to_scr(
+                    w[0].0 + (w[1].0 - w[0].0) * t,
+                    w[0].1 + (w[1].1 - w[0].1) * t,
+                ));
+            }
+        }
+        rect_pts.push(to_scr(rect_verts[0].0, rect_verts[0].1));
+        let mut rect_events = vec![
+            egui::Event::PointerMoved(rect_pts[0]),
+            egui::Event::PointerButton {
+                pos: rect_pts[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        for p in &rect_pts[1..] {
+            rect_events.push(egui::Event::PointerMoved(*p));
+        }
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.0, rect_events)
+            .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.50, Vec::new())
+            .drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .and_then(|l| l.recognized_shape.as_ref())
+                .is_some_and(|s| s.kind == ShapeKind::Rectangle && s.curve > 0.0),
+            "expected Draw & Hold rectangle to default to subtle corner curve"
+        );
+        let last_rect = *rect_pts.last().unwrap();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            2.55,
+            vec![egui::Event::PointerButton {
+                pos: last_rect,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 2);
+        assert_eq!(app.session.doc.shapes[1].kind, ShapeKind::Rectangle);
+        assert!(
+            (3.0..=12.0).contains(&app.session.doc.shapes[1].curve),
+            "got curve={}",
+            app.session.doc.shapes[1].curve
+        );
+        assert_no_duplicate_polygon_vertices(&app.session.doc.shapes[1]);
+
+        app.session
+            .execute(
+                "shape.update",
+                &serde_json::json!({ "index": 1, "curve": 0.0 }),
+            )
+            .unwrap();
+        assert_eq!(app.session.doc.shapes[1].curve, 0.0);
+        assert_eq!(app.session.doc.shapes[1].path_segments()[0].0.len(), 4);
+
+        // 3. Interactive Shape tool defaults to DEFAULT_SOFT_CORNER_CURVE for new rectangles.
+        app.view.shape_insert_mode = true;
+        app.view.selected_shape_kind = ShapeKind::Rectangle;
+        let s0 = to_scr(320.0, 360.0);
+        let s1 = to_scr(460.0, 460.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            2.60,
+            vec![
+                egui::Event::PointerMoved(s0),
+                egui::Event::PointerButton {
+                    pos: s0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(s1),
+                egui::Event::PointerButton {
+                    pos: s1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 3);
+        assert_eq!(app.session.doc.shapes[2].kind, ShapeKind::Rectangle);
+        assert!(
+            (app.session.doc.shapes[2].curve - GeometricShape::DEFAULT_SOFT_CORNER_CURVE).abs()
+                < 1e-6
+        );
+        assert_no_duplicate_polygon_vertices(&app.session.doc.shapes[2]);
+    }
 }

@@ -6851,12 +6851,12 @@ fn cmd_stroke_recognize_shape(
         let fallback_color = crate::effective_recognized_shape_color(&stroke.pen);
         let fallback_width =
             crate::effective_recognized_shape_width(&stroke.pen, &stroke.smoothed_points);
-        (
-            stroke.smoothed_points.as_ref().clone(),
-            fallback_color,
-            fallback_width,
-            Some(sid),
-        )
+        let geom_samples = if stroke.raw_points.len() >= 6 {
+            stroke.raw_points.as_ref().clone()
+        } else {
+            stroke.smoothed_points.as_ref().clone()
+        };
+        (geom_samples, fallback_color, fallback_width, Some(sid))
     } else if let Some(s) = p.samples {
         (
             s.into_iter().map(|pt| pt.sanitized()).collect(),

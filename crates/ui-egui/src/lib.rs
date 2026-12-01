@@ -541,7 +541,7 @@ impl Default for ViewState {
             shape_insert_mode: false,
             selected_shape_kind: ShapeKind::Rectangle,
             shape_angle_degrees: 0.0,
-            shape_curve: 0.0,
+            shape_curve: papercraft_doc::GeometricShape::DEFAULT_SOFT_CORNER_CURVE,
             shape_drag_start: None,
             shape_drag_end: None,
             shape_drag_touch_id: None,
