@@ -3,9 +3,10 @@
 use egui::{Color32, CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2};
 use papercraft_color::Color;
 use papercraft_doc::{
-    EraserMode, HighlighterMode, ListItemKind, PaletteTarget, PenKind, SavedElement, ShapeKind,
-    ShapeLineStyle, SmoothingConfig, StabilizationPreset, TextAlignment, TextFont, TextItem,
-    TextStyleAttr, find_text_url_spans, parse_list_line_prefix, sanitize_link_url,
+    CustomPenPreset, EraserMode, HighlighterMode, ListItemKind, MAX_CUSTOM_PRESETS, PaletteTarget,
+    PenKind, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset,
+    TextAlignment, TextFont, TextItem, TextStyleAttr, find_text_url_spans,
+    parse_list_line_prefix, sanitize_link_url,
 };
 use papercraft_engine::ToolKind;
 use papercraft_geom::{Affine2, Point};
@@ -19,8 +20,8 @@ use crate::icons::{
     Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, SquareButtonSpec, SwitchLayout,
     SwitchOption, TOOLBAR_CONTROL_HEIGHT, compact_icon_button, paint_icon, segmented_switch,
     segmented_switch_width, sidebar_edge_button_sized, sidebar_edge_button_sized_width,
-    sized_icon_button, toolbar_icon_button, tray_icon_button, tray_icon_button_width,
-    toggle_switch_row,
+    sized_icon_button, toggle_switch_row, toolbar_icon_button, tray_icon_button,
+    tray_icon_button_width,
 };
 use crate::theme::{Tokens, to_color32};
 
@@ -917,6 +918,7 @@ fn clear_overlay_tools(app: &mut PaperCraftApp, close_color_picker: bool) {
     app.view.text_style_open = false;
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.close_presets_popover();
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -993,6 +995,7 @@ fn toggle_text_insert_tool(app: &mut PaperCraftApp) {
     app.view.text_style_open = false;
     app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.close_presets_popover();
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -1143,6 +1146,7 @@ fn draw_tool_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 app.view.text_style_open = false;
                 app.view.smoothing_popover_open = false;
                 app.view.snap_popover_open = false;
+                app.view.close_presets_popover();
                 clear_ruler_drag(app);
                 app.view.shape_drag_start = None;
                 app.view.shape_drag_end = None;
@@ -1194,6 +1198,7 @@ fn draw_tool_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         crate::canvas::commit_pending_text(app);
         app.view.smoothing_popover_open = false;
         app.view.snap_popover_open = false;
+        app.view.close_presets_popover();
         app.view.elements_popover_open = !app.view.elements_popover_open;
     }
 }
@@ -3945,6 +3950,46 @@ fn push_pen_quick_bar(
                 app.view.smoothing_popover_open = !app.view.smoothing_popover_open;
                 app.view.smoothing_popover_anchor = Some(resp.rect);
                 app.view.snap_popover_open = false;
+                app.view.close_presets_popover();
+                app.view.elements_popover_open = false;
+                app.view.color_picker.close();
+            }
+        });
+
+        let active_preset = app
+            .session
+            .prefs
+            .custom_presets
+            .iter()
+            .find(|p| p.matches_pen(&pen));
+        let presets_open = app.view.presets_popover_open;
+        let presets_active = presets_open || active_preset.is_some();
+        let presets_tip = if let Some(preset) = active_preset {
+            format!(
+                "Custom presets — active: {}\nSave and switch reusable tool, color, thickness, and smoothing combos.",
+                preset.name
+            )
+        } else {
+            "Custom presets — save and switch reusable tool, color, thickness, and smoothing combos."
+                .to_string()
+        };
+        let presets_w = tray_icon_button_width(ui, "Presets");
+        flow.divider();
+        flow.push(presets_w, move |app, ui, t| {
+            let resp = tray_icon_button(ui, Icon::Preset, Some("Presets"), presets_active, true, t)
+                .on_hover_text(presets_tip);
+            if app.view.presets_popover_open {
+                app.view.presets_popover_anchor = Some(resp.rect);
+            }
+            if resp.clicked() {
+                if app.view.presets_popover_open {
+                    app.view.close_presets_popover();
+                } else {
+                    app.view.presets_popover_open = true;
+                    app.view.presets_popover_anchor = Some(resp.rect);
+                }
+                app.view.smoothing_popover_open = false;
+                app.view.snap_popover_open = false;
                 app.view.elements_popover_open = false;
                 app.view.color_picker.close();
             }
@@ -4563,8 +4608,8 @@ fn push_snap_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFl
         snap_status_label(snap_grid, snap_align)
     );
     flow.push(btn_w, move |app, ui, t| {
-        let resp = tray_icon_button(ui, Icon::GridView, Some("Snap"), active, true, t)
-            .on_hover_text(tip);
+        let resp =
+            tray_icon_button(ui, Icon::GridView, Some("Snap"), active, true, t).on_hover_text(tip);
         if app.view.snap_popover_open {
             app.view.snap_popover_anchor = Some(resp.rect);
         }
@@ -4572,6 +4617,7 @@ fn push_snap_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFl
             app.view.snap_popover_open = !app.view.snap_popover_open;
             app.view.snap_popover_anchor = Some(resp.rect);
             app.view.smoothing_popover_open = false;
+            app.view.close_presets_popover();
             app.view.elements_popover_open = false;
             app.view.color_picker.close();
         }
@@ -4695,14 +4741,17 @@ fn tray_workspace_bounds(
 
 /// Renders the floating context tray centered within `workspace_rect` and the
 /// floating draggable color dock (initially docked on the left side of `workspace_rect`).
+///
+/// Returns the screen rectangle occupied by the top context tray, if visible.
 pub(crate) fn show_context_tray_in_rect(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     header_rect: egui::Rect,
     workspace_rect: egui::Rect,
-) {
+) -> Option<egui::Rect> {
     let top_tray_rect = show_top_context_tray_in_rect(app, ui, header_rect, workspace_rect);
     show_color_dock_in_rect(app, ui, header_rect, workspace_rect, top_tray_rect);
+    top_tray_rect
 }
 
 fn show_top_context_tray_in_rect(
@@ -5095,7 +5144,7 @@ fn show_context_tray(app: &mut PaperCraftApp, ui: &mut egui::Ui, header_rect: eg
         egui::pos2(viewport.left(), header_rect.bottom()),
         viewport.max,
     );
-    show_context_tray_in_rect(app, ui, header_rect, workspace_rect);
+    let _ = show_context_tray_in_rect(app, ui, header_rect, workspace_rect);
 }
 
 fn step_zoom(app: &mut PaperCraftApp, ctx: &egui::Context, factor: f64) {
@@ -5237,8 +5286,6 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
     let mut close = false;
     let mut place_id: Option<String> = None;
     let mut delete_id: Option<String> = None;
-    let mut save_selected_name: Option<String> = None;
-    let has_selection = !app.view.selected_objects.is_empty();
 
     let viewport = ctx.content_rect();
     let pop_x = (viewport.center().x - 202.0).clamp(12.0, (viewport.right() - 416.0).max(12.0));
@@ -5342,62 +5389,6 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                 );
                             }
                             crate::StickersTab::Saved => {
-                                if has_selection {
-                                    egui::Frame::new()
-                                        .fill(t.field_bg)
-                                        .stroke(Stroke::new(1.0, t.border))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::same(10))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.label(
-                                                egui::RichText::new("Save current selection")
-                                                    .size(11.5)
-                                                    .strong()
-                                                    .color(t.text),
-                                            );
-                                            ui.add_space(4.0);
-                                            ui.horizontal(|ui| {
-                                                let save_w =
-                                                    tray_icon_button_width(ui, "Save Selection");
-                                                let input_w =
-                                                    (ui.available_width() - save_w - 6.0).max(80.0);
-                                                let edit_resp = ui.add_sized(
-                                                    Vec2::new(input_w, CONTEXT_TRAY_ROW_HEIGHT),
-                                                    egui::TextEdit::singleline(
-                                                        &mut app.view.element_name_draft,
-                                                    )
-                                                    .hint_text("Sticker name...")
-                                                    .font(FontId::proportional(11.5))
-                                                    .align(egui::Align2::LEFT_CENTER),
-                                                );
-                                                let enter_save = edit_resp.lost_focus()
-                                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                                let clicked_save = tray_icon_button(
-                                                    ui,
-                                                    Icon::Check,
-                                                    Some("Save Selection"),
-                                                    true,
-                                                    true,
-                                                    &t,
-                                                )
-                                                .on_hover_text(
-                                                    "Save selected page items as a reusable sticker",
-                                                )
-                                                .clicked();
-                                                if enter_save || clicked_save {
-                                                    let trimmed =
-                                                        app.view.element_name_draft.trim();
-                                                    save_selected_name = Some(if trimmed.is_empty() {
-                                                        "Sticker".to_string()
-                                                    } else {
-                                                        trimmed.to_string()
-                                                    });
-                                                }
-                                            });
-                                        });
-                                    ui.add_space(8.0);
-                                }
                                 if user_saved.is_empty() {
                                     egui::Frame::new()
                                         .fill(t.field_bg)
@@ -5415,7 +5406,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                             ui.add_space(3.0);
                                             ui.label(
                                                 egui::RichText::new(
-                                                    "Select strokes, shapes, text, or images on a page, then open My Stickers to save them as reusable stickers here.",
+                                                    "Select strokes, shapes, text, or images on a page, then click Save as Sticker in the selection popup to add them here.",
                                                 )
                                                 .size(11.5)
                                                 .color(t.text_muted),
@@ -5453,17 +5444,6 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         }
         app.view.elements_popover_open = false;
         return;
-    }
-    if let Some(name) = save_selected_name {
-        let targets = selected_targets_json(&app.view.selected_objects);
-        let _ = app.session.execute(
-            "element.save",
-            &json!({
-                "name": name,
-                "targets": targets,
-            }),
-        );
-        app.view.element_name_draft.clear();
     }
     if let Some(id) = delete_id {
         let _ = app.session.execute("element.delete", &json!({ "id": id }));
@@ -6016,7 +5996,11 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                                         egui::RichText::new(status_label)
                                             .size(11.0)
                                             .strong()
-                                            .color(if any_enabled { t.accent } else { t.text_muted }),
+                                            .color(if any_enabled {
+                                                t.accent
+                                            } else {
+                                                t.text_muted
+                                            }),
                                     );
                                 });
                         });
@@ -6086,6 +6070,635 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     }
 }
 
+enum PresetPopoverAction {
+    StartNew,
+    Apply(String),
+    Edit(String),
+    Delete(String),
+    SubmitEditor,
+    CancelEditor,
+}
+
+fn preset_pill_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    primary: bool,
+    active: bool,
+    t: &Tokens,
+) -> egui::Response {
+    let (fill, fg, border) = if primary {
+        (t.accent, t.on_accent, t.accent)
+    } else if active {
+        (t.accent_soft, t.accent, t.accent)
+    } else {
+        (t.field_bg, t.text, t.border)
+    };
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).size(11.5).strong().color(fg))
+            .fill(fill)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(CornerRadius::same(7)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn draw_preset_color_dot(
+    ui: &egui::Ui,
+    center: egui::Pos2,
+    radius: f32,
+    include_color: bool,
+    display_color: Color,
+    t: &Tokens,
+) {
+    let p = ui.painter();
+    if include_color {
+        let clean = display_color.sanitized();
+        if clean.a < 0.99 {
+            paint_checkerboard_circle(p, center, radius, t);
+        }
+        p.circle_filled(center, radius, to_color32(clean));
+        p.circle_stroke(center, radius, Stroke::new(1.0, t.border));
+    } else {
+        p.circle_stroke(center, radius - 0.5, Stroke::new(1.3, t.text_muted));
+    }
+}
+
+fn draw_presets_popover_header(
+    ui: &mut egui::Ui,
+    count: usize,
+    editor_open: bool,
+    can_add: bool,
+    t: &Tokens,
+) -> Option<PresetPopoverAction> {
+    let mut action = None;
+    ui.horizontal(|ui| {
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        paint_icon(ui.painter(), ir, Icon::Preset, t.accent);
+        ui.label(
+            egui::RichText::new("Custom Presets")
+                .size(13.0)
+                .strong()
+                .color(t.text),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if can_add
+                && preset_pill_button(ui, "+ Save", false, editor_open, t)
+                    .on_hover_text(
+                        "Save your current tool, color, thickness, and smoothing as a preset",
+                    )
+                    .clicked()
+            {
+                action = Some(PresetPopoverAction::StartNew);
+            }
+            egui::Frame::new()
+                .fill(t.field_bg)
+                .stroke(Stroke::new(1.0, t.border))
+                .corner_radius(CornerRadius::same(5))
+                .inner_margin(egui::Margin::symmetric(7, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{count}/{MAX_CUSTOM_PRESETS}"))
+                            .size(11.0)
+                            .strong()
+                            .monospace()
+                            .color(t.text_muted),
+                    );
+                });
+        });
+    });
+    action
+}
+
+fn draw_preset_preview_chip(
+    ui: &mut egui::Ui,
+    settings: &papercraft_doc::PenSettings,
+    include_color: bool,
+    display_color: Color,
+    t: &Tokens,
+) {
+    let clean = settings.sanitized();
+    let smooth_label = smoothing_value_label(clean.smoothing.effective_strength());
+    let summary = format!(
+        "{} · {:.1} pt · Smooth {smooth_label}",
+        clean.kind.short_label(),
+        clean.size
+    );
+    egui::Frame::new()
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                paint_icon(ui.painter(), ir, pen_icon(clean.kind), t.accent);
+                let (dr, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                draw_preset_color_dot(ui, dr.center(), 4.5, include_color, display_color, t);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(summary).size(11.5).color(t.text))
+                        .truncate(),
+                );
+            });
+        });
+}
+
+fn draw_preset_composer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    kind: PenKind,
+    editing_target: Option<&CustomPenPreset>,
+    t: &Tokens,
+) -> Option<PresetPopoverAction> {
+    let mut action = None;
+    let active_pen = app.session.pen(kind).sanitized();
+    let is_editing = editing_target.is_some();
+    let preview_pen = match editing_target {
+        Some(existing) if !app.view.preset_capture_active_draft => existing.settings.sanitized(),
+        _ => active_pen,
+    };
+    let (eff_contrast, eff_paper) = crate::effective_doc_ink_context(app);
+    let preview_color = eff_paper.resolve_ink_color(
+        app.session.prefs.theme,
+        eff_contrast,
+        preview_pen.color,
+        matches!(preview_pen.kind, PenKind::Highlighter),
+    );
+
+    egui::Frame::new()
+        .fill(t.field_bg)
+        .stroke(Stroke::new(1.0, t.accent))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            draw_preset_preview_chip(
+                ui,
+                &preview_pen,
+                app.view.preset_include_color_draft,
+                preview_color,
+                t,
+            );
+            ui.add_space(6.0);
+            let name_resp = ui.add(
+                egui::TextEdit::singleline(&mut app.view.preset_name_draft)
+                    .id_source("toolbar_preset_name_input")
+                    .char_limit(32)
+                    .desired_width(ui.available_width())
+                    .hint_text("Preset name..."),
+            );
+            if name_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                action = Some(PresetPopoverAction::SubmitEditor);
+            }
+            ui.add_space(6.0);
+            toggle_switch_row(
+                ui,
+                "preset_include_color_switch",
+                "Include color",
+                "Restore the saved color when applying this preset, or turn off to keep your active ink color.",
+                &mut app.view.preset_include_color_draft,
+                t,
+            );
+            if is_editing {
+                ui.add_space(4.0);
+                toggle_switch_row(
+                    ui,
+                    "preset_capture_active_switch",
+                    "Update with active pen",
+                    "Replace the saved tool, color, thickness, and smoothing with your current pen settings.",
+                    &mut app.view.preset_capture_active_draft,
+                    t,
+                );
+            }
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save_label = if is_editing { "Update" } else { "Save" };
+                if preset_pill_button(ui, save_label, true, false, t).clicked() {
+                    action = Some(PresetPopoverAction::SubmitEditor);
+                }
+                if preset_pill_button(ui, "Cancel", false, false, t).clicked() {
+                    action = Some(PresetPopoverAction::CancelEditor);
+                }
+            });
+        });
+    action
+}
+
+fn draw_preset_delete_button(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let fill = crate::motion::lerp_color(Color32::TRANSPARENT, t.danger_bg, hov);
+    let border = crate::motion::lerp_color(Color32::TRANSPARENT, t.danger_border, hov);
+    let fg = crate::motion::lerp_color(t.text_muted, t.danger_fg, hov);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if hov > 0.01 {
+            p.rect_filled(rect, CornerRadius::same(6), fill);
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+        }
+        let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(13.0));
+        paint_icon(p, icon_rect, Icon::Trash, fg);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Delete preset")
+}
+
+fn paint_preset_row_info(
+    ui: &mut egui::Ui,
+    info_rect: egui::Rect,
+    preset: &CustomPenPreset,
+    is_active: bool,
+    display_color: Color,
+    t: &Tokens,
+) {
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(info_rect.left() + 9.0, info_rect.center().y),
+        Vec2::splat(16.0),
+    );
+    let icon_color = if is_active { t.accent } else { t.text };
+    paint_icon(
+        ui.painter(),
+        icon_rect,
+        pen_icon(preset.settings.kind),
+        icon_color,
+    );
+
+    let dot_center = egui::pos2(info_rect.left() + 27.0, info_rect.center().y);
+    draw_preset_color_dot(ui, dot_center, 5.0, preset.include_color, display_color, t);
+
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(info_rect.left() + 39.0, info_rect.top()),
+        info_rect.max,
+    );
+    let smooth_label = smoothing_value_label(preset.settings.smoothing.effective_strength());
+    let color_note = if preset.include_color {
+        ""
+    } else {
+        " · Active color"
+    };
+    let subtitle = format!(
+        "{} · {:.1} pt · Smooth {smooth_label}{color_note}",
+        preset.settings.kind.short_label(),
+        preset.settings.size
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&preset.name)
+                    .size(12.5)
+                    .strong()
+                    .color(if is_active { t.accent } else { t.text }),
+            )
+            .truncate(),
+        );
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(subtitle)
+                    .size(11.0)
+                    .color(t.text_muted),
+            )
+            .truncate(),
+        );
+    });
+}
+
+fn draw_preset_row(
+    ui: &mut egui::Ui,
+    preset: &CustomPenPreset,
+    is_active: bool,
+    display_color: Color,
+    t: &Tokens,
+) -> Option<PresetPopoverAction> {
+    let mut action = None;
+    let fill = if is_active { t.accent_soft } else { t.field_bg };
+    let border = if is_active { t.accent } else { t.border };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            let avail_w = ui.available_width();
+            let actions_w = 48.0_f32;
+            let info_w = (avail_w - actions_w - ui.spacing().item_spacing.x).max(110.0);
+            ui.horizontal(|ui| {
+                let (info_rect, apply_resp) =
+                    ui.allocate_exact_size(Vec2::new(info_w, 34.0), Sense::click());
+                if ui.is_rect_visible(info_rect) {
+                    paint_preset_row_info(ui, info_rect, preset, is_active, display_color, t);
+                }
+                let apply_tip = format!(
+                    "Apply \"{}\" ({} · {:.1} pt · Smooth {})",
+                    preset.name,
+                    preset.settings.kind.label(),
+                    preset.settings.size,
+                    smoothing_value_label(preset.settings.smoothing.effective_strength())
+                );
+                if apply_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(apply_tip)
+                    .clicked()
+                {
+                    action = Some(PresetPopoverAction::Apply(preset.id.clone()));
+                }
+
+                let edit_spec = SquareButtonSpec {
+                    size: 22.0,
+                    icon_dim: 13.0,
+                    corner_radius: 6,
+                };
+                if sized_icon_button(ui, Icon::Edit, edit_spec, false, true, t)
+                    .on_hover_text("Rename or update preset")
+                    .clicked()
+                {
+                    action = Some(PresetPopoverAction::Edit(preset.id.clone()));
+                }
+                if draw_preset_delete_button(ui, t).clicked() {
+                    action = Some(PresetPopoverAction::Delete(preset.id.clone()));
+                }
+            });
+        });
+    action
+}
+
+fn draw_preset_list(
+    app: &PaperCraftApp,
+    ui: &mut egui::Ui,
+    active_pen: &papercraft_doc::PenSettings,
+    presets: &[CustomPenPreset],
+    t: &Tokens,
+) -> Option<PresetPopoverAction> {
+    if presets.is_empty() {
+        egui::Frame::new()
+            .fill(t.field_bg)
+            .stroke(Stroke::new(1.0, t.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "No custom presets yet. Click + Save to store your current tool, color, thickness, and smoothing.",
+                        )
+                        .size(11.5)
+                        .color(t.text_muted),
+                    )
+                    .wrap(),
+                );
+            });
+        return None;
+    }
+
+    let (eff_contrast, eff_paper) = crate::effective_doc_ink_context(app);
+    let theme = app.session.prefs.theme;
+    let mut action = None;
+    egui::ScrollArea::vertical()
+        .id_salt("papercraft_presets_popover_scroll")
+        .max_height(240.0)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            for preset in presets {
+                let disp_color = eff_paper.resolve_ink_color(
+                    theme,
+                    eff_contrast,
+                    preset.settings.color,
+                    matches!(preset.settings.kind, PenKind::Highlighter),
+                );
+                if let Some(next_action) =
+                    draw_preset_row(ui, preset, preset.matches_pen(active_pen), disp_color, t)
+                    && action.is_none()
+                {
+                    action = Some(next_action);
+                }
+            }
+        });
+    action
+}
+
+fn apply_preset_popover_action(
+    app: &mut PaperCraftApp,
+    kind: PenKind,
+    action: PresetPopoverAction,
+) {
+    match action {
+        PresetPopoverAction::StartNew => {
+            if app.view.preset_editor_open && app.view.preset_editing_id.is_none() {
+                app.view.preset_editor_open = false;
+            } else {
+                let active_pen = app.session.pen(kind);
+                app.view.preset_editor_open = true;
+                app.view.preset_editing_id = None;
+                app.view.preset_name_draft = format!(
+                    "{} · {:.1} pt",
+                    active_pen.kind.short_label(),
+                    active_pen.size
+                );
+                app.view.preset_include_color_draft = true;
+                app.view.preset_capture_active_draft = true;
+            }
+        }
+        PresetPopoverAction::Edit(id) => {
+            if let Some(preset) = app
+                .session
+                .prefs
+                .custom_presets
+                .iter()
+                .find(|p| p.id == id)
+                .cloned()
+            {
+                app.view.preset_editor_open = true;
+                app.view.preset_editing_id = Some(preset.id);
+                app.view.preset_name_draft = preset.name;
+                app.view.preset_include_color_draft = preset.include_color;
+                app.view.preset_capture_active_draft = false;
+            }
+        }
+        PresetPopoverAction::CancelEditor => {
+            app.view.preset_editor_open = false;
+            app.view.preset_editing_id = None;
+        }
+        PresetPopoverAction::SubmitEditor => {
+            let trimmed = app.view.preset_name_draft.trim();
+            let active_pen = app.session.pen(kind).sanitized();
+            let fallback_name = format!(
+                "{} · {:.1} pt",
+                active_pen.kind.short_label(),
+                active_pen.size
+            );
+            let name = if trimmed.is_empty() {
+                &fallback_name
+            } else {
+                trimmed
+            };
+            let include_color = app.view.preset_include_color_draft;
+            let payload = match app.view.preset_editing_id.as_deref() {
+                Some(id) if app.view.preset_capture_active_draft => json!({
+                    "id": id,
+                    "name": name,
+                    "settings": active_pen,
+                    "include_color": include_color,
+                }),
+                Some(id) => json!({
+                    "id": id,
+                    "name": name,
+                    "include_color": include_color,
+                }),
+                None => json!({
+                    "name": name,
+                    "settings": active_pen,
+                    "include_color": include_color,
+                }),
+            };
+            if app.session.execute("preset.save", &payload).is_ok() {
+                app.view.preset_editor_open = false;
+                app.view.preset_editing_id = None;
+            }
+        }
+        PresetPopoverAction::Apply(id) => {
+            let _ = app
+                .session
+                .execute("preset.applyCustom", &json!({ "id": id }));
+        }
+        PresetPopoverAction::Delete(id) => {
+            if app.view.preset_editing_id.as_deref() == Some(id.as_str()) {
+                app.view.preset_editor_open = false;
+                app.view.preset_editing_id = None;
+            }
+            let _ = app.session.execute("preset.delete", &json!({ "id": id }));
+        }
+    }
+}
+
+/// Renders the floating Custom Presets popover anchored to the pen context tray's `Presets` button.
+pub(crate) fn show_presets_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
+    if app.session.is_read_only() || !app.view.presets_popover_open {
+        app.view.close_presets_popover();
+        return;
+    }
+    let ToolKind::Pen(kind) = app.session.active_tool else {
+        app.view.close_presets_popover();
+        return;
+    };
+    if app.view.shape_insert_mode || app.view.text_insert_mode || app.view.text_editing {
+        app.view.close_presets_popover();
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.view.close_presets_popover();
+        return;
+    }
+
+    let t = Tokens::for_prefs(&app.session.prefs);
+    let presets = app.session.prefs.custom_presets.clone();
+    let active_pen = app.session.pen(kind).sanitized();
+    let editing_target = app
+        .view
+        .preset_editing_id
+        .as_deref()
+        .and_then(|id| presets.iter().find(|p| p.id == id))
+        .cloned();
+    let can_add = presets.len() < MAX_CUSTOM_PRESETS || editing_target.is_some();
+
+    let viewport = ctx.content_rect();
+    let pop_w = 304.0_f32;
+    let anchor = app.view.presets_popover_anchor;
+    let pop_x = anchor
+        .map_or(viewport.center().x - pop_w * 0.5, |r| {
+            r.center().x - pop_w * 0.5
+        })
+        .clamp(8.0, (viewport.right() - pop_w - 8.0).max(8.0));
+    let pop_y = anchor
+        .map_or(92.0, |r| r.bottom() + 6.0)
+        .clamp(8.0, (viewport.bottom() - 220.0).max(8.0));
+
+    let mut action: Option<PresetPopoverAction> = None;
+    let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_presets_popover"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(pop_x, pop_y))
+        .default_size(Vec2::new(pop_w, 200.0))
+        .constrain_to(viewport.shrink(6.0))
+        .fade_in(false)
+        .show(&ctx, |ui| {
+            egui::Frame::new()
+                .fill(t.panel_bg)
+                .stroke(Stroke::new(1.0, t.border))
+                .corner_radius(CornerRadius::same(10))
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if t.is_dark { 110 } else { 32 }),
+                })
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(pop_w - 24.0);
+                    action = draw_presets_popover_header(
+                        ui,
+                        presets.len(),
+                        app.view.preset_editor_open,
+                        can_add,
+                        &t,
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "Save reusable combinations of tool, color, thickness, and smoothing for one-click switching.",
+                            )
+                            .size(11.0)
+                            .color(t.text_muted),
+                        )
+                        .wrap(),
+                    );
+                    if app.view.preset_editor_open {
+                        ui.add_space(8.0);
+                        if let Some(next_action) = draw_preset_composer(
+                            app,
+                            ui,
+                            kind,
+                            editing_target.as_ref(),
+                            &t,
+                        ) {
+                            action = Some(next_action);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if let Some(next_action) = draw_preset_list(app, ui, &active_pen, &presets, &t)
+                        && action.is_none()
+                    {
+                        action = Some(next_action);
+                    }
+                });
+        });
+
+    if let Some(act) = action {
+        apply_preset_popover_action(app, kind, act);
+    }
+
+    let pressed_pos = ctx.input(|i| {
+        if i.pointer.any_pressed() {
+            i.pointer.interact_pos()
+        } else {
+            None
+        }
+    });
+    if let Some(pos) = pressed_pos {
+        let in_popover = area_resp.response.rect.contains(pos);
+        let in_anchor = anchor.is_some_and(|r| r.contains(pos));
+        if !in_popover && !in_anchor {
+            app.view.close_presets_popover();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_element_section(
     ui: &mut egui::Ui,
@@ -6144,13 +6757,9 @@ fn draw_element_section(
                             rect.bottom() - 4.0,
                         ),
                     );
-                    let galley = p.layout(
-                        el.name.clone(),
-                        FontId::proportional(11.0),
-                        t.text,
-                        label_rect.width().max(12.0),
-                    );
-                    p.galley(
+                    let galley =
+                        p.layout_no_wrap(el.name.clone(), FontId::proportional(11.0), t.text);
+                    p.with_clip_rect(label_rect).galley(
                         egui::pos2(
                             label_rect.left(),
                             label_rect.center().y - galley.size().y * 0.5,
@@ -6164,31 +6773,47 @@ fn draw_element_section(
                         egui::pos2(rect.right() - 13.0, rect.bottom() - 13.0),
                         Vec2::splat(18.0),
                     );
-                    let del_resp = ui.interact(del_rect, resp.id.with("del"), Sense::click());
+                    let del_resp = ui
+                        .interact(del_rect, resp.id.with("del"), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!("Delete saved sticker \"{}\"", el.name));
+                    let del_hov = crate::motion::hover_factor(
+                        ui.ctx(),
+                        resp.id.with("del_hov"),
+                        del_resp.hovered(),
+                    );
                     if ui.is_rect_visible(del_rect) {
+                        let p = ui.painter();
+                        if del_hov > 0.01 {
+                            p.rect_filled(
+                                del_rect,
+                                CornerRadius::same(5),
+                                t.danger_bg.gamma_multiply(del_hov),
+                            );
+                        }
+                        let icon_color = crate::motion::lerp_color(
+                            t.text_muted.gamma_multiply(0.58),
+                            t.danger_fg,
+                            del_hov,
+                        );
                         paint_icon(
-                            ui.painter(),
-                            egui::Rect::from_center_size(del_rect.center(), Vec2::splat(12.0)),
+                            p,
+                            egui::Rect::from_center_size(del_rect.center(), Vec2::splat(11.5)),
                             Icon::Trash,
-                            if del_resp.hovered() {
-                                t.danger_fg
-                            } else {
-                                t.text_muted
-                            },
+                            icon_color,
                         );
                     }
-                    if del_resp
-                        .on_hover_text(format!("Delete saved sticker \"{}\"", el.name))
-                        .clicked()
-                    {
+                    if del_resp.clicked() {
                         *delete_id = Some(el.id.clone());
                     } else if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(format!("Place \"{}\" onto current page", el.name))
                         .clicked()
                     {
                         *place_id = Some(el.id.clone());
                     }
                 } else if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(format!("Place \"{}\" onto current page", el.name))
                     .clicked()
                 {
@@ -6200,7 +6825,7 @@ fn draw_element_section(
     }
 }
 
-fn paint_element_preview(
+pub(crate) fn paint_element_preview(
     ui: &egui::Ui,
     rect: egui::Rect,
     el: &SavedElement,
@@ -7666,7 +8291,8 @@ mod tests {
             );
         }
 
-        // Open Stickers & Elements -> My Stickers while the shape is selected and save via popover.
+        // Open Stickers & Elements -> My Stickers while the shape is selected: the old inline
+        // save form is gone, listing only user-saved stickers.
         app.view.elements_popover_open = true;
         app.view.stickers_tab = crate::StickersTab::Saved;
         let mut pop_shapes = Vec::new();
@@ -7682,22 +8308,45 @@ mod tests {
             .0;
         }
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0));
-        let save_btn_pos = collect_text_boxes_inside(&pop_shapes, viewport)
-            .into_iter()
-            .find(|(txt, _)| txt == "Save Selection")
-            .map(|(_, r)| r.center())
-            .expect("expected Save Selection button in My Stickers popover");
-        for (i, pressed) in [true, false].into_iter().enumerate() {
+        let pop_texts = collect_text_boxes_inside(&pop_shapes, viewport);
+        assert!(
+            !pop_texts
+                .iter()
+                .any(|(txt, _)| txt == "Save current selection" || txt == "Save Selection"),
+            "inline sticker save form must be removed from My Stickers: {pop_texts:?}"
+        );
+
+        // Close popover -> floating selection popup appears; clicking Save as Sticker opens the modal.
+        app.view.elements_popover_open = false;
+        let mut time = 0.44_f64;
+        for _ in 0..4 {
+            time += 0.05;
             step_editor_frame(
                 &ctx,
                 &mut app,
                 Vec2::new(1280.0, 800.0),
-                0.44 + i as f64 * 0.02,
+                time,
+                0.05,
+                Vec::new(),
+            );
+        }
+        let save_sticker_btn = crate::selection_popup::primary_button_center_for_app(
+            &app,
+            crate::selection_popup::SelectionPopupAction::SaveAsSticker,
+        )
+        .expect("expected Save as Sticker button in floating selection popup");
+        for pressed in [true, false] {
+            time += 0.02;
+            step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
                 0.02,
                 vec![
-                    egui::Event::PointerMoved(save_btn_pos),
+                    egui::Event::PointerMoved(save_sticker_btn),
                     egui::Event::PointerButton {
-                        pos: save_btn_pos,
+                        pos: save_sticker_btn,
                         button: egui::PointerButton::Primary,
                         pressed,
                         modifiers: egui::Modifiers::NONE,
@@ -7705,16 +8354,61 @@ mod tests {
                 ],
             );
         }
-        assert_eq!(app.session.prefs.saved_elements.len(), 1);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::SaveSticker)
+        );
 
-        // Close popover and verify keyboard Delete still deletes the selected shape.
-        app.view.elements_popover_open = false;
+        let mut modal_shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.05;
+            modal_shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.05,
+                Vec::new(),
+            )
+            .0;
+        }
+        app.view.element_name_draft = "Tray Shape".to_string();
+        let confirm_pos = collect_text_boxes_inside(&modal_shapes, viewport)
+            .into_iter()
+            .find(|(txt, _)| txt == "Save Sticker")
+            .map(|(_, r)| r.center())
+            .expect("expected Save Sticker CTA in modal");
+        for pressed in [true, false] {
+            time += 0.02;
+            step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.02,
+                vec![
+                    egui::Event::PointerMoved(confirm_pos),
+                    egui::Event::PointerButton {
+                        pos: confirm_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.saved_elements.len(), 1);
+        assert_eq!(app.session.prefs.saved_elements[0].name, "Tray Shape");
+
+        // Verify keyboard Delete still deletes the selected shape.
+        time += 0.04;
         step_editor_frame(
             &ctx,
             &mut app,
             Vec2::new(1280.0, 800.0),
-            0.50,
-            0.016,
+            time,
+            0.04,
             vec![egui::Event::Key {
                 key: egui::Key::Delete,
                 physical_key: None,
@@ -7773,8 +8467,8 @@ mod tests {
         time += 0.08;
         let top_tray = find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("pen top tray");
         assert!(
-            top_tray.width() <= 345.0 && (48.0..=54.0).contains(&top_tray.height()),
-            "pen top tray should only hold thickness dots + horizontal slider + smoothing pill (no swatches), got {top_tray:?}"
+            top_tray.width() <= 440.0 && (48.0..=54.0).contains(&top_tray.height()),
+            "pen top tray should only hold thickness dots + horizontal slider + smoothing pill + presets pill (no swatches), got {top_tray:?}"
         );
         let dock_rect = app.view.color_dock.last_rect;
         assert!(dock_rect.is_positive(), "pen mode must show color dock");
@@ -10021,27 +10715,25 @@ mod tests {
                 shapes.iter().find_map(|c| visit(&c.shape, needle))
             };
 
-        let click_at = |ctx: &egui::Context,
-                        app: &mut PaperCraftApp,
-                        time: &mut f64,
-                        pos: egui::Pos2| {
-            for pressed in [true, false] {
-                let _ = step_full(
-                    ctx,
-                    app,
-                    time,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
-        };
+        let click_at =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    let _ = step_full(
+                        ctx,
+                        app,
+                        time,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
 
         let mut shapes = Vec::new();
         for _ in 0..4 {
@@ -10076,5 +10768,185 @@ mod tests {
             find_text(&shape_tray_shapes, "Snap").is_some(),
             "Snap button must render in ShapeInsert context tray"
         );
+    }
+
+    fn find_popover_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+        fn visit(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| visit(&c.shape, needle))
+    }
+
+    fn collect_popover_text(shapes: &[egui::epaint::ClippedShape]) -> String {
+        let mut out = String::new();
+        fn visit(shape: &egui::Shape, buf: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    buf.push_str(t.galley.text());
+                    buf.push('\n');
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit(s, buf);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for c in shapes {
+            visit(&c.shape, &mut out);
+        }
+        out
+    }
+
+    fn step_toolbar_frames(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        count: usize,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut shapes = Vec::new();
+        for _ in 0..count {
+            *time += 0.08;
+            shapes = step_editor_frame(ctx, app, viewport, *time, 0.08, Vec::new()).0;
+        }
+        shapes
+    }
+
+    fn click_toolbar_pos(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        pos: egui::Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut last = Vec::new();
+        for pressed in [true, false] {
+            *time += 0.03;
+            last = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .0;
+        }
+        last
+    }
+
+    #[test]
+    fn pen_context_tray_presets_popover_saves_applies_renames_and_deletes_custom_preset() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+
+        // 1. Open Presets popover from the pen context tray -> shows empty state.
+        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let presets_btn =
+            find_popover_text(&shapes, "Presets").expect("Presets pill in pen context tray");
+        click_toolbar_pos(&ctx, &mut app, &mut time, presets_btn);
+        assert!(app.view.presets_popover_open);
+
+        let pop_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let pop_texts = collect_popover_text(&pop_shapes);
+        assert!(pop_texts.contains("Custom Presets"));
+        assert!(pop_texts.contains("No custom presets yet"));
+
+        // 2. Configure BrushPen with #DC2626, 8.0 pt, 75% smoothing and save via composer.
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "BrushPen", "color_hex": "#DC2626", "size": 8.0 }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSmoothing",
+                &json!({
+                    "kind": "BrushPen",
+                    "preset": "ArithmeticBuffer10",
+                    "stabilizer_strength": 0.75,
+                }),
+            )
+            .unwrap();
+
+        let brush_pop = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let save_btn = find_popover_text(&brush_pop, "+ Save").expect("+ Save header button");
+        click_toolbar_pos(&ctx, &mut app, &mut time, save_btn);
+        assert!(app.view.preset_editor_open);
+
+        let composer_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert!(collect_popover_text(&composer_shapes).contains("Smooth 75%"));
+        let confirm_pos =
+            find_popover_text(&composer_shapes, "Save").expect("Save button in composer");
+        click_toolbar_pos(&ctx, &mut app, &mut time, confirm_pos);
+        assert!(!app.view.preset_editor_open);
+        assert_eq!(app.session.prefs.custom_presets.len(), 1);
+        let saved = &app.session.prefs.custom_presets[0];
+        assert_eq!(saved.settings.kind, PenKind::BrushPen);
+        assert_eq!(saved.settings.color.to_hex(), "#DC2626");
+        assert!((saved.settings.size - 8.0).abs() < 1e-4);
+        assert!((saved.settings.smoothing.effective_strength() - 0.75).abs() < 0.02);
+        assert!(saved.include_color);
+
+        // 3. Switch away to FountainPen with different color/size/smoothing, then click saved row.
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "BrushPen", "color_hex": "#1D4ED8", "size": 2.2 }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSmoothing",
+                &json!({
+                    "kind": "BrushPen",
+                    "preset": "ArithmeticBuffer10",
+                    "stabilizer_strength": 0.0,
+                }),
+            )
+            .unwrap();
+        let saved_name = app.session.prefs.custom_presets[0].name.clone();
+        let list_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let row_pos = find_popover_text(&list_shapes, &saved_name)
+            .expect("saved preset row in Presets popover");
+        click_toolbar_pos(&ctx, &mut app, &mut time, row_pos);
+
+        assert_eq!(app.session.active_tool, ToolKind::Pen(PenKind::BrushPen));
+        assert_eq!(app.session.active_pen().color.to_hex(), "#DC2626");
+        assert!((app.session.active_pen().size - 8.0).abs() < 1e-4);
+        assert!((app.session.active_pen().smoothing.effective_strength() - 0.75).abs() < 0.02);
+
+        // 4. Delete the saved preset cleanly via Delete action.
+        let id = app.session.prefs.custom_presets[0].id.clone();
+        app.session
+            .execute("preset.delete", &json!({ "id": id }))
+            .unwrap();
+        assert!(app.session.prefs.custom_presets.is_empty());
     }
 }

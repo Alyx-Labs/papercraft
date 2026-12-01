@@ -7169,7 +7169,8 @@ impl CustomPenPreset {
         let color_ok = !self.include_color
             || ((clean.color.r - ref_pen.color.r).abs() <= 0.015
                 && (clean.color.g - ref_pen.color.g).abs() <= 0.015
-                && (clean.color.b - ref_pen.color.b).abs() <= 0.015);
+                && (clean.color.b - ref_pen.color.b).abs() <= 0.015
+                && (clean.color.a - ref_pen.color.a).abs() <= 0.02);
         color_ok
             && clean.kind == ref_pen.kind
             && (clean.size - ref_pen.size).abs() <= 0.15
@@ -8049,7 +8050,7 @@ impl UserStudioConfig {
     pub const DEFAULT_UI_SCALE: f32 = 1.0;
     pub const MIN_UI_SCALE: f32 = 0.5;
     pub const MAX_UI_SCALE: f32 = 2.5;
-    pub const DEFAULT_DRAW_AND_HOLD_DELAY_MS: u16 = 720;
+    pub const DEFAULT_DRAW_AND_HOLD_DELAY_MS: u16 = 350;
     pub const MIN_DRAW_AND_HOLD_DELAY_MS: u16 = 200;
     pub const MAX_DRAW_AND_HOLD_DELAY_MS: u16 = 2000;
 
@@ -8879,6 +8880,24 @@ mod tests {
             clean.custom_presets[1].to_applied_settings(current_color, None);
         assert_eq!(applied_without_color.color, current_color);
         assert!(clean.custom_presets[1].matches_pen(&applied_without_color));
+
+        let alpha_preset = CustomPenPreset {
+            id: "alpha_preset".to_string(),
+            name: "Translucent Teal".to_string(),
+            description: String::new(),
+            settings: PenSettings {
+                color: Color::from_rgba8(0x12, 0x88, 0x77, 0x80),
+                ..PenSettings::brush_pen()
+            },
+            include_color: true,
+        };
+        let mut matching_pen = alpha_preset.settings.clone();
+        assert!(alpha_preset.matches_pen(&matching_pen));
+        matching_pen.color.a = 1.0;
+        assert!(
+            !alpha_preset.matches_pen(&matching_pen),
+            "include_color presets must distinguish translucent alpha differences"
+        );
     }
 
     #[test]
@@ -9934,7 +9953,7 @@ mod tests {
             legacy.draw_and_hold_delay_ms,
             UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS
         );
-        assert_eq!(legacy.draw_and_hold_delay_ms, 720);
+        assert_eq!(legacy.draw_and_hold_delay_ms, 350);
         assert!(!legacy.snap_to_grid);
         assert!(!legacy.snap_to_alignment_guides);
 

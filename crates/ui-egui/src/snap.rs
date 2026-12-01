@@ -344,7 +344,8 @@ fn zoom_thresholds(zoom: f32, step: f64) -> (f64, f64, f64) {
         24.0
     };
     let align_thresh = (ALIGN_THRESHOLD_SCREEN_PX / safe_zoom).clamp(1.0, 24.0);
-    let grid_thresh = (GRID_THRESHOLD_SCREEN_PX / safe_zoom).clamp(1.0, (safe_step * 0.42).max(1.0));
+    let grid_thresh =
+        (GRID_THRESHOLD_SCREEN_PX / safe_zoom).clamp(1.0, (safe_step * 0.42).max(1.0));
     let align_bias = (1.0 / safe_zoom).clamp(0.25, 3.0);
     (align_thresh, grid_thresh, align_bias)
 }
@@ -658,14 +659,21 @@ pub fn snap_shape_endpoint(
             ctx.snap_align,
             ctx.zoom,
         );
-        let mut chosen = direct.map(|m| (m.target_coord, m.target_coord, m.kind, m.raw_dist, false));
+        let mut chosen =
+            direct.map(|m| (m.target_coord, m.target_coord, m.kind, m.raw_dist, false));
         if ctx.snap_align && is_line {
             let self_dist = (start[0] - raw_end[0]).abs();
             let (align_thresh, _, _) = zoom_thresholds(ctx.zoom, ctx.grid.x_step);
             if self_dist <= align_thresh
                 && chosen.is_none_or(|(_, _, _, best_d, _)| self_dist < best_d)
             {
-                chosen = Some((start[0], start[0], SnapGuideKind::Alignment, self_dist, false));
+                chosen = Some((
+                    start[0],
+                    start[0],
+                    SnapGuideKind::Alignment,
+                    self_dist,
+                    false,
+                ));
             }
         }
         if ctx.snap_align && !is_line {
@@ -703,14 +711,21 @@ pub fn snap_shape_endpoint(
             ctx.snap_align,
             ctx.zoom,
         );
-        let mut chosen = direct.map(|m| (m.target_coord, m.target_coord, m.kind, m.raw_dist, false));
+        let mut chosen =
+            direct.map(|m| (m.target_coord, m.target_coord, m.kind, m.raw_dist, false));
         if ctx.snap_align && is_line {
             let self_dist = (start[1] - raw_end[1]).abs();
             let (align_thresh, _, _) = zoom_thresholds(ctx.zoom, ctx.grid.y_step);
             if self_dist <= align_thresh
                 && chosen.is_none_or(|(_, _, _, best_d, _)| self_dist < best_d)
             {
-                chosen = Some((start[1], start[1], SnapGuideKind::Alignment, self_dist, false));
+                chosen = Some((
+                    start[1],
+                    start[1],
+                    SnapGuideKind::Alignment,
+                    self_dist,
+                    false,
+                ));
             }
         }
         if ctx.snap_align && !is_line {
@@ -756,11 +771,7 @@ pub fn snap_shape_endpoint(
             &ctx.targets.x_targets,
             ctx.grid.page_h,
         );
-        let anchor_y = if is_center {
-            (start[1] + sy) * 0.5
-        } else {
-            sy
-        };
+        let anchor_y = if is_center { (start[1] + sy) * 0.5 } else { sy };
         guides.push_point([guide_x, anchor_y], kind);
     }
     if let Some((_, guide_y, kind, _, is_center)) = y_match {
@@ -773,11 +784,7 @@ pub fn snap_shape_endpoint(
             &ctx.targets.y_targets,
             ctx.grid.page_w,
         );
-        let anchor_x = if is_center {
-            (start[0] + sx) * 0.5
-        } else {
-            sx
-        };
+        let anchor_x = if is_center { (start[0] + sx) * 0.5 } else { sx };
         guides.push_point([anchor_x, guide_y], kind);
     }
 
@@ -797,9 +804,17 @@ pub fn snap_single_axis(
         return (coord, guides);
     }
     let (axis_targets, grid_spec, page_cross_max) = if vertical {
-        (&ctx.targets.x_targets, grid_x_spec(ctx.grid), ctx.grid.page_h)
+        (
+            &ctx.targets.x_targets,
+            grid_x_spec(ctx.grid),
+            ctx.grid.page_h,
+        )
     } else {
-        (&ctx.targets.y_targets, grid_y_spec(ctx.grid), ctx.grid.page_w)
+        (
+            &ctx.targets.y_targets,
+            grid_y_spec(ctx.grid),
+            ctx.grid.page_w,
+        )
     };
     let Some(m) = best_axis_snap(
         &[coord],

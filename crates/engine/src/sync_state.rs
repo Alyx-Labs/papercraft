@@ -10,14 +10,16 @@ use papercraft_doc::{
 };
 use papercraft_sync::{
     ActiveAccountSession, ActiveWorkspaceTarget, DocumentMergeBase, EntitySyncStatus,
-    FolderSyncMeta, GLOBAL_SYNC_FILE, GlobalSyncState, LocalNotebookSnapshot, LocalProfile,
-    MergeDecision, MergeKind, OwnerId, PageElementFingerprints, RememberedServerAccount,
-    RemoteNotebookUpdate, SyncBatch, SyncConnectionState, SyncCycleOutcome, SyncManifest,
-    SyncStatusSummary, account_library_dir, compute_document_page_elements, default_device_name,
-    load_global_state, load_manifest, merge_documents_three_way, outcome_from_full_pull,
-    profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,
-    sanitize_profile_nickname, sanitize_release_version, sanitize_remembered_accounts,
-    save_global_state, save_manifest, strip_conflict_copy_suffix,
+    FIRST_NOTEBOOK_DATA_NOTICE_REVISION, FolderSyncMeta, GLOBAL_SYNC_FILE, GlobalSyncState,
+    INFINITE_THEME_NOTICE_REVISION, LocalNotebookSnapshot, LocalProfile, MergeDecision, MergeKind,
+    OwnerId, PageElementFingerprints, RememberedServerAccount, RemoteNotebookUpdate, SyncBatch,
+    SyncConnectionState, SyncCycleOutcome, SyncManifest, SyncStatusSummary,
+    WELCOME_BANNER_NOTICE_REVISION, account_library_dir, compute_document_page_elements,
+    default_device_name, effective_notice_revision, load_global_state, load_manifest,
+    merge_documents_three_way, outcome_from_full_pull, profile_library_dir,
+    sanitize_account_dir_segment, sanitize_client_id, sanitize_profile_nickname,
+    sanitize_release_version, sanitize_remembered_accounts, save_global_state, save_manifest,
+    strip_conflict_copy_suffix,
 };
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
@@ -95,6 +97,16 @@ enum ReleaseNoticeKind {
     WelcomeBanner,
     FirstNotebookDataNotice,
     InfiniteThemeNotice,
+}
+
+impl ReleaseNoticeKind {
+    const fn active_revision(self) -> u32 {
+        match self {
+            Self::WelcomeBanner => WELCOME_BANNER_NOTICE_REVISION,
+            Self::FirstNotebookDataNotice => FIRST_NOTEBOOK_DATA_NOTICE_REVISION,
+            Self::InfiniteThemeNotice => INFINITE_THEME_NOTICE_REVISION,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -671,150 +683,212 @@ impl Session {
         }
     }
 
-    fn should_show_release_notice_for_version(
-        &self,
-        kind: ReleaseNoticeKind,
-        current_version: &str,
-    ) -> bool {
-        if !self.is_sync_persistence_enabled() {
-            return false;
+    fn release_notice_seen_revision(&self, kind: ReleaseNoticeKind) -> u32 {
+        match kind {
+            ReleaseNoticeKind::WelcomeBanner => effective_notice_revision(
+                self.sync.global.welcome_banner_seen,
+                self.sync.global.welcome_banner_seen_version.as_deref(),
+                self.sync.global.welcome_banner_seen_revision,
+            ),
+            ReleaseNoticeKind::FirstNotebookDataNotice => effective_notice_revision(
+                self.sync.global.first_notebook_data_notice_seen,
+                self.sync
+                    .global
+                    .first_notebook_data_notice_seen_version
+                    .as_deref(),
+                self.sync.global.first_notebook_data_notice_seen_revision,
+            ),
+            ReleaseNoticeKind::InfiniteThemeNotice => effective_notice_revision(
+                self.sync.global.infinite_theme_notice_seen,
+                self.sync
+                    .global
+                    .infinite_theme_notice_seen_version
+                    .as_deref(),
+                self.sync.global.infinite_theme_notice_seen_revision,
+            ),
         }
-        let Some(target) = sanitize_release_version(current_version) else {
-            return false;
-        };
-        self.release_notice_seen_version(kind) != Some(target.as_str())
     }
 
-    fn dismiss_release_notice_for_version(
+    fn should_show_release_notice_for_revision(
+        &self,
+        kind: ReleaseNoticeKind,
+        required_revision: u32,
+    ) -> bool {
+        if !self.is_sync_persistence_enabled() || required_revision == 0 {
+            return false;
+        }
+        self.release_notice_seen_revision(kind) < required_revision
+    }
+
+    fn dismiss_release_notice_for_revision(
         &mut self,
         kind: ReleaseNoticeKind,
+        target_revision: u32,
         current_version: &str,
     ) {
-        let Some(target) = sanitize_release_version(current_version) else {
-            return;
-        };
-        let (seen, seen_version) = match kind {
+        let target_version = sanitize_release_version(current_version);
+        let (seen, seen_version, seen_revision) = match kind {
             ReleaseNoticeKind::WelcomeBanner => (
                 &mut self.sync.global.welcome_banner_seen,
                 &mut self.sync.global.welcome_banner_seen_version,
+                &mut self.sync.global.welcome_banner_seen_revision,
             ),
             ReleaseNoticeKind::FirstNotebookDataNotice => (
                 &mut self.sync.global.first_notebook_data_notice_seen,
                 &mut self.sync.global.first_notebook_data_notice_seen_version,
+                &mut self.sync.global.first_notebook_data_notice_seen_revision,
             ),
             ReleaseNoticeKind::InfiniteThemeNotice => (
                 &mut self.sync.global.infinite_theme_notice_seen,
                 &mut self.sync.global.infinite_theme_notice_seen_version,
+                &mut self.sync.global.infinite_theme_notice_seen_revision,
             ),
         };
-        if *seen && seen_version.as_deref() == Some(target.as_str()) {
+        let prev_rev = effective_notice_revision(*seen, seen_version.as_deref(), *seen_revision);
+        let next_rev = prev_rev.max(target_revision.max(1));
+        let next_version = target_version.or_else(|| seen_version.clone());
+        if *seen && *seen_revision == next_rev && *seen_version == next_version {
             return;
         }
         *seen = true;
-        *seen_version = Some(target);
+        *seen_revision = next_rev;
+        *seen_version = next_version;
         self.sync_persist_global_state();
         self.save_current_web_bundle();
         self.capture_active_web_delta_into_pending(true);
         self.bump_revision();
     }
 
-    /// Returns `true` when the release welcome banner has not yet been dismissed
-    /// for `current_version` on a persisted Desktop or Web workspace.
-    pub fn should_show_welcome_banner_for_version(&self, current_version: &str) -> bool {
-        self.should_show_release_notice_for_version(
+    /// Returns `true` when the welcome banner has not yet been dismissed for `required_revision`
+    /// on a persisted Desktop or Web workspace.
+    pub fn should_show_welcome_banner_for_revision(&self, required_revision: u32) -> bool {
+        self.should_show_release_notice_for_revision(
             ReleaseNoticeKind::WelcomeBanner,
-            current_version,
+            required_revision,
         )
     }
 
-    /// Returns `true` when the release welcome banner has not yet been dismissed
-    /// for the running build's version on a persisted Desktop or Web workspace.
+    /// Returns `true` when the welcome banner has not yet been dismissed for its active presentation revision
+    /// on a persisted Desktop or Web workspace.
     pub fn should_show_welcome_banner(&self) -> bool {
-        self.should_show_welcome_banner_for_version(env!("CARGO_PKG_VERSION"))
+        self.should_show_welcome_banner_for_revision(
+            ReleaseNoticeKind::WelcomeBanner.active_revision(),
+        )
     }
 
-    /// Returns the last release version for which the welcome banner was dismissed.
+    /// Returns the build version on which the welcome banner was last dismissed.
     pub fn welcome_banner_seen_version(&self) -> Option<&str> {
         self.release_notice_seen_version(ReleaseNoticeKind::WelcomeBanner)
     }
 
-    /// Marks the release welcome banner as seen for `current_version` and persists global state.
-    pub fn dismiss_welcome_banner_for_version(&mut self, current_version: &str) {
-        self.dismiss_release_notice_for_version(ReleaseNoticeKind::WelcomeBanner, current_version);
+    /// Returns the highest welcome banner presentation revision dismissed by this user.
+    pub fn welcome_banner_seen_revision(&self) -> u32 {
+        self.release_notice_seen_revision(ReleaseNoticeKind::WelcomeBanner)
     }
 
-    /// Marks the release welcome banner as seen for the running build's version.
+    /// Marks the welcome banner as seen for `revision` and persists global state.
+    pub fn dismiss_welcome_banner_for_revision(&mut self, revision: u32) {
+        self.dismiss_release_notice_for_revision(
+            ReleaseNoticeKind::WelcomeBanner,
+            revision,
+            env!("CARGO_PKG_VERSION"),
+        );
+    }
+
+    /// Marks the welcome banner as seen for its active presentation revision.
     pub fn dismiss_welcome_banner(&mut self) {
-        self.dismiss_welcome_banner_for_version(env!("CARGO_PKG_VERSION"));
+        self.dismiss_welcome_banner_for_revision(
+            ReleaseNoticeKind::WelcomeBanner.active_revision(),
+        );
     }
 
     /// Returns `true` when the first-notebook data & privacy notice has not yet been dismissed
-    /// for `current_version` on a persisted Desktop or Web workspace.
-    pub fn should_show_first_notebook_data_notice_for_version(
+    /// for `required_revision` on a persisted Desktop or Web workspace.
+    pub fn should_show_first_notebook_data_notice_for_revision(
         &self,
-        current_version: &str,
+        required_revision: u32,
     ) -> bool {
-        self.should_show_release_notice_for_version(
+        self.should_show_release_notice_for_revision(
             ReleaseNoticeKind::FirstNotebookDataNotice,
-            current_version,
+            required_revision,
         )
     }
 
     /// Returns `true` when the first-notebook data & privacy notice has not yet been dismissed
-    /// for the running build's version on a persisted Desktop or Web workspace.
+    /// for its active presentation revision on a persisted Desktop or Web workspace.
     pub fn should_show_first_notebook_data_notice(&self) -> bool {
-        self.should_show_first_notebook_data_notice_for_version(env!("CARGO_PKG_VERSION"))
+        self.should_show_first_notebook_data_notice_for_revision(
+            ReleaseNoticeKind::FirstNotebookDataNotice.active_revision(),
+        )
     }
 
-    /// Returns the last release version for which the first-notebook data & privacy notice was dismissed.
+    /// Returns the build version on which the first-notebook data & privacy notice was last dismissed.
     pub fn first_notebook_data_notice_seen_version(&self) -> Option<&str> {
         self.release_notice_seen_version(ReleaseNoticeKind::FirstNotebookDataNotice)
     }
 
-    /// Marks the first-notebook data & privacy notice as seen for `current_version` and persists global state.
-    pub fn dismiss_first_notebook_data_notice_for_version(&mut self, current_version: &str) {
-        self.dismiss_release_notice_for_version(
+    /// Returns the highest first-notebook data & privacy notice presentation revision dismissed by this user.
+    pub fn first_notebook_data_notice_seen_revision(&self) -> u32 {
+        self.release_notice_seen_revision(ReleaseNoticeKind::FirstNotebookDataNotice)
+    }
+
+    /// Marks the first-notebook data & privacy notice as seen for `revision` and persists global state.
+    pub fn dismiss_first_notebook_data_notice_for_revision(&mut self, revision: u32) {
+        self.dismiss_release_notice_for_revision(
             ReleaseNoticeKind::FirstNotebookDataNotice,
-            current_version,
+            revision,
+            env!("CARGO_PKG_VERSION"),
         );
     }
 
-    /// Marks the first-notebook data & privacy notice as seen for the running build's version.
+    /// Marks the first-notebook data & privacy notice as seen for its active presentation revision.
     pub fn dismiss_first_notebook_data_notice(&mut self) {
-        self.dismiss_first_notebook_data_notice_for_version(env!("CARGO_PKG_VERSION"));
+        self.dismiss_first_notebook_data_notice_for_revision(
+            ReleaseNoticeKind::FirstNotebookDataNotice.active_revision(),
+        );
     }
 
     /// Returns `true` when the Infinite theme notice has not yet been dismissed
-    /// for `current_version` on a persisted Desktop or Web workspace.
-    pub fn should_show_infinite_theme_notice_for_version(&self, current_version: &str) -> bool {
-        self.should_show_release_notice_for_version(
+    /// for `required_revision` on a persisted Desktop or Web workspace.
+    pub fn should_show_infinite_theme_notice_for_revision(&self, required_revision: u32) -> bool {
+        self.should_show_release_notice_for_revision(
             ReleaseNoticeKind::InfiniteThemeNotice,
-            current_version,
+            required_revision,
         )
     }
 
     /// Returns `true` when the Infinite theme notice has not yet been dismissed
-    /// for the running build's version on a persisted Desktop or Web workspace.
+    /// for its active presentation revision on a persisted Desktop or Web workspace.
     pub fn should_show_infinite_theme_notice(&self) -> bool {
-        self.should_show_infinite_theme_notice_for_version(env!("CARGO_PKG_VERSION"))
+        self.should_show_infinite_theme_notice_for_revision(
+            ReleaseNoticeKind::InfiniteThemeNotice.active_revision(),
+        )
     }
 
-    /// Returns the last release version for which the Infinite theme notice was dismissed.
+    /// Returns the build version on which the Infinite theme notice was last dismissed.
     pub fn infinite_theme_notice_seen_version(&self) -> Option<&str> {
         self.release_notice_seen_version(ReleaseNoticeKind::InfiniteThemeNotice)
     }
 
-    /// Marks the Infinite theme notice as seen for `current_version` and persists global state.
-    pub fn dismiss_infinite_theme_notice_for_version(&mut self, current_version: &str) {
-        self.dismiss_release_notice_for_version(
+    /// Returns the highest Infinite theme notice presentation revision dismissed by this user.
+    pub fn infinite_theme_notice_seen_revision(&self) -> u32 {
+        self.release_notice_seen_revision(ReleaseNoticeKind::InfiniteThemeNotice)
+    }
+
+    /// Marks the Infinite theme notice as seen for `revision` and persists global state.
+    pub fn dismiss_infinite_theme_notice_for_revision(&mut self, revision: u32) {
+        self.dismiss_release_notice_for_revision(
             ReleaseNoticeKind::InfiniteThemeNotice,
-            current_version,
+            revision,
+            env!("CARGO_PKG_VERSION"),
         );
     }
 
-    /// Marks the Infinite theme notice as seen for the running build's version.
+    /// Marks the Infinite theme notice as seen for its active presentation revision.
     pub fn dismiss_infinite_theme_notice(&mut self) {
-        self.dismiss_infinite_theme_notice_for_version(env!("CARGO_PKG_VERSION"));
+        self.dismiss_infinite_theme_notice_for_revision(
+            ReleaseNoticeKind::InfiniteThemeNotice.active_revision(),
+        );
     }
 
     pub fn set_network_offline_state(&mut self, offline: bool) {
@@ -3381,6 +3455,19 @@ pub(crate) fn merge_studio_prefs(
             target.style_favorites.push(fav);
         }
     }
+    for preset in incoming.custom_presets {
+        if let Some(existing) = target
+            .custom_presets
+            .iter_mut()
+            .find(|p| p.id == preset.id)
+        {
+            if overwrite_appearance {
+                *existing = preset;
+            }
+        } else {
+            target.custom_presets.push(preset);
+        }
+    }
     for preset in incoming.palette_presets {
         if !target.palette_presets.iter().any(|p| p.id == preset.id) {
             target.palette_presets.push(preset);
@@ -3803,8 +3890,9 @@ mod tests {
     use super::Session;
     use papercraft_doc::{Document, NotebookCover, PenSettings, StrokeSample, UiTheme};
     use papercraft_sync::{
-        ActiveAccountSession, EntitySyncStatus, RemoteNotebookUpdate, SyncCycleOutcome,
-        account_library_dir,
+        ActiveAccountSession, EntitySyncStatus, FIRST_NOTEBOOK_DATA_NOTICE_REVISION,
+        INFINITE_THEME_NOTICE_REVISION, RemoteNotebookUpdate, SyncCycleOutcome,
+        WELCOME_BANNER_NOTICE_REVISION, account_library_dir,
     };
     use papercraft_sync_protocol::{
         RemoteNotebookRecord, SyncPullResponse, UserProfile, canonical_document_body_hash,
@@ -4560,7 +4648,7 @@ mod tests {
     }
 
     #[test]
-    fn welcome_banner_shows_once_per_release_on_persisted_desktop_and_web_sessions() {
+    fn welcome_banner_shows_once_per_user_unless_revision_bumped_on_desktop_and_web() {
         let ephemeral = Session::default();
         assert!(!ephemeral.should_show_welcome_banner());
 
@@ -4575,17 +4663,42 @@ mod tests {
             desktop.welcome_banner_seen_version(),
             Some(env!("CARGO_PKG_VERSION"))
         );
+        assert_eq!(
+            desktop.welcome_banner_seen_revision(),
+            WELCOME_BANNER_NOTICE_REVISION
+        );
 
         let reopened_desktop = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened_desktop.should_show_welcome_banner());
-        assert!(reopened_desktop.should_show_welcome_banner_for_version("99.0.0"));
+        // Explicit future reactivation requires bumping the notice revision.
+        assert!(
+            reopened_desktop
+                .should_show_welcome_banner_for_revision(WELCOME_BANNER_NOTICE_REVISION + 1)
+        );
 
-        let mut legacy = papercraft_sync::load_global_state(&dir.0);
-        legacy.welcome_banner_seen = true;
-        legacy.welcome_banner_seen_version = None;
-        papercraft_sync::save_global_state(&dir.0, &legacy).unwrap();
-        let updated_from_legacy = Session::open_desktop_library(dir.0.clone());
-        assert!(updated_from_legacy.should_show_welcome_banner());
+        // Existing users from prior releases (either `seen = true` alone or an older `seen_version`
+        // without `seen_revision`) do not see the banner again on normal app updates.
+        for (seen_version, label) in [(None, "legacy bool"), (Some("0.8.3"), "prior version")] {
+            let mut legacy = papercraft_sync::load_global_state(&dir.0);
+            legacy.welcome_banner_seen = true;
+            legacy.welcome_banner_seen_version = seen_version.map(str::to_string);
+            legacy.welcome_banner_seen_revision = 0;
+            papercraft_sync::save_global_state(&dir.0, &legacy).unwrap();
+            let mut updated = Session::open_desktop_library(dir.0.clone());
+            assert!(
+                !updated.should_show_welcome_banner(),
+                "{label} should stay dismissed across normal updates"
+            );
+            assert!(
+                updated.should_show_welcome_banner_for_revision(WELCOME_BANNER_NOTICE_REVISION + 1),
+                "{label} should reactivate when revision is bumped"
+            );
+            updated.dismiss_welcome_banner_for_revision(WELCOME_BANNER_NOTICE_REVISION + 1);
+            assert!(
+                !updated
+                    .should_show_welcome_banner_for_revision(WELCOME_BANNER_NOTICE_REVISION + 1)
+            );
+        }
 
         let mut web = Session::open_web_cache(None);
         assert!(web.should_show_welcome_banner());
@@ -4595,11 +4708,14 @@ mod tests {
         let saved_web = web.export_web_cache_json().unwrap();
         let reopened_web = Session::open_web_cache(Some(&saved_web));
         assert!(!reopened_web.should_show_welcome_banner());
-        assert!(reopened_web.should_show_welcome_banner_for_version("99.0.0"));
+        assert!(
+            reopened_web
+                .should_show_welcome_banner_for_revision(WELCOME_BANNER_NOTICE_REVISION + 1)
+        );
     }
 
     #[test]
-    fn first_notebook_data_notice_shows_once_per_release_on_persisted_desktop_and_web_sessions() {
+    fn first_notebook_data_notice_shows_once_per_user_unless_revision_bumped_on_desktop_and_web() {
         let ephemeral = Session::default();
         assert!(!ephemeral.should_show_first_notebook_data_notice());
 
@@ -4614,17 +4730,45 @@ mod tests {
             desktop.first_notebook_data_notice_seen_version(),
             Some(env!("CARGO_PKG_VERSION"))
         );
+        assert_eq!(
+            desktop.first_notebook_data_notice_seen_revision(),
+            FIRST_NOTEBOOK_DATA_NOTICE_REVISION
+        );
 
         let reopened_desktop = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened_desktop.should_show_first_notebook_data_notice());
-        assert!(reopened_desktop.should_show_first_notebook_data_notice_for_version("99.0.0"));
+        assert!(
+            reopened_desktop.should_show_first_notebook_data_notice_for_revision(
+                FIRST_NOTEBOOK_DATA_NOTICE_REVISION + 1
+            )
+        );
 
-        let mut legacy = papercraft_sync::load_global_state(&dir.0);
-        legacy.first_notebook_data_notice_seen = true;
-        legacy.first_notebook_data_notice_seen_version = None;
-        papercraft_sync::save_global_state(&dir.0, &legacy).unwrap();
-        let updated_from_legacy = Session::open_desktop_library(dir.0.clone());
-        assert!(updated_from_legacy.should_show_first_notebook_data_notice());
+        for (seen_version, label) in [(None, "legacy bool"), (Some("0.8.3"), "prior version")] {
+            let mut legacy = papercraft_sync::load_global_state(&dir.0);
+            legacy.first_notebook_data_notice_seen = true;
+            legacy.first_notebook_data_notice_seen_version = seen_version.map(str::to_string);
+            legacy.first_notebook_data_notice_seen_revision = 0;
+            papercraft_sync::save_global_state(&dir.0, &legacy).unwrap();
+            let mut updated = Session::open_desktop_library(dir.0.clone());
+            assert!(
+                !updated.should_show_first_notebook_data_notice(),
+                "{label} should stay dismissed across normal updates"
+            );
+            assert!(
+                updated.should_show_first_notebook_data_notice_for_revision(
+                    FIRST_NOTEBOOK_DATA_NOTICE_REVISION + 1
+                ),
+                "{label} should reactivate when revision is bumped"
+            );
+            updated.dismiss_first_notebook_data_notice_for_revision(
+                FIRST_NOTEBOOK_DATA_NOTICE_REVISION + 1,
+            );
+            assert!(
+                !updated.should_show_first_notebook_data_notice_for_revision(
+                    FIRST_NOTEBOOK_DATA_NOTICE_REVISION + 1
+                )
+            );
+        }
 
         let mut web = Session::open_web_cache(None);
         assert!(web.should_show_first_notebook_data_notice());
@@ -4638,11 +4782,15 @@ mod tests {
         let saved_web = web.export_web_cache_json().unwrap();
         let reopened_web = Session::open_web_cache(Some(&saved_web));
         assert!(!reopened_web.should_show_first_notebook_data_notice());
-        assert!(reopened_web.should_show_first_notebook_data_notice_for_version("99.0.0"));
+        assert!(
+            reopened_web.should_show_first_notebook_data_notice_for_revision(
+                FIRST_NOTEBOOK_DATA_NOTICE_REVISION + 1
+            )
+        );
     }
 
     #[test]
-    fn infinite_theme_notice_shows_once_per_release_on_persisted_desktop_and_web_sessions() {
+    fn infinite_theme_notice_shows_once_per_user_unless_revision_bumped_on_desktop_and_web() {
         let ephemeral = Session::default();
         assert!(!ephemeral.should_show_infinite_theme_notice());
 
@@ -4657,17 +4805,40 @@ mod tests {
             desktop.infinite_theme_notice_seen_version(),
             Some(env!("CARGO_PKG_VERSION"))
         );
+        assert_eq!(
+            desktop.infinite_theme_notice_seen_revision(),
+            INFINITE_THEME_NOTICE_REVISION
+        );
 
         let reopened_desktop = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened_desktop.should_show_infinite_theme_notice());
-        assert!(reopened_desktop.should_show_infinite_theme_notice_for_version("99.0.0"));
+        assert!(
+            reopened_desktop
+                .should_show_infinite_theme_notice_for_revision(INFINITE_THEME_NOTICE_REVISION + 1)
+        );
 
-        let mut legacy = papercraft_sync::load_global_state(&dir.0);
-        legacy.infinite_theme_notice_seen = true;
-        legacy.infinite_theme_notice_seen_version = None;
-        papercraft_sync::save_global_state(&dir.0, &legacy).unwrap();
-        let updated_from_legacy = Session::open_desktop_library(dir.0.clone());
-        assert!(updated_from_legacy.should_show_infinite_theme_notice());
+        for (seen_version, label) in [(None, "legacy bool"), (Some("0.8.3"), "prior version")] {
+            let mut legacy = papercraft_sync::load_global_state(&dir.0);
+            legacy.infinite_theme_notice_seen = true;
+            legacy.infinite_theme_notice_seen_version = seen_version.map(str::to_string);
+            legacy.infinite_theme_notice_seen_revision = 0;
+            papercraft_sync::save_global_state(&dir.0, &legacy).unwrap();
+            let mut updated = Session::open_desktop_library(dir.0.clone());
+            assert!(
+                !updated.should_show_infinite_theme_notice(),
+                "{label} should stay dismissed across normal updates"
+            );
+            assert!(
+                updated.should_show_infinite_theme_notice_for_revision(
+                    INFINITE_THEME_NOTICE_REVISION + 1
+                ),
+                "{label} should reactivate when revision is bumped"
+            );
+            updated.dismiss_infinite_theme_notice_for_revision(INFINITE_THEME_NOTICE_REVISION + 1);
+            assert!(!updated.should_show_infinite_theme_notice_for_revision(
+                INFINITE_THEME_NOTICE_REVISION + 1
+            ));
+        }
 
         let mut web = Session::open_web_cache(None);
         assert!(web.should_show_infinite_theme_notice());
@@ -4681,7 +4852,10 @@ mod tests {
         let saved_web = web.export_web_cache_json().unwrap();
         let reopened_web = Session::open_web_cache(Some(&saved_web));
         assert!(!reopened_web.should_show_infinite_theme_notice());
-        assert!(reopened_web.should_show_infinite_theme_notice_for_version("99.0.0"));
+        assert!(
+            reopened_web
+                .should_show_infinite_theme_notice_for_revision(INFINITE_THEME_NOTICE_REVISION + 1)
+        );
     }
 
     #[test]

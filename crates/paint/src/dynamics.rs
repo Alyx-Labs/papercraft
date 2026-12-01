@@ -61,7 +61,7 @@ fn compute_velocities(samples: &[StrokeSample], arcs: &[f64]) -> Vec<f64> {
     for i in 0..(n - 1) {
         let dt = samples[i + 1].time_ms - samples[i].time_ms;
         let dist = samples[i].point().distance(samples[i + 1].point());
-        if dt.is_finite() && dt > 0.2 && dt < 200.0 {
+        if dt.is_finite() && dt > 0.2 && (dt < 200.0 || (dist >= 16.0 && dt < 30_000.0)) {
             seg_v[i] = Some((dist / dt).clamp(0.02, 8.0));
         }
     }
@@ -701,5 +701,50 @@ mod tests {
                 prev_radius = r;
             }
         }
+    }
+
+    #[test]
+    fn compute_velocities_preserves_speed_for_long_simplified_straight_segment() {
+        let mut pen = PenSettings::fountain_pen();
+        pen.size = 10.0;
+        let base_radius = pen.size * 0.5;
+
+        let make_two_pt = |duration_ms: f64| {
+            vec![
+                StrokeSample {
+                    x: 100.0,
+                    y: 200.0,
+                    pressure: 1.0,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    rotation: 0.0,
+                    time_ms: 0.0,
+                },
+                StrokeSample {
+                    x: 400.0,
+                    y: 200.0,
+                    pressure: 1.0,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    rotation: 0.0,
+                    time_ms: duration_ms,
+                },
+            ]
+        };
+
+        let moderate_nodes = evaluate_spine(&pen, &make_two_pt(500.0));
+        let fast_nodes = evaluate_spine(&pen, &make_two_pt(100.0));
+        assert!(
+            moderate_nodes[0].radius > base_radius * 0.85,
+            "expected ~0.6 px/ms simplified 2-pt segment to preserve thick radius (> {}), got {}",
+            base_radius * 0.85,
+            moderate_nodes[0].radius
+        );
+        assert!(
+            moderate_nodes[0].radius > fast_nodes[0].radius,
+            "slower straight segment ({}) should be thicker than fast 3.0 px/ms segment ({})",
+            moderate_nodes[0].radius,
+            fast_nodes[0].radius
+        );
     }
 }

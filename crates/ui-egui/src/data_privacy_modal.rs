@@ -1,4 +1,4 @@
-//! Per-release light Data & Privacy modal shown on first notebook creation in each release.
+//! Light Data & Privacy onboarding modal shown once per user on first notebook creation.
 
 use egui::Color32;
 
@@ -71,13 +71,13 @@ fn dismiss_notice(app: &mut PaperCraftApp) {
     app.flush_web_storage(true);
 }
 
-/// Marks the first-notebook data notice as seen for this release and opens the New Notebook wizard.
+/// Marks the first-notebook data notice as seen and opens the New Notebook wizard.
 pub(crate) fn dismiss_and_continue(app: &mut PaperCraftApp) {
     dismiss_notice(app);
     crate::modal::open(app, ActiveModal::NewNotebook);
 }
 
-/// Marks the first-notebook data notice as seen for this release and returns to the workspace.
+/// Marks the first-notebook data notice as seen and returns to the workspace.
 pub(crate) fn dismiss_only(app: &mut PaperCraftApp) {
     dismiss_notice(app);
     crate::modal::close(app);
@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn onboarding_modals_appear_on_first_use_and_reappear_on_each_new_release() {
+    fn onboarding_modals_appear_once_per_user_and_skip_subsequent_releases() {
         let dir = std::env::temp_dir().join(format!(
             "papercraft_release_modals_ui_{}_{}",
             std::process::id(),
@@ -461,35 +461,46 @@ mod tests {
         dismiss_and_continue(&mut first_app);
         assert_eq!(first_app.view.active_modal, Some(ActiveModal::NewNotebook));
 
-        // 2. Reopening within the same release skips both modals.
+        // 2. Reopening skips both modals.
         let same_release = Session::open_desktop_library(dir.clone());
         let mut same_app = PaperCraftApp::new(same_release, crate::PlatformHooks::default());
         assert_eq!(same_app.view.active_modal, None);
         crate::modal::open(&mut same_app, ActiveModal::NewNotebook);
         assert_eq!(same_app.view.active_modal, Some(ActiveModal::NewNotebook));
 
-        // 3. Launching a newer release after dismissing on an older version shows both modals again.
+        // 3. Updating from a prior release after dismissing stays dismissed until revision is bumped.
         let mut upgraded = papercraft_sync::load_global_state(&dir);
+        upgraded.welcome_banner_seen = true;
         upgraded.welcome_banner_seen_version = Some("0.7.3".to_string());
+        upgraded.welcome_banner_seen_revision = 0;
+        upgraded.first_notebook_data_notice_seen = true;
         upgraded.first_notebook_data_notice_seen_version = Some("0.7.3".to_string());
+        upgraded.first_notebook_data_notice_seen_revision = 0;
         papercraft_sync::save_global_state(&dir, &upgraded).unwrap();
 
         let upgraded_session = Session::open_desktop_library(dir);
         let mut upgraded_app =
             PaperCraftApp::new(upgraded_session, crate::PlatformHooks::default());
-        assert_eq!(
-            upgraded_app.view.active_modal,
-            Some(ActiveModal::WelcomeBanner)
-        );
-        crate::welcome_modal::dismiss(&mut upgraded_app);
         assert_eq!(upgraded_app.view.active_modal, None);
+        assert!(
+            upgraded_app
+                .session
+                .should_show_welcome_banner_for_revision(
+                    papercraft_sync::WELCOME_BANNER_NOTICE_REVISION + 1
+                )
+        );
 
         crate::modal::open(&mut upgraded_app, ActiveModal::NewNotebook);
         assert_eq!(
             upgraded_app.view.active_modal,
-            Some(ActiveModal::FirstNotebookDataNotice)
+            Some(ActiveModal::NewNotebook)
         );
-        dismiss_only(&mut upgraded_app);
-        assert_eq!(upgraded_app.view.active_modal, None);
+        assert!(
+            upgraded_app
+                .session
+                .should_show_first_notebook_data_notice_for_revision(
+                    papercraft_sync::FIRST_NOTEBOOK_DATA_NOTICE_REVISION + 1
+                )
+        );
     }
 }

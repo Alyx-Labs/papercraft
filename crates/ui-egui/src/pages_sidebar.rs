@@ -1417,9 +1417,20 @@ fn draw_page_tile_footer(
     ui.horizontal(|ui| {
         ui.set_width(ui.available_width());
         let read_only = app.session.is_read_only();
-        let has_move_arrows =
-            !read_only && selected && !app.view.pages_bookmarked_only && total_pages > 1;
-        let right_reserve = if has_move_arrows { 54.0 } else { 20.0 };
+        let has_move_arrows = !read_only
+            && (selected || app.view.pages_select_mode)
+            && !app.view.pages_bookmarked_only
+            && total_pages > 1;
+        let arrow_count = if has_move_arrows {
+            usize::from(page_idx > 0) + usize::from(page_idx + 1 < total_pages)
+        } else {
+            0
+        };
+        let right_reserve = match arrow_count {
+            2 => 54.0,
+            1 => 37.0,
+            _ => 20.0,
+        };
         let label_max_w = (ui.available_width() - right_reserve).max(28.0);
         ui.allocate_ui_with_layout(
             egui::vec2(label_max_w, 18.0),
@@ -4988,6 +4999,85 @@ mod tests {
                 PaperTemplate::RuledNarrow,
                 PaperTemplate::Blank
             ]
+        );
+    }
+
+    #[test]
+    fn selection_mode_shows_reorder_arrows_on_all_pages_for_click_to_move() {
+        use papercraft_doc::PaperTemplate;
+
+        let (mut app, ctx) = setup_three_page_reorder_app();
+        // Make Page 3 (index 2) active so Page 1 (index 0) is inactive.
+        let _ = app.session.execute("page.select", &json!({ "index": 2 }));
+        let mut m = SidebarMetrics::default();
+        for f in 0..4 {
+            m = run_sidebar_modal_step(&ctx, &mut app, f as f64 * 0.02, vec![]).0;
+        }
+        let p1_move_down_pt = egui::pos2(
+            m.first_bookmark_rect.left() - 9.5,
+            m.first_bookmark_rect.center().y,
+        );
+
+        // Outside selection mode, inactive Page 1 does not show move arrows.
+        assert!(!app.view.pages_select_mode);
+        click_sidebar_modal_pos(&ctx, &mut app, p1_move_down_pt, 0.20);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.view.pending_page_reorder, None);
+
+        // Enter selection mode: inactive Page 1 now exposes its MoveDown arrow.
+        app.view.pages_select_mode = true;
+        app.view.selected_page_indices = vec![0];
+        let m_sel = settle_sidebar_modal(&ctx, &mut app, 0.30).0;
+        let p1_sel_move_down_pt = egui::pos2(
+            m_sel.first_bookmark_rect.left() - 9.5,
+            m_sel.first_bookmark_rect.center().y,
+        );
+        click_sidebar_modal_pos(&ctx, &mut app, p1_sel_move_down_pt, 0.70);
+        assert_eq!(app.view.active_modal, Some(ActiveModal::ConfirmReorderPage));
+        assert_eq!(
+            app.view.pending_page_reorder,
+            Some(crate::PendingPageReorder {
+                notebook_index: 0,
+                from: 0,
+                to: 1,
+            })
+        );
+        // Clicking the arrow must not toggle selection on Page 1.
+        assert_eq!(app.view.selected_page_indices, vec![0]);
+
+        let rects_confirm = settle_sidebar_modal(&ctx, &mut app, 0.74).1;
+        click_sidebar_modal_pos(
+            &ctx,
+            &mut app,
+            text_rect(&rects_confirm, "Move Page").center(),
+            1.10,
+        );
+        settle_sidebar_modal(&ctx, &mut app, 1.14);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.view.selected_page_indices, vec![1]);
+        assert_eq!(
+            page_templates(&app),
+            vec![
+                PaperTemplate::Grid,
+                PaperTemplate::RuledNarrow,
+                PaperTemplate::Blank
+            ]
+        );
+
+        // Now switch active to Page 1 (index 0) and click MoveUp on inactive Page 3 (index 2).
+        let _ = app.session.execute("page.select", &json!({ "index": 0 }));
+        let (m_p3, rects_p3) = settle_sidebar_modal(&ctx, &mut app, 1.50);
+        let p3_label = text_rect(&rects_p3, "Page 3");
+        let p3_move_up_pt = egui::pos2(m_p3.first_bookmark_rect.left() - 9.5, p3_label.center().y);
+        click_sidebar_modal_pos(&ctx, &mut app, p3_move_up_pt, 1.90);
+        assert_eq!(app.view.active_modal, Some(ActiveModal::ConfirmReorderPage));
+        assert_eq!(
+            app.view.pending_page_reorder,
+            Some(crate::PendingPageReorder {
+                notebook_index: 0,
+                from: 2,
+                to: 1,
+            })
         );
     }
 

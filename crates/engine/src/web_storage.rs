@@ -3696,8 +3696,10 @@ mod tests {
         });
         local_g.welcome_banner_seen = true;
         local_g.welcome_banner_seen_version = Some("0.7.3".to_string());
+        local_g.welcome_banner_seen_revision = 1;
         local_g.first_notebook_data_notice_seen = true;
         local_g.first_notebook_data_notice_seen_version = Some("0.7.4".to_string());
+        local_g.first_notebook_data_notice_seen_revision = 2;
         local_g.infinite_theme_notice_seen = true;
         local_g.infinite_theme_notice_seen_version = Some("0.7.3".to_string());
         let mut idb_g = GlobalSyncState::with_defaults("Web".to_string());
@@ -3710,8 +3712,10 @@ mod tests {
         });
         idb_g.welcome_banner_seen = true;
         idb_g.welcome_banner_seen_version = Some("0.7.4".to_string());
+        idb_g.welcome_banner_seen_revision = 2;
         idb_g.first_notebook_data_notice_seen = true;
         idb_g.first_notebook_data_notice_seen_version = Some("0.7.3".to_string());
+        idb_g.first_notebook_data_notice_seen_revision = 1;
         idb_g.infinite_theme_notice_seen = true;
         idb_g.infinite_theme_notice_seen_version = Some("0.7.4".to_string());
         let merged_g = merge_global_states_for_commit(&local_g, &idb_g);
@@ -3725,14 +3729,17 @@ mod tests {
             merged_g.welcome_banner_seen_version.as_deref(),
             Some("0.7.4")
         );
+        assert_eq!(merged_g.welcome_banner_seen_revision, 2);
         assert_eq!(
             merged_g.first_notebook_data_notice_seen_version.as_deref(),
             Some("0.7.4")
         );
+        assert_eq!(merged_g.first_notebook_data_notice_seen_revision, 2);
         assert_eq!(
             merged_g.infinite_theme_notice_seen_version.as_deref(),
             Some("0.7.4")
         );
+        assert_eq!(merged_g.infinite_theme_notice_seen_revision, 1);
     }
 
     #[test]

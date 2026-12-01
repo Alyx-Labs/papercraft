@@ -16,6 +16,19 @@ pub const MAX_PROFILE_NICKNAME_LEN: usize = 48;
 pub const MAX_REMEMBERED_SERVER_ACCOUNTS: usize = 32;
 pub const SYNC_MANIFEST_SCHEMA_VERSION: u32 = 3;
 
+/// Explicit presentation revision for the initial Welcome Banner modal.
+/// Keep unchanged across normal app updates so each user sees the modal once;
+/// increment only when explicitly reactivating it for everyone in a future release.
+pub const WELCOME_BANNER_NOTICE_REVISION: u32 = 1;
+/// Explicit presentation revision for the initial Data & Privacy notice modal.
+/// Keep unchanged across normal app updates so each user sees the modal once;
+/// increment only when explicitly reactivating it for everyone in a future release.
+pub const FIRST_NOTEBOOK_DATA_NOTICE_REVISION: u32 = 1;
+/// Explicit presentation revision for the Infinite theme presentation modal.
+/// Keep unchanged across normal app updates so each user sees the modal once;
+/// increment only when explicitly reactivating it for everyone in a future release.
+pub const INFINITE_THEME_NOTICE_REVISION: u32 = 1;
+
 /// Strict ownership boundary for local profiles and Offline-First server accounts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id")]
@@ -153,13 +166,19 @@ pub struct GlobalSyncState {
     #[serde(default)]
     pub welcome_banner_seen_version: Option<String>,
     #[serde(default)]
+    pub welcome_banner_seen_revision: u32,
+    #[serde(default)]
     pub first_notebook_data_notice_seen: bool,
     #[serde(default)]
     pub first_notebook_data_notice_seen_version: Option<String>,
     #[serde(default)]
+    pub first_notebook_data_notice_seen_revision: u32,
+    #[serde(default)]
     pub infinite_theme_notice_seen: bool,
     #[serde(default)]
     pub infinite_theme_notice_seen_version: Option<String>,
+    #[serde(default)]
+    pub infinite_theme_notice_seen_revision: u32,
     #[serde(default)]
     pub skip_account_picker_on_startup: bool,
     #[serde(default)]
@@ -181,10 +200,13 @@ impl GlobalSyncState {
             needs_initial_nickname: false,
             welcome_banner_seen: false,
             welcome_banner_seen_version: None,
+            welcome_banner_seen_revision: 0,
             first_notebook_data_notice_seen: false,
             first_notebook_data_notice_seen_version: None,
+            first_notebook_data_notice_seen_revision: 0,
             infinite_theme_notice_seen: false,
             infinite_theme_notice_seen_version: None,
+            infinite_theme_notice_seen_revision: 0,
             skip_account_picker_on_startup: false,
             client_id: uuid::Uuid::new_v4().to_string(),
         }
@@ -338,40 +360,97 @@ impl GlobalSyncState {
             .or_else(|| self.local_profiles.first())
     }
 
-    /// Sanitizes stored per-release notice versions, clearing blank or control-bearing values.
+    /// Sanitizes onboarding notice dismissal markers and migrates legacy seen state to revision `1`.
     pub fn sanitize_release_notices(&mut self) {
-        self.welcome_banner_seen_version = self
-            .welcome_banner_seen_version
-            .as_deref()
-            .and_then(sanitize_release_version);
-        self.first_notebook_data_notice_seen_version = self
-            .first_notebook_data_notice_seen_version
-            .as_deref()
-            .and_then(sanitize_release_version);
-        self.infinite_theme_notice_seen_version = self
-            .infinite_theme_notice_seen_version
-            .as_deref()
-            .and_then(sanitize_release_version);
+        sanitize_notice_entry(
+            &mut self.welcome_banner_seen,
+            &mut self.welcome_banner_seen_version,
+            &mut self.welcome_banner_seen_revision,
+        );
+        sanitize_notice_entry(
+            &mut self.first_notebook_data_notice_seen,
+            &mut self.first_notebook_data_notice_seen_version,
+            &mut self.first_notebook_data_notice_seen_revision,
+        );
+        sanitize_notice_entry(
+            &mut self.infinite_theme_notice_seen,
+            &mut self.infinite_theme_notice_seen_version,
+            &mut self.infinite_theme_notice_seen_revision,
+        );
     }
 
-    /// Merges per-release modal dismissal markers from `other` without regressing newer versions.
+    /// Merges onboarding modal dismissal markers from `other` without regressing revisions or versions.
     pub fn merge_release_notices_from(&mut self, other: &Self) {
-        self.welcome_banner_seen |= other.welcome_banner_seen;
-        self.welcome_banner_seen_version = merge_release_version(
-            self.welcome_banner_seen_version.as_deref(),
+        merge_notice_entry(
+            &mut self.welcome_banner_seen,
+            &mut self.welcome_banner_seen_version,
+            &mut self.welcome_banner_seen_revision,
+            other.welcome_banner_seen,
             other.welcome_banner_seen_version.as_deref(),
+            other.welcome_banner_seen_revision,
         );
-        self.first_notebook_data_notice_seen |= other.first_notebook_data_notice_seen;
-        self.first_notebook_data_notice_seen_version = merge_release_version(
-            self.first_notebook_data_notice_seen_version.as_deref(),
+        merge_notice_entry(
+            &mut self.first_notebook_data_notice_seen,
+            &mut self.first_notebook_data_notice_seen_version,
+            &mut self.first_notebook_data_notice_seen_revision,
+            other.first_notebook_data_notice_seen,
             other.first_notebook_data_notice_seen_version.as_deref(),
+            other.first_notebook_data_notice_seen_revision,
         );
-        self.infinite_theme_notice_seen |= other.infinite_theme_notice_seen;
-        self.infinite_theme_notice_seen_version = merge_release_version(
-            self.infinite_theme_notice_seen_version.as_deref(),
+        merge_notice_entry(
+            &mut self.infinite_theme_notice_seen,
+            &mut self.infinite_theme_notice_seen_version,
+            &mut self.infinite_theme_notice_seen_revision,
+            other.infinite_theme_notice_seen,
             other.infinite_theme_notice_seen_version.as_deref(),
+            other.infinite_theme_notice_seen_revision,
         );
     }
+}
+
+/// Resolves the effective notice presentation revision, migrating legacy one-time or
+/// per-release dismissal flags to baseline revision `1`.
+#[must_use]
+pub fn effective_notice_revision(
+    seen: bool,
+    seen_version: Option<&str>,
+    seen_revision: u32,
+) -> u32 {
+    if seen_revision > 0 {
+        seen_revision
+    } else if seen || seen_version.and_then(sanitize_release_version).is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+fn sanitize_notice_entry(
+    seen: &mut bool,
+    seen_version: &mut Option<String>,
+    seen_revision: &mut u32,
+) {
+    *seen_version = seen_version.as_deref().and_then(sanitize_release_version);
+    *seen_revision = effective_notice_revision(*seen, seen_version.as_deref(), *seen_revision);
+    if *seen_revision > 0 {
+        *seen = true;
+    }
+}
+
+fn merge_notice_entry(
+    seen: &mut bool,
+    seen_version: &mut Option<String>,
+    seen_revision: &mut u32,
+    other_seen: bool,
+    other_version: Option<&str>,
+    other_revision: u32,
+) {
+    let left_rev = effective_notice_revision(*seen, seen_version.as_deref(), *seen_revision);
+    let right_rev = effective_notice_revision(other_seen, other_version, other_revision);
+    let merged_rev = left_rev.max(right_rev);
+    *seen |= other_seen || merged_rev > 0;
+    *seen_version = merge_release_version(seen_version.as_deref(), other_version);
+    *seen_revision = merged_rev;
 }
 
 /// Sanitizes a release version tag used to track per-release modal dismissals.

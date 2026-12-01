@@ -3100,7 +3100,8 @@ fn handle_shape_input(
                         snap_align,
                         zoom: app.view.zoom,
                     };
-                    let (snapped_start, start_guides) = crate::snap::snap_point(raw_start, snap_ctx);
+                    let (snapped_start, start_guides) =
+                        crate::snap::snap_point(raw_start, snap_ctx);
                     start = snapped_start;
                     app.view.active_snap_guides = start_guides;
                 } else {
@@ -3349,29 +3350,17 @@ fn resolve_shape_drag_with_snap(
             } else {
                 width
             };
-            return (
-                s,
-                [s[0] + sign_x * width, s[1] + sign_y * height],
-                guides,
-            );
+            return (s, [s[0] + sign_x * width, s[1] + sign_y * height], guides);
         }
-        let (snapped_y, guides) = crate::snap::snap_single_axis(
-            e[1],
-            (s[0].min(e[0]), s[0].max(e[0])),
-            false,
-            snap_ctx,
-        );
+        let (snapped_y, guides) =
+            crate::snap::snap_single_axis(e[1], (s[0].min(e[0]), s[0].max(e[0])), false, snap_ctx);
         let height = (snapped_y - s[1]).abs().max(1.0);
         let width = if kind == ShapeKind::Triangle {
             height * (2.0 / 3.0_f64.sqrt())
         } else {
             height
         };
-        return (
-            s,
-            [s[0] + sign_x * width, s[1] + sign_y * height],
-            guides,
-        );
+        return (s, [s[0] + sign_x * width, s[1] + sign_y * height], guides);
     }
     (s, e, crate::snap::ActiveSnapGuides::default())
 }
@@ -4788,6 +4777,9 @@ fn handle_selection_press(
     if !can_start_on_canvas(ui, resp, pos) {
         return false;
     }
+    if crate::selection_popup::blocks_canvas_at(app, pos) {
+        return false;
+    }
     let painter = ui.painter_at(resp.rect);
     let xf = page_affine(app);
     let page_pt = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
@@ -4972,27 +4964,33 @@ fn handle_selection_input(
             _ => {}
         }
     }
-    let reeval = app.view.selection_drag.as_ref().and_then(|drag| match &drag.mode {
-        crate::SelectionDragMode::Move {
-            last_pointer,
-            last_bypass_snap,
-            ..
-        } if active_bypass_snap != *last_bypass_snap => Some(*last_pointer),
-        crate::SelectionDragMode::Resize {
-            last_pointer,
-            last_constrained,
-            last_bypass_snap,
-            ..
-        } if active_constrain != *last_constrained || active_bypass_snap != *last_bypass_snap => {
-            Some(*last_pointer)
-        }
-        crate::SelectionDragMode::ResizeTextWidth {
-            last_pointer,
-            last_bypass_snap,
-            ..
-        } if active_bypass_snap != *last_bypass_snap => Some(*last_pointer),
-        _ => None,
-    });
+    let reeval = app
+        .view
+        .selection_drag
+        .as_ref()
+        .and_then(|drag| match &drag.mode {
+            crate::SelectionDragMode::Move {
+                last_pointer,
+                last_bypass_snap,
+                ..
+            } if active_bypass_snap != *last_bypass_snap => Some(*last_pointer),
+            crate::SelectionDragMode::Resize {
+                last_pointer,
+                last_constrained,
+                last_bypass_snap,
+                ..
+            } if active_constrain != *last_constrained
+                || active_bypass_snap != *last_bypass_snap =>
+            {
+                Some(*last_pointer)
+            }
+            crate::SelectionDragMode::ResizeTextWidth {
+                last_pointer,
+                last_bypass_snap,
+                ..
+            } if active_bypass_snap != *last_bypass_snap => Some(*last_pointer),
+            _ => None,
+        });
     if let Some(last_ptr) = reeval {
         update_selection_drag(
             app,
@@ -5193,12 +5191,7 @@ fn page_rect_from_points(points: impl IntoIterator<Item = Point>) -> Option<crat
 }
 
 fn shape_page_bounds(shape: &GeometricShape) -> Option<crate::snap::PageRect> {
-    page_rect_from_points(
-        shape
-            .path_segments()
-            .into_iter()
-            .flat_map(|(pts, _)| pts),
-    )
+    page_rect_from_points(shape.path_segments().into_iter().flat_map(|(pts, _)| pts))
 }
 
 fn text_page_bounds(
@@ -7090,6 +7083,7 @@ fn render_selected_object_outline(
     xf: Affine2,
     t: &Tokens,
 ) {
+    app.view.last_selection_anchor = None;
     if app.view.text_editing {
         return;
     }
@@ -7177,6 +7171,25 @@ fn render_selected_object_outline(
         let active_handle =
             pointer_pos.and_then(|pos| text_handle_hit(index, &geom, pos).map(|(v, _)| v));
         paint_text_selection_handles(painter, &geom, t, active_handle);
+        let box_rect = geom.aabb();
+        let mut top_y = box_rect.top() - SELECTION_FRAME_PAD;
+        let mut bottom_y = box_rect.bottom() + SELECTION_FRAME_PAD;
+        for pt in geom
+            .outer_corners
+            .iter()
+            .chain(geom.handle_corners.iter())
+            .chain([&geom.left_mid, &geom.right_mid, &geom.rotate_handle])
+        {
+            if pt.y.is_finite() {
+                top_y = top_y.min(pt.y - 8.0);
+                bottom_y = bottom_y.max(pt.y + 8.0);
+            }
+        }
+        app.view.last_selection_anchor = Some(crate::selection_popup::SelectionAnchorGeometry {
+            box_rect,
+            top_clearance_y: top_y,
+            bottom_clearance_y: bottom_y,
+        });
         return;
     }
     let Some(bounds) = cached_selected_objects_bounds(app, painter, xf) else {
@@ -7214,6 +7227,14 @@ fn render_selected_object_outline(
     let active_handle =
         pointer_pos.and_then(|pos| non_text_handle_hit(bounds, pos).map(|(v, _)| v));
     paint_selection_handles(painter, bounds, t, active_handle);
+    let rotate_handle = non_text_rotation_handle_center(bounds);
+    app.view.last_selection_anchor = Some(crate::selection_popup::SelectionAnchorGeometry {
+        box_rect: bounds,
+        top_clearance_y: (bounds.top() - SELECTION_CORNER_HANDLE_OFFSET - 6.0)
+            .min(rotate_handle.y - 9.0),
+        bottom_clearance_y: (bounds.bottom() + SELECTION_CORNER_HANDLE_OFFSET + 6.0)
+            .max(rotate_handle.y + 9.0),
+    });
 }
 
 fn selection_signature(app: &PaperCraftApp) -> u64 {
@@ -13334,34 +13355,81 @@ mod tests {
             )
             .unwrap();
         let saved_id = saved["element"]["id"].as_str().unwrap().to_string();
+        assert!(!saved_id.is_empty());
         assert_eq!(app.session.prefs.saved_elements.len(), 1);
+        let images_before_delete = app.session.doc.images.len();
 
         // Switch to the My Stickers tab and confirm only custom saved stickers render there.
         app.view.stickers_tab = crate::StickersTab::Saved;
         app.view.elements_popover_open = true;
         let out2 = run_editor_frame_with_hooks(&ctx, &mut app, 0.35, Vec::new());
         let mut rendered2 = String::new();
-        let mut unused_pos = None;
+        let mut cat_label_pos = None;
         for c in &out2.shapes {
-            visit(&c.shape, &mut rendered2, "", &mut unused_pos);
+            visit(&c.shape, &mut rendered2, "My Study Cat", &mut cat_label_pos);
         }
+        let cat_pos = cat_label_pos.expect("expected My Study Cat card label");
+        fn find_card_rect(s: &egui::Shape, pt: Pos2) -> Option<Rect> {
+            match s {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 108.0).abs() <= 0.5
+                        && (r.rect.height() - 86.0).abs() <= 0.5
+                        && r.rect.contains(pt) =>
+                {
+                    Some(r.rect)
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(|c| find_card_rect(c, pt)),
+                _ => None,
+            }
+        }
+        let card_rect = out2
+            .shapes
+            .iter()
+            .find_map(|c| find_card_rect(&c.shape, cat_pos))
+            .expect("expected 108x86 sticker card rect around My Study Cat");
         out2.drop_without_applying_deltas();
         assert!(rendered2.contains("My Stickers (1)"), "got:\n{rendered2}");
         assert!(rendered2.contains("My Study Cat"), "got:\n{rendered2}");
+        assert!(
+            !rendered2.contains("Save current selection") && !rendered2.contains("Save Selection"),
+            "inline selection save UI should not render inside My Stickers:\n{rendered2}"
+        );
         assert!(
             !rendered2.contains("Idea Bulb"),
             "starter presets should stay hidden on My Stickers tab:\n{rendered2}"
         );
 
-        app.session
-            .execute("element.delete", &serde_json::json!({ "id": saved_id }))
-            .unwrap();
+        // Click the minimalist delete icon on the saved card: deletes without placing onto page.
+        let del_center = pos2(card_rect.right() - 13.0, card_rect.bottom() - 13.0);
+        let del_out = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.40,
+            vec![
+                egui::Event::PointerMoved(del_center),
+                egui::Event::PointerButton {
+                    pos: del_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: del_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        del_out.drop_without_applying_deltas();
         assert!(app.session.prefs.saved_elements.is_empty());
+        assert_eq!(app.session.doc.images.len(), images_before_delete);
 
         // With no custom stickers left, My Stickers tab renders the empty-state guidance.
         app.view.elements_popover_open = true;
         let out3 = run_editor_frame_with_hooks(&ctx, &mut app, 0.45, Vec::new());
         let mut rendered3 = String::new();
+        let mut unused_pos = None;
         for c in &out3.shapes {
             visit(&c.shape, &mut rendered3, "", &mut unused_pos);
         }
@@ -13369,6 +13437,14 @@ mod tests {
         assert!(
             rendered3.contains("No custom stickers yet."),
             "got:\n{rendered3}"
+        );
+        assert!(
+            rendered3.contains("Save as Sticker"),
+            "expected updated Save as Sticker guidance, got:\n{rendered3}"
+        );
+        assert!(
+            !rendered3.contains("Save Selection"),
+            "unexpected inline Save Selection in empty state:\n{rendered3}"
         );
     }
 
@@ -17140,9 +17216,17 @@ mod tests {
             Some(SelectedObject::Stroke(StrokeId(stroke_top)))
         );
 
+        app.view.clear_selection();
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.040, Vec::new())
+            .drop_without_applying_deltas();
+
         // At `(400, 210)`, Shape 1 (`z=4`) was drawn AFTER the second stroke (`z=3`) -> Shape 1 must win!
         click_at(&ctx, &mut app, 0.048, 400.0, 210.0);
         assert_eq!(app.view.selected_object, Some(SelectedObject::Shape(1)));
+
+        app.view.clear_selection();
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.056, Vec::new())
+            .drop_without_applying_deltas();
 
         // At `(275, 400)`, filled Shape 3 (`z=6`) sits on top of same-sized filled Shape 2 (`z=5`).
         click_at(&ctx, &mut app, 0.064, 275.0, 400.0);
@@ -17251,7 +17335,8 @@ mod tests {
             .unwrap();
         let (ev1, last1) = circle_events(Point::new(300.0, 300.0), 80.0);
         run_editor_frame_with_hooks(&ctx, &mut app, 1.0, ev1).drop_without_applying_deltas();
-        run_editor_frame_with_hooks(&ctx, &mut app, 1.30, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.30, Vec::new())
+            .drop_without_applying_deltas();
         assert!(
             app.session
                 .live_stroke
@@ -17282,7 +17367,8 @@ mod tests {
             .unwrap();
         let (ev2, last2) = circle_events(Point::new(480.0, 300.0), 80.0);
         run_editor_frame_with_hooks(&ctx, &mut app, 2.0, ev2).drop_without_applying_deltas();
-        run_editor_frame_with_hooks(&ctx, &mut app, 2.85, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.85, Vec::new())
+            .drop_without_applying_deltas();
         assert!(
             app.session
                 .live_stroke
@@ -17290,7 +17376,8 @@ mod tests {
                 .is_some_and(|l| l.recognized_shape.is_none()),
             "1500ms hold delay must not snap at 0.85s"
         );
-        run_editor_frame_with_hooks(&ctx, &mut app, 3.55, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 3.55, Vec::new())
+            .drop_without_applying_deltas();
         assert!(
             app.session
                 .live_stroke
@@ -17321,7 +17408,8 @@ mod tests {
             .unwrap();
         let (ev3, last3) = circle_events(Point::new(360.0, 520.0), 80.0);
         run_editor_frame_with_hooks(&ctx, &mut app, 4.0, ev3).drop_without_applying_deltas();
-        run_editor_frame_with_hooks(&ctx, &mut app, 6.20, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 6.20, Vec::new())
+            .drop_without_applying_deltas();
         assert!(
             app.session
                 .live_stroke
@@ -17350,7 +17438,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         app.session
-            .execute("page.setTemplate", &serde_json::json!({ "template": "Grid" }))
+            .execute(
+                "page.setTemplate",
+                &serde_json::json!({ "template": "Grid" }),
+            )
             .unwrap();
         app.session
             .execute(
@@ -17387,7 +17478,8 @@ mod tests {
             .unwrap();
         crate::activate_select_tool(&mut app);
         set_selection(&mut app, vec![SelectedObject::Shape(0)]);
-        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new())
+            .drop_without_applying_deltas();
 
         let xf = page_affine(&app);
         let to_scr = |px: f64, py: f64| -> Pos2 {
@@ -17507,7 +17599,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         app.session
-            .execute("page.setTemplate", &serde_json::json!({ "template": "Grid" }))
+            .execute(
+                "page.setTemplate",
+                &serde_json::json!({ "template": "Grid" }),
+            )
             .unwrap();
         app.session
             .execute(
@@ -17533,7 +17628,8 @@ mod tests {
             .unwrap();
         crate::activate_select_tool(&mut app);
         set_selection(&mut app, vec![SelectedObject::Shape(0)]);
-        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new())
+            .drop_without_applying_deltas();
 
         let painter = ctx.layer_painter(egui::LayerId::background());
         let xf = page_affine(&app);
@@ -17560,8 +17656,16 @@ mod tests {
         )
         .drop_without_applying_deltas();
         let s = &app.session.doc.shapes[0];
-        assert!((s.x2 - 216.0).abs() < 1e-2, "expected snapped x2=216, got {}", s.x2);
-        assert!((s.y2 - 240.0).abs() < 1e-2, "expected snapped y2=240, got {}", s.y2);
+        assert!(
+            (s.x2 - 216.0).abs() < 1e-2,
+            "expected snapped x2=216, got {}",
+            s.x2
+        );
+        assert!(
+            (s.y2 - 240.0).abs() < 1e-2,
+            "expected snapped y2=240, got {}",
+            s.y2
+        );
 
         // Shift mid-drag keeps 1:1 square aspect ratio while snapping.
         run_editor_frame_with_hooks(
@@ -17607,7 +17711,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         app.session
-            .execute("page.setTemplate", &serde_json::json!({ "template": "Grid" }))
+            .execute(
+                "page.setTemplate",
+                &serde_json::json!({ "template": "Grid" }),
+            )
             .unwrap();
         app.session
             .execute(
@@ -17691,5 +17798,135 @@ mod tests {
         assert!((free.y1 - 100.0).abs() < 1e-1, "got y1={}", free.y1);
         assert!((free.x2 - 190.0).abs() < 1e-1, "got x2={}", free.x2);
         assert!((free.y2 - 219.0).abs() < 1e-1, "got y2={}", free.y2);
+    }
+
+    #[test]
+    fn draw_and_hold_defaults_to_fast_active_and_preserves_stylus_line_and_shape_thickness() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        assert!(app.session.prefs.draw_and_hold_enabled);
+        assert_eq!(app.session.prefs.draw_and_hold_delay_ms, 350);
+
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSettings",
+                &serde_json::json!({ "kind": "FountainPen", "size": 14.0 }),
+            )
+            .unwrap();
+
+        let xf = page_affine(&app);
+        let to_scr = |px: f64, py: f64| -> Pos2 {
+            let s = xf.to_screen(Point::new(px, py));
+            pos2(s.x as f32, s.y as f32)
+        };
+
+        // 1. Default native Fast (350 ms) snaps a circle at 0.40s while keeping 14.0 pt width.
+        let center = Point::new(280.0, 260.0);
+        let radius = 75.0_f64;
+        let circle_pts: Vec<Pos2> = (0..=36)
+            .map(|i| {
+                let ang = (i as f64 / 36.0) * std::f64::consts::TAU;
+                to_scr(center.x + radius * ang.cos(), center.y + radius * ang.sin())
+            })
+            .collect();
+        let mut circle_events = vec![
+            egui::Event::PointerMoved(circle_pts[0]),
+            egui::Event::PointerButton {
+                pos: circle_pts[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        for p in &circle_pts[1..] {
+            circle_events.push(egui::Event::PointerMoved(*p));
+        }
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.0, circle_events)
+            .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.40, Vec::new())
+            .drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .and_then(|l| l.recognized_shape.as_ref())
+                .is_some_and(|s| (s.width - 14.0).abs() < 0.05),
+            "default native Fast Draw & Hold should snap circle with 14.0 width by 0.40s"
+        );
+        let last_circle = *circle_pts.last().unwrap();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.45,
+            vec![egui::Event::PointerButton {
+                pos: last_circle,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert!(
+            (app.session.doc.shapes[0].width - 14.0).abs() < 0.05,
+            "committed recognized shape must keep 14.0 width, got {}",
+            app.session.doc.shapes[0].width
+        );
+
+        // 2. Stylus straight line hold preserves body pressure (~0.85) despite low touchdown/lift-off force.
+        let dev = egui::TouchDeviceId(0);
+        let pen_id = egui::TouchId(7);
+        let mut touch_events = vec![egui::Event::Touch {
+            device_id: dev,
+            id: pen_id,
+            phase: egui::TouchPhase::Start,
+            pos: to_scr(100.0, 420.0),
+            force: Some(0.04),
+        }];
+        for step in 1..=9 {
+            touch_events.push(egui::Event::Touch {
+                device_id: dev,
+                id: pen_id,
+                phase: egui::TouchPhase::Move,
+                pos: to_scr(100.0 + f64::from(step) * 30.0, 420.0),
+                force: Some(0.85),
+            });
+        }
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.0, touch_events)
+            .drop_without_applying_deltas();
+        // Hold motionless for 0.68s (>= 0.35s + 0.28s) to trigger straight-line lock.
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.68, Vec::new())
+            .drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|l| l.straight_line_locked),
+            "expected stylus hold to lock straight line by 0.68s under default Fast preset"
+        );
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            2.72,
+            vec![egui::Event::Touch {
+                device_id: dev,
+                id: pen_id,
+                phase: egui::TouchPhase::End,
+                pos: to_scr(371.0, 420.0),
+                force: Some(0.03),
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        let straight = &app.session.doc.strokes[0];
+        assert!((straight.pen.size - 14.0).abs() < 1e-4);
+        assert!(
+            straight.smoothed_points.iter().all(|s| s.pressure >= 0.75),
+            "straightened stylus line must preserve body pressure (>= 0.75), got {:?}",
+            straight.smoothed_points
+        );
     }
 }

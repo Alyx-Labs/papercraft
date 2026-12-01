@@ -183,160 +183,6 @@ fn draw_touch_and_palm_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     });
 }
 
-fn draw_draw_and_hold_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let mut enabled = app.session.prefs.draw_and_hold_enabled;
-    let delay_ms = UserStudioConfig::sanitize_draw_and_hold_delay_ms(
-        app.session.prefs.draw_and_hold_delay_ms,
-    );
-
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        section_card_header(
-            ui,
-            Icon::ShapeTool,
-            "Draw & Hold",
-            "Pause briefly at the end of a stroke to snap circles, polygons, arrows, and straight lines.",
-            t,
-        );
-
-        let toggle_resp = toggle_switch_row(
-            ui,
-            "settings_draw_and_hold_switch",
-            "Auto-snap shapes on hold",
-            "Recognize circles, rectangles, triangles, arrows, and straight lines when holding still at the end of a stroke.",
-            &mut enabled,
-            t,
-        );
-        if toggle_resp.changed() {
-            let _ = app
-                .session
-                .execute("pen.setDrawAndHold", &json!({ "enabled": enabled }));
-        }
-
-        ui.add_space(6.0);
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Hold delay").size(12.0).color(t.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let is_custom = delay_ms != UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS;
-                    Frame::new()
-                        .fill(if is_custom && enabled {
-                            t.accent_soft
-                        } else {
-                            t.panel_bg
-                        })
-                        .stroke(Stroke::new(
-                            1.0,
-                            if is_custom && enabled {
-                                t.accent
-                            } else {
-                                t.border
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(5))
-                        .inner_margin(Margin::symmetric(7, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{delay_ms} ms"))
-                                    .size(11.0)
-                                    .strong()
-                                    .monospace()
-                                    .color(if is_custom && enabled {
-                                        t.accent
-                                    } else {
-                                        t.text_muted
-                                    }),
-                            );
-                        });
-                });
-            });
-
-            ui.add_space(5.0);
-            let preset_values: [(&str, u16, &str); 3] = [
-                (
-                    "Fast",
-                    350,
-                    "Quick trigger (350 ms) — snaps shortly after pausing for rapid diagrams and shapes.",
-                ),
-                (
-                    "Normal",
-                    UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS,
-                    "Balanced trigger (720 ms) — default feel that prevents accidental shape snapping during handwriting.",
-                ),
-                (
-                    "Slow",
-                    1200,
-                    "Patient trigger (1200 ms) — gives extra time before converting freehand strokes into shapes.",
-                ),
-            ];
-            let active_idx = preset_values.iter().position(|(_, ms, _)| *ms == delay_ms);
-            let options: Vec<SwitchOption<'_>> = preset_values
-                .iter()
-                .map(|(label, _, tip)| SwitchOption::new(None, Some(label), tip, true))
-                .collect();
-            let (clicked, _) = segmented_switch(
-                ui,
-                "settings_draw_and_hold_presets",
-                &options,
-                active_idx,
-                SwitchLayout::EqualWidth,
-                t,
-            );
-            if let Some(idx) = clicked
-                && let Some((_, target_ms, _)) = preset_values.get(idx)
-            {
-                let _ = app
-                    .session
-                    .execute("pen.setDrawAndHold", &json!({ "delay_ms": *target_ms }));
-            }
-
-            ui.add_space(6.0);
-            let mut slider_ms = f32::from(delay_ms);
-            let avail_w = ui.available_width();
-            let slider_resp = ui
-                .scope(|ui| {
-                    ui.spacing_mut().slider_width = (avail_w - 8.0).max(80.0);
-                    ui.add(
-                        egui::Slider::new(
-                            &mut slider_ms,
-                            f32::from(UserStudioConfig::MIN_DRAW_AND_HOLD_DELAY_MS)
-                                ..=f32::from(UserStudioConfig::MAX_DRAW_AND_HOLD_DELAY_MS),
-                        )
-                        .step_by(20.0)
-                        .show_value(false),
-                    )
-                })
-                .inner
-                .on_hover_text(
-                    "Adjust how long to hold motionless at the end of a stroke (200 ms to 2000 ms).",
-                );
-            if slider_resp.changed() || slider_resp.drag_stopped() {
-                let persist = !slider_resp.dragged() || slider_resp.drag_stopped();
-                let rounded_ms = (slider_ms / 20.0).round() * 20.0;
-                let _ = app.session.execute(
-                    "pen.setDrawAndHold",
-                    &json!({ "delay_ms": rounded_ms, "persist": persist }),
-                );
-            }
-        });
-
-        ui.add_space(4.0);
-        let guidance = if !enabled {
-            "Draw & Hold is paused. Strokes stay freehand even when holding still at the end."
-        } else if delay_ms <= 450 {
-            "Fast trigger: shapes and straight lines snap shortly after pausing at the end of a stroke."
-        } else if delay_ms <= 950 {
-            "Balanced trigger: avoids accidental snaps while writing, then converts shapes after a brief pause."
-        } else {
-            "Patient trigger: waits longer at the end of a stroke before converting freehand ink into shapes."
-        };
-        ui.add(
-            egui::Label::new(RichText::new(guidance).size(11.0).color(t.text_muted)).wrap(),
-        );
-    });
-}
-
 fn draw_snap_and_alignment_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let mut snap_grid = app.session.prefs.snap_to_grid;
     let mut snap_align = app.session.prefs.snap_to_alignment_guides;
@@ -1896,7 +1742,7 @@ fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, kind: PenKin
             SettingsTab::Pen,
             Icon::FountainPen,
             "Pen",
-            "Touch palm rejection, stylus shortcuts, Draw & Hold delay, snap to grid & alignment guides, and active pen reset",
+            "Touch palm rejection, stylus shortcuts, snap to grid & alignment guides, and active pen reset",
         ),
         (
             SettingsTab::Appearance,
@@ -2034,8 +1880,6 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> Rect {
                             } else {
                                 draw_stylus_disconnected_card(ui, &t);
                             }
-                            ui.add_space(8.0);
-                            draw_draw_and_hold_card(app, ui, &t);
                             ui.add_space(8.0);
                             draw_snap_and_alignment_card(app, ui, &t);
                         }
@@ -3261,9 +3105,11 @@ mod tests {
     }
 
     #[test]
-    fn pen_tab_renders_draw_and_hold_and_snap_cards_and_updates_prefs() {
+    fn pen_tab_hides_draw_and_hold_and_renders_snap_card() {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
+        assert!(app.session.prefs.draw_and_hold_enabled);
+        assert_eq!(app.session.prefs.draw_and_hold_delay_ms, 350);
         app.view.screen = crate::AppScreen::Editor;
         app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
         app.view.inspector_open = true;
@@ -3277,57 +3123,38 @@ mod tests {
             )),
             ..Default::default()
         };
-        let click_tall = |ctx: &egui::Context,
-                          app: &mut PaperCraftApp,
-                          pos: egui::Pos2,
-                          time_s: &mut f64| {
-            let mut down = tall_input();
-            down.events.push(egui::Event::PointerMoved(pos));
-            down.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
-            let mut up = tall_input();
-            up.events.push(egui::Event::PointerMoved(pos));
-            up.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            });
-            auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s)
-        };
+        let click_tall =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, pos: egui::Pos2, time_s: &mut f64| {
+                let mut down = tall_input();
+                down.events.push(egui::Event::PointerMoved(pos));
+                down.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
+                let mut up = tall_input();
+                up.events.push(egui::Event::PointerMoved(pos));
+                up.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s)
+            };
         let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
         let shapes =
             auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
         let texts = collect_text_shapes(&shapes);
-        assert!(texts.contains("Draw & Hold"));
-        assert!(texts.contains("Auto-snap shapes on hold"));
-        assert!(texts.contains("720 ms"));
-        assert!(texts.contains("Fast"));
-        assert!(texts.contains("Normal"));
-        assert!(texts.contains("Slow"));
+        assert!(!texts.contains("Draw & Hold"));
+        assert!(!texts.contains("Auto-snap shapes on hold"));
         assert!(texts.contains("Snap & Alignment"));
         assert!(texts.contains("Snap to Grid"));
         assert!(texts.contains("Alignment Guides"));
 
-        let fast_pos = find_text_center(&shapes, "Fast").expect("Fast hold delay preset");
-        let _ = click_tall(&ctx, &mut app, fast_pos, &mut time_s);
-        assert_eq!(app.session.prefs.draw_and_hold_delay_ms, 350);
-        let shapes_fast =
-            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
-        assert!(collect_text_shapes(&shapes_fast).contains("350 ms"));
-
-        let hold_toggle = find_text_center(&shapes_fast, "Auto-snap shapes on hold")
-            .expect("Auto-snap shapes on hold switch");
-        let _ = click_tall(&ctx, &mut app, hold_toggle, &mut time_s);
-        assert!(!app.session.prefs.draw_and_hold_enabled);
-
-        let grid_toggle =
-            find_text_center(&shapes_fast, "Snap to Grid").expect("Snap to Grid switch");
+        let grid_toggle = find_text_center(&shapes, "Snap to Grid").expect("Snap to Grid switch");
         let shapes_grid = click_tall(&ctx, &mut app, grid_toggle, &mut time_s);
         assert!(app.session.prefs.snap_to_grid);
 

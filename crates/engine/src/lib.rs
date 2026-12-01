@@ -29,6 +29,7 @@ pub use papercraft_format::looks_like_package_bytes;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use papercraft_color::Color;
 use papercraft_doc::{
     Document, EraserMode, GeometricShape, HighlighterMode, InkStroke, MAX_PAGE_SHAPES,
     PageSelectionClipboard, PenKind, PenSettings, StrokeId, StrokeSample, UserStudioConfig,
@@ -41,7 +42,7 @@ use papercraft_paint::spline::{
 };
 use papercraft_paint::stabilizer::StrokeStabilizer;
 use papercraft_paint::{
-    finalize_smoothed_samples, recognize_drawn_shape, simplify_committed_spine,
+    evaluate_spine, finalize_smoothed_samples, recognize_drawn_shape, simplify_committed_spine,
     smooth_stroke_samples,
 };
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,15 @@ pub enum FinishedLiveDraw {
     Shape { index: usize, shape: GeometricShape },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StraightLineDynamics {
+    pressure: f32,
+    tilt_x: f32,
+    tilt_y: f32,
+    constant_mouse_pressure: bool,
+    speed_px_per_ms: f64,
+}
+
 /// In-progress ink stroke before commit.
 #[derive(Clone, Debug)]
 pub struct LiveStroke {
@@ -94,6 +104,7 @@ pub struct LiveStroke {
     pub preview_generation: u64,
     frozen_stabilized_count: usize,
     frozen_preview: Vec<StrokeSample>,
+    locked_line_dynamics: Option<StraightLineDynamics>,
 }
 
 impl LiveStroke {
@@ -220,6 +231,15 @@ impl Session {
 
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value, EngineError> {
         commands::execute(self, id, params)
+    }
+
+    /// Builds a normalized read-only [`papercraft_doc::SavedElement`] preview from selection targets.
+    #[must_use]
+    pub fn preview_element_from_targets(
+        &self,
+        targets: &[Value],
+    ) -> Option<papercraft_doc::SavedElement> {
+        commands::preview_element_from_targets(&self.doc, targets)
     }
 
     /// Sets the active tool and updates [`Self::last_pen_kind`] whenever a pen tool is chosen.
@@ -349,6 +369,7 @@ impl Session {
             preview_generation: 0,
             frozen_stabilized_count: 0,
             frozen_preview: Vec::new(),
+            locked_line_dynamics: None,
         });
     }
 
@@ -371,11 +392,12 @@ impl Session {
             return;
         }
         if live.straight_line
-            && let (Some(&first), Some(&last)) = (live.raw_points.first(), live.raw_points.last())
+            && let Some(endpoints) =
+                build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
         {
             live.frozen_stabilized_count = 0;
             live.frozen_preview.clear();
-            live.smoothed_preview = densify_linear(&[first, last], 3.0);
+            live.smoothed_preview = densify_linear(&endpoints, 3.0);
             live.preview_generation = live.preview_generation.wrapping_add(1);
         } else {
             refresh_live_preview(live);
@@ -398,14 +420,17 @@ impl Session {
         live.straight_line = straight;
         let s = sample.sanitized();
         live.raw_points.push(s);
-        if straight && let Some(&first) = live.raw_points.first() {
-            if refresh_now {
+        if straight {
+            if refresh_now
+                && let Some(endpoints) =
+                    build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
+            {
                 live.frozen_stabilized_count = 0;
                 live.frozen_preview.clear();
-                live.smoothed_preview = densify_linear(&[first, s], 3.0);
+                live.smoothed_preview = densify_linear(&endpoints, 3.0);
                 live.preview_generation = live.preview_generation.wrapping_add(1);
                 live.preview_dirty = false;
-            } else {
+            } else if !refresh_now {
                 live.preview_dirty = true;
             }
             return;
@@ -442,7 +467,9 @@ impl Session {
         } else {
             &live.raw_points
         };
-        if let Some(shape) = recognize_drawn_shape(samples, live.pen.color, live.pen.size, false) {
+        let shape_color = effective_recognized_shape_color(&live.pen);
+        let shape_width = effective_recognized_shape_width(&live.pen, samples);
+        if let Some(shape) = recognize_drawn_shape(samples, shape_color, shape_width, false) {
             live.recognized_shape = Some(shape);
             true
         } else {
@@ -464,11 +491,16 @@ impl Session {
         if first.point().distance(last.point()) < 1e-3 {
             return false;
         }
+        let dynamics = extract_straight_line_dynamics(&live.raw_points);
+        let Some(endpoints) = build_straight_line_endpoints(&live.raw_points, Some(dynamics)) else {
+            return false;
+        };
         live.straight_line = true;
         live.straight_line_locked = true;
+        live.locked_line_dynamics = Some(dynamics);
         live.frozen_stabilized_count = 0;
         live.frozen_preview.clear();
-        live.smoothed_preview = densify_linear(&[first, last], 3.0);
+        live.smoothed_preview = densify_linear(&endpoints, 3.0);
         live.preview_generation = live.preview_generation.wrapping_add(1);
         live.preview_dirty = false;
         true
@@ -544,10 +576,10 @@ impl Session {
             || live.straight_line
             || self.is_straight_line_active(live.pen.kind);
         let densified = if straight
-            && live.raw_points.len() >= 2
-            && let (Some(&first), Some(&last)) = (live.raw_points.first(), live.raw_points.last())
+            && let Some(endpoints) =
+                build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
         {
-            resample_centripetal_catmull_rom(&[first, last], 0.0, 4.0)
+            resample_centripetal_catmull_rom(&endpoints, 0.0, 4.0)
         } else {
             live.stabilizer.finish(&mut live.stabilized_points);
             if live.stabilized_points.is_empty() {
@@ -603,10 +635,9 @@ impl Session {
         raw_points: Vec<StrokeSample>,
     ) -> Option<StrokeId> {
         let densified = if self.is_straight_line_active(pen.kind)
-            && raw_points.len() >= 2
-            && let (Some(&first), Some(&last)) = (raw_points.first(), raw_points.last())
+            && let Some(endpoints) = build_straight_line_endpoints(&raw_points, None)
         {
-            resample_centripetal_catmull_rom(&[first, last], 0.0, 4.0)
+            resample_centripetal_catmull_rom(&endpoints, 0.0, 4.0)
         } else {
             smooth_stroke_samples(&raw_points, &pen.smoothing, self.zoom)
         };
@@ -865,6 +896,202 @@ fn refresh_live_preview(live: &mut LiveStroke) {
     }
 
     live.preview_generation = live.preview_generation.wrapping_add(1);
+}
+
+fn extract_straight_line_dynamics(raw_points: &[StrokeSample]) -> StraightLineDynamics {
+    if raw_points.is_empty() {
+        return StraightLineDynamics {
+            pressure: 1.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            constant_mouse_pressure: true,
+            speed_px_per_ms: 0.6,
+        };
+    }
+
+    let clean: Vec<StrokeSample> = raw_points.iter().map(|s| s.sanitized()).collect();
+    let constant_mouse_pressure = clean.iter().all(|s| (s.pressure - 1.0).abs() < 1e-3);
+
+    let mut arcs = Vec::with_capacity(clean.len());
+    arcs.push(0.0_f64);
+    for pair in clean.windows(2) {
+        let prev = arcs.last().copied().unwrap_or(0.0);
+        arcs.push(prev + pair[0].point().distance(pair[1].point()));
+    }
+    let total_arc = arcs.last().copied().unwrap_or(0.0);
+
+    if constant_mouse_pressure {
+        let mut speed_weighted_sum = 0.0_f64;
+        let mut speed_weight = 0.0_f64;
+        for pair in clean.windows(2) {
+            let seg_len = pair[0].point().distance(pair[1].point());
+            let dt = pair[1].time_ms - pair[0].time_ms;
+            if seg_len > 0.25 && dt.is_finite() && dt > 0.2 && dt < 200.0 {
+                let seg_speed = (seg_len / dt).clamp(0.02, 8.0);
+                speed_weighted_sum += seg_speed * seg_len;
+                speed_weight += seg_len;
+            }
+        }
+        let speed_px_per_ms = if speed_weight > 1e-6 {
+            (speed_weighted_sum / speed_weight).clamp(0.05, 3.0)
+        } else {
+            0.6
+        };
+        return StraightLineDynamics {
+            pressure: 1.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            constant_mouse_pressure: true,
+            speed_px_per_ms,
+        };
+    }
+
+    let weighted_window_avg = |lo: f64, hi: f64| -> Option<(f32, f32, f32)> {
+        let mut sum_p = 0.0_f64;
+        let mut sum_tx = 0.0_f64;
+        let mut sum_ty = 0.0_f64;
+        let mut total_w = 0.0_f64;
+        for (arc_win, seg) in arcs.windows(2).zip(clean.windows(2)) {
+            let overlap = arc_win[1].min(hi) - arc_win[0].max(lo);
+            if overlap > 0.0 {
+                let mid_p = f64::from(seg[0].pressure + seg[1].pressure) * 0.5;
+                let mid_tx = f64::from(seg[0].tilt_x + seg[1].tilt_x) * 0.5;
+                let mid_ty = f64::from(seg[0].tilt_y + seg[1].tilt_y) * 0.5;
+                sum_p += mid_p * overlap;
+                sum_tx += mid_tx * overlap;
+                sum_ty += mid_ty * overlap;
+                total_w += overlap;
+            }
+        }
+        (total_w > 1e-4).then(|| {
+            (
+                (sum_p / total_w) as f32,
+                (sum_tx / total_w) as f32,
+                (sum_ty / total_w) as f32,
+            )
+        })
+    };
+
+    let (raw_p, raw_tx, raw_ty) = if total_arc > 20.0 {
+        weighted_window_avg(total_arc * 0.10, total_arc * 0.90)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        if let [a, b] = clean.as_slice() {
+            if a.pressure < b.pressure * 0.5 || b.pressure < a.pressure * 0.5 {
+                let best = if b.pressure > a.pressure { *b } else { *a };
+                (best.pressure, best.tilt_x, best.tilt_y)
+            } else {
+                (
+                    (a.pressure + b.pressure) * 0.5,
+                    (a.tilt_x + b.tilt_x) * 0.5,
+                    (a.tilt_y + b.tilt_y) * 0.5,
+                )
+            }
+        } else {
+            weighted_window_avg(0.0, total_arc).unwrap_or_else(|| {
+                let best = clean
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| a.pressure.total_cmp(&b.pressure))
+                    .unwrap_or_default();
+                (best.pressure, best.tilt_x, best.tilt_y)
+            })
+        }
+    });
+
+    let clean_tilt = |v: f32| if v.is_finite() { v.clamp(-90.0, 90.0) } else { 0.0 };
+    let clean_pressure = if raw_p.is_finite() {
+        raw_p.clamp(0.02, 0.998)
+    } else {
+        0.55
+    };
+
+    StraightLineDynamics {
+        pressure: clean_pressure,
+        tilt_x: clean_tilt(raw_tx),
+        tilt_y: clean_tilt(raw_ty),
+        constant_mouse_pressure: false,
+        speed_px_per_ms: 0.6,
+    }
+}
+
+fn build_straight_line_endpoints(
+    raw_points: &[StrokeSample],
+    locked: Option<StraightLineDynamics>,
+) -> Option<[StrokeSample; 2]> {
+    if raw_points.len() < 2 {
+        return None;
+    }
+    let first = raw_points.first()?.sanitized();
+    let last = raw_points.last()?.sanitized();
+    let dyn_vals = locked.unwrap_or_else(|| extract_straight_line_dynamics(raw_points));
+    let mut start = first;
+    let mut end = last;
+    start.pressure = dyn_vals.pressure;
+    end.pressure = dyn_vals.pressure;
+    start.tilt_x = dyn_vals.tilt_x;
+    end.tilt_x = dyn_vals.tilt_x;
+    start.tilt_y = dyn_vals.tilt_y;
+    end.tilt_y = dyn_vals.tilt_y;
+    start.time_ms = first.time_ms;
+    if dyn_vals.constant_mouse_pressure {
+        let dist = first.point().distance(last.point());
+        let speed = dyn_vals.speed_px_per_ms.clamp(0.05, 3.0);
+        end.time_ms = first.time_ms + (dist / speed).max(1.0);
+    } else {
+        end.time_ms = last.time_ms.max(first.time_ms);
+    }
+    Some([start.sanitized(), end.sanitized()])
+}
+
+pub(crate) fn effective_recognized_shape_width(pen: &PenSettings, samples: &[StrokeSample]) -> f32 {
+    let clean = pen.sanitized();
+    if samples.is_empty() {
+        return clean.size.clamp(0.5, 64.0);
+    }
+    let nodes = evaluate_spine(&clean, samples);
+    if nodes.is_empty() {
+        return clean.size.clamp(0.5, 64.0);
+    }
+    let total_arc = nodes.last().map_or(0.0, |n| n.arc_length);
+    let weighted_diam = |lo: f64, hi: f64| -> Option<f32> {
+        let mut sum_d = 0.0_f64;
+        let mut sum_w = 0.0_f64;
+        for w in nodes.windows(2) {
+            let overlap = w[1].arc_length.min(hi) - w[0].arc_length.max(lo);
+            if overlap > 0.0 {
+                let mid_diam = f64::from(w[0].radius + w[1].radius);
+                sum_d += mid_diam * overlap;
+                sum_w += overlap;
+            }
+        }
+        (sum_w > 1e-4).then(|| (sum_d / sum_w) as f32)
+    };
+    let body_diam = if nodes.len() >= 2 && total_arc > 20.0 {
+        weighted_diam(total_arc * 0.10, total_arc * 0.90)
+    } else {
+        None
+    };
+    let drawn_diam = body_diam
+        .or_else(|| weighted_diam(0.0, total_arc))
+        .unwrap_or_else(|| {
+            let sum_r: f64 = nodes.iter().map(|n| f64::from(n.radius)).sum();
+            ((sum_r / nodes.len() as f64) * 2.0) as f32
+        });
+    let safe_diam = if drawn_diam.is_finite() {
+        drawn_diam
+    } else {
+        clean.size
+    };
+    clean.size.max(safe_diam).clamp(0.5, 64.0)
+}
+
+pub(crate) fn effective_recognized_shape_color(pen: &PenSettings) -> Color {
+    let clean = pen.sanitized();
+    let alpha = (clean.color.a * clean.opacity).clamp(0.05, 1.0);
+    clean.color.with_alpha(alpha)
 }
 
 #[cfg(test)]
@@ -2432,7 +2659,7 @@ mod tests {
         let mut s = Session::default();
         let initial_modified = s.doc.updated_at_ms;
         assert!(s.prefs.draw_and_hold_enabled);
-        assert_eq!(s.prefs.draw_and_hold_delay_ms, 720);
+        assert_eq!(s.prefs.draw_and_hold_delay_ms, 350);
 
         // Missing or invalid payloads must be rejected cleanly.
         assert!(s.execute("pen.setDrawAndHold", &serde_json::json!({})).is_err());
@@ -2471,10 +2698,219 @@ mod tests {
             .execute("pen.setDrawAndHold", &serde_json::json!({ "reset": true }))
             .unwrap();
         assert_eq!(reset["enabled"], true);
-        assert_eq!(reset["delay_ms"], 720);
+        assert_eq!(reset["delay_ms"], 350);
         assert!(s.prefs.draw_and_hold_enabled);
-        assert_eq!(s.prefs.draw_and_hold_delay_ms, 720);
+        assert_eq!(s.prefs.draw_and_hold_delay_ms, 350);
         assert_eq!(s.doc.updated_at_ms, initial_modified);
+    }
+
+    #[test]
+    fn draw_and_hold_straight_line_preserves_stylus_pressure_tilt_and_mouse_speed() {
+        // 1. Stylus stroke with light touchdown (0.04), firm body (0.85, tilt_x=35), light hold tail (0.03).
+        let mut s = Session::default();
+        s.execute("tool.select", &serde_json::json!({ "tool": "BrushPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({ "kind": "BrushPen", "size": 12.0 }),
+        )
+        .unwrap();
+        let make_sample = |x: f64, y: f64, pressure: f32, tilt_x: f32, time_ms: f64| StrokeSample {
+            x,
+            y,
+            pressure,
+            tilt_x,
+            tilt_y: 0.0,
+            rotation: 0.0,
+            time_ms,
+        };
+        s.begin_live_stroke(make_sample(100.0, 200.0, 0.04, 10.0, 0.0));
+        for i in 1..=9 {
+            s.update_live_stroke(make_sample(
+                100.0 + f64::from(i) * 30.0,
+                200.0 + (f64::from(i) * 0.4).sin() * 2.0,
+                0.85,
+                35.0,
+                f64::from(i) * 16.0,
+            ));
+        }
+        s.update_live_stroke(make_sample(400.0, 200.0, 0.03, 10.0, 420.0));
+
+        assert!(s.lock_live_stroke_straight());
+        {
+            let live = s.live_stroke.as_ref().expect("live straight preview");
+            let avg_p: f32 = live
+                .smoothed_preview
+                .iter()
+                .map(|p| p.pressure)
+                .sum::<f32>()
+                / live.smoothed_preview.len() as f32;
+            assert!(
+                avg_p >= 0.78,
+                "live straight preview pressure should reflect body (expected >= 0.78, got {avg_p})"
+            );
+            assert!(live.smoothed_preview[0].tilt_x > 25.0);
+        }
+
+        // Subsequent slight drag before release (with low tail pressure) must keep locked dynamics.
+        s.update_live_stroke(make_sample(415.0, 205.0, 0.02, 5.0, 480.0));
+        let finished = s.finish_live_stroke_with_shape();
+        assert!(matches!(finished, Some(FinishedLiveDraw::Stroke(_))));
+        assert_eq!(s.doc.strokes.len(), 1);
+        let committed = &s.doc.strokes[0];
+        assert!((committed.pen.size - 12.0).abs() < 1e-4);
+        assert!(
+            committed.smoothed_points.iter().all(|pt| pt.pressure >= 0.78),
+            "committed straight line pressure collapsed: {:?}",
+            committed.smoothed_points
+        );
+        let nodes = evaluate_spine(&committed.pen, &committed.smoothed_points);
+        let avg_radius =
+            nodes.iter().map(|n| n.radius).sum::<f32>() / nodes.len().max(1) as f32;
+        assert!(
+            avg_radius > 4.5,
+            "straightened stylus BrushPen stroke should stay thick, got radius {avg_radius}"
+        );
+
+        // 2. Full-pressure (1.0) stylus line with tilt must not be misclassified as mouse input.
+        let mut s_full = Session::default();
+        s_full
+            .execute("tool.select", &serde_json::json!({ "tool": "Pencil" }))
+            .unwrap();
+        s_full
+            .execute(
+                "pen.setSettings",
+                &serde_json::json!({ "kind": "Pencil", "size": 6.0 }),
+            )
+            .unwrap();
+        s_full.begin_live_stroke(make_sample(100.0, 100.0, 1.0, 48.0, 0.0));
+        s_full.update_live_stroke(make_sample(250.0, 100.0, 0.999, 48.0, 40.0));
+        s_full.update_live_stroke(make_sample(400.0, 100.0, 0.95, 48.0, 90.0));
+        assert!(s_full.lock_live_stroke_straight());
+        let _ = s_full.finish_live_stroke_with_shape();
+        let p_pts = &s_full.doc.strokes[0].smoothed_points;
+        assert!(p_pts.iter().any(|pt| (pt.pressure - 1.0).abs() >= 1e-3));
+        assert!(p_pts.iter().all(|pt| pt.tilt_x > 40.0));
+
+        // 3. Moderate-speed mouse stroke with FountainPen holds -> must preserve drawn speed instead of collapsing to 3.0 px/ms.
+        let mut s_mouse = Session::default();
+        s_mouse
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        s_mouse
+            .execute(
+                "pen.setSettings",
+                &serde_json::json!({ "kind": "FountainPen", "size": 10.0 }),
+            )
+            .unwrap();
+        s_mouse.begin_live_stroke(make_sample(100.0, 300.0, 1.0, 0.0, 0.0));
+        for i in 1..=10 {
+            s_mouse.update_live_stroke(make_sample(
+                100.0 + f64::from(i) * 30.0,
+                300.0,
+                1.0,
+                0.0,
+                f64::from(i) * 50.0,
+            ));
+        }
+        // Motionless hold for 400 ms before lock.
+        s_mouse.update_live_stroke(make_sample(400.3, 300.0, 1.0, 0.0, 900.0));
+        assert!(s_mouse.lock_live_stroke_straight());
+        let _ = s_mouse.finish_live_stroke_with_shape();
+        let m_stroke = &s_mouse.doc.strokes[0];
+        let m_nodes = evaluate_spine(&m_stroke.pen, &m_stroke.smoothed_points);
+        assert!(
+            m_nodes[0].radius > 4.25,
+            "mouse 0.6 px/ms straight line should keep thick FountainPen radius (>4.25), got {}",
+            m_nodes[0].radius
+        );
+    }
+
+    #[test]
+    fn draw_and_hold_recognized_shape_preserves_pen_thickness_tilt_and_opacity() {
+        let circle_samples = |cx: f64, cy: f64, r: f64, pressure: f32, tilt_x: f32| -> Vec<StrokeSample> {
+            (0..=40)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * (i as f64 / 40.0);
+                    StrokeSample {
+                        x: cx + r * a.cos(),
+                        y: cy + r * a.sin(),
+                        pressure,
+                        tilt_x,
+                        tilt_y: 0.0,
+                        rotation: 0.0,
+                        time_ms: i as f64 * 10.0,
+                    }
+                })
+                .collect()
+        };
+
+        // 1. Thick FountainPen (14.0 pt) with medium stylus pressure keeps full 14.0 shape width.
+        let mut s = Session::default();
+        s.execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({ "kind": "FountainPen", "size": 14.0 }),
+        )
+        .unwrap();
+        let pts = circle_samples(260.0, 260.0, 70.0, 0.45, 0.0);
+        s.begin_live_stroke(pts[0]);
+        for &p in &pts[1..] {
+            s.update_live_stroke(p);
+        }
+        assert!(s.lock_live_stroke_recognized_shape());
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Shape { .. })
+        ));
+        assert!((s.doc.shapes[0].width - 14.0).abs() < 1e-4);
+
+        // 2. Tilted BrushPen boosts drawn diameter beyond pen.size -> recognized shape preserves boosted width.
+        s.execute("tool.select", &serde_json::json!({ "tool": "BrushPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({ "kind": "BrushPen", "size": 12.0 }),
+        )
+        .unwrap();
+        let tilted_pts = circle_samples(420.0, 260.0, 70.0, 0.95, 55.0);
+        s.begin_live_stroke(tilted_pts[0]);
+        for &p in &tilted_pts[1..] {
+            s.update_live_stroke(p);
+        }
+        assert!(s.lock_live_stroke_recognized_shape());
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Shape { .. })
+        ));
+        assert!(
+            s.doc.shapes[1].width > 12.0,
+            "tilted BrushPen shape should preserve boosted width > 12.0, got {}",
+            s.doc.shapes[1].width
+        );
+
+        // 3. Highlighter keeps size AND pen opacity in recognized shape color.
+        s.execute("tool.select", &serde_json::json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let hl_pts = circle_samples(260.0, 440.0, 70.0, 1.0, 0.0);
+        s.begin_live_stroke(hl_pts[0]);
+        for &p in &hl_pts[1..] {
+            s.update_live_stroke(p);
+        }
+        assert!(s.lock_live_stroke_recognized_shape());
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Shape { .. })
+        ));
+        let hl_shape = &s.doc.shapes[2];
+        assert!((hl_shape.width - s.pen(PenKind::Highlighter).size).abs() < 1e-4);
+        assert!(
+            (hl_shape.color.a - s.pen(PenKind::Highlighter).opacity).abs() < 0.02,
+            "expected highlighter opacity {}, got {}",
+            s.pen(PenKind::Highlighter).opacity,
+            hl_shape.color.a
+        );
     }
 
     #[test]
@@ -2521,6 +2957,134 @@ mod tests {
         assert_eq!(reset["snap_to_alignment_guides"], false);
         assert!(!s.prefs.snap_to_grid);
         assert!(!s.prefs.snap_to_alignment_guides);
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+    }
+
+    #[test]
+    fn preset_save_apply_rename_delete_preserves_doc_timestamp_and_merges_in_sync() {
+        let mut s = Session::default();
+        let initial_modified = s.doc.updated_at_ms;
+
+        // 1. Configure active BrushPen with custom color, thickness, and 75% smoothing.
+        s.execute("tool.select", &serde_json::json!({ "tool": "BrushPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "color_hex": "#DC2626",
+                "size": 8.0,
+            }),
+        )
+        .unwrap();
+        s.execute(
+            "pen.setSmoothing",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "preset": "ArithmeticBuffer10",
+                "stabilizer_strength": 0.75,
+            }),
+        )
+        .unwrap();
+
+        // Save omitting `settings` -> captures active pen settings cleanly without touching doc timestamp.
+        let saved = s
+            .execute(
+                "preset.save",
+                &serde_json::json!({
+                    "name": "Red Calligraphic Brush",
+                    "include_color": true,
+                }),
+            )
+            .unwrap();
+        let preset_id = saved["id"].as_str().unwrap().to_string();
+        assert_eq!(s.prefs.custom_presets.len(), 1);
+        assert_eq!(s.prefs.custom_presets[0].name, "Red Calligraphic Brush");
+        assert_eq!(s.prefs.custom_presets[0].settings.kind, PenKind::BrushPen);
+        assert!((s.prefs.custom_presets[0].settings.size - 8.0).abs() < 1e-4);
+        assert_eq!(
+            s.prefs.custom_presets[0].settings.color.to_hex(),
+            "#DC2626"
+        );
+        assert!(
+            (s.prefs.custom_presets[0]
+                .settings
+                .smoothing
+                .effective_strength()
+                - 0.75)
+                .abs()
+                < 0.02
+        );
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+
+        // 2. Switch tool & modify BrushPen -> applying preset restores tool, color, size, and smoothing.
+        s.execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "color_hex": "#1D4ED8",
+                "size": 2.2,
+            }),
+        )
+        .unwrap();
+        s.execute(
+            "pen.setSmoothing",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "preset": "ArithmeticBuffer10",
+                "stabilizer_strength": 0.0,
+            }),
+        )
+        .unwrap();
+        s.execute(
+            "preset.applyCustom",
+            &serde_json::json!({ "id": preset_id }),
+        )
+        .unwrap();
+        assert_eq!(s.active_tool, ToolKind::Pen(PenKind::BrushPen));
+        assert_eq!(s.active_pen().color.to_hex(), "#DC2626");
+        assert!((s.active_pen().size - 8.0).abs() < 1e-4);
+        assert!((s.active_pen().smoothing.effective_strength() - 0.75).abs() < 0.02);
+        assert!((s.prefs.pen_sizes[PenKind::BrushPen.index()] - 8.0).abs() < 1e-4);
+        assert!(
+            (s.prefs.pen_smoothings[PenKind::BrushPen.index()].effective_strength() - 0.75).abs()
+                < 0.02
+        );
+
+        // 3. Rename & toggle include_color omitting `settings` -> preserves saved tool settings.
+        s.execute(
+            "preset.save",
+            &serde_json::json!({
+                "id": preset_id,
+                "name": "Dynamic Brush",
+                "include_color": false,
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.prefs.custom_presets.len(), 1);
+        assert_eq!(s.prefs.custom_presets[0].name, "Dynamic Brush");
+        assert!(!s.prefs.custom_presets[0].include_color);
+        assert_eq!(s.prefs.custom_presets[0].settings.kind, PenKind::BrushPen);
+        assert!((s.prefs.custom_presets[0].settings.size - 8.0).abs() < 1e-4);
+
+        // 4. Sync merge merges union and updates matching ids when overwrite_appearance is true.
+        let mut target = UserStudioConfig::default();
+        let mut incoming = s.prefs.clone();
+        crate::sync_state::merge_studio_prefs(&mut target, incoming.clone(), false);
+        assert_eq!(target.custom_presets.len(), 1);
+        assert_eq!(target.custom_presets[0].name, "Dynamic Brush");
+
+        incoming.custom_presets[0].name = "Synced Rename".to_string();
+        crate::sync_state::merge_studio_prefs(&mut target, incoming, true);
+        assert_eq!(target.custom_presets.len(), 1);
+        assert_eq!(target.custom_presets[0].name, "Synced Rename");
+
+        // 5. Delete preset cleanly without bumping doc timestamp.
+        s.execute("preset.delete", &serde_json::json!({ "id": preset_id }))
+            .unwrap();
+        assert!(s.prefs.custom_presets.is_empty());
         assert_eq!(s.doc.updated_at_ms, initial_modified);
     }
 

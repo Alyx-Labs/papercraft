@@ -111,6 +111,7 @@ pub enum Icon {
     LockOpen,
     PageLock,
     PageLockOpen,
+    Cut,
 }
 
 /// Load the local outline SVG assigned to a semantic icon.
@@ -216,6 +217,7 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::LockOpen => include_str!("../assets/icons/lucide/lock-open.svg"),
         Icon::PageLock => include_str!("../assets/icons/lucide/page-lock.svg"),
         Icon::PageLockOpen => include_str!("../assets/icons/lucide/page-lock-open.svg"),
+        Icon::Cut => include_str!("../assets/icons/lucide/scissors.svg"),
     }
 }
 
@@ -1813,6 +1815,7 @@ mod tests {
             (Icon::LockOpen, "LockOpen"),
             (Icon::PageLock, "PageLock"),
             (Icon::PageLockOpen, "PageLockOpen"),
+            (Icon::Cut, "Cut"),
         ]
     }
 

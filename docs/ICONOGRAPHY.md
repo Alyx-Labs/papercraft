@@ -47,4 +47,5 @@ Additional Lucide `1.72.0` outline assets for writing tools, shape styling, sele
 - `lock-open.svg` (`Icon::LockOpen`) — server access open-lock indicator
 - `page-lock.svg` (`Icon::PageLock`) — Read-Only mode locked page indicator in the editor toolbar (custom Lucide-style sheet with closed padlock)
 - `page-lock-open.svg` (`Icon::PageLockOpen`) — Read-Only mode unlocked page indicator in the editor toolbar (custom Lucide-style sheet with open padlock)
+- `scissors.svg` (`Icon::Cut`) — cut selected objects in the floating selection popup (shared with `Icon::StrokeEraser`)
 

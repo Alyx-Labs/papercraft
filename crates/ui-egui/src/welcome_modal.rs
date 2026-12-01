@@ -1,4 +1,4 @@
-//! Per-release Welcome Banner modal shown on first launch and each new release.
+//! First-use Welcome Banner modal shown once per user unless reactivated by notice revision.
 
 use egui::emath::GuiRounding as _;
 use egui::{

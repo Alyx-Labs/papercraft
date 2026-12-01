@@ -37,6 +37,7 @@ pub enum ActiveModal {
     WelcomeBanner,
     FirstNotebookDataNotice,
     InfiniteTheme,
+    SaveSticker,
 }
 
 struct DialogSpec {
@@ -93,6 +94,7 @@ impl ActiveModal {
             Self::WelcomeBanner => 18,
             Self::FirstNotebookDataNotice => 19,
             Self::InfiniteTheme => 22,
+            Self::SaveSticker => 23,
         }
     }
 
@@ -243,6 +245,13 @@ impl ActiveModal {
                 title: "Color your studio with Infinite",
                 subtitle: "How the hue & saturation matrix adapts your UI:",
                 width: 700.0,
+                min_body_height: 0.0,
+            },
+            Self::SaveSticker => DialogSpec {
+                icon: Icon::Sticker,
+                title: "Save as Sticker",
+                subtitle: "Name this selection to save it as a reusable sticker in My Stickers.",
+                width: 440.0,
                 min_body_height: 0.0,
             },
         }
@@ -428,6 +437,9 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             app.view.motion.auth_flow.sync(0, 0);
             app.view.motion.account_banner.reset();
         }
+        ActiveModal::SaveSticker => {
+            crate::sticker_modal::prepare_draft_from_selection(app);
+        }
         ActiveModal::TransferPages => {
             if app.view.transfer_pages_list.is_empty()
                 && app.view.transfer_merge_whole_notebook.is_none()
@@ -506,6 +518,11 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.export_page_scope = crate::ExportPageScope::AllPages;
     app.view.export_page_range_draft.clear();
     app.view.export_feedback = None;
+    app.view.save_sticker_targets.clear();
+    app.view.save_sticker_preview = None;
+    app.view.save_sticker_focus_pending = false;
+    app.view.save_sticker_error = None;
+    app.view.element_name_draft.clear();
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -775,6 +792,14 @@ fn show_inner_with_motion(
             motion.backdrop_eased,
             motion.interactive,
         ),
+        ActiveModal::SaveSticker => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::sticker_modal::render_body,
+            crate::sticker_modal::render_footer,
+        ),
     }
 }
 
@@ -819,7 +844,8 @@ fn modal_steps(active: ActiveModal) -> Option<&'static [ModalStepSpec]> {
         | ActiveModal::KeyboardShortcuts
         | ActiveModal::WelcomeBanner
         | ActiveModal::FirstNotebookDataNotice
-        | ActiveModal::InfiniteTheme => None,
+        | ActiveModal::InfiniteTheme
+        | ActiveModal::SaveSticker => None,
     }
 }
 
@@ -2607,6 +2633,7 @@ mod tests {
             ActiveModal::WelcomeBanner,
             ActiveModal::FirstNotebookDataNotice,
             ActiveModal::InfiniteTheme,
+            ActiveModal::SaveSticker,
         ];
         for (vp_name, vp, ppp) in viewports {
             for modal in modals {

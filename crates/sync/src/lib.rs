@@ -30,11 +30,13 @@ pub use store::{
     write_bytes_atomic,
 };
 pub use types::{
-    ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspaceTarget, EntitySyncStatus, FolderSyncMeta,
-    GLOBAL_SYNC_FILE, GlobalSyncState, LocalNotebookSnapshot, LocalProfile, NotebookSyncMeta,
+    ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspaceTarget, EntitySyncStatus,
+    FIRST_NOTEBOOK_DATA_NOTICE_REVISION, FolderSyncMeta, GLOBAL_SYNC_FILE, GlobalSyncState,
+    INFINITE_THEME_NOTICE_REVISION, LocalNotebookSnapshot, LocalProfile, NotebookSyncMeta,
     NotebookTombstone, OwnerId, PROFILES_DIR, RememberedServerAccount, RemoteNotebookUpdate,
     SYNC_MANIFEST_FILE, SyncBatch, SyncConnectionState, SyncCycleOutcome, SyncError, SyncManifest,
-    SyncStatusSummary, merge_release_version, sanitize_release_version,
+    SyncStatusSummary, WELCOME_BANNER_NOTICE_REVISION, effective_notice_revision,
+    merge_release_version, sanitize_release_version,
 };
 
 #[cfg(test)]
@@ -302,5 +304,36 @@ mod tests {
             merge_release_version(None, Some("0.7.4")),
             Some("0.7.4".to_string())
         );
+    }
+
+    #[test]
+    fn onboarding_notice_sanitize_and_merge_migrate_legacy_seen_and_keep_highest_revision() {
+        let mut legacy = GlobalSyncState::with_defaults("Desk".to_string());
+        legacy.welcome_banner_seen = true;
+        legacy.welcome_banner_seen_version = Some("0.8.3".to_string());
+        legacy.first_notebook_data_notice_seen = true;
+        legacy.infinite_theme_notice_seen_version = Some("   ".to_string());
+        legacy.sanitize_release_notices();
+
+        assert_eq!(legacy.welcome_banner_seen_revision, 1);
+        assert_eq!(legacy.first_notebook_data_notice_seen_revision, 1);
+        assert!(!legacy.infinite_theme_notice_seen);
+        assert_eq!(legacy.infinite_theme_notice_seen_version, None);
+        assert_eq!(legacy.infinite_theme_notice_seen_revision, 0);
+
+        let mut peer = GlobalSyncState::with_defaults("Web".to_string());
+        peer.welcome_banner_seen = true;
+        peer.welcome_banner_seen_version = Some("0.9.0".to_string());
+        peer.welcome_banner_seen_revision = 2;
+        peer.infinite_theme_notice_seen = true;
+        peer.infinite_theme_notice_seen_version = Some("0.8.4".to_string());
+        peer.infinite_theme_notice_seen_revision = 1;
+
+        legacy.merge_release_notices_from(&peer);
+        assert_eq!(legacy.welcome_banner_seen_revision, 2);
+        assert_eq!(legacy.welcome_banner_seen_version.as_deref(), Some("0.9.0"));
+        assert_eq!(legacy.first_notebook_data_notice_seen_revision, 1);
+        assert!(legacy.infinite_theme_notice_seen);
+        assert_eq!(legacy.infinite_theme_notice_seen_revision, 1);
     }
 }

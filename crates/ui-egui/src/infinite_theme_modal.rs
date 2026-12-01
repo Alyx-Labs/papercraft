@@ -1,6 +1,7 @@
 //! Two-tone illustrated modal explaining PaperCraft's Infinite theme hue & saturation matrix.
 
 use egui::Color32;
+use papercraft_doc::UiTheme;
 
 use crate::icons::Icon;
 use crate::modal::{ActiveModal, ModalMetrics};
@@ -71,7 +72,7 @@ fn dismiss_notice(app: &mut PaperCraftApp) {
     app.flush_web_storage(true);
 }
 
-/// Opens the Infinite theme modal automatically when entering a notebook if unseen in this release.
+/// Opens the Infinite theme modal automatically when entering a notebook if not yet seen.
 pub(crate) fn maybe_open_release_notice(app: &mut PaperCraftApp) {
     if app.view.active_modal.is_none()
         && app.view.screen == crate::AppScreen::Editor
@@ -81,13 +82,23 @@ pub(crate) fn maybe_open_release_notice(app: &mut PaperCraftApp) {
     }
 }
 
-/// Enables Infinite theme if needed, marks the release notice seen, opens the Appearance sidebar, and closes.
+/// Switches to Light theme (when previewing/enabling), enables Infinite theme if needed,
+/// marks the notice seen, opens the Appearance sidebar, and closes.
 pub(crate) fn activate_and_close(app: &mut PaperCraftApp) {
-    if !app.session.prefs.infinite_theme.enabled {
-        let _ = app.session.execute(
-            "theme.set",
-            &serde_json::json!({ "infinite_enabled": true }),
-        );
+    let needs_infinite = !app.session.prefs.infinite_theme.enabled;
+    let switch_to_light = (needs_infinite || app.session.should_show_infinite_theme_notice())
+        && app.session.prefs.theme != UiTheme::Light;
+    if needs_infinite || switch_to_light {
+        let mut payload = serde_json::Map::new();
+        if switch_to_light {
+            payload.insert("theme".to_string(), serde_json::json!("Light"));
+        }
+        if needs_infinite {
+            payload.insert("infinite_enabled".to_string(), serde_json::json!(true));
+        }
+        let _ = app
+            .session
+            .execute("theme.set", &serde_json::Value::Object(payload));
     }
     dismiss_notice(app);
     app.view.inspector_open = true;
@@ -121,6 +132,8 @@ pub(crate) fn show(
         show_illustrated_modal(app, ui, &spec, eased, backdrop_eased, interactive);
     if interactive && action.is_some() {
         activate_and_close(app);
+        crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
+        ui.ctx().request_repaint();
     }
     metrics
 }
@@ -361,17 +374,22 @@ mod tests {
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.prefs.infinite_theme.enabled);
 
-        // Re-open and click CTA -> enables Infinite theme, keeps Appearance open, closes modal.
+        // Re-open and click CTA -> switches to Light, enables Infinite theme, keeps Appearance open, closes modal.
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
         let cta_rect =
             settle_and_assert_layout(&ctx, &mut app, viewport, &mut time, "Enable Infinite Theme");
         click_pos(&ctx, &mut app, viewport, &mut time, cta_rect.center());
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(app.session.prefs.infinite_theme.enabled);
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_eq!(app.view.active_modal, None);
 
-        // When already enabled, CTA reflects customization and Close X dismisses cleanly.
+        // When already enabled and switched back to Dark manually, Close X preserves Dark and dismisses cleanly.
+        app.session
+            .execute("theme.set", &serde_json::json!({ "theme": "Dark" }))
+            .unwrap();
         crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
         let _ = settle_and_assert_layout(
             &ctx,
@@ -398,6 +416,7 @@ mod tests {
         out.drop_without_applying_deltas();
         click_pos(&ctx, &mut app, viewport, &mut time, close_center);
         assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         assert!(app.session.prefs.infinite_theme.enabled);
     }
 
@@ -473,56 +492,31 @@ mod tests {
         assert!(sidebar_text.contains("Saturation"));
     }
 
-    fn verify_infinite_theme_reappears_after_upgrade(dir: &std::path::Path, viewport: Vec2) {
+    fn verify_infinite_theme_stays_hidden_across_normal_updates(dir: &std::path::Path) {
         let mut upgraded = papercraft_sync::load_global_state(dir);
+        upgraded.infinite_theme_notice_seen = true;
         upgraded.infinite_theme_notice_seen_version = Some("0.7.3".to_string());
+        upgraded.infinite_theme_notice_seen_revision = 0;
         papercraft_sync::save_global_state(dir, &upgraded).unwrap();
 
         let upgraded_session = Session::open_desktop_library(dir.to_path_buf());
         let mut upgraded_app =
             PaperCraftApp::new(upgraded_session, crate::PlatformHooks::default());
-        upgraded_app
-            .session
-            .execute(
-                "theme.set",
-                &serde_json::json!({ "infinite_enabled": false }),
-            )
-            .unwrap();
-        assert_eq!(upgraded_app.view.active_modal, None);
-
-        // Also verify show_ui triggers it cleanly after transitioning into Editor (e.g. post-wizard).
-        upgraded_app.view.screen = crate::AppScreen::Editor;
-        upgraded_app.view.motion.screen =
-            crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
-        let upgrade_ctx = egui::Context::default();
-        let mut upgrade_time = 0.0_f64;
-        let cta_rect = settle_and_assert_layout(
-            &upgrade_ctx,
-            &mut upgraded_app,
-            viewport,
-            &mut upgrade_time,
-            "Enable Infinite Theme",
-        );
-        assert_eq!(
-            upgraded_app.view.active_modal,
-            Some(ActiveModal::InfiniteTheme)
-        );
-        click_pos(
-            &upgrade_ctx,
-            &mut upgraded_app,
-            viewport,
-            &mut upgrade_time,
-            cta_rect.center(),
-        );
-        assert_eq!(upgraded_app.view.active_modal, None);
         assert!(!upgraded_app.session.should_show_infinite_theme_notice());
-        assert!(upgraded_app.session.prefs.infinite_theme.enabled);
-        assert!(upgraded_app.view.inspector_open);
-        assert_eq!(upgraded_app.view.settings_tab, SettingsTab::Appearance);
+        assert!(
+            upgraded_app
+                .session
+                .should_show_infinite_theme_notice_for_revision(
+                    papercraft_sync::INFINITE_THEME_NOTICE_REVISION + 1
+                )
+        );
+        crate::open_notebook_in_editor(&mut upgraded_app, 0);
+        assert_eq!(upgraded_app.view.screen, crate::AppScreen::Editor);
+        assert_eq!(upgraded_app.view.active_modal, None);
     }
 
     #[test]
-    fn infinite_theme_modal_appears_on_notebook_open_once_per_release() {
+    fn infinite_theme_modal_appears_once_per_user_and_switches_to_light_on_activate() {
         let dir = std::env::temp_dir().join(format!(
             "papercraft_infinite_release_ui_{}_{}",
             std::process::id(),
@@ -537,9 +531,11 @@ mod tests {
         }
         let _guard = Guard(dir.clone());
 
-        // 1. First install: opening a notebook opens InfiniteTheme automatically once dismissed.
+        // 1. First install: defaults to Dark; opening a notebook opens InfiniteTheme automatically.
         let session = Session::open_desktop_library(dir.clone());
         let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert!(!app.session.prefs.infinite_theme.enabled);
         dismiss_startup_onboarding(&mut app);
         assert!(app.session.should_show_infinite_theme_notice());
         app.session
@@ -559,7 +555,7 @@ mod tests {
         let _ =
             settle_and_assert_layout(&ctx, &mut app, viewport, &mut time, "Enable Infinite Theme");
 
-        // During first release display, outside clicks and Escape do not skip the modal.
+        // During first display, outside clicks and Escape do not skip the modal.
         click_pos(&ctx, &mut app, viewport, &mut time, pos2(16.0, 16.0));
         assert_eq!(app.view.active_modal, Some(ActiveModal::InfiniteTheme));
         press_escape(&ctx, &mut app, viewport, &mut time);
@@ -570,12 +566,13 @@ mod tests {
         click_pos(&ctx, &mut app, viewport, &mut time, close_center);
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.should_show_infinite_theme_notice());
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(app.session.prefs.infinite_theme.enabled);
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_appearance_sliders_visible(&ctx, &mut app, viewport, &mut time);
 
-        // 2. Reopening within the same release does not show InfiniteTheme when opening a notebook.
+        // 2. Reopening does not show InfiniteTheme again when opening a notebook.
         let same_session = Session::open_desktop_library(dir.clone());
         let mut same_app = PaperCraftApp::new(same_session, crate::PlatformHooks::default());
         assert_eq!(same_app.view.active_modal, None);
@@ -584,7 +581,49 @@ mod tests {
         assert_eq!(same_app.view.active_modal, None);
         assert!(!same_app.view.inspector_open);
 
-        // 3. After upgrading to a newer release version, opening a notebook shows it again.
-        verify_infinite_theme_reappears_after_upgrade(&dir, viewport);
+        // 3. Updating from a prior release does not re-show InfiniteTheme unless revision is bumped.
+        verify_infinite_theme_stays_hidden_across_normal_updates(&dir);
+    }
+
+    #[test]
+    fn infinite_theme_modal_auto_opens_in_editor_and_cta_switches_to_light() {
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_infinite_cta_light_{}_{}",
+            std::process::id(),
+            papercraft_sync_protocol::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        struct Guard(std::path::PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(dir.clone());
+
+        let session = Session::open_desktop_library(dir);
+        let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert!(!app.session.prefs.infinite_theme.enabled);
+        dismiss_startup_onboarding(&mut app);
+
+        // Transitioning into Editor triggers InfiniteTheme via show_ui when unseen.
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let cta_rect =
+            settle_and_assert_layout(&ctx, &mut app, viewport, &mut time, "Enable Infinite Theme");
+        assert_eq!(app.view.active_modal, Some(ActiveModal::InfiniteTheme));
+
+        click_pos(&ctx, &mut app, viewport, &mut time, cta_rect.center());
+        assert_eq!(app.view.active_modal, None);
+        assert!(!app.session.should_show_infinite_theme_notice());
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
+        assert!(app.session.prefs.infinite_theme.enabled);
+        assert!(app.view.inspector_open);
+        assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
+        assert_appearance_sliders_visible(&ctx, &mut app, viewport, &mut time);
     }
 }

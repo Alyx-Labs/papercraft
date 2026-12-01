@@ -29,8 +29,10 @@ pub mod page_format_picker;
 pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_drawer;
+pub(crate) mod selection_popup;
 pub mod shortcuts_modal;
 pub(crate) mod snap;
+pub mod sticker_modal;
 pub mod stylus;
 pub mod sync_worker;
 pub mod tab_strip;
@@ -461,11 +463,24 @@ pub struct ViewState {
     pub smoothing_popover_anchor: Option<egui::Rect>,
     pub snap_popover_open: bool,
     pub snap_popover_anchor: Option<egui::Rect>,
+    pub presets_popover_open: bool,
+    pub presets_popover_anchor: Option<egui::Rect>,
+    pub preset_editor_open: bool,
+    pub preset_editing_id: Option<String>,
+    pub preset_name_draft: String,
+    pub preset_include_color_draft: bool,
+    pub preset_capture_active_draft: bool,
     pub active_snap_guides: snap::ActiveSnapGuides,
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
     pub stickers_tab: StickersTab,
     pub modal_open_seq: u64,
     pub element_name_draft: String,
+    pub(crate) last_selection_anchor: Option<selection_popup::SelectionAnchorGeometry>,
+    pub(crate) selection_popup: selection_popup::SelectionPopupState,
+    pub(crate) save_sticker_targets: Vec<SelectedObject>,
+    pub(crate) save_sticker_preview: Option<papercraft_doc::SavedElement>,
+    pub(crate) save_sticker_focus_pending: bool,
+    pub(crate) save_sticker_error: Option<String>,
     pub text_alignment_draft: papercraft_doc::TextAlignment,
     pub text_spans_draft: Vec<papercraft_doc::TextSpan>,
     pub text_prev_draft: String,
@@ -649,11 +664,24 @@ impl Default for ViewState {
             smoothing_popover_anchor: None,
             snap_popover_open: false,
             snap_popover_anchor: None,
+            presets_popover_open: false,
+            presets_popover_anchor: None,
+            preset_editor_open: false,
+            preset_editing_id: None,
+            preset_name_draft: String::new(),
+            preset_include_color_draft: true,
+            preset_capture_active_draft: true,
             active_snap_guides: snap::ActiveSnapGuides::default(),
             shape_snap_targets: None,
             stickers_tab: StickersTab::Starter,
             modal_open_seq: 0,
             element_name_draft: String::new(),
+            last_selection_anchor: None,
+            selection_popup: selection_popup::SelectionPopupState::default(),
+            save_sticker_targets: Vec::new(),
+            save_sticker_preview: None,
+            save_sticker_focus_pending: false,
+            save_sticker_error: None,
             text_alignment_draft: papercraft_doc::TextAlignment::Left,
             text_spans_draft: Vec::new(),
             text_prev_draft: String::new(),
@@ -675,6 +703,8 @@ impl ViewState {
         self.selected_object = None;
         self.selected_objects.clear();
         self.selection_drag = None;
+        self.last_selection_anchor = None;
+        self.selection_popup.reset();
         self.active_snap_guides.clear();
     }
 
@@ -684,6 +714,12 @@ impl ViewState {
         self.shape_drag_touch_id = None;
         self.shape_snap_targets = None;
         self.active_snap_guides.clear();
+    }
+
+    pub fn close_presets_popover(&mut self) {
+        self.presets_popover_open = false;
+        self.preset_editor_open = false;
+        self.preset_editing_id = None;
     }
 }
 
@@ -2781,6 +2817,7 @@ impl PaperCraftApp {
                     self.view.shape_insert_mode = false;
                     self.view.clear_shape_drag();
                     self.view.snap_popover_open = false;
+                    self.view.close_presets_popover();
                     let _ = self
                         .session
                         .execute("tool.select", &json!({ "tool": tool }));
@@ -3107,13 +3144,16 @@ impl PaperCraftApp {
                 pages_sidebar::show(self, ui);
                 inspector::show(self, ui);
                 let canvas_rect = ui.available_rect_before_wrap();
-                toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
+                let top_tray_rect =
+                    toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
                 shortcuts_modal::show_trigger_button(self, ui, canvas_rect, &tokens);
                 canvas::show(self, ui);
+                selection_popup::show(self, ui, canvas_rect, top_tray_rect);
                 color_picker::show_popover(self, ui);
                 toolbar::show_elements_popover(self, ui);
                 toolbar::show_smoothing_popover(self, ui);
                 toolbar::show_snap_popover(self, ui);
+                toolbar::show_presets_popover(self, ui);
             }
         }
         if self.view.motion.screen.rendered != self.view.screen
@@ -3239,6 +3279,7 @@ impl PaperCraftApp {
         self.view.shape_insert_mode = false;
         self.view.clear_shape_drag();
         self.view.snap_popover_open = false;
+        self.view.close_presets_popover();
         self.view.ruler_drag_mode = None;
         self.view.ruler_drag_touch_id = None;
         self.view.ruler_drag_anchor = None;
@@ -3680,6 +3721,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.snap_popover_open = false;
+    app.view.close_presets_popover();
     app.view.ruler_active = false;
     app.view.ruler_initialized = false;
     app.view.ruler_depth = 0.0;
@@ -3736,6 +3778,7 @@ pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.snap_popover_open = false;
+    app.view.close_presets_popover();
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -4356,6 +4399,7 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
     app.view.snap_popover_open = false;
+    app.view.close_presets_popover();
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;

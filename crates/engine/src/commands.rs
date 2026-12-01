@@ -524,17 +524,17 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "profile.dismissWelcomeBanner",
         label: "Dismiss Welcome Banner",
-        description: "Mark the release welcome banner as seen for the active build version",
+        description: "Mark the welcome banner as seen for its active onboarding revision",
     },
     CommandSpec {
         id: "profile.dismissFirstNotebookDataNotice",
         label: "Dismiss First-Notebook Data Notice",
-        description: "Mark the first-notebook data & privacy notice as seen for the active build version",
+        description: "Mark the first-notebook data & privacy notice as seen for its active onboarding revision",
     },
     CommandSpec {
         id: "profile.dismissInfiniteThemeNotice",
         label: "Dismiss Infinite Theme Notice",
-        description: "Mark the Infinite theme notice as seen for the active build version",
+        description: "Mark the Infinite theme presentation notice as seen for its active onboarding revision",
     },
     CommandSpec {
         id: "profile.create",
@@ -937,7 +937,8 @@ struct SaveCustomPresetParams {
     id: Option<String>,
     name: String,
     description: Option<String>,
-    settings: PenSettings,
+    #[serde(default)]
+    settings: Option<PenSettings>,
     include_color: Option<bool>,
     apply_now: Option<bool>,
 }
@@ -1434,6 +1435,9 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "library.folder.setColor"
                     | "library.tag.setColor"
                     | "styleFavorite.apply"
+                    | "preset.save"
+                    | "preset.applyCustom"
+                    | "preset.delete"
                     | "profile.create"
                     | "profile.completeFirstAccess"
                     | "profile.dismissWelcomeBanner"
@@ -6114,7 +6118,6 @@ fn cmd_preset_save(session: &mut Session, id: &str, params: &Value) -> Result<Va
         .as_deref()
         .map(sanitize_preset_description)
         .unwrap_or_default();
-    let clean_settings = p.settings.sanitized();
     let include_color = p.include_color.unwrap_or(false);
 
     let requested_id =
@@ -6129,6 +6132,15 @@ fn cmd_preset_save(session: &mut Session, id: &str, params: &Value) -> Result<Va
             .iter()
             .position(|x| x.id == req)
     });
+    let clean_settings = match p.settings.as_ref() {
+        Some(explicit) => explicit.sanitized(),
+        None => existing_pos
+            .and_then(|pos| session.prefs.custom_presets.get(pos))
+            .map_or_else(
+                || session.active_pen().sanitized(),
+                |existing| existing.settings.sanitized(),
+            ),
+    };
 
     let preset_id = if let Some(pos) = existing_pos {
         let existing_id = session.prefs.custom_presets[pos].id.clone();
@@ -6601,6 +6613,7 @@ fn cmd_profile_dismiss_welcome_banner(session: &mut Session) -> Result<Value, En
     Ok(json!({
         "welcomeBannerSeen": !session.should_show_welcome_banner(),
         "welcomeBannerSeenVersion": session.welcome_banner_seen_version(),
+        "welcomeBannerSeenRevision": session.welcome_banner_seen_revision(),
         "needsInitialNickname": session.needs_initial_nickname(),
     }))
 }
@@ -6612,6 +6625,7 @@ fn cmd_profile_dismiss_first_notebook_data_notice(
     Ok(json!({
         "firstNotebookDataNoticeSeen": !session.should_show_first_notebook_data_notice(),
         "firstNotebookDataNoticeSeenVersion": session.first_notebook_data_notice_seen_version(),
+        "firstNotebookDataNoticeSeenRevision": session.first_notebook_data_notice_seen_revision(),
     }))
 }
 
@@ -6620,6 +6634,7 @@ fn cmd_profile_dismiss_infinite_theme_notice(session: &mut Session) -> Result<Va
     Ok(json!({
         "infiniteThemeNoticeSeen": !session.should_show_infinite_theme_notice(),
         "infiniteThemeNoticeSeenVersion": session.infinite_theme_notice_seen_version(),
+        "infiniteThemeNoticeSeenRevision": session.infinite_theme_notice_seen_revision(),
     }))
 }
 
@@ -6833,10 +6848,13 @@ fn cmd_stroke_recognize_shape(
         let Some(stroke) = session.doc.strokes.iter().find(|s| s.id == sid) else {
             return Err(invalid(id, "stroke does not exist on the active page"));
         };
+        let fallback_color = crate::effective_recognized_shape_color(&stroke.pen);
+        let fallback_width =
+            crate::effective_recognized_shape_width(&stroke.pen, &stroke.smoothed_points);
         (
             stroke.smoothed_points.as_ref().clone(),
-            stroke.pen.color,
-            stroke.pen.size,
+            fallback_color,
+            fallback_width,
             Some(sid),
         )
     } else if let Some(s) = p.samples {
@@ -7459,47 +7477,43 @@ struct SaveElementParams {
     targets: Vec<TransformTarget>,
 }
 
-fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
-    let p: SaveElementParams = parse_params(id, params)?;
-    let sel = validate_targets_list(&session.doc, id, &p.targets)?;
+fn build_saved_element_from_targets(
+    doc: &Document,
+    cmd_id: &str,
+    element_id: String,
+    name: String,
+    targets: &[TransformTarget],
+) -> Result<SavedElement, EngineError> {
+    let sel = validate_targets_list(doc, cmd_id, targets)?;
     if sel.stroke_ids.len() > MAX_ELEMENT_STROKES
         || sel.shape_indices.len() > MAX_ELEMENT_SHAPES
         || sel.text_indices.len() > MAX_ELEMENT_TEXTS
         || sel.image_indices.len() > MAX_ELEMENT_IMAGES
     {
-        return Err(invalid(id, "selection exceeds saved element object limit"));
+        return Err(invalid(
+            cmd_id,
+            "selection exceeds saved element object limit",
+        ));
     }
-    let bundle = build_clipboard_from_selection(&session.doc, &sel);
+    let bundle = build_clipboard_from_selection(doc, &sel);
     if bundle.strokes.is_empty()
         && bundle.shapes.is_empty()
         && bundle.texts.is_empty()
         && bundle.images.is_empty()
     {
         return Err(invalid(
-            id,
+            cmd_id,
             "select at least one stroke, shape, text item, or image to save an element",
         ));
     }
-    if session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
-        return Err(invalid(id, "saved elements limit reached"));
-    }
-
-    let existing_ids: Vec<&str> = session
-        .prefs
-        .saved_elements
-        .iter()
-        .map(|el| el.id.as_str())
-        .collect();
-    let new_id = allocate_unique_id(&existing_ids, None, "el");
-    let clean_name: String = p
-        .name
+    let clean_name: String = name
         .trim()
         .chars()
         .filter(|c| !c.is_control())
         .take(MAX_ELEMENT_NAME_LEN)
         .collect();
     let candidate = SavedElement {
-        id: new_id.clone(),
+        id: element_id,
         name: if clean_name.trim().is_empty() {
             "Sticker".to_string()
         } else {
@@ -7513,9 +7527,43 @@ fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<V
         texts: bundle.texts,
         images: bundle.images,
     };
-    let Some(clean_el) = candidate.sanitized() else {
-        return Err(invalid(id, "saved element cannot be empty"));
-    };
+    candidate
+        .sanitized()
+        .ok_or_else(|| invalid(cmd_id, "saved element cannot be empty"))
+}
+
+pub(crate) fn preview_element_from_targets(
+    doc: &Document,
+    targets: &[Value],
+) -> Option<SavedElement> {
+    if targets.is_empty() || targets.len() > 8192 {
+        return None;
+    }
+    let parsed: Vec<TransformTarget> =
+        serde_json::from_value(Value::Array(targets.to_vec())).ok()?;
+    build_saved_element_from_targets(
+        doc,
+        "element.preview",
+        String::new(),
+        "Preview".to_string(),
+        &parsed,
+    )
+    .ok()
+}
+
+fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
+    let p: SaveElementParams = parse_params(id, params)?;
+    let existing_ids: Vec<&str> = session
+        .prefs
+        .saved_elements
+        .iter()
+        .map(|el| el.id.as_str())
+        .collect();
+    let new_id = allocate_unique_id(&existing_ids, None, "el");
+    let clean_el = build_saved_element_from_targets(&session.doc, id, new_id, p.name, &p.targets)?;
+    if session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
+        return Err(invalid(id, "saved elements limit reached"));
+    }
     session.prefs.saved_elements.push(clean_el.clone());
     let _ = session.save_prefs();
     session.bump_revision();
@@ -7739,4 +7787,70 @@ fn cmd_style_favorite_delete(
         "deleted_id": req_id,
         "count": session.prefs.style_favorites.len(),
     }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_element_from_targets_matches_saved_element_and_rejects_invalid() {
+        let mut session = Session::default();
+        assert!(preview_element_from_targets(&session.doc, &[]).is_none());
+        assert!(
+            preview_element_from_targets(&session.doc, &[json!({ "kind": "shape", "index": 99 })],)
+                .is_none()
+        );
+
+        session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 100.0, "y1": 120.0, "x2": 220.0, "y2": 200.0 }),
+            )
+            .unwrap();
+        session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "kind": "BallPen",
+                    "points": [
+                        { "x": 110.0, "y": 130.0, "pressure": 0.6 },
+                        { "x": 180.0, "y": 170.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        let stroke_id = session.doc.strokes[0].id.0;
+        let targets = vec![
+            json!({ "kind": "shape", "index": 0 }),
+            json!({ "kind": "stroke", "id": stroke_id }),
+        ];
+
+        let preview = session
+            .preview_element_from_targets(&targets)
+            .expect("valid targets should build a preview element");
+        let saved = session
+            .execute(
+                "element.save",
+                &json!({ "name": "Combo", "targets": targets }),
+            )
+            .unwrap();
+        let saved_el: SavedElement = serde_json::from_value(saved["element"].clone()).unwrap();
+        let stored_el = &session.prefs.saved_elements[0];
+
+        assert_eq!(preview.width, stored_el.width);
+        assert_eq!(preview.height, stored_el.height);
+        assert_eq!(preview.shapes, stored_el.shapes);
+        assert_eq!(preview.strokes, stored_el.strokes);
+        assert_eq!(preview.width, saved_el.width);
+        assert_eq!(preview.height, saved_el.height);
+        assert_eq!(preview.shapes, saved_el.shapes);
+        assert_eq!(preview.strokes.len(), saved_el.strokes.len());
+        assert_eq!(
+            preview.strokes[0].smoothed_points,
+            saved_el.strokes[0].smoothed_points
+        );
+        assert_eq!(session.prefs.saved_elements.len(), 1);
+    }
 }
