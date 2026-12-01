@@ -25,7 +25,12 @@ MAX_EVENT_BYTES = 2_000_000
 MAX_RESPONSE_BYTES = 1_000_000
 MAX_ATTEMPTS = 4
 REQUEST_TIMEOUT_SECONDS = 30
+MAX_VERSION_TAG_LENGTH = 128
 
+VERSION_TAG = re.compile(
+    r"^[vV]?\d+\.\d+\.(?P<patch>\d+)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
 CATEGORY_ORDER = ("Features", "Improvements", "Bug Fixes")
 CATEGORY_ALIASES = {
     "feature": "Features",
@@ -69,6 +74,14 @@ class ReleaseAutomationError(RuntimeError):
 def discord_length(text: str) -> int:
     """Return Discord's UTF-16 code-unit length for a message."""
     return len(text.encode("utf-16-le")) // 2
+
+
+def should_suppress_embeds(tag: object) -> bool:
+    """Show previews only for parseable releases whose patch component is zero."""
+    if not isinstance(tag, str) or not tag or len(tag) > MAX_VERSION_TAG_LENGTH:
+        return True
+    match = VERSION_TAG.fullmatch(tag.strip())
+    return match is None or int(match.group("patch")) > 0
 
 
 def retry_delay(retry_after: str | None, attempt: int) -> float:
@@ -337,7 +350,17 @@ def build_announcement(tag: str, release_url: str, body: str) -> str:
     return render_announcement(tag, release_url, selected)
 
 
-def load_release_event() -> dict[str, Any]:
+def build_discord_payload(tag: str, content: str) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "content": content,
+        "allowed_mentions": {"parse": []},
+    }
+    if should_suppress_embeds(tag):
+        payload["flags"] = 4
+    return payload
+
+
+def load_event() -> dict[str, Any]:
     event_path_value = os.environ.get("GITHUB_EVENT_PATH", "")
     if not event_path_value:
         raise ReleaseAutomationError("GITHUB_EVENT_PATH is not configured.")
@@ -346,9 +369,37 @@ def load_release_event() -> dict[str, Any]:
         raise ReleaseAutomationError("The release event exceeded the size limit.")
     with event_path.open("r", encoding="utf-8") as event_file:
         event = json.load(event_file)
-    release = event.get("release") if isinstance(event, dict) else None
-    if not isinstance(release, dict):
-        raise ReleaseAutomationError("The event does not contain a release.")
+    if not isinstance(event, dict):
+        raise ReleaseAutomationError("The workflow event has an invalid format.")
+    return event
+
+
+def event_release(
+    event: dict[str, Any], repository: str, github_token: str
+) -> dict[str, Any]:
+    release = event.get("release")
+    if isinstance(release, dict):
+        return release
+
+    inputs = event.get("inputs")
+    release_id_value = inputs.get("release_id") if isinstance(inputs, dict) else None
+    try:
+        release_id = int(str(release_id_value))
+    except (TypeError, ValueError):
+        raise ReleaseAutomationError(
+            "The event has neither a release nor a valid release_id input."
+        ) from None
+    if release_id <= 0:
+        raise ReleaseAutomationError("The release_id input must be positive.")
+
+    release = github_request(
+        method="GET",
+        repository=repository,
+        path=f"/releases/{release_id}",
+        token=github_token,
+    )
+    if not release:
+        raise ReleaseAutomationError("GitHub returned an empty release.")
     return release
 
 
@@ -358,7 +409,10 @@ def main() -> int:
         if not discord_token.strip():
             raise ReleaseAutomationError("DISCORD_BOT_TOKEN is not configured.")
         repository = os.environ.get("GITHUB_REPOSITORY", "")
-        release = load_release_event()
+        github_token = os.environ.get("GH_TOKEN", "")
+        if not github_token.strip():
+            raise ReleaseAutomationError("GH_TOKEN is not configured.")
+        release = event_release(load_event(), repository, github_token)
 
         tag = release.get("tag_name")
         if not isinstance(tag, str) or not tag.strip():
@@ -375,11 +429,6 @@ def main() -> int:
             raise ReleaseAutomationError("The release URL contains invalid characters.")
 
         if not isinstance(release.get("body"), str) or not release["body"].strip():
-            github_token = os.environ.get("GH_TOKEN", "")
-            if not github_token.strip():
-                raise ReleaseAutomationError(
-                    "GH_TOKEN is required to generate missing release notes."
-                )
             body = ensure_release_notes(release, repository, github_token)
         else:
             body = release["body"]
@@ -391,11 +440,7 @@ def main() -> int:
             token=discord_token,
             authorization_scheme="Bot",
             service="Discord",
-            payload={
-                "content": content,
-                "allowed_mentions": {"parse": []},
-                "flags": 4,
-            },
+            payload=build_discord_payload(tag, content),
         )
         print(
             f"Announced PaperCraft {tag} in Discord "

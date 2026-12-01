@@ -3,13 +3,19 @@ name: Discord Release Announcement
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: GitHub release ID to announce
+        required: true
+        type: string
 
 permissions:
   # Required only to fill notes when a release was published without any.
   contents: write
 
 concurrency:
-  group: discord-release-${{ github.event.release.id }}
+  group: discord-release-${{ github.event.release.id || github.event.inputs.release_id }}
   cancel-in-progress: false
 
 jobs:
@@ -18,6 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The workflow and helper must come from the same default-branch revision,
+          # including when someone publishes a release for an older tag.
+          ref: ${{ github.event.repository.default_branch }}
       - name: Generate missing notes and announce the release
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}

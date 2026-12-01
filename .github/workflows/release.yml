@@ -279,6 +279,9 @@ jobs:
     needs: [desktop, web]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -396,9 +399,24 @@ jobs:
             echo "No custom release notes found; automatic generation is enabled."
           fi
           echo "generate=$generate" >> "$GITHUB_OUTPUT"
-      - uses: softprops/action-gh-release@v2
+      - id: publish_release
+        uses: softprops/action-gh-release@v2
         with:
           name: PaperCraft ${{ github.ref_name }}
           files: release-assets/*
           generate_release_notes: ${{ steps.release_notes.outputs.generate }}
           prerelease: ${{ contains(github.ref_name, '-') }}
+      # GITHUB_TOKEN publications do not emit another release workflow event.
+      # Dispatch the announcer explicitly so tag-driven releases are covered too.
+      - name: Queue Discord release announcement
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.publish_release.outputs.id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
+            echo "The release action did not return a valid release ID." >&2
+            exit 1
+          fi
+          gh workflow run discord-release.yml -f "release_id=$RELEASE_ID"
