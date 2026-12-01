@@ -11,12 +11,13 @@ use std::sync::{Arc, Mutex, Weak};
 use js_sys::{Array, Date, Promise, Reflect, Uint8Array};
 use papercraft_doc::Document;
 use papercraft_engine::web_storage::{
-    BlobHashCache, DETACHED_DOC_MAGIC, StorageRevisionRegistry, WebStorageDelta,
-    WebStorageLoadedState, WebStorageLoadedWorkspace, WebStorageRemotePatch,
-    WebWorkspaceMetaSnapshot, cloud_workspace_key, decode_detached_notebook,
-    decode_detached_workspace, encode_detached_notebook, encode_detached_workspace,
-    extract_detached_notebook_blob_hashes, extract_detached_workspace_blob_hashes,
-    merge_global_states_for_commit, merge_workspace_meta_for_commit, migrate_legacy_web_cache_json,
+    BlobHashCache, CommittedNotebookAck, DETACHED_DOC_MAGIC, StorageRevisionRegistry,
+    WebStorageCommitAck, WebStorageDelta, WebStorageLoadedState, WebStorageLoadedWorkspace,
+    WebStorageRemotePatch, WebWorkspaceMetaSnapshot, cloud_workspace_key, decode_detached_notebook,
+    decode_detached_workspace, document_merge_base_from_doc, encode_detached_notebook,
+    encode_detached_workspace, extract_detached_notebook_blob_hashes,
+    extract_detached_workspace_blob_hashes, merge_global_states_for_commit,
+    merge_workspace_meta_for_commit, migrate_legacy_web_cache_json,
     reconcile_concurrent_notebook_commit, scoped_item_key, workspace_key_prefix_bounds,
 };
 use papercraft_sync::{ActiveAccountSession, GlobalSyncState};
@@ -167,6 +168,7 @@ struct FlushFinishMeta {
     new_hashes: Vec<String>,
     had_deletions: bool,
     committed_revs: Option<StorageRevisionRegistry>,
+    commit_ack: Option<WebStorageCommitAck>,
     echo_patch: Option<WebStorageRemotePatch>,
     need_followup_reload: bool,
 }
@@ -476,7 +478,7 @@ impl WebStorageController {
         if needs_migration && let Some(legacy_json) = web_files::load_workspace_cache() {
             set_splash_status("Migrating local workspace storage...");
             match migrate_legacy_web_cache_json(&legacy_json) {
-                Ok((loaded, migration_delta)) => {
+                Ok((mut loaded, migration_delta)) => {
                     if let Some(theme) = migration_delta.theme_hint {
                         web_files::save_theme_hint(theme);
                     }
@@ -492,6 +494,7 @@ impl WebStorageController {
                                 encoded.put_blobs.iter().map(|(h, _)| h.clone()).collect();
                             match write_encoded_delta_to_idb(db, &encoded).await {
                                 Ok(()) => {
+                                    loaded.revisions = initial_revs.clone();
                                     {
                                         let mut st = self.inner.borrow_mut();
                                         st.known_blobs.extend(new_hashes);
@@ -624,7 +627,9 @@ impl WebStorageController {
                 };
                 st.broadcast_msg(msg);
                 drop(st);
-                ctrl.inner.borrow_mut().known_revisions.global_rev = revs.global_rev;
+                let mut st_mut = ctrl.inner.borrow_mut();
+                st_mut.known_revisions.global_rev =
+                    st_mut.known_revisions.global_rev.max(revs.global_rev);
             }
         })
         .await;
@@ -817,6 +822,24 @@ impl WebStorageController {
         });
     }
 
+    fn flush_pending_async_now(&self) {
+        let (backend, should_flush) = {
+            let mut st = self.inner.borrow_mut();
+            if let Some(timer_id) = st.debounce_timer_id.take() {
+                clear_window_timeout(timer_id);
+            }
+            let has_work = st.failed_delta.is_some()
+                || !st.urgent_queue.is_empty()
+                || !st.pending_delta.is_empty();
+            (st.backend, !st.in_flight && has_work)
+        };
+        if backend != WebStorageBackend::IndexedDb {
+            self.flush_fallback_now();
+        } else if should_flush {
+            self.start_async_idb_flush();
+        }
+    }
+
     fn flush_sync_on_unload(&self) {
         let backend = self.inner.borrow().backend;
         if backend != WebStorageBackend::IndexedDb {
@@ -843,6 +866,7 @@ impl WebStorageController {
                 return;
             }
         };
+        let commit_ack = build_commit_ack_for_delta(&delta, &next_revs, None, None);
         let tx_res = queue_encoded_delta_tx(&db, &encoded);
         let ctrl = self.clone();
         match tx_res {
@@ -861,6 +885,7 @@ impl WebStorageController {
                             new_hashes,
                             had_deletions,
                             committed_revs: Some(next_revs),
+                            commit_ack: Some(commit_ack),
                             echo_patch: None,
                             need_followup_reload: false,
                         },
@@ -916,11 +941,11 @@ impl WebStorageController {
                 let idb_revs = read_idb_revisions(&db).await.unwrap_or_default();
                 let mut reconcile = CommitReconcileState {
                     db: &db,
-                    known_revs: &known_revs,
                     idb_revs: &idb_revs,
                     blob_cache: blob_cache_snapshot,
                     fetched_hashes: Vec::new(),
                     echo_patch: WebStorageRemotePatch::default(),
+                    committed_notebooks: HashMap::new(),
                 };
                 reconcile_delta_with_newer_idb(&mut reconcile, &mut delta).await;
 
@@ -949,6 +974,7 @@ impl WebStorageController {
                                 new_hashes: Vec::new(),
                                 had_deletions,
                                 committed_revs: None,
+                                commit_ack: None,
                                 echo_patch: None,
                                 need_followup_reload: false,
                             },
@@ -964,13 +990,21 @@ impl WebStorageController {
                 if !echo.is_empty() {
                     echo.revisions = next_revs.clone();
                 }
+                let echo_opt = (!echo.is_empty()).then_some(echo);
+                let commit_ack = build_commit_ack_for_delta(
+                    &delta,
+                    &next_revs,
+                    Some(&reconcile.committed_notebooks),
+                    echo_opt.as_ref(),
+                );
                 (
                     delta,
                     FlushFinishMeta {
                         new_hashes,
                         had_deletions,
                         committed_revs: Some(next_revs),
-                        echo_patch: (!echo.is_empty()).then_some(echo),
+                        commit_ack: Some(commit_ack),
+                        echo_patch: echo_opt,
                         need_followup_reload,
                     },
                     res,
@@ -1003,6 +1037,7 @@ impl WebStorageController {
             new_hashes,
             had_deletions,
             committed_revs,
+            commit_ack,
             echo_patch,
             need_followup_reload,
         } = meta;
@@ -1023,9 +1058,22 @@ impl WebStorageController {
                         r.apply_delta_bumps(&delta);
                         r
                     });
-                    st.known_revisions = revs_for_msg.clone();
+                    for ws_key in &delta.delete_workspaces {
+                        st.known_revisions.workspaces.remove(ws_key);
+                    }
+                    for (ws_key, nb_id) in &delta.delete_notebooks {
+                        if let Some(ws) = st.known_revisions.workspaces.get_mut(ws_key) {
+                            ws.notebooks.remove(nb_id);
+                        }
+                    }
+                    st.known_revisions.merge_max(&revs_for_msg);
                     let msg = build_commit_sync_message(&st.tab_id, &delta, &revs_for_msg);
                     st.broadcast_msg(msg);
+                    // Emit CommitAck strictly before any echo RemotePatch so `Session`
+                    // preserves pre-reconcile merge bases for edits made during flush.
+                    if let Some(ack) = commit_ack {
+                        st.emit_event(WebStorageEvent::CommitAck(Box::new(ack)));
+                    }
                     if let Some(patch) = echo_patch {
                         st.emit_event(WebStorageEvent::RemotePatch(Box::new(patch)));
                     }
@@ -1099,6 +1147,13 @@ impl WebStorageController {
                 st.has_unsaved_error = false;
                 st.quota_exceeded = false;
                 st.last_error = None;
+                let ack = build_commit_ack_for_delta(
+                    &combined,
+                    &StorageRevisionRegistry::default(),
+                    None,
+                    None,
+                );
+                st.emit_event(WebStorageEvent::CommitAck(Box::new(ack)));
             }
             Err(err) => {
                 let is_quota = err.to_ascii_lowercase().contains("quota");
@@ -1262,14 +1317,46 @@ impl WebStorageController {
             match read_selective_remote_patch(&db, &known_revs, &known_trash, blob_cache_snapshot)
                 .await
             {
-                Ok(Some(loaded_patch)) => {
+                Ok(Some(mut loaded_patch)) => {
                     let mut st = self.inner.borrow_mut();
                     for (hash, arc) in &loaded_patch.loaded_blobs {
                         st.known_blobs.insert(hash.clone());
                         st.remember_blob(hash.clone(), arc);
                     }
-                    st.known_revisions = loaded_patch.new_revisions;
-                    st.known_trash_ids = loaded_patch.new_trash_ids;
+                    let committed_while_reading = st.known_revisions != known_revs;
+                    filter_stale_patch_entries(
+                        &mut loaded_patch.patch,
+                        &loaded_patch.new_revisions,
+                        &st.known_revisions,
+                        &known_revs,
+                    );
+                    apply_reload_revisions_monotonically(
+                        &mut st.known_revisions,
+                        &loaded_patch.new_revisions,
+                        &loaded_patch.patch,
+                    );
+                    for ws_key in &loaded_patch.patch.delete_workspaces {
+                        st.known_trash_ids.remove(ws_key);
+                    }
+                    for (ws_key, trash_set) in loaded_patch.new_trash_ids {
+                        if loaded_patch.patch.delete_workspaces.contains(&ws_key) {
+                            continue;
+                        }
+                        let new_trash_rev = loaded_patch
+                            .new_revisions
+                            .workspace_rev(&ws_key)
+                            .map_or(0, |w| w.trash_rev);
+                        let known_trash_rev = st
+                            .known_revisions
+                            .workspace_rev(&ws_key)
+                            .map_or(0, |w| w.trash_rev);
+                        if new_trash_rev >= known_trash_rev {
+                            st.known_trash_ids.insert(ws_key, trash_set);
+                        }
+                    }
+                    if committed_while_reading {
+                        st.reload_queued = true;
+                    }
                     st.cross_tab_error = None;
                     if !loaded_patch.patch.is_empty() {
                         st.emit_event(WebStorageEvent::RemotePatch(Box::new(loaded_patch.patch)));
@@ -1442,7 +1529,7 @@ impl WebStorageController {
                         .emit_event(WebStorageEvent::SyncTrigger(
                             WebSyncTriggerReason::TabHidden,
                         ));
-                    ctrl_vis.flush_sync_on_unload();
+                    ctrl_vis.flush_pending_async_now();
                 } else {
                     {
                         let mut st = ctrl_vis.inner.borrow_mut();
@@ -1844,21 +1931,98 @@ async fn read_notebook_doc_from_idb(
     Ok((decode_detached_notebook(&bytes, &blobs).ok(), fetched))
 }
 
+fn build_commit_ack_for_delta(
+    delta: &WebStorageDelta,
+    revs: &StorageRevisionRegistry,
+    reconciled_notebooks: Option<&HashMap<(String, String), CommittedNotebookAck>>,
+    echo_patch: Option<&WebStorageRemotePatch>,
+) -> WebStorageCommitAck {
+    let mut committed_notebooks = HashMap::with_capacity(delta.put_notebooks.len());
+    for (key, doc) in &delta.put_notebooks {
+        if delta.delete_workspaces.contains(&key.0) || delta.delete_notebooks.contains(key) {
+            continue;
+        }
+        if let Some(info) = reconciled_notebooks.and_then(|map| map.get(key)) {
+            committed_notebooks.insert(key.clone(), info.clone());
+        } else {
+            committed_notebooks.insert(
+                key.clone(),
+                CommittedNotebookAck {
+                    edit_gen: delta.notebook_edit_gens.get(key).copied().unwrap_or(0),
+                    base: document_merge_base_from_doc(doc),
+                    pre_commit_base_rev: delta.notebook_base_revs.get(key).copied().unwrap_or(0),
+                    echoed_in_patch: echo_patch
+                        .is_some_and(|patch| patch.put_notebooks.contains_key(key)),
+                },
+            );
+        }
+    }
+    WebStorageCommitAck {
+        revisions: revs.clone(),
+        committed_notebooks,
+        deleted_notebooks: delta.delete_notebooks.clone(),
+        echoed_global: echo_patch.is_some_and(|patch| patch.global.is_some()),
+        echoed_workspaces: echo_patch
+            .map(|patch| patch.put_workspaces.keys().cloned().collect())
+            .unwrap_or_default(),
+    }
+}
+
+fn filter_stale_patch_entries(
+    patch: &mut WebStorageRemotePatch,
+    patch_revs: &StorageRevisionRegistry,
+    known_revs: &StorageRevisionRegistry,
+    start_known_revs: &StorageRevisionRegistry,
+) {
+    if patch_revs.global_rev <= known_revs.global_rev {
+        patch.global = None;
+    }
+    patch.delete_workspaces.retain(|ws_key| {
+        known_revs.workspace_meta_rev(ws_key) <= start_known_revs.workspace_meta_rev(ws_key)
+    });
+    patch.delete_notebooks.retain(|(ws_key, nb_id)| {
+        known_revs.notebook_rev(ws_key, nb_id) <= start_known_revs.notebook_rev(ws_key, nb_id)
+    });
+    patch.put_workspaces.retain(|ws_key, _| {
+        patch_revs.workspace_meta_rev(ws_key) > known_revs.workspace_meta_rev(ws_key)
+    });
+    patch.put_notebooks.retain(|(ws_key, nb_id), _| {
+        patch_revs.notebook_rev(ws_key, nb_id) > known_revs.notebook_rev(ws_key, nb_id)
+    });
+}
+
+fn apply_reload_revisions_monotonically(
+    known_revs: &mut StorageRevisionRegistry,
+    new_revs: &StorageRevisionRegistry,
+    filtered_patch: &WebStorageRemotePatch,
+) {
+    known_revs.merge_max(new_revs);
+    for ws_key in &filtered_patch.delete_workspaces {
+        known_revs.workspaces.remove(ws_key);
+    }
+    for (ws_key, nb_id) in &filtered_patch.delete_notebooks {
+        if let Some(ws) = known_revs.workspaces.get_mut(ws_key) {
+            ws.notebooks.remove(nb_id);
+        }
+    }
+}
+
 struct CommitReconcileState<'a> {
     db: &'a web_sys::IdbDatabase,
-    known_revs: &'a StorageRevisionRegistry,
     idb_revs: &'a StorageRevisionRegistry,
     blob_cache: HashMap<String, Weak<Vec<u8>>>,
     fetched_hashes: Vec<String>,
     echo_patch: WebStorageRemotePatch,
+    committed_notebooks: HashMap<(String, String), CommittedNotebookAck>,
 }
 
 async fn reconcile_delta_with_newer_idb(
     state: &mut CommitReconcileState<'_>,
     delta: &mut WebStorageDelta,
 ) {
+    let global_base_rev = delta.global_base_rev.unwrap_or(0);
     if let Some(ref mut local_global) = delta.global
-        && state.idb_revs.global_rev > state.known_revs.global_rev
+        && state.idb_revs.global_rev > global_base_rev
         && let Ok(Some(idb_global)) = read_global_state_from_idb(state.db).await
     {
         let merged = merge_global_states_for_commit(local_global, &idb_global);
@@ -1868,15 +2032,12 @@ async fn reconcile_delta_with_newer_idb(
 
     let ws_keys: Vec<String> = delta.put_workspaces.keys().cloned().collect();
     for ws_key in ws_keys {
-        let known_rev = state
-            .known_revs
-            .workspace_rev(&ws_key)
-            .map_or(0, |r| r.meta_rev);
+        let base_meta_rev = delta.workspace_base_revs.get(&ws_key).copied().unwrap_or(0);
         let idb_rev = state
             .idb_revs
             .workspace_rev(&ws_key)
             .map_or(0, |r| r.meta_rev);
-        if idb_rev <= known_rev {
+        if idb_rev <= base_meta_rev {
             continue;
         }
         if let Ok((Some(idb_ws), fetched)) =
@@ -1918,56 +2079,73 @@ async fn reconcile_notebooks_for_commit(
         if delta.delete_workspaces.contains(ws_key) || delta.delete_notebooks.contains(&key) {
             continue;
         }
-        let known_nb = state
-            .known_revs
-            .workspace_rev(ws_key)
-            .and_then(|w| w.notebooks.get(nb_id))
-            .copied()
-            .unwrap_or(0);
+        let Some(local_doc) = delta.put_notebooks.get(&key).cloned() else {
+            continue;
+        };
+        let edit_gen = delta.notebook_edit_gens.get(&key).copied().unwrap_or(0);
+        let base_nb_rev = delta.notebook_base_revs.get(&key).copied().unwrap_or(0);
+        let pre_reconcile_base = document_merge_base_from_doc(&local_doc);
         let idb_nb = state
             .idb_revs
             .workspace_rev(ws_key)
             .and_then(|w| w.notebooks.get(nb_id))
             .copied()
             .unwrap_or(0);
-        if idb_nb <= known_nb {
-            continue;
-        }
-        let Ok((Some(idb_doc), fetched)) =
-            read_notebook_doc_from_idb(state.db, ws_key, nb_id, &mut state.blob_cache).await
-        else {
-            continue;
-        };
-        state.fetched_hashes.extend(fetched);
-        let Some(local_doc) = delta.put_notebooks.get(&key) else {
-            continue;
-        };
-        let resolved = reconcile_concurrent_notebook_commit(
-            local_doc,
-            &idb_doc,
-            delta.notebook_bases.get(&key),
-            now_ms,
-        );
-        delta
-            .put_notebooks
-            .insert(key.clone(), Arc::new(resolved.merged_doc.clone()));
-        if resolved.emit_to_local_session {
-            state
-                .echo_patch
-                .put_notebooks
-                .insert(key.clone(), resolved.merged_doc);
-        }
-        if let Some(copy) = resolved.conflict_copy {
-            let copy_id = copy.id.clone();
+
+        let mut echoed_in_patch = false;
+        if idb_nb > base_nb_rev
+            && let Ok((Some(idb_doc), fetched)) =
+                read_notebook_doc_from_idb(state.db, ws_key, nb_id, &mut state.blob_cache).await
+        {
+            state.fetched_hashes.extend(fetched);
+            let resolved = reconcile_concurrent_notebook_commit(
+                &local_doc,
+                &idb_doc,
+                delta.notebook_bases.get(&key),
+                now_ms,
+            );
             delta
                 .put_notebooks
-                .insert((ws_key.clone(), copy_id.clone()), Arc::new(copy.clone()));
-            state
-                .echo_patch
-                .put_notebooks
-                .insert((ws_key.clone(), copy_id.clone()), copy);
-            ensure_copy_id_in_delta_workspace(state, delta, ws_key, &copy_id).await;
+                .insert(key.clone(), Arc::new(resolved.merged_doc.clone()));
+            if resolved.emit_to_local_session {
+                echoed_in_patch = true;
+                state
+                    .echo_patch
+                    .put_notebooks
+                    .insert(key.clone(), resolved.merged_doc);
+            }
+            if let Some(copy) = resolved.conflict_copy {
+                let copy_id = copy.id.clone();
+                let copy_key = (ws_key.clone(), copy_id.clone());
+                let copy_base = document_merge_base_from_doc(&copy);
+                delta
+                    .put_notebooks
+                    .insert(copy_key.clone(), Arc::new(copy.clone()));
+                state
+                    .echo_patch
+                    .put_notebooks
+                    .insert(copy_key.clone(), copy);
+                state.committed_notebooks.insert(
+                    copy_key,
+                    CommittedNotebookAck {
+                        edit_gen: 0,
+                        base: copy_base,
+                        pre_commit_base_rev: 0,
+                        echoed_in_patch: true,
+                    },
+                );
+                ensure_copy_id_in_delta_workspace(state, delta, ws_key, &copy_id).await;
+            }
         }
+        state.committed_notebooks.insert(
+            key,
+            CommittedNotebookAck {
+                edit_gen,
+                base: pre_reconcile_base,
+                pre_commit_base_rev: base_nb_rev,
+                echoed_in_patch,
+            },
+        );
     }
 }
 
@@ -2889,6 +3067,7 @@ async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadRes
         Some(WebStorageLoadedState {
             global,
             workspaces: loaded_workspaces,
+            revisions: revisions.clone(),
         }),
         known_blobs,
         blob_map,

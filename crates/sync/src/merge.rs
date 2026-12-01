@@ -592,7 +592,8 @@ where
             cur
         };
         let b_cnt = base_counts.get(h).copied().unwrap_or(0);
-        if idx_in_local >= b_cnt {
+        let r_cnt = remote_counts.get(h).copied().unwrap_or(0);
+        if idx_in_local >= b_cnt.max(r_cnt) {
             local_added.push(item.clone());
         }
     }
@@ -1389,6 +1390,52 @@ mod tests {
                 assert_eq!(kind, MergeKind::ElementLevel);
                 assert_eq!(doc.pages[0].strokes.len(), 1);
                 assert_eq!(doc.pages[0].shapes.len(), 1);
+            }
+            other => panic!("expected ElementLevel merge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn identical_concurrent_additions_deduplicate_while_keeping_distinct_and_deletions() {
+        let mut base_doc = Document::new(1200, 1600);
+        base_doc.id = "nb-dedup".to_string();
+        let s_base_keep = base_doc.alloc_stroke_id();
+        let s_base_del = base_doc.alloc_stroke_id();
+        base_doc.pages[0]
+            .strokes
+            .push(make_stroke(s_base_keep.0, 10.0, 10.0, 20.0, 20.0));
+        base_doc.pages[0]
+            .strokes
+            .push(make_stroke(s_base_del.0, 30.0, 30.0, 40.0, 40.0));
+        base_doc.load_active_from_pages();
+        let base = base_from_doc(&base_doc);
+
+        // Both sides have an identical added stroke (same geometry & pen), plus local deletes s_base_del
+        // and adds a distinct local stroke, while remote adds a distinct remote stroke.
+        let shared_added = make_stroke(99, 100.0, 100.0, 140.0, 140.0);
+
+        let mut local = base_doc.clone();
+        local.strokes.remove(1);
+        local.strokes.push(Arc::clone(&shared_added));
+        let l_only = local.alloc_stroke_id();
+        local
+            .strokes
+            .push(make_stroke(l_only.0, 200.0, 200.0, 240.0, 240.0));
+        local.sync_active_to_pages();
+
+        let mut remote = base_doc;
+        remote.strokes.push(shared_added);
+        let r_only = remote.alloc_stroke_id();
+        remote
+            .strokes
+            .push(make_stroke(r_only.0, 300.0, 300.0, 340.0, 340.0));
+        remote.sync_active_to_pages();
+
+        match merge_documents_three_way(&local, &remote, &base) {
+            MergeDecision::Merged { doc, kind } => {
+                assert_eq!(kind, MergeKind::ElementLevel);
+                // Surviving base (1) + deduplicated shared addition (1) + local only (1) + remote only (1) = 4
+                assert_eq!(doc.pages[0].strokes.len(), 4);
             }
             other => panic!("expected ElementLevel merge, got {other:?}"),
         }

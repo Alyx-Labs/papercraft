@@ -216,6 +216,7 @@ pub struct WebStorageLoadedWorkspace {
 pub struct WebStorageLoadedState {
     pub global: GlobalSyncState,
     pub workspaces: Vec<WebStorageLoadedWorkspace>,
+    pub revisions: StorageRevisionRegistry,
 }
 
 /// Granular incremental batch of IndexedDB writes and deletions emitted by [`Session`].
@@ -230,6 +231,14 @@ pub struct WebStorageDelta {
     pub delete_trash: HashSet<(String, String)>,
     /// Pre-edit per-notebook merge bases used to reconcile concurrent commits across browser tabs.
     pub notebook_bases: HashMap<(String, String), DocumentMergeBase>,
+    /// Per-notebook `slot_edit_gen` snapshot captured when this delta was created.
+    pub notebook_edit_gens: HashMap<(String, String), u64>,
+    /// Per-notebook IndexedDB revision known to the session when this delta was created.
+    pub notebook_base_revs: HashMap<(String, String), u64>,
+    /// Per-workspace IndexedDB `meta_rev` known to the session when this delta was created.
+    pub workspace_base_revs: HashMap<String, u64>,
+    /// IndexedDB `global_rev` known to the session when this delta was created.
+    pub global_base_rev: Option<u64>,
     pub theme_hint: Option<UiTheme>,
     pub urgent: bool,
 }
@@ -261,32 +270,61 @@ impl WebStorageDelta {
     pub fn merge(&mut self, newer: Self) {
         if let Some(global) = newer.global {
             self.global = Some(global);
+            if let Some(rev) = newer.global_base_rev {
+                self.global_base_rev = Some(self.global_base_rev.map_or(rev, |prev| prev.max(rev)));
+            }
         }
         for ws_key in newer.delete_workspaces {
             self.put_workspaces.remove(&ws_key);
+            self.workspace_base_revs.remove(&ws_key);
             self.put_notebooks.retain(|(ws, _), _| ws != &ws_key);
             self.delete_notebooks.retain(|(ws, _)| ws != &ws_key);
             self.notebook_bases.retain(|(ws, _), _| ws != &ws_key);
+            self.notebook_edit_gens.retain(|(ws, _), _| ws != &ws_key);
+            self.notebook_base_revs.retain(|(ws, _), _| ws != &ws_key);
             self.put_trash.retain(|(ws, _), _| ws != &ws_key);
             self.delete_trash.retain(|(ws, _)| ws != &ws_key);
             self.delete_workspaces.insert(ws_key);
         }
         for (ws_key, meta) in newer.put_workspaces {
             self.delete_workspaces.remove(&ws_key);
-            self.put_workspaces.insert(ws_key, meta);
+            self.put_workspaces.insert(ws_key.clone(), meta);
+            if let Some(&rev) = newer.workspace_base_revs.get(&ws_key) {
+                let cur = self.workspace_base_revs.get(&ws_key).copied().unwrap_or(0);
+                self.workspace_base_revs.insert(ws_key, cur.max(rev));
+            }
         }
         for key in newer.delete_notebooks {
             self.put_notebooks.remove(&key);
             self.notebook_bases.remove(&key);
+            self.notebook_edit_gens.remove(&key);
+            self.notebook_base_revs.remove(&key);
             self.delete_notebooks.insert(key);
         }
+        let mut prev_nb_revs: HashMap<(String, String), u64> = HashMap::new();
         for (key, doc) in newer.put_notebooks {
             self.delete_notebooks.remove(&key);
-            self.put_notebooks.insert(key, doc);
+            self.put_notebooks.insert(key.clone(), doc);
+            if let Some(&prev) = self.notebook_base_revs.get(&key) {
+                prev_nb_revs.insert(key.clone(), prev);
+            }
+            if let Some(&edit_gen) = newer.notebook_edit_gens.get(&key) {
+                self.notebook_edit_gens.insert(key.clone(), edit_gen);
+            }
+            if let Some(&rev) = newer.notebook_base_revs.get(&key) {
+                let cur = self.notebook_base_revs.get(&key).copied().unwrap_or(0);
+                self.notebook_base_revs.insert(key, cur.max(rev));
+            }
         }
         for (key, base) in newer.notebook_bases {
             if !self.delete_notebooks.contains(&key) && !self.delete_workspaces.contains(&key.0) {
-                self.notebook_bases.entry(key).or_insert(base);
+                let prev_rev = prev_nb_revs.get(&key).copied().unwrap_or(0);
+                let newer_rev = newer.notebook_base_revs.get(&key).copied().unwrap_or(0);
+                if newer_rev > prev_rev {
+                    self.notebook_bases.insert(key, base);
+                } else {
+                    self.notebook_bases.entry(key).or_insert(base);
+                }
             }
         }
         for key in newer.delete_trash {
@@ -302,6 +340,25 @@ impl WebStorageDelta {
         }
         self.urgent |= newer.urgent;
     }
+}
+
+/// Per-notebook commit receipt emitted after IndexedDB commits a [`WebStorageDelta`].
+#[derive(Clone, Debug)]
+pub struct CommittedNotebookAck {
+    pub edit_gen: u64,
+    pub base: DocumentMergeBase,
+    pub pre_commit_base_rev: u64,
+    pub echoed_in_patch: bool,
+}
+
+/// Receipt emitted by the storage backend once a [`WebStorageDelta`] has been durably committed.
+#[derive(Clone, Debug, Default)]
+pub struct WebStorageCommitAck {
+    pub revisions: StorageRevisionRegistry,
+    pub committed_notebooks: HashMap<(String, String), CommittedNotebookAck>,
+    pub deleted_notebooks: HashSet<(String, String)>,
+    pub echoed_global: bool,
+    pub echoed_workspaces: HashSet<String>,
 }
 
 /// Monotonic revision counters for a single IndexedDB workspace (`meta`, `trash`, and per-notebook).
@@ -330,6 +387,36 @@ impl StorageRevisionRegistry {
     #[must_use]
     pub fn workspace_rev(&self, ws_key: &str) -> Option<&WorkspaceRevisionEntry> {
         self.workspaces.get(ws_key)
+    }
+
+    /// Returns the revision counter for `(ws_key, nb_id)`, or `0` if absent.
+    #[must_use]
+    pub fn notebook_rev(&self, ws_key: &str, nb_id: &str) -> u64 {
+        self.workspaces
+            .get(ws_key)
+            .and_then(|w| w.notebooks.get(nb_id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Returns the workspace metadata revision counter for `ws_key`, or `0` if absent.
+    #[must_use]
+    pub fn workspace_meta_rev(&self, ws_key: &str) -> u64 {
+        self.workspaces.get(ws_key).map_or(0, |w| w.meta_rev)
+    }
+
+    /// Monotonically advances revision counters in `self` to at least the values in `other`.
+    pub fn merge_max(&mut self, other: &Self) {
+        self.global_rev = self.global_rev.max(other.global_rev);
+        for (ws_key, other_ws) in &other.workspaces {
+            let target = self.workspaces.entry(ws_key.clone()).or_default();
+            target.meta_rev = target.meta_rev.max(other_ws.meta_rev);
+            target.trash_rev = target.trash_rev.max(other_ws.trash_rev);
+            for (nb_id, rev) in &other_ws.notebooks {
+                let cur = target.notebooks.get(nb_id).copied().unwrap_or(0);
+                target.notebooks.insert(nb_id.clone(), cur.max(*rev));
+            }
+        }
     }
 
     /// Advances counters in `self` to reflect every mutation contained in `delta`.
@@ -1512,6 +1599,7 @@ pub fn migrate_legacy_web_cache_json(
         WebStorageLoadedState {
             global: cache.global,
             workspaces: loaded_workspaces,
+            revisions: StorageRevisionRegistry::default(),
         },
         delta,
     ))
@@ -1522,6 +1610,7 @@ pub(crate) struct TrackedWorkspaceState {
     pub(crate) last_meta_json: Option<String>,
     pub(crate) last_structural_json: Option<String>,
     pub(crate) notebooks: HashMap<String, u64>,
+    pub(crate) committed_notebooks: HashMap<String, u64>,
     pub(crate) notebook_bases: HashMap<String, DocumentMergeBase>,
     pub(crate) trash_ids: HashSet<String>,
 }
@@ -1531,6 +1620,7 @@ pub(crate) struct WebPersistTracker {
     pub(crate) hash_cache: BlobHashCache,
     pub(crate) last_global_json: Option<String>,
     pub(crate) last_theme: Option<UiTheme>,
+    pub(crate) applied_revisions: StorageRevisionRegistry,
     pub(crate) workspaces: HashMap<String, TrackedWorkspaceState>,
 }
 
@@ -1603,6 +1693,7 @@ pub(crate) fn build_tracker_from_loaded_state(state: &WebStorageLoadedState) -> 
     let mut tracker = WebPersistTracker {
         last_global_json: serde_json::to_string(&state.global).ok(),
         last_theme: resolve_active_theme_hint(&state.global, &state.workspaces),
+        applied_revisions: state.revisions.clone(),
         ..Default::default()
     };
     for ws in &state.workspaces {
@@ -1611,7 +1702,9 @@ pub(crate) fn build_tracker_from_loaded_state(state: &WebStorageLoadedState) -> 
                 Ok((m, s)) => (Some(m), Some(s)),
                 Err(_) => (None, None),
             };
-        let notebooks = ws.notebooks.keys().map(|id| (id.clone(), 0u64)).collect();
+        let notebooks: HashMap<String, u64> =
+            ws.notebooks.keys().map(|id| (id.clone(), 0u64)).collect();
+        let committed_notebooks = notebooks.clone();
         let notebook_bases = ws
             .notebooks
             .iter()
@@ -1624,6 +1717,7 @@ pub(crate) fn build_tracker_from_loaded_state(state: &WebStorageLoadedState) -> 
                 last_meta_json: meta_json,
                 last_structural_json: structural_json,
                 notebooks,
+                committed_notebooks,
                 notebook_bases,
                 trash_ids,
             },
@@ -1738,6 +1832,7 @@ impl Session {
         {
             self.sync.web_tracker.last_global_json = Some(global_json);
             delta.global = Some(self.sync.global.clone());
+            delta.global_base_rev = Some(self.sync.web_tracker.applied_revisions.global_rev);
             delta.urgent = true;
         }
 
@@ -1751,12 +1846,16 @@ impl Session {
             let meta = self.build_active_web_meta_snapshot();
             let tracker = &mut self.sync.web_tracker;
             let diff_keys = detached_workspace_diff_keys(&meta, &mut tracker.hash_cache).ok();
+            let applied_ws_meta_rev = tracker.applied_revisions.workspace_meta_rev(&ws_key);
             let tracked_ws = tracker.workspaces.entry(ws_key.clone()).or_default();
 
             if let Some((meta_json, structural_json)) = diff_keys {
                 if tracked_ws.last_meta_json.as_deref() != Some(meta_json.as_str()) {
                     tracked_ws.last_meta_json = Some(meta_json);
                     delta.put_workspaces.insert(ws_key.clone(), meta);
+                    delta
+                        .workspace_base_revs
+                        .insert(ws_key.clone(), applied_ws_meta_rev);
                 }
                 if tracked_ws.last_structural_json.as_deref() != Some(structural_json.as_str()) {
                     tracked_ws.last_structural_json = Some(structural_json);
@@ -1780,18 +1879,25 @@ impl Session {
                 if changed {
                     let mut doc_snapshot = (*self.notebooks[idx]).clone();
                     doc_snapshot.sync_active_to_pages();
-                    let new_base = document_merge_base_from_doc(&doc_snapshot);
                     let doc_arc = Arc::new(doc_snapshot);
                     self.notebooks[idx] = Arc::clone(&doc_arc);
                     if idx == self.active_notebook {
                         self.doc = Arc::clone(&doc_arc);
                     }
+                    // Preserve `tracked_ws.notebook_bases[nb_id]` at the last durably committed
+                    // snapshot until `acknowledge_web_storage_commit` confirms the IndexedDB write.
                     if let Some(prev_base) = tracked_ws.notebook_bases.get(&nb_id) {
                         delta
                             .notebook_bases
                             .insert((ws_key.clone(), nb_id.clone()), prev_base.clone());
                     }
-                    tracked_ws.notebook_bases.insert(nb_id.clone(), new_base);
+                    let applied_nb_rev = tracker.applied_revisions.notebook_rev(&ws_key, &nb_id);
+                    delta
+                        .notebook_edit_gens
+                        .insert((ws_key.clone(), nb_id.clone()), edit_gen);
+                    delta
+                        .notebook_base_revs
+                        .insert((ws_key.clone(), nb_id.clone()), applied_nb_rev);
                     delta
                         .put_notebooks
                         .insert((ws_key.clone(), nb_id.clone()), doc_arc);
@@ -1813,6 +1919,7 @@ impl Session {
                 .collect();
             for nb_id in removed_nb_ids {
                 tracked_ws.notebooks.remove(&nb_id);
+                tracked_ws.committed_notebooks.remove(&nb_id);
                 tracked_ws.notebook_bases.remove(&nb_id);
                 delta.delete_notebooks.insert((ws_key.clone(), nb_id));
                 delta.urgent = true;
@@ -1852,6 +1959,82 @@ impl Session {
         }
     }
 
+    /// Updates `web_tracker` once IndexedDB durably commits a [`WebStorageDelta`], advancing
+    /// committed generations and merge bases without erasing edits made while the write ran.
+    pub fn acknowledge_web_storage_commit(&mut self, ack: WebStorageCommitAck) {
+        if !self.sync.web_cache_enabled {
+            return;
+        }
+        let tracker = &mut self.sync.web_tracker;
+        if !ack.echoed_global {
+            tracker.applied_revisions.global_rev = tracker
+                .applied_revisions
+                .global_rev
+                .max(ack.revisions.global_rev);
+        }
+        for (ws_key, ack_ws_rev) in &ack.revisions.workspaces {
+            let applied_ws = tracker
+                .applied_revisions
+                .workspaces
+                .entry(ws_key.clone())
+                .or_default();
+            if !ack.echoed_workspaces.contains(ws_key) {
+                applied_ws.meta_rev = applied_ws.meta_rev.max(ack_ws_rev.meta_rev);
+            }
+            applied_ws.trash_rev = applied_ws.trash_rev.max(ack_ws_rev.trash_rev);
+        }
+
+        for ((ws_key, nb_id), info) in ack.committed_notebooks {
+            let ack_nb_rev = ack.revisions.notebook_rev(&ws_key, &nb_id);
+            let applied_nb_rev = tracker.applied_revisions.notebook_rev(&ws_key, &nb_id);
+            if ack_nb_rev > 0 && ack_nb_rev < applied_nb_rev {
+                continue;
+            }
+            let tws = tracker.workspaces.entry(ws_key.clone()).or_default();
+            let prev_committed = tws.committed_notebooks.get(&nb_id).copied().unwrap_or(0);
+            tws.committed_notebooks
+                .insert(nb_id.clone(), prev_committed.max(info.edit_gen));
+
+            let should_update_base = if info.echoed_in_patch {
+                applied_nb_rev <= info.pre_commit_base_rev
+            } else {
+                ack_nb_rev == 0 || ack_nb_rev > applied_nb_rev
+            };
+            if should_update_base {
+                tws.notebook_bases.insert(nb_id.clone(), info.base);
+            }
+            // Hold `applied_revisions` when an echo patch immediately follows for this notebook,
+            // otherwise the immediately following `RemotePatch(echo)` would be skipped as stale.
+            if !info.echoed_in_patch && ack_nb_rev > 0 {
+                let applied_ws = tracker
+                    .applied_revisions
+                    .workspaces
+                    .entry(ws_key)
+                    .or_default();
+                let cur_rev = applied_ws.notebooks.get(&nb_id).copied().unwrap_or(0);
+                applied_ws.notebooks.insert(nb_id, cur_rev.max(ack_nb_rev));
+            }
+        }
+
+        for (ws_key, nb_id) in ack.deleted_notebooks {
+            if let Some(tws) = tracker.workspaces.get_mut(&ws_key)
+                && !tws.notebooks.contains_key(&nb_id)
+            {
+                tws.committed_notebooks.remove(&nb_id);
+                tws.notebook_bases.remove(&nb_id);
+                if let Some(applied_ws) = tracker.applied_revisions.workspaces.get_mut(&ws_key)
+                    && !ack
+                        .revisions
+                        .workspaces
+                        .get(&ws_key)
+                        .is_some_and(|w| w.notebooks.contains_key(&nb_id))
+                {
+                    applied_ws.notebooks.remove(&nb_id);
+                }
+            }
+        }
+    }
+
     /// Applies an incremental [`WebStorageRemotePatch`] received from a sibling browser tab or
     /// serialized commit merge, updating notebooks/metadata in-place and preserving UI state.
     pub fn apply_web_storage_remote_patch(
@@ -1864,9 +2047,13 @@ impl Session {
         }
 
         let active_ws_key = self.active_web_workspace_key();
-        if let Some(ref incoming_global) = patch.global {
+        if let Some(ref incoming_global) = patch.global
+            && (patch.revisions.global_rev == 0
+                || patch.revisions.global_rev > self.sync.web_tracker.applied_revisions.global_rev)
+        {
             self.apply_remote_global_patch(incoming_global, &patch.delete_workspaces, &mut result);
-        } else if let Some(ref ws_key) = active_ws_key
+        }
+        if let Some(ref ws_key) = active_ws_key
             && patch.delete_workspaces.contains(ws_key)
         {
             result.active_workspace_removed = true;
@@ -1879,6 +2066,29 @@ impl Session {
         {
             self.apply_remote_active_workspace_patch(ws_key, &patch, &mut result);
         }
+
+        for ws_key in &patch.delete_workspaces {
+            self.sync
+                .web_tracker
+                .applied_revisions
+                .workspaces
+                .remove(ws_key);
+        }
+        for (ws_key, nb_id) in &patch.delete_notebooks {
+            if let Some(ws) = self
+                .sync
+                .web_tracker
+                .applied_revisions
+                .workspaces
+                .get_mut(ws_key)
+            {
+                ws.notebooks.remove(nb_id);
+            }
+        }
+        self.sync
+            .web_tracker
+            .applied_revisions
+            .merge_max(&patch.revisions);
 
         if result.changed_ui {
             self.bump_revision();
@@ -2011,9 +2221,23 @@ impl Session {
                     self.sync.web_cloud_bundles.remove(acct_key);
                 }
                 self.sync.web_tracker.workspaces.remove(&ws_key);
+                self.sync
+                    .web_tracker
+                    .applied_revisions
+                    .workspaces
+                    .remove(&ws_key);
                 continue;
             }
-            let meta_opt = patch.put_workspaces.get(&ws_key);
+            let meta_opt = patch.put_workspaces.get(&ws_key).filter(|_| {
+                let inc_meta = patch.revisions.workspace_meta_rev(&ws_key);
+                let applied_meta = self
+                    .sync
+                    .web_tracker
+                    .applied_revisions
+                    .workspace_meta_rev(&ws_key);
+                inc_meta == 0 || inc_meta > applied_meta
+            });
+            let applied_revs = self.sync.web_tracker.applied_revisions.clone();
             let Some(bundle) = self.find_or_insert_inactive_bundle_mut(&ws_key, meta_opt.is_some())
             else {
                 continue;
@@ -2038,6 +2262,11 @@ impl Session {
             }
             for ((put_ws, put_nb), incoming_doc) in &patch.put_notebooks {
                 if put_ws != &ws_key {
+                    continue;
+                }
+                let inc_nb_rev = patch.revisions.notebook_rev(put_ws, put_nb);
+                let applied_nb_rev = applied_revs.notebook_rev(put_ws, put_nb);
+                if inc_nb_rev > 0 && inc_nb_rev <= applied_nb_rev {
                     continue;
                 }
                 let mut doc = incoming_doc.clone();
@@ -2068,14 +2297,10 @@ impl Session {
     fn is_slot_dirty_for_web_merge(&self, ws_key: &str, idx: usize, nb_id: &str) -> bool {
         let slot_dirty = self.library.slot_dirty.get(idx).copied().unwrap_or(false);
         let edit_gen = self.sync.slot_edit_gen.get(idx).copied().unwrap_or(0);
-        let tracked_gen = self
-            .sync
-            .web_tracker
-            .workspaces
-            .get(ws_key)
-            .and_then(|w| w.notebooks.get(nb_id))
-            .copied();
-        slot_dirty || tracked_gen != Some(edit_gen)
+        let tws = self.sync.web_tracker.workspaces.get(ws_key);
+        let dispatched_gen = tws.and_then(|w| w.notebooks.get(nb_id)).copied();
+        let committed_gen = tws.and_then(|w| w.committed_notebooks.get(nb_id)).copied();
+        slot_dirty || dispatched_gen != Some(edit_gen) || committed_gen != Some(edit_gen)
     }
 
     fn apply_remote_active_workspace_patch(
@@ -2100,11 +2325,26 @@ impl Session {
             .collect();
         nb_puts.sort_by_key(|(a, _)| *a);
         for (nb_id, doc) in nb_puts {
-            self.apply_remote_notebook_to_active_workspace(ws_key, nb_id, doc.clone(), result);
+            let inc_nb_rev = patch.revisions.notebook_rev(ws_key, nb_id);
+            self.apply_remote_notebook_to_active_workspace(
+                ws_key,
+                nb_id,
+                inc_nb_rev,
+                doc.clone(),
+                result,
+            );
         }
 
         if let Some(meta) = patch.put_workspaces.get(ws_key) {
-            self.apply_remote_active_workspace_meta(ws_key, meta, result);
+            let inc_meta_rev = patch.revisions.workspace_meta_rev(ws_key);
+            let applied_meta_rev = self
+                .sync
+                .web_tracker
+                .applied_revisions
+                .workspace_meta_rev(ws_key);
+            if inc_meta_rev == 0 || inc_meta_rev > applied_meta_rev {
+                self.apply_remote_active_workspace_meta(ws_key, meta, result);
+            }
         }
 
         self.apply_remote_trash_to_active_workspace(ws_key, patch, result);
@@ -2161,6 +2401,7 @@ impl Session {
         }
         if let Some(tws) = self.sync.web_tracker.workspaces.get_mut(ws_key) {
             tws.notebooks.remove(nb_id);
+            tws.committed_notebooks.remove(nb_id);
             tws.notebook_bases.remove(nb_id);
         }
         result.changed_ui = true;
@@ -2170,9 +2411,19 @@ impl Session {
         &mut self,
         ws_key: &str,
         nb_id: &str,
+        inc_nb_rev: u64,
         mut incoming: Document,
         result: &mut WebRemotePatchResult,
     ) {
+        let applied_nb_rev = self
+            .sync
+            .web_tracker
+            .applied_revisions
+            .notebook_rev(ws_key, nb_id);
+        if inc_nb_rev > 0 && inc_nb_rev <= applied_nb_rev {
+            return;
+        }
+
         incoming.id = sanitize_notebook_id(nb_id);
         incoming.sync_active_to_pages();
         incoming.load_active_from_pages();
@@ -2209,6 +2460,7 @@ impl Session {
             .entry(ws_key.to_string())
             .or_default();
         tws.notebooks.insert(nb_id.to_string(), 0);
+        tws.committed_notebooks.insert(nb_id.to_string(), 0);
         tws.notebook_bases.insert(nb_id.to_string(), base);
         result.changed_ui = true;
     }
@@ -2255,6 +2507,7 @@ impl Session {
             .entry(ws_key.to_string())
             .or_default();
         tws.notebooks.insert(nb_id.to_string(), edit_gen);
+        tws.committed_notebooks.insert(nb_id.to_string(), edit_gen);
         tws.notebook_bases.insert(nb_id.to_string(), new_base);
         result.changed_ui = true;
     }
@@ -2834,6 +3087,7 @@ mod tests {
         WebStorageLoadedState {
             global: global.clone(),
             workspaces: loaded_ws,
+            revisions: StorageRevisionRegistry::default(),
         }
     }
 
@@ -3296,8 +3550,34 @@ mod tests {
                     notebooks,
                     trash: HashMap::new(),
                 }],
+                revisions: StorageRevisionRegistry::default(),
             },
         )
+    }
+
+    fn ack_delta_cleanly(session: &mut Session, delta: &WebStorageDelta, nb_rev: u64) {
+        let mut revs = StorageRevisionRegistry::default();
+        let mut committed_notebooks = HashMap::new();
+        for (key, doc) in &delta.put_notebooks {
+            let ws_entry = revs.workspaces.entry(key.0.clone()).or_default();
+            ws_entry.notebooks.insert(key.1.clone(), nb_rev);
+            committed_notebooks.insert(
+                key.clone(),
+                CommittedNotebookAck {
+                    edit_gen: delta.notebook_edit_gens.get(key).copied().unwrap_or(0),
+                    base: document_merge_base_from_doc(doc),
+                    pre_commit_base_rev: delta.notebook_base_revs.get(key).copied().unwrap_or(0),
+                    echoed_in_patch: false,
+                },
+            );
+        }
+        session.acknowledge_web_storage_commit(WebStorageCommitAck {
+            revisions: revs,
+            committed_notebooks,
+            deleted_notebooks: delta.delete_notebooks.clone(),
+            echoed_global: false,
+            echoed_workspaces: HashSet::new(),
+        });
     }
 
     fn clone_with_fresh_blob_arcs(doc: &Document) -> Document {
@@ -3370,7 +3650,8 @@ mod tests {
                 }),
             )
             .unwrap();
-        let _ = tab_b.take_web_storage_delta(false);
+        let d_b1 = tab_b.take_web_storage_delta(false);
+        ack_delta_cleanly(&mut tab_b, &d_b1, 2);
         assert!(tab_b.history.can_undo());
 
         // Remote update to INACTIVE notebook nb-second must preserve Tab B's active Undo stack.
@@ -3793,5 +4074,347 @@ mod tests {
         let active_sess = session.active_account_session().unwrap();
         assert_eq!(active_sess.access_token, "tok-new");
         assert_eq!(active_sess.refresh_token, "ref-new");
+    }
+
+    #[test]
+    fn uncommitted_debounced_delta_is_not_erased_by_incoming_remote_patch() {
+        let mut nb0 = Document::new(1000, 1400);
+        nb0.id = "nb-0".to_string();
+        nb0.title = "Shared".to_string();
+        let mut nb1 = Document::new(1000, 1400);
+        nb1.id = "nb-1".to_string();
+        let (ws_key, mut state) = make_two_notebook_loaded_state("p1", nb0, nb1);
+        state
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 1);
+
+        let mut tab_a = Session::open_web_storage(Some(state.clone()));
+        let mut tab_b = Session::open_web_storage(Some(state));
+
+        // Tab A draws S_peer and commits it as rev 2.
+        tab_a
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 300.0, "y": 300.0, "pressure": 0.5 },
+                        { "x": 360.0, "y": 340.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+
+        // Tab B draws S1 and drains delta into WebStorageController's debounce queue (NOT ACKed yet!).
+        tab_b
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 20.0, "y": 20.0, "pressure": 0.5 },
+                        { "x": 60.0, "y": 60.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        let pending_b = tab_b.take_web_storage_delta(false);
+        assert_eq!(pending_b.put_notebooks.len(), 1);
+        assert_eq!(
+            pending_b
+                .notebook_base_revs
+                .get(&(ws_key.clone(), "nb-0".to_string()))
+                .copied(),
+            Some(1)
+        );
+
+        // RemotePatch from Tab A arrives while Tab B's S1 is still uncommitted -> MUST merge, not overwrite!
+        let mut patch = WebStorageRemotePatch::default();
+        patch
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 2);
+        patch
+            .put_notebooks
+            .insert((ws_key, "nb-0".to_string()), (*tab_a.notebooks[0]).clone());
+        let res = tab_b.apply_web_storage_remote_patch(patch);
+        assert!(res.needs_writeback);
+        assert_eq!(tab_b.doc.strokes.len(), 2);
+    }
+
+    #[test]
+    fn post_drain_stroke_and_remote_patch_preserve_all_three_strokes() {
+        let mut nb0 = Document::new(1000, 1400);
+        nb0.id = "nb-0".to_string();
+        let mut nb1 = Document::new(1000, 1400);
+        nb1.id = "nb-1".to_string();
+        let (ws_key, mut state) = make_two_notebook_loaded_state("p1", nb0, nb1);
+        state
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 1);
+
+        let mut tab_a = Session::open_web_storage(Some(state.clone()));
+        let mut tab_b = Session::open_web_storage(Some(state));
+
+        tab_a
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 400.0, "y": 400.0, "pressure": 0.5 },
+                        { "x": 460.0, "y": 440.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+
+        // Tab B draws S1, drains delta (NOT ACKed), then immediately draws S2!
+        tab_b
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 10.0, "y": 10.0, "pressure": 0.5 },
+                        { "x": 30.0, "y": 30.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        let _delta1 = tab_b.take_web_storage_delta(false);
+        tab_b
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 80.0, "y": 80.0, "pressure": 0.5 },
+                        { "x": 120.0, "y": 120.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+
+        // Incoming RemotePatch(rev 2, [S_peer]) must keep S1, S2, AND S_peer (3 strokes total)!
+        let mut patch = WebStorageRemotePatch::default();
+        patch
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 2);
+        patch
+            .put_notebooks
+            .insert((ws_key, "nb-0".to_string()), (*tab_a.notebooks[0]).clone());
+        let res = tab_b.apply_web_storage_remote_patch(patch);
+        assert!(res.needs_writeback);
+        assert_eq!(tab_b.doc.strokes.len(), 3);
+    }
+
+    #[test]
+    fn echoed_commit_ack_followed_by_echo_patch_keeps_inflight_stroke_without_duplicates() {
+        let mut nb0 = Document::new(1000, 1400);
+        nb0.id = "nb-0".to_string();
+        let mut nb1 = Document::new(1000, 1400);
+        nb1.id = "nb-1".to_string();
+        let (ws_key, mut state) = make_two_notebook_loaded_state("p1", nb0, nb1);
+        state
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 1);
+
+        let mut tab_a = Session::open_web_storage(Some(state.clone()));
+        let mut tab_b = Session::open_web_storage(Some(state));
+
+        // Tab A adds S_peer -> IDB rev 2.
+        tab_a
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 500.0, "y": 500.0, "pressure": 0.5 },
+                        { "x": 560.0, "y": 560.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        let peer_doc = (*tab_a.notebooks[0]).clone();
+
+        // Tab B draws S1, drains delta1, then draws S2 while delta1 is flushing to IDB.
+        tab_b
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 20.0, "y": 20.0, "pressure": 0.5 },
+                        { "x": 50.0, "y": 50.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        let delta1 = tab_b.take_web_storage_delta(false);
+        let key = (ws_key.clone(), "nb-0".to_string());
+        let pre_reconcile_base =
+            document_merge_base_from_doc(delta1.put_notebooks.get(&key).unwrap());
+        let edit_gen1 = delta1.notebook_edit_gens.get(&key).copied().unwrap();
+        let base_rev1 = delta1.notebook_base_revs.get(&key).copied().unwrap();
+
+        tab_b
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 140.0, "y": 140.0, "pressure": 0.6 },
+                        { "x": 190.0, "y": 190.0, "pressure": 0.8 }
+                    ]
+                }),
+            )
+            .unwrap();
+
+        // IDB flush reconciles delta1 ([S1]) with idb_doc ([S_peer]) -> merged ([S_peer, S1]) at rev 3.
+        let resolved = reconcile_concurrent_notebook_commit(
+            delta1.put_notebooks.get(&key).unwrap(),
+            &peer_doc,
+            delta1.notebook_bases.get(&key),
+            2_000,
+        );
+        assert_eq!(resolved.merged_doc.strokes.len(), 2);
+
+        let mut revs3 = StorageRevisionRegistry::default();
+        revs3
+            .workspaces
+            .entry(ws_key)
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 3);
+        let mut committed = HashMap::new();
+        committed.insert(
+            key.clone(),
+            CommittedNotebookAck {
+                edit_gen: edit_gen1,
+                base: pre_reconcile_base,
+                pre_commit_base_rev: base_rev1,
+                echoed_in_patch: true,
+            },
+        );
+        tab_b.acknowledge_web_storage_commit(WebStorageCommitAck {
+            revisions: revs3.clone(),
+            committed_notebooks: committed,
+            deleted_notebooks: HashSet::new(),
+            echoed_global: false,
+            echoed_workspaces: HashSet::new(),
+        });
+
+        let mut echo_patch = WebStorageRemotePatch {
+            revisions: revs3,
+            ..Default::default()
+        };
+        echo_patch.put_notebooks.insert(key, resolved.merged_doc);
+        let res = tab_b.apply_web_storage_remote_patch(echo_patch);
+        assert!(res.needs_writeback);
+        assert_eq!(tab_b.doc.strokes.len(), 3);
+    }
+
+    #[test]
+    fn stale_remote_patch_after_commit_ack_is_ignored() {
+        let mut nb0 = Document::new(1000, 1400);
+        nb0.id = "nb-0".to_string();
+        let mut nb1 = Document::new(1000, 1400);
+        nb1.id = "nb-1".to_string();
+        let (ws_key, mut state) = make_two_notebook_loaded_state("p1", nb0, nb1);
+        state
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 1);
+
+        let mut session = Session::open_web_storage(Some(state));
+        let stale_doc = (*session.notebooks[0]).clone();
+
+        session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 15.0, "y": 25.0, "pressure": 0.5 },
+                        { "x": 65.0, "y": 75.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        let delta = session.take_web_storage_delta(false);
+        ack_delta_cleanly(&mut session, &delta, 3);
+        assert_eq!(session.doc.strokes.len(), 1);
+
+        // Stale RemotePatch carrying rev 2 (< committed rev 3) with 0 strokes must be ignored!
+        let mut stale_patch = WebStorageRemotePatch::default();
+        stale_patch
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 2);
+        stale_patch
+            .put_notebooks
+            .insert((ws_key, "nb-0".to_string()), stale_doc);
+        let res = session.apply_web_storage_remote_patch(stale_patch);
+        assert!(!res.active_doc_content_changed);
+        assert_eq!(session.doc.strokes.len(), 1);
+    }
+
+    #[test]
+    fn web_storage_delta_merge_advances_notebook_base_revs_and_bases() {
+        let mut base1 = Document::new(1000, 1400);
+        base1.id = "nb-0".to_string();
+        let key = ("local:p1".to_string(), "nb-0".to_string());
+
+        let mut d1 = WebStorageDelta::default();
+        d1.put_notebooks
+            .insert(key.clone(), Arc::new(base1.clone()));
+        d1.notebook_edit_gens.insert(key.clone(), 1);
+        d1.notebook_base_revs.insert(key.clone(), 1);
+        d1.notebook_bases
+            .insert(key.clone(), document_merge_base_from_doc(&base1));
+
+        let mut base2 = base1;
+        let sid = base2.alloc_stroke_id();
+        let pts = vec![
+            StrokeSample::from_xy_pressure(50.0, 50.0, 0.5),
+            StrokeSample::from_xy_pressure(90.0, 90.0, 0.7),
+        ];
+        base2.strokes.push(Arc::new(InkStroke::new(
+            sid,
+            PenSettings::fountain_pen(),
+            pts.clone(),
+            pts,
+        )));
+        base2.sync_active_to_pages();
+        let expected_base2 = document_merge_base_from_doc(&base2);
+
+        let mut d2 = WebStorageDelta::default();
+        d2.put_notebooks.insert(key.clone(), Arc::new(base2));
+        d2.notebook_edit_gens.insert(key.clone(), 2);
+        d2.notebook_base_revs.insert(key.clone(), 2);
+        d2.notebook_bases
+            .insert(key.clone(), expected_base2.clone());
+
+        d1.merge(d2);
+        assert_eq!(d1.notebook_edit_gens.get(&key).copied(), Some(2));
+        assert_eq!(d1.notebook_base_revs.get(&key).copied(), Some(2));
+        assert_eq!(d1.notebook_bases.get(&key), Some(&expected_base2));
     }
 }

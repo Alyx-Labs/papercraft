@@ -180,7 +180,7 @@ impl Session {
             return Self::open_web_cache(None);
         };
         sanitize_global_state(&mut state.global);
-        let tracker = build_tracker_from_loaded_state(&state);
+        let mut tracker = build_tracker_from_loaded_state(&state);
         let mut local_profiles = HashMap::new();
         let mut cloud_accounts = HashMap::new();
         for ws in &state.workspaces {
@@ -198,6 +198,26 @@ impl Session {
             local_profiles,
             cloud_accounts,
         });
+        if let Some(ws_key) = session.active_web_workspace_key()
+            && let Some(tracked_ws) = tracker.workspaces.get_mut(&ws_key)
+        {
+            for (idx, doc) in session.notebooks.iter().enumerate() {
+                let nb_id = sanitize_notebook_id(&doc.id);
+                let is_dirty = session
+                    .library
+                    .slot_dirty
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(false);
+                if !is_dirty
+                    && tracked_ws.notebooks.contains_key(&nb_id)
+                    && let Some(&edit_gen) = session.sync.slot_edit_gen.get(idx)
+                {
+                    tracked_ws.notebooks.insert(nb_id.clone(), edit_gen);
+                    tracked_ws.committed_notebooks.insert(nb_id, edit_gen);
+                }
+            }
+        }
         session.sync.web_tracker = tracker;
         session
     }
@@ -1210,6 +1230,11 @@ impl Session {
         if self.sync.web_cache_enabled {
             let ws_key = cloud_workspace_key(&norm_url, &clean_uid);
             self.sync.web_tracker.workspaces.remove(&ws_key);
+            self.sync
+                .web_tracker
+                .applied_revisions
+                .workspaces
+                .remove(&ws_key);
             let mut del = WebStorageDelta {
                 urgent: true,
                 ..Default::default()
@@ -1788,6 +1813,11 @@ impl Session {
         if self.sync.web_cache_enabled {
             let old_ws_key = local_workspace_key(source_profile_id);
             self.sync.web_tracker.workspaces.remove(&old_ws_key);
+            self.sync
+                .web_tracker
+                .applied_revisions
+                .workspaces
+                .remove(&old_ws_key);
             let mut del = WebStorageDelta {
                 urgent: true,
                 ..Default::default()
@@ -2044,6 +2074,11 @@ impl Session {
         if self.sync.web_cache_enabled {
             let ws_key = local_workspace_key(profile_id);
             self.sync.web_tracker.workspaces.remove(&ws_key);
+            self.sync
+                .web_tracker
+                .applied_revisions
+                .workspaces
+                .remove(&ws_key);
             let mut del = WebStorageDelta {
                 urgent: true,
                 ..Default::default()
@@ -2250,7 +2285,7 @@ impl Session {
             }
         }
         for update in &outcome.downloaded_updates {
-            if update.deleted && self.apply_remote_delete(&update.notebook_id) {
+            if update.deleted && self.resolve_notebook_conflict(update, outcome.synced_at_ms) {
                 updated_any_doc = true;
             }
         }
@@ -2958,12 +2993,16 @@ impl Session {
             let Some(idx) = self.find_slot_by_id(&server_update.notebook_id) else {
                 return self.apply_remote_delete(&server_update.notebook_id);
             };
+            let cur_hash = canonical_document_hash(&self.notebooks[idx]);
             let local_changed = self.sync.slot_dirty_hash.get(idx).copied().unwrap_or(false)
                 || self
                     .sync
                     .manifest
                     .meta(&server_update.notebook_id)
-                    .is_some_and(|m| m.cloud_dirty);
+                    .is_some_and(|m| {
+                        m.cloud_dirty
+                            || (!m.last_synced_hash.is_empty() && cur_hash != m.last_synced_hash)
+                    });
             if !local_changed {
                 return self.apply_remote_delete(&server_update.notebook_id);
             }
@@ -3104,7 +3143,10 @@ impl Session {
                     .sync
                     .manifest
                     .meta(&update.notebook_id)
-                    .is_some_and(|m| m.cloud_dirty && cur_hash != m.last_synced_hash);
+                    .is_some_and(|m| {
+                        (m.cloud_dirty || !m.last_synced_hash.is_empty())
+                            && cur_hash != m.last_synced_hash
+                    });
 
             if local_changed && cur_hash != update.content_hash {
                 let server_unchanged =
@@ -3244,6 +3286,13 @@ impl Session {
                 );
             }
 
+            if idx == self.active_notebook {
+                let keep_page = self
+                    .doc
+                    .active_page_index()
+                    .min(doc.page_count().saturating_sub(1));
+                doc.select_page(keep_page);
+            }
             self.install_remote_doc_at_slot(idx, doc, cur_hash != update.content_hash);
             self.sync.slot_dirty_hash[idx] = false;
             self.sync.manifest.mark_notebook_synced_with_dirty(
@@ -5995,5 +6044,205 @@ mod tests {
             reopened.notebooks[reopened.active_notebook].id, older_id,
             "reopening must restore the persisted active_notebook_id for the Recent badge"
         );
+    }
+
+    #[test]
+    fn remote_delete_during_inflight_pull_preserves_local_edits_as_new_notebook() {
+        let dir = temp_dir("remote_del_preserves_local");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let acct = fake_account("u-del", "del@example.com", "deluser");
+
+        let mut base_doc = Document::new(1000, 1400);
+        base_doc.id = "nb-del".to_string();
+        base_doc.title = "Important Notes".to_string();
+        let pull = SyncPullResponse {
+            server_cursor: 1,
+            user: acct.user.clone(),
+            notebooks: vec![papercraft_sync_protocol::RemoteNotebookRecord {
+                notebook_id: base_doc.id.clone(),
+                version: 1,
+                cursor: 1,
+                deleted: false,
+                updated_at_ms: 1000,
+                deleted_at_ms: None,
+                title: base_doc.title.clone(),
+                content_hash: canonical_document_hash(&base_doc),
+                body_hash: canonical_document_body_hash(&base_doc),
+                meta_hash: canonical_document_meta_hash(&base_doc),
+                meta_updated_at_ms: 1000,
+                document: Some(base_doc),
+            }],
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        session.enter_online_server_session(acct.clone(), pull);
+
+        // User edits the notebook locally while a pull is in flight.
+        session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 15.0, "y": 25.0, "pressure": 0.5 },
+                        { "x": 85.0, "y": 95.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(session.doc.strokes.len(), 1);
+
+        // A remote tombstone arrives in `downloaded_updates` (not just `conflict_updates`).
+        session
+            .apply_sync_outcome(SyncCycleOutcome {
+                new_cursor: 2,
+                refreshed_session: None,
+                server_user: acct.user,
+                accepted_uploads: Vec::new(),
+                accepted_page_hashes: Default::default(),
+                accepted_page_elements: Default::default(),
+                rebased_docs: Default::default(),
+                rebased_ancestors: Default::default(),
+                accepted_folders: Vec::new(),
+                cleared_tombstones: Vec::new(),
+                downloaded_updates: vec![RemoteNotebookUpdate {
+                    notebook_id: "nb-del".to_string(),
+                    version: 2,
+                    cursor: 2,
+                    deleted: true,
+                    updated_at_ms: 2000,
+                    deleted_at_ms: Some(2000),
+                    content_hash: "deleted".to_string(),
+                    body_hash: String::new(),
+                    meta_hash: String::new(),
+                    meta_updated_at_ms: 2000,
+                    document: None,
+                    page_hashes: Vec::new(),
+                }],
+                conflict_updates: Vec::new(),
+                downloaded_folders: Vec::new(),
+                updated_prefs: None,
+                ack_prefs: None,
+                pushed_count: 0,
+                pulled_count: 1,
+                synced_at_ms: 2100,
+            })
+            .unwrap();
+
+        assert_eq!(session.notebooks.len(), 1);
+        assert_eq!(session.doc.strokes.len(), 1);
+        assert_ne!(session.doc.id, "nb-del");
+    }
+
+    #[test]
+    fn remote_upsert_merges_when_local_differs_from_last_synced_hash_even_without_dirty_flag() {
+        let dir = temp_dir("remote_upsert_hash_check");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let acct = fake_account("u-hash", "hash@example.com", "hashuser");
+
+        let mut base_doc = Document::new(1000, 1400);
+        base_doc.id = "nb-hash".to_string();
+        base_doc.title = "Shared".to_string();
+        let pull = SyncPullResponse {
+            server_cursor: 1,
+            user: acct.user.clone(),
+            notebooks: vec![papercraft_sync_protocol::RemoteNotebookRecord {
+                notebook_id: base_doc.id.clone(),
+                version: 1,
+                cursor: 1,
+                deleted: false,
+                updated_at_ms: 1000,
+                deleted_at_ms: None,
+                title: base_doc.title.clone(),
+                content_hash: canonical_document_hash(&base_doc),
+                body_hash: canonical_document_body_hash(&base_doc),
+                meta_hash: canonical_document_meta_hash(&base_doc),
+                meta_updated_at_ms: 1000,
+                document: Some(base_doc.clone()),
+            }],
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        session.enter_online_server_session(acct.clone(), pull);
+
+        // User draws a stroke, and simulate `slot_dirty_hash` & `cloud_dirty` having been cleared
+        // while `last_synced_hash` still points to v1.
+        session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 20.0, "y": 20.0, "pressure": 0.5 },
+                        { "x": 60.0, "y": 60.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        session.sync.slot_dirty_hash[0] = false;
+        if let Some(meta) = session
+            .sync
+            .manifest
+            .notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == "nb-hash")
+        {
+            meta.cloud_dirty = false;
+        }
+
+        // Peer pushed a different stroke as v2.
+        let mut remote_doc = base_doc;
+        let r_sid = remote_doc.alloc_stroke_id();
+        let r_pts = vec![
+            papercraft_doc::StrokeSample::from_xy_pressure(240.0, 240.0, 0.6),
+            papercraft_doc::StrokeSample::from_xy_pressure(300.0, 300.0, 0.8),
+        ];
+        remote_doc
+            .strokes
+            .push(Arc::new(papercraft_doc::InkStroke::new(
+                r_sid,
+                papercraft_doc::PenSettings::fountain_pen(),
+                r_pts.clone(),
+                r_pts,
+            )));
+        remote_doc.sync_active_to_pages();
+        let remote_hash = canonical_document_hash(&remote_doc);
+        let remote_pages = papercraft_sync_protocol::canonical_document_page_hashes(&remote_doc);
+
+        session
+            .apply_sync_outcome(SyncCycleOutcome {
+                new_cursor: 2,
+                refreshed_session: None,
+                server_user: acct.user,
+                accepted_uploads: Vec::new(),
+                accepted_page_hashes: Default::default(),
+                accepted_page_elements: Default::default(),
+                rebased_docs: Default::default(),
+                rebased_ancestors: Default::default(),
+                accepted_folders: Vec::new(),
+                cleared_tombstones: Vec::new(),
+                downloaded_updates: vec![RemoteNotebookUpdate {
+                    notebook_id: "nb-hash".to_string(),
+                    version: 2,
+                    cursor: 2,
+                    deleted: false,
+                    updated_at_ms: 2000,
+                    deleted_at_ms: None,
+                    content_hash: remote_hash,
+                    body_hash: canonical_document_body_hash(&remote_doc),
+                    meta_hash: canonical_document_meta_hash(&remote_doc),
+                    meta_updated_at_ms: 2000,
+                    document: Some(remote_doc),
+                    page_hashes: remote_pages,
+                }],
+                conflict_updates: Vec::new(),
+                downloaded_folders: Vec::new(),
+                updated_prefs: None,
+                ack_prefs: None,
+                pushed_count: 0,
+                pulled_count: 1,
+                synced_at_ms: 2100,
+            })
+            .unwrap();
+
+        assert_eq!(session.doc.strokes.len(), 2);
     }
 }

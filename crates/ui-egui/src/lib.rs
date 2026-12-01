@@ -42,7 +42,7 @@ pub mod toolbar;
 pub mod update_modal;
 pub mod welcome_modal;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -877,6 +877,7 @@ pub enum WebSyncTriggerReason {
 #[derive(Clone, Debug)]
 pub enum WebStorageEvent {
     Status(WebStorageStatus),
+    CommitAck(Box<papercraft_engine::web_storage::WebStorageCommitAck>),
     RemotePatch(Box<papercraft_engine::web_storage::WebStorageRemotePatch>),
     SyncTrigger(WebSyncTriggerReason),
 }
@@ -1171,6 +1172,11 @@ enum ActivePdfExport {
 }
 
 /// Top-level `eframe::App` wrapping the headless [`Session`].
+pub(crate) enum PendingWebStorageApply {
+    CommitAck(Box<papercraft_engine::web_storage::WebStorageCommitAck>),
+    RemotePatch(Box<papercraft_engine::web_storage::WebStorageRemotePatch>),
+}
+
 pub struct PaperCraftApp {
     pub session: Session,
     pub stylus: stylus::Stylus,
@@ -1203,7 +1209,7 @@ pub struct PaperCraftApp {
     pub web_storage_status: Option<WebStorageStatus>,
     web_storage_low_quota_dismissed: bool,
     web_storage_cross_tab_error_dismissed: bool,
-    pending_web_remote_patch: Option<papercraft_engine::web_storage::WebStorageRemotePatch>,
+    pending_web_storage_updates: VecDeque<PendingWebStorageApply>,
     pub(crate) web_tab_visible: bool,
     pub(crate) last_viewport_focused: bool,
 }
@@ -1312,7 +1318,7 @@ impl PaperCraftApp {
             web_storage_status: None,
             web_storage_low_quota_dismissed: false,
             web_storage_cross_tab_error_dismissed: false,
-            pending_web_remote_patch: None,
+            pending_web_storage_updates: VecDeque::new(),
             web_tab_visible: true,
             last_viewport_focused: true,
         }
@@ -2344,9 +2350,15 @@ impl PaperCraftApp {
     }
 
     fn sync_writing_activity(&mut self, ctx: &egui::Context) {
-        let active = self.session.live_stroke.is_some() || self.session.live_eraser.is_some();
+        let stroke_or_eraser =
+            self.session.live_stroke.is_some() || self.session.live_eraser.is_some();
+        let active = stroke_or_eraser
+            || self.view.text_editing
+            || self.view.shape_drag_start.is_some()
+            || self.view.selection_drag.is_some()
+            || self.view.ruler_drag_mode.is_some();
         let was_active = self.last_notified_writing_active;
-        pdf_view::set_writing_active(ctx, active);
+        pdf_view::set_writing_active(ctx, stroke_or_eraser);
         if active || was_active {
             self.last_writing_activity_ms = papercraft_sync_protocol::now_unix_ms() as f64;
         }
@@ -2359,6 +2371,8 @@ impl PaperCraftApp {
     }
 }
 
+const LIVE_WRITING_SYNC_COOLDOWN_MS: f64 = 900.0;
+
 pub(crate) fn can_apply_live_document_updates(app: &PaperCraftApp) -> bool {
     app.session.live_stroke.is_none()
         && app.session.live_eraser.is_none()
@@ -2366,6 +2380,20 @@ pub(crate) fn can_apply_live_document_updates(app: &PaperCraftApp) -> bool {
         && app.view.shape_drag_start.is_none()
         && app.view.selection_drag.is_none()
         && app.view.ruler_drag_mode.is_none()
+}
+
+pub(crate) fn can_apply_live_document_updates_now(app: &PaperCraftApp) -> bool {
+    if !can_apply_live_document_updates(app) {
+        return false;
+    }
+    let now_ms = papercraft_sync_protocol::now_unix_ms() as f64;
+    if app.last_writing_activity_ms.is_finite()
+        && now_ms >= app.last_writing_activity_ms
+        && (now_ms - app.last_writing_activity_ms) < LIVE_WRITING_SYNC_COOLDOWN_MS
+    {
+        return false;
+    }
+    true
 }
 
 impl PaperCraftApp {
@@ -2467,11 +2495,18 @@ impl PaperCraftApp {
                     }
                     self.web_storage_status = Some(status);
                 }
+                WebStorageEvent::CommitAck(ack) => {
+                    self.pending_web_storage_updates
+                        .push_back(PendingWebStorageApply::CommitAck(ack));
+                }
                 WebStorageEvent::RemotePatch(patch) => {
-                    if let Some(ref mut pending) = self.pending_web_remote_patch {
-                        pending.merge(*patch);
+                    if let Some(PendingWebStorageApply::RemotePatch(last)) =
+                        self.pending_web_storage_updates.back_mut()
+                    {
+                        last.merge(*patch);
                     } else {
-                        self.pending_web_remote_patch = Some(*patch);
+                        self.pending_web_storage_updates
+                            .push_back(PendingWebStorageApply::RemotePatch(patch));
                     }
                 }
                 WebStorageEvent::SyncTrigger(reason) => {
@@ -2480,10 +2515,19 @@ impl PaperCraftApp {
             }
         }
 
-        if can_apply_live_document_updates(self)
-            && let Some(patch) = self.pending_web_remote_patch.take()
-        {
-            self.apply_web_storage_remote_patch_to_ui(patch, ctx);
+        if can_apply_live_document_updates_now(self) {
+            while let Some(update) = self.pending_web_storage_updates.pop_front() {
+                match update {
+                    PendingWebStorageApply::CommitAck(ack) => {
+                        self.session.acknowledge_web_storage_commit(*ack);
+                    }
+                    PendingWebStorageApply::RemotePatch(patch) => {
+                        self.apply_web_storage_remote_patch_to_ui(*patch, ctx);
+                    }
+                }
+            }
+        } else if !self.pending_web_storage_updates.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
 
@@ -6312,11 +6356,48 @@ mod tests {
         assert!(multi_texts.contains("Live cross-tab sync hit a storage error"));
     }
 
+    fn ack_web_delta_cleanly(
+        session: &mut Session,
+        delta: &papercraft_engine::web_storage::WebStorageDelta,
+        rev: u64,
+    ) {
+        let mut revisions = papercraft_engine::web_storage::StorageRevisionRegistry::default();
+        let mut committed_notebooks = HashMap::new();
+        for ((ws_key, nb_id), doc) in &delta.put_notebooks {
+            revisions
+                .workspaces
+                .entry(ws_key.clone())
+                .or_default()
+                .notebooks
+                .insert(nb_id.clone(), rev);
+            let key = (ws_key.clone(), nb_id.clone());
+            committed_notebooks.insert(
+                key.clone(),
+                papercraft_engine::web_storage::CommittedNotebookAck {
+                    edit_gen: delta.notebook_edit_gens.get(&key).copied().unwrap_or(0),
+                    base: papercraft_engine::web_storage::document_merge_base_from_doc(doc),
+                    pre_commit_base_rev: delta.notebook_base_revs.get(&key).copied().unwrap_or(0),
+                    echoed_in_patch: false,
+                },
+            );
+        }
+        session.acknowledge_web_storage_commit(
+            papercraft_engine::web_storage::WebStorageCommitAck {
+                revisions,
+                committed_notebooks,
+                deleted_notebooks: delta.delete_notebooks.clone(),
+                echoed_global: false,
+                echoed_workspaces: std::collections::HashSet::new(),
+            },
+        );
+    }
+
     #[test]
     fn remote_patch_defers_during_live_stroke_and_preserves_ui_state() {
         let mut session = Session::open_web_storage(None);
         session.complete_first_access_nickname("DrawUser").unwrap();
-        let _ = session.take_web_storage_delta(false);
+        let init_delta = session.take_web_storage_delta(false);
+        ack_web_delta_cleanly(&mut session, &init_delta, 1);
         let ws_key = session.active_web_workspace_key().unwrap();
         let nb_id = session.doc.id.clone();
 
@@ -6387,7 +6468,7 @@ mod tests {
         // While drawing is active, incoming patches must queue without interrupting the stroke.
         app.poll_web_storage_events(&ctx);
         assert!(!can_apply_live_document_updates(&app));
-        assert!(app.pending_web_remote_patch.is_some());
+        assert!(!app.pending_web_storage_updates.is_empty());
         assert!(app.session.live_stroke.is_some());
         assert_ne!(app.session.doc.title, "Updated From Tab A");
 
@@ -6395,7 +6476,7 @@ mod tests {
         let _ = app.session.finish_live_stroke();
         assert!(can_apply_live_document_updates(&app));
         app.poll_web_storage_events(&ctx);
-        assert!(app.pending_web_remote_patch.is_none());
+        assert!(app.pending_web_storage_updates.is_empty());
         assert_eq!(app.session.doc.title, "Updated From Tab A");
         assert_eq!(app.session.doc.strokes.len(), 2);
         assert_eq!(app.view.zoom, 1.65);
@@ -6605,5 +6686,281 @@ mod tests {
             bottom_canvas.bottom() <= 800.0 - tab_strip::TAB_STRIP_HEIGHT - 44.0,
             "Bottom canvas must sit above both bottom toolbar and outermost bottom tab strip: {bottom_canvas:?}"
         );
+    }
+
+    #[test]
+    fn writing_cooldown_defers_remote_patch_and_cloud_outcome_until_settled() {
+        let mut session = Session::open_web_storage(None);
+        session.complete_first_access_nickname("Writer").unwrap();
+        let ws_key = session.active_web_workspace_key().unwrap();
+        let nb_id = session.doc.id.clone();
+
+        let mut remote_doc = (*session.doc).clone();
+        remote_doc.title = "Peer Edit".to_string();
+        let r_sid = remote_doc.alloc_stroke_id();
+        let r_pts = vec![
+            papercraft_doc::StrokeSample::from_xy_pressure(240.0, 240.0, 0.5),
+            papercraft_doc::StrokeSample::from_xy_pressure(310.0, 310.0, 0.7),
+        ];
+        remote_doc
+            .strokes
+            .push(Arc::new(papercraft_doc::InkStroke::new(
+                r_sid,
+                papercraft_doc::PenSettings::fountain_pen(),
+                r_pts.clone(),
+                r_pts,
+            )));
+        remote_doc.sync_active_to_pages();
+
+        let mut patch = papercraft_engine::web_storage::WebStorageRemotePatch::default();
+        patch
+            .put_notebooks
+            .insert((ws_key, nb_id), remote_doc.clone());
+
+        let pending_events = Arc::new(std::sync::Mutex::new(vec![WebStorageEvent::RemotePatch(
+            Box::new(patch),
+        )]));
+        let poll_events = Arc::clone(&pending_events);
+        let hooks = PlatformHooks {
+            poll_web_storage_events: Some(Box::new(move || {
+                if let Ok(mut guard) = poll_events.lock() {
+                    std::mem::take(&mut *guard)
+                } else {
+                    Vec::new()
+                }
+            })),
+            ..PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(session, hooks);
+        let ctx = egui::Context::default();
+        app.view.screen = AppScreen::Editor;
+        let init_delta = app.session.take_web_storage_delta(false);
+        ack_web_delta_cleanly(&mut app.session, &init_delta, 1);
+
+        // User just finished a stroke (`sync_writing_activity` recorded recent wall-clock activity).
+        app.session
+            .begin_live_stroke(papercraft_doc::StrokeSample::from_xy_pressure(
+                20.0, 20.0, 0.5,
+            ));
+        app.sync_writing_activity(&ctx);
+        let _ = app.session.finish_live_stroke();
+        app.sync_writing_activity(&ctx);
+
+        // Also queue a cloud outcome with an identical remote user.
+        let mut cloud_outcome = papercraft_sync::SyncCycleOutcome {
+            new_cursor: 1,
+            refreshed_session: None,
+            server_user: papercraft_sync_protocol::UserProfile {
+                user_id: "u1".to_string(),
+                username: "u1".to_string(),
+                email: None,
+                display_name: "U1".to_string(),
+                created_at_ms: 1,
+                must_change_password: false,
+            },
+            accepted_uploads: Vec::new(),
+            accepted_page_hashes: HashMap::new(),
+            accepted_page_elements: HashMap::new(),
+            rebased_docs: HashMap::new(),
+            rebased_ancestors: HashMap::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            downloaded_updates: Vec::new(),
+            conflict_updates: Vec::new(),
+            downloaded_folders: Vec::new(),
+            updated_prefs: None,
+            ack_prefs: None,
+            pushed_count: 0,
+            pulled_count: 0,
+            synced_at_ms: 1000,
+        };
+        cloud_outcome
+            .downloaded_updates
+            .push(papercraft_sync::RemoteNotebookUpdate {
+                notebook_id: remote_doc.id.clone(),
+                version: 2,
+                cursor: 2,
+                deleted: false,
+                updated_at_ms: 2000,
+                deleted_at_ms: None,
+                content_hash: papercraft_sync_protocol::canonical_document_hash(&remote_doc),
+                body_hash: papercraft_sync_protocol::canonical_document_body_hash(&remote_doc),
+                meta_hash: papercraft_sync_protocol::canonical_document_meta_hash(&remote_doc),
+                meta_updated_at_ms: 2000,
+                document: Some(remote_doc),
+                page_hashes: Vec::new(),
+            });
+        app.sync_worker.pending_outcome = Some(cloud_outcome);
+
+        // During the writing cooldown window, neither RemotePatch nor pending_outcome applies.
+        assert!(!can_apply_live_document_updates_now(&app));
+        app.poll_web_storage_events(&ctx);
+        sync_worker::poll_and_tick(&mut app, &ctx, 1000.0);
+        assert_eq!(app.pending_web_storage_updates.len(), 1);
+        assert!(app.sync_worker.pending_outcome.is_some());
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        // Once cooldown has elapsed, queued updates apply and keep the user's stroke.
+        app.last_writing_activity_ms = (papercraft_sync_protocol::now_unix_ms() as f64)
+            - (LIVE_WRITING_SYNC_COOLDOWN_MS + 100.0);
+        assert!(can_apply_live_document_updates_now(&app));
+        app.poll_web_storage_events(&ctx);
+        assert!(app.pending_web_storage_updates.is_empty());
+        assert_eq!(app.session.doc.strokes.len(), 2);
+    }
+
+    #[test]
+    fn fifo_commit_ack_and_remote_patch_keep_post_drain_strokes() {
+        let mut session = Session::open_web_storage(None);
+        session.complete_first_access_nickname("FifoUser").unwrap();
+        let ws_key = session.active_web_workspace_key().unwrap();
+        let nb_id = session.doc.id.clone();
+        let init_delta = session.take_web_storage_delta(false);
+        let init_key = (ws_key.clone(), nb_id.clone());
+        let mut init_revs = papercraft_engine::web_storage::StorageRevisionRegistry::default();
+        init_revs
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert(nb_id.clone(), 1);
+        let mut init_committed = HashMap::new();
+        init_committed.insert(
+            init_key.clone(),
+            papercraft_engine::web_storage::CommittedNotebookAck {
+                edit_gen: init_delta
+                    .notebook_edit_gens
+                    .get(&init_key)
+                    .copied()
+                    .unwrap_or(0),
+                base: papercraft_engine::web_storage::document_merge_base_from_doc(
+                    init_delta.put_notebooks.get(&init_key).unwrap(),
+                ),
+                pre_commit_base_rev: 0,
+                echoed_in_patch: false,
+            },
+        );
+        session.acknowledge_web_storage_commit(
+            papercraft_engine::web_storage::WebStorageCommitAck {
+                revisions: init_revs,
+                committed_notebooks: init_committed,
+                deleted_notebooks: std::collections::HashSet::new(),
+                echoed_global: false,
+                echoed_workspaces: std::collections::HashSet::new(),
+            },
+        );
+
+        let mut peer_doc = (*session.doc).clone();
+        let p_sid = peer_doc.alloc_stroke_id();
+        let p_pts = vec![
+            papercraft_doc::StrokeSample::from_xy_pressure(340.0, 340.0, 0.5),
+            papercraft_doc::StrokeSample::from_xy_pressure(390.0, 390.0, 0.7),
+        ];
+        peer_doc
+            .strokes
+            .push(Arc::new(papercraft_doc::InkStroke::new(
+                p_sid,
+                papercraft_doc::PenSettings::fountain_pen(),
+                p_pts.clone(),
+                p_pts,
+            )));
+        peer_doc.sync_active_to_pages();
+
+        // User draws S1, drains delta1 into storage controller, then draws S2 before ACK/echo arrive.
+        session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 15.0, "y": 15.0, "pressure": 0.5 },
+                        { "x": 45.0, "y": 45.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        let delta1 = session.take_web_storage_delta(false);
+        let s1_doc = delta1.put_notebooks.get(&init_key).unwrap();
+        let pre_reconcile_base =
+            papercraft_engine::web_storage::document_merge_base_from_doc(s1_doc);
+        let resolved = papercraft_engine::web_storage::reconcile_concurrent_notebook_commit(
+            s1_doc,
+            &peer_doc,
+            delta1.notebook_bases.get(&init_key),
+            2_000,
+        );
+
+        session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": 100.0, "y": 100.0, "pressure": 0.6 },
+                        { "x": 140.0, "y": 140.0, "pressure": 0.8 }
+                    ]
+                }),
+            )
+            .unwrap();
+
+        let mut revs3 = papercraft_engine::web_storage::StorageRevisionRegistry::default();
+        revs3
+            .workspaces
+            .entry(ws_key)
+            .or_default()
+            .notebooks
+            .insert(nb_id, 3);
+        let mut committed1 = HashMap::new();
+        committed1.insert(
+            init_key.clone(),
+            papercraft_engine::web_storage::CommittedNotebookAck {
+                edit_gen: delta1
+                    .notebook_edit_gens
+                    .get(&init_key)
+                    .copied()
+                    .unwrap_or(0),
+                base: pre_reconcile_base,
+                pre_commit_base_rev: delta1
+                    .notebook_base_revs
+                    .get(&init_key)
+                    .copied()
+                    .unwrap_or(0),
+                echoed_in_patch: true,
+            },
+        );
+        let ack = papercraft_engine::web_storage::WebStorageCommitAck {
+            revisions: revs3.clone(),
+            committed_notebooks: committed1,
+            deleted_notebooks: std::collections::HashSet::new(),
+            echoed_global: false,
+            echoed_workspaces: std::collections::HashSet::new(),
+        };
+        let mut echo_patch = papercraft_engine::web_storage::WebStorageRemotePatch {
+            revisions: revs3,
+            ..Default::default()
+        };
+        echo_patch
+            .put_notebooks
+            .insert(init_key, resolved.merged_doc);
+
+        let pending_events = Arc::new(std::sync::Mutex::new(vec![
+            WebStorageEvent::CommitAck(Box::new(ack)),
+            WebStorageEvent::RemotePatch(Box::new(echo_patch)),
+        ]));
+        let poll_events = Arc::clone(&pending_events);
+        let hooks = PlatformHooks {
+            poll_web_storage_events: Some(Box::new(move || {
+                if let Ok(mut guard) = poll_events.lock() {
+                    std::mem::take(&mut *guard)
+                } else {
+                    Vec::new()
+                }
+            })),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let ctx = egui::Context::default();
+        app.poll_web_storage_events(&ctx);
+        assert!(app.pending_web_storage_updates.is_empty());
+        assert_eq!(app.session.doc.strokes.len(), 3);
     }
 }
