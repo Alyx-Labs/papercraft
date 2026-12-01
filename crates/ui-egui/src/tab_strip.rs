@@ -33,6 +33,8 @@ const TAB_MIN_WIDTH: f32 = 56.0;
 const TAB_CLOSE_MIN_WIDTH: f32 = 84.0;
 const TAB_GAP: f32 = 2.0;
 const TAB_RADIUS: u8 = 10;
+const UNBRIDGED_PAD: i8 = 4;
+const UNBRIDGED_TAB_RADIUS: u8 = 8;
 const TAB_PAD_X: f32 = 12.0;
 const TAB_COVER_SIZE: Vec2 = Vec2::new(12.0, 16.0);
 const TAB_COVER_GAP: f32 = 8.0;
@@ -199,29 +201,41 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
     } else {
         app.view.screen
     };
-    let bridged = screen == AppScreen::Editor || pos == ToolbarPosition::Top;
-    let margin = match pos {
-        ToolbarPosition::Top => egui::Margin {
+    let bridged = screen == AppScreen::Editor || pos.is_horizontal();
+    let margin = match (pos, bridged) {
+        (ToolbarPosition::Top, _) => egui::Margin {
             left: 6,
             right: 6,
             top: 6,
             bottom: 0,
         },
-        ToolbarPosition::Bottom => egui::Margin {
+        (ToolbarPosition::Bottom, true) => egui::Margin {
             left: 6,
             right: 6,
             top: 0,
             bottom: 6,
         },
-        ToolbarPosition::Left => egui::Margin {
+        (ToolbarPosition::Bottom, false) => egui::Margin {
+            left: 6,
+            right: 6,
+            top: UNBRIDGED_PAD,
+            bottom: UNBRIDGED_PAD,
+        },
+        (ToolbarPosition::Left, true) => egui::Margin {
             left: 6,
             right: 0,
             top: 6,
             bottom: 6,
         },
-        ToolbarPosition::Right => egui::Margin {
+        (ToolbarPosition::Right, true) => egui::Margin {
             left: 0,
             right: 6,
+            top: 6,
+            bottom: 6,
+        },
+        (ToolbarPosition::Left | ToolbarPosition::Right, false) => egui::Margin {
+            left: UNBRIDGED_PAD,
+            right: UNBRIDGED_PAD,
             top: 6,
             bottom: 6,
         },
@@ -235,7 +249,9 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
     let mut action = None;
     let panel = match pos {
         ToolbarPosition::Top => egui::Panel::top("papercraft_tab_strip").frame(frame),
-        ToolbarPosition::Bottom => egui::Panel::bottom("papercraft_tab_strip_bottom").frame(frame),
+        ToolbarPosition::Bottom => egui::Panel::bottom("papercraft_tab_strip_bottom")
+            .show_separator_line(false)
+            .frame(frame),
         ToolbarPosition::Left => egui::Panel::left("papercraft_tab_strip_left")
             .resizable(false)
             .show_separator_line(false)
@@ -249,14 +265,24 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
     };
     let panel_resp = panel.show(ui, |ui| {
         if pos.is_horizontal() {
+            let strip_h = if bridged || pos == ToolbarPosition::Top {
+                TAB_HEIGHT
+            } else {
+                TAB_STRIP_HEIGHT - f32::from(UNBRIDGED_PAD) * 2.0
+            };
             let (strip_rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width().max(0.0), TAB_HEIGHT),
+                Vec2::new(ui.available_width().max(0.0), strip_h),
                 Sense::hover(),
             );
             action = draw_strip(app, ui, strip_rect, pos, bridged, &t, &mut out.active_span);
         } else {
+            let strip_w = if bridged {
+                VERT_TAB_WIDTH
+            } else {
+                TAB_STRIP_VERTICAL_WIDTH - f32::from(UNBRIDGED_PAD) * 2.0
+            };
             let (strip_rect, _) = ui.allocate_exact_size(
-                Vec2::new(VERT_TAB_WIDTH, ui.available_height().max(0.0)),
+                Vec2::new(strip_w, ui.available_height().max(0.0)),
                 Sense::hover(),
             );
             action =
@@ -271,15 +297,45 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
     out
 }
 
-/// Hides the border between the active tab and the adjacent toolbar/header panel.
+/// Hides the border between the active tab and the adjacent toolbar/header panel,
+/// or paints a subtle inner divider line on unbridged edges (Home when not at Top).
 pub(crate) fn paint_active_tab_bridge(ui: &egui::Ui, out: &TabStripOutput, t: &Tokens) {
+    if !out.rect.is_finite() || !out.rect.is_positive() {
+        return;
+    }
     if !out.bridged {
+        let p = ui.painter();
+        let stroke = Stroke::new(1.0, t.header_border);
+        match out.position {
+            ToolbarPosition::Top => {}
+            ToolbarPosition::Bottom => {
+                let y = out.rect.top() + 0.5;
+                p.line_segment(
+                    [pos2(out.rect.left(), y), pos2(out.rect.right(), y)],
+                    stroke,
+                );
+            }
+            ToolbarPosition::Left => {
+                let x = out.rect.right() - 0.5;
+                p.line_segment(
+                    [pos2(x, out.rect.top()), pos2(x, out.rect.bottom())],
+                    stroke,
+                );
+            }
+            ToolbarPosition::Right => {
+                let x = out.rect.left() + 0.5;
+                p.line_segment(
+                    [pos2(x, out.rect.top()), pos2(x, out.rect.bottom())],
+                    stroke,
+                );
+            }
+        }
         return;
     }
     let Some((start, end)) = out.active_span else {
         return;
     };
-    if !out.rect.is_finite() || end - start <= 2.0 {
+    if end - start <= 2.0 {
         return;
     }
     let bridge = match out.position {
@@ -289,15 +345,15 @@ pub(crate) fn paint_active_tab_bridge(ui: &egui::Ui, out: &TabStripOutput, t: &T
         }
         ToolbarPosition::Bottom => {
             let y = out.rect.top();
-            Rect::from_min_max(pos2(start + 1.0, y - 1.0), pos2(end - 1.0, y + 1.0))
+            Rect::from_min_max(pos2(start + 1.0, y - 1.5), pos2(end - 1.0, y + 1.5))
         }
         ToolbarPosition::Left => {
             let x = out.rect.right();
-            Rect::from_min_max(pos2(x - 1.0, start + 1.0), pos2(x + 1.0, end - 1.0))
+            Rect::from_min_max(pos2(x - 1.5, start + 1.0), pos2(x + 1.5, end - 1.0))
         }
         ToolbarPosition::Right => {
             let x = out.rect.left();
-            Rect::from_min_max(pos2(x - 1.0, start + 1.0), pos2(x + 1.0, end - 1.0))
+            Rect::from_min_max(pos2(x - 1.5, start + 1.0), pos2(x + 1.5, end - 1.0))
         }
     };
     ui.painter()
@@ -306,7 +362,7 @@ pub(crate) fn paint_active_tab_bridge(ui: &egui::Ui, out: &TabStripOutput, t: &T
 
 fn tab_corner_radius(pos: ToolbarPosition, bridged: bool) -> CornerRadius {
     if !bridged {
-        return CornerRadius::same(TAB_RADIUS);
+        return CornerRadius::same(UNBRIDGED_TAB_RADIUS);
     }
     match pos {
         ToolbarPosition::Top => CornerRadius {
@@ -358,12 +414,20 @@ fn paint_tab_chrome(painter: &egui::Painter, rect: Rect, style: TabChromeStyle, 
             t.header_bg.gamma_multiply(0.72),
             style.hover_t,
         );
-        let shrink = if style.pos.is_vertical() {
-            Vec2::new(2.0, 0.0)
+        if !style.bridged {
+            painter.rect_filled(rect, CornerRadius::same(UNBRIDGED_TAB_RADIUS), fill);
         } else {
-            Vec2::new(0.0, 2.0)
-        };
-        painter.rect_filled(rect.shrink2(shrink), CornerRadius::same(8), fill);
+            let shrink = if style.pos.is_vertical() {
+                Vec2::new(2.0, 0.0)
+            } else {
+                Vec2::new(0.0, 2.0)
+            };
+            painter.rect_filled(
+                rect.shrink2(shrink),
+                CornerRadius::same(UNBRIDGED_TAB_RADIUS),
+                fill,
+            );
+        }
     }
 }
 
@@ -906,7 +970,7 @@ fn draw_strip(
     let in_editor = screen == AppScreen::Editor;
     let cy = strip.center().y;
 
-    let home_rect = Rect::from_min_size(strip.min, Vec2::new(HOME_TAB_WIDTH, TAB_HEIGHT));
+    let home_rect = Rect::from_min_size(strip.min, Vec2::new(HOME_TAB_WIDTH, strip.height()));
     let (home_resp, mut action) = draw_home_tab(
         ui,
         base_id,
@@ -956,7 +1020,7 @@ fn draw_strip(
 
         for (slot_idx, pos_idx) in (first..(first + visible).min(n)).enumerate() {
             let x = area_left + slot_idx as f32 * (tab_w + TAB_GAP);
-            let rect = Rect::from_min_size(pos2(x, strip.top()), Vec2::new(tab_w, TAB_HEIGHT));
+            let rect = Rect::from_min_size(pos2(x, strip.top()), Vec2::new(tab_w, strip.height()));
             let tab = &tabs[pos_idx];
             let active = active_pos == Some(pos_idx);
             let Some((title, cover)) = tab_display_info(app, tab.index) else {
@@ -1013,7 +1077,7 @@ fn draw_vertical_strip(
     let in_editor = screen == AppScreen::Editor;
     let cx = strip.center().x;
 
-    let home_rect = Rect::from_min_size(strip.min, Vec2::new(VERT_TAB_WIDTH, VERT_HOME_HEIGHT));
+    let home_rect = Rect::from_min_size(strip.min, Vec2::new(strip.width(), VERT_HOME_HEIGHT));
     let (home_resp, mut action) = draw_home_tab(
         ui,
         base_id,
@@ -1067,7 +1131,7 @@ fn draw_vertical_strip(
             let y = area_top + slot_idx as f32 * (VERT_TAB_HEIGHT + TAB_GAP);
             let rect = Rect::from_min_size(
                 pos2(strip.left(), y),
-                Vec2::new(VERT_TAB_WIDTH, VERT_TAB_HEIGHT),
+                Vec2::new(strip.width(), VERT_TAB_HEIGHT),
             );
             let tab = &tabs[pos_idx];
             let active = active_pos == Some(pos_idx);
@@ -1462,7 +1526,7 @@ mod tests {
         assert!(bot_ed.rect.bottom() >= 799.0);
         assert!((bot_ed.rect.height() - TAB_STRIP_HEIGHT).abs() <= 1.0);
         let bot_home = probe_strip(&mut app, AppScreen::Home);
-        assert!(!bot_home.bridged);
+        assert!(bot_home.bridged);
 
         app.session.prefs.toolbar_position = ToolbarPosition::Right;
         let right_ed = probe_strip(&mut app, AppScreen::Editor);
@@ -1500,5 +1564,100 @@ mod tests {
         click(&mut app, &ctx, close_pt, 0.45);
         assert_eq!(app.view.open_tabs.len(), 2);
         assert_eq!(app.session.active_notebook, 1);
+    }
+
+    #[test]
+    fn unbridged_home_tabs_center_symmetrically_with_rounded_pill_on_bottom_left_and_right() {
+        fn find_home_tab_shape(
+            shapes: &[egui::epaint::ClippedShape],
+            header_bg: Color32,
+            strip_rect: Rect,
+        ) -> Option<(Rect, CornerRadius)> {
+            fn visit(
+                shape: &egui::Shape,
+                header_bg: Color32,
+                strip_rect: Rect,
+            ) -> Option<(Rect, CornerRadius)> {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if rs.fill == header_bg
+                            && strip_rect.contains_rect(rs.rect.shrink(0.5))
+                            && rs.rect.width() >= 24.0
+                            && rs.rect.height() >= 24.0 =>
+                    {
+                        Some((rs.rect, rs.corner_radius))
+                    }
+                    egui::Shape::Vec(items) => {
+                        items.iter().find_map(|s| visit(s, header_bg, strip_rect))
+                    }
+                    _ => None,
+                }
+            }
+            shapes
+                .iter()
+                .find_map(|c| visit(&c.shape, header_bg, strip_rect))
+        }
+
+        let mut app = app_with_three_notebooks();
+        app.view.screen = AppScreen::Home;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(AppScreen::Home);
+        let t = Tokens::for_prefs(&app.session.prefs);
+
+        for pos in [
+            ToolbarPosition::Bottom,
+            ToolbarPosition::Left,
+            ToolbarPosition::Right,
+        ] {
+            app.session.prefs.toolbar_position = pos;
+            let ctx = egui::Context::default();
+            let mut strip_out = TabStripOutput::default();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1280.0, 800.0),
+                    )),
+                    time: Some(0.1),
+                    ..Default::default()
+                },
+                |ui| {
+                    strip_out = show(&mut app, ui);
+                    paint_active_tab_bridge(ui, &strip_out, &t);
+                },
+            );
+            let expected_bridged = pos == ToolbarPosition::Bottom;
+            assert_eq!(strip_out.bridged, expected_bridged);
+            let (pill_rect, corner_radius) =
+                find_home_tab_shape(&out.shapes, t.header_bg, strip_out.rect)
+                    .expect("Home tab shape");
+            out.drop_without_applying_deltas();
+
+            if pos.is_horizontal() {
+                assert_eq!(
+                    corner_radius,
+                    CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: TAB_RADIUS,
+                        se: TAB_RADIUS,
+                    }
+                );
+                let top_pad = (pill_rect.top() - strip_out.rect.top()).abs();
+                let bot_pad = strip_out.rect.bottom() - pill_rect.bottom();
+                assert!(
+                    top_pad <= 1.0 && (bot_pad - TAB_TOP_GAP).abs() <= 1.0,
+                    "{pos:?}: expected top-bridged Home tab flush with header seam and ~{TAB_TOP_GAP}px bottom margin, got top={top_pad}, bot={bot_pad}"
+                );
+            } else {
+                assert_eq!(corner_radius, CornerRadius::same(UNBRIDGED_TAB_RADIUS));
+                let left_pad = pill_rect.left() - strip_out.rect.left();
+                let right_pad = strip_out.rect.right() - pill_rect.right();
+                assert!(
+                    (left_pad - f32::from(UNBRIDGED_PAD)).abs() <= 0.5
+                        && (right_pad - f32::from(UNBRIDGED_PAD)).abs() <= 0.5,
+                    "{pos:?}: expected symmetric ~{UNBRIDGED_PAD}px horizontal padding inside strip, got left={left_pad}, right={right_pad}"
+                );
+            }
+        }
     }
 }

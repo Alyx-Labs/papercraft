@@ -415,6 +415,8 @@ fn draw_home_brand(ui: &mut egui::Ui, show_subtitle: bool, t: &Tokens) {
 
     ui.add_space(2.0);
     ui.add(egui::Label::new(crate::theme::brand_wordmark_job(16.5, t)).selectable(false));
+    ui.add(egui::Label::new(crate::theme::brand_stage_job("ALPHA", t)).selectable(false))
+        .on_hover_text("Alpha preview — PaperCraft is in early active development ahead of Beta.");
     if show_subtitle {
         let (sep_rect, _) =
             ui.allocate_exact_size(Vec2::new(7.0, HEADER_ROW_HEIGHT), Sense::hover());
@@ -561,9 +563,15 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
         })
         .stroke(Stroke::new(1.0, t.header_border));
 
-    egui::Panel::top("papercraft_home_header")
+    let panel = if app.session.prefs.toolbar_position == papercraft_doc::ToolbarPosition::Bottom {
+        egui::Panel::bottom("papercraft_home_header_bottom").show_separator_line(false)
+    } else {
+        egui::Panel::top("papercraft_home_header")
+    };
+    panel
         .frame(frame)
         .show(ui, |ui| {
+            crate::toolbar::attach_toolbar_position_menu(app, ui, t);
             let avail_w = ui.available_width();
             if avail_w >= 760.0 {
                 ui.horizontal(|ui| {
@@ -4878,5 +4886,223 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert_eq!(sync_dispatches.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn home_header_alpha_badge_follows_theme_and_infinite_accents() {
+        use papercraft_doc::{InfiniteThemeConfig, UiTheme};
+
+        let cases = [
+            (UiTheme::Dark, InfiniteThemeConfig::default()),
+            (UiTheme::Light, InfiniteThemeConfig::default()),
+            (
+                UiTheme::Dark,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    hue_degrees: 140.0,
+                    saturation_percent: 175.0,
+                },
+            ),
+            (
+                UiTheme::Light,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    hue_degrees: 140.0,
+                    saturation_percent: 175.0,
+                },
+            ),
+        ];
+
+        for (theme, infinite) in cases {
+            let mut app = PaperCraftApp::default();
+            app.session
+                .execute(
+                    "theme.set",
+                    &json!({
+                        "theme": theme,
+                        "infinite_enabled": infinite.enabled,
+                        "infinite_hue": infinite.hue_degrees,
+                        "infinite_saturation": infinite.saturation_percent,
+                    }),
+                )
+                .unwrap();
+
+            let expected = Tokens::for_prefs(&app.session.prefs);
+            let ctx = egui::Context::default();
+            let viewport = Vec2::new(1280.0, 800.0);
+            let mut header_rect = Rect::NOTHING;
+            let mut wordmark_rect = None;
+            let mut alpha_text_rect = None;
+            let mut alpha_text_color = None;
+            let mut subtitle_rect = None;
+            let mut header_rects = Vec::new();
+
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
+                    header_rect = show_inner(&mut app, ui).header_rect;
+                });
+
+                wordmark_rect = None;
+                alpha_text_rect = None;
+                alpha_text_color = None;
+                subtitle_rect = None;
+                header_rects.clear();
+
+                struct HeaderScan<'a> {
+                    header: Rect,
+                    wordmark_rect: &'a mut Option<Rect>,
+                    alpha_text_rect: &'a mut Option<Rect>,
+                    alpha_text_color: &'a mut Option<Color32>,
+                    subtitle_rect: &'a mut Option<Rect>,
+                    header_rects: &'a mut Vec<Rect>,
+                }
+
+                fn scan(shape: &egui::Shape, s: &mut HeaderScan<'_>) {
+                    match shape {
+                        egui::Shape::Text(text)
+                            if s.header.contains(text.visual_bounding_rect().center()) =>
+                        {
+                            let txt = text.galley.text();
+                            if txt == "Paper Craft" {
+                                *s.wordmark_rect = Some(text.visual_bounding_rect());
+                            } else if txt == "ALPHA" {
+                                *s.alpha_text_rect = Some(text.visual_bounding_rect());
+                                *s.alpha_text_color =
+                                    text.galley.job.sections.first().map(|sec| sec.format.color);
+                            } else if txt == "Notebooks Library" {
+                                *s.subtitle_rect = Some(text.visual_bounding_rect());
+                            }
+                        }
+                        egui::Shape::Rect(rs)
+                            if s.header.contains(rs.rect.center()) && rs.rect.width() < 120.0 =>
+                        {
+                            s.header_rects.push(rs.rect);
+                        }
+                        egui::Shape::Vec(items) => {
+                            for item in items {
+                                scan(item, s);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                let mut scanner = HeaderScan {
+                    header: header_rect,
+                    wordmark_rect: &mut wordmark_rect,
+                    alpha_text_rect: &mut alpha_text_rect,
+                    alpha_text_color: &mut alpha_text_color,
+                    subtitle_rect: &mut subtitle_rect,
+                    header_rects: &mut header_rects,
+                };
+                for clipped in &out.shapes {
+                    scan(&clipped.shape, &mut scanner);
+                }
+                out.drop_without_applying_deltas();
+            }
+
+            let wm_r = wordmark_rect.expect("expected Paper Craft wordmark");
+            let txt_r = alpha_text_rect.expect("expected ALPHA label text");
+            let sub_r = subtitle_rect.expect("expected Notebooks Library subtitle");
+
+            assert!(
+                !header_rects.iter().any(|r| r.contains(txt_r.center())),
+                "ALPHA label must render as plain borderless text without a pill rect: txt={txt_r:?}, rects={header_rects:?}"
+            );
+            assert!(
+                txt_r.left() > wm_r.right() && txt_r.right() < sub_r.left(),
+                "expected ALPHA text ({txt_r:?}) between wordmark ({wm_r:?}) and subtitle ({sub_r:?})"
+            );
+            assert!(
+                (txt_r.center().y - header_rect.center().y).abs() <= 2.5,
+                "expected ALPHA text vertically centered in header: txt={txt_r:?}, header={header_rect:?}"
+            );
+            assert_eq!(alpha_text_color, Some(expected.header_fg_muted));
+        }
+
+        // Narrow viewport hides the subtitle while keeping the ALPHA badge visible beside Paper Craft.
+        let mut narrow_app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let mut narrow_texts = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 640.0))),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_prefs_visuals(ui.ctx(), &narrow_app.session.prefs);
+                let _ = show_inner(&mut narrow_app, ui);
+            });
+            narrow_texts.clear();
+            fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            collect(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in &out.shapes {
+                collect(&c.shape, &mut narrow_texts);
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(narrow_texts.iter().any(|t| t == "Paper Craft"));
+        assert!(narrow_texts.iter().any(|t| t == "ALPHA"));
+        assert!(!narrow_texts.iter().any(|t| t == "Notebooks Library"));
+    }
+
+    #[test]
+    fn home_header_moves_to_bottom_and_bridges_home_tab_when_toolbar_is_bottom() {
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Home;
+        app.session.prefs.toolbar_position = papercraft_doc::ToolbarPosition::Bottom;
+        let t = crate::theme::Tokens::for_prefs(&app.session.prefs);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+
+        let mut tab_out = None;
+        let mut header_rect = Rect::NOTHING;
+
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                time: Some(0.1),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
+                let strip = crate::tab_strip::show(&mut app, ui);
+                header_rect = show_inner(&mut app, ui).header_rect;
+                crate::tab_strip::paint_active_tab_bridge(ui, &strip, &t);
+                tab_out = Some((strip.bridged, strip.rect));
+            });
+            out.drop_without_applying_deltas();
+        }
+
+        let (bridged, tab_rect) = tab_out.expect("expected tab strip output");
+        let home_rect = app.view.last_home_rect.expect("expected last_home_rect");
+
+        assert!(bridged, "Home tab should bridge upward into bottom header");
+        assert!(
+            tab_rect.bottom() >= 799.0,
+            "bottom tab strip should dock at bottom of viewport: {tab_rect:?}"
+        );
+        assert!(
+            (header_rect.bottom() - tab_rect.top()).abs() <= 1.0,
+            "bottom Home header ({header_rect:?}) should sit flush directly above bottom tab strip ({tab_rect:?})"
+        );
+        assert!(
+            home_rect.top() <= 1.0 && (home_rect.bottom() - header_rect.top()).abs() <= 1.0,
+            "Home central panel ({home_rect:?}) should span from top down to bottom header ({header_rect:?})"
+        );
     }
 }

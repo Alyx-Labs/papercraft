@@ -654,6 +654,24 @@ pub(crate) fn brand_wordmark_job(font_size: f32, t: &Tokens) -> egui::text::Layo
     job
 }
 
+/// Builds the single-line release-stage label (e.g. `"ALPHA"`) shown next to the
+/// `"Paper Craft"` wordmark in a neutral header color that maintains contrast across
+/// Light, Dark, and Infinite themes.
+pub(crate) fn brand_stage_job(label: &str, t: &Tokens) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(10.5, egui::FontFamily::Name("RichSansBold".into())),
+            color: t.header_fg_muted,
+            extra_letter_spacing: 0.7,
+            ..Default::default()
+        },
+    );
+    job
+}
+
 /// Applies the Light studio palette cleanly (used by theme-neutral unit tests).
 #[cfg(test)]
 pub fn apply_light_visuals(ctx: &egui::Context) {

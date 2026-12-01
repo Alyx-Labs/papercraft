@@ -78,7 +78,7 @@ const PRESET_DOCK_COL_W: f32 = 54.0;
 const PRESET_DOCK_TILE_SIZE: Vec2 = Vec2::new(52.0, 38.0);
 const PRESET_DOCK_ITEM_GAP: f32 = 4.0;
 const PRESET_DOCK_DIVIDER_H: f32 = 1.0;
-const PRESET_DOCK_ADD_BTN_SIZE: f32 = 28.0;
+const PRESET_DOCK_ADD_BTN_SIZE: f32 = 26.0;
 const PRESET_DOCK_DELETE_ICON_SIZE: f32 = 18.0;
 
 #[derive(Clone, Debug)]
@@ -3141,33 +3141,39 @@ fn draw_preset_dock_tile(
         .on_hover_text(tip)
 }
 
-fn draw_preset_dock_add_button(
+struct PresetDockButtonSpec<'a> {
+    icon: Icon,
+    outer_size: f32,
+    icon_size: f32,
+    corner_radius: u8,
+    enabled: bool,
+    tooltip: &'a str,
+}
+
+fn draw_preset_dock_icon_button(
     ui: &mut egui::Ui,
-    kind: PenKind,
-    total_count: usize,
-    can_add: bool,
+    spec: PresetDockButtonSpec<'_>,
     t: &Tokens,
 ) -> egui::Response {
-    let sense = if can_add {
+    let sense = if spec.enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(PRESET_DOCK_ADD_BTN_SIZE), sense);
-    let hover_t = if can_add {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(spec.outer_size), sense);
+    let hover_t = if spec.enabled {
         crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered())
     } else {
         0.0
     };
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let radius = (PRESET_DOCK_ADD_BTN_SIZE * 0.5).round() as u8;
-        let fill = if can_add {
+        let fill = if spec.enabled {
             crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hover_t)
         } else {
             Color32::TRANSPARENT
         };
-        let stroke_c = if can_add {
+        let stroke_c = if spec.enabled {
             crate::motion::lerp_color(
                 Color32::TRANSPARENT,
                 t.text_muted.gamma_multiply(0.42),
@@ -3176,21 +3182,36 @@ fn draw_preset_dock_add_button(
         } else {
             Color32::TRANSPARENT
         };
-        let icon_c = if can_add {
+        let icon_c = if spec.enabled {
             t.text
         } else {
             t.text_muted.gamma_multiply(0.45)
         };
         p.rect(
             rect,
-            CornerRadius::same(radius),
+            CornerRadius::same(spec.corner_radius),
             fill,
             Stroke::new(1.0, stroke_c),
             StrokeKind::Inside,
         );
-        let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
-        paint_icon(p, icon_rect, Icon::Plus, icon_c);
+        let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(spec.icon_size));
+        paint_icon(p, icon_rect, spec.icon, icon_c);
     }
+    let resp = if spec.enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    resp.on_hover_text(spec.tooltip)
+}
+
+fn draw_preset_dock_add_button(
+    ui: &mut egui::Ui,
+    kind: PenKind,
+    total_count: usize,
+    can_add: bool,
+    t: &Tokens,
+) -> egui::Response {
     let tip = if can_add {
         format!(
             "Save current {} settings as a new preset ({total_count}/{MAX_CUSTOM_PRESETS})",
@@ -3201,12 +3222,18 @@ fn draw_preset_dock_add_button(
             "Preset limit reached ({MAX_CUSTOM_PRESETS}/{MAX_CUSTOM_PRESETS}) — delete a preset to add another"
         )
     };
-    let resp = if can_add {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    };
-    resp.on_hover_text(tip)
+    draw_preset_dock_icon_button(
+        ui,
+        PresetDockButtonSpec {
+            icon: Icon::Plus,
+            outer_size: PRESET_DOCK_ADD_BTN_SIZE,
+            icon_size: 16.0,
+            corner_radius: (PRESET_DOCK_ADD_BTN_SIZE * 0.5).round() as u8,
+            enabled: can_add,
+            tooltip: &tip,
+        },
+        t,
+    )
 }
 
 fn draw_preset_dock_delete_button(
@@ -3214,56 +3241,22 @@ fn draw_preset_dock_delete_button(
     selected_preset_name: Option<&str>,
     t: &Tokens,
 ) -> egui::Response {
-    let enabled = selected_preset_name.is_some();
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE), sense);
-    let hover_t = if enabled {
-        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered())
-    } else {
-        0.0
-    };
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let fill = if enabled {
-            crate::motion::lerp_color(Color32::TRANSPARENT, t.danger_bg, hover_t)
-        } else {
-            Color32::TRANSPARENT
-        };
-        let stroke_c = if enabled {
-            crate::motion::lerp_color(Color32::TRANSPARENT, t.danger_border, hover_t)
-        } else {
-            Color32::TRANSPARENT
-        };
-        let icon_c = if enabled {
-            t.danger_fg
-        } else {
-            t.text_muted.gamma_multiply(0.45)
-        };
-        p.rect(
-            rect,
-            CornerRadius::same(COLOR_DOCK_INNER_CORNER_RADIUS),
-            fill,
-            Stroke::new(1.0, stroke_c),
-            StrokeKind::Inside,
-        );
-        let icon_rect =
-            egui::Rect::from_center_size(rect.center(), Vec2::splat(PRESET_DOCK_DELETE_ICON_SIZE));
-        paint_icon(p, icon_rect, Icon::Trash, icon_c);
-    }
     let tip = match selected_preset_name {
         Some(name) => format!("Delete selected preset ({name})"),
         None => "Delete preset — select a preset first".to_string(),
     };
-    let resp = if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    };
-    resp.on_hover_text(tip)
+    draw_preset_dock_icon_button(
+        ui,
+        PresetDockButtonSpec {
+            icon: Icon::Trash,
+            outer_size: COLOR_DOCK_PALETTE_BTN_SIZE,
+            icon_size: PRESET_DOCK_DELETE_ICON_SIZE,
+            corner_radius: COLOR_DOCK_INNER_CORNER_RADIUS,
+            enabled: selected_preset_name.is_some(),
+            tooltip: &tip,
+        },
+        t,
+    )
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3425,68 +3418,80 @@ fn draw_preset_dock_column(
                     snap_state.goal_offset = Some(bottom_offset);
                 }
 
-                ui.scope(|ui| {
-                    let mut scroll_style = egui::style::ScrollStyle::floating();
-                    scroll_style.content_margin = egui::Margin::ZERO;
-                    scroll_style.bar_width = 4.0;
-                    scroll_style.bar_inner_margin = 1.0;
-                    scroll_style.bar_outer_margin = 0.0;
-                    scroll_style.fade.strength = 0.0;
-                    scroll_style.kinetic.decay_time = 0.08;
-                    ui.spacing_mut().scroll = scroll_style;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(col_w, scroll_avail_h),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(Vec2::new(col_w, scroll_avail_h));
+                        ui.set_max_size(Vec2::new(col_w, scroll_avail_h));
+                        ui.scope(|ui| {
+                            let mut scroll_style = egui::style::ScrollStyle::floating();
+                            scroll_style.content_margin = egui::Margin::ZERO;
+                            scroll_style.bar_width = 4.0;
+                            scroll_style.bar_inner_margin = 1.0;
+                            scroll_style.bar_outer_margin = 0.0;
+                            scroll_style.fade.strength = 0.0;
+                            scroll_style.kinetic.decay_time = 0.08;
+                            ui.spacing_mut().scroll = scroll_style;
 
-                    let mut scroll_area = egui::ScrollArea::vertical()
-                        .id_salt(("papercraft_dock_presets_scroll", kind))
-                        .min_scrolled_height(0.0)
-                        .max_height(scroll_max_h)
-                        .auto_shrink([false, true])
-                        .content_margin(egui::Margin::ZERO)
-                        .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                        );
-                    if let Some(offset_y) = snap_state.pending_offset.take() {
-                        scroll_area = scroll_area.vertical_scroll_offset(offset_y);
-                    }
-
-                    let scroll_out = scroll_area.show(ui, |ui| {
-                        ui.set_width(col_w);
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(0.0, PRESET_DOCK_ITEM_GAP);
-                            for preset in &tool_presets {
-                                let disp_color = eff_paper.resolve_ink_color(
-                                    theme,
-                                    eff_contrast,
-                                    preset.settings.color,
-                                    matches!(preset.settings.kind, PenKind::Highlighter),
+                            let mut scroll_area = egui::ScrollArea::vertical()
+                                .id_salt(("papercraft_dock_presets_scroll", kind))
+                                .min_scrolled_height(0.0)
+                                .max_height(scroll_max_h)
+                                .auto_shrink([false, true])
+                                .content_margin(egui::Margin::ZERO)
+                                .scroll_source(egui::scroll_area::ScrollSource::ALL)
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                                 );
-                                let is_selected = selected_id.as_deref() == Some(&preset.id);
-                                let modified = is_selected && !preset.matches_pen(&active_pen);
-                                let resp = draw_preset_dock_tile(
-                                    ui,
-                                    preset,
-                                    is_selected,
-                                    modified,
-                                    disp_color,
-                                    t,
-                                );
-                                if resp.clicked() && action.is_none() {
-                                    action = Some(PresetDockAction::Apply(preset.id.clone()));
-                                }
+                            if let Some(offset_y) = snap_state.pending_offset.take() {
+                                scroll_area = scroll_area.vertical_scroll_offset(offset_y);
                             }
-                        });
-                    });
 
-                    step_preset_scroll_snap(
-                        ui,
-                        &scroll_out,
-                        &mut snap_state,
-                        stride,
-                        visible_slots,
-                    );
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(snap_state_id, snap_state));
-                });
+                            let scroll_out = scroll_area.show(ui, |ui| {
+                                ui.set_width(col_w);
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing =
+                                        Vec2::new(0.0, PRESET_DOCK_ITEM_GAP);
+                                    for preset in &tool_presets {
+                                        let disp_color = eff_paper.resolve_ink_color(
+                                            theme,
+                                            eff_contrast,
+                                            preset.settings.color,
+                                            matches!(preset.settings.kind, PenKind::Highlighter),
+                                        );
+                                        let is_selected =
+                                            selected_id.as_deref() == Some(&preset.id);
+                                        let modified =
+                                            is_selected && !preset.matches_pen(&active_pen);
+                                        let resp = draw_preset_dock_tile(
+                                            ui,
+                                            preset,
+                                            is_selected,
+                                            modified,
+                                            disp_color,
+                                            t,
+                                        );
+                                        if resp.clicked() && action.is_none() {
+                                            action =
+                                                Some(PresetDockAction::Apply(preset.id.clone()));
+                                        }
+                                    }
+                                });
+                            });
+
+                            step_preset_scroll_snap(
+                                ui,
+                                &scroll_out,
+                                &mut snap_state,
+                                stride,
+                                visible_slots,
+                            );
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(snap_state_id, snap_state));
+                        });
+                    },
+                );
                 draw_preset_dock_divider(ui, col_w, t);
             }
 
@@ -6059,7 +6064,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     show_context_tray(app, ui, header_rect);
 }
 
-fn attach_toolbar_position_menu(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+pub(crate) fn attach_toolbar_position_menu(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let bg_resp = ui.interact(
         ui.max_rect(),
         ui.scope_id().with("papercraft_toolbar_bg_ctx"),
@@ -6445,6 +6450,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
         }
         ToolbarPosition::Bottom => {
             egui::Panel::bottom("papercraft_toolbar_bottom")
+                .show_separator_line(false)
                 .frame(frame)
                 .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
                 .response
@@ -12335,5 +12341,280 @@ mod tests {
             picker.right() <= dock_rect.left(),
             "color picker {picker:?} should open cleanly to the left of right-docked color dock {dock_rect:?}"
         );
+    }
+
+    #[test]
+    fn floating_dock_presets_column_borderless_rest_subtle_hover_normal_trash_and_bottom_footer() {
+        fn find_rect_near(
+            shapes: &[egui::epaint::ClippedShape],
+            center: egui::Pos2,
+            expected_size: Vec2,
+        ) -> Option<(Color32, Stroke)> {
+            fn visit(
+                shape: &egui::Shape,
+                center: egui::Pos2,
+                expected_size: Vec2,
+                found: &mut bool,
+                fill: &mut Color32,
+                stroke: &mut Stroke,
+            ) {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if (rs.rect.width() - expected_size.x).abs() < 0.8
+                            && (rs.rect.height() - expected_size.y).abs() < 0.8
+                            && (rs.rect.center() - center).length() < 4.0 =>
+                    {
+                        *found = true;
+                        if rs.fill != Color32::TRANSPARENT {
+                            *fill = rs.fill;
+                        }
+                        if rs.stroke.color != Color32::TRANSPARENT && rs.stroke.width > 0.0 {
+                            *stroke = rs.stroke;
+                        }
+                    }
+                    egui::Shape::Vec(items) => {
+                        for s in items {
+                            visit(s, center, expected_size, found, fill, stroke);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut found = false;
+            let mut fill = Color32::TRANSPARENT;
+            let mut stroke = Stroke::NONE;
+            for c in shapes {
+                visit(
+                    &c.shape,
+                    center,
+                    expected_size,
+                    &mut found,
+                    &mut fill,
+                    &mut stroke,
+                );
+            }
+            found.then_some((fill, stroke))
+        }
+
+        fn find_horizontal_line_in_x_range(
+            shapes: &[egui::epaint::ClippedShape],
+            x_min: f32,
+            x_max: f32,
+            y_min: f32,
+            y_max: f32,
+        ) -> Option<f32> {
+            fn visit(
+                shape: &egui::Shape,
+                x_min: f32,
+                x_max: f32,
+                y_min: f32,
+                y_max: f32,
+                out: &mut Option<f32>,
+            ) {
+                match shape {
+                    egui::Shape::LineSegment { points, .. }
+                        if (points[0].y - points[1].y).abs() < 0.5
+                            && points[0].x >= x_min
+                            && points[1].x <= x_max
+                            && points[0].y >= y_min
+                            && points[0].y <= y_max
+                            && (points[1].x - points[0].x) > 20.0 =>
+                    {
+                        *out = Some(points[0].y);
+                    }
+                    egui::Shape::Vec(items) => {
+                        for s in items {
+                            visit(s, x_min, x_max, y_min, y_max, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = None;
+            for c in shapes {
+                visit(&c.shape, x_min, x_max, y_min, y_max, &mut out);
+            }
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        // Save 4 presets (selecting #1) — "+" and divider must still pair cleanly above trash at bottom.
+        let mut first_id = String::new();
+        for i in 1..=4 {
+            let size = 1.0 + i as f32;
+            let mut ps = papercraft_doc::PenSettings::fountain_pen();
+            ps.size = size;
+            let res = app
+                .session
+                .execute(
+                    "preset.save",
+                    &json!({
+                        "name": format!("FP · {:.0} pt", size),
+                        "settings": ps,
+                        "include_color": true,
+                        "apply_now": i == 1,
+                    }),
+                )
+                .unwrap();
+            if i == 1 {
+                first_id = res["id"].as_str().unwrap().to_string();
+            }
+        }
+        assert_eq!(
+            app.session.active_custom_preset(PenKind::FountainPen),
+            Some(first_id.as_str())
+        );
+
+        let rest_shapes_4 = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        let dock_rect = app.view.color_dock.last_rect;
+        let preset_col_x = dock_preset_col_x(dock_rect);
+        let palette_center = egui::pos2(
+            dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
+            dock_rect.bottom() - COLOR_DOCK_INNER_MARGIN_Y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
+        );
+        let del_center = dock_delete_btn_pos(dock_rect);
+        let add_center = egui::pos2(
+            preset_col_x,
+            del_center.y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5 - 4.0 - PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        );
+        let divider_y = find_horizontal_line_in_x_range(
+            &rest_shapes_4,
+            preset_col_x - PRESET_DOCK_COL_W * 0.5,
+            preset_col_x + PRESET_DOCK_COL_W * 0.5,
+            add_center.y - PRESET_DOCK_ADD_BTN_SIZE * 0.5 - 12.0,
+            add_center.y - PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        )
+        .expect("divider line above '+' when presets exist");
+        assert!(
+            (add_center.y - PRESET_DOCK_ADD_BTN_SIZE * 0.5 - divider_y).abs() <= 8.0,
+            "divider at {divider_y} must sit right above '+' button ({add_center:?})"
+        );
+
+        // Rest state: unselected preset tile, palette, '+', and trash all have transparent borders.
+        let selected_tile_center = egui::pos2(
+            preset_col_x,
+            dock_body_top_y(dock_rect) + PRESET_DOCK_TILE_SIZE.y * 0.5,
+        );
+        let unselected_tile_center = egui::pos2(
+            preset_col_x,
+            selected_tile_center.y + PRESET_DOCK_TILE_SIZE.y + PRESET_DOCK_ITEM_GAP,
+        );
+        let (selected_fill, selected_stroke) =
+            find_rect_near(&rest_shapes_4, selected_tile_center, PRESET_DOCK_TILE_SIZE)
+                .expect("selected preset tile");
+        assert_eq!(selected_stroke.color, t.accent);
+        assert_eq!(selected_fill, t.accent_soft);
+        let (unselected_fill, unselected_stroke) = find_rect_near(
+            &rest_shapes_4,
+            unselected_tile_center,
+            PRESET_DOCK_TILE_SIZE,
+        )
+        .expect("unselected preset tile");
+        assert_eq!(unselected_stroke.color, Color32::TRANSPARENT);
+        assert_eq!(unselected_fill, Color32::TRANSPARENT);
+
+        let (_, palette_stroke) = find_rect_near(
+            &rest_shapes_4,
+            palette_center,
+            Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+        )
+        .expect("palette button");
+        assert_eq!(palette_stroke.color, Color32::TRANSPARENT);
+
+        let (_, add_stroke) = find_rect_near(
+            &rest_shapes_4,
+            add_center,
+            Vec2::splat(PRESET_DOCK_ADD_BTN_SIZE),
+        )
+        .expect("'+' button anchored near bottom above trash");
+        assert_eq!(add_stroke.color, Color32::TRANSPARENT);
+
+        let (_, del_stroke) = find_rect_near(
+            &rest_shapes_4,
+            del_center,
+            Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+        )
+        .expect("trash button");
+        assert_eq!(del_stroke.color, Color32::TRANSPARENT);
+
+        // Hovering each control subtly reveals a neutral border (including non-red trash).
+        for (label, target_pos, expected_size) in [
+            (
+                "unselected tile",
+                unselected_tile_center,
+                PRESET_DOCK_TILE_SIZE,
+            ),
+            (
+                "palette",
+                palette_center,
+                Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+            ),
+            ("add", add_center, Vec2::splat(PRESET_DOCK_ADD_BTN_SIZE)),
+            (
+                "trash",
+                del_center,
+                Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+            ),
+        ] {
+            for _ in 0..8 {
+                time += 0.04;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.04,
+                    vec![egui::Event::PointerMoved(target_pos)],
+                );
+            }
+            let hovered_shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time + 0.04,
+                0.04,
+                vec![egui::Event::PointerMoved(target_pos)],
+            )
+            .0;
+            time += 0.04;
+            let (hov_fill, hov_stroke) = find_rect_near(&hovered_shapes, target_pos, expected_size)
+                .unwrap_or_else(|| panic!("{label} rect missing when hovered"));
+            assert!(
+                hov_stroke.color.a() > 0 && hov_stroke.color != t.danger_border,
+                "{label} hover border {:?} should appear subtly and stay neutral",
+                hov_stroke.color
+            );
+            assert!(
+                hov_fill.a() > 0 && hov_fill != t.danger_bg,
+                "{label} hover fill {:?} should appear subtly and stay neutral",
+                hov_fill
+            );
+        }
+
+        // Adding a 5th preset shows all 5 presets cleanly without clipping on an 8-swatch palette.
+        let mut ps5 = papercraft_doc::PenSettings::fountain_pen();
+        ps5.size = 6.0;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 6 pt", "settings": ps5, "include_color": true }),
+            )
+            .unwrap();
+        let shapes_5 = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(
+            find_text_inside_rect(&shapes_5, dock_rect, "6 pt").is_some(),
+            "5th preset must remain visible without scrolling on the standard 8-swatch palette"
+        );
+        assert_no_clipped_preset_tiles(&shapes_5, dock_rect, "5 visible presets");
     }
 }
