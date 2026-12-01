@@ -295,12 +295,22 @@ jobs:
         run: sha256sum * > SHA256SUMS.txt
       - name: Generate latest.json update manifest
         shell: python3 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           import datetime
+          import importlib.util
           import json
           import os
           import pathlib
           import subprocess
+
+          script_path = pathlib.Path(".github/scripts/discord_release.py")
+          spec = importlib.util.spec_from_file_location("discord_release", script_path)
+          if spec is None or spec.loader is None:
+              raise SystemExit(f"Unable to load {script_path}")
+          discord_release = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(discord_release)
 
           assets_dir = pathlib.Path("release-assets")
           sums = {}
@@ -315,23 +325,30 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           release_url = f"https://github.com/{repo}/releases/tag/{tag}"
 
-          prev_tag = ""
-          try:
-              prev_tag = subprocess.check_output(
-                  ["git", "describe", "--tags", "--abbrev=0", "--match", "v*", f"{tag}^"],
-                  stderr=subprocess.DEVNULL,
-                  text=True,
-              ).strip()
-          except Exception:
-              prev_tag = ""
+          categories = {}
+          proc = subprocess.run(
+              ["gh", "release", "view", tag, "--json", "body", "--jq", ".body // \"\""],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if proc.returncode == 0 and proc.stdout.strip():
+              categories = discord_release.parse_release_notes(proc.stdout)
+          if not categories:
+              categories = discord_release.git_commit_categories(tag)
 
-          try:
-              cmd = ["git", "log", "--pretty=format:- %s"] + (
-                  [f"{prev_tag}..{tag}"] if prev_tag else ["-n", "15", tag]
-              )
-              notes = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True).strip()
-          except Exception:
+          if categories:
+              sections = []
+              for category in discord_release.CATEGORY_ORDER:
+                  items = categories.get(category, [])
+                  if items:
+                      sections.append(
+                          f"{category}:\n" + "\n".join(f"- {item}" for item in items)
+                      )
+              notes = "\n\n".join(sections)
+          else:
               notes = ""
+
           if not notes:
               notes = f"PaperCraft {tag} release."
           elif len(notes) > 4000:
@@ -382,23 +399,45 @@ jobs:
           print(f"Wrote {out_path} for {tag}")
       - name: Check for custom release notes
         id: release_notes
-        shell: bash
+        shell: python3 {0}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-          generate=true
-          if body="$(gh release view "$RELEASE_TAG" --json body --jq '.body // ""' 2>/dev/null)"; then
-            if [[ "$body" =~ [^[:space:]] ]]; then
-              generate=false
-              echo "Custom release notes found; automatic generation is disabled."
-            fi
-          fi
-          if [[ "$generate" == true ]]; then
-            echo "No custom release notes found; automatic generation is enabled."
-          fi
-          echo "generate=$generate" >> "$GITHUB_OUTPUT"
+          import importlib.util
+          import os
+          import pathlib
+          import subprocess
+
+          script_path = pathlib.Path(".github/scripts/discord_release.py")
+          spec = importlib.util.spec_from_file_location("discord_release", script_path)
+          if spec is None or spec.loader is None:
+              raise SystemExit(f"Unable to load {script_path}")
+          discord_release = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(discord_release)
+
+          tag = os.environ["RELEASE_TAG"]
+          proc = subprocess.run(
+              ["gh", "release", "view", tag, "--json", "body", "--jq", ".body // \"\""],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          body = proc.stdout if proc.returncode == 0 else ""
+          has_custom = bool(
+              body.strip()
+              and (
+                  discord_release.parse_release_notes(body)
+                  or not discord_release.is_boilerplate_only(body)
+              )
+          )
+          generate = "false" if has_custom else "true"
+          if has_custom:
+              print("Custom release notes found; automatic generation is disabled.")
+          else:
+              print("No custom release notes found; automatic generation is enabled.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"generate={generate}\n")
       - id: publish_release
         uses: softprops/action-gh-release@v2
         with:
@@ -406,6 +445,18 @@ jobs:
           files: release-assets/*
           generate_release_notes: ${{ steps.release_notes.outputs.generate }}
           prerelease: ${{ contains(github.ref_name, '-') }}
+      - name: Ensure release notes fallback from git history
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.publish_release.outputs.id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
+            echo "The release action did not return a valid release ID." >&2
+            exit 1
+          fi
+          python3 .github/scripts/discord_release.py --ensure-notes-only --release-id "$RELEASE_ID"
       # GITHUB_TOKEN publications do not emit another release workflow event.
       # Dispatch the announcer explicitly so tag-driven releases are covered too.
       - name: Queue Discord release announcement

@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -129,6 +130,27 @@ class DiscordReleaseTests(unittest.TestCase):
         for bullet in included_bullets:
             self.assertIn(bullet, complete_bullets)
 
+    def test_truncation_balances_categories_without_starving_later_sections(self):
+        body = "\n".join(
+            [
+                "## Features",
+                *[f"* Feature {i}: {'summary ' * 25}" for i in range(8)],
+                "## Improvements",
+                *[f"* Improvement {i}: {'summary ' * 25}" for i in range(8)],
+                "## Bug Fixes",
+                *[f"* Fix {i}: {'summary ' * 25}" for i in range(8)],
+            ]
+        )
+        message = module.build_announcement(
+            "v0.9.0",
+            "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.9.0",
+            body,
+        )
+        self.assertLessEqual(module.discord_length(message), 2000)
+        self.assertIn("**Features**\n• Feature 0:", message)
+        self.assertIn("**Improvements**\n• Improvement 0:", message)
+        self.assertIn("**Bug Fixes**\n• Fix 0:", message)
+
     def test_custom_notes_do_not_call_github_or_expose_secret(self):
         release = {
             "id": 7,
@@ -240,6 +262,310 @@ class DiscordReleaseTests(unittest.TestCase):
             json.loads(actual.data.decode("utf-8"))["content"],
             'Quotes " and newlines\nare safe 😀',
         )
+
+    def test_other_changes_heading_maps_to_improvements(self):
+        body = """## What's Changed
+## Other Changes
+* Improve stylus tilt smoothing by @alice in https://github.com/Alyx-Labs/papercraft/pull/44
+"""
+        categories = module.parse_release_notes(body)
+        self.assertEqual(
+            categories,
+            {"Improvements": ["Improve stylus tilt smoothing"]},
+        )
+
+    def test_commit_summary_cleaning_strips_hashes_prs_handles_and_prefixes(self):
+        cases = (
+            (
+                "a1b2c3d feat(ui): add dark studio toggle (#42) by @alice in https://github.com/Alyx-Labs/papercraft/pull/42",
+                ("Add dark studio toggle", "feat"),
+            ),
+            (
+                "fix: prevent crash on macOS trackpad (#19) [skip ci]",
+                ("Prevent crash on macOS trackpad", "fix"),
+            ),
+            (
+                "docs: refresh community and web demo links [skip ci]",
+                ("Refresh community and web demo links", "docs"),
+            ),
+            (
+                "Update brush thickness presets (@bob) (9d339bf)",
+                ("Update brush thickness presets", None),
+            ),
+            (
+                "fix: macOS bundle signing fallback",
+                ("macOS bundle signing fallback", "fix"),
+            ),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(module.clean_summary(raw), expected)
+
+    def test_ai_structured_notes_are_preserved_without_overwriting(self):
+        body = """**Features**
+• Add circular-buffer handwriting stabilization popover
+• Support custom paper grid templates
+
+**Improvements**
+• Streamline notebook thumbnail loading in the left sidebar
+
+**Bug Fixes**
+• Prevent accidental pen switches when hovering with a stylus
+"""
+        release = {
+            "id": 84,
+            "tag_name": "v0.8.4",
+            "html_url": "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.8.4",
+            "body": body,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "event.json"
+            event_path.write_text(json.dumps({"release": release}), encoding="utf-8")
+            captured = []
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "DISCORD_BOT_TOKEN": "secret-token",
+                        "GH_TOKEN": "github-token",
+                        "GITHUB_REPOSITORY": "Alyx-Labs/papercraft",
+                        "GITHUB_EVENT_PATH": str(event_path),
+                    },
+                    clear=True,
+                ),
+                patch.object(
+                    module,
+                    "github_request",
+                    side_effect=AssertionError("Should not call GitHub API"),
+                ),
+                patch.object(
+                    module,
+                    "api_request",
+                    side_effect=lambda **kwargs: captured.append(kwargs) or {},
+                ),
+                patch.object(sys, "stdout", new_callable=io.StringIO),
+            ):
+                self.assertEqual(module.main(), 0)
+
+        self.assertEqual(len(captured), 1)
+        payload = captured[0]["payload"]
+        self.assertEqual(payload.get("flags"), 4)
+        self.assertEqual(
+            payload["content"],
+            """**PaperCraft v0.8.4 Alpha**
+
+**Features**
+• Add circular-buffer handwriting stabilization popover
+• Support custom paper grid templates
+
+**Improvements**
+• Streamline notebook thumbnail loading in the left sidebar
+
+**Bug Fixes**
+• Prevent accidental pen switches when hovering with a stylus
+
+**Download:** https://github.com/Alyx-Labs/papercraft/releases/tag/v0.8.4
+**Try on the Web:** https://web.papercraft.ink/""",
+        )
+
+    def test_beta_tag_uses_beta_stage_label_and_respects_embed_rule(self):
+        body = "**Features**\n• Add beta feedback form"
+        minor_beta = module.build_announcement(
+            "v0.9.0-beta.1",
+            "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.9.0-beta.1",
+            body,
+        )
+        self.assertTrue(minor_beta.startswith("**PaperCraft v0.9.0-beta.1 Beta**\n\n"))
+        self.assertNotIn("flags", module.build_discord_payload("v0.9.0-beta.1", minor_beta))
+        self.assertEqual(
+            module.build_discord_payload("v0.8.4-beta.1", minor_beta).get("flags"), 4
+        )
+
+    @staticmethod
+    def _init_sample_repo(repo_dir: Path) -> None:
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", *args],
+                cwd=str(repo_dir),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+        git("init")
+        git("config", "user.email", "test@example.com")
+        git("config", "user.name", "Test User")
+        (repo_dir / "README.md").write_text("init\n", encoding="utf-8")
+        git("add", "README.md")
+        git("commit", "-m", "chore(release): bump version to v0.8.2")
+        git("tag", "v0.8.2")
+
+        commits = [
+            "docs: refresh community and web demo links [skip ci]",
+            "feat: add automated GitHub release notes and Discord announcements (#15)",
+            "fix(canvas): prevent crash when erasing empty stroke by @alice",
+            "perf: cache page thumbnails across switches",
+            "refactor: simplify toolbar state management",
+            "Update default grid spacing to match A4 margins",
+            "ci: cache rust target directory",
+            "chore(release): bump version to v0.8.3",
+        ]
+        for idx, subject in enumerate(commits):
+            (repo_dir / "README.md").write_text(f"step {idx}\n", encoding="utf-8")
+            git("add", "README.md")
+            git("commit", "-m", subject)
+        git("tag", "v0.8.3")
+
+    def test_empty_and_boilerplate_bodies_fall_back_to_git_commits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo_dir = Path(directory)
+            self._init_sample_repo(repo_dir)
+            boilerplate_bodies = (
+                "",
+                "<!-- Release notes generated using configuration in .github/release.yml at v0.8.3 -->\n\n"
+                "**Full Changelog**: https://github.com/Alyx-Labs/papercraft/compare/v0.8.2...v0.8.3",
+                "## What's Changed\n\n### New Contributors\n* @alice made their first contribution in https://github.com/Alyx-Labs/papercraft/pull/1\n\n"
+                "**Full Changelog**: https://github.com/Alyx-Labs/papercraft/compare/v0.8.2...v0.8.3",
+                "## What's Changed\n* chore: update internal scripts\n",
+            )
+            for body in boilerplate_bodies:
+                with self.subTest(body=body):
+                    message = module.build_announcement(
+                        "v0.8.3",
+                        "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.8.3",
+                        body,
+                        repo_dir=repo_dir,
+                    )
+                    self.assertNotIn(
+                        "See the full release notes for details about this alpha release.",
+                        message,
+                    )
+                    self.assertEqual(
+                        message,
+                        """**PaperCraft v0.8.3 Alpha**
+
+**Features**
+• Add automated GitHub release notes and Discord announcements
+
+**Improvements**
+• Refresh community and web demo links
+• Cache page thumbnails across switches
+• Simplify toolbar state management
+• Update default grid spacing to match A4 margins
+
+**Bug Fixes**
+• Prevent crash when erasing empty stroke
+
+**Download:** https://github.com/Alyx-Labs/papercraft/releases/tag/v0.8.3
+**Try on the Web:** https://web.papercraft.ink/""",
+                    )
+
+    def test_ensure_release_notes_repairs_boilerplate_body_via_git_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo_dir = Path(directory)
+            self._init_sample_repo(repo_dir)
+            release = {
+                "id": 83,
+                "tag_name": "v0.8.3",
+                "html_url": "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.8.3",
+                "body": (
+                    "<!-- Release notes generated using configuration in .github/release.yml at v0.8.3 -->\n\n"
+                    "**Full Changelog**: https://github.com/Alyx-Labs/papercraft/compare/v0.8.2...v0.8.3"
+                ),
+            }
+            calls = []
+
+            def fake_github(**kwargs):
+                calls.append(kwargs)
+                return {}
+
+            with patch.object(module, "github_request", side_effect=fake_github):
+                notes = module.ensure_release_notes(
+                    release,
+                    "Alyx-Labs/papercraft",
+                    "github-token",
+                    repo_dir=repo_dir,
+                )
+
+            self.assertEqual([c["method"] for c in calls], ["PATCH"])
+            self.assertEqual(calls[0]["path"], "/releases/83")
+            self.assertIn("### Features", notes)
+            self.assertIn(
+                "* Add automated GitHub release notes and Discord announcements",
+                notes,
+            )
+            self.assertIn("### Bug Fixes", notes)
+            self.assertIn(
+                "**Full Changelog**: https://github.com/Alyx-Labs/papercraft/compare/v0.8.2...v0.8.3",
+                notes,
+            )
+
+    def test_ensure_notes_only_cli_mode_updates_github_without_discord(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo_dir = Path(directory)
+            self._init_sample_repo(repo_dir)
+            release = {
+                "id": 83,
+                "tag_name": "v0.8.3",
+                "html_url": "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.8.3",
+                "body": "**Full Changelog**: https://github.com/Alyx-Labs/papercraft/compare/v0.8.2...v0.8.3",
+            }
+            calls = []
+
+            def fake_github(**kwargs):
+                calls.append(kwargs)
+                if kwargs["method"] == "GET":
+                    return release
+                return {}
+
+            env = {
+                "GH_TOKEN": "github-token",
+                "GITHUB_REPOSITORY": "Alyx-Labs/papercraft",
+                "PATH": os.environ.get("PATH", ""),
+            }
+            for win_var in ("SYSTEMROOT", "SystemRoot", "COMSPEC", "ComSpec"):
+                if win_var in os.environ:
+                    env[win_var] = os.environ[win_var]
+
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(module, "DEFAULT_REPO_DIR", repo_dir),
+                patch.object(module, "github_request", side_effect=fake_github),
+                patch.object(
+                    module,
+                    "api_request",
+                    side_effect=AssertionError("Should not call Discord API"),
+                ),
+                patch.object(sys, "stdout", new_callable=io.StringIO),
+            ):
+                exit_code = module.main(["--ensure-notes-only", "--release-id", "83"])
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual([c["method"] for c in calls], ["GET", "PATCH"])
+            self.assertIn(
+                "Add automated GitHub release notes and Discord announcements",
+                calls[1]["payload"]["body"],
+            )
+
+    def test_real_repo_v083_fallback_produces_non_placeholder_notes(self):
+        if module.find_previous_tag("v0.8.3") is None:
+            self.skipTest("v0.8.3 tag history is unavailable in shallow clone")
+        message = module.build_announcement(
+            "v0.8.3",
+            "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.8.3",
+            "<!-- Release notes generated -->\n\n**Full Changelog**: https://github.com/Alyx-Labs/papercraft/compare/v0.8.2...v0.8.3",
+        )
+        self.assertNotIn(
+            "See the full release notes for details about this alpha release.",
+            message,
+        )
+        self.assertIn("**Features**", message)
+        self.assertIn(
+            "Add automated GitHub release notes and Discord release announcements",
+            message,
+        )
+        self.assertIn("**Improvements**", message)
+        self.assertIn("Refresh community and web demo links", message)
 
 
 if __name__ == "__main__":

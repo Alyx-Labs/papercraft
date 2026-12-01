@@ -3,16 +3,10 @@ changelog:
     labels:
       - ignore-for-release
       - release-skip
+      - skip-changelog
       - internal
       - automation
-      - chore
       - ci
-      - docs
-      - documentation
-      - build
-      - test
-      - tests
-      - style
       - dependencies
     authors:
       - dependabot
@@ -26,15 +20,7 @@ changelog:
         - enhancement
         - "type: feature"
         - "type: feat"
-    - title: Bug Fixes
-      labels:
-        - bug
-        - fix
-        - bugfix
-        - defect
-        - regression
-        - "type: bug"
-        - "type: fix"
+        - "kind/feature"
     - title: Improvements
       labels:
         - improvement
@@ -42,9 +28,24 @@ changelog:
         - perf
         - performance
         - refactor
+        - docs
+        - documentation
         - "type: improvement"
         - "type: perf"
         - "type: refactor"
-        # Keep meaningful uncategorized pull requests without adding a noisy
-        # fallback section. Earlier feature and bug-fix labels take precedence.
+    - title: Bug Fixes
+      labels:
+        - bug
+        - fix
+        - bugfix
+        - defect
+        - regression
+        - hotfix
+        - "type: bug"
+        - "type: fix"
+        - "kind/bug"
+    - title: Other Changes
+      labels:
+        # Catch-all for pull requests without explicit labels so they are not
+        # dropped silently; discord_release.py maps Other Changes to Improvements.
         - "*"

@@ -28,6 +28,8 @@ jobs:
           # The workflow and helper must come from the same default-branch revision,
           # including when someone publishes a release for an older tag.
           ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          fetch-tags: true
       - name: Generate missing notes and announce the release
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
