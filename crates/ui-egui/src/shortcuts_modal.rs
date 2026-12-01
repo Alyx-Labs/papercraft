@@ -153,6 +153,12 @@ const EDITING_SHORTCUTS: &[ShortcutEntry] = &[
         keys: &["Draw & Hold"],
         tool: None,
     },
+    ShortcutEntry {
+        icon: Icon::GridView,
+        label: "Bypass Snap",
+        keys: &["Alt", "Drag"],
+        tool: None,
+    },
 ];
 
 const NAVIGATION_SHORTCUTS: &[ShortcutEntry] = &[

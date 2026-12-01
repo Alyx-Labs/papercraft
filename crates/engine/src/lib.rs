@@ -2428,6 +2428,103 @@ mod tests {
     }
 
     #[test]
+    fn pen_set_draw_and_hold_updates_clamps_resets_and_preserves_doc_timestamp() {
+        let mut s = Session::default();
+        let initial_modified = s.doc.updated_at_ms;
+        assert!(s.prefs.draw_and_hold_enabled);
+        assert_eq!(s.prefs.draw_and_hold_delay_ms, 720);
+
+        // Missing or invalid payloads must be rejected cleanly.
+        assert!(s.execute("pen.setDrawAndHold", &serde_json::json!({})).is_err());
+        assert!(
+            s.execute(
+                "pen.setDrawAndHold",
+                &serde_json::json!({ "delay_ms": "fast" })
+            )
+            .is_err()
+        );
+
+        let clamped_low = s
+            .execute(
+                "pen.setDrawAndHold",
+                &serde_json::json!({ "enabled": false, "delay_ms": 50.0, "persist": false }),
+            )
+            .unwrap();
+        assert_eq!(clamped_low["enabled"], false);
+        assert_eq!(clamped_low["delay_ms"], 200);
+        assert!(!s.prefs.draw_and_hold_enabled);
+        assert_eq!(s.prefs.draw_and_hold_delay_ms, 200);
+        assert!(!s.sync.prefs_dirty_pending);
+
+        let clamped_high = s
+            .execute(
+                "pen.setDrawAndHold",
+                &serde_json::json!({ "enabled": true, "delay_ms": 5000.0 }),
+            )
+            .unwrap();
+        assert_eq!(clamped_high["enabled"], true);
+        assert_eq!(clamped_high["delay_ms"], 2000);
+        assert!(s.prefs.draw_and_hold_enabled);
+        assert_eq!(s.prefs.draw_and_hold_delay_ms, 2000);
+
+        let reset = s
+            .execute("pen.setDrawAndHold", &serde_json::json!({ "reset": true }))
+            .unwrap();
+        assert_eq!(reset["enabled"], true);
+        assert_eq!(reset["delay_ms"], 720);
+        assert!(s.prefs.draw_and_hold_enabled);
+        assert_eq!(s.prefs.draw_and_hold_delay_ms, 720);
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+    }
+
+    #[test]
+    fn canvas_set_snap_settings_toggles_independently_and_preserves_doc_timestamp() {
+        let mut s = Session::default();
+        let initial_modified = s.doc.updated_at_ms;
+        assert!(!s.prefs.snap_to_grid);
+        assert!(!s.prefs.snap_to_alignment_guides);
+
+        assert!(
+            s.execute("canvas.setSnapSettings", &serde_json::json!({}))
+                .is_err()
+        );
+
+        let grid_on = s
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({ "snap_to_grid": true }),
+            )
+            .unwrap();
+        assert_eq!(grid_on["snap_to_grid"], true);
+        assert_eq!(grid_on["snap_to_alignment_guides"], false);
+        assert!(s.prefs.snap_to_grid);
+        assert!(!s.prefs.snap_to_alignment_guides);
+
+        let both_on = s
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({ "snap_to_alignment_guides": true }),
+            )
+            .unwrap();
+        assert_eq!(both_on["snap_to_grid"], true);
+        assert_eq!(both_on["snap_to_alignment_guides"], true);
+        assert!(s.prefs.snap_to_grid);
+        assert!(s.prefs.snap_to_alignment_guides);
+
+        let reset = s
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({ "reset": true }),
+            )
+            .unwrap();
+        assert_eq!(reset["snap_to_grid"], false);
+        assert_eq!(reset["snap_to_alignment_guides"], false);
+        assert!(!s.prefs.snap_to_grid);
+        assert!(!s.prefs.snap_to_alignment_guides);
+        assert_eq!(s.doc.updated_at_ms, initial_modified);
+    }
+
+    #[test]
     fn notebook_set_metadata_on_other_slot_preserves_active_doc_timestamp() {
         let mut s = Session::default();
         s.execute(

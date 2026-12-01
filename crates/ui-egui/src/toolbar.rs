@@ -20,6 +20,7 @@ use crate::icons::{
     SwitchOption, TOOLBAR_CONTROL_HEIGHT, compact_icon_button, paint_icon, segmented_switch,
     segmented_switch_width, sidebar_edge_button_sized, sidebar_edge_button_sized_width,
     sized_icon_button, toolbar_icon_button, tray_icon_button, tray_icon_button_width,
+    toggle_switch_row,
 };
 use crate::theme::{Tokens, to_color32};
 
@@ -880,12 +881,12 @@ fn draw_left_zone(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let read_only = app.session.is_read_only();
     let (lock_icon, lock_tip) = if read_only {
         (
-            Icon::Lock,
+            Icon::PageLock,
             "Read-Only Mode (Active)\nEditing is blocked for this notebook. Click to unlock.",
         )
     } else {
         (
-            Icon::LockOpen,
+            Icon::PageLockOpen,
             "Read-Only Mode\nClick to lock this notebook and block accidental edits.",
         )
     };
@@ -915,6 +916,7 @@ fn clear_overlay_tools(app: &mut PaperCraftApp, close_color_picker: bool) {
     app.view.clear_selection();
     app.view.text_style_open = false;
     app.view.smoothing_popover_open = false;
+    app.view.snap_popover_open = false;
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -990,6 +992,7 @@ fn toggle_text_insert_tool(app: &mut PaperCraftApp) {
     app.view.clear_selection();
     app.view.text_style_open = false;
     app.view.smoothing_popover_open = false;
+    app.view.snap_popover_open = false;
     app.view.text_link_editor_open = false;
     app.view.text_link_draft = None;
     app.view.text_link_input.clear();
@@ -1139,6 +1142,7 @@ fn draw_tool_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 app.view.clear_selection();
                 app.view.text_style_open = false;
                 app.view.smoothing_popover_open = false;
+                app.view.snap_popover_open = false;
                 clear_ruler_drag(app);
                 app.view.shape_drag_start = None;
                 app.view.shape_drag_end = None;
@@ -1189,6 +1193,7 @@ fn draw_tool_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     if sticker_resp.clicked() {
         crate::canvas::commit_pending_text(app);
         app.view.smoothing_popover_open = false;
+        app.view.snap_popover_open = false;
         app.view.elements_popover_open = !app.view.elements_popover_open;
     }
 }
@@ -3606,6 +3611,8 @@ fn push_selection_controls<'a>(
     };
     if shown {
         flow.divider();
+        push_snap_toggle_button(app, ui, flow);
+        flow.divider();
         push_select_mode_switch(app, ui, flow, false, "toolbar_selection_mode_switch");
     }
     shown
@@ -3937,6 +3944,7 @@ fn push_pen_quick_bar(
             if resp.clicked() {
                 app.view.smoothing_popover_open = !app.view.smoothing_popover_open;
                 app.view.smoothing_popover_anchor = Some(resp.rect);
+                app.view.snap_popover_open = false;
                 app.view.elements_popover_open = false;
                 app.view.color_picker.close();
             }
@@ -4535,8 +4543,45 @@ fn push_select_mode_switch(
     });
 }
 
+fn snap_status_label(snap_grid: bool, snap_align: bool) -> &'static str {
+    match (snap_grid, snap_align) {
+        (true, true) => "Grid + Guides",
+        (true, false) => "Grid",
+        (false, true) => "Guides",
+        (false, false) => "Off",
+    }
+}
+
+fn push_snap_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow<'_>) {
+    let snap_grid = app.session.prefs.snap_to_grid;
+    let snap_align = app.session.prefs.snap_to_alignment_guides;
+    let is_open = app.view.snap_popover_open;
+    let active = is_open || snap_grid || snap_align;
+    let btn_w = tray_icon_button_width(ui, "Snap");
+    let tip = format!(
+        "Snap & Alignment ({}) — align shapes and selections to the paper grid or nearby objects. Hold Alt while dragging to bypass.",
+        snap_status_label(snap_grid, snap_align)
+    );
+    flow.push(btn_w, move |app, ui, t| {
+        let resp = tray_icon_button(ui, Icon::GridView, Some("Snap"), active, true, t)
+            .on_hover_text(tip);
+        if app.view.snap_popover_open {
+            app.view.snap_popover_anchor = Some(resp.rect);
+        }
+        if resp.clicked() {
+            app.view.snap_popover_open = !app.view.snap_popover_open;
+            app.view.snap_popover_anchor = Some(resp.rect);
+            app.view.smoothing_popover_open = false;
+            app.view.elements_popover_open = false;
+            app.view.color_picker.close();
+        }
+    });
+}
+
 fn push_select_empty_bar(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow<'_>) {
     push_select_mode_switch(app, ui, flow, true, "toolbar_select_mode_switch");
+    flow.divider();
+    push_snap_toggle_button(app, ui, flow);
     if app.session.clipboard.is_some() {
         flow.divider();
         flow.push(tray_icon_button_width(ui, "Paste"), |app, ui, t| {
@@ -4613,6 +4658,8 @@ fn push_context_controls<'a>(
             push_shape_quick_bar(app, ui, flow);
             flow.divider();
             push_pen_quick_bar(app, ui, flow, *pen_kind, false);
+            flow.divider();
+            push_snap_toggle_button(app, ui, flow);
         }
         ContextTrayMode::TextInsert => push_text_insert_controls(app, ui, flow, t),
         ContextTrayMode::Ruler { tool } => {
@@ -5873,6 +5920,168 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
         let in_anchor = anchor.is_some_and(|r| r.contains(pos));
         if !in_popover && !in_anchor {
             app.view.smoothing_popover_open = false;
+        }
+    }
+}
+
+/// Renders the floating Snap & Alignment popover anchored to the context tray's `Snap` button.
+pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
+    if app.session.is_read_only() {
+        app.view.snap_popover_open = false;
+        return;
+    }
+    if !app.view.snap_popover_open {
+        return;
+    }
+    let in_snap_context = app.view.shape_insert_mode
+        || (app.session.active_tool == ToolKind::Select
+            && !app.view.text_insert_mode
+            && !app.view.text_editing);
+    if !in_snap_context {
+        app.view.snap_popover_open = false;
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.view.snap_popover_open = false;
+        return;
+    }
+
+    let t = Tokens::for_prefs(&app.session.prefs);
+    let snap_grid = app.session.prefs.snap_to_grid;
+    let snap_align = app.session.prefs.snap_to_alignment_guides;
+    let any_enabled = snap_grid || snap_align;
+    let status_label = snap_status_label(snap_grid, snap_align);
+
+    let viewport = ctx.content_rect();
+    let pop_w = 272.0_f32;
+    let anchor = app.view.snap_popover_anchor;
+    let pop_x = anchor
+        .map_or(viewport.center().x - pop_w * 0.5, |r| {
+            r.center().x - pop_w * 0.5
+        })
+        .clamp(8.0, (viewport.right() - pop_w - 8.0).max(8.0));
+    let pop_y = anchor
+        .map_or(92.0, |r| r.bottom() + 6.0)
+        .clamp(8.0, (viewport.bottom() - 180.0).max(8.0));
+
+    let mut next_grid = snap_grid;
+    let mut next_align = snap_align;
+    let mut changed = false;
+
+    let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_snap_popover"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(pop_x, pop_y))
+        .default_size(Vec2::new(pop_w, 168.0))
+        .constrain_to(viewport.shrink(6.0))
+        .fade_in(false)
+        .show(&ctx, |ui| {
+            egui::Frame::new()
+                .fill(t.panel_bg)
+                .stroke(Stroke::new(1.0, t.border))
+                .corner_radius(CornerRadius::same(10))
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if t.is_dark { 110 } else { 32 }),
+                })
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(pop_w - 24.0);
+                    ui.horizontal(|ui| {
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        paint_icon(ui.painter(), ir, Icon::GridView, t.accent);
+                        ui.label(
+                            egui::RichText::new("Snap & Alignment")
+                                .size(13.0)
+                                .strong()
+                                .color(t.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            egui::Frame::new()
+                                .fill(if any_enabled {
+                                    t.accent_soft
+                                } else {
+                                    t.field_bg
+                                })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if any_enabled { t.accent } else { t.border },
+                                ))
+                                .corner_radius(CornerRadius::same(5))
+                                .inner_margin(egui::Margin::symmetric(7, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(status_label)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(if any_enabled { t.accent } else { t.text_muted }),
+                                    );
+                                });
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    if toggle_switch_row(
+                        ui,
+                        "toolbar_snap_grid_switch",
+                        "Snap to Grid",
+                        "Align edges and endpoints to the active paper grid or ruled lines.",
+                        &mut next_grid,
+                        &t,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.add_space(4.0);
+                    if toggle_switch_row(
+                        ui,
+                        "toolbar_snap_align_switch",
+                        "Alignment Guides",
+                        "Show smart guides when aligning with other objects or the page center.",
+                        &mut next_align,
+                        &t,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new("Hold Alt while dragging to bypass snapping.")
+                                .size(11.0)
+                                .color(t.text_muted),
+                        )
+                        .wrap(),
+                    );
+                });
+        });
+
+    if changed {
+        let _ = app.session.execute(
+            "canvas.setSnapSettings",
+            &json!({
+                "snap_to_grid": next_grid,
+                "snap_to_alignment_guides": next_align,
+            }),
+        );
+    }
+
+    let pressed_pos = ctx.input(|i| {
+        if i.pointer.any_pressed() {
+            i.pointer.interact_pos()
+        } else {
+            None
+        }
+    });
+    if let Some(pos) = pressed_pos {
+        let in_popover = area_resp.response.rect.contains(pos);
+        let in_anchor = anchor.is_some_and(|r| r.contains(pos));
+        if !in_popover && !in_anchor {
+            app.view.snap_popover_open = false;
         }
     }
 }
@@ -9767,5 +9976,105 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert_eq!(sync_dispatches.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn snap_context_tray_button_and_popover_toggle_grid_and_alignment_guides() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        crate::activate_select_tool(&mut app);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let step_full = |ctx: &egui::Context,
+                         app: &mut PaperCraftApp,
+                         time: &mut f64,
+                         events: Vec<egui::Event>| {
+            *time += 0.04;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(*time),
+                predicted_dt: 0.04,
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            shapes
+        };
+
+        let find_text =
+            |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<egui::Pos2> {
+                fn visit(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+                    match shape {
+                        egui::Shape::Text(t) if t.galley.text() == needle => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                        _ => None,
+                    }
+                }
+                shapes.iter().find_map(|c| visit(&c.shape, needle))
+            };
+
+        let click_at = |ctx: &egui::Context,
+                        app: &mut PaperCraftApp,
+                        time: &mut f64,
+                        pos: egui::Pos2| {
+            for pressed in [true, false] {
+                let _ = step_full(
+                    ctx,
+                    app,
+                    time,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            shapes = step_full(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let snap_btn = find_text(&shapes, "Snap").expect("Snap button in Select context tray");
+        click_at(&ctx, &mut app, &mut time, snap_btn);
+        assert!(app.view.snap_popover_open);
+
+        let pop_shapes = step_full(&ctx, &mut app, &mut time, Vec::new());
+        let pop_text = collect_text_shapes(&pop_shapes);
+        assert!(pop_text.contains("Snap & Alignment"));
+        assert!(pop_text.contains("Hold Alt while dragging to bypass snapping."));
+
+        let grid_pos =
+            find_text(&pop_shapes, "Snap to Grid").expect("Snap to Grid switch in popover");
+        click_at(&ctx, &mut app, &mut time, grid_pos);
+        assert!(app.session.prefs.snap_to_grid);
+        assert!(!app.session.prefs.snap_to_alignment_guides);
+
+        let pop_shapes2 = step_full(&ctx, &mut app, &mut time, Vec::new());
+        let align_pos = find_text(&pop_shapes2, "Alignment Guides")
+            .expect("Alignment Guides switch in popover");
+        click_at(&ctx, &mut app, &mut time, align_pos);
+        assert!(app.session.prefs.snap_to_alignment_guides);
+
+        // Also visible in ShapeInsert context tray.
+        app.view.snap_popover_open = false;
+        app.view.shape_insert_mode = true;
+        let shape_tray_shapes = step_full(&ctx, &mut app, &mut time, Vec::new());
+        assert!(
+            find_text(&shape_tray_shapes, "Snap").is_some(),
+            "Snap button must render in ShapeInsert context tray"
+        );
     }
 }

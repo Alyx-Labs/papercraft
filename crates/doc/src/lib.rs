@@ -2763,7 +2763,7 @@ impl PenKind {
                 "Flexible art brush tip with wide pressure and stylus-tilt modulation. Draw and hold at the end to snap shapes or straighten lines."
             }
             Self::Highlighter => {
-                "Flat chisel marker with squared ends aligned to each stroke; dark ink underneath stays sharp and legible. Draw a line, then hold for 1 second to straighten it."
+                "Flat chisel marker with squared ends aligned to each stroke; dark ink underneath stays sharp and legible. Draw a line, then hold at the end to straighten it."
             }
             Self::Pencil => {
                 "Textured graphite lead with natural pressure shading and wide stylus tilt angle response. Draw and hold at the end to snap shapes or straighten lines."
@@ -7738,6 +7738,14 @@ fn default_auto_create_desktop_shortcut() -> bool {
     true
 }
 
+fn default_draw_and_hold_enabled() -> bool {
+    true
+}
+
+fn default_draw_and_hold_delay_ms() -> u16 {
+    UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS
+}
+
 fn default_pen_sizes() -> [f32; 5] {
     UserStudioConfig::DEFAULT_PEN_SIZES
 }
@@ -7985,6 +7993,14 @@ pub struct UserStudioConfig {
     pub stylus_buttons: StylusButtonConfig,
     #[serde(default)]
     pub stylus_only_drawing: bool,
+    #[serde(default = "default_draw_and_hold_enabled")]
+    pub draw_and_hold_enabled: bool,
+    #[serde(default = "default_draw_and_hold_delay_ms")]
+    pub draw_and_hold_delay_ms: u16,
+    #[serde(default)]
+    pub snap_to_grid: bool,
+    #[serde(default)]
+    pub snap_to_alignment_guides: bool,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
     #[serde(default = "default_auto_create_desktop_shortcut")]
@@ -8018,6 +8034,10 @@ impl Default for UserStudioConfig {
             saved_elements: Vec::new(),
             stylus_buttons: StylusButtonConfig::default(),
             stylus_only_drawing: false,
+            draw_and_hold_enabled: default_draw_and_hold_enabled(),
+            draw_and_hold_delay_ms: Self::DEFAULT_DRAW_AND_HOLD_DELAY_MS,
+            snap_to_grid: false,
+            snap_to_alignment_guides: false,
             auto_check_updates: default_auto_check_updates(),
             auto_create_desktop_shortcut: default_auto_create_desktop_shortcut(),
         }
@@ -8029,6 +8049,15 @@ impl UserStudioConfig {
     pub const DEFAULT_UI_SCALE: f32 = 1.0;
     pub const MIN_UI_SCALE: f32 = 0.5;
     pub const MAX_UI_SCALE: f32 = 2.5;
+    pub const DEFAULT_DRAW_AND_HOLD_DELAY_MS: u16 = 720;
+    pub const MIN_DRAW_AND_HOLD_DELAY_MS: u16 = 200;
+    pub const MAX_DRAW_AND_HOLD_DELAY_MS: u16 = 2000;
+
+    /// Clamps Draw & Hold trigger delay in milliseconds to `200..=2000`.
+    #[must_use]
+    pub fn sanitize_draw_and_hold_delay_ms(delay_ms: u16) -> u16 {
+        delay_ms.clamp(Self::MIN_DRAW_AND_HOLD_DELAY_MS, Self::MAX_DRAW_AND_HOLD_DELAY_MS)
+    }
 
     pub fn default_pen_smoothings() -> [SmoothingConfig; 5] {
         std::array::from_fn(|_| SmoothingConfig::default())
@@ -8455,6 +8484,12 @@ impl UserStudioConfig {
             saved_elements,
             stylus_buttons: self.stylus_buttons.sanitized(),
             stylus_only_drawing: self.stylus_only_drawing,
+            draw_and_hold_enabled: self.draw_and_hold_enabled,
+            draw_and_hold_delay_ms: Self::sanitize_draw_and_hold_delay_ms(
+                self.draw_and_hold_delay_ms,
+            ),
+            snap_to_grid: self.snap_to_grid,
+            snap_to_alignment_guides: self.snap_to_alignment_guides,
             auto_check_updates: self.auto_check_updates,
             auto_create_desktop_shortcut: self.auto_create_desktop_shortcut,
         }
@@ -9889,5 +9924,53 @@ mod tests {
         assert_eq!(format_alpha_version("0.5.2-alpha"), "v0.5.2-alpha");
         assert_eq!(format_alpha_version("V0.6.0-rc.1"), "v0.6.0-rc.1");
         assert_eq!(format_alpha_version(""), "v0.0.0-alpha");
+    }
+
+    #[test]
+    fn draw_and_hold_and_snap_config_defaults_roundtrip_and_clamp() {
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert!(legacy.draw_and_hold_enabled);
+        assert_eq!(
+            legacy.draw_and_hold_delay_ms,
+            UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS
+        );
+        assert_eq!(legacy.draw_and_hold_delay_ms, 720);
+        assert!(!legacy.snap_to_grid);
+        assert!(!legacy.snap_to_alignment_guides);
+
+        let custom = UserStudioConfig {
+            draw_and_hold_enabled: false,
+            draw_and_hold_delay_ms: 1450,
+            snap_to_grid: true,
+            snap_to_alignment_guides: true,
+            ..UserStudioConfig::default()
+        };
+        let encoded = serde_json::to_string(&custom).expect("serialize studio config");
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&encoded).expect("deserialize studio config");
+        assert!(!decoded.draw_and_hold_enabled);
+        assert_eq!(decoded.draw_and_hold_delay_ms, 1450);
+        assert!(decoded.snap_to_grid);
+        assert!(decoded.snap_to_alignment_guides);
+
+        let low_clamped = UserStudioConfig {
+            draw_and_hold_delay_ms: 25,
+            ..UserStudioConfig::default()
+        }
+        .sanitized();
+        assert_eq!(
+            low_clamped.draw_and_hold_delay_ms,
+            UserStudioConfig::MIN_DRAW_AND_HOLD_DELAY_MS
+        );
+
+        let high_clamped = UserStudioConfig {
+            draw_and_hold_delay_ms: 9999,
+            ..UserStudioConfig::default()
+        }
+        .sanitized();
+        assert_eq!(
+            high_clamped.draw_and_hold_delay_ms,
+            UserStudioConfig::MAX_DRAW_AND_HOLD_DELAY_MS
+        );
     }
 }

@@ -3400,6 +3400,10 @@ pub(crate) fn merge_studio_prefs(
         target.active_palette_id = incoming.active_palette_id;
         target.stylus_buttons = incoming.stylus_buttons;
         target.stylus_only_drawing = incoming.stylus_only_drawing;
+        target.draw_and_hold_enabled = incoming.draw_and_hold_enabled;
+        target.draw_and_hold_delay_ms = incoming.draw_and_hold_delay_ms;
+        target.snap_to_grid = incoming.snap_to_grid;
+        target.snap_to_alignment_guides = incoming.snap_to_alignment_guides;
         target.library_view_mode = incoming.library_view_mode;
         target.library_sort_by = incoming.library_sort_by;
         target.library_sort_ascending = incoming.library_sort_ascending;

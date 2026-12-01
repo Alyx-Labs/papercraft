@@ -11,7 +11,7 @@ Only the SVG files used by the app and the upstream ISC license are stored in `c
 3. Add a semantic `Icon` variant or update its mapping in `crates/ui-egui/src/icons.rs`; UI code should use that registry instead of loading or drawing an icon itself.
 4. Update this document if an asset needs a local adjustment or if the pinned Lucide release changes. Keep the upstream ISC license with the SVG assets.
 
-All vendored SVG files are unmodified upstream assets.
+All upstream Lucide `1.72.0` SVG files are unmodified upstream assets. Local bespoke icons built to match Lucide's `24×24` view box, `2 px` stroke weight, `currentColor`, and rounded caps/joins (`page-lock.svg`, `page-lock-open.svg`) are listed below.
 
 The `mouse-pointer-2.svg` asset supplies the Select arrow in the canvas toolbar.
 The `image.svg` asset supplies the Insert Image action button (`Icon::Image`) in the canvas toolbar.
@@ -43,6 +43,8 @@ Additional Lucide `1.72.0` outline assets for writing tools, shape styling, sele
 - `circle-question-mark.svg` (`Icon::Help`) — minimalist bottom-right keyboard shortcuts modal trigger button
 - `keyboard.svg` (`Icon::Keyboard`) — Keyboard Shortcuts modal header icon
 - `refresh-cw.svg` / `refresh-cw-off.svg` (`Icon::Sync` / `Icon::SyncOff`) — server sync controls and icon-only notebook card sync state indicators (slashed gray icon when local-only sync is off)
-- `lock.svg` (`Icon::Lock`) — Read-Only mode locked indicator in the editor toolbar
-- `lock-open.svg` (`Icon::LockOpen`) — Read-Only mode unlocked indicator in the editor toolbar
+- `lock.svg` (`Icon::Lock`) — privacy and server access closed-lock indicator
+- `lock-open.svg` (`Icon::LockOpen`) — server access open-lock indicator
+- `page-lock.svg` (`Icon::PageLock`) — Read-Only mode locked page indicator in the editor toolbar (custom Lucide-style sheet with closed padlock)
+- `page-lock-open.svg` (`Icon::PageLockOpen`) — Read-Only mode unlocked page indicator in the editor toolbar (custom Lucide-style sheet with open padlock)
 

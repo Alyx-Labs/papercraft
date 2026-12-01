@@ -30,6 +30,7 @@ pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_drawer;
 pub mod shortcuts_modal;
+pub(crate) mod snap;
 pub mod stylus;
 pub mod sync_worker;
 pub mod tab_strip;
@@ -131,15 +132,23 @@ pub enum SelectionDragMode {
         dragged: bool,
     },
     Move {
-        last: [f32; 2],
+        start_pointer_page: [f64; 2],
+        start_bounds_page: Option<[f64; 4]>,
+        applied_translation: [f64; 2],
+        snap_targets: snap::AlignmentTargets,
+        last_pointer: [f32; 2],
+        last_bypass_snap: bool,
         record_history: bool,
     },
     Resize {
         pivot: [f32; 2],
         start_last: [f32; 2],
+        start_bounds_page: Option<[f64; 4]>,
+        snap_targets: snap::AlignmentTargets,
         last_pointer: [f32; 2],
         applied_scale: [f64; 2],
         last_constrained: bool,
+        last_bypass_snap: bool,
         sign: [f32; 2],
         resize_x: bool,
         resize_y: bool,
@@ -154,6 +163,9 @@ pub enum SelectionDragMode {
         start_origin: [f64; 2],
         start_width: f64,
         angle_degrees: f64,
+        snap_targets: snap::AlignmentTargets,
+        last_pointer: [f32; 2],
+        last_bypass_snap: bool,
         record_history: bool,
     },
     Rotate {
@@ -447,6 +459,10 @@ pub struct ViewState {
     pub elements_popover_open: bool,
     pub smoothing_popover_open: bool,
     pub smoothing_popover_anchor: Option<egui::Rect>,
+    pub snap_popover_open: bool,
+    pub snap_popover_anchor: Option<egui::Rect>,
+    pub active_snap_guides: snap::ActiveSnapGuides,
+    pub shape_snap_targets: Option<snap::AlignmentTargets>,
     pub stickers_tab: StickersTab,
     pub modal_open_seq: u64,
     pub element_name_draft: String,
@@ -631,6 +647,10 @@ impl Default for ViewState {
             elements_popover_open: false,
             smoothing_popover_open: false,
             smoothing_popover_anchor: None,
+            snap_popover_open: false,
+            snap_popover_anchor: None,
+            active_snap_guides: snap::ActiveSnapGuides::default(),
+            shape_snap_targets: None,
             stickers_tab: StickersTab::Starter,
             modal_open_seq: 0,
             element_name_draft: String::new(),
@@ -655,6 +675,15 @@ impl ViewState {
         self.selected_object = None;
         self.selected_objects.clear();
         self.selection_drag = None;
+        self.active_snap_guides.clear();
+    }
+
+    pub fn clear_shape_drag(&mut self) {
+        self.shape_drag_start = None;
+        self.shape_drag_end = None;
+        self.shape_drag_touch_id = None;
+        self.shape_snap_targets = None;
+        self.active_snap_guides.clear();
     }
 }
 
@@ -2554,9 +2583,7 @@ impl PaperCraftApp {
         }
         if self.view.shape_insert_mode {
             self.view.shape_insert_mode = false;
-            self.view.shape_drag_start = None;
-            self.view.shape_drag_end = None;
-            self.view.shape_drag_touch_id = None;
+            self.view.clear_shape_drag();
             return true;
         }
         if self.view.ruler_active {
@@ -2714,12 +2741,14 @@ impl PaperCraftApp {
             KeyboardShortcutAction::Undo => {
                 if !editor_read_only {
                     self.view.selection_drag = None;
+                    self.view.active_snap_guides.clear();
                     let _ = self.session.execute("edit.undo", &json!({}));
                 }
             }
             KeyboardShortcutAction::Redo => {
                 if !editor_read_only {
                     self.view.selection_drag = None;
+                    self.view.active_snap_guides.clear();
                     let _ = self.session.execute("edit.redo", &json!({}));
                 }
             }
@@ -2750,9 +2779,8 @@ impl PaperCraftApp {
                     self.view.clear_selection();
                     self.view.text_style_open = false;
                     self.view.shape_insert_mode = false;
-                    self.view.shape_drag_start = None;
-                    self.view.shape_drag_end = None;
-                    self.view.shape_drag_touch_id = None;
+                    self.view.clear_shape_drag();
+                    self.view.snap_popover_open = false;
                     let _ = self
                         .session
                         .execute("tool.select", &json!({ "tool": tool }));
@@ -3085,6 +3113,7 @@ impl PaperCraftApp {
                 color_picker::show_popover(self, ui);
                 toolbar::show_elements_popover(self, ui);
                 toolbar::show_smoothing_popover(self, ui);
+                toolbar::show_snap_popover(self, ui);
             }
         }
         if self.view.motion.screen.rendered != self.view.screen
@@ -3208,9 +3237,8 @@ impl PaperCraftApp {
         self.view.text_style_open = false;
         self.view.text_link_editor_open = false;
         self.view.shape_insert_mode = false;
-        self.view.shape_drag_start = None;
-        self.view.shape_drag_end = None;
-        self.view.shape_drag_touch_id = None;
+        self.view.clear_shape_drag();
+        self.view.snap_popover_open = false;
         self.view.ruler_drag_mode = None;
         self.view.ruler_drag_touch_id = None;
         self.view.ruler_drag_anchor = None;
@@ -3278,6 +3306,7 @@ impl PaperCraftApp {
         }
         if let Some(cmd) = outcome.execute_command {
             self.view.selection_drag = None;
+            self.view.active_snap_guides.clear();
             let _ = self.session.execute(cmd, &json!({}));
             changed = true;
         }
@@ -3649,9 +3678,8 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.image_textures.clear();
     app.view.text_style_open = false;
     app.view.shape_insert_mode = false;
-    app.view.shape_drag_start = None;
-    app.view.shape_drag_end = None;
-    app.view.shape_drag_touch_id = None;
+    app.view.clear_shape_drag();
+    app.view.snap_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_initialized = false;
     app.view.ruler_depth = 0.0;
@@ -3706,9 +3734,8 @@ pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     app.view.text_link_editor_open = false;
     app.view.selection_drag = None;
     app.view.shape_insert_mode = false;
-    app.view.shape_drag_start = None;
-    app.view.shape_drag_end = None;
-    app.view.shape_drag_touch_id = None;
+    app.view.clear_shape_drag();
+    app.view.snap_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
@@ -3839,9 +3866,7 @@ impl PaperCraftApp {
                 self.view.text_insert_mode = false;
                 self.view.text_style_open = false;
                 self.view.shape_insert_mode = false;
-                self.view.shape_drag_start = None;
-                self.view.shape_drag_end = None;
-                self.view.shape_drag_touch_id = None;
+                self.view.clear_shape_drag();
                 self.view.ruler_active = false;
                 self.view.image_insert_error = None;
                 self.view.clear_selection();
@@ -4076,9 +4101,7 @@ pub(crate) fn insert_text_on_page(
             app.view.text_link_draft = None;
             app.view.text_link_input.clear();
             app.view.shape_insert_mode = false;
-            app.view.shape_drag_start = None;
-            app.view.shape_drag_end = None;
-            app.view.shape_drag_touch_id = None;
+            app.view.clear_shape_drag();
             app.view.ruler_active = false;
             app.view.clear_selection();
             let _ = app
@@ -4331,9 +4354,8 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.image_textures.clear();
     app.view.text_style_open = false;
     app.view.shape_insert_mode = false;
-    app.view.shape_drag_start = None;
-    app.view.shape_drag_end = None;
-    app.view.shape_drag_touch_id = None;
+    app.view.clear_shape_drag();
+    app.view.snap_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;

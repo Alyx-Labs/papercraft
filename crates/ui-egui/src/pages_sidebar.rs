@@ -281,7 +281,8 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> SidebarM
     }
     if !panel_open
         || app.view.active_modal.is_some()
-        || app.view.pages_select_mode
+        || !app.view.pages_select_mode
+        || app.session.is_read_only()
         || app.view.pages_bookmarked_only
         || app.session.doc.page_count() <= 1
     {
@@ -376,14 +377,14 @@ fn draw_pages_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> 
                     Icon::Check,
                     "Done",
                     ActionTone::Selected,
-                    "Finish selecting pages and return to active page actions",
+                    "Finish selecting or reordering pages and return to active page actions",
                 )
             } else {
                 (
                     Icon::CheckSquare,
                     "Select",
                     ActionTone::Surface,
-                    "Select multiple pages (or Shift+click any page) to duplicate, rotate, export, transfer, or remove",
+                    "Select pages (or Shift+click any page) to drag-reorder, duplicate, rotate, export, transfer, or remove",
                 )
             };
             if sidebar_action_button(
@@ -401,6 +402,7 @@ fn draw_pages_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> 
                 app.view.pages_select_mode = !app.view.pages_select_mode;
                 if !app.view.pages_select_mode {
                     app.view.selected_page_indices.clear();
+                    app.view.pages_drag_source = None;
                 }
             }
         });
@@ -1028,16 +1030,26 @@ fn page_tile_tooltip(app: &PaperCraftApp, page: &NotebookPage, page_idx: usize) 
         page.height
     );
     if app.view.pages_select_mode {
-        format!("Select or deselect Page {}", page_idx + 1)
+        if !app.session.is_read_only()
+            && !app.view.pages_bookmarked_only
+            && app.session.doc.page_count() > 1
+        {
+            format!(
+                "Click to select or deselect Page {} — drag thumbnail to reorder",
+                page_idx + 1
+            )
+        } else {
+            format!("Select or deselect Page {}", page_idx + 1)
+        }
     } else if let Some(backdrop) = page.pdf_backdrop {
         format!(
-            "Jump to Page {} (PDF page {} · {size_summary}) — drag thumbnail to reorder",
+            "Jump to Page {} (PDF page {} · {size_summary})",
             page_idx + 1,
             backdrop.page_index + 1
         )
     } else {
         format!(
-            "Jump to Page {} ({} • {} • {size_summary}) — drag thumbnail to reorder",
+            "Jump to Page {} ({} • {} • {size_summary})",
             page_idx + 1,
             page.paper_template.label(),
             page.paper_color.label()
@@ -1118,17 +1130,21 @@ fn compute_tile_visual_style(ui: &egui::Ui, q: TileVisualQuery, t: &Tokens) -> T
 
     let rest_border =
         crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.6), hover_t);
-    let border_color = if is_drop_target || q.batch_selected {
+    let border_color = if is_drop_target {
         t.accent
     } else if is_drag_source {
         t.accent.gamma_multiply(0.45)
+    } else if q.batch_selected {
+        t.accent
     } else {
         crate::motion::lerp_color(rest_border, t.accent, select_t)
     };
-    let stroke_w = if is_drop_target || q.batch_selected {
+    let stroke_w = if is_drop_target {
         2.0
     } else if is_drag_source {
         1.5
+    } else if q.batch_selected {
+        2.0
     } else {
         crate::motion::lerp_f32(1.0, 1.5, select_t)
     };
@@ -1223,7 +1239,7 @@ fn draw_page_tile(
 
     let read_only = app.session.is_read_only();
     let can_drag = !read_only
-        && !app.view.pages_select_mode
+        && app.view.pages_select_mode
         && !app.view.pages_bookmarked_only
         && args.total_pages > 1;
     let sense = if can_drag {
@@ -1328,7 +1344,8 @@ fn draw_page_tile(
         app.view.pages_drag_source = Some(page_idx);
         ui.ctx().request_repaint();
     }
-    if interaction.pointer_released
+    if can_drag
+        && interaction.pointer_released
         && pointer_on_tile
         && !modal_open
         && let Some(src) = app.view.pages_drag_source
@@ -1585,7 +1602,10 @@ fn draw_batch_selection_footer(
             });
 
             ui.add_space(3.0);
+            let can_drag_reorder =
+                !app.session.is_read_only() && !app.view.pages_bookmarked_only && page_count > 1;
             let helper_text = match count {
+                0 if can_drag_reorder => "Click to select, or drag to reorder.".to_string(),
                 0 => "Click pages above to select them.".to_string(),
                 1 => format!("1 of {page_count} pages ready for batch action."),
                 n => format!("{n} of {page_count} pages ready for batch action."),
@@ -4726,6 +4746,73 @@ mod tests {
         last
     }
 
+    fn drag_sidebar_tile(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        from: egui::Pos2,
+        to: egui::Pos2,
+        t0: f64,
+    ) {
+        run_sidebar_modal_step(
+            ctx,
+            app,
+            t0,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_sidebar_modal_step(ctx, app, t0 + 0.02, vec![egui::Event::PointerMoved(to)]);
+        run_sidebar_modal_step(
+            ctx,
+            app,
+            t0 + 0.04,
+            vec![
+                egui::Event::PointerMoved(to),
+                egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn dragging_page_tile_outside_selection_mode_does_not_reorder() {
+        use papercraft_doc::PaperTemplate;
+
+        let (mut app, ctx) = setup_three_page_reorder_app();
+        let mut rects = Vec::new();
+        for f in 0..4 {
+            rects = run_sidebar_modal_step(&ctx, &mut app, f as f64 * 0.02, vec![]).1;
+        }
+        let p1_label = text_rect(&rects, "Page 1");
+        let p3_label = text_rect(&rects, "Page 3");
+        let p1_drag = egui::pos2(p1_label.center().x, p1_label.top() - 28.0);
+        let p3_drop = egui::pos2(p3_label.center().x, p3_label.top() - 28.0);
+
+        assert!(!app.view.pages_select_mode);
+        drag_sidebar_tile(&ctx, &mut app, p1_drag, p3_drop, 0.10);
+        assert_eq!(app.view.pages_drag_source, None);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.view.pending_page_reorder, None);
+        assert_eq!(
+            page_templates(&app),
+            vec![
+                PaperTemplate::RuledNarrow,
+                PaperTemplate::Grid,
+                PaperTemplate::Blank
+            ]
+        );
+    }
+
     #[test]
     fn dragging_page_tile_requires_confirmation_modal_before_reordering() {
         use papercraft_doc::PaperTemplate;
@@ -4744,85 +4831,38 @@ mod tests {
         for f in 0..4 {
             rects = run_sidebar_modal_step(&ctx, &mut app, f as f64 * 0.02, vec![]).1;
         }
+
+        // Enter selection mode via the Select button: drag-and-drop reorder is now enabled.
+        click_sidebar_modal_pos(&ctx, &mut app, text_rect(&rects, "Select").center(), 0.20);
+        assert!(app.view.pages_select_mode);
+        rects = settle_sidebar_modal(&ctx, &mut app, 0.24).1;
+        assert!(
+            rects
+                .iter()
+                .any(|(s, _)| s == "Click to select, or drag to reorder.")
+        );
+
         let p1_label = text_rect(&rects, "Page 1");
+        let p2_label = text_rect(&rects, "Page 2");
         let p3_label = text_rect(&rects, "Page 3");
         let p1_drag = egui::pos2(p1_label.center().x, p1_label.top() - 28.0);
+        let p2_click = egui::pos2(p2_label.center().x, p2_label.top() - 28.0);
         let p3_drop = egui::pos2(p3_label.center().x, p3_label.top() - 28.0);
+
+        // Clicking thumbnails in selection mode still selects pages normally.
+        click_sidebar_modal_pos(&ctx, &mut app, p1_drag, 0.60);
+        click_sidebar_modal_pos(&ctx, &mut app, p2_click, 0.66);
+        assert_eq!(app.view.selected_page_indices, vec![0, 1]);
 
         // Dropping back onto the same page tile must NOT open the confirmation modal.
         let p1_same = egui::pos2(p1_drag.x + 12.0, p1_drag.y);
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            0.20,
-            vec![
-                egui::Event::PointerMoved(p1_drag),
-                egui::Event::PointerButton {
-                    pos: p1_drag,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            0.22,
-            vec![egui::Event::PointerMoved(p1_same)],
-        );
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            0.24,
-            vec![
-                egui::Event::PointerMoved(p1_same),
-                egui::Event::PointerButton {
-                    pos: p1_same,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
+        drag_sidebar_tile(&ctx, &mut app, p1_drag, p1_same, 0.72);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.view.pending_page_reorder, None);
+        assert_eq!(app.view.selected_page_indices, vec![0, 1]);
 
         // Dragging Page 1 onto Page 3 opens ConfirmReorderPage without mutating order yet.
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            0.40,
-            vec![
-                egui::Event::PointerMoved(p1_drag),
-                egui::Event::PointerButton {
-                    pos: p1_drag,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            0.42,
-            vec![egui::Event::PointerMoved(p3_drop)],
-        );
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            0.44,
-            vec![
-                egui::Event::PointerMoved(p3_drop),
-                egui::Event::PointerButton {
-                    pos: p3_drop,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
+        drag_sidebar_tile(&ctx, &mut app, p1_drag, p3_drop, 0.80);
         assert_eq!(app.view.active_modal, Some(ActiveModal::ConfirmReorderPage));
         assert_eq!(
             app.view.pending_page_reorder,
@@ -4841,12 +4881,13 @@ mod tests {
             ]
         );
 
-        // Cancel leaves order unchanged.
-        rects = settle_sidebar_modal(&ctx, &mut app, 0.44).1;
-        click_sidebar_modal_pos(&ctx, &mut app, text_rect(&rects, "Cancel").center(), 0.80);
-        settle_sidebar_modal(&ctx, &mut app, 0.82);
+        // Cancel leaves order and selected indices unchanged.
+        rects = settle_sidebar_modal(&ctx, &mut app, 0.86).1;
+        click_sidebar_modal_pos(&ctx, &mut app, text_rect(&rects, "Cancel").center(), 1.20);
+        settle_sidebar_modal(&ctx, &mut app, 1.24);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.view.pending_page_reorder, None);
+        assert_eq!(app.view.selected_page_indices, vec![0, 1]);
         assert_eq!(
             page_templates(&app),
             vec![
@@ -4856,52 +4897,21 @@ mod tests {
             ]
         );
 
-        // Drag again and confirm with "Move Page" -> reorders pages cleanly.
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            1.20,
-            vec![
-                egui::Event::PointerMoved(p1_drag),
-                egui::Event::PointerButton {
-                    pos: p1_drag,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            1.22,
-            vec![egui::Event::PointerMoved(p3_drop)],
-        );
-        run_sidebar_modal_step(
-            &ctx,
-            &mut app,
-            1.24,
-            vec![
-                egui::Event::PointerMoved(p3_drop),
-                egui::Event::PointerButton {
-                    pos: p3_drop,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
+        // Drag again and confirm with "Move Page" -> reorders pages and remaps selection.
+        drag_sidebar_tile(&ctx, &mut app, p1_drag, p3_drop, 1.60);
         assert_eq!(app.view.active_modal, Some(ActiveModal::ConfirmReorderPage));
-        rects = settle_sidebar_modal(&ctx, &mut app, 1.24).1;
+        rects = settle_sidebar_modal(&ctx, &mut app, 1.66).1;
         click_sidebar_modal_pos(
             &ctx,
             &mut app,
             text_rect(&rects, "Move Page").center(),
-            1.60,
+            2.00,
         );
-        settle_sidebar_modal(&ctx, &mut app, 1.62);
+        settle_sidebar_modal(&ctx, &mut app, 2.04);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.view.pending_page_reorder, None);
+        assert!(app.view.pages_select_mode);
+        assert_eq!(app.view.selected_page_indices, vec![2, 0]);
         assert_eq!(
             page_templates(&app),
             vec![
@@ -5045,6 +5055,7 @@ mod tests {
     #[test]
     fn dragging_page_renders_floating_page_preview_that_follows_pointer() {
         let (mut app, ctx) = setup_three_page_reorder_app();
+        app.view.pages_select_mode = true;
         // Add a visible stroke to Page 1 so the floating preview renders actual page ink.
         app.session
             .execute(
@@ -5166,6 +5177,7 @@ mod tests {
     #[test]
     fn pressing_escape_cancels_page_drag_and_hides_floating_preview() {
         let (mut app, ctx) = setup_three_page_reorder_app();
+        app.view.pages_select_mode = true;
         let mut rects = Vec::new();
         for f in 0..4 {
             rects = run_sidebar_drag_capture(&ctx, &mut app, f as f64 * 0.02, vec![]).0;
@@ -5232,6 +5244,15 @@ mod tests {
                 },
             ],
         );
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.view.pending_page_reorder, None);
+
+        // Read-only mode blocks drag reorder even while selection mode is active.
+        let _ = app
+            .session
+            .execute("editor.setReadOnly", &json!({ "enabled": true }));
+        drag_sidebar_tile(&ctx, &mut app, p1_drag, p3_drop, 0.34);
+        assert_eq!(app.view.pages_drag_source, None);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.view.pending_page_reorder, None);
     }

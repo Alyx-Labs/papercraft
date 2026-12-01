@@ -2899,9 +2899,7 @@ fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui:
     {
         clear_ruler_drag(app);
         if app.view.shape_insert_mode {
-            app.view.shape_drag_start = None;
-            app.view.shape_drag_end = None;
-            app.view.shape_drag_touch_id = None;
+            app.view.clear_shape_drag();
         }
         if has_active_live(app) {
             finish_active_stroke(app);
@@ -2914,9 +2912,7 @@ fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui:
         app.view.text_insert_mode = false;
         app.view.text_editing = false;
         app.view.shape_insert_mode = false;
-        app.view.shape_drag_start = None;
-        app.view.shape_drag_end = None;
-        app.view.shape_drag_touch_id = None;
+        app.view.clear_shape_drag();
         app.view.clear_selection();
         if has_active_live(app) {
             cancel_active_stroke(app);
@@ -2990,17 +2986,23 @@ fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui:
     }
     app.session.refresh_live_stroke_preview();
 
-    if let Some(since_s) = app.view.straighten_candidate_since_s
+    if app.session.prefs.draw_and_hold_enabled
+        && let Some(since_s) = app.view.straighten_candidate_since_s
         && now_s.is_finite()
         && app.session.live_stroke.is_some()
     {
+        let delay_ms = papercraft_doc::UserStudioConfig::sanitize_draw_and_hold_delay_ms(
+            app.session.prefs.draw_and_hold_delay_ms,
+        );
+        let shape_delay_s = f64::from(delay_ms) / 1000.0;
+        let line_delay_s = shape_delay_s + 0.28;
         let held_s = now_s - since_s;
-        if (held_s >= 0.72 && app.session.lock_live_stroke_recognized_shape())
-            || (held_s >= 1.0 && app.session.lock_live_stroke_straight())
+        if (held_s >= shape_delay_s && app.session.lock_live_stroke_recognized_shape())
+            || (held_s >= line_delay_s && app.session.lock_live_stroke_straight())
         {
             app.view.straighten_candidate_since_s = None;
             ui.ctx().request_repaint();
-        } else if held_s < 1.05 {
+        } else if held_s < line_delay_s + 0.05 {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(55));
         }
@@ -3022,9 +3024,7 @@ fn handle_shape_input(
         || app.view.pan_dragging
         || app.view.finger_pan_engaged
     {
-        app.view.shape_drag_start = None;
-        app.view.shape_drag_end = None;
-        app.view.shape_drag_touch_id = None;
+        app.view.clear_shape_drag();
         if has_active_live(app) {
             finish_active_stroke(app);
         }
@@ -3081,10 +3081,35 @@ fn handle_shape_input(
                 if has_active_live(app) {
                     finish_active_stroke(app);
                 }
-                let start = [page_pos.x, page_pos.y];
-                app.view.last_canvas_page_pos = Some(start);
+                let raw_start = [page_pos.x, page_pos.y];
+                let snap_grid = app.session.prefs.snap_to_grid;
+                let snap_align = app.session.prefs.snap_to_alignment_guides;
+                let snap_enabled = snap_grid || snap_align;
+                let targets = if snap_align {
+                    collect_alignment_targets(app, &ui.painter_at(resp.rect), xf, false)
+                } else {
+                    crate::snap::AlignmentTargets::default()
+                };
+                let mut start = raw_start;
+                if snap_enabled && !modifiers.alt {
+                    let grid = crate::snap::paper_snap_grid(&app.session.doc);
+                    let snap_ctx = crate::snap::SnapContext {
+                        grid: &grid,
+                        targets: &targets,
+                        snap_grid,
+                        snap_align,
+                        zoom: app.view.zoom,
+                    };
+                    let (snapped_start, start_guides) = crate::snap::snap_point(raw_start, snap_ctx);
+                    start = snapped_start;
+                    app.view.active_snap_guides = start_guides;
+                } else {
+                    app.view.active_snap_guides.clear();
+                }
+                app.view.shape_snap_targets = if snap_enabled { Some(targets) } else { None };
+                app.view.last_canvas_page_pos = Some(raw_start);
                 app.view.shape_drag_start = Some(start);
-                app.view.shape_drag_end = Some(start);
+                app.view.shape_drag_end = Some(raw_start);
                 app.view.shape_drag_touch_id = touch_id;
             }
         }
@@ -3134,9 +3159,7 @@ fn handle_shape_input(
         _ => false,
     });
     if cancelled {
-        app.view.shape_drag_start = None;
-        app.view.shape_drag_end = None;
-        app.view.shape_drag_touch_id = None;
+        app.view.clear_shape_drag();
         return;
     }
 
@@ -3162,8 +3185,7 @@ fn handle_shape_input(
     };
     if released {
         let raw_end = app.view.shape_drag_end.unwrap_or(start);
-        let (start, end) =
-            constrain_shape_drag(app.view.selected_shape_kind, start, raw_end, modifiers);
+        let (start, end, _) = resolve_shape_drag_with_snap(app, start, raw_end, modifiers);
         let border_color = crate::toolbar::effective_shape_insert_border(app)
             .unwrap_or(papercraft_color::Color::TRANSPARENT);
         let fill_color = crate::toolbar::effective_shape_insert_fill(app);
@@ -3182,9 +3204,7 @@ fn handle_shape_input(
             params["fill_color"] = serde_json::json!(fill);
         }
         let inserted = app.session.execute("shape.insert", &params);
-        app.view.shape_drag_start = None;
-        app.view.shape_drag_end = None;
-        app.view.shape_drag_touch_id = None;
+        app.view.clear_shape_drag();
         if let Ok(result) = inserted {
             let shape_index = result["shapeIndex"]
                 .as_u64()
@@ -3204,10 +3224,11 @@ fn constrain_shape_drag(
     mut start: [f64; 2],
     mut end: [f64; 2],
     modifiers: egui::Modifiers,
+    snap_enabled: bool,
 ) -> ([f64; 2], [f64; 2]) {
     let center = start;
-    let centered =
-        modifiers.alt || (modifiers.ctrl && !matches!(kind, ShapeKind::Line | ShapeKind::Arrow));
+    let centered = (modifiers.alt && !snap_enabled)
+        || (modifiers.ctrl && !matches!(kind, ShapeKind::Line | ShapeKind::Arrow));
     if centered {
         let dx = end[0] - center[0];
         let dy = end[1] - center[1];
@@ -3274,6 +3295,85 @@ fn constrain_shape_drag(
         }
     }
     (start, end)
+}
+
+fn resolve_shape_drag_with_snap(
+    app: &PaperCraftApp,
+    start: [f64; 2],
+    raw_end: [f64; 2],
+    modifiers: egui::Modifiers,
+) -> ([f64; 2], [f64; 2], crate::snap::ActiveSnapGuides) {
+    let snap_grid = app.session.prefs.snap_to_grid;
+    let snap_align = app.session.prefs.snap_to_alignment_guides;
+    let snap_enabled = snap_grid || snap_align;
+    let kind = app.view.selected_shape_kind;
+    if !snap_enabled || modifiers.alt {
+        let (s, e) = constrain_shape_drag(kind, start, raw_end, modifiers, snap_enabled);
+        return (s, e, crate::snap::ActiveSnapGuides::default());
+    }
+    let grid = crate::snap::paper_snap_grid(&app.session.doc);
+    let empty_targets = crate::snap::AlignmentTargets::default();
+    let targets = app
+        .view
+        .shape_snap_targets
+        .as_ref()
+        .unwrap_or(&empty_targets);
+    let snap_ctx = crate::snap::SnapContext {
+        grid: &grid,
+        targets,
+        snap_grid,
+        snap_align,
+        zoom: app.view.zoom,
+    };
+    if !modifiers.shift && !modifiers.ctrl {
+        let (snapped_end, guides) =
+            crate::snap::snap_shape_endpoint(kind, start, raw_end, snap_ctx);
+        return (start, snapped_end, guides);
+    }
+    let (s, e) = constrain_shape_drag(kind, start, raw_end, modifiers, true);
+    if modifiers.shift && !modifiers.ctrl && !matches!(kind, ShapeKind::Line | ShapeKind::Arrow) {
+        let dx = e[0] - s[0];
+        let dy = e[1] - s[1];
+        let sign_x = if dx < 0.0 { -1.0 } else { 1.0 };
+        let sign_y = if dy < 0.0 { -1.0 } else { 1.0 };
+        if dx.abs() >= dy.abs() {
+            let (snapped_x, guides) = crate::snap::snap_single_axis(
+                e[0],
+                (s[1].min(e[1]), s[1].max(e[1])),
+                true,
+                snap_ctx,
+            );
+            let width = (snapped_x - s[0]).abs().max(1.0);
+            let height = if kind == ShapeKind::Triangle {
+                width / (2.0 / 3.0_f64.sqrt())
+            } else {
+                width
+            };
+            return (
+                s,
+                [s[0] + sign_x * width, s[1] + sign_y * height],
+                guides,
+            );
+        }
+        let (snapped_y, guides) = crate::snap::snap_single_axis(
+            e[1],
+            (s[0].min(e[0]), s[0].max(e[0])),
+            false,
+            snap_ctx,
+        );
+        let height = (snapped_y - s[1]).abs().max(1.0);
+        let width = if kind == ShapeKind::Triangle {
+            height * (2.0 / 3.0_f64.sqrt())
+        } else {
+            height
+        };
+        return (
+            s,
+            [s[0] + sign_x * width, s[1] + sign_y * height],
+            guides,
+        );
+    }
+    (s, e, crate::snap::ActiveSnapGuides::default())
 }
 
 fn clear_ruler_drag(app: &mut PaperCraftApp) {
@@ -4739,10 +4839,16 @@ fn handle_selection_input(
     events: &[egui::Event],
 ) {
     let ui_constrain = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
+    let ui_bypass_snap = ui.input(|i| i.modifiers.alt);
     let mut active_constrain = ui_constrain;
+    let mut active_bypass_snap = ui_bypass_snap;
     let mut saw_touch_start = false;
     for (index, event) in events.iter().enumerate() {
         match *event {
+            egui::Event::ModifiersChanged(modifiers) => {
+                active_constrain = modifiers.shift || modifiers.ctrl;
+                active_bypass_snap = modifiers.alt;
+            }
             egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -4750,6 +4856,7 @@ fn handle_selection_input(
                 modifiers,
             } => {
                 active_constrain = ui_constrain || modifiers.shift || modifiers.ctrl;
+                active_bypass_snap = ui_bypass_snap || modifiers.alt;
                 if pointer_press_superseded_by_following_touch(app, events, index, pos)
                     || (saw_touch_start
                         && app
@@ -4771,7 +4878,7 @@ fn handle_selection_input(
                     .as_ref()
                     .is_some_and(|drag| drag.touch_id.is_none())
                 {
-                    update_selection_drag(app, pos, active_constrain);
+                    update_selection_drag(app, pos, active_constrain, active_bypass_snap);
                 }
             }
             egui::Event::PointerButton {
@@ -4786,6 +4893,7 @@ fn handle_selection_input(
                 .is_some_and(|drag| drag.touch_id.is_none()) =>
             {
                 active_constrain = ui_constrain || modifiers.shift || modifiers.ctrl;
+                active_bypass_snap = ui_bypass_snap || modifiers.alt;
                 let dragged_far = match app.view.selection_drag.as_ref().map(|d| &d.mode) {
                     Some(crate::SelectionDragMode::Lasso { dragged, .. }) => *dragged,
                     Some(crate::SelectionDragMode::Marquee { start, current, .. }) => {
@@ -4793,7 +4901,7 @@ fn handle_selection_input(
                     }
                     _ => false,
                 };
-                update_selection_drag(app, pos, active_constrain);
+                update_selection_drag(app, pos, active_constrain, active_bypass_snap);
                 let painter = ui.painter_at(resp.rect);
                 let xf = page_affine(app);
                 finish_selection_drag(app, &painter, xf);
@@ -4845,7 +4953,7 @@ fn handle_selection_input(
                 .as_ref()
                 .is_some_and(|drag| drag.touch_id == Some(id)) =>
             {
-                update_selection_drag(app, pos, active_constrain);
+                update_selection_drag(app, pos, active_constrain, active_bypass_snap);
             }
             egui::Event::Touch {
                 id,
@@ -4858,27 +4966,39 @@ fn handle_selection_input(
                 .as_ref()
                 .is_some_and(|drag| drag.touch_id == Some(id)) =>
             {
-                update_selection_drag(app, pos, active_constrain);
+                update_selection_drag(app, pos, active_constrain, active_bypass_snap);
                 finish_selection_drag(app, &ui.painter_at(resp.rect), page_affine(app));
             }
             _ => {}
         }
     }
-    if let Some(crate::SelectionDragState {
-        mode:
-            crate::SelectionDragMode::Resize {
-                last_pointer,
-                last_constrained,
-                ..
-            },
-        ..
-    }) = app.view.selection_drag
-        && active_constrain != last_constrained
-    {
+    let reeval = app.view.selection_drag.as_ref().and_then(|drag| match &drag.mode {
+        crate::SelectionDragMode::Move {
+            last_pointer,
+            last_bypass_snap,
+            ..
+        } if active_bypass_snap != *last_bypass_snap => Some(*last_pointer),
+        crate::SelectionDragMode::Resize {
+            last_pointer,
+            last_constrained,
+            last_bypass_snap,
+            ..
+        } if active_constrain != *last_constrained || active_bypass_snap != *last_bypass_snap => {
+            Some(*last_pointer)
+        }
+        crate::SelectionDragMode::ResizeTextWidth {
+            last_pointer,
+            last_bypass_snap,
+            ..
+        } if active_bypass_snap != *last_bypass_snap => Some(*last_pointer),
+        _ => None,
+    });
+    if let Some(last_ptr) = reeval {
         update_selection_drag(
             app,
-            pos2(last_pointer[0], last_pointer[1]),
+            pos2(last_ptr[0], last_ptr[1]),
             active_constrain,
+            active_bypass_snap,
         );
     }
 }
@@ -5047,6 +5167,229 @@ fn selected_objects_bounds(
         }
     }
     bounds
+}
+
+fn page_rect_from_points(points: impl IntoIterator<Item = Point>) -> Option<crate::snap::PageRect> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut count = 0_usize;
+    for pt in points {
+        if !pt.is_finite() {
+            continue;
+        }
+        min_x = min_x.min(pt.x);
+        min_y = min_y.min(pt.y);
+        max_x = max_x.max(pt.x);
+        max_y = max_y.max(pt.y);
+        count += 1;
+    }
+    if count == 0 {
+        None
+    } else {
+        crate::snap::PageRect::from_min_max(min_x, min_y, max_x, max_y)
+    }
+}
+
+fn shape_page_bounds(shape: &GeometricShape) -> Option<crate::snap::PageRect> {
+    page_rect_from_points(
+        shape
+            .path_segments()
+            .into_iter()
+            .flat_map(|(pts, _)| pts),
+    )
+}
+
+fn text_page_bounds(
+    app: &PaperCraftApp,
+    painter: &egui::Painter,
+    item: &TextItem,
+    xf: Affine2,
+) -> Option<crate::snap::PageRect> {
+    let geom = text_selection_geometry(painter, app.session.doc.width, item, xf, app.view.zoom);
+    page_rect_from_points(
+        geom.corners
+            .into_iter()
+            .map(|c| xf.to_page(Point::new(f64::from(c.x), f64::from(c.y)))),
+    )
+}
+
+fn stroke_page_bounds(stroke: &InkStroke) -> Option<crate::snap::PageRect> {
+    if stroke.smoothed_points.is_empty() {
+        page_rect_from_points(stroke.raw_points.iter().map(|s| s.point()))
+    } else {
+        page_rect_from_points(stroke.smoothed_points.iter().map(|s| s.point()))
+    }
+}
+
+fn object_page_bounds(
+    app: &PaperCraftApp,
+    painter: &egui::Painter,
+    object: SelectedObject,
+    xf: Affine2,
+) -> Option<crate::snap::PageRect> {
+    match object {
+        SelectedObject::Stroke(id) => app
+            .session
+            .doc
+            .strokes
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| stroke_page_bounds(s.as_ref())),
+        SelectedObject::Shape(index) => app
+            .session
+            .doc
+            .shapes
+            .get(index)
+            .and_then(|s| shape_page_bounds(&s.as_ref().sanitized())),
+        SelectedObject::Text(index) => app
+            .session
+            .doc
+            .texts
+            .get(index)
+            .and_then(|t| text_page_bounds(app, painter, &t.as_ref().sanitized(), xf)),
+        SelectedObject::Image(index) => app
+            .session
+            .doc
+            .images
+            .get(index)
+            .and_then(|img| page_rect_from_points(img.as_ref().sanitized().corners())),
+    }
+}
+
+fn selected_objects_page_bounds(
+    app: &PaperCraftApp,
+    painter: &egui::Painter,
+    xf: Affine2,
+) -> Option<crate::snap::PageRect> {
+    let mut bounds: Option<crate::snap::PageRect> = None;
+    let items: Vec<SelectedObject> = if !app.view.selected_objects.is_empty() {
+        app.view.selected_objects.clone()
+    } else {
+        app.view.selected_object.into_iter().collect()
+    };
+    for obj in items {
+        if let Some(next) = object_page_bounds(app, painter, obj, xf) {
+            bounds = Some(match bounds {
+                Some(cur) => cur.union(next),
+                None => next,
+            });
+        }
+    }
+    bounds
+}
+
+fn push_rect_alignment_targets(
+    targets: &mut crate::snap::AlignmentTargets,
+    rect: crate::snap::PageRect,
+) {
+    if !rect.is_valid() {
+        return;
+    }
+    let cx = rect.center_x();
+    let cy = rect.center_y();
+    for x in [rect.min_x, cx, rect.max_x] {
+        targets.x_targets.push(crate::snap::AxisTarget {
+            coord: x,
+            span_min: rect.min_y,
+            span_max: rect.max_y,
+        });
+    }
+    for y in [rect.min_y, cy, rect.max_y] {
+        targets.y_targets.push(crate::snap::AxisTarget {
+            coord: y,
+            span_min: rect.min_x,
+            span_max: rect.max_x,
+        });
+    }
+}
+
+fn collect_alignment_targets(
+    app: &PaperCraftApp,
+    painter: &egui::Painter,
+    xf: Affine2,
+    exclude_selected: bool,
+) -> crate::snap::AlignmentTargets {
+    let mut targets = crate::snap::AlignmentTargets::default();
+    let w = f64::from(app.session.doc.width.max(1));
+    let h = f64::from(app.session.doc.height.max(1));
+    for x in [0.0, w * 0.5, w] {
+        targets.x_targets.push(crate::snap::AxisTarget {
+            coord: x,
+            span_min: 0.0,
+            span_max: h,
+        });
+    }
+    for y in [0.0, h * 0.5, h] {
+        targets.y_targets.push(crate::snap::AxisTarget {
+            coord: y,
+            span_min: 0.0,
+            span_max: w,
+        });
+    }
+
+    let selected_set: HashSet<SelectedObject> = if exclude_selected {
+        let mut set: HashSet<SelectedObject> = app.view.selected_objects.iter().copied().collect();
+        if let Some(single) = app.view.selected_object {
+            set.insert(single);
+        }
+        set
+    } else {
+        HashSet::new()
+    };
+
+    const MAX_LAYOUT_TARGET_OBJECTS: usize = 128;
+    let mut collected = 0_usize;
+
+    for (idx, shape) in app.session.doc.shapes.iter().enumerate() {
+        if collected >= MAX_LAYOUT_TARGET_OBJECTS {
+            break;
+        }
+        if exclude_selected && selected_set.contains(&SelectedObject::Shape(idx)) {
+            continue;
+        }
+        if let Some(rect) = shape_page_bounds(&shape.as_ref().sanitized()) {
+            push_rect_alignment_targets(&mut targets, rect);
+            collected += 1;
+        }
+    }
+    for (idx, item) in app.session.doc.texts.iter().enumerate() {
+        if collected >= MAX_LAYOUT_TARGET_OBJECTS {
+            break;
+        }
+        if exclude_selected && selected_set.contains(&SelectedObject::Text(idx)) {
+            continue;
+        }
+        if let Some(rect) = text_page_bounds(app, painter, &item.as_ref().sanitized(), xf) {
+            push_rect_alignment_targets(&mut targets, rect);
+            collected += 1;
+        }
+    }
+    for (idx, image) in app.session.doc.images.iter().enumerate() {
+        if collected >= MAX_LAYOUT_TARGET_OBJECTS {
+            break;
+        }
+        if exclude_selected && selected_set.contains(&SelectedObject::Image(idx)) {
+            continue;
+        }
+        if let Some(rect) = page_rect_from_points(image.as_ref().sanitized().corners()) {
+            push_rect_alignment_targets(&mut targets, rect);
+            collected += 1;
+        }
+    }
+    if app.session.doc.strokes.len() <= 32 {
+        for stroke in &app.session.doc.strokes {
+            if exclude_selected && selected_set.contains(&SelectedObject::Stroke(stroke.id)) {
+                continue;
+            }
+            if let Some(rect) = stroke_page_bounds(stroke) {
+                push_rect_alignment_targets(&mut targets, rect);
+            }
+        }
+    }
+
+    targets
 }
 
 const SELECTION_FRAME_PAD: f32 = 6.0;
@@ -5612,6 +5955,32 @@ fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
     app.view.text_insert_error = None;
 }
 
+fn build_move_drag_mode(
+    app: &PaperCraftApp,
+    painter: &egui::Painter,
+    xf: Affine2,
+    pos: Pos2,
+    modifiers: egui::Modifiers,
+) -> crate::SelectionDragMode {
+    let pointer_page = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
+    let start_bounds_page =
+        selected_objects_page_bounds(app, painter, xf).map(crate::snap::PageRect::to_array);
+    let snap_targets = if app.session.prefs.snap_to_alignment_guides {
+        collect_alignment_targets(app, painter, xf, true)
+    } else {
+        crate::snap::AlignmentTargets::default()
+    };
+    crate::SelectionDragMode::Move {
+        start_pointer_page: [pointer_page.x, pointer_page.y],
+        start_bounds_page,
+        applied_translation: [0.0, 0.0],
+        snap_targets,
+        last_pointer: [pos.x, pos.y],
+        last_bypass_snap: modifiers.alt,
+        record_history: true,
+    }
+}
+
 fn begin_selection_drag(
     app: &mut PaperCraftApp,
     painter: &egui::Painter,
@@ -5622,6 +5991,11 @@ fn begin_selection_drag(
     let xf = page_affine(app);
     let bounds = selected_objects_bounds(app, painter, xf);
     if let Some(handle) = selection_handle_for_app(app, painter, xf, pos) {
+        let snap_targets = if app.session.prefs.snap_to_alignment_guides {
+            collect_alignment_targets(app, painter, xf, true)
+        } else {
+            crate::snap::AlignmentTargets::default()
+        };
         let mode = match handle {
             SelectionHandle::Rotate { pivot } => crate::SelectionDragMode::Rotate {
                 pivot: [pivot.x, pivot.y],
@@ -5638,10 +6012,14 @@ fn begin_selection_drag(
             } => crate::SelectionDragMode::Resize {
                 pivot: [pivot.x, pivot.y],
                 start_last: [pos.x, pos.y],
+                start_bounds_page: selected_objects_page_bounds(app, painter, xf)
+                    .map(crate::snap::PageRect::to_array),
+                snap_targets,
                 last_pointer: [pos.x, pos.y],
                 applied_scale: [1.0, 1.0],
                 last_constrained: proportional
                     || (resize_x && resize_y && (modifiers.shift || modifiers.ctrl)),
+                last_bypass_snap: modifiers.alt,
                 sign,
                 resize_x,
                 resize_y,
@@ -5676,6 +6054,9 @@ fn begin_selection_drag(
                     start_origin: [item.x, item.y],
                     start_width: geom.content_width_page,
                     angle_degrees: item.angle_degrees,
+                    snap_targets,
+                    last_pointer: [pos.x, pos.y],
+                    last_bypass_snap: modifiers.alt,
                     record_history: true,
                 }
             }
@@ -5707,10 +6088,7 @@ fn begin_selection_drag(
             }) || bounds.is_some_and(|bounds| bounds.expand(SELECTION_FRAME_PAD).contains(pos)));
         if !modifiers.shift && (hit_selected || inside_move_frame) {
             app.view.selection_drag = Some(crate::SelectionDragState {
-                mode: crate::SelectionDragMode::Move {
-                    last: [pos.x, pos.y],
-                    record_history: true,
-                },
+                mode: build_move_drag_mode(app, painter, xf, pos, modifiers),
                 touch_id,
             });
             return;
@@ -5741,10 +6119,7 @@ fn begin_selection_drag(
             set_selection(app, vec![object]);
         }
         app.view.selection_drag = Some(crate::SelectionDragState {
-            mode: crate::SelectionDragMode::Move {
-                last: [pos.x, pos.y],
-                record_history: true,
-            },
+            mode: build_move_drag_mode(app, painter, xf, pos, modifiers),
             touch_id,
         });
         return;
@@ -5757,10 +6132,7 @@ fn begin_selection_drag(
         .is_some_and(|bounds| bounds.expand(SELECTION_FRAME_PAD).contains(pos));
     if inside_selection {
         app.view.selection_drag = Some(crate::SelectionDragState {
-            mode: crate::SelectionDragMode::Move {
-                last: [pos.x, pos.y],
-                record_history: true,
-            },
+            mode: build_move_drag_mode(app, painter, xf, pos, modifiers),
             touch_id,
         });
         return;
@@ -5904,7 +6276,12 @@ fn compute_proportional_resize(
     Some((scale, scale, next_last))
 }
 
-fn update_selection_drag(app: &mut PaperCraftApp, pos: Pos2, constrain_held: bool) {
+fn update_selection_drag(
+    app: &mut PaperCraftApp,
+    pos: Pos2,
+    constrain_held: bool,
+    bypass_snap: bool,
+) {
     if !pos.x.is_finite() || !pos.y.is_finite() {
         return;
     }
@@ -5912,6 +6289,7 @@ fn update_selection_drag(app: &mut PaperCraftApp, pos: Pos2, constrain_held: boo
     let Some(mut drag) = app.view.selection_drag.take() else {
         return;
     };
+    app.view.active_snap_guides.clear();
     let xf = page_affine(app);
     match &mut drag.mode {
         crate::SelectionDragMode::Marquee { current, .. } => *current = [pos.x, pos.y],
@@ -5935,34 +6313,69 @@ fn update_selection_drag(app: &mut PaperCraftApp, pos: Pos2, constrain_held: boo
             }
         }
         crate::SelectionDragMode::Move {
-            last,
+            start_pointer_page,
+            start_bounds_page,
+            applied_translation,
+            snap_targets,
+            last_pointer,
+            last_bypass_snap,
             record_history,
         } => {
-            let previous = Point::new(f64::from(last[0]), f64::from(last[1]));
-            let current = Point::new(f64::from(pos.x), f64::from(pos.y));
-            let from = xf.to_page(previous);
-            let to = xf.to_page(current);
-            let translation = Point::new(to.x - from.x, to.y - from.y);
-            if (translation.x.abs() > 1e-6 || translation.y.abs() > 1e-6)
+            *last_pointer = [pos.x, pos.y];
+            *last_bypass_snap = bypass_snap;
+            let pointer_page = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
+            let raw_dx = pointer_page.x - start_pointer_page[0];
+            let raw_dy = pointer_page.y - start_pointer_page[1];
+            let snap_grid = app.session.prefs.snap_to_grid;
+            let snap_align = app.session.prefs.snap_to_alignment_guides;
+            let (target_tx, target_ty) = if !bypass_snap
+                && (snap_grid || snap_align)
+                && let Some(start_rect) =
+                    start_bounds_page.and_then(crate::snap::PageRect::from_array)
+            {
+                let grid = crate::snap::paper_snap_grid(&app.session.doc);
+                let cand = start_rect.translate(raw_dx, raw_dy);
+                let (adj_x, adj_y, guides) = crate::snap::snap_move_rect(
+                    cand,
+                    crate::snap::SnapContext {
+                        grid: &grid,
+                        targets: snap_targets,
+                        snap_grid,
+                        snap_align,
+                        zoom: app.view.zoom,
+                    },
+                );
+                app.view.active_snap_guides = guides;
+                (raw_dx + adj_x, raw_dy + adj_y)
+            } else {
+                (raw_dx, raw_dy)
+            };
+            let step_dx = target_tx - applied_translation[0];
+            let step_dy = target_ty - applied_translation[1];
+            if (step_dx.abs() > 1e-6 || step_dy.abs() > 1e-6)
                 && apply_selection_transform(
                     app,
                     Point::ZERO,
-                    translation,
+                    Point::new(step_dx, step_dy),
                     1.0,
                     0.0,
                     *record_history,
                 )
             {
+                applied_translation[0] += step_dx;
+                applied_translation[1] += step_dy;
                 *record_history = false;
             }
-            *last = [pos.x, pos.y];
         }
         crate::SelectionDragMode::Resize {
             pivot,
             start_last,
+            start_bounds_page,
+            snap_targets,
             last_pointer,
             applied_scale,
             last_constrained,
+            last_bypass_snap,
             sign,
             resize_x,
             resize_y,
@@ -5971,9 +6384,11 @@ fn update_selection_drag(app: &mut PaperCraftApp, pos: Pos2, constrain_held: boo
             ..
         } => {
             *last_pointer = [pos.x, pos.y];
+            *last_bypass_snap = bypass_snap;
             let constrained = *proportional || (*resize_x && *resize_y && constrain_held);
             *last_constrained = constrained;
             let pivot_screen = Point::new(f64::from(pivot[0]), f64::from(pivot[1]));
+            let pivot_page = xf.to_page(pivot_screen);
             let target_scale = if constrained {
                 compute_proportional_resize(*pivot, *start_last, pos, min_ext, strict_axis_floor)
                     .map(|(s, _, _)| [s, s])
@@ -5990,15 +6405,50 @@ fn update_selection_drag(app: &mut PaperCraftApp, pos: Pos2, constrain_held: boo
                 };
                 Some([sx, sy])
             };
-            if let Some([target_sx, target_sy]) = target_scale {
-                let ratio_x = target_sx / applied_scale[0];
-                let ratio_y = target_sy / applied_scale[1];
+            if let Some(mut final_scale) = target_scale {
+                let snap_grid = app.session.prefs.snap_to_grid;
+                let snap_align = app.session.prefs.snap_to_alignment_guides;
+                let can_snap_resize = !bypass_snap
+                    && (snap_grid || snap_align)
+                    && selected_single_text(app)
+                        .is_none_or(|(_, item)| item.angle_degrees.abs() <= 0.01);
+                if can_snap_resize
+                    && let Some(start_rect) =
+                        start_bounds_page.and_then(crate::snap::PageRect::from_array)
+                {
+                    let grid = crate::snap::paper_snap_grid(&app.session.doc);
+                    let min_s = f64::from(min_ext).min(10.0)
+                        / start_rect.width().max(start_rect.height()).max(10.0);
+                    let (snapped_scale, guides) = crate::snap::snap_resize_scale(
+                        crate::snap::ResizeSnapSpec {
+                            start_bounds: start_rect,
+                            pivot_page,
+                            target_scale: final_scale,
+                            sign: *sign,
+                            resize_x: *resize_x,
+                            resize_y: *resize_y,
+                            constrained,
+                            min_scale: min_s.clamp(0.05, 0.5),
+                        },
+                        crate::snap::SnapContext {
+                            grid: &grid,
+                            targets: snap_targets,
+                            snap_grid,
+                            snap_align,
+                            zoom: app.view.zoom,
+                        },
+                    );
+                    final_scale = snapped_scale;
+                    app.view.active_snap_guides = guides;
+                }
+                let ratio_x = final_scale[0] / applied_scale[0];
+                let ratio_y = final_scale[1] / applied_scale[1];
                 if (ratio_x - 1.0).abs() > 1e-4 || (ratio_y - 1.0).abs() > 1e-4 {
                     let delta_sx = ratio_x.clamp(0.01, 100.0);
                     let delta_sy = ratio_y.clamp(0.01, 100.0);
                     if apply_selection_transform_axes(
                         app,
-                        xf.to_page(pivot_screen),
+                        pivot_page,
                         Point::ZERO,
                         (delta_sx, delta_sy),
                         0.0,
@@ -6017,8 +6467,13 @@ fn update_selection_drag(app: &mut PaperCraftApp, pos: Pos2, constrain_held: boo
             start_origin,
             start_width,
             angle_degrees,
+            snap_targets,
+            last_pointer,
+            last_bypass_snap,
             record_history,
         } => {
+            *last_pointer = [pos.x, pos.y];
+            *last_bypass_snap = bypass_snap;
             let Some(current) = app.session.doc.texts.get(*index) else {
                 app.view.selection_drag = None;
                 return;
@@ -6034,7 +6489,7 @@ fn update_selection_drag(app: &mut PaperCraftApp, pos: Pos2, constrain_held: boo
                 .max(f64::from(papercraft_doc::MIN_TEXT_BOX_WIDTH))
                 .min((*start_width).max(f64::from(papercraft_doc::MIN_TEXT_BOX_WIDTH)));
             let max_w = f64::from(papercraft_doc::MAX_TEXT_BOX_WIDTH).max(min_w);
-            let (new_x, new_y, new_width) = if *from_left {
+            let (mut new_x, new_y, mut new_width) = if *from_left {
                 let clamped_w = (*start_width - delta_along).clamp(min_w, max_w);
                 let shift = *start_width - clamped_w;
                 (
@@ -6046,6 +6501,44 @@ fn update_selection_drag(app: &mut PaperCraftApp, pos: Pos2, constrain_held: boo
                 let clamped_w = (*start_width + delta_along).clamp(min_w, max_w);
                 (start_origin[0], start_origin[1], clamped_w)
             };
+            let snap_grid = app.session.prefs.snap_to_grid;
+            let snap_align = app.session.prefs.snap_to_alignment_guides;
+            if angle_degrees.abs() <= 0.01 && !bypass_snap && (snap_grid || snap_align) {
+                let grid = crate::snap::paper_snap_grid(&app.session.doc);
+                let span_min = new_y;
+                let span_max = new_y + f64::from(current.size);
+                let snap_ctx = crate::snap::SnapContext {
+                    grid: &grid,
+                    targets: snap_targets,
+                    snap_grid,
+                    snap_align,
+                    zoom: app.view.zoom,
+                };
+                if *from_left {
+                    let right_edge = start_origin[0] + *start_width;
+                    let (snapped_left, guides) =
+                        crate::snap::snap_single_axis(new_x, (span_min, span_max), true, snap_ctx);
+                    let snapped_w = (right_edge - snapped_left).clamp(min_w, max_w);
+                    if (snapped_w - (right_edge - snapped_left)).abs() <= 0.5 {
+                        new_x = right_edge - snapped_w;
+                        new_width = snapped_w;
+                        app.view.active_snap_guides = guides;
+                    }
+                } else {
+                    let right_edge = new_x + new_width;
+                    let (snapped_right, guides) = crate::snap::snap_single_axis(
+                        right_edge,
+                        (span_min, span_max),
+                        true,
+                        snap_ctx,
+                    );
+                    let snapped_w = (snapped_right - new_x).clamp(min_w, max_w);
+                    if ((new_x + snapped_w) - snapped_right).abs() <= 0.5 {
+                        new_width = snapped_w;
+                        app.view.active_snap_guides = guides;
+                    }
+                }
+            }
             let drag_moved = delta_along.abs() > 0.25 || current.max_width.is_some();
             let changed = drag_moved
                 && (current
@@ -6518,6 +7011,7 @@ fn objects_intersecting_lasso(
 }
 
 fn finish_selection_drag(app: &mut PaperCraftApp, painter: &egui::Painter, xf: Affine2) {
+    app.view.active_snap_guides.clear();
     let Some(drag) = app.view.selection_drag.take() else {
         return;
     };
@@ -8889,7 +9383,7 @@ fn paint_committed_shapes(app: &mut PaperCraftApp, p: &egui::Painter, xf: Affine
 }
 
 fn paint_shape_preview(
-    app: &PaperCraftApp,
+    app: &mut PaperCraftApp,
     p: &egui::Painter,
     xf: Affine2,
     modifiers: egui::Modifiers,
@@ -8897,7 +9391,8 @@ fn paint_shape_preview(
     let (Some(start), Some(end)) = (app.view.shape_drag_start, app.view.shape_drag_end) else {
         return;
     };
-    let (start, end) = constrain_shape_drag(app.view.selected_shape_kind, start, end, modifiers);
+    let (start, end, guides) = resolve_shape_drag_with_snap(app, start, end, modifiers);
+    app.view.active_snap_guides = guides;
     let pen = app.session.active_pen();
     let eff_border = crate::toolbar::effective_shape_insert_border(app);
     let fill_color = crate::toolbar::effective_shape_insert_fill(app);
@@ -10096,6 +10591,10 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                     finish_active_stroke(app);
                 }
             }
+            if app.view.selection_drag.is_none() && app.view.shape_drag_start.is_none() {
+                app.view.active_snap_guides.clear();
+                app.view.shape_snap_targets = None;
+            }
             if app.view.pan_dragging
                 || app.view.motion.camera_glide.is_some()
                 || (app.view.zoom - prev_zoom).abs() > 1e-6
@@ -10219,6 +10718,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 draw_cursor_and_tether(app, ui, &p, &resp, xf, paper_bg, &t);
             }
             render_selected_object_outline(app, &p, xf, &t);
+            crate::snap::paint_snap_guides(&p, &app.view.active_snap_guides, page_rect, xf, &t);
             render_inline_text_editor(app, ui, &p, xf, avail, &t);
             render_canvas_error_banners(app, ui.ctx(), avail, &t);
         });
@@ -16705,5 +17205,491 @@ mod tests {
             Arc::ptr_eq(&first_frozen_arc, &second_frozen_arc),
             "expected frozen prefix mesh Arc to be reused without re-tessellating"
         );
+    }
+
+    #[test]
+    fn draw_and_hold_respects_custom_hold_delay_and_disable_toggle() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let xf = page_affine(&app);
+        let circle_events = |center: Point, radius: f64| -> (Vec<egui::Event>, Pos2) {
+            let count = 36usize;
+            let pts: Vec<Pos2> = (0..=count)
+                .map(|i| {
+                    let ang = (i as f64 / count as f64) * std::f64::consts::TAU;
+                    let s = xf.to_screen(Point::new(
+                        center.x + radius * ang.cos(),
+                        center.y + radius * ang.sin(),
+                    ));
+                    pos2(s.x as f32, s.y as f32)
+                })
+                .collect();
+            let mut events = vec![
+                egui::Event::PointerMoved(pts[0]),
+                egui::Event::PointerButton {
+                    pos: pts[0],
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            for p in &pts[1..] {
+                events.push(egui::Event::PointerMoved(*p));
+            }
+            (events, *pts.last().unwrap())
+        };
+
+        // 1. Fast hold delay (250 ms) snaps promptly after 0.30s.
+        app.session
+            .execute(
+                "pen.setDrawAndHold",
+                &serde_json::json!({ "enabled": true, "delay_ms": 250 }),
+            )
+            .unwrap();
+        let (ev1, last1) = circle_events(Point::new(300.0, 300.0), 80.0);
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.0, ev1).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.30, Vec::new()).drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|l| l.recognized_shape.is_some()),
+            "250ms hold delay must snap circle after 0.30s"
+        );
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.35,
+            vec![egui::Event::PointerButton {
+                pos: last1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 1);
+
+        // 2. Slow hold delay (1500 ms) must not snap at 0.85s, but must snap at 1.55s.
+        app.session
+            .execute(
+                "pen.setDrawAndHold",
+                &serde_json::json!({ "enabled": true, "delay_ms": 1500 }),
+            )
+            .unwrap();
+        let (ev2, last2) = circle_events(Point::new(480.0, 300.0), 80.0);
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.0, ev2).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.85, Vec::new()).drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|l| l.recognized_shape.is_none()),
+            "1500ms hold delay must not snap at 0.85s"
+        );
+        run_editor_frame_with_hooks(&ctx, &mut app, 3.55, Vec::new()).drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|l| l.recognized_shape.is_some()),
+            "1500ms hold delay must snap after 1.55s"
+        );
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            3.60,
+            vec![egui::Event::PointerButton {
+                pos: last2,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 2);
+
+        // 3. Disabled Draw & Hold keeps stroke freehand even after >2s.
+        app.session
+            .execute(
+                "pen.setDrawAndHold",
+                &serde_json::json!({ "enabled": false, "delay_ms": 200 }),
+            )
+            .unwrap();
+        let (ev3, last3) = circle_events(Point::new(360.0, 520.0), 80.0);
+        run_editor_frame_with_hooks(&ctx, &mut app, 4.0, ev3).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 6.20, Vec::new()).drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|l| l.recognized_shape.is_none()),
+            "disabled Draw & Hold must not recognize shape"
+        );
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            6.25,
+            vec![egui::Event::PointerButton {
+                pos: last3,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 2);
+        assert_eq!(app.session.doc.strokes.len(), 1);
+    }
+
+    #[test]
+    fn selection_move_snaps_to_grid_and_alignment_guides_and_alt_bypasses() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute("page.setTemplate", &serde_json::json!({ "template": "Grid" }))
+            .unwrap();
+        app.session
+            .execute(
+                "shape.insert",
+                &serde_json::json!({
+                    "kind": "Rectangle",
+                    "x1": 100.0,
+                    "y1": 100.0,
+                    "x2": 180.0,
+                    "y2": 180.0,
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "shape.insert",
+                &serde_json::json!({
+                    "kind": "Rectangle",
+                    "x1": 200.0,
+                    "y1": 220.0,
+                    "x2": 300.0,
+                    "y2": 320.0,
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({
+                    "snap_to_grid": true,
+                    "snap_to_alignment_guides": false,
+                }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        set_selection(&mut app, vec![SelectedObject::Shape(0)]);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new()).drop_without_applying_deltas();
+
+        let xf = page_affine(&app);
+        let to_scr = |px: f64, py: f64| -> Pos2 {
+            let s = xf.to_screen(Point::new(px, py));
+            pos2(s.x as f32, s.y as f32)
+        };
+        let p0 = to_scr(140.0, 140.0);
+        let p1 = to_scr(162.0, 159.0); // delta (+22, +19) -> raw (122, 119), grid snap -> (120, 120)
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(p0),
+                egui::Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(p1),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!((app.session.doc.shapes[0].x1 - 120.0).abs() < 1e-3);
+        assert!((app.session.doc.shapes[0].y1 - 120.0).abs() < 1e-3);
+        assert!(!app.view.active_snap_guides.is_empty());
+
+        // Hold Alt mid-drag without moving pointer -> bypasses snap cleanly.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.08,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT)],
+        )
+        .drop_without_applying_deltas();
+        assert!((app.session.doc.shapes[0].x1 - 122.0).abs() < 1e-3);
+        assert!((app.session.doc.shapes[0].y1 - 119.0).abs() < 1e-3);
+        assert!(app.view.active_snap_guides.is_empty());
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.10,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                egui::Event::PointerButton {
+                    pos: p1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+
+        // Enable alignment guides only and align rect_a's left edge (200) and center Y (270) with rect_b.
+        app.session
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({
+                    "snap_to_grid": false,
+                    "snap_to_alignment_guides": true,
+                }),
+            )
+            .unwrap();
+        let cur_cx = (app.session.doc.shapes[0].x1 + app.session.doc.shapes[0].x2) * 0.5;
+        let cur_cy = (app.session.doc.shapes[0].y1 + app.session.doc.shapes[0].y2) * 0.5;
+        let start_pt = to_scr(cur_cx, cur_cy);
+        // Move so raw min_x = 203.0 (near 200.0) and raw center_y = 272.0 (near 270.0).
+        let target_pt = to_scr(cur_cx + (203.0 - app.session.doc.shapes[0].x1), 272.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.14,
+            vec![
+                egui::Event::PointerMoved(start_pt),
+                egui::Event::PointerButton {
+                    pos: start_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(target_pt),
+            ],
+        )
+        .drop_without_applying_deltas();
+        let moved = &app.session.doc.shapes[0];
+        let moved_cy = (moved.y1 + moved.y2) * 0.5;
+        assert!((moved.x1 - 200.0).abs() < 1e-3, "got x1={}", moved.x1);
+        assert!((moved_cy - 270.0).abs() < 1e-3, "got cy={moved_cy}");
+        assert!(app.view.active_snap_guides.lines.iter().any(|l| matches!(
+            l,
+            crate::snap::SnapGuideLine::Vertical {
+                kind: crate::snap::SnapGuideKind::Alignment,
+                ..
+            }
+        )));
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.16,
+            vec![egui::Event::PointerButton {
+                pos: target_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.active_snap_guides.is_empty());
+    }
+
+    #[test]
+    fn selection_resize_snaps_edges_to_grid_and_sibling_alignment() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute("page.setTemplate", &serde_json::json!({ "template": "Grid" }))
+            .unwrap();
+        app.session
+            .execute(
+                "shape.insert",
+                &serde_json::json!({
+                    "kind": "Rectangle",
+                    "x1": 96.0,
+                    "y1": 96.0,
+                    "x2": 192.0,
+                    "y2": 192.0,
+                    "width": 2.0,
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({
+                    "snap_to_grid": true,
+                    "snap_to_alignment_guides": true,
+                }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        set_selection(&mut app, vec![SelectedObject::Shape(0)]);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new()).drop_without_applying_deltas();
+
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let xf = page_affine(&app);
+        let b0 = selected_objects_bounds(&app, &painter, xf).unwrap();
+        let pivot = b0.left_top();
+        let corner = non_text_corner_handles(b0)[3];
+        let to_corner = corner - pivot;
+        let dragged = pos2(pivot.x + to_corner.x * 1.23, pivot.y + to_corner.y * 1.48);
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(corner),
+                egui::Event::PointerButton {
+                    pos: corner,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(dragged),
+            ],
+        )
+        .drop_without_applying_deltas();
+        let s = &app.session.doc.shapes[0];
+        assert!((s.x2 - 216.0).abs() < 1e-2, "expected snapped x2=216, got {}", s.x2);
+        assert!((s.y2 - 240.0).abs() < 1e-2, "expected snapped y2=240, got {}", s.y2);
+
+        // Shift mid-drag keeps 1:1 square aspect ratio while snapping.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.08,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)],
+        )
+        .drop_without_applying_deltas();
+        let s_prop = &app.session.doc.shapes[0];
+        let w = (s_prop.x2 - s_prop.x1).abs();
+        let h = (s_prop.y2 - s_prop.y1).abs();
+        assert!((w - h).abs() < 1e-2, "expected 1:1 ratio, got w={w}, h={h}");
+
+        // Alt mid-drag bypasses snapping cleanly.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.10,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT)],
+        )
+        .drop_without_applying_deltas();
+        let s_alt = &app.session.doc.shapes[0];
+        assert!((s_alt.x2 - 216.0).abs() > 0.5, "Alt must bypass grid snap");
+        assert!(app.view.active_snap_guides.is_empty());
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.12,
+            vec![egui::Event::PointerButton {
+                pos: dragged,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::ALT,
+            }],
+        )
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn shape_draw_snaps_start_and_end_to_grid_and_alt_bypasses_without_centering() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute("page.setTemplate", &serde_json::json!({ "template": "Grid" }))
+            .unwrap();
+        app.session
+            .execute(
+                "canvas.setSnapSettings",
+                &serde_json::json!({
+                    "snap_to_grid": true,
+                    "snap_to_alignment_guides": false,
+                }),
+            )
+            .unwrap();
+        app.view.shape_insert_mode = true;
+        app.view.selected_shape_kind = ShapeKind::Rectangle;
+        let xf = page_affine(&app);
+        let to_scr = |px: f64, py: f64| -> Pos2 {
+            let s = xf.to_screen(Point::new(px, py));
+            pos2(s.x as f32, s.y as f32)
+        };
+
+        let p0 = to_scr(98.0, 122.0);
+        let p1 = to_scr(190.0, 219.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(p0),
+                egui::Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(p1),
+                egui::Event::PointerButton {
+                    pos: p1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        let snapped = &app.session.doc.shapes[0];
+        assert!((snapped.x1 - 96.0).abs() < 1e-2);
+        assert!((snapped.y1 - 120.0).abs() < 1e-2);
+        assert!((snapped.x2 - 192.0).abs() < 1e-2);
+        assert!((snapped.y2 - 216.0).abs() < 1e-2);
+
+        // With Alt held while snap is enabled: bypasses snap AND does not draw from center.
+        app.view.shape_insert_mode = true;
+        app.view.selected_shape_kind = ShapeKind::Rectangle;
+        let a0 = to_scr(100.0, 100.0);
+        let a1 = to_scr(190.0, 219.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.10,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::ALT),
+                egui::Event::PointerMoved(a0),
+                egui::Event::PointerButton {
+                    pos: a0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::ALT,
+                },
+                egui::Event::PointerMoved(a1),
+                egui::Event::PointerButton {
+                    pos: a1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::ALT,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 2);
+        let free = &app.session.doc.shapes[1];
+        assert!((free.x1 - 100.0).abs() < 1e-1, "got x1={}", free.x1);
+        assert!((free.y1 - 100.0).abs() < 1e-1, "got y1={}", free.y1);
+        assert!((free.x2 - 190.0).abs() < 1e-1, "got x2={}", free.x2);
+        assert!((free.y2 - 219.0).abs() < 1e-1, "got y2={}", free.y2);
     }
 }

@@ -2978,6 +2978,20 @@ pub(crate) fn render_reorder_page_confirmation_body(
     false
 }
 
+fn remap_selected_pages_after_move(selected: &mut [usize], from: usize, to: usize) {
+    for idx in selected.iter_mut() {
+        *idx = if *idx == from {
+            to
+        } else if from < *idx && *idx <= to {
+            idx.saturating_sub(1)
+        } else if to <= *idx && *idx < from {
+            idx.saturating_add(1)
+        } else {
+            *idx
+        };
+    }
+}
+
 /// Executes `page.move` only after the user confirms the dragged position change.
 pub(crate) fn render_reorder_page_confirmation_footer(
     app: &mut PaperCraftApp,
@@ -2998,6 +3012,11 @@ pub(crate) fn render_reorder_page_confirmation_footer(
                     .execute("page.move", &json!({ "from": req.from, "to": req.to }))
                     .is_ok()
                 {
+                    remap_selected_pages_after_move(
+                        &mut app.view.selected_page_indices,
+                        req.from,
+                        req.to,
+                    );
                     app.mesh_cache.clear();
                     should_close = true;
                 }
@@ -3882,5 +3901,16 @@ mod tests {
             0.29,
         );
         assert!(app.view.transfer_merge_delete_source);
+    }
+
+    #[test]
+    fn remap_selected_pages_after_move_tracks_moved_and_shifted_indices() {
+        let mut forward = vec![0, 1, 3];
+        remap_selected_pages_after_move(&mut forward, 0, 2);
+        assert_eq!(forward, vec![2, 0, 3]);
+
+        let mut backward = vec![0, 2, 3];
+        remap_selected_pages_after_move(&mut backward, 2, 0);
+        assert_eq!(backward, vec![1, 0, 3]);
     }
 }

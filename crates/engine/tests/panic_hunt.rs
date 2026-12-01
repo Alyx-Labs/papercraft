@@ -55,6 +55,10 @@ fn panic_hunt_all_commands_resist_adversarial_inputs() {
         json!({ "eraser_end": "Undo" }),
         json!({ "enabled": false }),
         json!({ "enabled": "invalid" }),
+        json!({ "enabled": true, "delay_ms": 1e308 }),
+        json!({ "delay_ms": -500.0, "persist": false }),
+        json!({ "snap_to_grid": true, "snap_to_alignment_guides": true }),
+        json!({ "snap_to_grid": "yes" }),
     ];
 
     for spec in commands::specs() {

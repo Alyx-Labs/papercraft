@@ -109,6 +109,8 @@ pub enum Icon {
     Keyboard,
     Lock,
     LockOpen,
+    PageLock,
+    PageLockOpen,
 }
 
 /// Load the local outline SVG assigned to a semantic icon.
@@ -212,6 +214,8 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::Keyboard => include_str!("../assets/icons/lucide/keyboard.svg"),
         Icon::Lock => include_str!("../assets/icons/lucide/lock.svg"),
         Icon::LockOpen => include_str!("../assets/icons/lucide/lock-open.svg"),
+        Icon::PageLock => include_str!("../assets/icons/lucide/page-lock.svg"),
+        Icon::PageLockOpen => include_str!("../assets/icons/lucide/page-lock-open.svg"),
     }
 }
 
@@ -1807,6 +1811,8 @@ mod tests {
             (Icon::Home, "Home"),
             (Icon::Lock, "Lock"),
             (Icon::LockOpen, "LockOpen"),
+            (Icon::PageLock, "PageLock"),
+            (Icon::PageLockOpen, "PageLockOpen"),
         ]
     }
 

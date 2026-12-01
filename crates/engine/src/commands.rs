@@ -26,7 +26,7 @@ use papercraft_doc::{
     PdfPageBackdrop, PenKind, PenPreset, PenSettings, PressureCurve, PressureCurvePreset,
     SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode,
     StrokeId, StrokeSample, StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment,
-    TextFont, TextItem, TextSpan, UiTheme, base64_decode_bytes_unbounded,
+    TextFont, TextItem, TextSpan, UiTheme, UserStudioConfig, base64_decode_bytes_unbounded,
     base64_decode_bytes_with_limit, folder_path_suffix, sanitize_folder_path,
     sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
     sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
@@ -480,6 +480,16 @@ const COMMANDS: &[CommandSpec] = &[
         id: "stylus.setInputMode",
         label: "Configure Stylus Input Mode",
         description: "Enable or disable stylus-only drawing so finger and palm touches pan the canvas instead of drawing",
+    },
+    CommandSpec {
+        id: "pen.setDrawAndHold",
+        label: "Set Draw & Hold Settings",
+        description: "Enable or disable Draw & Hold shape recognition and adjust the hold delay in milliseconds",
+    },
+    CommandSpec {
+        id: "canvas.setSnapSettings",
+        label: "Set Canvas Snap Settings",
+        description: "Enable or disable automatic snapping to the paper grid and smart alignment guides",
     },
     CommandSpec {
         id: "updates.setAutoCheck",
@@ -1358,6 +1368,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "theme.set" => cmd_theme_set(session, id, params),
         "stylus.setButtons" => cmd_stylus_set_buttons(session, id, params),
         "stylus.setInputMode" => cmd_stylus_set_input_mode(session, id, params),
+        "pen.setDrawAndHold" => cmd_pen_set_draw_and_hold(session, id, params),
+        "canvas.setSnapSettings" => cmd_canvas_set_snap_settings(session, id, params),
         "updates.setAutoCheck" => cmd_updates_set_auto_check(session, id, params),
         "updates.setDesktopShortcut" => cmd_updates_set_desktop_shortcut(session, id, params),
         "sync.status" => cmd_sync_status(session),
@@ -1378,7 +1390,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         _ => return Err(EngineError::UnknownCommand(id.to_string())),
     };
     if result.is_ok() {
-        let mark_dirty = if id == "theme.set" {
+        let mark_dirty = if id == "theme.set" || id == "pen.setDrawAndHold" {
             params
                 .get("persist")
                 .and_then(Value::as_bool)
@@ -1396,6 +1408,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "theme.set"
                 || id == "stylus.setButtons"
                 || id == "stylus.setInputMode"
+                || id == "pen.setDrawAndHold"
+                || id == "canvas.setSnapSettings"
                 || id == "updates.setAutoCheck"
                 || id == "updates.setDesktopShortcut"
                 || id.starts_with("library.")
@@ -1412,6 +1426,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "theme.set"
                     | "stylus.setButtons"
                     | "stylus.setInputMode"
+                    | "pen.setDrawAndHold"
+                    | "canvas.setSnapSettings"
                     | "updates.setAutoCheck"
                     | "updates.setDesktopShortcut"
                     | "library.setViewPrefs"
@@ -6392,6 +6408,97 @@ fn cmd_stylus_set_input_mode(
     session.bump_revision();
     Ok(json!({
         "stylus_only_drawing": session.prefs.stylus_only_drawing,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetDrawAndHoldParams {
+    enabled: Option<bool>,
+    delay_ms: Option<f64>,
+    #[serde(default)]
+    reset: bool,
+    persist: Option<bool>,
+}
+
+fn cmd_pen_set_draw_and_hold(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetDrawAndHoldParams = parse_params(id, params)?;
+    if !p.reset && p.enabled.is_none() && p.delay_ms.is_none() {
+        return Err(invalid(
+            id,
+            "requires at least one of `enabled`, `delay_ms`, or `reset: true`",
+        ));
+    }
+    let next_delay_ms = if let Some(raw) = p.delay_ms {
+        if !raw.is_finite() {
+            return Err(invalid(id, "delay_ms must be a finite number"));
+        }
+        let min_ms = f64::from(UserStudioConfig::MIN_DRAW_AND_HOLD_DELAY_MS);
+        let max_ms = f64::from(UserStudioConfig::MAX_DRAW_AND_HOLD_DELAY_MS);
+        Some(UserStudioConfig::sanitize_draw_and_hold_delay_ms(
+            raw.round().clamp(min_ms, max_ms) as u16,
+        ))
+    } else {
+        None
+    };
+    if p.reset {
+        session.prefs.draw_and_hold_enabled = true;
+        session.prefs.draw_and_hold_delay_ms = UserStudioConfig::DEFAULT_DRAW_AND_HOLD_DELAY_MS;
+    }
+    if let Some(enabled) = p.enabled {
+        session.prefs.draw_and_hold_enabled = enabled;
+    }
+    if let Some(delay_ms) = next_delay_ms {
+        session.prefs.draw_and_hold_delay_ms = delay_ms;
+    }
+    if p.persist.unwrap_or(true) {
+        let _ = session.save_prefs();
+    }
+    session.bump_revision();
+    Ok(json!({
+        "enabled": session.prefs.draw_and_hold_enabled,
+        "delay_ms": session.prefs.draw_and_hold_delay_ms,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetCanvasSnapParams {
+    snap_to_grid: Option<bool>,
+    snap_to_alignment_guides: Option<bool>,
+    #[serde(default)]
+    reset: bool,
+}
+
+fn cmd_canvas_set_snap_settings(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetCanvasSnapParams = parse_params(id, params)?;
+    if !p.reset && p.snap_to_grid.is_none() && p.snap_to_alignment_guides.is_none() {
+        return Err(invalid(
+            id,
+            "requires at least one of `snap_to_grid`, `snap_to_alignment_guides`, or `reset: true`",
+        ));
+    }
+    if p.reset {
+        session.prefs.snap_to_grid = false;
+        session.prefs.snap_to_alignment_guides = false;
+    }
+    if let Some(snap_to_grid) = p.snap_to_grid {
+        session.prefs.snap_to_grid = snap_to_grid;
+    }
+    if let Some(snap_to_alignment_guides) = p.snap_to_alignment_guides {
+        session.prefs.snap_to_alignment_guides = snap_to_alignment_guides;
+    }
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "snap_to_grid": session.prefs.snap_to_grid,
+        "snap_to_alignment_guides": session.prefs.snap_to_alignment_guides,
     }))
 }
 
