@@ -2394,6 +2394,7 @@ fn draw_inline_new_folder(
                 .margin(egui::Margin::symmetric(8, 2))
                 .align(egui::Align2::LEFT_CENTER),
         );
+        crate::record_text_edit_snapshot(ui.ctx(), &edit, new_name, false, false);
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let add = compact_icon_button(ui, Icon::Check, Some("Add"), true, validation.is_ok(), t)
             .on_hover_text("Use this new folder for the notebook");

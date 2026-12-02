@@ -912,7 +912,7 @@ fn draw_search_input_inner(
 
     let clear_slot_w = 18.0_f32;
     let text_w = (inner_rect.width() - search_icon_dim - clear_slot_w - 14.0).max(60.0);
-    child.add(
+    let search_resp = child.add(
         egui::TextEdit::singleline(&mut app.view.library_search)
             .id(edit_id)
             .desired_width(text_w)
@@ -924,6 +924,13 @@ fn draw_search_input_inner(
             } else {
                 "Search notebooks..."
             }),
+    );
+    crate::record_text_edit_snapshot(
+        child.ctx(),
+        &search_resp,
+        &app.view.library_search,
+        false,
+        false,
     );
 
     if !app.view.library_search.is_empty() {

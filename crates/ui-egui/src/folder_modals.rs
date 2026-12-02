@@ -155,6 +155,7 @@ fn draw_name_field(ui: &mut egui::Ui, name: &mut String, focus_pending: &mut boo
         resp.request_focus();
         *focus_pending = false;
     }
+    crate::record_text_edit_snapshot(ui.ctx(), &resp, name, false, false);
     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
@@ -437,6 +438,7 @@ fn draw_color_hex_row(
                 .margin(Margin::symmetric(6, 2))
                 .align(egui::Align2::LEFT_CENTER),
         );
+        crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &draft.hex_draft, false, false);
         if hex_resp.changed()
             && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
         {

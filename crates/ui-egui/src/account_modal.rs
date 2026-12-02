@@ -6346,6 +6346,7 @@ fn draw_text_input_inner(
             .frame(egui::Frame::NONE)
             .hint_text(spec.hint),
     );
+    crate::record_text_edit_snapshot(child.ctx(), &resp, value, false, false);
     let enter_pressed = resp.lost_focus() && child.input(|i| i.key_pressed(egui::Key::Enter));
     paint_input_trailing(&mut child, spec.trailing, t);
 
@@ -6410,6 +6411,7 @@ fn draw_password_input(
             .frame(egui::Frame::NONE)
             .hint_text("Minimum 8 characters"),
     );
+    crate::record_text_edit_snapshot(child.ctx(), &resp, password, false, true);
     let enter_pressed = resp.lost_focus() && child.input(|i| i.key_pressed(egui::Key::Enter));
 
     let (btn_rect, btn_resp) = child.allocate_exact_size(Vec2::splat(22.0), Sense::click());

@@ -1096,6 +1096,13 @@ fn render_palette_editor_mode(
             edit_resp.request_focus();
             app.view.color_picker.request_focus_name_edit = false;
         }
+        crate::record_text_edit_snapshot(
+            ui.ctx(),
+            &edit_resp,
+            &app.view.color_picker.preset_name_draft,
+            false,
+            false,
+        );
         if edit_resp.lost_focus() {
             commit_palette_name_draft(app);
         }
@@ -1714,6 +1721,7 @@ fn draw_preview_and_hex_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: 
                 .margin(egui::Margin::symmetric(6, 2))
                 .align(egui::Align2::LEFT_CENTER),
         );
+        crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &state.hex_draft, false, false);
         if hex_resp.changed()
             && let Some(parsed) = Color::from_hex(state.hex_draft.trim())
         {

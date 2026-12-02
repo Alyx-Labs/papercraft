@@ -13,6 +13,10 @@ use jni::sys::{jboolean, jfloat, jint, jlong, jobject};
 use jni::{EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str};
 
 use crate::ConnectedPenDevice;
+use crate::android_ime::{
+    AndroidImeState, AndroidTextEditEvent, IME_SESSION_FLAG_MULTILINE, IME_SESSION_FLAG_PASSWORD,
+    char_index_to_utf16_offset,
+};
 use crate::android_motion::{
     AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind,
     AndroidStylusPointEvent, RawAndroidSample, parse_connected_devices_summary,
@@ -24,6 +28,7 @@ type RepaintWaker = Box<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct AndroidPlatformState {
     motion: AndroidMotionState,
+    ime: AndroidImeState,
     insets: AndroidInsets,
     pending_back_presses: u32,
     pending_lifecycle_flush: bool,
@@ -255,6 +260,65 @@ extern "system" fn native_on_stylus_devices_changed<'local>(
         .resolve::<LogErrorAndDefault>();
 }
 
+extern "system" fn native_on_text_input_state<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    session_gen: jlong,
+    jtext: JString<'local>,
+    sel_start: jint,
+    sel_end: jint,
+    dismissed: jboolean,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            if session_gen <= 0 {
+                return Ok(());
+            }
+            let text = if jtext.is_null() {
+                String::new()
+            } else {
+                jtext.try_to_string(env)?
+            };
+            let needs_repaint = state_lock().lock().ok().is_some_and(|mut guard| {
+                guard.ime.push_state_update(
+                    session_gen as u64,
+                    &text,
+                    sel_start,
+                    sel_end,
+                    dismissed,
+                )
+            });
+            if needs_repaint {
+                request_repaint();
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_editor_action<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    session_gen: jlong,
+    action: jint,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            if session_gen <= 0 {
+                return Ok(());
+            }
+            let needs_repaint = state_lock()
+                .lock()
+                .ok()
+                .is_some_and(|mut guard| guard.ime.push_editor_action(session_gen as u64, action));
+            if needs_repaint {
+                request_repaint();
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
 /// Initializes the Android JNI bridge and registers native callbacks on `MainActivity`.
 pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(), String> {
     if vm_ptr.is_null() || activity_ptr.is_null() {
@@ -331,6 +395,22 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
                     jni_str!("nativeOnStylusDevicesChanged"),
                     jni_str!("(Ljava/lang/String;)V"),
                     native_on_stylus_devices_changed as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(JLjava/lang/String;IIZ)V", and `native_on_text_input_state` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnTextInputState"),
+                    jni_str!("(JLjava/lang/String;IIZ)V"),
+                    native_on_text_input_state as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(JI)V", and `native_on_editor_action` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnEditorAction"),
+                    jni_str!("(JI)V"),
+                    native_on_editor_action as *const () as *mut c_void,
                 )
             },
         ];
@@ -556,6 +636,57 @@ pub fn write_clipboard_text(text: &str) {
             jni_str!("writeClipboardText"),
             jni_sig!("(Ljava/lang/String;)V"),
             &[JValue::from(&j_text)],
+        )?;
+        Ok(())
+    });
+}
+
+/// Drains queued Android `GameTextInput` incremental text editing events.
+pub fn drain_text_edit_events() -> Vec<AndroidTextEditEvent> {
+    state_lock()
+        .lock()
+        .map(|mut g| g.ime.drain_events())
+        .unwrap_or_default()
+}
+
+/// Resets the Android `GameTextInput` buffer and IME editor flags when text-widget focus changes.
+pub fn sync_text_input_session(
+    text: &str,
+    sel_start_char: usize,
+    sel_end_char: usize,
+    is_password: bool,
+    is_multiline: bool,
+) {
+    let Ok(mut guard) = state_lock().lock() else {
+        return;
+    };
+    let session_gen = guard
+        .ime
+        .reset_session(text, sel_start_char, sel_end_char, is_multiline);
+    drop(guard);
+
+    let sel_start_u16 = char_index_to_utf16_offset(text, sel_start_char);
+    let sel_end_u16 = char_index_to_utf16_offset(text, sel_end_char);
+    let mut flags: jint = 0;
+    if is_password {
+        flags |= IME_SESSION_FLAG_PASSWORD;
+    }
+    if is_multiline {
+        flags |= IME_SESSION_FLAG_MULTILINE;
+    }
+    let _ = with_activity(|env, activity| {
+        let j_text = env.new_string(text)?;
+        env.call_method(
+            activity,
+            jni_str!("syncTextInputSession"),
+            jni_sig!("(JLjava/lang/String;III)V"),
+            &[
+                JValue::Long(session_gen as jlong),
+                JValue::from(&j_text),
+                JValue::Int(sel_start_u16),
+                JValue::Int(sel_end_u16),
+                JValue::Int(flags),
+            ],
         )?;
         Ok(())
     });

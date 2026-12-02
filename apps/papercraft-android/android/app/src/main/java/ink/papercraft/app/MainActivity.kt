@@ -10,10 +10,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.InputType
 import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
@@ -22,6 +24,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.androidgamesdk.GameActivity
+import com.google.androidgamesdk.gametextinput.State
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 
@@ -30,6 +33,8 @@ class MainActivity : GameActivity() {
     companion object {
         private const val MAX_READ_BYTES = 128 * 1024 * 1024
         private const val ACTION_HISTORICAL_MOVE = -2
+        private const val IME_SESSION_FLAG_PASSWORD = 1
+        private const val IME_SESSION_FLAG_MULTILINE = 2
 
         init {
             System.loadLibrary("papercraft_android")
@@ -38,6 +43,11 @@ class MainActivity : GameActivity() {
 
     @Volatile
     private var rustBridgeReady: Boolean = false
+
+    @Volatile
+    private var activeImeSessionGen: Long = 0L
+
+    private var suppressTextInputCallback: Boolean = false
 
     @Volatile
     private var pendingSaveBytes: ByteArray? = null
@@ -86,6 +96,16 @@ class MainActivity : GameActivity() {
     private external fun nativeOnFileResult(cancelled: Boolean, message: String)
 
     private external fun nativeOnStylusDevicesChanged(summaryCsv: String)
+
+    private external fun nativeOnTextInputState(
+        sessionGen: Long,
+        text: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        dismissed: Boolean,
+    )
+
+    private external fun nativeOnEditorAction(sessionGen: Long, action: Int)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -283,6 +303,72 @@ class MainActivity : GameActivity() {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
                 cm.setPrimaryClip(ClipData.newPlainText("PaperCraft", text))
             } catch (_: Throwable) {
+            }
+        }
+    }
+
+    override fun stateChanged(newState: State?, dismissed: Boolean) {
+        if (newState != null) {
+            super.stateChanged(newState, dismissed)
+        }
+        if (!suppressTextInputCallback && rustBridgeReady && newState != null) {
+            safeNativeCall {
+                nativeOnTextInputState(
+                    activeImeSessionGen,
+                    newState.text ?: "",
+                    newState.selectionStart,
+                    newState.selectionEnd,
+                    dismissed,
+                )
+            }
+        }
+    }
+
+    override fun onEditorAction(action: Int) {
+        super.onEditorAction(action)
+        if (!suppressTextInputCallback && rustBridgeReady) {
+            safeNativeCall {
+                nativeOnEditorAction(activeImeSessionGen, action)
+            }
+        }
+    }
+
+    fun syncTextInputSession(
+        sessionGen: Long,
+        text: String,
+        selectionStartUtf16: Int,
+        selectionEndUtf16: Int,
+        flags: Int,
+    ) {
+        val isPassword = (flags and IME_SESSION_FLAG_PASSWORD) != 0
+        val isMultiline = (flags and IME_SESSION_FLAG_MULTILINE) != 0
+        runOnUiThread {
+            activeImeSessionGen = sessionGen
+            val inputType = when {
+                isPassword -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                isMultiline -> InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                else -> InputType.TYPE_CLASS_TEXT
+            }
+            val actionId = if (isMultiline) {
+                EditorInfo.IME_ACTION_NONE
+            } else {
+                EditorInfo.IME_ACTION_DONE
+            }
+            val imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
+                EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                (if (isMultiline) EditorInfo.IME_FLAG_NO_ENTER_ACTION else 0)
+            val len = text.length
+            val clampedStart = selectionStartUtf16.coerceIn(0, len)
+            val clampedEnd = selectionEndUtf16.coerceIn(0, len)
+            suppressTextInputCallback = true
+            try {
+                setImeEditorInfoFields(inputType, actionId, imeOptions)
+                setTextInputState(State(text, clampedStart, clampedEnd, -1, -1))
+            } catch (_: Throwable) {
+            } finally {
+                suppressTextInputCallback = false
             }
         }
     }

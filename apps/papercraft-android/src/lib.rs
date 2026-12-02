@@ -14,11 +14,14 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use papercraft_tablet::Sample;
+use papercraft_tablet::android_ime::AndroidTextEditEvent;
 use papercraft_tablet::android_motion::{
     AndroidFileEvent, AndroidInsets, AndroidPointerKind, AndroidStylusPointEvent,
 };
 use papercraft_ui_egui::stylus::{PenSample, PlatformStylusPointEvent, PointerDeviceKind};
-use papercraft_ui_egui::{AsyncFileEvent, FileDialogKind, PickedOpenFile, SafeAreaInsets};
+use papercraft_ui_egui::{
+    AsyncFileEvent, FileDialogKind, PickedOpenFile, PlatformTextEditEvent, SafeAreaInsets,
+};
 
 const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 256 * 1024;
 
@@ -171,6 +174,19 @@ pub fn map_stylus_point_event(ev: AndroidStylusPointEvent) -> PlatformStylusPoin
     }
 }
 
+#[must_use]
+pub fn map_text_edit_event(ev: AndroidTextEditEvent) -> PlatformTextEditEvent {
+    match ev {
+        AndroidTextEditEvent::InsertText(text) => PlatformTextEditEvent::InsertText(text),
+        AndroidTextEditEvent::Backspace(count) => PlatformTextEditEvent::Backspace(count),
+        AndroidTextEditEvent::DeleteForward(count) => PlatformTextEditEvent::DeleteForward(count),
+        AndroidTextEditEvent::MoveCaret(delta) => PlatformTextEditEvent::MoveCaret(delta),
+        AndroidTextEditEvent::SelectRight(count) => PlatformTextEditEvent::SelectRight(count),
+        AndroidTextEditEvent::Enter => PlatformTextEditEvent::Enter,
+        AndroidTextEditEvent::KeyboardDismissed => PlatformTextEditEvent::KeyboardDismissed,
+    }
+}
+
 /// Appends a bounded diagnostic line inside `<storage_dir>/logs/android-diagnostics.log`.
 pub fn append_diagnostic_log(storage_dir: Option<&Path>, tag: &str, detail: &str) {
     let Some(dir) = storage_dir else {
@@ -203,7 +219,8 @@ mod android_entry {
     use super::{
         android_storage_dir, append_diagnostic_log, is_safe_external_url, map_android_insets,
         map_file_event, map_pointer_kind, map_stylus_point_event, map_tablet_sample,
-        mime_type_for_save_kind, mime_types_for_dialog_kind, sanitize_android_filename,
+        map_text_edit_event, mime_type_for_save_kind, mime_types_for_dialog_kind,
+        sanitize_android_filename,
     };
 
     fn install_panic_logger(storage_dir: Option<PathBuf>) {
@@ -216,7 +233,7 @@ mod android_entry {
         }));
     }
 
-    fn build_platform_hooks() -> PlatformHooks {
+    fn build_platform_hooks(ime_app: AndroidApp) -> PlatformHooks {
         PlatformHooks {
             tablet_poll: Some(Box::new(|| {
                 papercraft_tablet::android::drain_samples()
@@ -261,6 +278,24 @@ mod android_entry {
             })),
             poll_back_pressed: Some(Box::new(papercraft_tablet::android::take_back_pressed)),
             poll_lifecycle_flush: Some(Box::new(papercraft_tablet::android::take_lifecycle_flush)),
+            poll_text_edit_events: Some(Box::new(|| {
+                papercraft_tablet::android::drain_text_edit_events()
+                    .into_iter()
+                    .map(map_text_edit_event)
+                    .collect()
+            })),
+            sync_ime_session: Some(Box::new(|sess| {
+                papercraft_tablet::android::sync_text_input_session(
+                    &sess.text,
+                    sess.selection_start_char,
+                    sess.selection_end_char,
+                    sess.is_password,
+                    sess.is_multiline,
+                );
+            })),
+            show_soft_keyboard: Some(Box::new(move || {
+                ime_app.show_soft_input(false);
+            })),
             prefer_touch_layout: true,
             pick_open_file: Some(Box::new(|kind| {
                 let mimes = mime_types_for_dialog_kind(kind);
@@ -316,7 +351,7 @@ mod android_entry {
             Some(dir) => Session::open_local_library(dir),
             None => Session::default(),
         };
-        let hooks = build_platform_hooks();
+        let hooks = build_platform_hooks(app.clone());
         let native_options = eframe::NativeOptions {
             android_app: Some(app),
             ..Default::default()
@@ -452,6 +487,38 @@ mod tests {
         assert_eq!(
             map_stylus_point_event(AndroidStylusPointEvent::HoverExit),
             PlatformStylusPointEvent::HoverExit
+        );
+    }
+
+    #[test]
+    fn text_edit_event_conversion_preserves_every_variant() {
+        assert_eq!(
+            map_text_edit_event(AndroidTextEditEvent::InsertText("Karol".into())),
+            PlatformTextEditEvent::InsertText("Karol".into())
+        );
+        assert_eq!(
+            map_text_edit_event(AndroidTextEditEvent::Backspace(2)),
+            PlatformTextEditEvent::Backspace(2)
+        );
+        assert_eq!(
+            map_text_edit_event(AndroidTextEditEvent::DeleteForward(3)),
+            PlatformTextEditEvent::DeleteForward(3)
+        );
+        assert_eq!(
+            map_text_edit_event(AndroidTextEditEvent::MoveCaret(-4)),
+            PlatformTextEditEvent::MoveCaret(-4)
+        );
+        assert_eq!(
+            map_text_edit_event(AndroidTextEditEvent::SelectRight(5)),
+            PlatformTextEditEvent::SelectRight(5)
+        );
+        assert_eq!(
+            map_text_edit_event(AndroidTextEditEvent::Enter),
+            PlatformTextEditEvent::Enter
+        );
+        assert_eq!(
+            map_text_edit_event(AndroidTextEditEvent::KeyboardDismissed),
+            PlatformTextEditEvent::KeyboardDismissed
         );
     }
 }

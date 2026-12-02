@@ -13,6 +13,7 @@
     clippy::unreachable
 )]
 
+pub mod android_ime;
 pub mod android_motion;
 pub mod appkit;
 pub mod linux;

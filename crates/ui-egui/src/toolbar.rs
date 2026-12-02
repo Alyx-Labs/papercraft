@@ -4193,6 +4193,13 @@ fn draw_inline_link_editor_bar(
                     .align(egui::Align2::LEFT_CENTER)
                     .hint_text("Enter URL..."),
             );
+            crate::record_text_edit_snapshot(
+                ui.ctx(),
+                &edit_resp,
+                &app.view.text_link_input,
+                false,
+                false,
+            );
             let enter_apply =
                 edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let apply_clicked = tray_icon_button(

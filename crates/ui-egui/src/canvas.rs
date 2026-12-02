@@ -8000,6 +8000,7 @@ fn render_inline_text_editor(
             auto_continue_list_on_enter(&app.view.text_prev_draft, &app.view.text_draft)
         {
             app.view.text_draft = continued;
+            crate::mark_text_edit_programmatically_mutated(&ctx);
             new_cursor_char = Some(c_idx);
             output
                 .state
@@ -8065,6 +8066,13 @@ fn render_inline_text_editor(
         }
         handle_inline_style_shortcuts(app, &ctx);
     }
+    crate::record_text_edit_snapshot(
+        &ctx,
+        &output.response.response,
+        &app.view.text_draft,
+        true,
+        false,
+    );
 
     let galley_size = output.galley.size();
     let min_h = (editor_font_size * line_spacing).max(editor_font_size);

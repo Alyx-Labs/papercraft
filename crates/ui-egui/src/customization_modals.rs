@@ -1292,6 +1292,13 @@ fn draw_notebook_organization_section(
                                             edit_resp.request_focus();
                                             *tag_edit_focus_pending = false;
                                         }
+                                        crate::record_text_edit_snapshot(
+                                            ui.ctx(),
+                                            &edit_resp,
+                                            tag_edit_draft,
+                                            false,
+                                            false,
+                                        );
                                         let pressed_enter = edit_resp.lost_focus()
                                             && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                         let pressed_escape = edit_resp.has_focus()
@@ -1393,17 +1400,16 @@ fn draw_notebook_organization_section(
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let enter = ui
-                    .add_sized(
-                        [210.0, 26.0],
-                        egui::TextEdit::singleline(tag_input)
-                            .id_source((id_prefix, "tag_add_input"))
-                            .margin(egui::Margin::symmetric(8, 2))
-                            .align(egui::Align2::LEFT_CENTER)
-                            .hint_text("Add tags (comma-separated)..."),
-                    )
-                    .lost_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let tag_resp = ui.add_sized(
+                    [210.0, 26.0],
+                    egui::TextEdit::singleline(tag_input)
+                        .id_source((id_prefix, "tag_add_input"))
+                        .margin(egui::Margin::symmetric(8, 2))
+                        .align(egui::Align2::LEFT_CENTER)
+                        .hint_text("Add tags (comma-separated)..."),
+                );
+                crate::record_text_edit_snapshot(ui.ctx(), &tag_resp, tag_input, false, false);
+                let enter = tag_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (compact_icon_button(ui, Icon::Plus, Some("Add Tag"), false, true, t).clicked()
                     || enter)
                     && !tag_input.trim().is_empty()
@@ -1583,12 +1589,19 @@ pub(crate) fn render_transfer_pages_body(
         dest_order,
         |app, ui| {
             if app.view.transfer_create_new_notebook {
-                ui.add_sized(
+                let title_resp = ui.add_sized(
                     [ui.available_width(), 28.0],
                     egui::TextEdit::singleline(&mut app.view.transfer_new_title)
                         .margin(egui::Margin::symmetric(8, 2))
                         .align(egui::Align2::LEFT_CENTER)
                         .hint_text("Enter new notebook name..."),
+                );
+                crate::record_text_edit_snapshot(
+                    ui.ctx(),
+                    &title_resp,
+                    &app.view.transfer_new_title,
+                    false,
+                    false,
                 );
             } else {
                 let exclude = if app.view.transfer_move_mode {
@@ -1864,7 +1877,7 @@ fn draw_prominent_title_field(
                 let icon_color = if has_focus { t.accent } else { t.text_muted };
                 paint_icon(ui.painter(), icon_rect, Icon::Edit, icon_color);
                 let input_w = (ui.available_width() - 4.0).max(70.0);
-                ui.add(
+                let title_resp = ui.add(
                     egui::TextEdit::singleline(value)
                         .id(edit_id)
                         .desired_width(input_w)
@@ -1875,6 +1888,7 @@ fn draw_prominent_title_field(
                         .text_color(t.text)
                         .hint_text(hint),
                 );
+                crate::record_text_edit_snapshot(ui.ctx(), &title_resp, value, false, false);
             });
         });
 }
@@ -2082,6 +2096,7 @@ fn draw_custom_cover_hex_and_swatches(
                 .margin(egui::Margin::symmetric(6, 2))
                 .align(egui::Align2::LEFT_CENTER),
         );
+        crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &draft.hex_draft, false, false);
         if hex_resp.changed()
             && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
         {

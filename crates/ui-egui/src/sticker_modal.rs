@@ -230,6 +230,13 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         edit_resp.request_focus();
         app.view.save_sticker_focus_pending = false;
     }
+    crate::record_text_edit_snapshot(
+        ui.ctx(),
+        &edit_resp,
+        &app.view.element_name_draft,
+        false,
+        false,
+    );
     let enter_submit = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
     if let Some(err) = app.view.save_sticker_error.as_deref() {

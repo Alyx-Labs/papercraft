@@ -999,6 +999,32 @@ pub type SafeInsetsFn = Box<dyn Fn() -> SafeAreaInsets>;
 pub type PollBackPressedFn = Box<dyn FnMut() -> bool>;
 pub type PollLifecycleFlushFn = Box<dyn FnMut() -> bool>;
 
+/// Incremental platform text-input event injected into the focused `egui::TextEdit`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlatformTextEditEvent {
+    InsertText(String),
+    Backspace(usize),
+    DeleteForward(usize),
+    MoveCaret(isize),
+    SelectRight(usize),
+    Enter,
+    KeyboardDismissed,
+}
+
+/// Snapshot of the focused text widget sent to platform IME hosts when focus changes.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PlatformImeSession {
+    pub text: String,
+    pub selection_start_char: usize,
+    pub selection_end_char: usize,
+    pub is_password: bool,
+    pub is_multiline: bool,
+}
+
+pub type PollTextEditEventsFn = Box<dyn FnMut() -> Vec<PlatformTextEditEvent>>;
+pub type SyncImeSessionFn = Box<dyn FnMut(&PlatformImeSession)>;
+pub type ShowSoftKeyboardFn = Box<dyn FnMut()>;
+
 #[derive(Default)]
 pub struct PlatformHooks {
     pub tablet_poll: Option<TabletPollFn>,
@@ -1038,6 +1064,9 @@ pub struct PlatformHooks {
     pub safe_insets: Option<SafeInsetsFn>,
     pub poll_back_pressed: Option<PollBackPressedFn>,
     pub poll_lifecycle_flush: Option<PollLifecycleFlushFn>,
+    pub poll_text_edit_events: Option<PollTextEditEventsFn>,
+    pub sync_ime_session: Option<SyncImeSessionFn>,
+    pub show_soft_keyboard: Option<ShowSoftKeyboardFn>,
     pub prefer_touch_layout: bool,
 }
 
@@ -1305,6 +1334,10 @@ pub struct PaperCraftApp {
     pending_web_storage_updates: VecDeque<PendingWebStorageApply>,
     pub(crate) web_tab_visible: bool,
     pub(crate) last_viewport_focused: bool,
+    ime_focused_widget: Option<egui::Id>,
+    ime_last_synced: Option<PlatformImeSession>,
+    ime_events_injected_this_frame: bool,
+    ime_dismissed_this_frame: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1417,6 +1450,10 @@ impl PaperCraftApp {
             pending_web_storage_updates: VecDeque::new(),
             web_tab_visible: true,
             last_viewport_focused: true,
+            ime_focused_widget: None,
+            ime_last_synced: None,
+            ime_events_injected_this_frame: false,
+            ime_dismissed_this_frame: false,
         }
     }
 
@@ -3316,6 +3353,7 @@ impl PaperCraftApp {
         self.frame_counter = self.frame_counter.saturating_add(1);
         let ctx = ui.ctx().clone();
         self.last_ctx = Some(ctx.clone());
+        let _ = clear_frame_ime_temps(&ctx);
         self.view.safe_insets = self
             .hooks
             .safe_insets
@@ -3481,6 +3519,7 @@ impl PaperCraftApp {
         self.forward_output_commands(&ctx);
         self.sync_writing_activity(&ctx);
         pdf_view::dispatch_pending_web_worker_job(&ctx, self.hooks.web_pdf_worker.as_mut());
+        self.sync_platform_ime_session(&ctx);
         self.flush_web_cache_if_needed();
     }
 
@@ -3825,6 +3864,7 @@ impl eframe::App for PaperCraftApp {
                 raw_input.events.push(egui::Event::Paste(text));
             }
         }
+        self.poll_and_inject_ime_events(ctx, raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -4831,6 +4871,324 @@ pub(crate) fn context_safe_viewport(ctx: &egui::Context) -> egui::Rect {
         .unwrap_or_else(|| ctx.content_rect())
 }
 
+const FRAME_TEXT_EDITS_DATA_ID: &str = "papercraft_frame_text_edit_snapshots";
+const TEXT_EDIT_PROGRAMMATIC_MUTATION_DATA_ID: &str = "papercraft_text_edit_programmatic_mutation";
+const MAX_IME_REPEAT_EVENTS: usize = 4_096;
+
+#[derive(Clone)]
+struct FrameTextEditSnapshot {
+    id: egui::Id,
+    text: String,
+    rect: egui::Rect,
+    clicked: bool,
+    is_multiline: bool,
+    is_password: bool,
+}
+
+/// Registers this frame's `egui::TextEdit` state so platform IME hosts know initial text,
+/// caret/selection, password mode, multiline mode, and tap bounds.
+pub(crate) fn record_text_edit_snapshot(
+    ctx: &egui::Context,
+    response: &egui::Response,
+    text: &str,
+    is_multiline: bool,
+    is_password: bool,
+) {
+    let entry = FrameTextEditSnapshot {
+        id: response.id,
+        text: text.to_owned(),
+        rect: response.rect,
+        clicked: response.clicked(),
+        is_multiline,
+        is_password,
+    };
+    ctx.data_mut(|d| {
+        let mut list = d
+            .get_temp::<Vec<FrameTextEditSnapshot>>(egui::Id::unique(FRAME_TEXT_EDITS_DATA_ID))
+            .unwrap_or_default();
+        if let Some(existing) = list.iter_mut().find(|s| s.id == entry.id) {
+            *existing = entry;
+        } else if list.len() < 32 {
+            list.push(entry);
+        }
+        d.insert_temp(egui::Id::unique(FRAME_TEXT_EDITS_DATA_ID), list);
+    });
+}
+
+/// Marks that application logic modified the active text buffer programmatically this frame so the
+/// platform IME buffer is re-synchronized even if IME events were also processed.
+pub(crate) fn mark_text_edit_programmatically_mutated(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(TEXT_EDIT_PROGRAMMATIC_MUTATION_DATA_ID),
+            true,
+        );
+    });
+}
+
+fn clear_frame_ime_temps(ctx: &egui::Context) -> (Vec<FrameTextEditSnapshot>, bool) {
+    ctx.data_mut(|d| {
+        let id_snaps = egui::Id::unique(FRAME_TEXT_EDITS_DATA_ID);
+        let id_mut = egui::Id::unique(TEXT_EDIT_PROGRAMMATIC_MUTATION_DATA_ID);
+        let snaps = d
+            .get_temp::<Vec<FrameTextEditSnapshot>>(id_snaps)
+            .unwrap_or_default();
+        let mutated = d.get_temp::<bool>(id_mut).unwrap_or(false);
+        d.remove_temp::<Vec<FrameTextEditSnapshot>>(id_snaps);
+        d.remove_temp::<bool>(id_mut);
+        (snaps, mutated)
+    })
+}
+
+fn push_ime_key_tap(events: &mut Vec<egui::Event>, key: egui::Key, modifiers: egui::Modifiers) {
+    events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers,
+    });
+}
+
+fn push_ime_key_taps(
+    events: &mut Vec<egui::Event>,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    count: usize,
+) {
+    for _ in 0..count.min(MAX_IME_REPEAT_EVENTS) {
+        push_ime_key_tap(events, key, modifiers);
+    }
+}
+
+fn inject_ime_text_with_line_breaks(events: &mut Vec<egui::Event>, text: &str) {
+    let mut run = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' || ch == '\n' {
+            if !run.is_empty() {
+                events.push(egui::Event::Text(std::mem::take(&mut run)));
+            }
+            push_ime_key_tap(events, egui::Key::Enter, egui::Modifiers::NONE);
+            if ch == '\r' && chars.peek().copied() == Some('\n') {
+                let _ = chars.next();
+            }
+        } else {
+            run.push(ch);
+        }
+    }
+    if !run.is_empty() {
+        events.push(egui::Event::Text(run));
+    }
+}
+
+fn inject_platform_text_edit_events(
+    raw_input: &mut egui::RawInput,
+    ime_events: Vec<PlatformTextEditEvent>,
+    accept_text_edits: bool,
+) -> (bool, bool) {
+    let mut injected = false;
+    let mut dismissed = false;
+    for ev in ime_events {
+        if matches!(ev, PlatformTextEditEvent::KeyboardDismissed) {
+            dismissed = true;
+            continue;
+        }
+        if !accept_text_edits {
+            continue;
+        }
+        injected = true;
+        match ev {
+            PlatformTextEditEvent::InsertText(text) => {
+                inject_ime_text_with_line_breaks(&mut raw_input.events, &text);
+            }
+            PlatformTextEditEvent::Backspace(count) => {
+                push_ime_key_taps(
+                    &mut raw_input.events,
+                    egui::Key::Backspace,
+                    egui::Modifiers::NONE,
+                    count,
+                );
+            }
+            PlatformTextEditEvent::DeleteForward(count) => {
+                push_ime_key_taps(
+                    &mut raw_input.events,
+                    egui::Key::Delete,
+                    egui::Modifiers::NONE,
+                    count,
+                );
+            }
+            PlatformTextEditEvent::MoveCaret(delta) => {
+                let key = if delta < 0 {
+                    egui::Key::ArrowLeft
+                } else {
+                    egui::Key::ArrowRight
+                };
+                push_ime_key_taps(
+                    &mut raw_input.events,
+                    key,
+                    egui::Modifiers::NONE,
+                    delta.unsigned_abs(),
+                );
+            }
+            PlatformTextEditEvent::SelectRight(count) => {
+                push_ime_key_taps(
+                    &mut raw_input.events,
+                    egui::Key::ArrowRight,
+                    egui::Modifiers::SHIFT,
+                    count,
+                );
+            }
+            PlatformTextEditEvent::Enter => {
+                push_ime_key_tap(
+                    &mut raw_input.events,
+                    egui::Key::Enter,
+                    egui::Modifiers::NONE,
+                );
+            }
+            PlatformTextEditEvent::KeyboardDismissed => {}
+        }
+    }
+    (injected, dismissed)
+}
+
+fn build_platform_ime_session(
+    ctx: &egui::Context,
+    id: egui::Id,
+    snap: Option<&FrameTextEditSnapshot>,
+) -> PlatformImeSession {
+    let text = snap.map_or_else(String::new, |s| s.text.clone());
+    let char_len = text.chars().count();
+    let (sel_start, sel_end) = egui::TextEdit::load_state(ctx, id)
+        .and_then(|st| st.cursor.char_range())
+        .map_or((char_len, char_len), |crange| {
+            let [min_c, max_c] = crange.sorted_cursors();
+            let s = usize::from(min_c.index).min(char_len);
+            let e = usize::from(max_c.index).min(char_len);
+            (s, e)
+        });
+    PlatformImeSession {
+        text,
+        selection_start_char: sel_start,
+        selection_end_char: sel_end,
+        is_password: snap.is_some_and(|s| s.is_password),
+        is_multiline: snap.is_some_and(|s| s.is_multiline),
+    }
+}
+
+fn ime_session_diverged(
+    prev: &PlatformImeSession,
+    curr: &PlatformImeSession,
+    pointer_released: bool,
+) -> bool {
+    prev.text != curr.text
+        || prev.is_password != curr.is_password
+        || prev.is_multiline != curr.is_multiline
+        || (pointer_released
+            && (prev.selection_start_char, prev.selection_end_char)
+                != (curr.selection_start_char, curr.selection_end_char))
+}
+
+fn is_text_edit_tapped(
+    ctx: &egui::Context,
+    snap: Option<&FrameTextEditSnapshot>,
+    pointer_released: bool,
+) -> bool {
+    snap.is_some_and(|s| {
+        s.clicked
+            || (pointer_released
+                && ctx.input(|i| {
+                    i.pointer
+                        .latest_pos()
+                        .is_some_and(|p| s.rect.expand(4.0).contains(p))
+                }))
+    })
+}
+
+impl PaperCraftApp {
+    fn poll_and_inject_ime_events(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.ime_events_injected_this_frame = false;
+        self.ime_dismissed_this_frame = false;
+        let Some(poll_ime) = self.hooks.poll_text_edit_events.as_mut() else {
+            return;
+        };
+        let events = poll_ime();
+        if events.is_empty() {
+            return;
+        }
+        let accept_text_edits =
+            self.ime_focused_widget.is_some() || ctx.egui_wants_keyboard_input();
+        let (injected, dismissed) =
+            inject_platform_text_edit_events(raw_input, events, accept_text_edits);
+        self.ime_events_injected_this_frame = injected;
+        self.ime_dismissed_this_frame = dismissed;
+    }
+
+    fn sync_platform_ime_session(&mut self, ctx: &egui::Context) {
+        let (snapshots, programmatic_mutation) = clear_frame_ime_temps(ctx);
+        if self.hooks.sync_ime_session.is_none() && self.hooks.show_soft_keyboard.is_none() {
+            return;
+        }
+        let mut focused_id = ctx.memory(|m| m.focused());
+        if std::mem::take(&mut self.ime_dismissed_this_frame)
+            && !self.view.text_editing
+            && let Some(id) = focused_id
+            && (snapshots.iter().any(|s| s.id == id) || ctx.output(|o| o.ime.is_some()))
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+            focused_id = None;
+            ctx.request_repaint();
+        }
+
+        let snap = focused_id.and_then(|id| snapshots.iter().find(|s| s.id == id));
+        let ime_active =
+            snap.is_some() || (focused_id.is_some() && ctx.output(|o| o.ime.is_some()));
+        if !ime_active {
+            if self.ime_focused_widget.take().is_some() {
+                self.ime_last_synced = None;
+                if let Some(sync_fn) = self.hooks.sync_ime_session.as_mut() {
+                    sync_fn(&PlatformImeSession::default());
+                }
+            }
+            return;
+        }
+        let Some(id) = focused_id else {
+            return;
+        };
+
+        let current_session = build_platform_ime_session(ctx, id, snap);
+        let focus_changed = self.ime_focused_widget != Some(id);
+        let pointer_released = ctx.input(|i| i.pointer.any_released());
+        let should_sync = focus_changed
+            || programmatic_mutation
+            || (!self.ime_events_injected_this_frame
+                && self.ime_last_synced.as_ref().is_some_and(|prev| {
+                    ime_session_diverged(prev, &current_session, pointer_released)
+                }));
+
+        self.ime_focused_widget = Some(id);
+        self.ime_last_synced = Some(current_session.clone());
+        if should_sync && let Some(sync_fn) = self.hooks.sync_ime_session.as_mut() {
+            sync_fn(&current_session);
+        }
+
+        if !focus_changed
+            && self.view.safe_insets.ime_bottom <= 0.5
+            && is_text_edit_tapped(ctx, snap, pointer_released)
+            && let Some(show_kbd) = self.hooks.show_soft_keyboard.as_mut()
+        {
+            show_kbd();
+        }
+    }
+}
+
 fn paint_safe_gutter_panel(ui: &mut egui::Ui, panel: egui::Panel, size: f32, fill: egui::Color32) {
     if size <= 0.5 {
         return;
@@ -5147,6 +5505,8 @@ pub fn default_pen_kind() -> PenKind {
 
 #[cfg(test)]
 mod tests {
+    use eframe::App as _;
+
     use super::*;
 
     #[test]
@@ -7507,5 +7867,289 @@ mod tests {
                 run_tablet_frame(size, insets, Some(modal::ActiveModal::WelcomeBanner));
             assert!(safe_w.is_positive());
         }
+    }
+
+    #[test]
+    fn android_ime_first_access_nickname_typing_and_submit() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let queue: Rc<RefCell<Vec<PlatformTextEditEvent>>> = Rc::new(RefCell::new(Vec::new()));
+        let syncs: Rc<RefCell<Vec<PlatformImeSession>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let mut session = Session::open_web_cache(None);
+        session.dismiss_welcome_banner();
+        let hooks = PlatformHooks {
+            prefer_touch_layout: true,
+            poll_text_edit_events: Some(Box::new({
+                let q = Rc::clone(&queue);
+                move || std::mem::take(&mut *q.borrow_mut())
+            })),
+            sync_ime_session: Some(Box::new({
+                let s = Rc::clone(&syncs);
+                move |sess| s.borrow_mut().push(sess.clone())
+            })),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        assert_eq!(
+            app.view.active_modal,
+            Some(modal::ActiveModal::FirstAccessNickname)
+        );
+
+        let ctx = egui::Context::default();
+        let mut time_s = 0.0;
+        let mut step_frame = |app: &mut PaperCraftApp| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 800.0),
+                )),
+                time: Some(time_s),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            time_s += 0.08;
+            app.raw_input_hook(&ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        };
+
+        // Settle modal fade-in animation so the first-access input is visible and focused.
+        for _ in 0..8 {
+            step_frame(&mut app);
+        }
+        assert_eq!(syncs.borrow().len(), 1);
+        assert_eq!(syncs.borrow()[0].text, "");
+        assert!(!syncs.borrow()[0].is_password);
+        assert!(!syncs.borrow()[0].is_multiline);
+
+        // Simulated Android soft-keyboard typing, backspace, retype, and Done submission.
+        queue
+            .borrow_mut()
+            .push(PlatformTextEditEvent::InsertText("Karox".into()));
+        step_frame(&mut app);
+        assert_eq!(app.view.account.select_local_new_name, "Karox");
+        // Crucial invariant: typing via IME must NOT trigger redundant restartInput resyncs.
+        assert_eq!(syncs.borrow().len(), 1);
+
+        queue.borrow_mut().push(PlatformTextEditEvent::Backspace(1));
+        queue
+            .borrow_mut()
+            .push(PlatformTextEditEvent::InsertText("l".into()));
+        step_frame(&mut app);
+        assert_eq!(app.view.account.select_local_new_name, "Karol");
+        assert_eq!(syncs.borrow().len(), 1);
+
+        queue.borrow_mut().push(PlatformTextEditEvent::Enter);
+        step_frame(&mut app);
+        // After Enter on singleline FirstAccessNickname, modal submits and closes cleanly.
+        assert_eq!(app.view.active_modal, None);
+        assert!(!app.session.needs_initial_nickname());
+        assert_eq!(
+            app.session
+                .active_local_profile()
+                .map(|p| p.nickname.as_str()),
+            Some("Karol")
+        );
+    }
+
+    #[test]
+    fn android_ime_keyboard_dismissal_applies_final_text_and_reopens_on_tap() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let queue: Rc<RefCell<Vec<PlatformTextEditEvent>>> = Rc::new(RefCell::new(Vec::new()));
+        let syncs: Rc<RefCell<Vec<PlatformImeSession>>> = Rc::new(RefCell::new(Vec::new()));
+        let show_kbd_calls: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+        let ime_bottom: Rc<Cell<f32>> = Rc::new(Cell::new(320.0));
+
+        let mut session = Session::open_web_cache(None);
+        session.dismiss_welcome_banner();
+        let hooks = PlatformHooks {
+            prefer_touch_layout: true,
+            safe_insets: Some(Box::new({
+                let b = Rc::clone(&ime_bottom);
+                move || SafeAreaInsets {
+                    ime_bottom: b.get(),
+                    ..SafeAreaInsets::ZERO
+                }
+            })),
+            poll_text_edit_events: Some(Box::new({
+                let q = Rc::clone(&queue);
+                move || std::mem::take(&mut *q.borrow_mut())
+            })),
+            sync_ime_session: Some(Box::new({
+                let s = Rc::clone(&syncs);
+                move |sess| s.borrow_mut().push(sess.clone())
+            })),
+            show_soft_keyboard: Some(Box::new({
+                let c = Rc::clone(&show_kbd_calls);
+                move || c.set(c.get() + 1)
+            })),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        app.view.active_modal = Some(modal::ActiveModal::FirstAccessNickname);
+
+        let ctx = egui::Context::default();
+        let mut time_s = 0.0;
+        let mut run_raw =
+            |app: &mut PaperCraftApp, events: Vec<egui::Event>| -> Option<egui::Rect> {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(480.0, 800.0),
+                    )),
+                    events,
+                    time: Some(time_s),
+                    predicted_dt: 0.08,
+                    ..Default::default()
+                };
+                time_s += 0.08;
+                app.raw_input_hook(&ctx, &mut raw);
+                let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+                let ime_rect = out.platform_output.ime.map(|ime| ime.rect);
+                out.drop_without_applying_deltas();
+                ime_rect
+            };
+
+        for _ in 0..8 {
+            let _ = run_raw(&mut app, Vec::new());
+        }
+
+        // Send final word + KeyboardDismissed in the same frame: final text must apply before focus blurs.
+        ime_bottom.set(0.0);
+        queue
+            .borrow_mut()
+            .push(PlatformTextEditEvent::InsertText("FinalName".into()));
+        queue
+            .borrow_mut()
+            .push(PlatformTextEditEvent::KeyboardDismissed);
+        let _ = run_raw(&mut app, Vec::new());
+        assert_eq!(app.view.account.select_local_new_name, "FinalName");
+        assert!(ctx.memory(|m| m.focused().is_none()));
+
+        // Open canvas multiline editor in the center of the page (below any floating tray and with
+        // release notice dismissed) to verify tap-while-focused reopens keyboard when ime_bottom == 0.
+        let _ = app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        open_notebook_in_editor(&mut app, 0);
+        app.view.active_modal = None;
+        app.view.text_editing = true;
+        app.view.text_insert_position = [200.0, 360.0];
+        app.view.text_draft = "Notes".into();
+        let mut last_ime_rect = None;
+        for _ in 0..8 {
+            last_ime_rect = run_raw(&mut app, Vec::new());
+        }
+        assert!(app.ime_focused_widget.is_some());
+        let focused_canvas_id = app.ime_focused_widget.unwrap();
+        let click_pos = last_ime_rect
+            .expect("focused multiline text edit must report IME rect")
+            .center();
+        let _ = run_raw(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_raw(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        // Verify canvas editor stayed focused, synced "Notes", and tapping while ime_bottom == 0 requested keyboard.
+        assert_eq!(ctx.memory(|m| m.focused()), Some(focused_canvas_id));
+        assert!(show_kbd_calls.get() >= 1);
+        let last_sync = syncs.borrow().last().cloned().unwrap();
+        assert_eq!(last_sync.text, "Notes");
+        assert!(last_sync.is_multiline);
+    }
+
+    #[test]
+    fn android_ime_multiline_canvas_text_editing() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let queue: Rc<RefCell<Vec<PlatformTextEditEvent>>> = Rc::new(RefCell::new(Vec::new()));
+        let syncs: Rc<RefCell<Vec<PlatformImeSession>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let mut session = Session::open_web_cache(None);
+        session.dismiss_welcome_banner();
+        let hooks = PlatformHooks {
+            prefer_touch_layout: true,
+            poll_text_edit_events: Some(Box::new({
+                let q = Rc::clone(&queue);
+                move || std::mem::take(&mut *q.borrow_mut())
+            })),
+            sync_ime_session: Some(Box::new({
+                let s = Rc::clone(&syncs);
+                move |sess| s.borrow_mut().push(sess.clone())
+            })),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        open_notebook_in_editor(&mut app, 0);
+        app.view.active_modal = None;
+        app.view.text_editing = true;
+        app.view.text_insert_position = [40.0, 50.0];
+        app.view.text_draft.clear();
+
+        let ctx = egui::Context::default();
+        let mut time_s = 0.0;
+        let mut step_frame = |app: &mut PaperCraftApp| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 800.0),
+                )),
+                time: Some(time_s),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            time_s += 0.08;
+            app.raw_input_hook(&ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        };
+
+        for _ in 0..4 {
+            step_frame(&mut app);
+        }
+        assert!(
+            syncs
+                .borrow()
+                .iter()
+                .any(|s| s.is_multiline && !s.is_password)
+        );
+
+        queue
+            .borrow_mut()
+            .push(PlatformTextEditEvent::InsertText("Hello".into()));
+        queue.borrow_mut().push(PlatformTextEditEvent::Enter);
+        queue
+            .borrow_mut()
+            .push(PlatformTextEditEvent::InsertText("World".into()));
+        step_frame(&mut app);
+
+        assert_eq!(app.view.text_draft, "Hello\nWorld");
     }
 }

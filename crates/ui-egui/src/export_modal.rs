@@ -990,7 +990,14 @@ fn draw_page_scope_options(
                         let edit = egui::TextEdit::singleline(&mut app.view.export_page_range_draft)
                             .hint_text("Enter page numbers or ranges...")
                             .desired_width((ui.available_width() - 8.0).max(120.0));
-                        ui.add(edit);
+                        let edit_resp = ui.add(edit);
+                        crate::record_text_edit_snapshot(
+                            ui.ctx(),
+                            &edit_resp,
+                            &app.view.export_page_range_draft,
+                            false,
+                            false,
+                        );
                     });
                     if let Some(ref err) = resolved.error {
                         ui.add(
