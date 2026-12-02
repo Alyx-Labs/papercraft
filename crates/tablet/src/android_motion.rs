@@ -80,10 +80,11 @@ impl AndroidInsets {
     }
 }
 
-/// Asynchronous file picker / SAF export completion queued from the Android Activity.
+/// Asynchronous file picker, SAF export, or external intent open event queued from the Android Activity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AndroidFileEvent {
     Opened { name: String, bytes: Vec<u8> },
+    ExternalOpened { name: String, bytes: Vec<u8> },
     Saved { message: String },
     Cancelled,
     Error(String),
@@ -758,5 +759,31 @@ mod tests {
         assert!(!is_compact_phone_width_dp(600));
         assert!(!is_compact_phone_width_dp(768));
         assert!(!is_compact_phone_width_dp(1024));
+    }
+
+    #[test]
+    fn file_events_preserve_external_open_payloads_within_queue_bound() {
+        let mut state = AndroidMotionState::default();
+        state.push_file_event(AndroidFileEvent::ExternalOpened {
+            name: "Backup.pcraftpkg".into(),
+            bytes: b"PCPK".to_vec(),
+        });
+        state.push_file_event(AndroidFileEvent::Opened {
+            name: "Local.pcraft".into(),
+            bytes: b"PCFT".to_vec(),
+        });
+        assert_eq!(
+            state.drain_file_events(),
+            vec![
+                AndroidFileEvent::ExternalOpened {
+                    name: "Backup.pcraftpkg".into(),
+                    bytes: b"PCPK".to_vec(),
+                },
+                AndroidFileEvent::Opened {
+                    name: "Local.pcraft".into(),
+                    bytes: b"PCFT".to_vec(),
+                },
+            ]
+        );
     }
 }

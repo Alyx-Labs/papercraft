@@ -55,6 +55,7 @@ const CONTEXT_TRAY_SETTLE_OFFSET_Y: f32 = 8.0;
 const COLOR_DOCK_OUTER_MARGIN: f32 = 12.0;
 const COLOR_DOCK_INNER_MARGIN_X: f32 = 8.0;
 const COLOR_DOCK_INNER_MARGIN_Y: f32 = 8.0;
+const COLOR_DOCK_BORDER_WIDTH: f32 = 1.0;
 const COLOR_DOCK_CORNER_RADIUS: u8 = 16;
 const COLOR_DOCK_INNER_CORNER_RADIUS: u8 = 8;
 const COLOR_DOCK_GRIP_SIZE: Vec2 = Vec2::new(32.0, 20.0);
@@ -2076,7 +2077,9 @@ fn plan_color_dock_layout(
     } else {
         0.0
     };
-    let overhead_h = COLOR_DOCK_INNER_MARGIN_Y * 2.0
+    let stroke_pad = COLOR_DOCK_BORDER_WIDTH * 2.0;
+    let overhead_h = stroke_pad
+        + COLOR_DOCK_INNER_MARGIN_Y * 2.0
         + COLOR_DOCK_GRIP_SIZE.y
         + COLOR_DOCK_ITEM_GAP
         + COLOR_DOCK_DIVIDER_H
@@ -2159,7 +2162,7 @@ fn plan_color_dock_layout(
         color_inner_w,
         preset_col_w,
         inner_w,
-        frame_w: inner_w + COLOR_DOCK_INNER_MARGIN_X * 2.0,
+        frame_w: inner_w + COLOR_DOCK_INNER_MARGIN_X * 2.0 + stroke_pad,
         frame_h: overhead_h + grid_h,
     }
 }
@@ -5808,20 +5811,60 @@ struct ColorDockGeometryArgs {
     toolbar_pos: ToolbarPosition,
 }
 
+fn rect_is_valid(rect: egui::Rect) -> bool {
+    rect.is_positive() && rect.min.is_finite() && rect.max.is_finite()
+}
+
 fn color_dock_bounds_and_default(
     args: ColorDockGeometryArgs,
 ) -> (egui::Pos2, egui::Pos2, egui::Pos2) {
-    let header_bottom = if args.header_rect.is_positive() {
+    let header_valid = rect_is_valid(args.header_rect);
+    let header_bottom = if header_valid {
         args.header_rect.bottom()
     } else {
         args.viewport.top()
     };
-    let header_top = if args.header_rect.is_positive() {
+    let header_top = if header_valid {
         args.header_rect.top()
     } else {
         args.viewport.bottom()
     };
-    let bounds_top = match args.toolbar_pos {
+    let header_right = if header_valid {
+        args.header_rect.right()
+    } else {
+        args.viewport.left()
+    };
+    let header_left = if header_valid {
+        args.header_rect.left()
+    } else {
+        args.viewport.right()
+    };
+
+    let mut bounds_left = match args.toolbar_pos {
+        ToolbarPosition::Left => {
+            args.bounds
+                .left()
+                .max(header_right)
+                .max(args.viewport.left())
+                + COLOR_DOCK_OUTER_MARGIN
+        }
+        _ => args.bounds.left().max(args.viewport.left()) + COLOR_DOCK_OUTER_MARGIN,
+    };
+    let mut bounds_right = match args.toolbar_pos {
+        ToolbarPosition::Right => {
+            args.bounds
+                .right()
+                .min(header_left)
+                .min(args.viewport.right())
+                - COLOR_DOCK_OUTER_MARGIN
+        }
+        _ => args.bounds.right().min(args.viewport.right()) - COLOR_DOCK_OUTER_MARGIN,
+    };
+    if bounds_right < bounds_left {
+        bounds_right = bounds_left;
+    }
+
+    let mut bounds_top = match args.toolbar_pos {
         ToolbarPosition::Top => {
             args.bounds
                 .top()
@@ -5831,7 +5874,7 @@ fn color_dock_bounds_and_default(
         }
         _ => args.bounds.top().max(args.viewport.top()) + 5.0,
     };
-    let bounds_bottom = match args.toolbar_pos {
+    let mut bounds_bottom = match args.toolbar_pos {
         ToolbarPosition::Bottom => {
             args.bounds
                 .bottom()
@@ -5839,34 +5882,32 @@ fn color_dock_bounds_and_default(
                 .min(args.viewport.bottom())
                 - COLOR_DOCK_OUTER_MARGIN
         }
-        _ => args.bounds.bottom() - COLOR_DOCK_OUTER_MARGIN,
+        _ => args.bounds.bottom().min(args.viewport.bottom()) - COLOR_DOCK_OUTER_MARGIN,
     };
-    let bounds_min = egui::pos2(args.bounds.left() + COLOR_DOCK_OUTER_MARGIN, bounds_top);
+    if let Some(tray) = args.top_tray_rect.filter(|r| rect_is_valid(*r)) {
+        if args.toolbar_pos == ToolbarPosition::Bottom {
+            bounds_bottom = bounds_bottom.min(tray.top() - 8.0);
+        } else {
+            bounds_top = bounds_top.max(tray.bottom() + 8.0);
+        }
+    }
+    if bounds_bottom < bounds_top {
+        if args.toolbar_pos == ToolbarPosition::Bottom {
+            bounds_bottom = bounds_top;
+        } else {
+            bounds_top = bounds_bottom;
+        }
+    }
+    bounds_left = bounds_left.min(bounds_right);
+
+    let bounds_min = egui::pos2(bounds_left, bounds_top);
     let bounds_max = egui::pos2(
-        (args.bounds.right() - COLOR_DOCK_OUTER_MARGIN - args.frame_size.x).max(bounds_min.x),
+        (bounds_right - args.frame_size.x).max(bounds_min.x),
         (bounds_bottom - args.frame_size.y).max(bounds_min.y),
     );
 
     let centered_y = args.bounds.center().y - args.frame_size.y * 0.5;
-    let default_y = if args.toolbar_pos == ToolbarPosition::Bottom {
-        let safe_max_y = args.top_tray_rect.map_or(bounds_max.y, |r| {
-            (r.top() - 8.0 - args.frame_size.y).min(bounds_max.y)
-        });
-        if safe_max_y >= bounds_min.y {
-            centered_y.clamp(bounds_min.y, safe_max_y)
-        } else {
-            centered_y.clamp(bounds_min.y, bounds_max.y)
-        }
-    } else {
-        let safe_top_y = args
-            .top_tray_rect
-            .map_or(bounds_min.y, |r| (r.bottom() + 8.0).max(bounds_min.y));
-        if bounds_max.y >= safe_top_y {
-            centered_y.clamp(safe_top_y, bounds_max.y)
-        } else {
-            centered_y.clamp(bounds_min.y, bounds_max.y)
-        }
-    };
+    let default_y = centered_y.clamp(bounds_min.y, bounds_max.y);
     let default_x = if args.toolbar_pos == ToolbarPosition::Right {
         bounds_max.x
     } else {
@@ -6064,13 +6105,15 @@ fn show_color_dock_in_rect(
         return;
     }
     let bounds = tray_workspace_bounds(viewport, header_rect, workspace_rect, toolbar_pos);
-    let avail_h_with_tray = match (toolbar_pos, top_tray_rect) {
+    let active_tray = top_tray_rect.filter(|r| rect_is_valid(*r));
+    let avail_h_with_tray = match (toolbar_pos, active_tray) {
         (ToolbarPosition::Bottom, Some(tray)) => {
             (tray.top() - 8.0 - bounds.top().max(viewport.top()) - COLOR_DOCK_OUTER_MARGIN).max(0.0)
         }
-        (_, Some(tray)) => {
-            (bounds.bottom() - COLOR_DOCK_OUTER_MARGIN - (tray.bottom() + 8.0)).max(0.0)
-        }
+        (_, Some(tray)) => (bounds.bottom().min(viewport.bottom())
+            - COLOR_DOCK_OUTER_MARGIN
+            - (tray.bottom() + 8.0))
+            .max(0.0),
         _ => (bounds.height() - COLOR_DOCK_OUTER_MARGIN * 2.0).max(0.0),
     };
     if avail_h_with_tray < 64.0 {
@@ -6151,7 +6194,7 @@ fn show_color_dock_in_rect(
             ui.multiply_opacity(reveal);
             let frame_resp = egui::Frame::new()
                 .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, border_c))
+                .stroke(Stroke::new(COLOR_DOCK_BORDER_WIDTH, border_c))
                 .corner_radius(CornerRadius::same(COLOR_DOCK_CORNER_RADIUS))
                 .shadow(shadow)
                 .inner_margin(egui::Margin::symmetric(
@@ -6173,6 +6216,7 @@ fn show_color_dock_in_rect(
                             );
                             draw_color_dock_divider(ui, layout.inner_w, &t);
                             let dock_body_max_h = (max_frame_h
+                                - COLOR_DOCK_BORDER_WIDTH * 2.0
                                 - COLOR_DOCK_INNER_MARGIN_Y * 2.0
                                 - COLOR_DOCK_GRIP_SIZE.y
                                 - 12.0)
@@ -6232,7 +6276,7 @@ fn show_color_dock_in_rect(
                                     draw_laser_dock_controls(app, ui, &layout, &t);
                                 }
                             };
-                            if layout.frame_h > max_frame_h + 1.0 {
+                            if layout.frame_h > max_frame_h {
                                 ui.style_mut().spacing.scroll.floating = true;
                                 egui::ScrollArea::vertical()
                                     .id_salt("papercraft_color_dock_scroll")
@@ -13364,6 +13408,193 @@ mod tests {
                     row.2
                 );
             }
+        }
+    }
+
+    #[test]
+    fn floating_color_dock_cannot_be_dragged_under_fixed_context_tray_or_stay_trapped() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let drag_dock = |ctx: &egui::Context,
+                         app: &mut PaperCraftApp,
+                         time: &mut f64,
+                         start_grip: egui::Pos2,
+                         target_grip: egui::Pos2| {
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(start_grip),
+                    egui::Event::PointerButton {
+                        pos: start_grip,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![egui::Event::PointerMoved(target_grip)],
+            );
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(target_grip),
+                    egui::Event::PointerButton {
+                        pos: target_grip,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..16 {
+                *time += 0.03;
+                let _ = step_editor_frame(ctx, app, viewport, *time, 0.03, Vec::new());
+            }
+        };
+
+        // 1. Top toolbar: dragging the color dock directly into the fixed context tray stops cleanly below it,
+        // leaving its grip handle completely visible and draggable afterward.
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        let mut shapes = Vec::new();
+        for _ in 0..6 {
+            time += 0.08;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+        }
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let top_tray = find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("top context tray");
+        let initial_rect = app.view.color_dock.last_rect;
+        let start_grip = egui::pos2(
+            initial_rect.center().x,
+            initial_rect.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock(&ctx, &mut app, &mut time, start_grip, top_tray.center());
+
+        let clamped_rect = app.view.color_dock.last_rect;
+        assert!(
+            !clamped_rect.intersects(top_tray),
+            "color dock {clamped_rect:?} must never overlap fixed top context tray {top_tray:?}"
+        );
+        assert!(
+            clamped_rect.top() >= top_tray.bottom() + 7.5,
+            "color dock {clamped_rect:?} must stay cleanly below fixed top tray {top_tray:?}"
+        );
+
+        // Grip remains reachable and can be dragged downward again.
+        let clamped_grip = egui::pos2(
+            clamped_rect.center().x,
+            clamped_rect.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock(
+            &ctx,
+            &mut app,
+            &mut time,
+            clamped_grip,
+            egui::pos2(clamped_grip.x, clamped_grip.y + 120.0),
+        );
+        let moved_down = app.view.color_dock.last_rect;
+        assert!(
+            moved_down.top() >= clamped_rect.top() + 100.0,
+            "grip must remain reachable to drag dock away again: before={clamped_rect:?}, after={moved_down:?}"
+        );
+
+        // 2. Pre-existing trapped custom_pos inside the context tray is immediately clamped out.
+        app.view.color_dock.custom_pos = Some(egui::pos2(top_tray.left() + 8.0, top_tray.top()));
+        for _ in 0..8 {
+            time += 0.04;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let recovered_rect = app.view.color_dock.last_rect;
+        assert!(
+            !recovered_rect.intersects(top_tray) && recovered_rect.top() >= top_tray.bottom() + 7.5,
+            "trapped custom_pos must be clamped clear of top tray {top_tray:?}, got {recovered_rect:?}"
+        );
+
+        // 3. Bottom toolbar: dragging down into the fixed bottom context tray clamps cleanly above it.
+        app.view.color_dock.custom_pos = None;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+        for _ in 0..6 {
+            time += 0.08;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+        }
+        let bottom_tray = find_rounded_frame_in_shapes(
+            &shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(1200.0, 320.0),
+        )
+        .expect("bottom context tray");
+        let bot_initial = app.view.color_dock.last_rect;
+        let bot_grip = egui::pos2(
+            bot_initial.center().x,
+            bot_initial.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock(
+            &ctx,
+            &mut app,
+            &mut time,
+            bot_grip,
+            egui::pos2(bottom_tray.center().x, bottom_tray.center().y),
+        );
+        let bot_clamped = app.view.color_dock.last_rect;
+        assert!(
+            !bot_clamped.intersects(bottom_tray) && bot_clamped.bottom() <= bottom_tray.top() - 7.5,
+            "color dock {bot_clamped:?} must stay cleanly above fixed bottom tray {bottom_tray:?}"
+        );
+
+        // 4. Left & Right toolbars: dragging up into the top context tray clamps cleanly below it.
+        for pos in [ToolbarPosition::Left, ToolbarPosition::Right] {
+            app.view.color_dock.custom_pos = None;
+            crate::apply_toolbar_position(&mut app, pos);
+            for _ in 0..6 {
+                time += 0.08;
+                shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+            }
+            let side_tray = find_rounded_frame_in_shapes(
+                &shapes,
+                t.panel_bg,
+                CONTEXT_TRAY_CORNER_RADIUS,
+                Vec2::new(80.0, 30.0),
+                Vec2::new(1200.0, 320.0),
+            )
+            .expect("vertical-toolbar top context tray");
+            let side_initial = app.view.color_dock.last_rect;
+            let side_grip = egui::pos2(
+                side_initial.center().x,
+                side_initial.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+            );
+            drag_dock(&ctx, &mut app, &mut time, side_grip, side_tray.center());
+            let side_clamped = app.view.color_dock.last_rect;
+            assert!(
+                !side_clamped.intersects(side_tray)
+                    && side_clamped.top() >= side_tray.bottom() + 7.5,
+                "{pos:?}-mode color dock {side_clamped:?} must stay cleanly below top tray {side_tray:?}"
+            );
         }
     }
 }

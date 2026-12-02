@@ -26,6 +26,8 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.androidgamesdk.GameActivity
 import com.google.androidgamesdk.gametextinput.State
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
 
@@ -42,8 +44,20 @@ class MainActivity : GameActivity() {
         }
     }
 
+    private class UnsupportedExternalFileException(displayName: String) : IllegalArgumentException(
+        "Unsupported file \"$displayName\". PaperCraft opens .pcraft, .pcraftpkg, and .pdf files.",
+    )
+
     @Volatile
     private var rustBridgeReady: Boolean = false
+
+    @Volatile
+    private var activityDestroyed: Boolean = false
+
+    @Volatile
+    private var pendingExternalUri: Uri? = null
+
+    private val fileIoExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var activeImeSessionGen: Long = 0L
@@ -103,6 +117,8 @@ class MainActivity : GameActivity() {
     private external fun nativeOnLifecycleFlush()
 
     private external fun nativeOnFileOpened(name: String, bytes: ByteArray)
+
+    private external fun nativeOnExternalFileOpened(name: String, bytes: ByteArray)
 
     private external fun nativeOnFileResult(cancelled: Boolean, message: String)
 
@@ -167,6 +183,15 @@ class MainActivity : GameActivity() {
 
         requestMaxRefreshRate()
         enableUnbufferedStylusDispatch()
+        if (savedInstanceState == null) {
+            queueIncomingIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        queueIncomingIntent(intent)
     }
 
     override fun onResume() {
@@ -192,6 +217,9 @@ class MainActivity : GameActivity() {
     }
 
     override fun onDestroy() {
+        activityDestroyed = true
+        pendingExternalUri = null
+        fileIoExecutor.shutdownNow()
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
         im?.unregisterInputDeviceListener(inputListener)
         pendingSaveBytes = null
@@ -250,6 +278,11 @@ class MainActivity : GameActivity() {
     fun onRustBridgeReady() {
         rustBridgeReady = true
         smallestScreenWidthDp = resolveSmallestScreenWidthDp(resources.configuration)
+        val deferredUri = pendingExternalUri
+        pendingExternalUri = null
+        if (deferredUri != null) {
+            dispatchExternalUri(deferredUri)
+        }
         runOnUiThread {
             val ins = lastInsetsDp
             insetsSentToNative = true
@@ -288,6 +321,7 @@ class MainActivity : GameActivity() {
     }
 
     fun openImagePicker() {
+        pendingDocumentExtensions = emptySet()
         runOnUiThread {
             try {
                 pickImageLauncher.launch(
@@ -478,12 +512,81 @@ class MainActivity : GameActivity() {
             }
     }
 
+    private fun queueIncomingIntent(intent: Intent?) {
+        val uri = extractIncomingUri(intent) ?: return
+        if (rustBridgeReady) {
+            dispatchExternalUri(uri)
+        } else {
+            pendingExternalUri = uri
+        }
+    }
+
+    private fun extractIncomingUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+        val candidate = when (intent.action) {
+            Intent.ACTION_VIEW ->
+                intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            Intent.ACTION_SEND -> {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                streamUri
+                    ?: intent.data
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            }
+            else -> null
+        } ?: return null
+        val scheme = candidate.scheme?.lowercase() ?: return null
+        return if (scheme == "content" || scheme == "file") candidate else null
+    }
+
+    private fun dispatchExternalUri(uri: Uri) {
+        if (activityDestroyed) return
+        try {
+            fileIoExecutor.execute {
+                readAndForwardUri(uri, emptySet(), isExternalOpen = true)
+            }
+        } catch (t: Throwable) {
+            if (!activityDestroyed && rustBridgeReady) {
+                safeNativeCall {
+                    nativeOnFileResult(false, "Error: Could not open file (${t.message ?: "executor error"})")
+                }
+            }
+        }
+    }
+
     private fun handlePickedUri(uri: Uri) {
-        val name = queryDisplayName(uri) ?: "document"
-        if (pendingDocumentExtensions.isNotEmpty()) {
+        val expectedExtensions = pendingDocumentExtensions
+        pendingDocumentExtensions = emptySet()
+        if (activityDestroyed) return
+        try {
+            fileIoExecutor.execute {
+                readAndForwardUri(uri, expectedExtensions, isExternalOpen = false)
+            }
+        } catch (t: Throwable) {
+            if (!activityDestroyed && rustBridgeReady) {
+                safeNativeCall {
+                    nativeOnFileResult(false, "Error: Could not open file (${t.message ?: "executor error"})")
+                }
+            }
+        }
+    }
+
+    private fun readAndForwardUri(
+        uri: Uri,
+        expectedExtensions: Set<String>,
+        isExternalOpen: Boolean,
+    ) {
+        if (activityDestroyed) return
+        val name = resolveUriDisplayName(uri)
+        if (expectedExtensions.isNotEmpty()) {
             val ext = name.substringAfterLast('.', "").lowercase()
-            if (ext.isNotEmpty() && !pendingDocumentExtensions.contains(ext)) {
-                if (rustBridgeReady) {
+            if (ext.isNotEmpty() && !expectedExtensions.contains(ext)) {
+                if (!activityDestroyed && rustBridgeReady) {
                     safeNativeCall {
                         nativeOnFileResult(false, "Error: Unsupported file extension .$ext.")
                     }
@@ -492,17 +595,36 @@ class MainActivity : GameActivity() {
             }
         }
         try {
-            val bytes = readUriBytesBounded(uri)
-            if (rustBridgeReady) {
-                safeNativeCall { nativeOnFileOpened(name, bytes) }
+            val bytes = readUriBytesBounded(uri, validateExternalHeader = isExternalOpen, displayName = name)
+            if (!activityDestroyed && rustBridgeReady) {
+                safeNativeCall {
+                    if (isExternalOpen) {
+                        nativeOnExternalFileOpened(name, bytes)
+                    } else {
+                        nativeOnFileOpened(name, bytes)
+                    }
+                }
+            }
+        } catch (t: UnsupportedExternalFileException) {
+            if (!activityDestroyed && rustBridgeReady) {
+                safeNativeCall {
+                    nativeOnFileResult(false, "Error: ${t.message}")
+                }
             }
         } catch (t: Throwable) {
-            if (rustBridgeReady) {
+            if (!activityDestroyed && rustBridgeReady) {
                 safeNativeCall {
                     nativeOnFileResult(false, "Error: Could not read file (${t.message ?: "I/O error"})")
                 }
             }
         }
+    }
+
+    private fun resolveUriDisplayName(uri: Uri): String {
+        val queried = queryDisplayName(uri)?.trim()?.takeIf { it.isNotEmpty() }
+        if (queried != null) return queried
+        val lastSeg = uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
+        return lastSeg ?: "document"
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -521,11 +643,58 @@ class MainActivity : GameActivity() {
         }
     }
 
-    private fun readUriBytesBounded(uri: Uri): ByteArray {
+    private fun looksLikeSupportedExternalHeader(head: ByteArray, len: Int): Boolean {
+        if (len <= 0) return false
+        if (len >= 4) {
+            val m0 = head[0].toInt() and 0xFF
+            val m1 = head[1].toInt() and 0xFF
+            val m2 = head[2].toInt() and 0xFF
+            val m3 = head[3].toInt() and 0xFF
+            val isMagic = (m0 == 'P'.code || m0 == 'N'.code) &&
+                m1 == 'C'.code &&
+                ((m2 == 'F'.code && m3 == 'T'.code) || (m2 == 'P'.code && m3 == 'K'.code))
+            if (isMagic) return true
+        }
+        val pdfScanLimit = min(len, 1024)
+        for (i in 0..(pdfScanLimit - 5)) {
+            if (head[i] == '%'.code.toByte() &&
+                head[i + 1] == 'P'.code.toByte() &&
+                head[i + 2] == 'D'.code.toByte() &&
+                head[i + 3] == 'F'.code.toByte() &&
+                head[i + 4] == '-'.code.toByte()
+            ) {
+                return true
+            }
+        }
+        var idx = 0
+        if (len >= 3 &&
+            (head[0].toInt() and 0xFF) == 0xEF &&
+            (head[1].toInt() and 0xFF) == 0xBB &&
+            (head[2].toInt() and 0xFF) == 0xBF
+        ) {
+            idx = 3
+        }
+        while (idx < len) {
+            val b = head[idx].toInt() and 0xFF
+            if (b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) {
+                idx++
+            } else {
+                return b == '{'.code
+            }
+        }
+        return false
+    }
+
+    private fun readUriBytesBounded(
+        uri: Uri,
+        validateExternalHeader: Boolean,
+        displayName: String,
+    ): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(16 * 1024)
         contentResolver.openInputStream(uri)?.use { input ->
             var total = 0
+            var headerChecked = !validateExternalHeader
             while (true) {
                 val n = input.read(buf)
                 if (n <= 0) break
@@ -534,6 +703,19 @@ class MainActivity : GameActivity() {
                     throw IllegalStateException("File exceeds 128 MiB limit")
                 }
                 out.write(buf, 0, n)
+                if (!headerChecked && total >= 1024) {
+                    val head = out.toByteArray()
+                    if (!looksLikeSupportedExternalHeader(head, head.size)) {
+                        throw UnsupportedExternalFileException(displayName)
+                    }
+                    headerChecked = true
+                }
+            }
+            if (!headerChecked) {
+                val head = out.toByteArray()
+                if (!looksLikeSupportedExternalHeader(head, head.size)) {
+                    throw UnsupportedExternalFileException(displayName)
+                }
             }
         } ?: throw IllegalStateException("Input stream unavailable")
         return out.toByteArray()

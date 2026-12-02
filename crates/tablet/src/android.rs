@@ -179,6 +179,48 @@ extern "system" fn native_on_lifecycle_flush<'local>(
         .resolve::<LogErrorAndDefault>();
 }
 
+fn queue_opened_file_event<'local>(
+    env: &mut jni::Env<'local>,
+    jname: JString<'local>,
+    jbytes: JByteArray<'local>,
+    external: bool,
+) -> jni::errors::Result<()> {
+    let name = if jname.is_null() {
+        "document".to_string()
+    } else {
+        jname.try_to_string(env)?
+    };
+    if jbytes.is_null() {
+        if let Ok(mut guard) = state_lock().lock() {
+            guard
+                .motion
+                .push_file_event(AndroidFileEvent::Error("Empty file payload.".into()));
+        }
+        request_repaint();
+        return Ok(());
+    }
+    let bytes = env.convert_byte_array(jbytes)?;
+    if bytes.len() > MAX_IMPORTED_FILE_BYTES {
+        if let Ok(mut guard) = state_lock().lock() {
+            guard.motion.push_file_event(AndroidFileEvent::Error(
+                "Selected file exceeds the 128 MiB limit.".into(),
+            ));
+        }
+        request_repaint();
+        return Ok(());
+    }
+    let event = if external {
+        AndroidFileEvent::ExternalOpened { name, bytes }
+    } else {
+        AndroidFileEvent::Opened { name, bytes }
+    };
+    if let Ok(mut guard) = state_lock().lock() {
+        guard.motion.push_file_event(event);
+    }
+    request_repaint();
+    Ok(())
+}
+
 extern "system" fn native_on_file_opened<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _this: JObject<'local>,
@@ -186,39 +228,18 @@ extern "system" fn native_on_file_opened<'local>(
     jbytes: JByteArray<'local>,
 ) {
     unowned_env
-        .with_env(|env| -> jni::errors::Result<()> {
-            let name = if jname.is_null() {
-                "document".to_string()
-            } else {
-                jname.try_to_string(env)?
-            };
-            if jbytes.is_null() {
-                if let Ok(mut guard) = state_lock().lock() {
-                    guard
-                        .motion
-                        .push_file_event(AndroidFileEvent::Error("Empty file payload.".into()));
-                }
-                request_repaint();
-                return Ok(());
-            }
-            let bytes = env.convert_byte_array(jbytes)?;
-            if bytes.len() > MAX_IMPORTED_FILE_BYTES {
-                if let Ok(mut guard) = state_lock().lock() {
-                    guard.motion.push_file_event(AndroidFileEvent::Error(
-                        "Selected file exceeds the 128 MiB limit.".into(),
-                    ));
-                }
-                request_repaint();
-                return Ok(());
-            }
-            if let Ok(mut guard) = state_lock().lock() {
-                guard
-                    .motion
-                    .push_file_event(AndroidFileEvent::Opened { name, bytes });
-            }
-            request_repaint();
-            Ok(())
-        })
+        .with_env(|env| queue_opened_file_event(env, jname, jbytes, false))
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_external_file_opened<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    jname: JString<'local>,
+    jbytes: JByteArray<'local>,
+) {
+    unowned_env
+        .with_env(|env| queue_opened_file_event(env, jname, jbytes, true))
         .resolve::<LogErrorAndDefault>();
 }
 
@@ -406,6 +427,14 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
                     jni_str!("nativeOnFileOpened"),
                     jni_str!("(Ljava/lang/String;[B)V"),
                     native_on_file_opened as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(Ljava/lang/String;[B)V", and `native_on_external_file_opened` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnExternalFileOpened"),
+                    jni_str!("(Ljava/lang/String;[B)V"),
+                    native_on_external_file_opened as *const () as *mut c_void,
                 )
             },
             // SAFETY: Method name, signature "(ZLjava/lang/String;)V", and `native_on_file_result` ABI match MainActivity.kt.

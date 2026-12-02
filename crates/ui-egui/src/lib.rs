@@ -877,10 +877,11 @@ pub enum PickedOpenFile {
     Bytes { name: String, bytes: Vec<u8> },
 }
 
-/// Completion event emitted by asynchronous browser file pickers.
+/// Completion event emitted by asynchronous file pickers or OS external open intents.
 #[derive(Clone, Debug)]
 pub enum AsyncFileEvent {
     Opened(PickedOpenFile),
+    OpenedExternal(PickedOpenFile),
     Saved { message: String },
     Cancelled,
     Error(String),
@@ -1560,6 +1561,7 @@ impl PaperCraftApp {
                 sync_view_to_active_notebook(self);
                 self.mesh_cache.clear();
                 self.view.inspector_open = false;
+                tab_strip::sync_open_tabs(self);
                 if self.view.active_modal == Some(modal::ActiveModal::Export) {
                     modal::close(self);
                 }
@@ -2369,12 +2371,29 @@ impl PaperCraftApp {
         }
     }
 
+    fn handle_external_open_file_event(&mut self, picked: PickedOpenFile) {
+        self.view.pending_template_import = None;
+        self.view.pdf_import_error = None;
+        if is_picked_pdf(&picked) {
+            let _ = self.import_pdf_from_picked(picked, PdfImportTarget::NewNotebook);
+            return;
+        }
+        if !self.load_picked_open_file(picked)
+            && let Some(err) = self.session.last_export_status.clone()
+        {
+            self.view.pdf_import_error = Some(err);
+        }
+    }
+
     fn poll_async_file_events_and_drops(&mut self, ctx: &egui::Context) {
         if let Some(poll) = self.hooks.poll_file_events.as_mut() {
             let events = poll();
             for event in events {
                 match event {
                     AsyncFileEvent::Opened(picked) => self.handle_opened_file_event(picked),
+                    AsyncFileEvent::OpenedExternal(picked) => {
+                        self.handle_external_open_file_event(picked);
+                    }
                     AsyncFileEvent::Saved { message } => {
                         self.session.last_export_status = Some(message);
                     }
@@ -2384,7 +2403,13 @@ impl PaperCraftApp {
                             Some("File dialog cancelled.".to_string());
                     }
                     AsyncFileEvent::Error(msg) => {
-                        self.view.pending_template_import = None;
+                        let had_template_import =
+                            self.view.pending_template_import.take().is_some();
+                        if had_template_import {
+                            self.view.template_import_error = Some(msg.clone());
+                        } else {
+                            self.view.pdf_import_error = Some(msg.clone());
+                        }
                         self.session.last_export_status = Some(msg);
                     }
                 }
@@ -9179,5 +9204,116 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn external_open_events_import_packages_open_notebooks_and_pdfs_and_surface_errors() {
+        let mut src_session = Session::default();
+        src_session
+            .execute("notebook.create", &json!({ "title": "External Pkg Book" }))
+            .unwrap();
+        let pkg_bytes = src_session.export_package_bytes().unwrap();
+
+        let mut single_session = Session::default();
+        single_session
+            .execute("notebook.create", &json!({ "title": "External Single" }))
+            .unwrap();
+        let pcraft_bytes = single_session.save_notebook_bytes().unwrap();
+        let pdf_bytes = minimal_two_page_ui_pdf();
+
+        let queue: std::rc::Rc<std::cell::RefCell<Vec<AsyncFileEvent>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let poll_q = std::rc::Rc::clone(&queue);
+        let hooks = PlatformHooks {
+            poll_file_events: Some(Box::new(move || std::mem::take(&mut *poll_q.borrow_mut()))),
+            ..PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        // Simulate stale UI import state that must NOT hijack an external OS open intent.
+        app.view.pending_template_import = Some(PendingTemplateImport::Image {
+            apply_to_page: true,
+            apply_to_new_notebook: false,
+        });
+        app.view.pdf_import_target = PdfImportTarget::InsertIntoActive;
+
+        let ctx = egui::Context::default();
+        let step = |ctx: &egui::Context, app: &mut PaperCraftApp, t: f64| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(t),
+                    predicted_dt: 0.02,
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            out.drop_without_applying_deltas();
+        };
+
+        // 1. External .pcraftpkg import adds the packaged notebook even with opaque filename.
+        queue
+            .borrow_mut()
+            .push(AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes {
+                name: "document".to_string(),
+                bytes: pkg_bytes,
+            }));
+        step(&ctx, &mut app, 0.05);
+        assert!(app.view.pending_template_import.is_none());
+        assert_eq!(app.view.pdf_import_error, None);
+        assert!(
+            app.session
+                .notebooks
+                .iter()
+                .any(|d| d.title == "External Pkg Book"),
+            "external package open must import packaged notebooks"
+        );
+
+        // 2. External .pcraft notebook opens straight into the Editor.
+        queue
+            .borrow_mut()
+            .push(AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes {
+                name: "SharedNote.pcraft".to_string(),
+                bytes: pcraft_bytes,
+            }));
+        step(&ctx, &mut app, 0.10);
+        assert_eq!(app.view.screen, AppScreen::Editor);
+        assert_eq!(app.session.doc.title, "External Single");
+        assert_eq!(app.view.pdf_import_error, None);
+
+        // 3. External PDF creates a new notebook even if pdf_import_target was InsertIntoActive.
+        let count_before_pdf = app.session.notebooks.len();
+        app.view.pdf_import_target = PdfImportTarget::InsertIntoActive;
+        queue
+            .borrow_mut()
+            .push(AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes {
+                name: "Syllabus.pdf".to_string(),
+                bytes: pdf_bytes,
+            }));
+        step(&ctx, &mut app, 0.15);
+        assert_eq!(app.session.notebooks.len(), count_before_pdf + 1);
+        assert_eq!(app.session.doc.title, "Syllabus");
+
+        // 4. Unsupported/corrupt external payload surfaces a visible dismissible error.
+        queue
+            .borrow_mut()
+            .push(AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes {
+                name: "corrupt.pcraft".to_string(),
+                bytes: b"not-a-papercraft-file".to_vec(),
+            }));
+        step(&ctx, &mut app, 0.20);
+        assert!(app.view.pdf_import_error.is_some());
+
+        queue.borrow_mut().push(AsyncFileEvent::Error(
+            "Error: Unsupported file \"archive.zip\".".to_string(),
+        ));
+        step(&ctx, &mut app, 0.25);
+        assert_eq!(
+            app.view.pdf_import_error.as_deref(),
+            Some("Error: Unsupported file \"archive.zip\".")
+        );
     }
 }

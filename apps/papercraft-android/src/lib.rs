@@ -150,6 +150,9 @@ pub fn map_file_event(ev: AndroidFileEvent) -> AsyncFileEvent {
         AndroidFileEvent::Opened { name, bytes } => {
             AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes })
         }
+        AndroidFileEvent::ExternalOpened { name, bytes } => {
+            AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes { name, bytes })
+        }
         AndroidFileEvent::Saved { message } => AsyncFileEvent::Saved { message },
         AndroidFileEvent::Cancelled => AsyncFileEvent::Cancelled,
         AndroidFileEvent::Error(err) => AsyncFileEvent::Error(err),
@@ -480,6 +483,16 @@ mod tests {
             ev,
             AsyncFileEvent::Opened(PickedOpenFile::Bytes { ref name, ref bytes })
                 if name == "notes.pdf" && bytes == &[1, 2, 3]
+        ));
+
+        let ext_ev = map_file_event(AndroidFileEvent::ExternalOpened {
+            name: "PaperCraft_Complete_Package.pcraftpkg".into(),
+            bytes: b"PCPK".to_vec(),
+        });
+        assert!(matches!(
+            ext_ev,
+            AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes { ref name, ref bytes })
+                if name == "PaperCraft_Complete_Package.pcraftpkg" && bytes == b"PCPK"
         ));
 
         assert_eq!(
