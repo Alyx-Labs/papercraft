@@ -7,10 +7,10 @@ plugins {
 
 fun readWorkspaceVersion(): String {
     val cargoToml = File(rootDir, "../../../Cargo.toml")
-    if (!cargoToml.isFile) return "0.9.2"
+    if (!cargoToml.isFile) return "0.9.3"
     val match = Regex("""^\s*version\s*=\s*"([^"]+)"""", RegexOption.MULTILINE)
         .find(cargoToml.readText())
-    return match?.groupValues?.getOrNull(1) ?: "0.9.2"
+    return match?.groupValues?.getOrNull(1) ?: "0.9.3"
 }
 
 fun versionCodeFromSemver(version: String): Int {
