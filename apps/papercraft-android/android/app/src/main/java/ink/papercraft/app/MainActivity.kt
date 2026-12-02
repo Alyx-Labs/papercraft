@@ -49,6 +49,10 @@ class MainActivity : GameActivity() {
     private var activeImeSessionGen: Long = 0L
 
     private var suppressTextInputCallback: Boolean = false
+    private var imeEditorInfoInitialized: Boolean = false
+    private var lastImeInputType: Int = 0
+    private var lastImeActionId: Int = 0
+    private var lastImeOptions: Int = 0
 
     @Volatile
     private var pendingSaveBytes: ByteArray? = null
@@ -57,6 +61,7 @@ class MainActivity : GameActivity() {
     private var smallestScreenWidthDp: Int = 0
 
     private var lastInsetsDp: FloatArray = floatArrayOf(0f, 0f, 0f, 0f, 0f)
+    private var insetsSentToNative: Boolean = false
     private val contentOrigin: IntArray = IntArray(2)
     private var pendingDocumentExtensions: Set<String> = emptySet()
 
@@ -130,8 +135,15 @@ class MainActivity : GameActivity() {
             val leftDp = sysBars.left / density
             val rightDp = sysBars.right / density
             val imeDp = ime.bottom / density
+            val changed = !insetsSentToNative ||
+                kotlin.math.abs(topDp - lastInsetsDp[0]) > 0.01f ||
+                kotlin.math.abs(bottomDp - lastInsetsDp[1]) > 0.01f ||
+                kotlin.math.abs(leftDp - lastInsetsDp[2]) > 0.01f ||
+                kotlin.math.abs(rightDp - lastInsetsDp[3]) > 0.01f ||
+                kotlin.math.abs(imeDp - lastInsetsDp[4]) > 0.01f
             lastInsetsDp = floatArrayOf(topDp, bottomDp, leftDp, rightDp, imeDp)
-            if (rustBridgeReady) {
+            if (rustBridgeReady && changed) {
+                insetsSentToNative = true
                 safeNativeCall {
                     nativeOnInsetsChanged(topDp, bottomDp, leftDp, rightDp, imeDp)
                 }
@@ -240,6 +252,7 @@ class MainActivity : GameActivity() {
         smallestScreenWidthDp = resolveSmallestScreenWidthDp(resources.configuration)
         runOnUiThread {
             val ins = lastInsetsDp
+            insetsSentToNative = true
             safeNativeCall {
                 nativeOnInsetsChanged(ins[0], ins[1], ins[2], ins[3], ins[4])
                 nativeOnDisplayMetricsChanged(smallestScreenWidthDp)
@@ -396,7 +409,17 @@ class MainActivity : GameActivity() {
             val clampedEnd = selectionEndUtf16.coerceIn(0, len)
             suppressTextInputCallback = true
             try {
-                setImeEditorInfoFields(inputType, actionId, imeOptions)
+                if (!imeEditorInfoInitialized ||
+                    inputType != lastImeInputType ||
+                    actionId != lastImeActionId ||
+                    imeOptions != lastImeOptions
+                ) {
+                    setImeEditorInfoFields(inputType, actionId, imeOptions)
+                    imeEditorInfoInitialized = true
+                    lastImeInputType = inputType
+                    lastImeActionId = actionId
+                    lastImeOptions = imeOptions
+                }
                 setTextInputState(State(text, clampedStart, clampedEnd, -1, -1))
             } catch (_: Throwable) {
             } finally {

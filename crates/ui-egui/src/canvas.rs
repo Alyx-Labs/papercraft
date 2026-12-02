@@ -7761,12 +7761,16 @@ fn nudge_pan_to_keep_text_cursor_visible(
         .translate(galley_pos.to_vec2());
     let mut dx = 0.0_f32;
     let mut dy = 0.0_f32;
-    if cursor_rect.right() > safe_avail.right() {
+    if cursor_rect.width() >= safe_avail.width() {
+        dx = safe_avail.center().x - cursor_rect.center().x;
+    } else if cursor_rect.right() > safe_avail.right() {
         dx = safe_avail.right() - cursor_rect.right();
     } else if cursor_rect.left() < safe_avail.left() {
         dx = safe_avail.left() - cursor_rect.left();
     }
-    if cursor_rect.bottom() > safe_avail.bottom() {
+    if cursor_rect.height() >= safe_avail.height() {
+        dy = safe_avail.center().y - cursor_rect.center().y;
+    } else if cursor_rect.bottom() > safe_avail.bottom() {
         dy = safe_avail.bottom() - cursor_rect.bottom();
     } else if cursor_rect.top() < safe_avail.top() {
         dy = safe_avail.top() - cursor_rect.top();
@@ -7919,7 +7923,8 @@ fn render_inline_text_editor(
         || other_widget_focused
         || dragging_other_widget
         || app.view.color_picker.open
-        || app.view.text_link_editor_open;
+        || app.view.text_link_editor_open
+        || app.view.active_modal.is_some();
     let was_focused = ctx.memory(|m| m.has_focus(editor_id));
     let has_ime_ownership = ctx.memory(|m| m.owns_ime_events(editor_id));
     let canvas_layer_id = ui.layer_id();
@@ -7949,19 +7954,18 @@ fn render_inline_text_editor(
     } else if pointer_pressed_in_editor {
         app.view.text_selection_needs_restore = false;
     } else {
-        if app.view.text_editor_needs_focus || !was_focused || app.view.text_selection_needs_restore
-        {
+        if !was_focused {
             ctx.memory_mut(|m| m.request_focus(editor_id));
-            if app.view.text_selection_needs_restore || !was_focused {
-                restore_inline_text_selection(
-                    &ctx,
-                    editor_id,
-                    &app.view.text_draft,
-                    app.view.text_selection_bytes,
-                );
-                if has_ime_ownership {
-                    app.view.text_selection_needs_restore = false;
-                }
+        }
+        if app.view.text_selection_needs_restore || !was_focused {
+            restore_inline_text_selection(
+                &ctx,
+                editor_id,
+                &app.view.text_draft,
+                app.view.text_selection_bytes,
+            );
+            if has_ime_ownership {
+                app.view.text_selection_needs_restore = false;
             }
         }
         if !has_ime_ownership && let Some(sel_bytes) = app.view.text_selection_bytes {
@@ -8020,9 +8024,11 @@ fn render_inline_text_editor(
         || app.view.text_link_editor_open
         || app.view.active_modal.is_some();
     if !toolbar_overlay_after {
-        output.response.response.request_focus();
+        if !editor_focused {
+            output.response.response.request_focus();
+            editor_focused = true;
+        }
         app.view.text_editor_needs_focus = false;
-        editor_focused = true;
     }
     let mut new_cursor_char: Option<usize> = None;
     let text_changed = app.view.text_draft != app.view.text_prev_draft;

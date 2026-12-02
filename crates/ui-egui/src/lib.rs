@@ -4950,6 +4950,7 @@ struct FrameTextEditSnapshot {
     text: String,
     rect: egui::Rect,
     clicked: bool,
+    enabled: bool,
     is_multiline: bool,
     is_password: bool,
 }
@@ -4986,6 +4987,7 @@ pub(crate) fn record_text_edit_snapshot(
         text: text.to_owned(),
         rect: response.rect,
         clicked: response.clicked(),
+        enabled: response.enabled(),
         is_multiline,
         is_password,
     };
@@ -5230,11 +5232,12 @@ impl PaperCraftApp {
             && (snapshots.iter().any(|s| s.id == id) || ctx.output(|o| o.ime.is_some()))
         {
             ctx.memory_mut(|m| m.surrender_focus(id));
+            ctx.output_mut(|o| o.ime = None);
             focused_id = None;
             ctx.request_repaint();
         }
 
-        let snap = focused_id.and_then(|id| snapshots.iter().find(|s| s.id == id));
+        let snap = focused_id.and_then(|id| snapshots.iter().find(|s| s.id == id && s.enabled));
         let ime_active =
             snap.is_some() || (focused_id.is_some() && ctx.output(|o| o.ime.is_some()));
         if !ime_active {
@@ -5249,6 +5252,28 @@ impl PaperCraftApp {
         let Some(id) = focused_id else {
             return;
         };
+
+        if let Some(snap) = snap
+            && ctx.output(|o| o.ime.is_none())
+        {
+            let fallback_rect = if snap.rect.is_finite() {
+                snap.rect
+            } else {
+                safe_viewport_rect(self, ctx)
+            };
+            ctx.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    purpose: if snap.is_password {
+                        egui::IMEPurpose::Password
+                    } else {
+                        egui::IMEPurpose::Normal
+                    },
+                    rect: fallback_rect,
+                    cursor_rect: fallback_rect,
+                    should_interrupt_composition: false,
+                });
+            });
+        }
 
         let current_session = build_platform_ime_session(ctx, id, snap);
         let focus_changed = self.ime_focused_widget != Some(id);
@@ -8125,6 +8150,7 @@ mod tests {
             .session
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));
         open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
         app.view.active_modal = None;
         app.view.text_editing = true;
         app.view.text_insert_position = [200.0, 360.0];
@@ -8197,6 +8223,7 @@ mod tests {
             .session
             .execute("profile.dismissInfiniteThemeNotice", &json!({}));
         open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
         app.view.active_modal = None;
         app.view.text_editing = true;
         app.view.text_insert_position = [40.0, 50.0];
@@ -8240,6 +8267,361 @@ mod tests {
         step_frame(&mut app);
 
         assert_eq!(app.view.text_draft, "Hello\nWorld");
+    }
+
+    #[test]
+    fn android_ime_canvas_text_editing_never_interrupts_composition_in_steady_state() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        #[derive(Default)]
+        struct EguiWinitImeSim {
+            allow_ime: bool,
+            show_soft_input_calls: usize,
+            hide_soft_input_calls: usize,
+        }
+
+        impl EguiWinitImeSim {
+            fn apply_platform_output(&mut self, ime: Option<&egui::output::IMEOutput>) {
+                let allow_ime = ime.is_some();
+                let is_toggling_ime = self.allow_ime != allow_ime;
+                if is_toggling_ime {
+                    self.allow_ime = allow_ime;
+                    if allow_ime {
+                        self.show_soft_input_calls += 1;
+                    } else {
+                        self.hide_soft_input_calls += 1;
+                    }
+                }
+                if let Some(ime) = ime
+                    && !is_toggling_ime
+                    && ime.should_interrupt_composition
+                {
+                    self.hide_soft_input_calls += 1;
+                    self.show_soft_input_calls += 1;
+                }
+            }
+        }
+
+        let queue: Rc<RefCell<Vec<PlatformTextEditEvent>>> = Rc::new(RefCell::new(Vec::new()));
+        let ime_bottom: Rc<Cell<f32>> = Rc::new(Cell::new(0.0));
+
+        let mut session = Session::open_web_cache(None);
+        session.dismiss_welcome_banner();
+        let hooks = PlatformHooks {
+            prefer_touch_layout: true,
+            safe_insets: Some(Box::new({
+                let b = Rc::clone(&ime_bottom);
+                move || SafeAreaInsets {
+                    ime_bottom: b.get(),
+                    ..SafeAreaInsets::ZERO
+                }
+            })),
+            poll_text_edit_events: Some(Box::new({
+                let q = Rc::clone(&queue);
+                move || std::mem::take(&mut *q.borrow_mut())
+            })),
+            sync_ime_session: Some(Box::new(|_| {})),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        app.view.active_modal = None;
+        app.view.text_editing = true;
+        app.view.text_editor_needs_focus = true;
+        app.view.text_insert_position = [80.0, 100.0];
+        app.view.text_draft.clear();
+
+        let ctx = egui::Context::default();
+        let mut time_s = 0.0;
+        let mut sim = EguiWinitImeSim::default();
+        let mut step_with_events = |app: &mut PaperCraftApp,
+                                    events: Vec<egui::Event>|
+         -> Option<egui::output::IMEOutput> {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 800.0),
+                )),
+                events,
+                time: Some(time_s),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            time_s += 0.08;
+            app.raw_input_hook(&ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            let ime = out.platform_output.ime;
+            out.drop_without_applying_deltas();
+            ime
+        };
+
+        // Frame 1 acquires focus once and turns IME on.
+        let ime0 = step_with_events(&mut app, Vec::new());
+        sim.apply_platform_output(ime0.as_ref());
+        assert!(ime0.is_some());
+        assert_eq!(sim.show_soft_input_calls, 1);
+        assert_eq!(sim.hide_soft_input_calls, 0);
+
+        // Ramp ime_bottom (0 -> 80 -> 200 -> 320) and type text + newline without re-toggling IME.
+        for (idx, &bottom) in [80.0_f32, 200.0, 320.0, 320.0, 320.0, 320.0]
+            .iter()
+            .enumerate()
+        {
+            ime_bottom.set(bottom);
+            if idx == 1 {
+                queue
+                    .borrow_mut()
+                    .push(PlatformTextEditEvent::InsertText("Notes".into()));
+            } else if idx == 3 {
+                queue.borrow_mut().push(PlatformTextEditEvent::Enter);
+            } else if idx == 4 {
+                queue
+                    .borrow_mut()
+                    .push(PlatformTextEditEvent::InsertText("Line2".into()));
+            }
+            let ime = step_with_events(&mut app, Vec::new());
+            sim.apply_platform_output(ime.as_ref());
+            let ime_out = ime.expect("IME must remain active across every editing frame");
+            assert!(
+                !ime_out.should_interrupt_composition,
+                "steady-state frame {idx} must not interrupt IME composition"
+            );
+            assert_eq!(sim.show_soft_input_calls, 1);
+            assert_eq!(sim.hide_soft_input_calls, 0);
+        }
+        assert_eq!(app.view.text_draft, "Notes\nLine2");
+
+        // Commit inline text and verify IME disables cleanly with one hide call.
+        canvas::commit_pending_text(&mut app);
+        let ime_after_commit = step_with_events(&mut app, Vec::new());
+        sim.apply_platform_output(ime_after_commit.as_ref());
+        assert!(ime_after_commit.is_none());
+        assert_eq!(sim.hide_soft_input_calls, 1);
+
+        // Also test starting inline text editing via canvas tap (press + release), then 8 steady frames + typing.
+        ime_bottom.set(0.0);
+        app.view.text_insert_mode = true;
+        let _ = step_with_events(&mut app, Vec::new());
+        let tap_pos = app
+            .view
+            .last_canvas_rect
+            .expect("canvas rect must be recorded")
+            .center();
+        let ime_press = step_with_events(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(tap_pos),
+                egui::Event::PointerButton {
+                    pos: tap_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        sim.apply_platform_output(ime_press.as_ref());
+        assert!(app.view.text_editing);
+        assert!(ime_press.is_some());
+
+        let ime_release = step_with_events(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(tap_pos),
+                egui::Event::PointerButton {
+                    pos: tap_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        sim.apply_platform_output(ime_release.as_ref());
+        let shows_after_tap = sim.show_soft_input_calls;
+        let hides_after_tap = sim.hide_soft_input_calls;
+
+        for frame_idx in 0..8 {
+            if frame_idx == 2 {
+                ime_bottom.set(320.0);
+                queue
+                    .borrow_mut()
+                    .push(PlatformTextEditEvent::InsertText("Tapped".into()));
+            }
+            let ime = step_with_events(&mut app, Vec::new());
+            sim.apply_platform_output(ime.as_ref());
+            let ime_out = ime.expect("post-tap editing frame must keep IME active");
+            assert!(
+                !ime_out.should_interrupt_composition,
+                "post-tap frame {frame_idx} must not interrupt IME composition"
+            );
+            assert_eq!(sim.show_soft_input_calls, shows_after_tap);
+            assert_eq!(sim.hide_soft_input_calls, hides_after_tap);
+        }
+        assert_eq!(app.view.text_draft, "Tapped");
+    }
+
+    #[test]
+    fn android_ime_bottom_canvas_text_keeps_ime_active_while_panning_above_keyboard() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let ime_bottom: Rc<Cell<f32>> = Rc::new(Cell::new(0.0));
+        let mut session = Session::open_web_cache(None);
+        session.dismiss_welcome_banner();
+        let hooks = PlatformHooks {
+            prefer_touch_layout: true,
+            safe_insets: Some(Box::new({
+                let b = Rc::clone(&ime_bottom);
+                move || SafeAreaInsets {
+                    ime_bottom: b.get(),
+                    ..SafeAreaInsets::ZERO
+                }
+            })),
+            sync_ime_session: Some(Box::new(|_| {})),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        app.view.active_modal = None;
+
+        let ctx = egui::Context::default();
+        let mut time_s = 0.0;
+        let mut step_frame = |app: &mut PaperCraftApp| -> Option<egui::output::IMEOutput> {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 800.0),
+                )),
+                time: Some(time_s),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            time_s += 0.08;
+            app.raw_input_hook(&ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            let ime = out.platform_output.ime;
+            out.drop_without_applying_deltas();
+            ime
+        };
+
+        // Settle editor viewport first with keyboard closed, then place inline text near bottom.
+        for _ in 0..2 {
+            let _ = step_frame(&mut app);
+        }
+        let avail = app.view.last_canvas_rect.expect("canvas rect");
+        let zoom = f64::from(app.view.zoom.max(0.05));
+        let target_screen = egui::pos2(avail.center().x, avail.bottom() - 80.0);
+        assert!(target_screen.y > 480.0);
+        app.view.text_editing = true;
+        app.view.text_editor_needs_focus = true;
+        app.view.text_draft = "Bottom note".into();
+        app.view.text_prev_draft = app.view.text_draft.clone();
+        app.view.text_insert_position = [
+            (f64::from(target_screen.x) - app.view.pan[0]) / zoom,
+            (f64::from(target_screen.y) - app.view.pan[1]) / zoom,
+        ];
+
+        // Frame 1 (ime_bottom = 0.0): editor renders visibly and claims IME.
+        let ime1 = step_frame(&mut app);
+        assert!(ime1.is_some());
+        let initial_pan_y = app.view.pan[1];
+
+        // Frame 2 (ime_bottom = 320.0): keyboard covers the text box before pan adjusts.
+        ime_bottom.set(320.0);
+        let ime2 = step_frame(&mut app).expect("IME must remain active while clipped by keyboard");
+        assert!(!ime2.should_interrupt_composition);
+        assert!(
+            app.view.pan[1] < initial_pan_y,
+            "expected upward pan when keyboard covers bottom text (initial={initial_pan_y}, now={})",
+            app.view.pan[1]
+        );
+
+        // Frames 3..6: IME remains continuously active without interrupting composition and pan stabilizes.
+        let mut prev_pan_y = app.view.pan[1];
+        for frame in 3..=6 {
+            let ime = step_frame(&mut app)
+                .expect("IME must stay active as canvas settles above keyboard");
+            assert!(
+                !ime.should_interrupt_composition,
+                "frame {frame} must not interrupt IME composition"
+            );
+            let cur_pan_y = app.view.pan[1];
+            if frame == 6 {
+                assert!(
+                    (cur_pan_y - prev_pan_y).abs() < 0.5,
+                    "expected pan[1] to stabilize, prev={prev_pan_y}, cur={cur_pan_y}"
+                );
+            }
+            prev_pan_y = cur_pan_y;
+        }
+    }
+
+    #[test]
+    fn android_ime_oversized_text_cursor_does_not_oscillate_pan() {
+        let mut session = Session::open_web_cache(None);
+        session.dismiss_welcome_banner();
+        let hooks = PlatformHooks {
+            prefer_touch_layout: true,
+            safe_insets: Some(Box::new(|| SafeAreaInsets {
+                ime_bottom: 420.0,
+                ..SafeAreaInsets::ZERO
+            })),
+            sync_ime_session: Some(Box::new(|_| {})),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        app.view.active_modal = None;
+
+        let ctx = egui::Context::default();
+        let mut time_s = 0.0;
+        let mut step_frame = |app: &mut PaperCraftApp| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 640.0),
+                )),
+                time: Some(time_s),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            time_s += 0.08;
+            app.raw_input_hook(&ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        };
+
+        step_frame(&mut app);
+        app.view.zoom = 2.0;
+        app.view.text_size_draft = 120.0;
+        app.view.text_editing = true;
+        app.view.text_editor_needs_focus = true;
+        app.view.text_insert_position = [60.0, 80.0];
+        app.view.text_draft = "Big".into();
+        app.view.text_prev_draft = app.view.text_draft.clone();
+
+        let mut pans = Vec::new();
+        for _ in 0..6 {
+            step_frame(&mut app);
+            pans.push(app.view.pan[1]);
+        }
+        let tail_delta = (pans[5] - pans[4]).abs();
+        assert!(
+            tail_delta < 0.5,
+            "oversized cursor pan must settle without oscillation, history={pans:?}"
+        );
     }
 
     #[test]
