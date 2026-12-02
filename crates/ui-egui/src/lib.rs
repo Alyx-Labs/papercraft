@@ -974,6 +974,7 @@ pub type PenEndFn = Box<dyn Fn() -> Option<bool>>;
 pub type BarrelDownFn = Box<dyn Fn() -> bool>;
 pub type ButtonPressCountFn = Box<dyn FnMut() -> u32>;
 pub type PenContactEventsFn = Box<dyn FnMut() -> Vec<stylus::PenContactEvent>>;
+pub type StylusPointEventsFn = Box<dyn FnMut() -> Vec<stylus::PlatformStylusPointEvent>>;
 pub type ConnectedPenDevicesFn = Box<dyn FnMut() -> Vec<stylus::ConnectedStylusInfo>>;
 pub type PenDevicesDirtyFn = Box<dyn FnMut() -> bool>;
 pub type PickSavePathFn = Box<dyn FnMut(FileDialogKind, &str) -> Option<PathBuf>>;
@@ -1010,6 +1011,7 @@ pub struct PlatformHooks {
     pub barrel_press_count: Option<ButtonPressCountFn>,
     pub secondary_barrel_press_count: Option<ButtonPressCountFn>,
     pub pen_contact_events: Option<PenContactEventsFn>,
+    pub stylus_point_events: Option<StylusPointEventsFn>,
     pub connected_pen_devices: Option<ConnectedPenDevicesFn>,
     pub pen_devices_dirty: Option<PenDevicesDirtyFn>,
     pub pick_save_path: Option<PickSavePathFn>,
@@ -3743,6 +3745,27 @@ fn tool_command_name(tool: papercraft_engine::ToolKind) -> &'static str {
     }
 }
 
+fn effective_pixels_per_point(ctx: &egui::Context, raw_input: &egui::RawInput) -> f32 {
+    let native = raw_input
+        .viewport()
+        .native_pixels_per_point
+        .or_else(|| ctx.native_pixels_per_point())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1.0);
+    let zoom = ctx.zoom_factor();
+    let clean_zoom = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+    let ppp = native * clean_zoom;
+    if ppp.is_finite() && ppp > 0.0 {
+        ppp
+    } else {
+        1.0
+    }
+}
+
 impl eframe::App for PaperCraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let os_pen_id = self.hooks.pen_pointer_id.as_ref().and_then(|f| f());
@@ -3775,6 +3798,14 @@ impl eframe::App for PaperCraftApp {
         if let Some(poll_contacts) = self.hooks.pen_contact_events.as_mut() {
             let contacts = poll_contacts();
             self.stylus.apply_pen_contact_events(raw_input, &contacts);
+        }
+        if let Some(poll_points) = self.hooks.stylus_point_events.as_mut() {
+            let point_events = poll_points();
+            if !point_events.is_empty() {
+                let ppp = effective_pixels_per_point(ctx, raw_input);
+                self.stylus
+                    .apply_platform_stylus_point_events(raw_input, ppp, &point_events);
+            }
         }
         self.stylus_synced_in_raw_hook = true;
         if self.hooks.paste_poll.as_mut().is_some_and(|poll| poll()) {

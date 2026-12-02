@@ -4,13 +4,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
@@ -26,6 +29,7 @@ class MainActivity : GameActivity() {
 
     companion object {
         private const val MAX_READ_BYTES = 128 * 1024 * 1024
+        private const val ACTION_HISTORICAL_MOVE = -2
 
         init {
             System.loadLibrary("papercraft_android")
@@ -39,6 +43,7 @@ class MainActivity : GameActivity() {
     private var pendingSaveBytes: ByteArray? = null
 
     private var lastInsetsDp: FloatArray = floatArrayOf(0f, 0f, 0f, 0f, 0f)
+    private val contentOrigin: IntArray = IntArray(2)
     private var pendingDocumentExtensions: Set<String> = emptySet()
 
     private lateinit var openDocLauncher: ActivityResultLauncher<Array<String>>
@@ -120,6 +125,27 @@ class MainActivity : GameActivity() {
 
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
         im?.registerInputDeviceListener(inputListener, null)
+
+        requestMaxRefreshRate()
+        enableUnbufferedStylusDispatch()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestMaxRefreshRate()
+        enableUnbufferedStylusDispatch()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            requestMaxRefreshRate()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        requestMaxRefreshRate()
     }
 
     override fun onDestroy() {
@@ -144,6 +170,7 @@ class MainActivity : GameActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        maybeRequestUnbufferedDispatch(ev)
         if (rustBridgeReady) {
             forwardMotionEvent(ev)
         }
@@ -151,6 +178,7 @@ class MainActivity : GameActivity() {
     }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        maybeRequestUnbufferedDispatch(ev)
         if (rustBridgeReady) {
             forwardMotionEvent(ev)
         }
@@ -370,30 +398,117 @@ class MainActivity : GameActivity() {
         return out.toByteArray()
     }
 
+    private fun isStylusToolType(toolType: Int): Boolean {
+        return toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    private fun findPreferredPointerIndex(ev: MotionEvent): Int {
+        val count = ev.pointerCount
+        for (i in 0 until count) {
+            if (isStylusToolType(ev.getToolType(i))) {
+                return i
+            }
+        }
+        return 0
+    }
+
+    private fun requestMaxRefreshRate() {
+        try {
+            val activeDisplay: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            val displayObj = activeDisplay ?: return
+            val currentMode = displayObj.mode ?: return
+            var bestMode = currentMode
+            for (mode in displayObj.supportedModes) {
+                if (mode.physicalWidth == currentMode.physicalWidth &&
+                    mode.physicalHeight == currentMode.physicalHeight &&
+                    mode.refreshRate > bestMode.refreshRate
+                ) {
+                    bestMode = mode
+                }
+            }
+            val attrs = window.attributes
+            if (attrs.preferredDisplayModeId != bestMode.modeId ||
+                attrs.preferredRefreshRate != bestMode.refreshRate
+            ) {
+                attrs.preferredDisplayModeId = bestMode.modeId
+                attrs.preferredRefreshRate = bestMode.refreshRate
+                window.attributes = attrs
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun enableUnbufferedStylusDispatch() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            window.decorView.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
+            findViewById<View>(android.R.id.content)
+                ?.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun maybeRequestUnbufferedDispatch(ev: MotionEvent) {
+        val actionMasked = ev.actionMasked
+        if (actionMasked != MotionEvent.ACTION_DOWN &&
+            actionMasked != MotionEvent.ACTION_POINTER_DOWN &&
+            actionMasked != MotionEvent.ACTION_HOVER_ENTER
+        ) {
+            return
+        }
+        val pointerIdx = if (actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            ev.actionIndex
+        } else {
+            findPreferredPointerIndex(ev)
+        }
+        val validIndex = pointerIdx >= 0 && pointerIdx < ev.pointerCount
+        val isStylus = ev.isFromSource(InputDevice.SOURCE_STYLUS) ||
+            (validIndex && isStylusToolType(ev.getToolType(pointerIdx)))
+        if (!isStylus) return
+        try {
+            window.decorView.requestUnbufferedDispatch(ev)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun forwardMotionEvent(ev: MotionEvent) {
         val actionMasked = ev.actionMasked
         val pointerIdx = when (actionMasked) {
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
-            else -> 0
+            else -> findPreferredPointerIndex(ev)
         }
         if (pointerIdx < 0 || pointerIdx >= ev.pointerCount) return
+
+        var originX = 0f
+        var originY = 0f
+        findViewById<View>(android.R.id.content)?.let { content ->
+            content.getLocationInWindow(contentOrigin)
+            originX = contentOrigin[0].toFloat()
+            originY = contentOrigin[1].toFloat()
+        }
 
         val toolType = ev.getToolType(pointerIdx)
         val pointerId = ev.getPointerId(pointerIdx)
         val buttonState = ev.buttonState
+        val isStylus = isStylusToolType(toolType)
 
-        if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+        if (isStylus && actionMasked == MotionEvent.ACTION_MOVE) {
             val historyCount = ev.historySize
             for (h in 0 until historyCount) {
                 safeNativeCall {
                     nativeOnStylusSample(
-                        ev.getHistoricalX(pointerIdx, h),
-                        ev.getHistoricalY(pointerIdx, h),
+                        ev.getHistoricalX(pointerIdx, h) - originX,
+                        ev.getHistoricalY(pointerIdx, h) - originY,
                         ev.getHistoricalPressure(pointerIdx, h),
                         ev.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIdx, h),
                         ev.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIdx, h),
                         pointerId,
-                        MotionEvent.ACTION_MOVE,
+                        ACTION_HISTORICAL_MOVE,
                         toolType,
                         buttonState,
                         ev.getHistoricalEventTime(h),
@@ -404,8 +519,8 @@ class MainActivity : GameActivity() {
 
         safeNativeCall {
             nativeOnStylusSample(
-                ev.getX(pointerIdx),
-                ev.getY(pointerIdx),
+                ev.getX(pointerIdx) - originX,
+                ev.getY(pointerIdx) - originY,
                 ev.getPressure(pointerIdx),
                 ev.getAxisValue(MotionEvent.AXIS_TILT, pointerIdx),
                 ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIdx),

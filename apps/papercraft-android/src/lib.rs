@@ -14,8 +14,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use papercraft_tablet::Sample;
-use papercraft_tablet::android_motion::{AndroidFileEvent, AndroidInsets, AndroidPointerKind};
-use papercraft_ui_egui::stylus::{PenSample, PointerDeviceKind};
+use papercraft_tablet::android_motion::{
+    AndroidFileEvent, AndroidInsets, AndroidPointerKind, AndroidStylusPointEvent,
+};
+use papercraft_ui_egui::stylus::{PenSample, PlatformStylusPointEvent, PointerDeviceKind};
 use papercraft_ui_egui::{AsyncFileEvent, FileDialogKind, PickedOpenFile, SafeAreaInsets};
 
 const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 256 * 1024;
@@ -145,6 +147,30 @@ pub fn map_file_event(ev: AndroidFileEvent) -> AsyncFileEvent {
     }
 }
 
+#[must_use]
+pub fn map_stylus_point_event(ev: AndroidStylusPointEvent) -> PlatformStylusPointEvent {
+    match ev {
+        AndroidStylusPointEvent::HistoricalMove {
+            pointer_id,
+            x_px,
+            y_px,
+            pressure,
+        } => PlatformStylusPointEvent::HistoricalMove {
+            pointer_id,
+            x_px,
+            y_px,
+            pressure,
+        },
+        AndroidStylusPointEvent::MoveCommit { pointer_id } => {
+            PlatformStylusPointEvent::MoveCommit { pointer_id }
+        }
+        AndroidStylusPointEvent::HoverMove { x_px, y_px } => {
+            PlatformStylusPointEvent::HoverMove { x_px, y_px }
+        }
+        AndroidStylusPointEvent::HoverExit => PlatformStylusPointEvent::HoverExit,
+    }
+}
+
 /// Appends a bounded diagnostic line inside `<storage_dir>/logs/android-diagnostics.log`.
 pub fn append_diagnostic_log(storage_dir: Option<&Path>, tag: &str, detail: &str) {
     let Some(dir) = storage_dir else {
@@ -176,8 +202,8 @@ mod android_entry {
 
     use super::{
         android_storage_dir, append_diagnostic_log, is_safe_external_url, map_android_insets,
-        map_file_event, map_pointer_kind, map_tablet_sample, mime_type_for_save_kind,
-        mime_types_for_dialog_kind, sanitize_android_filename,
+        map_file_event, map_pointer_kind, map_stylus_point_event, map_tablet_sample,
+        mime_type_for_save_kind, mime_types_for_dialog_kind, sanitize_android_filename,
     };
 
     fn install_panic_logger(storage_dir: Option<PathBuf>) {
@@ -196,6 +222,12 @@ mod android_entry {
                 papercraft_tablet::android::drain_samples()
                     .into_iter()
                     .map(map_tablet_sample)
+                    .collect()
+            })),
+            stylus_point_events: Some(Box::new(|| {
+                papercraft_tablet::android::drain_point_events()
+                    .into_iter()
+                    .map(map_stylus_point_event)
                     .collect()
             })),
             pen_pointer_id: Some(Box::new(papercraft_tablet::android::pen_pointer_id)),
@@ -293,6 +325,10 @@ mod android_entry {
             "PaperCraft",
             native_options,
             Box::new(|cc| {
+                let repaint_ctx = cc.egui_ctx.clone();
+                papercraft_tablet::android::set_repaint_waker(Box::new(move || {
+                    repaint_ctx.request_repaint();
+                }));
                 let mut ui_app = PaperCraftApp::new(session, hooks);
                 ui_app.init_wgpu(cc.wgpu_render_state.as_ref());
                 Ok(Box::new(ui_app))
@@ -398,5 +434,24 @@ mod tests {
             AsyncFileEvent::Opened(PickedOpenFile::Bytes { ref name, ref bytes })
                 if name == "notes.pdf" && bytes == &[1, 2, 3]
         ));
+
+        assert_eq!(
+            map_stylus_point_event(AndroidStylusPointEvent::HistoricalMove {
+                pointer_id: 9,
+                x_px: 123.5,
+                y_px: 456.25,
+                pressure: 0.75,
+            }),
+            PlatformStylusPointEvent::HistoricalMove {
+                pointer_id: 9,
+                x_px: 123.5,
+                y_px: 456.25,
+                pressure: 0.75,
+            }
+        );
+        assert_eq!(
+            map_stylus_point_event(AndroidStylusPointEvent::HoverExit),
+            PlatformStylusPointEvent::HoverExit
+        );
     }
 }

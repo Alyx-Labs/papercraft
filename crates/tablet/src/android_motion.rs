@@ -11,6 +11,7 @@ pub const TOOL_TYPE_STYLUS: i32 = 2;
 pub const TOOL_TYPE_MOUSE: i32 = 3;
 pub const TOOL_TYPE_ERASER: i32 = 4;
 
+pub const ACTION_HISTORICAL_MOVE: i32 = -2;
 pub const ACTION_DOWN: i32 = 0;
 pub const ACTION_UP: i32 = 1;
 pub const ACTION_MOVE: i32 = 2;
@@ -71,6 +72,26 @@ pub enum AndroidFileEvent {
     Saved { message: String },
     Cancelled,
     Error(String),
+}
+
+/// High-frequency stylus geometry or hover events captured from Android `MotionEvent`
+/// that `winit` does not forward natively (sub-frame historical points and hover moves).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AndroidStylusPointEvent {
+    HistoricalMove {
+        pointer_id: u64,
+        x_px: f32,
+        y_px: f32,
+        pressure: f32,
+    },
+    MoveCommit {
+        pointer_id: u64,
+    },
+    HoverMove {
+        x_px: f32,
+        y_px: f32,
+    },
+    HoverExit,
 }
 
 /// Raw pointer/stylus sample forwarded from Android `MotionEvent`.
@@ -156,6 +177,7 @@ pub fn parse_connected_devices_summary(summary: &str) -> Vec<ConnectedPenDevice>
 #[derive(Debug, Default)]
 pub struct AndroidMotionState {
     samples: VecDeque<Sample>,
+    point_events: VecDeque<AndroidStylusPointEvent>,
     pen_pointer_id: Option<u64>,
     pen_in_proximity: bool,
     pen_end_eraser: Option<bool>,
@@ -168,8 +190,83 @@ pub struct AndroidMotionState {
 }
 
 impl AndroidMotionState {
+    fn push_point_event(&mut self, ev: AndroidStylusPointEvent) {
+        if matches!(ev, AndroidStylusPointEvent::HoverMove { .. })
+            && matches!(
+                self.point_events.back(),
+                Some(AndroidStylusPointEvent::HoverMove { .. })
+            )
+        {
+            if let Some(back) = self.point_events.back_mut() {
+                *back = ev;
+            }
+            return;
+        }
+        if self.point_events.len() >= MAX_SAMPLE_QUEUE {
+            self.point_events.pop_front();
+        }
+        self.point_events.push_back(ev);
+    }
+
+    fn clear_trailing_hover_events(&mut self) {
+        self.point_events.retain(|ev| {
+            !matches!(
+                ev,
+                AndroidStylusPointEvent::HoverMove { .. } | AndroidStylusPointEvent::HoverExit
+            )
+        });
+    }
+
+    fn record_point_event(&mut self, raw: &RawAndroidSample, pointer_id: Option<u64>) {
+        let clean_pressure = if raw.pressure.is_finite() {
+            raw.pressure.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let valid_xy = raw.x_px.is_finite() && raw.y_px.is_finite();
+        match raw.action {
+            ACTION_HISTORICAL_MOVE => {
+                self.clear_trailing_hover_events();
+                if let Some(pid) = pointer_id
+                    && valid_xy
+                {
+                    self.push_point_event(AndroidStylusPointEvent::HistoricalMove {
+                        pointer_id: pid,
+                        x_px: raw.x_px,
+                        y_px: raw.y_px,
+                        pressure: clean_pressure,
+                    });
+                }
+            }
+            ACTION_MOVE => {
+                self.clear_trailing_hover_events();
+                if let Some(pid) = pointer_id {
+                    self.push_point_event(AndroidStylusPointEvent::MoveCommit { pointer_id: pid });
+                }
+            }
+            ACTION_DOWN | ACTION_POINTER_DOWN | ACTION_UP | ACTION_POINTER_UP | ACTION_CANCEL => {
+                self.clear_trailing_hover_events();
+            }
+            ACTION_HOVER_ENTER | ACTION_HOVER_MOVE => {
+                if valid_xy {
+                    self.push_point_event(AndroidStylusPointEvent::HoverMove {
+                        x_px: raw.x_px,
+                        y_px: raw.y_px,
+                    });
+                }
+            }
+            ACTION_HOVER_EXIT => {
+                self.push_point_event(AndroidStylusPointEvent::HoverExit);
+            }
+            _ => {}
+        }
+    }
+
     /// Decodes a raw Android `MotionEvent` sample, updating pen proximity, buttons, and queued telemetry.
-    pub fn push_raw_sample(&mut self, raw: RawAndroidSample) {
+    ///
+    /// Returns `true` when the caller should wake the UI loop (for example on hover updates or
+    /// barrel-button transitions that `winit` does not natively report).
+    pub fn push_raw_sample(&mut self, raw: RawAndroidSample) -> bool {
         let kind = classify_pointer_kind(raw.tool_type);
         let pen_tool = is_stylus_tool(raw.tool_type);
         let action_ending = matches!(
@@ -182,7 +279,7 @@ impl AndroidMotionState {
             if !self.pen_in_proximity && self.pen_pointer_id.is_none() {
                 self.pointer_kind = kind;
             }
-            return;
+            return false;
         }
 
         self.pointer_kind = AndroidPointerKind::Pen;
@@ -190,6 +287,8 @@ impl AndroidMotionState {
         let eraser = raw.tool_type == TOOL_TYPE_ERASER;
         let primary_down = (raw.button_state & BUTTON_STYLUS_PRIMARY) != 0;
         let secondary_down = (raw.button_state & BUTTON_STYLUS_SECONDARY) != 0;
+        let prev_barrel = self.barrel_down;
+        let prev_secondary = self.secondary_barrel_down;
 
         if primary_down && !self.barrel_down {
             self.barrel_press_count = self.barrel_press_count.saturating_add(1);
@@ -218,6 +317,8 @@ impl AndroidMotionState {
                 };
             }
         }
+
+        self.record_point_event(&raw, pointer_id);
 
         let is_hover = matches!(
             raw.action,
@@ -248,10 +349,16 @@ impl AndroidMotionState {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
+
+        is_hover || self.barrel_down != prev_barrel || self.secondary_barrel_down != prev_secondary
     }
 
     pub fn drain_samples(&mut self) -> Vec<Sample> {
         self.samples.drain(..).collect()
+    }
+
+    pub fn drain_point_events(&mut self) -> Vec<AndroidStylusPointEvent> {
+        self.point_events.drain(..).collect()
     }
 
     #[must_use]
@@ -437,5 +544,188 @@ mod tests {
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[0].kind, PenDeviceKind::Integrated);
         assert_eq!(devices[1].kind, PenDeviceKind::External);
+    }
+
+    #[test]
+    fn historical_move_and_hover_events_queue_and_wake_correctly() {
+        let mut state = AndroidMotionState::default();
+
+        // Consecutive hover moves coalesce cleanly and signal UI repaint wake.
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 200.0,
+            pressure: 0.0,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_HOVER_ENTER,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 10,
+        }));
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 120.0,
+            y_px: 210.0,
+            pressure: 0.0,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 14,
+        }));
+        assert_eq!(
+            state.drain_point_events(),
+            vec![AndroidStylusPointEvent::HoverMove {
+                x_px: 120.0,
+                y_px: 210.0,
+            }]
+        );
+
+        // Pre-contact hover in the same frame as DOWN + MOVE is cleared before stroke moves.
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 150.0,
+            y_px: 220.0,
+            pressure: 0.0,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 18,
+        }));
+        assert!(!state.push_raw_sample(RawAndroidSample {
+            x_px: 150.0,
+            y_px: 220.0,
+            pressure: 0.4,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 20,
+        }));
+
+        // Historical sub-frame moves followed by the final ACTION_MOVE emit ordered geometry.
+        assert!(!state.push_raw_sample(RawAndroidSample {
+            x_px: 155.0,
+            y_px: 225.0,
+            pressure: 0.45,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_HISTORICAL_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 22,
+        }));
+        assert!(!state.push_raw_sample(RawAndroidSample {
+            x_px: 160.0,
+            y_px: 230.0,
+            pressure: 0.5,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 24,
+        }));
+        assert_eq!(
+            state.drain_point_events(),
+            vec![
+                AndroidStylusPointEvent::HistoricalMove {
+                    pointer_id: 5,
+                    x_px: 155.0,
+                    y_px: 225.0,
+                    pressure: 0.45,
+                },
+                AndroidStylusPointEvent::MoveCommit { pointer_id: 5 },
+            ]
+        );
+        assert_eq!(state.drain_samples().len(), 6);
+
+        // Post-lift hover + hover exit remain intact, and NaN coordinates are dropped.
+        assert!(!state.push_raw_sample(RawAndroidSample {
+            x_px: 160.0,
+            y_px: 230.0,
+            pressure: 0.0,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_UP,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 28,
+        }));
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: f32::NAN,
+            y_px: 240.0,
+            pressure: 0.0,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 30,
+        }));
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 170.0,
+            y_px: 240.0,
+            pressure: 0.0,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 32,
+        }));
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 170.0,
+            y_px: 240.0,
+            pressure: 0.0,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 5,
+            action: ACTION_HOVER_EXIT,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 36,
+        }));
+        assert_eq!(
+            state.drain_point_events(),
+            vec![
+                AndroidStylusPointEvent::HoverMove {
+                    x_px: 170.0,
+                    y_px: 240.0,
+                },
+                AndroidStylusPointEvent::HoverExit,
+            ]
+        );
+    }
+
+    #[test]
+    fn point_events_queue_stays_bounded() {
+        let mut state = AndroidMotionState::default();
+        for i in 0..(MAX_SAMPLE_QUEUE + 40) {
+            state.push_raw_sample(RawAndroidSample {
+                x_px: i as f32,
+                y_px: 10.0,
+                pressure: 0.5,
+                tilt_rad: 0.0,
+                orientation_rad: 0.0,
+                pointer_id: 3,
+                action: ACTION_HISTORICAL_MOVE,
+                tool_type: TOOL_TYPE_STYLUS,
+                button_state: 0,
+                event_time_ms: i as i64,
+            });
+        }
+        assert_eq!(state.drain_point_events().len(), MAX_SAMPLE_QUEUE);
     }
 }

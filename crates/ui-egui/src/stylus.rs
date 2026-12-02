@@ -42,6 +42,26 @@ pub struct PenContactEvent {
     pub modifiers: egui::Modifiers,
 }
 
+/// High-frequency stylus points or hover transitions supplied by platforms whose
+/// windowing backend drops historical motion samples or hover events (such as Android).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlatformStylusPointEvent {
+    HistoricalMove {
+        pointer_id: u64,
+        x_px: f32,
+        y_px: f32,
+        pressure: f32,
+    },
+    MoveCommit {
+        pointer_id: u64,
+    },
+    HoverMove {
+        x_px: f32,
+        y_px: f32,
+    },
+    HoverExit,
+}
+
 impl Default for PenSample {
     fn default() -> Self {
         Self {
@@ -278,6 +298,8 @@ pub struct Stylus {
     prev_secondary_barrel_down: bool,
     os_pen_id: Option<u64>,
     last_pen_touch_id: Option<egui::TouchId>,
+    last_pen_touch_device_id: Option<egui::TouchDeviceId>,
+    last_injected_pen_pos: Option<(egui::TouchId, egui::Pos2)>,
     last_pen_pos: Option<egui::Pos2>,
     last_pen_activity_s: Option<f64>,
     ignored_touch_ids: Vec<egui::TouchId>,
@@ -946,6 +968,330 @@ impl Stylus {
             }
         }
     }
+
+    /// Injects sub-frame historical stylus moves and stylus hover pointer events ahead
+    /// of `egui`'s frame processing so drawing and hover reticles track full digitizer rate.
+    pub fn apply_platform_stylus_point_events(
+        &mut self,
+        raw_input: &mut egui::RawInput,
+        pixels_per_point: f32,
+        events: &[PlatformStylusPointEvent],
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        let mut batch = parse_platform_stylus_point_events(events, pixels_per_point);
+        if batch.has_historical_moves {
+            self.inject_historical_stylus_moves(raw_input, &mut batch.per_id);
+        }
+        if self.active_pen_touch_ids.is_empty()
+            && let Some(hover) = batch.hover
+        {
+            match hover {
+                PendingHoverAction::Move(pos) => {
+                    raw_input.events.push(egui::Event::PointerMoved(pos));
+                }
+                PendingHoverAction::Exit => {
+                    let already_gone =
+                        matches!(raw_input.events.last(), Some(egui::Event::PointerGone));
+                    if !already_gone {
+                        raw_input.events.push(egui::Event::PointerGone);
+                    }
+                }
+            }
+        }
+    }
+
+    fn inject_historical_stylus_moves(
+        &mut self,
+        raw_input: &mut egui::RawInput,
+        per_id: &mut [(egui::TouchId, VecDeque<BufferedHistoricalMove>)],
+    ) {
+        let mut last_pos_by_id: Vec<(egui::TouchId, egui::Pos2)> = Vec::new();
+        if let Some((prev_id, prev_pos)) = self.last_injected_pen_pos
+            && self.active_pen_touch_ids.contains(&prev_id)
+        {
+            last_pos_by_id.push((prev_id, prev_pos));
+        }
+        let mut ended_ids: Vec<egui::TouchId> = Vec::new();
+        let old = std::mem::take(&mut raw_input.events);
+        let mut out = Vec::with_capacity(old.len().saturating_add(16));
+
+        for ev in old {
+            let egui::Event::Touch {
+                device_id,
+                id,
+                phase,
+                pos,
+                ..
+            } = ev
+            else {
+                out.push(ev);
+                continue;
+            };
+            if self.is_pen_touch(id, None) || queue_for_touch_opt_mut(per_id, id).is_some() {
+                self.last_pen_touch_device_id = Some(device_id);
+            }
+            match phase {
+                egui::TouchPhase::Start => {
+                    set_last_pos(&mut last_pos_by_id, id, pos);
+                }
+                egui::TouchPhase::Move => {
+                    if let Some(q) = queue_for_touch_opt_mut(per_id, id) {
+                        drain_moves_until_commit(
+                            q,
+                            &mut out,
+                            &mut last_pos_by_id,
+                            (device_id, id, Some(pos)),
+                        );
+                    }
+                    set_last_pos(&mut last_pos_by_id, id, pos);
+                }
+                egui::TouchPhase::End => {
+                    if let Some(q) = queue_for_touch_opt_mut(per_id, id) {
+                        drain_remaining_moves(
+                            q,
+                            &mut out,
+                            &mut last_pos_by_id,
+                            (device_id, id, Some(pos)),
+                        );
+                    }
+                    clear_last_pos(&mut last_pos_by_id, id);
+                    ended_ids.push(id);
+                }
+                egui::TouchPhase::Cancel => {
+                    if let Some(q) = queue_for_touch_opt_mut(per_id, id) {
+                        q.clear();
+                    }
+                    clear_last_pos(&mut last_pos_by_id, id);
+                    ended_ids.push(id);
+                }
+            }
+            out.push(ev);
+        }
+
+        let fallback_dev = self
+            .last_pen_touch_device_id
+            .unwrap_or(egui::TouchDeviceId(0));
+        for (id, q) in per_id.iter_mut() {
+            if !ended_ids.contains(id) && self.active_pen_touch_ids.contains(id) {
+                drain_remaining_moves(q, &mut out, &mut last_pos_by_id, (fallback_dev, *id, None));
+            }
+        }
+
+        self.last_injected_pen_pos = last_pos_by_id
+            .into_iter()
+            .rev()
+            .find(|(id, _)| self.active_pen_touch_ids.contains(id));
+        raw_input.events = out;
+    }
+}
+
+const MIN_HISTORICAL_POINT_DIST_SQ: f32 = 0.25 * 0.25;
+
+#[derive(Clone, Copy, Debug)]
+enum BufferedHistoricalMove {
+    Point { pos: egui::Pos2, pressure: f32 },
+    Commit,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PendingHoverAction {
+    Move(egui::Pos2),
+    Exit,
+}
+
+#[derive(Default)]
+struct PlatformStylusPointBatch {
+    per_id: Vec<(egui::TouchId, VecDeque<BufferedHistoricalMove>)>,
+    has_historical_moves: bool,
+    hover: Option<PendingHoverAction>,
+}
+
+fn drain_moves_until_commit(
+    q: &mut VecDeque<BufferedHistoricalMove>,
+    out: &mut Vec<egui::Event>,
+    last_pos_by_id: &mut Vec<(egui::TouchId, egui::Pos2)>,
+    meta: (egui::TouchDeviceId, egui::TouchId, Option<egui::Pos2>),
+) {
+    let (device_id, id, next_anchor) = meta;
+    let mut last_pos = get_last_pos(last_pos_by_id, id);
+    while let Some(front) = q.pop_front() {
+        match front {
+            BufferedHistoricalMove::Commit => break,
+            BufferedHistoricalMove::Point { pos, pressure } => {
+                push_historical_move(
+                    out,
+                    &mut last_pos,
+                    (device_id, id, pos, pressure),
+                    next_anchor,
+                );
+            }
+        }
+    }
+    if let Some(pos) = last_pos {
+        set_last_pos(last_pos_by_id, id, pos);
+    }
+}
+
+fn drain_remaining_moves(
+    q: &mut VecDeque<BufferedHistoricalMove>,
+    out: &mut Vec<egui::Event>,
+    last_pos_by_id: &mut Vec<(egui::TouchId, egui::Pos2)>,
+    meta: (egui::TouchDeviceId, egui::TouchId, Option<egui::Pos2>),
+) {
+    let (device_id, id, next_anchor) = meta;
+    let mut last_pos = get_last_pos(last_pos_by_id, id);
+    while let Some(front) = q.pop_front() {
+        if let BufferedHistoricalMove::Point { pos, pressure } = front {
+            push_historical_move(
+                out,
+                &mut last_pos,
+                (device_id, id, pos, pressure),
+                next_anchor,
+            );
+        }
+    }
+    if let Some(pos) = last_pos {
+        set_last_pos(last_pos_by_id, id, pos);
+    }
+}
+
+fn clean_pixels_per_point(pixels_per_point: f32) -> f32 {
+    if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    }
+}
+
+fn px_to_logical_pos(x_px: f32, y_px: f32, ppp: f32) -> Option<egui::Pos2> {
+    if !x_px.is_finite() || !y_px.is_finite() {
+        return None;
+    }
+    let pos = egui::pos2(x_px / ppp, y_px / ppp);
+    (pos.x.is_finite() && pos.y.is_finite()).then_some(pos)
+}
+
+fn queue_for_touch_mut(
+    per_id: &mut Vec<(egui::TouchId, VecDeque<BufferedHistoricalMove>)>,
+    id: egui::TouchId,
+) -> &mut VecDeque<BufferedHistoricalMove> {
+    if !per_id.iter().any(|(tid, _)| *tid == id) {
+        if per_id.len() >= MAX_IGNORED_TOUCHES {
+            per_id.remove(0);
+        }
+        per_id.push((id, VecDeque::new()));
+    }
+    let idx = per_id
+        .iter()
+        .position(|(tid, _)| *tid == id)
+        .unwrap_or_else(|| per_id.len().saturating_sub(1));
+    &mut per_id[idx].1
+}
+
+fn queue_for_touch_opt_mut(
+    per_id: &mut [(egui::TouchId, VecDeque<BufferedHistoricalMove>)],
+    id: egui::TouchId,
+) -> Option<&mut VecDeque<BufferedHistoricalMove>> {
+    per_id
+        .iter_mut()
+        .find_map(|(tid, q)| (*tid == id).then_some(q))
+}
+
+fn get_last_pos(
+    last_pos_by_id: &[(egui::TouchId, egui::Pos2)],
+    id: egui::TouchId,
+) -> Option<egui::Pos2> {
+    last_pos_by_id
+        .iter()
+        .find_map(|(tid, pos)| (*tid == id).then_some(*pos))
+}
+
+fn set_last_pos(
+    last_pos_by_id: &mut Vec<(egui::TouchId, egui::Pos2)>,
+    id: egui::TouchId,
+    pos: egui::Pos2,
+) {
+    if let Some((_, existing)) = last_pos_by_id.iter_mut().find(|(tid, _)| *tid == id) {
+        *existing = pos;
+    } else if last_pos_by_id.len() < MAX_IGNORED_TOUCHES {
+        last_pos_by_id.push((id, pos));
+    }
+}
+
+fn clear_last_pos(last_pos_by_id: &mut Vec<(egui::TouchId, egui::Pos2)>, id: egui::TouchId) {
+    last_pos_by_id.retain(|(tid, _)| *tid != id);
+}
+
+fn point_distinct(pos: egui::Pos2, prev: Option<egui::Pos2>, next: Option<egui::Pos2>) -> bool {
+    prev.is_none_or(|p| (pos - p).length_sq() >= MIN_HISTORICAL_POINT_DIST_SQ)
+        && next.is_none_or(|n| (pos - n).length_sq() >= MIN_HISTORICAL_POINT_DIST_SQ)
+}
+
+fn push_historical_move(
+    out: &mut Vec<egui::Event>,
+    last_pos: &mut Option<egui::Pos2>,
+    meta: (egui::TouchDeviceId, egui::TouchId, egui::Pos2, f32),
+    next_anchor: Option<egui::Pos2>,
+) {
+    let (device_id, id, pos, pressure) = meta;
+    if point_distinct(pos, *last_pos, next_anchor) {
+        out.push(egui::Event::Touch {
+            device_id,
+            id,
+            phase: egui::TouchPhase::Move,
+            pos,
+            force: Some(pressure),
+        });
+        *last_pos = Some(pos);
+    }
+}
+
+fn parse_platform_stylus_point_events(
+    events: &[PlatformStylusPointEvent],
+    pixels_per_point: f32,
+) -> PlatformStylusPointBatch {
+    let ppp = clean_pixels_per_point(pixels_per_point);
+    let mut batch = PlatformStylusPointBatch::default();
+    for ev in events {
+        match *ev {
+            PlatformStylusPointEvent::HistoricalMove {
+                pointer_id,
+                x_px,
+                y_px,
+                pressure,
+            } => {
+                if let Some(pos) = px_to_logical_pos(x_px, y_px, ppp) {
+                    let clean_p = if pressure.is_finite() {
+                        pressure.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    queue_for_touch_mut(&mut batch.per_id, egui::TouchId(pointer_id)).push_back(
+                        BufferedHistoricalMove::Point {
+                            pos,
+                            pressure: clean_p,
+                        },
+                    );
+                    batch.has_historical_moves = true;
+                }
+            }
+            PlatformStylusPointEvent::MoveCommit { pointer_id } => {
+                queue_for_touch_mut(&mut batch.per_id, egui::TouchId(pointer_id))
+                    .push_back(BufferedHistoricalMove::Commit);
+            }
+            PlatformStylusPointEvent::HoverMove { x_px, y_px } => {
+                if let Some(pos) = px_to_logical_pos(x_px, y_px, ppp) {
+                    batch.hover = Some(PendingHoverAction::Move(pos));
+                }
+            }
+            PlatformStylusPointEvent::HoverExit => {
+                batch.hover = Some(PendingHoverAction::Exit);
+            }
+        }
+    }
+    batch
 }
 
 const MAX_IGNORED_TOUCHES: usize = 32;
@@ -2661,5 +3007,225 @@ mod tests {
 
         stylus.set_pointer_device_kind(PointerDeviceKind::Mouse);
         assert!(!stylus.is_touch_pointer_blocked_for_drawing());
+    }
+
+    #[test]
+    fn platform_historical_moves_interleave_in_order_and_deduplicate() {
+        let mut stylus = Stylus::default();
+        let dev = egui::TouchDeviceId(9);
+        let pen = egui::TouchId(7);
+        let ppp = 2.5_f32;
+
+        // Start a stroke at logical (100, 100) then receive two native Move batches in one frame.
+        let mut raw = egui::RawInput {
+            time: Some(3.0),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: pen,
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(100.0, 100.0),
+                    force: Some(0.3),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: pen,
+                    phase: egui::TouchPhase::Move,
+                    pos: egui::pos2(130.0, 100.0),
+                    force: Some(0.5),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: pen,
+                    phase: egui::TouchPhase::Move,
+                    pos: egui::pos2(160.0, 100.0),
+                    force: Some(0.6),
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw, Some(7), true, true);
+
+        let point_events = vec![
+            // Duplicate of Start (100, 100) should be skipped; 110 and 120 should be inserted before 130.
+            PlatformStylusPointEvent::HistoricalMove {
+                pointer_id: 7,
+                x_px: 100.0 * ppp,
+                y_px: 100.0 * ppp,
+                pressure: 0.31,
+            },
+            PlatformStylusPointEvent::HistoricalMove {
+                pointer_id: 7,
+                x_px: 110.0 * ppp,
+                y_px: 100.0 * ppp,
+                pressure: 0.38,
+            },
+            PlatformStylusPointEvent::HistoricalMove {
+                pointer_id: 7,
+                x_px: 120.0 * ppp,
+                y_px: 100.0 * ppp,
+                pressure: 0.44,
+            },
+            PlatformStylusPointEvent::MoveCommit { pointer_id: 7 },
+            // Between 130 and 160: 145 inserted, near-duplicate of 160 skipped.
+            PlatformStylusPointEvent::HistoricalMove {
+                pointer_id: 7,
+                x_px: 145.0 * ppp,
+                y_px: 100.0 * ppp,
+                pressure: 0.55,
+            },
+            PlatformStylusPointEvent::HistoricalMove {
+                pointer_id: 7,
+                x_px: 160.1 * ppp,
+                y_px: 100.0 * ppp,
+                pressure: 0.60,
+            },
+            PlatformStylusPointEvent::MoveCommit { pointer_id: 7 },
+            // Non-finite inputs must be ignored cleanly.
+            PlatformStylusPointEvent::HistoricalMove {
+                pointer_id: 7,
+                x_px: f32::NAN,
+                y_px: 100.0 * ppp,
+                pressure: 0.5,
+            },
+        ];
+        stylus.apply_platform_stylus_point_events(&mut raw, ppp, &point_events);
+
+        let touch_points: Vec<(
+            egui::TouchPhase,
+            egui::Pos2,
+            Option<f32>,
+            egui::TouchDeviceId,
+        )> = raw
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::Touch {
+                    device_id,
+                    id,
+                    phase,
+                    pos,
+                    force,
+                } if *id == pen => Some((*phase, *pos, *force, *device_id)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(touch_points.len(), 6);
+        assert_eq!(touch_points[0].0, egui::TouchPhase::Start);
+        assert_eq!(touch_points[0].1, egui::pos2(100.0, 100.0));
+        assert_eq!(touch_points[1].0, egui::TouchPhase::Move);
+        assert_eq!(touch_points[1].1, egui::pos2(110.0, 100.0));
+        assert_eq!(touch_points[1].2, Some(0.38));
+        assert_eq!(touch_points[1].3, dev);
+        assert_eq!(touch_points[2].1, egui::pos2(120.0, 100.0));
+        assert_eq!(touch_points[3].1, egui::pos2(130.0, 100.0));
+        assert_eq!(touch_points[4].1, egui::pos2(145.0, 100.0));
+        assert_eq!(touch_points[5].1, egui::pos2(160.0, 100.0));
+
+        // End of stroke discards stray historical moves after End and still stays valid under bad ppp.
+        let mut raw_end = egui::RawInput {
+            time: Some(3.016),
+            events: vec![egui::Event::Touch {
+                device_id: dev,
+                id: pen,
+                phase: egui::TouchPhase::End,
+                pos: egui::pos2(170.0, 100.0),
+                force: Some(0.0),
+            }],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_end, None, true, true);
+        stylus.apply_platform_stylus_point_events(
+            &mut raw_end,
+            0.0,
+            &[PlatformStylusPointEvent::HistoricalMove {
+                pointer_id: 7,
+                x_px: 165.0,
+                y_px: 100.0,
+                pressure: 0.2,
+            }],
+        );
+        let end_touches: Vec<egui::Pos2> = raw_end
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::Touch { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            end_touches,
+            vec![egui::pos2(165.0, 100.0), egui::pos2(170.0, 100.0)]
+        );
+    }
+
+    #[test]
+    fn platform_hover_injects_pointer_moved_when_idle_and_suppresses_during_contact() {
+        let mut stylus = Stylus::default();
+        let dev = egui::TouchDeviceId(4);
+        let pen = egui::TouchId(12);
+
+        // Idle hover injects scaled PointerMoved.
+        let mut raw_idle = egui::RawInput::default();
+        stylus.apply_platform_stylus_point_events(
+            &mut raw_idle,
+            2.0,
+            &[PlatformStylusPointEvent::HoverMove {
+                x_px: 400.0,
+                y_px: 300.0,
+            }],
+        );
+        assert!(matches!(
+            raw_idle.events.as_slice(),
+            [egui::Event::PointerMoved(p)] if *p == egui::pos2(200.0, 150.0)
+        ));
+
+        // While stylus touch contact is active, HoverMove is suppressed.
+        let mut raw_down = egui::RawInput {
+            time: Some(4.0),
+            events: vec![egui::Event::Touch {
+                device_id: dev,
+                id: pen,
+                phase: egui::TouchPhase::Start,
+                pos: egui::pos2(200.0, 150.0),
+                force: Some(0.5),
+            }],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_down, Some(12), true, true);
+        let count_before = raw_down.events.len();
+        stylus.apply_platform_stylus_point_events(
+            &mut raw_down,
+            2.0,
+            &[PlatformStylusPointEvent::HoverMove {
+                x_px: 420.0,
+                y_px: 320.0,
+            }],
+        );
+        assert_eq!(raw_down.events.len(), count_before);
+
+        // Lift pen, then HoverExit appends PointerGone without crashing.
+        let mut raw_up = egui::RawInput {
+            time: Some(4.016),
+            events: vec![egui::Event::Touch {
+                device_id: dev,
+                id: pen,
+                phase: egui::TouchPhase::End,
+                pos: egui::pos2(210.0, 160.0),
+                force: Some(0.0),
+            }],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_up, None, false, true);
+        stylus.apply_platform_stylus_point_events(
+            &mut raw_up,
+            2.0,
+            &[PlatformStylusPointEvent::HoverExit],
+        );
+        assert!(matches!(
+            raw_up.events.last(),
+            Some(egui::Event::PointerGone)
+        ));
     }
 }

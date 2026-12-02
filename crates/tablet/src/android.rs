@@ -14,11 +14,12 @@ use jni::{EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str};
 
 use crate::ConnectedPenDevice;
 use crate::android_motion::{
-    AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind, RawAndroidSample,
-    parse_connected_devices_summary,
+    AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind,
+    AndroidStylusPointEvent, RawAndroidSample, parse_connected_devices_summary,
 };
 
 const MAX_IMPORTED_FILE_BYTES: usize = 128 * 1024 * 1024;
+type RepaintWaker = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct AndroidPlatformState {
@@ -33,9 +34,29 @@ struct AndroidPlatformState {
 static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
 static ACTIVITY_REF: OnceLock<Global<JObject<'static>>> = OnceLock::new();
 static PLATFORM_STATE: OnceLock<Mutex<AndroidPlatformState>> = OnceLock::new();
+static REPAINT_WAKER: OnceLock<Mutex<Option<RepaintWaker>>> = OnceLock::new();
 
 fn state_lock() -> &'static Mutex<AndroidPlatformState> {
     PLATFORM_STATE.get_or_init(|| Mutex::new(AndroidPlatformState::default()))
+}
+
+fn repaint_waker_lock() -> &'static Mutex<Option<RepaintWaker>> {
+    REPAINT_WAKER.get_or_init(|| Mutex::new(None))
+}
+
+/// Registers an asynchronous UI repaint callback invoked when hover or JNI platform events arrive.
+pub fn set_repaint_waker(waker: RepaintWaker) {
+    if let Ok(mut guard) = repaint_waker_lock().lock() {
+        *guard = Some(waker);
+    }
+}
+
+fn request_repaint() {
+    if let Ok(guard) = repaint_waker_lock().lock()
+        && let Some(waker) = guard.as_ref()
+    {
+        waker();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -55,7 +76,7 @@ extern "system" fn native_on_stylus_sample<'local>(
 ) {
     unowned_env
         .with_env(|_env| -> jni::errors::Result<()> {
-            if let Ok(mut guard) = state_lock().lock() {
+            let needs_repaint = state_lock().lock().ok().is_some_and(|mut guard| {
                 guard.motion.push_raw_sample(RawAndroidSample {
                     x_px,
                     y_px,
@@ -67,7 +88,10 @@ extern "system" fn native_on_stylus_sample<'local>(
                     tool_type,
                     button_state,
                     event_time_ms,
-                });
+                })
+            });
+            if needs_repaint {
+                request_repaint();
             }
             Ok(())
         })
@@ -95,6 +119,7 @@ extern "system" fn native_on_insets_changed<'local>(
                 }
                 .sanitized();
             }
+            request_repaint();
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
@@ -109,6 +134,7 @@ extern "system" fn native_on_back_pressed<'local>(
             if let Ok(mut guard) = state_lock().lock() {
                 guard.pending_back_presses = guard.pending_back_presses.saturating_add(1);
             }
+            request_repaint();
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
@@ -123,6 +149,7 @@ extern "system" fn native_on_lifecycle_flush<'local>(
             if let Ok(mut guard) = state_lock().lock() {
                 guard.pending_lifecycle_flush = true;
             }
+            request_repaint();
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
@@ -147,6 +174,7 @@ extern "system" fn native_on_file_opened<'local>(
                         .motion
                         .push_file_event(AndroidFileEvent::Error("Empty file payload.".into()));
                 }
+                request_repaint();
                 return Ok(());
             }
             let bytes = env.convert_byte_array(jbytes)?;
@@ -156,6 +184,7 @@ extern "system" fn native_on_file_opened<'local>(
                         "Selected file exceeds the 128 MiB limit.".into(),
                     ));
                 }
+                request_repaint();
                 return Ok(());
             }
             if let Ok(mut guard) = state_lock().lock() {
@@ -163,6 +192,7 @@ extern "system" fn native_on_file_opened<'local>(
                     .motion
                     .push_file_event(AndroidFileEvent::Opened { name, bytes });
             }
+            request_repaint();
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
@@ -197,6 +227,7 @@ extern "system" fn native_on_file_result<'local>(
             if let Ok(mut guard) = state_lock().lock() {
                 guard.motion.push_file_event(event);
             }
+            request_repaint();
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
@@ -218,6 +249,7 @@ extern "system" fn native_on_stylus_devices_changed<'local>(
                 guard.connected_devices = parse_connected_devices_summary(&summary);
                 guard.devices_dirty = true;
             }
+            request_repaint();
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
@@ -328,6 +360,13 @@ pub fn drain_samples() -> Vec<crate::Sample> {
     state_lock()
         .lock()
         .map(|mut g| g.motion.drain_samples())
+        .unwrap_or_default()
+}
+
+pub fn drain_point_events() -> Vec<AndroidStylusPointEvent> {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.drain_point_events())
         .unwrap_or_default()
 }
 
