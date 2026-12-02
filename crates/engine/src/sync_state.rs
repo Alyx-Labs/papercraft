@@ -397,6 +397,12 @@ impl Session {
         }
     }
 
+    /// Opens a local library root, restoring either an Offline-First cached server account
+    /// (if previously active) or the active local profile.
+    pub fn open_local_library(root_dir: PathBuf) -> Self {
+        Self::open_desktop_library(root_dir)
+    }
+
     /// Opens the desktop library root, restoring either an Offline-First cached server account
     /// (if previously active) or the active local profile.
     pub fn open_desktop_library(root_dir: PathBuf) -> Self {

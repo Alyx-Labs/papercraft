@@ -1,0 +1,402 @@
+//! Android `GameActivity` host library (`cdylib` + cross-platform unit-tested helpers).
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::todo,
+    clippy::unreachable
+)]
+
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use papercraft_tablet::Sample;
+use papercraft_tablet::android_motion::{AndroidFileEvent, AndroidInsets, AndroidPointerKind};
+use papercraft_ui_egui::stylus::{PenSample, PointerDeviceKind};
+use papercraft_ui_egui::{AsyncFileEvent, FileDialogKind, PickedOpenFile, SafeAreaInsets};
+
+const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 256 * 1024;
+
+/// Resolves the app-private local library folder under Android `internal_data_path`.
+#[must_use]
+pub fn android_storage_dir(internal_data_path: Option<&Path>) -> Option<PathBuf> {
+    internal_data_path.map(|base| base.join("library"))
+}
+
+/// Returns comma-separated MIME filters accepted by Android Storage Access Framework `OpenDocument`.
+#[must_use]
+pub fn mime_types_for_dialog_kind(kind: FileDialogKind) -> &'static str {
+    match kind {
+        FileDialogKind::Pdf => "application/pdf",
+        FileDialogKind::Png => "image/png",
+        FileDialogKind::Svg => "image/svg+xml",
+        FileDialogKind::Pcraft | FileDialogKind::Package => "application/octet-stream,*/*",
+    }
+}
+
+/// Returns the canonical MIME type for Android Storage Access Framework `CreateDocument`.
+#[must_use]
+pub fn mime_type_for_save_kind(kind: FileDialogKind) -> &'static str {
+    match kind {
+        FileDialogKind::Pdf => "application/pdf",
+        FileDialogKind::Png => "image/png",
+        FileDialogKind::Svg => "image/svg+xml",
+        FileDialogKind::Pcraft | FileDialogKind::Package => "application/octet-stream",
+    }
+}
+
+/// Sanitizes suggested export filenames and ensures the requested extension is present.
+#[must_use]
+pub fn sanitize_android_filename(name: &str, ext: &str) -> String {
+    let base_raw = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name)
+        .trim();
+    let cleaned: String = base_raw
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let clean_ext = ext.trim().trim_start_matches('.');
+    let stem = if trimmed.is_empty() {
+        "Quick_Notes"
+    } else {
+        trimmed
+    };
+    if clean_ext.is_empty()
+        || stem
+            .to_ascii_lowercase()
+            .ends_with(&format!(".{}", clean_ext.to_ascii_lowercase()))
+    {
+        stem.to_string()
+    } else {
+        format!("{stem}.{clean_ext}")
+    }
+}
+
+/// Validates external URLs before dispatching an Android `ACTION_VIEW` browser Intent.
+#[must_use]
+pub fn is_safe_external_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 2048
+        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        && (trimmed.starts_with("https://")
+            || trimmed.starts_with("http://")
+            || trimmed.starts_with("mailto:"))
+}
+
+#[must_use]
+pub fn map_android_insets(insets: AndroidInsets) -> SafeAreaInsets {
+    SafeAreaInsets {
+        top: insets.top,
+        bottom: insets.bottom,
+        left: insets.left,
+        right: insets.right,
+        ime_bottom: insets.ime_bottom,
+    }
+    .sanitized()
+}
+
+#[must_use]
+pub fn map_pointer_kind(kind: AndroidPointerKind) -> PointerDeviceKind {
+    match kind {
+        AndroidPointerKind::Unknown => PointerDeviceKind::Unknown,
+        AndroidPointerKind::Mouse => PointerDeviceKind::Mouse,
+        AndroidPointerKind::Pen => PointerDeviceKind::Pen,
+        AndroidPointerKind::Touch => PointerDeviceKind::Touch,
+    }
+}
+
+#[must_use]
+pub fn map_tablet_sample(s: Sample) -> PenSample {
+    PenSample {
+        pressure: s.pressure,
+        tilt_x: s.tilt_x,
+        tilt_y: s.tilt_y,
+        rotation: s.rotation,
+        eraser: s.eraser,
+        barrel: s.barrel,
+        barrel_secondary: s.barrel_secondary,
+        time_ms: s.time_ms,
+    }
+}
+
+#[must_use]
+pub fn map_file_event(ev: AndroidFileEvent) -> AsyncFileEvent {
+    match ev {
+        AndroidFileEvent::Opened { name, bytes } => {
+            AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes })
+        }
+        AndroidFileEvent::Saved { message } => AsyncFileEvent::Saved { message },
+        AndroidFileEvent::Cancelled => AsyncFileEvent::Cancelled,
+        AndroidFileEvent::Error(err) => AsyncFileEvent::Error(err),
+    }
+}
+
+/// Appends a bounded diagnostic line inside `<storage_dir>/logs/android-diagnostics.log`.
+pub fn append_diagnostic_log(storage_dir: Option<&Path>, tag: &str, detail: &str) {
+    let Some(dir) = storage_dir else {
+        return;
+    };
+    let logs_dir = dir.join("logs");
+    if fs::create_dir_all(&logs_dir).is_err() {
+        return;
+    }
+    let path = logs_dir.join("android-diagnostics.log");
+    if let Ok(meta) = fs::metadata(&path)
+        && meta.len() >= MAX_DIAGNOSTIC_LOG_BYTES
+    {
+        let _ = fs::remove_file(&path);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "[{tag}] {detail}");
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android_entry {
+    use std::path::PathBuf;
+
+    use papercraft_engine::Session;
+    use papercraft_ui_egui::stylus::ConnectedStylusInfo;
+    use papercraft_ui_egui::{PaperCraftApp, PlatformHooks};
+    use winit::platform::android::activity::AndroidApp;
+
+    use super::{
+        android_storage_dir, append_diagnostic_log, is_safe_external_url, map_android_insets,
+        map_file_event, map_pointer_kind, map_tablet_sample, mime_type_for_save_kind,
+        mime_types_for_dialog_kind, sanitize_android_filename,
+    };
+
+    fn install_panic_logger(storage_dir: Option<PathBuf>) {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let msg = info.to_string();
+            eprintln!("PaperCraft panic: {msg}");
+            append_diagnostic_log(storage_dir.as_deref(), "panic", &msg);
+            prev(info);
+        }));
+    }
+
+    fn build_platform_hooks() -> PlatformHooks {
+        PlatformHooks {
+            tablet_poll: Some(Box::new(|| {
+                papercraft_tablet::android::drain_samples()
+                    .into_iter()
+                    .map(map_tablet_sample)
+                    .collect()
+            })),
+            pen_pointer_id: Some(Box::new(papercraft_tablet::android::pen_pointer_id)),
+            pen_in_proximity: Some(Box::new(papercraft_tablet::android::pen_in_proximity)),
+            pointer_device_kind: Some(Box::new(|| {
+                map_pointer_kind(papercraft_tablet::android::pointer_device_kind())
+            })),
+            pen_end: Some(Box::new(papercraft_tablet::android::pen_end)),
+            barrel_down: Some(Box::new(papercraft_tablet::android::is_barrel_button_down)),
+            secondary_barrel_down: Some(Box::new(
+                papercraft_tablet::android::is_secondary_barrel_button_down,
+            )),
+            barrel_press_count: Some(Box::new(
+                papercraft_tablet::android::take_barrel_press_count,
+            )),
+            secondary_barrel_press_count: Some(Box::new(
+                papercraft_tablet::android::take_secondary_barrel_press_count,
+            )),
+            pen_devices_dirty: Some(Box::new(papercraft_tablet::android::take_pen_devices_dirty)),
+            connected_pen_devices: Some(Box::new(|| {
+                papercraft_tablet::android::connected_pen_devices()
+                    .into_iter()
+                    .map(|d| ConnectedStylusInfo {
+                        name: d.name,
+                        is_external: d.kind == papercraft_tablet::PenDeviceKind::External,
+                    })
+                    .collect()
+            })),
+            safe_insets: Some(Box::new(|| {
+                map_android_insets(papercraft_tablet::android::safe_insets())
+            })),
+            poll_back_pressed: Some(Box::new(papercraft_tablet::android::take_back_pressed)),
+            poll_lifecycle_flush: Some(Box::new(papercraft_tablet::android::take_lifecycle_flush)),
+            prefer_touch_layout: true,
+            pick_open_file: Some(Box::new(|kind| {
+                let mimes = mime_types_for_dialog_kind(kind);
+                let exts = kind.open_extensions().join(",");
+                papercraft_tablet::android::open_document_picker(mimes, &exts);
+                None
+            })),
+            pick_image_file: Some(Box::new(|| {
+                papercraft_tablet::android::open_image_picker();
+                None
+            })),
+            save_bytes_dialog: Some(Box::new(|kind, default_name, bytes| {
+                let mime = mime_type_for_save_kind(kind);
+                let file_name = sanitize_android_filename(default_name, kind.extension());
+                papercraft_tablet::android::save_document_bytes(mime, &file_name, &bytes);
+            })),
+            poll_file_events: Some(Box::new(|| {
+                papercraft_tablet::android::poll_file_events()
+                    .into_iter()
+                    .map(map_file_event)
+                    .collect()
+            })),
+            clipboard_text: Some(Box::new(papercraft_tablet::android::read_clipboard_text)),
+            set_clipboard_text: Some(Box::new(|text| {
+                papercraft_tablet::android::write_clipboard_text(text);
+            })),
+            open_url: Some(Box::new(|url| {
+                let trimmed = url.trim();
+                if is_safe_external_url(trimmed) {
+                    papercraft_tablet::android::open_external_url(trimmed);
+                }
+            })),
+            enable_auto_update_check: false,
+            ..PlatformHooks::default()
+        }
+    }
+
+    /// Native entrypoint invoked by Android `GameActivity` (`android-activity`).
+    // SAFETY: `android-activity`'s GameActivity loader resolves the `android_main(AndroidApp)` symbol by name.
+    #[allow(unsafe_code)]
+    #[unsafe(no_mangle)]
+    pub fn android_main(app: AndroidApp) {
+        let storage_dir = android_storage_dir(app.internal_data_path().as_deref());
+        install_panic_logger(storage_dir.clone());
+
+        if let Err(err) =
+            papercraft_tablet::android::init_bridge(app.vm_as_ptr(), app.activity_as_ptr())
+        {
+            append_diagnostic_log(storage_dir.as_deref(), "jni_init", &err);
+        }
+
+        let session = match storage_dir.clone() {
+            Some(dir) => Session::open_local_library(dir),
+            None => Session::default(),
+        };
+        let hooks = build_platform_hooks();
+        let native_options = eframe::NativeOptions {
+            android_app: Some(app),
+            ..Default::default()
+        };
+        let result = eframe::run_native(
+            "PaperCraft",
+            native_options,
+            Box::new(|cc| {
+                let mut ui_app = PaperCraftApp::new(session, hooks);
+                ui_app.init_wgpu(cc.wgpu_render_state.as_ref());
+                Ok(Box::new(ui_app))
+            }),
+        );
+        if let Err(err) = result {
+            append_diagnostic_log(storage_dir.as_deref(), "eframe_error", &err.to_string());
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android_entry::android_main;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_storage_dir_and_filename_helpers_behave_safely() {
+        assert_eq!(android_storage_dir(None), None);
+        assert_eq!(
+            android_storage_dir(Some(Path::new("/data/user/0/ink.papercraft.app/files"))),
+            Some(PathBuf::from(
+                "/data/user/0/ink.papercraft.app/files/library"
+            ))
+        );
+
+        assert_eq!(
+            sanitize_android_filename("exports/Bio Notes: 1?.pdf", "pdf"),
+            "Bio Notes_ 1_.pdf"
+        );
+        assert_eq!(
+            sanitize_android_filename("../Lecture", "pcraftpkg"),
+            "Lecture.pcraftpkg"
+        );
+        assert_eq!(sanitize_android_filename("   ", "png"), "Quick_Notes.png");
+    }
+
+    #[test]
+    fn mime_insets_and_url_validation_work_across_targets() {
+        assert_eq!(
+            mime_types_for_dialog_kind(FileDialogKind::Pdf),
+            "application/pdf"
+        );
+        assert_eq!(
+            mime_type_for_save_kind(FileDialogKind::Svg),
+            "image/svg+xml"
+        );
+
+        assert!(is_safe_external_url("https://papercraft.ink/docs"));
+        assert!(is_safe_external_url("mailto:support@papercraft.ink"));
+        assert!(!is_safe_external_url("javascript:alert(1)"));
+        assert!(!is_safe_external_url("file:///etc/passwd"));
+        assert!(!is_safe_external_url("https://example.com/a\nb"));
+
+        let mapped = map_android_insets(AndroidInsets {
+            top: 28.0,
+            bottom: f32::NAN,
+            left: -4.0,
+            right: 16.0,
+            ime_bottom: 300.0,
+        });
+        assert_eq!(mapped.top, 28.0);
+        assert_eq!(mapped.left, 0.0);
+        assert_eq!(mapped.right, 16.0);
+        assert_eq!(mapped.ime_bottom, 300.0);
+        assert_eq!(mapped.bottom, 300.0);
+    }
+
+    #[test]
+    fn sample_pointer_and_file_event_conversions_preserve_fields() {
+        let sample = map_tablet_sample(Sample {
+            pressure: 0.72,
+            tilt_x: 15.0,
+            tilt_y: -12.0,
+            rotation: 45.0,
+            eraser: true,
+            barrel: true,
+            barrel_secondary: false,
+            time_ms: Some(987.0),
+            ..Default::default()
+        });
+        assert_eq!(sample.pressure, 0.72);
+        assert!(sample.eraser && sample.barrel);
+
+        assert_eq!(
+            map_pointer_kind(AndroidPointerKind::Pen),
+            PointerDeviceKind::Pen
+        );
+        assert_eq!(
+            map_pointer_kind(AndroidPointerKind::Touch),
+            PointerDeviceKind::Touch
+        );
+
+        let ev = map_file_event(AndroidFileEvent::Opened {
+            name: "notes.pdf".into(),
+            bytes: vec![1, 2, 3],
+        });
+        assert!(matches!(
+            ev,
+            AsyncFileEvent::Opened(PickedOpenFile::Bytes { ref name, ref bytes })
+                if name == "notes.pdf" && bytes == &[1, 2, 3]
+        ));
+    }
+}

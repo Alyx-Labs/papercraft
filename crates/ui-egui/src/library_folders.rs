@@ -1339,18 +1339,18 @@ pub(crate) fn draw_library_nav(
     t: &Tokens,
     mode: NavMode,
 ) {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     let notice = {
         let status = app.updater.status().clone();
         sidebar_update_notice_spec(&status)
     };
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     let notice: Option<SidebarUpdateNoticeSpec> = None;
 
     draw_library_nav_with_notice(app, ui, t, mode, notice.as_ref());
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SidebarUpdateNoticeKind {
     Available,
@@ -1369,7 +1369,7 @@ struct SidebarUpdateNoticeSpec {
     indeterminate: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 fn sidebar_update_notice_spec(
     status: &papercraft_updater::UpdateStatus,
 ) -> Option<SidebarUpdateNoticeSpec> {
@@ -1485,7 +1485,9 @@ fn draw_library_nav_with_notice(
                 .max(60.0);
             scroll.auto_shrink([false, false]).max_height(max_h)
         }
-        NavMode::Popup => scroll.auto_shrink([false, true]).max_height(440.0),
+        NavMode::Popup => scroll.auto_shrink([false, true]).max_height(
+            440.0_f32.min((crate::safe_viewport_rect(app, ui.ctx()).height() - 80.0).max(160.0)),
+        ),
     };
     scroll.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -2010,7 +2012,8 @@ pub(crate) fn draw_browse_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     let label = format!("{}  ▾", scope.title());
     let resp = compact_icon_button(ui, scope.icon(), Some(&label), true, true, t)
         .on_hover_text("Browse folders, favorites, tags, and Trash");
-    let popup_w = SIDEBAR_WIDTH.min((ui.ctx().content_rect().width() - 16.0).max(200.0));
+    let popup_w =
+        SIDEBAR_WIDTH.min((crate::safe_viewport_rect(app, ui.ctx()).width() - 16.0).max(200.0));
     egui::Popup::menu(&resp).width(popup_w).show(|ui| {
         draw_library_nav(app, ui, t, NavMode::Popup);
     });
@@ -2869,7 +2872,7 @@ mod tests {
         assert!(editor_ver.is_none(), "Editor must omit Home version footer");
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     #[test]
     fn home_sidebar_update_notice_renders_above_footer_and_opens_modal() {
         use papercraft_updater::{

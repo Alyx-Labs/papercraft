@@ -180,10 +180,14 @@ pub(crate) fn show_illustrated_modal(
 ) -> (ModalMetrics, Option<IllustratedModalAction>) {
     app.install_rich_fonts_if_needed(ui.ctx());
     let ctx = ui.ctx().clone();
-    let viewport = ctx.content_rect();
-    let dialog_width = PREFERRED_WIDTH
-        .min((viewport.width() - 32.0).max(300.0))
-        .floor_ui();
+    let full_viewport = ctx.content_rect();
+    let viewport = crate::safe_viewport_rect(app, &ctx);
+    let max_dialog_w = if viewport.width() >= 332.0 {
+        (viewport.width() - 32.0).max(300.0)
+    } else {
+        (viewport.width() - 16.0).clamp(240.0, viewport.width())
+    };
+    let dialog_width = PREFERRED_WIDTH.min(max_dialog_w).floor_ui();
     let is_dark_theme = app.session.prefs.theme == papercraft_doc::UiTheme::Dark;
 
     let backdrop_id = ui.make_persistent_id("papercraft_modal_backdrop");
@@ -191,14 +195,14 @@ pub(crate) fn show_illustrated_modal(
 
     let _backdrop_resp = egui::Area::new(backdrop_id)
         .order(egui::Order::Middle)
-        .fixed_pos(viewport.min)
+        .fixed_pos(full_viewport.min)
         .fade_in(false)
         .interactable(interactive)
         .show(&ctx, |ui| {
-            let (_rect, resp) = ui.allocate_exact_size(viewport.size(), Sense::click());
+            let (_rect, resp) = ui.allocate_exact_size(full_viewport.size(), Sense::click());
             let backdrop_alpha = if is_dark_theme { 155 } else { 96 };
             ui.painter().rect_filled(
-                viewport,
+                full_viewport,
                 0.0,
                 Color32::from_black_alpha(backdrop_alpha).gamma_multiply(backdrop_eased),
             );
@@ -216,17 +220,18 @@ pub(crate) fn show_illustrated_modal(
         0.0,
         ((1.0 - eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
     );
+    let safe_shift = viewport.center() - full_viewport.center();
 
     let modal_resp = egui::Area::new(modal_id)
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, settle_offset)
+        .anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
         .default_size(egui::vec2(
             dialog_width,
             540.0_f32
                 .min((viewport.height() - 32.0).max(260.0))
                 .floor_ui(),
         ))
-        .constrain(true)
+        .constrain_to(viewport)
         .fade_in(false)
         .interactable(interactive)
         .show(&ctx, |ui| {
@@ -239,18 +244,29 @@ pub(crate) fn show_illustrated_modal(
                     ui.set_max_width(dialog_width);
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                    let (close_clicked, x_rect) =
-                        draw_top_header(ui, spec, dialog_width, viewport.height());
-                    close_btn_rect = x_rect;
-                    if close_clicked {
-                        action = Some(IllustratedModalAction::Close);
-                    }
+                    let mut draw_card = |ui: &mut egui::Ui| {
+                        let (close_clicked, x_rect) =
+                            draw_top_header(ui, spec, dialog_width, viewport.height());
+                        close_btn_rect = x_rect;
+                        if close_clicked {
+                            action = Some(IllustratedModalAction::Close);
+                        }
 
-                    let (cta_clicked, b_rect, f_rect) = draw_bottom_section(ui, spec, dialog_width);
-                    body_rect = b_rect;
-                    footer_rect = f_rect;
-                    if cta_clicked {
-                        action = Some(IllustratedModalAction::Cta);
+                        let (cta_clicked, b_rect, f_rect) =
+                            draw_bottom_section(ui, spec, dialog_width);
+                        body_rect = b_rect;
+                        footer_rect = f_rect;
+                        if cta_clicked {
+                            action = Some(IllustratedModalAction::Cta);
+                        }
+                    };
+                    if viewport.height() < 560.0 {
+                        egui::ScrollArea::vertical()
+                            .max_height((viewport.height() - 24.0).max(200.0))
+                            .auto_shrink([false, true])
+                            .show(ui, draw_card);
+                    } else {
+                        draw_card(ui);
                     }
                 });
         });

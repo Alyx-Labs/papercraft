@@ -1,0 +1,35 @@
+[package]
+name = "papercraft-android"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+description = "Android native entry point and platform bridge for PaperCraft"
+
+[lib]
+name = "papercraft_android"
+crate-type = ["cdylib", "rlib"]
+
+# Only the GameActivity `#[unsafe(no_mangle)]` entry point uses localized `#[allow(unsafe_code)]`;
+# all helper modules and unit tests stay 100% safe Rust.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+[dependencies]
+papercraft-doc.workspace = true
+papercraft-engine.workspace = true
+papercraft-tablet.workspace = true
+papercraft-ui-egui.workspace = true
+log.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { workspace = true, features = ["android-game-activity"] }
+winit = { workspace = true, features = ["android-game-activity"] }

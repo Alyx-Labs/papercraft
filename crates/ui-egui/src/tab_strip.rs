@@ -515,6 +515,7 @@ struct NotebookTabDraw<'a> {
     tab: &'a OpenTab,
     rect: Rect,
     active: bool,
+    touch_ergonomics: bool,
     title: &'a str,
     cover: papercraft_doc::NotebookCover,
     toolbar_pos: ToolbarPosition,
@@ -612,8 +613,13 @@ fn draw_notebook_tab(
         ),
         Vec2::splat(TAB_CLOSE_SIZE),
     );
+    let close_hit_rect = if spec.touch_ergonomics && active {
+        close_rect.expand(6.0).intersect(rect)
+    } else {
+        close_rect
+    };
     let close_resp = allow_close.then(|| {
-        ui.interact(close_rect, tab_id.with("close"), Sense::click())
+        ui.interact(close_hit_rect, tab_id.with("close"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Close tab")
     });
@@ -714,8 +720,13 @@ fn draw_vertical_notebook_tab(
         pos2(rect.right() - 8.5, rect.top() + 8.5),
         Vec2::splat(VERT_CLOSE_SIZE),
     );
+    let close_hit_rect = if spec.touch_ergonomics {
+        close_rect.expand(6.0).intersect(rect)
+    } else {
+        close_rect
+    };
     let close_resp = ui
-        .interact(close_rect, tab_id.with("close"), Sense::click())
+        .interact(close_hit_rect, tab_id.with("close"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Close tab");
 
@@ -960,6 +971,7 @@ fn draw_strip(
                     tab,
                     rect,
                     active,
+                    touch_ergonomics: app.view.touch_ergonomics_active,
                     title,
                     cover,
                     toolbar_pos,
@@ -1069,6 +1081,7 @@ fn draw_vertical_strip(
                     tab,
                     rect,
                     active,
+                    touch_ergonomics: app.view.touch_ergonomics_active,
                     title,
                     cover,
                     toolbar_pos,

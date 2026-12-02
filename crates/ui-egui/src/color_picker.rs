@@ -304,7 +304,7 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 
     let ctx = ui.ctx().clone();
     let t = Tokens::for_prefs(&app.session.prefs);
-    let viewport = ctx.content_rect();
+    let viewport = crate::safe_viewport_rect(app, &ctx);
     let just_opened = app.view.color_picker.opened_this_frame;
     app.view.color_picker.opened_this_frame = false;
 
@@ -323,15 +323,19 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         return;
     }
 
-    let est_height = match &app.view.color_picker.mode {
+    let est_height: f32 = match &app.view.color_picker.mode {
         ColorPopoverMode::Wildcard => 298.0,
         ColorPopoverMode::EditSwatch { .. } => 343.0,
         ColorPopoverMode::Palettes => 380.0,
         ColorPopoverMode::PaletteEditor { .. } => 478.0,
     };
-    let anchor = app.view.color_picker.anchor_rect;
     let margin = 12_i8;
-    let total_w = POPOVER_WIDTH + f32::from(margin) * 2.0;
+    let margin_f = f32::from(margin);
+    let pop_w = POPOVER_WIDTH.min((viewport.width() - 16.0 - margin_f * 2.0).max(200.0));
+    let total_w = pop_w + margin_f * 2.0;
+    let max_inner_h = (viewport.height() - 24.0 - margin_f * 2.0).max(160.0);
+    let clamped_est_h = est_height.min(max_inner_h + margin_f * 2.0);
+    let anchor = app.view.color_picker.anchor_rect;
     let dock_rect = app.view.color_dock.last_rect;
     let from_color_dock = dock_rect.is_positive()
         && anchor != Rect::NOTHING
@@ -362,7 +366,7 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         } else {
             viewport.center().x - total_w * 0.5
         };
-        (x, anchor.center().y - est_height * 0.5)
+        (x, anchor.center().y - clamped_est_h * 0.5)
     } else {
         (anchor.left(), anchor.bottom() + 6.0)
     };
@@ -372,7 +376,7 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     );
     let clamped_y = desired_y.clamp(
         viewport.top() + 8.0,
-        (viewport.bottom() - est_height - 16.0).max(viewport.top() + 8.0),
+        (viewport.bottom() - clamped_est_h - 16.0).max(viewport.top() + 8.0),
     );
 
     let area_id = ui.make_persistent_id("papercraft_color_picker_popover");
@@ -390,8 +394,15 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         .constrain_to(viewport.shrink(6.0))
         .show(&ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.set_width(POPOVER_WIDTH);
-                render_popover_contents(app, ui, &t);
+                ui.set_width(pop_w);
+                if est_height > max_inner_h {
+                    egui::ScrollArea::vertical()
+                        .max_height(max_inner_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| render_popover_contents(app, ui, &t));
+                } else {
+                    render_popover_contents(app, ui, &t);
+                }
             });
         });
 

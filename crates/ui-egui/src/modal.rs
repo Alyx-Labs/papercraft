@@ -803,22 +803,22 @@ fn show_inner_with_motion(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 fn render_app_update_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     crate::update_modal::render_body(app, ui, t)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn render_app_update_body(_app: &mut PaperCraftApp, _ui: &mut egui::Ui, _t: &Tokens) -> bool {
     true
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 fn render_app_update_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     crate::update_modal::render_footer(app, ui, t)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn render_app_update_footer(_app: &mut PaperCraftApp, _ui: &mut egui::Ui, _t: &Tokens) -> bool {
     true
 }
@@ -909,14 +909,17 @@ fn show_dialog(
     let current_step = active_step_index(app, active);
     let ctx = ui.ctx().clone();
     let t = Tokens::for_prefs(&app.session.prefs);
-    let viewport = ctx.content_rect();
+    let full_viewport = ctx.content_rect();
+    let viewport = crate::safe_viewport_rect(app, &ctx);
     let margin = 18_i8;
     let margin_f = f32::from(margin);
-    let dialog_width = spec
-        .width
-        .min((viewport.width() - 32.0).max(320.0))
-        .floor_ui();
-    let inner_w = (dialog_width - margin_f * 2.0 - 2.0).max(260.0).floor_ui();
+    let max_dialog_w = if viewport.width() >= 352.0 {
+        (viewport.width() - 32.0).max(320.0)
+    } else {
+        (viewport.width() - 16.0).clamp(240.0, viewport.width())
+    };
+    let dialog_width = spec.width.min(max_dialog_w).floor_ui();
+    let inner_w = (dialog_width - margin_f * 2.0 - 2.0).max(200.0).floor_ui();
     let chrome_reserve = if steps.is_some() { 268.0 } else { 240.0 };
     let max_body_height = (viewport.height() - chrome_reserve).max(160.0).floor_ui();
 
@@ -925,14 +928,14 @@ fn show_dialog(
 
     let backdrop_resp = egui::Area::new(backdrop_id)
         .order(egui::Order::Middle)
-        .fixed_pos(viewport.min)
+        .fixed_pos(full_viewport.min)
         .fade_in(false)
         .interactable(motion.interactive)
         .show(&ctx, |ui| {
-            let (_rect, resp) = ui.allocate_exact_size(viewport.size(), egui::Sense::click());
+            let (_rect, resp) = ui.allocate_exact_size(full_viewport.size(), egui::Sense::click());
             let backdrop_alpha = if t.is_dark { 145 } else { 92 };
             ui.painter().rect_filled(
-                viewport,
+                full_viewport,
                 0.0,
                 Color32::from_black_alpha(backdrop_alpha).gamma_multiply(motion.backdrop_eased),
             );
@@ -957,6 +960,7 @@ fn show_dialog(
         0.0,
         ((1.0 - motion.eased) * crate::motion::MODAL_SETTLE_OFFSET_Y).round_ui(),
     );
+    let safe_shift = viewport.center() - full_viewport.center();
     let allow_close = active != ActiveModal::FirstAccessNickname
         && !(active == ActiveModal::SelectLocalAccount && !is_account_picker_dismissible(app))
         && !(active == ActiveModal::ConvertLocalAccount && app.view.account.convert_busy)
@@ -964,12 +968,12 @@ fn show_dialog(
 
     let modal_resp = egui::Area::new(modal_id)
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, settle_offset)
+        .anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
         .default_size(egui::vec2(
             dialog_width,
             (viewport.height() - 48.0).max(260.0).floor_ui(),
         ))
-        .constrain(true)
+        .constrain_to(viewport)
         .fade_in(false)
         .interactable(motion.interactive)
         .show(&ctx, |ui| {

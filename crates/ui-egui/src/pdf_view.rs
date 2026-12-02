@@ -42,13 +42,23 @@ pub struct WebPdfWorkerHooks {
     pub poll_results: Box<dyn FnMut() -> Vec<WebPdfRenderResult>>,
 }
 
+#[cfg(target_os = "android")]
+const MAX_CANVAS_TEXTURES: usize = 8;
+#[cfg(not(target_os = "android"))]
 const MAX_CANVAS_TEXTURES: usize = 24;
+#[cfg(target_os = "android")]
+const MAX_THUMB_TEXTURES: usize = 48;
+#[cfg(not(target_os = "android"))]
 const MAX_THUMB_TEXTURES: usize = 128;
 const MAX_FAILED_KEYS: usize = 512;
 const THUMB_MAX_DIM: u32 = 300;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "android")]
+const MAX_PENDING_CANVAS_JOBS: usize = 4;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 const MAX_PENDING_CANVAS_JOBS: usize = 8;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "android")]
+const MAX_PENDING_THUMB_JOBS: usize = 12;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 const MAX_PENDING_THUMB_JOBS: usize = 32;
 #[cfg(not(target_arch = "wasm32"))]
 const PDF_SESSION_IDLE_KEEPALIVE: Duration = Duration::from_millis(1500);

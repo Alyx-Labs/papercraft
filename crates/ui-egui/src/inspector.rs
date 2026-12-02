@@ -516,7 +516,7 @@ fn paint_infinite_slider_readout(
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
     let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.0), t.text);
     let pill_size = galley.size() + Vec2::new(12.0, 6.0);
-    let screen = ctx.content_rect().shrink(4.0);
+    let screen = crate::context_safe_viewport(ctx).shrink(4.0);
     let left = (thumb_center.x - pill_size.x * 0.5).clamp(
         screen.left(),
         (screen.right() - pill_size.x).max(screen.left()),
@@ -1139,7 +1139,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     use papercraft_updater::{UpdateStatus, format_bytes};
 
@@ -1374,7 +1374,11 @@ fn draw_system_info_row(
 }
 
 fn system_platform_label() -> String {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "android")]
+    {
+        "Android".to_string()
+    }
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     {
         papercraft_updater::current_platform_label()
     }
@@ -1646,7 +1650,7 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
 }
 
 pub(crate) const fn system_tab_tooltip() -> &'static str {
-    if cfg!(target_arch = "wasm32") {
+    if cfg!(any(target_arch = "wasm32", target_os = "android")) {
         "System info and workspace diagnostics"
     } else {
         "System info and app updates"
@@ -1724,7 +1728,7 @@ pub(crate) fn draw_appearance_tab_contents(app: &mut PaperCraftApp, ui: &mut egu
 
 pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     draw_system_info_card(app, ui, t);
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     {
         ui.add_space(8.0);
         draw_app_updates_card(app, ui, t);
@@ -1883,7 +1887,7 @@ pub(crate) fn show_with_outer_w(
 }
 
 pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> Rect {
-    show_with_outer_w(app, ui, ui.ctx().content_rect().width())
+    show_with_outer_w(app, ui, crate::safe_viewport_rect(app, ui.ctx()).width())
 }
 
 fn show_inner_with_outer_w(
@@ -2190,7 +2194,7 @@ mod auto_contrast_ui_tests {
         let shapes_sys = click_at(&ctx, &mut app, system_tab.center(), &mut time_s);
         assert_eq!(app.view.settings_tab, SettingsTab::System);
         assert!(find_text_rect_in_shapes(&shapes_sys, "System Info").is_some());
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
         assert!(find_text_rect_in_shapes(&shapes_sys, "App Updates").is_some());
 
         let pen_tab = find_text_rect_in_shapes(&shapes_sys, "Pen")
@@ -2456,7 +2460,7 @@ mod tests {
         assert!(sys_texts.contains("Workspace"));
         assert!(sys_texts.contains("Notebooks"));
         assert!(sys_texts.contains("Storage"));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
         {
             assert!(sys_texts.contains("App Updates"));
             assert!(sys_texts.contains("Check for updates automatically on startup"));
@@ -2580,7 +2584,7 @@ mod tests {
         assert!(!app_texts.contains("Keyboard & Canvas Shortcuts"));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     #[test]
     fn app_updates_switch_persists_auto_check_preference() {
         let ctx = egui::Context::default();
@@ -2967,7 +2971,7 @@ mod tests {
         assert!(app.session.prefs.scribble_to_erase_enabled);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     #[test]
     fn desktop_shortcut_switch_renders_on_system_tab_and_invokes_hook() {
         use std::sync::{Arc, Mutex};
@@ -3213,7 +3217,7 @@ mod tests {
         let _ = render_once(&ctx, &mut app, 0.32);
         let home_system_texts = render_once(&ctx, &mut app, 0.35);
         assert!(home_system_texts.contains("System Info"));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
         assert!(home_system_texts.contains("App Updates"));
 
         // Inside a notebook (Editor), right drawer shows Settings and never Profile & Settings.

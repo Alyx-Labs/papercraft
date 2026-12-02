@@ -18,7 +18,16 @@ use crate::{AppScreen, PaperCraftApp, SelectedObject};
 const POPUP_INNER_PAD_X: f32 = 8.0;
 const POPUP_INNER_PAD_Y: f32 = 5.0;
 const POPUP_BTN_SIZE: f32 = 30.0;
+const POPUP_BTN_SIZE_TOUCH: f32 = 36.0;
 const POPUP_ITEM_GAP: f32 = 4.0;
+
+fn popup_btn_size(app: &PaperCraftApp) -> f32 {
+    if app.view.touch_ergonomics_active {
+        POPUP_BTN_SIZE_TOUCH
+    } else {
+        POPUP_BTN_SIZE
+    }
+}
 const POPUP_DIVIDER_W: f32 = 5.0;
 const POPUP_DIVIDER_H: f32 = 18.0;
 const POPUP_CORNER_RADIUS: u8 = 18;
@@ -279,8 +288,8 @@ fn rect_is_finite(r: Rect) -> bool {
     r.min.x.is_finite() && r.min.y.is_finite() && r.max.x.is_finite() && r.max.y.is_finite()
 }
 
-/// Computes the exact logical popup pill size for `spec`.
-pub(crate) fn compute_popup_size(spec: &SelectionPopupSpec) -> Vec2 {
+/// Computes the exact logical popup pill size for `spec` and `btn_size`.
+pub(crate) fn compute_popup_size_for_btn(spec: &SelectionPopupSpec, btn_size: f32) -> Vec2 {
     let group_count = spec.primary_groups.iter().filter(|g| !g.is_empty()).count();
     let btn_count: usize = spec.primary_groups.iter().map(Vec::len).sum::<usize>()
         + usize::from(!spec.overflow_items.is_empty());
@@ -289,11 +298,11 @@ pub(crate) fn compute_popup_size(spec: &SelectionPopupSpec) -> Vec2 {
     }
     let divider_count = group_count.saturating_sub(1);
     let item_count = btn_count + divider_count;
-    let inner_w = btn_count as f32 * POPUP_BTN_SIZE
+    let inner_w = btn_count as f32 * btn_size
         + divider_count as f32 * POPUP_DIVIDER_W
         + item_count.saturating_sub(1) as f32 * POPUP_ITEM_GAP;
     let w = (inner_w + POPUP_INNER_PAD_X * 2.0).round_ui();
-    let h = (POPUP_BTN_SIZE + POPUP_INNER_PAD_Y * 2.0).round_ui();
+    let h = (btn_size + POPUP_INNER_PAD_Y * 2.0).round_ui();
     Vec2::new(w, h)
 }
 
@@ -475,7 +484,8 @@ pub(crate) fn show(
     }
 
     let spec = build_selection_popup_spec(&sel_ctx);
-    let popup_size = compute_popup_size(&spec);
+    let btn_size = popup_btn_size(app);
+    let popup_size = compute_popup_size_for_btn(&spec, btn_size);
     if popup_size.x <= 0.0 || popup_size.y <= 0.0 {
         clear_ephemeral(&mut app.view.selection_popup);
         return;
@@ -499,7 +509,7 @@ pub(crate) fn show(
     let render_pos = pos2(base_pos.x, (base_pos.y + settle_y).round_ui());
 
     let t = Tokens::for_prefs(&app.session.prefs);
-    let viewport = ctx.content_rect();
+    let viewport = crate::safe_viewport_rect(app, &ctx);
     let shadow = egui::Shadow {
         offset: [0, 5],
         blur: 16,
@@ -532,7 +542,7 @@ pub(crate) fn show(
                 .show(ui, |ui| {
                     ui.add_enabled_ui(should_show, |ui| {
                         ui.horizontal(|ui| {
-                            ui.set_height(POPUP_BTN_SIZE);
+                            ui.set_height(btn_size);
                             ui.spacing_mut().item_spacing = Vec2::new(POPUP_ITEM_GAP, 0.0);
 
                             let mut first_group = true;
@@ -541,11 +551,11 @@ pub(crate) fn show(
                                     continue;
                                 }
                                 if !first_group {
-                                    draw_popup_divider(ui, &t);
+                                    draw_popup_divider(ui, btn_size, &t);
                                 }
                                 first_group = false;
                                 for item in group {
-                                    if draw_popup_icon_button(ui, item, &t).clicked() {
+                                    if draw_popup_icon_button(ui, item, btn_size, &t).clicked() {
                                         triggered_action = Some(item.action);
                                     }
                                 }
@@ -555,6 +565,7 @@ pub(crate) fn show(
                                 let resp = draw_overflow_trigger_button(
                                     ui,
                                     app.view.selection_popup.overflow_open,
+                                    btn_size,
                                     &t,
                                 );
                                 more_btn_rect = resp.rect;
@@ -615,6 +626,7 @@ pub(crate) fn primary_button_center_for_app(
     let rect = app.view.selection_popup.last_rect?;
     let sel_ctx = SelectionContext::from_app(app)?;
     let spec = build_selection_popup_spec(&sel_ctx);
+    let btn_size = popup_btn_size(app);
     let mut x = rect.left() + POPUP_INNER_PAD_X;
     let cy = rect.center().y;
     let mut first_group = true;
@@ -628,17 +640,16 @@ pub(crate) fn primary_button_center_for_app(
         first_group = false;
         for item in group {
             if item.action == action {
-                return Some(pos2(x + POPUP_BTN_SIZE * 0.5, cy));
+                return Some(pos2(x + btn_size * 0.5, cy));
             }
-            x += POPUP_BTN_SIZE + POPUP_ITEM_GAP;
+            x += btn_size + POPUP_ITEM_GAP;
         }
     }
     None
 }
 
-fn draw_popup_divider(ui: &mut egui::Ui, t: &Tokens) {
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(POPUP_DIVIDER_W, POPUP_BTN_SIZE), Sense::hover());
+fn draw_popup_divider(ui: &mut egui::Ui, btn_size: f32, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(POPUP_DIVIDER_W, btn_size), Sense::hover());
     if ui.is_rect_visible(rect) {
         let x = rect.center().x.round_ui();
         let top = (rect.center().y - POPUP_DIVIDER_H * 0.5).round_ui();
@@ -653,9 +664,10 @@ fn draw_popup_divider(ui: &mut egui::Ui, t: &Tokens) {
 fn draw_popup_icon_button(
     ui: &mut egui::Ui,
     item: &SelectionPopupItem,
+    btn_size: f32,
     t: &Tokens,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(POPUP_BTN_SIZE), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(btn_size), Sense::click());
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(item.tooltip);
@@ -680,8 +692,13 @@ fn draw_popup_icon_button(
     resp
 }
 
-fn draw_overflow_trigger_button(ui: &mut egui::Ui, active: bool, t: &Tokens) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(POPUP_BTN_SIZE), Sense::click());
+fn draw_overflow_trigger_button(
+    ui: &mut egui::Ui,
+    active: bool,
+    btn_size: f32,
+    t: &Tokens,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(btn_size), Sense::click());
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("More selection actions");
@@ -929,7 +946,7 @@ mod tests {
             .last_rect
             .expect("selection popup rect should be recorded");
         pos2(
-            rect.right() - POPUP_INNER_PAD_X - POPUP_BTN_SIZE * 0.5,
+            rect.right() - POPUP_INNER_PAD_X - popup_btn_size(app) * 0.5,
             rect.center().y,
         )
     }

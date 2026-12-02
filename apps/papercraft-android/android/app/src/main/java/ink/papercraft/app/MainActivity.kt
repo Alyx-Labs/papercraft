@@ -1,0 +1,448 @@
+package ink.papercraft.app
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.hardware.input.InputManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.InputDevice
+import android.view.MotionEvent
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.androidgamesdk.GameActivity
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
+
+class MainActivity : GameActivity() {
+
+    companion object {
+        private const val MAX_READ_BYTES = 128 * 1024 * 1024
+
+        init {
+            System.loadLibrary("papercraft_android")
+        }
+    }
+
+    @Volatile
+    private var rustBridgeReady: Boolean = false
+
+    @Volatile
+    private var pendingSaveBytes: ByteArray? = null
+
+    private var lastInsetsDp: FloatArray = floatArrayOf(0f, 0f, 0f, 0f, 0f)
+    private var pendingDocumentExtensions: Set<String> = emptySet()
+
+    private lateinit var openDocLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var pickImageLauncher: ActivityResultLauncher<PickVisualMediaRequest>
+    private lateinit var createDocLauncher: ActivityResultLauncher<String>
+
+    private val inputListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = dispatchStylusDeviceInventory()
+        override fun onInputDeviceRemoved(deviceId: Int) = dispatchStylusDeviceInventory()
+        override fun onInputDeviceChanged(deviceId: Int) = dispatchStylusDeviceInventory()
+    }
+
+    private external fun nativeOnStylusSample(
+        xPx: Float,
+        yPx: Float,
+        pressure: Float,
+        tiltRad: Float,
+        orientationRad: Float,
+        pointerId: Int,
+        action: Int,
+        toolType: Int,
+        buttonState: Int,
+        eventTimeMs: Long,
+    )
+
+    private external fun nativeOnInsetsChanged(
+        top: Float,
+        bottom: Float,
+        left: Float,
+        right: Float,
+        imeBottom: Float,
+    )
+
+    private external fun nativeOnBackPressed()
+
+    private external fun nativeOnLifecycleFlush()
+
+    private external fun nativeOnFileOpened(name: String, bytes: ByteArray)
+
+    private external fun nativeOnFileResult(cancelled: Boolean, message: String)
+
+    private external fun nativeOnStylusDevicesChanged(summaryCsv: String)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        registerActivityResultLaunchers()
+        super.onCreate(savedInstanceState)
+
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, windowInsets ->
+            val sysBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val density = max(resources.displayMetrics.density, 1.0f)
+            val topDp = sysBars.top / density
+            val bottomDp = max(sysBars.bottom, ime.bottom) / density
+            val leftDp = sysBars.left / density
+            val rightDp = sysBars.right / density
+            val imeDp = ime.bottom / density
+            lastInsetsDp = floatArrayOf(topDp, bottomDp, leftDp, rightDp, imeDp)
+            if (rustBridgeReady) {
+                safeNativeCall {
+                    nativeOnInsetsChanged(topDp, bottomDp, leftDp, rightDp, imeDp)
+                }
+            }
+            windowInsets
+        }
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (rustBridgeReady) {
+                        safeNativeCall { nativeOnBackPressed() }
+                    }
+                }
+            },
+        )
+
+        val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
+        im?.registerInputDeviceListener(inputListener, null)
+    }
+
+    override fun onDestroy() {
+        val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
+        im?.unregisterInputDeviceListener(inputListener)
+        pendingSaveBytes = null
+        super.onDestroy()
+    }
+
+    override fun onPause() {
+        if (rustBridgeReady) {
+            safeNativeCall { nativeOnLifecycleFlush() }
+        }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (rustBridgeReady) {
+            safeNativeCall { nativeOnLifecycleFlush() }
+        }
+        super.onStop()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (rustBridgeReady) {
+            forwardMotionEvent(ev)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (rustBridgeReady) {
+            forwardMotionEvent(ev)
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    fun onRustBridgeReady() {
+        rustBridgeReady = true
+        runOnUiThread {
+            val ins = lastInsetsDp
+            safeNativeCall {
+                nativeOnInsetsChanged(ins[0], ins[1], ins[2], ins[3], ins[4])
+            }
+            dispatchStylusDeviceInventory()
+            ViewCompat.requestApplyInsets(window.decorView)
+        }
+    }
+
+    fun openDocumentPicker(mimeTypesCsv: String, extensionsCsv: String) {
+        val mimes = mimeTypesCsv
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toTypedArray()
+            .ifEmpty { arrayOf("*/*") }
+        pendingDocumentExtensions = extensionsCsv
+            .split(',')
+            .map { it.trim().lowercase().removePrefix(".") }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        runOnUiThread {
+            try {
+                openDocLauncher.launch(mimes)
+            } catch (t: Throwable) {
+                if (rustBridgeReady) {
+                    safeNativeCall {
+                        nativeOnFileResult(false, "Error: Failed to open file picker (${t.message ?: "unknown"})")
+                    }
+                }
+            }
+        }
+    }
+
+    fun openImagePicker() {
+        runOnUiThread {
+            try {
+                pickImageLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            } catch (t: Throwable) {
+                if (rustBridgeReady) {
+                    safeNativeCall {
+                        nativeOnFileResult(false, "Error: Failed to open image picker (${t.message ?: "unknown"})")
+                    }
+                }
+            }
+        }
+    }
+
+    fun saveDocumentBytes(_mimeType: String, suggestedName: String, bytes: ByteArray) {
+        pendingSaveBytes = bytes
+        runOnUiThread {
+            try {
+                createDocLauncher.launch(suggestedName.ifBlank { "Quick_Notes" })
+            } catch (t: Throwable) {
+                pendingSaveBytes = null
+                if (rustBridgeReady) {
+                    safeNativeCall {
+                        nativeOnFileResult(false, "Error: Failed to start export (${t.message ?: "unknown"})")
+                    }
+                }
+            }
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        runOnUiThread {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun readClipboardText(): String? {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            val clip = cm.primaryClip ?: return null
+            if (clip.itemCount <= 0) return null
+            clip.getItemAt(0).coerceToText(this)?.toString()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun writeClipboardText(text: String) {
+        runOnUiThread {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
+                cm.setPrimaryClip(ClipData.newPlainText("PaperCraft", text))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun registerActivityResultLaunchers() {
+        openDocLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) {
+                if (rustBridgeReady) {
+                    safeNativeCall { nativeOnFileResult(true, "") }
+                }
+                return@registerForActivityResult
+            }
+            handlePickedUri(uri)
+        }
+
+        pickImageLauncher = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri == null) {
+                if (rustBridgeReady) {
+                    safeNativeCall { nativeOnFileResult(true, "") }
+                }
+                return@registerForActivityResult
+            }
+            handlePickedUri(uri)
+        }
+
+        createDocLauncher =
+            registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+                val payload = pendingSaveBytes
+                pendingSaveBytes = null
+                if (uri == null || payload == null) {
+                    if (rustBridgeReady) {
+                        safeNativeCall { nativeOnFileResult(true, "") }
+                    }
+                    return@registerForActivityResult
+                }
+                try {
+                    contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(payload)
+                        stream.flush()
+                    } ?: throw IllegalStateException("Output stream unavailable")
+                    val name = queryDisplayName(uri) ?: "file"
+                    if (rustBridgeReady) {
+                        safeNativeCall { nativeOnFileResult(false, "Saved $name.") }
+                    }
+                } catch (t: Throwable) {
+                    if (rustBridgeReady) {
+                        safeNativeCall {
+                            nativeOnFileResult(false, "Error: Could not write file (${t.message ?: "I/O error"})")
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun handlePickedUri(uri: Uri) {
+        val name = queryDisplayName(uri) ?: "document"
+        if (pendingDocumentExtensions.isNotEmpty()) {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            if (ext.isNotEmpty() && !pendingDocumentExtensions.contains(ext)) {
+                if (rustBridgeReady) {
+                    safeNativeCall {
+                        nativeOnFileResult(false, "Error: Unsupported file extension .$ext.")
+                    }
+                }
+                return
+            }
+        }
+        try {
+            val bytes = readUriBytesBounded(uri)
+            if (rustBridgeReady) {
+                safeNativeCall { nativeOnFileOpened(name, bytes) }
+            }
+        } catch (t: Throwable) {
+            if (rustBridgeReady) {
+                safeNativeCall {
+                    nativeOnFileResult(false, "Error: Could not read file (${t.message ?: "I/O error"})")
+                }
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else {
+                        null
+                    }
+                }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun readUriBytesBounded(uri: Uri): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        contentResolver.openInputStream(uri)?.use { input ->
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > MAX_READ_BYTES) {
+                    throw IllegalStateException("File exceeds 128 MiB limit")
+                }
+                out.write(buf, 0, n)
+            }
+        } ?: throw IllegalStateException("Input stream unavailable")
+        return out.toByteArray()
+    }
+
+    private fun forwardMotionEvent(ev: MotionEvent) {
+        val actionMasked = ev.actionMasked
+        val pointerIdx = when (actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
+            else -> 0
+        }
+        if (pointerIdx < 0 || pointerIdx >= ev.pointerCount) return
+
+        val toolType = ev.getToolType(pointerIdx)
+        val pointerId = ev.getPointerId(pointerIdx)
+        val buttonState = ev.buttonState
+
+        if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+            val historyCount = ev.historySize
+            for (h in 0 until historyCount) {
+                safeNativeCall {
+                    nativeOnStylusSample(
+                        ev.getHistoricalX(pointerIdx, h),
+                        ev.getHistoricalY(pointerIdx, h),
+                        ev.getHistoricalPressure(pointerIdx, h),
+                        ev.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIdx, h),
+                        ev.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIdx, h),
+                        pointerId,
+                        MotionEvent.ACTION_MOVE,
+                        toolType,
+                        buttonState,
+                        ev.getHistoricalEventTime(h),
+                    )
+                }
+            }
+        }
+
+        safeNativeCall {
+            nativeOnStylusSample(
+                ev.getX(pointerIdx),
+                ev.getY(pointerIdx),
+                ev.getPressure(pointerIdx),
+                ev.getAxisValue(MotionEvent.AXIS_TILT, pointerIdx),
+                ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIdx),
+                pointerId,
+                actionMasked,
+                toolType,
+                buttonState,
+                ev.eventTime,
+            )
+        }
+    }
+
+    private fun dispatchStylusDeviceInventory() {
+        if (!rustBridgeReady) return
+        val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
+        val lines = StringBuilder()
+        for (id in im.inputDeviceIds) {
+            val dev = im.getInputDevice(id) ?: continue
+            val hasStylus = (dev.sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS
+            if (!hasStylus) continue
+            val kind = if (Build.VERSION.SDK_INT >= 29 && dev.isExternal) {
+                "external"
+            } else {
+                "integrated"
+            }
+            val cleanName = dev.name.replace('\n', ' ').replace('|', ' ').trim()
+            if (cleanName.isNotEmpty()) {
+                lines.append(cleanName).append('|').append(kind).append('\n')
+            }
+        }
+        safeNativeCall { nativeOnStylusDevicesChanged(lines.toString()) }
+    }
+
+    private inline fun safeNativeCall(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+}

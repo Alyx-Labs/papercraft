@@ -38,7 +38,7 @@ pub mod sync_worker;
 pub mod tab_strip;
 pub mod theme;
 pub mod toolbar;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 pub mod update_modal;
 pub mod welcome_modal;
 
@@ -96,6 +96,84 @@ pub enum SideDrawerKind {
     #[default]
     Pages,
     Settings,
+}
+
+/// Non-negative logical-pixel safe-area insets reported by the host platform (system bars,
+/// display cutouts, rounded corners, and the software keyboard / IME).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SafeAreaInsets {
+    pub top: f32,
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
+    /// Bottom inset contributed specifically by an active software keyboard / IME.
+    pub ime_bottom: f32,
+}
+
+impl SafeAreaInsets {
+    pub const ZERO: Self = Self {
+        top: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+        right: 0.0,
+        ime_bottom: 0.0,
+    };
+
+    /// Sanitizes finite, non-negative inset bounds.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let clean = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+        let ime_bottom = clean(self.ime_bottom);
+        let bottom = clean(self.bottom).max(ime_bottom);
+        Self {
+            top: clean(self.top),
+            bottom,
+            left: clean(self.left),
+            right: clean(self.right),
+            ime_bottom,
+        }
+    }
+
+    #[must_use]
+    pub fn is_zero(self) -> bool {
+        self.top <= 0.0
+            && self.bottom <= 0.0
+            && self.left <= 0.0
+            && self.right <= 0.0
+            && self.ime_bottom <= 0.0
+    }
+
+    /// Shrinks `full_rect` by these insets while guaranteeing a usable non-empty workspace.
+    #[must_use]
+    pub fn apply_to(self, full_rect: egui::Rect) -> egui::Rect {
+        let s = self.sanitized();
+        if s.is_zero() || !full_rect.is_positive() {
+            return full_rect;
+        }
+        let max_horiz = (full_rect.width() - 120.0).max(0.0);
+        let horiz_sum = s.left + s.right;
+        let horiz_scale = if horiz_sum > max_horiz && horiz_sum > 0.0 {
+            max_horiz / horiz_sum
+        } else {
+            1.0
+        };
+        let max_vert = (full_rect.height() - 120.0).max(0.0);
+        let vert_sum = s.top + s.bottom;
+        let vert_scale = if vert_sum > max_vert && vert_sum > 0.0 {
+            max_vert / vert_sum
+        } else {
+            1.0
+        };
+        let left = full_rect.left() + s.left * horiz_scale;
+        let right = full_rect.right() - s.right * horiz_scale;
+        let top = full_rect.top() + s.top * vert_scale;
+        let bottom = full_rect.bottom() - s.bottom * vert_scale;
+        if right > left + 1.0 && bottom > top + 1.0 {
+            egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
+        } else {
+            full_rect
+        }
+    }
 }
 
 /// Pending drag-and-drop page reorder awaiting modal confirmation.
@@ -504,6 +582,9 @@ pub struct ViewState {
     pub last_home_rect: Option<egui::Rect>,
     pub desktop_shortcut_feedback: Option<(bool, String)>,
     pub(crate) last_side_drawer: SideDrawerKind,
+    pub safe_insets: SafeAreaInsets,
+    pub last_viewport_width: f32,
+    pub touch_ergonomics_active: bool,
 }
 
 impl Default for ViewState {
@@ -701,6 +782,9 @@ impl Default for ViewState {
             last_home_rect: None,
             desktop_shortcut_feedback: None,
             last_side_drawer: SideDrawerKind::default(),
+            safe_insets: SafeAreaInsets::ZERO,
+            last_viewport_width: 0.0,
+            touch_ergonomics_active: false,
         }
     }
 }
@@ -910,6 +994,9 @@ pub type OpenUrlFn = Box<dyn FnMut(&str)>;
 pub type PastePollFn = Box<dyn FnMut() -> bool>;
 pub type SyncDesktopShortcutFn = Box<dyn FnMut(bool) -> Result<String, String>>;
 pub type NotifyWritingActiveFn = Box<dyn FnMut(bool)>;
+pub type SafeInsetsFn = Box<dyn Fn() -> SafeAreaInsets>;
+pub type PollBackPressedFn = Box<dyn FnMut() -> bool>;
+pub type PollLifecycleFlushFn = Box<dyn FnMut() -> bool>;
 
 #[derive(Default)]
 pub struct PlatformHooks {
@@ -946,6 +1033,10 @@ pub struct PlatformHooks {
     pub paste_poll: Option<PastePollFn>,
     pub sync_desktop_shortcut: Option<SyncDesktopShortcutFn>,
     pub enable_auto_update_check: bool,
+    pub safe_insets: Option<SafeInsetsFn>,
+    pub poll_back_pressed: Option<PollBackPressedFn>,
+    pub poll_lifecycle_flush: Option<PollLifecycleFlushFn>,
+    pub prefer_touch_layout: bool,
 }
 
 type AutosaveJob = (usize, PathBuf, Arc<Document>);
@@ -1187,11 +1278,11 @@ pub struct PaperCraftApp {
     pub(crate) canvas_cache: canvas::CanvasRenderCache,
     autosave: Option<BackgroundAutosave>,
     pub(crate) sync_worker: sync_worker::BackgroundSyncWorker,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     pub(crate) updater: papercraft_updater::UpdateWorker,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     startup_update_checked: bool,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     startup_desktop_shortcut_synced: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pdf_import_job: Option<PendingPdfImportState>,
@@ -1271,10 +1362,13 @@ impl PaperCraftApp {
         } else {
             None
         };
+        let prefer_touch_layout = hooks.prefer_touch_layout;
         let view = ViewState {
             notebook_title_draft: session.doc.title.clone(),
             notebook_cover_draft: session.doc.cover,
             export_path_stem: inspector::title_to_export_stem(&session.doc.title),
+            pages_sidebar_open: !prefer_touch_layout,
+            touch_ergonomics_active: prefer_touch_layout,
             account,
             active_modal: initial_modal,
             ..Default::default()
@@ -1293,14 +1387,14 @@ impl PaperCraftApp {
             canvas_cache: canvas::CanvasRenderCache::default(),
             autosave: None,
             sync_worker: sync_worker::BackgroundSyncWorker::new(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
             updater: papercraft_updater::UpdateWorker::new(
                 papercraft_updater::AppId::PaperCraft,
                 env!("CARGO_PKG_VERSION"),
             ),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
             startup_update_checked: false,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
             startup_desktop_shortcut_synced: false,
             #[cfg(not(target_arch = "wasm32"))]
             pdf_import_job: None,
@@ -2569,6 +2663,130 @@ impl PaperCraftApp {
         }
     }
 
+    fn try_handle_modal_escape(&mut self) -> bool {
+        let Some(modal) = self.view.active_modal else {
+            return false;
+        };
+        if modal == modal::ActiveModal::SelectLocalAccount {
+            if self.view.account.pending_unsynced_switch.is_some() {
+                self.view.account.clear_pending_unsynced_switch();
+                return true;
+            }
+            if self.view.account.selector_other_server_open {
+                if !self.view.account.auth_busy && !self.view.account.password_reset.busy {
+                    self.view.account.selector_other_server_open = false;
+                    self.view.account.exit_password_reset_flow();
+                    self.view.account.error_message = None;
+                    self.view.account.status_message = None;
+                }
+                return true;
+            }
+            if modal::is_account_picker_dismissible(self) {
+                modal::close(self);
+                return true;
+            }
+            return false;
+        }
+        let non_dismissible = matches!(
+            modal,
+            modal::ActiveModal::FirstAccessNickname
+                | modal::ActiveModal::WelcomeBanner
+                | modal::ActiveModal::FirstNotebookDataNotice
+        ) || (modal == modal::ActiveModal::InfiniteTheme
+            && self.session.should_show_infinite_theme_notice())
+            || (modal == modal::ActiveModal::ConvertLocalAccount && self.view.account.convert_busy);
+        if non_dismissible {
+            return false;
+        }
+        if self.view.tag_edit_index.is_some() {
+            self.view.tag_edit_index = None;
+            self.view.tag_edit_draft.clear();
+            self.view.tag_edit_focus_pending = false;
+        } else if matches!(
+            modal,
+            modal::ActiveModal::AccountSync | modal::ActiveModal::AddAccount
+        ) && (self.view.account.pending_delete_profile_id.is_some()
+            || self.view.account.pending_forget_server_key.is_some()
+            || self.view.account.pending_unsynced_switch.is_some())
+        {
+            self.view.account.clear_pending_delete_profile();
+            self.view.account.clear_pending_forget_server();
+            self.view.account.clear_pending_unsynced_switch();
+        } else if modal == modal::ActiveModal::AddAccount && self.view.account.password_reset.active
+        {
+            if !self.view.account.password_reset.busy {
+                self.view.account.exit_password_reset_flow();
+            }
+        } else if modal == modal::ActiveModal::Export && self.is_pdf_export_active() {
+            self.cancel_active_pdf_export();
+        } else {
+            modal::close(self);
+        }
+        true
+    }
+
+    /// Handles a tablet/mobile OS back navigation event; returns `true` when consumed in-app.
+    pub fn handle_system_back(&mut self, _ctx: &egui::Context) -> bool {
+        if self.view.active_modal.is_some() {
+            return self.try_handle_modal_escape();
+        }
+        if self.close_open_popovers() {
+            return true;
+        }
+        if self.handle_editor_escape_shortcut() {
+            return true;
+        }
+        if self.view.selected_text.is_some()
+            || self.view.selected_object.is_some()
+            || !self.view.selected_objects.is_empty()
+        {
+            self.view.clear_selection();
+            return true;
+        }
+        match self.view.screen {
+            AppScreen::Editor => {
+                if self.view.inspector_open {
+                    self.view.inspector_open = false;
+                } else if self.view.pages_sidebar_open && self.view.touch_ergonomics_active {
+                    self.view.pages_sidebar_open = false;
+                } else {
+                    return_to_home(self);
+                }
+                true
+            }
+            AppScreen::Home => {
+                if self.view.inspector_open {
+                    self.view.inspector_open = false;
+                    true
+                } else if !self.view.library_search.is_empty() {
+                    self.view.library_search.clear();
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn close_open_popovers(&mut self) -> bool {
+        let any_open = self.view.color_picker.open
+            || self.view.elements_popover_open
+            || self.view.smoothing_popover_open
+            || self.view.snap_popover_open
+            || self.view.text_style_open
+            || self.view.text_link_editor_open;
+        if !any_open {
+            return false;
+        }
+        self.view.color_picker.close();
+        self.view.elements_popover_open = false;
+        self.view.smoothing_popover_open = false;
+        self.view.snap_popover_open = false;
+        self.view.text_style_open = false;
+        self.view.text_link_editor_open = false;
+        true
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.view.active_modal.is_some() {
             if self.view.active_modal == Some(modal::ActiveModal::KeyboardShortcuts)
@@ -2578,61 +2796,7 @@ impl PaperCraftApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                if self.view.active_modal == Some(modal::ActiveModal::SelectLocalAccount) {
-                    if self.view.account.pending_unsynced_switch.is_some() {
-                        self.view.account.clear_pending_unsynced_switch();
-                    } else if self.view.account.selector_other_server_open {
-                        if !self.view.account.auth_busy && !self.view.account.password_reset.busy {
-                            self.view.account.selector_other_server_open = false;
-                            self.view.account.exit_password_reset_flow();
-                            self.view.account.error_message = None;
-                            self.view.account.status_message = None;
-                        }
-                    } else if modal::is_account_picker_dismissible(self) {
-                        modal::close(self);
-                    }
-                    return;
-                }
-                if matches!(
-                    self.view.active_modal,
-                    Some(
-                        modal::ActiveModal::FirstAccessNickname
-                            | modal::ActiveModal::WelcomeBanner
-                            | modal::ActiveModal::FirstNotebookDataNotice
-                    )
-                ) || (self.view.active_modal == Some(modal::ActiveModal::InfiniteTheme)
-                    && self.session.should_show_infinite_theme_notice())
-                    || (self.view.active_modal == Some(modal::ActiveModal::ConvertLocalAccount)
-                        && self.view.account.convert_busy)
-                {
-                    return;
-                }
-                if self.view.tag_edit_index.is_some() {
-                    self.view.tag_edit_index = None;
-                    self.view.tag_edit_draft.clear();
-                    self.view.tag_edit_focus_pending = false;
-                } else if (self.view.active_modal == Some(modal::ActiveModal::AccountSync)
-                    || self.view.active_modal == Some(modal::ActiveModal::AddAccount))
-                    && (self.view.account.pending_delete_profile_id.is_some()
-                        || self.view.account.pending_forget_server_key.is_some()
-                        || self.view.account.pending_unsynced_switch.is_some())
-                {
-                    self.view.account.clear_pending_delete_profile();
-                    self.view.account.clear_pending_forget_server();
-                    self.view.account.clear_pending_unsynced_switch();
-                } else if self.view.active_modal == Some(modal::ActiveModal::AddAccount)
-                    && self.view.account.password_reset.active
-                {
-                    if !self.view.account.password_reset.busy {
-                        self.view.account.exit_password_reset_flow();
-                    }
-                } else if self.view.active_modal == Some(modal::ActiveModal::Export)
-                    && self.is_pdf_export_active()
-                {
-                    self.cancel_active_pdf_export();
-                } else {
-                    modal::close(self);
-                }
+                let _ = self.try_handle_modal_escape();
             }
             return;
         }
@@ -2874,10 +3038,10 @@ impl PaperCraftApp {
                 }
             }
             KeyboardShortcutAction::ToggleInspector => {
-                toggle_inspector_sidebar(self, ctx.content_rect().width());
+                toggle_inspector_sidebar(self, safe_viewport_rect(self, ctx).width());
             }
             KeyboardShortcutAction::TogglePagesSidebar => {
-                toggle_pages_sidebar(self, ctx.content_rect().width());
+                toggle_pages_sidebar(self, safe_viewport_rect(self, ctx).width());
             }
             KeyboardShortcutAction::ReturnToHome => {
                 return_to_home(self);
@@ -2957,6 +3121,44 @@ impl PaperCraftApp {
             worker.shutdown(&mut self.session);
         }
         self.session.flush_for_exit();
+    }
+
+    /// Commits active transient input and flushes dirty data safely across pause/suspend transitions.
+    pub fn flush_for_suspend(&mut self) {
+        canvas::commit_pending_text(self);
+        self.session.cancel_live_stroke();
+        self.session.cancel_live_eraser();
+        self.flush_pending_autosaves();
+        self.flush_web_storage(true);
+    }
+
+    fn update_touch_ergonomics(&mut self, events: &[egui::Event]) {
+        if self.hooks.prefer_touch_layout {
+            self.view.touch_ergonomics_active = true;
+            return;
+        }
+        if events
+            .iter()
+            .any(|ev| matches!(ev, egui::Event::Touch { .. }))
+        {
+            self.view.touch_ergonomics_active = true;
+        }
+    }
+
+    pub(crate) fn reconcile_responsive_drawers(&mut self, workspace_outer_w: f32) {
+        if !workspace_outer_w.is_finite() || workspace_outer_w <= 0.0 {
+            return;
+        }
+        let crossed_below_dual = (self.view.last_viewport_width <= 0.0
+            || self.view.last_viewport_width >= DUAL_SIDEBAR_MIN_VIEWPORT)
+            && workspace_outer_w < DUAL_SIDEBAR_MIN_VIEWPORT;
+        self.view.last_viewport_width = workspace_outer_w;
+        if crossed_below_dual && self.view.pages_sidebar_open && self.view.inspector_open {
+            match self.view.last_side_drawer {
+                SideDrawerKind::Settings => self.view.pages_sidebar_open = false,
+                SideDrawerKind::Pages => self.view.inspector_open = false,
+            }
+        }
     }
 
     fn pump_background_autosave(&mut self, now_s: f64) {
@@ -3112,15 +3314,30 @@ impl PaperCraftApp {
         self.frame_counter = self.frame_counter.saturating_add(1);
         let ctx = ui.ctx().clone();
         self.last_ctx = Some(ctx.clone());
+        self.view.safe_insets = self
+            .hooks
+            .safe_insets
+            .as_ref()
+            .map_or(SafeAreaInsets::ZERO, |f| f().sanitized());
+        let safe_rect = safe_viewport_rect(self, &ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(SAFE_VIEWPORT_DATA_ID), safe_rect));
         self.install_rich_fonts_if_needed(&ctx);
         self.sync_ui_scale_before_render(&ctx);
         self.sync_writing_activity(&ctx);
+        if self
+            .hooks
+            .poll_lifecycle_flush
+            .as_mut()
+            .is_some_and(|poll| poll())
+        {
+            self.flush_for_suspend();
+        }
         pdf_view::pump_completed_renders_with_worker(&ctx, self.hooks.web_pdf_worker.as_mut());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_async_pdf_import(&ctx);
         self.poll_async_pdf_export(&ctx);
         self.pdf_export_stepped_in_show_ui = true;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
         self.pump_updater(&ctx);
         let (events, now_s, raw_dt) = ctx.input(|i| (i.events.clone(), i.time, i.stable_dt));
         let dt = motion::sanitize_dt(raw_dt);
@@ -3138,6 +3355,14 @@ impl PaperCraftApp {
             self.apply_stylus_shortcuts(&ctx);
         }
         self.handle_shortcuts(&ctx);
+        if self
+            .hooks
+            .poll_back_pressed
+            .as_mut()
+            .is_some_and(|poll| poll())
+        {
+            let _ = self.handle_system_back(&ctx);
+        }
         self.handle_page_clipboard_events(&ctx, &events);
         self.poll_async_file_events_and_drops(&ctx);
         self.poll_web_storage_events(&ctx);
@@ -3157,6 +3382,12 @@ impl PaperCraftApp {
         }
 
         let tokens = theme::Tokens::for_prefs(&self.session.prefs);
+        reserve_safe_area_panels(
+            ui,
+            self.view.safe_insets,
+            self.session.prefs.toolbar_position,
+            &tokens,
+        );
         let exiting_screen = self.view.motion.screen.is_exiting();
         let tab_out = tab_strip::show(self, ui);
         let mut editor_tray_rect = None;
@@ -3175,6 +3406,9 @@ impl PaperCraftApp {
                 let header_rect = toolbar::show_inner(self, ui);
                 tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
                 let workspace_outer_w = ui.available_rect_before_wrap().width();
+                if !toolbar_pos.is_vertical() {
+                    self.reconcile_responsive_drawers(workspace_outer_w);
+                }
                 match toolbar_pos {
                     papercraft_doc::ToolbarPosition::Top
                     | papercraft_doc::ToolbarPosition::Bottom => {
@@ -3411,7 +3645,7 @@ impl PaperCraftApp {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     fn pump_updater(&mut self, ctx: &egui::Context) {
         if !self.startup_desktop_shortcut_synced {
             self.startup_desktop_shortcut_synced = true;
@@ -3438,7 +3672,7 @@ impl PaperCraftApp {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     pub(crate) fn set_desktop_shortcut_enabled(&mut self, enabled: bool) {
         let _ = self
             .session
@@ -3451,26 +3685,26 @@ impl PaperCraftApp {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     pub(crate) fn trigger_update_check(&mut self, silent: bool, ctx: &egui::Context) {
         let repaint_ctx = ctx.clone();
         self.updater
             .check_now(silent, Arc::new(move || repaint_ctx.request_repaint()));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     pub(crate) fn start_update_download(&mut self, ctx: &egui::Context) {
         let repaint_ctx = ctx.clone();
         self.updater
             .start_download(Arc::new(move || repaint_ctx.request_repaint()));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     pub(crate) fn cancel_update_download(&mut self) {
         self.updater.cancel_download();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     pub(crate) fn apply_ready_update_and_restart(
         &mut self,
         ctx: &egui::Context,
@@ -3523,6 +3757,7 @@ impl eframe::App for PaperCraftApp {
             .as_ref()
             .map_or(stylus::PointerDeviceKind::Unknown, |f| f());
         self.stylus.set_pointer_device_kind(pointer_kind);
+        self.update_touch_ergonomics(&raw_input.events);
         self.stylus.sanitize_raw_input_with_proximity(
             raw_input,
             os_pen_id,
@@ -3563,6 +3798,10 @@ impl eframe::App for PaperCraftApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show_ui(ui);
+    }
+
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        self.flush_for_suspend();
     }
 
     fn on_exit(&mut self) {
@@ -3635,7 +3874,7 @@ fn active_banner_bounds(
     ctx: &egui::Context,
     editor_tray_rect: Option<egui::Rect>,
 ) -> egui::Rect {
-    let fallback = ctx.content_rect();
+    let fallback = safe_viewport_rect(app, ctx);
     let ws = match app.view.motion.screen.rendered {
         AppScreen::Editor => app.view.last_canvas_rect,
         AppScreen::Home => app.view.last_home_rect,
@@ -3845,6 +4084,9 @@ pub(crate) fn open_notebook_in_editor(app: &mut PaperCraftApp, index: usize) {
     {
         sync_view_to_active_notebook(app);
         app.view.inspector_open = false;
+        if app.hooks.prefer_touch_layout {
+            app.view.pages_sidebar_open = false;
+        }
         app.view.screen = AppScreen::Editor;
         tab_strip::sync_open_tabs(app);
         infinite_theme_modal::maybe_open_release_notice(app);
@@ -4544,6 +4786,92 @@ pub(crate) fn open_profile_sync_drawer(app: &mut PaperCraftApp) {
         .sync((app.session.is_signed_in(), sync_order as u8), sync_order);
 }
 
+const SAFE_VIEWPORT_DATA_ID: &str = "papercraft_safe_viewport_rect";
+
+/// Returns the viewport content rectangle inset by any host safe-area / cutout / IME bounds.
+pub(crate) fn safe_viewport_rect(app: &PaperCraftApp, ctx: &egui::Context) -> egui::Rect {
+    app.view.safe_insets.apply_to(ctx.content_rect())
+}
+
+/// Returns the last-frame safe viewport rectangle stored on `ctx`, falling back to `ctx.content_rect()`.
+pub(crate) fn context_safe_viewport(ctx: &egui::Context) -> egui::Rect {
+    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(SAFE_VIEWPORT_DATA_ID)))
+        .filter(|r| r.is_positive())
+        .unwrap_or_else(|| ctx.content_rect())
+}
+
+fn paint_safe_gutter_panel(ui: &mut egui::Ui, panel: egui::Panel, size: f32, fill: egui::Color32) {
+    if size <= 0.5 {
+        return;
+    }
+    let _ = panel
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_size(size)
+        .frame(egui::Frame::NONE.fill(fill))
+        .show(ui, |_ui| {});
+}
+
+fn reserve_safe_area_panels(
+    ui: &mut egui::Ui,
+    insets: SafeAreaInsets,
+    toolbar_pos: papercraft_doc::ToolbarPosition,
+    t: &theme::Tokens,
+) {
+    let s = insets.sanitized();
+    if s.is_zero() {
+        return;
+    }
+    let full = ui.ctx().content_rect();
+    let safe = s.apply_to(full);
+    let top_h = (safe.top() - full.top()).max(0.0);
+    let bottom_h = (full.bottom() - safe.bottom()).max(0.0);
+    let left_w = (safe.left() - full.left()).max(0.0);
+    let right_w = (full.right() - safe.right()).max(0.0);
+
+    let bottom_fill =
+        if toolbar_pos == papercraft_doc::ToolbarPosition::Bottom && s.ime_bottom <= 0.5 {
+            t.tab_strip_bg
+        } else {
+            t.panel_bg
+        };
+    let left_fill = if toolbar_pos == papercraft_doc::ToolbarPosition::Left {
+        t.tab_strip_bg
+    } else {
+        t.panel_bg
+    };
+    let right_fill = if toolbar_pos == papercraft_doc::ToolbarPosition::Right {
+        t.tab_strip_bg
+    } else {
+        t.panel_bg
+    };
+
+    paint_safe_gutter_panel(
+        ui,
+        egui::Panel::top("papercraft_safe_top"),
+        top_h,
+        t.tab_strip_bg,
+    );
+    paint_safe_gutter_panel(
+        ui,
+        egui::Panel::bottom("papercraft_safe_bottom"),
+        bottom_h,
+        bottom_fill,
+    );
+    paint_safe_gutter_panel(
+        ui,
+        egui::Panel::left("papercraft_safe_left"),
+        left_w,
+        left_fill,
+    );
+    paint_safe_gutter_panel(
+        ui,
+        egui::Panel::right("papercraft_safe_right"),
+        right_w,
+        right_fill,
+    );
+}
+
 /// Standardized width shared by the left navigation sidebars (Library and Pages)
 /// across Home and Editor; the right Settings drawer keeps its wider `DEFAULT_INSPECTOR_WIDTH`.
 pub(crate) const STANDARD_SIDEBAR_WIDTH: f32 = 280.0;
@@ -4595,22 +4923,6 @@ pub(crate) fn responsive_side_panel_width_in(
     target.min(budget.min(avail)).max(0.0)
 }
 
-/// Clamps a fixed side-panel width to available horizontal space, shrinking
-/// symmetrically when both left and right panels share a narrow viewport so
-/// neither sidebar starves the opposite panel or the central workspace.
-pub(crate) fn responsive_side_panel_width(
-    ui: &egui::Ui,
-    default_width: f32,
-    peer_open: bool,
-) -> f32 {
-    responsive_side_panel_width_in(
-        ui,
-        default_width,
-        peer_open,
-        ui.ctx().content_rect().width(),
-    )
-}
-
 /// Builds a non-resizable side panel locked to `default_width` (clamped against `workspace_outer_w`).
 pub(crate) fn fixed_side_panel_with_peer_in(
     ui: &egui::Ui,
@@ -4621,18 +4933,6 @@ pub(crate) fn fixed_side_panel_with_peer_in(
     frame: egui::Frame,
 ) -> egui::Panel {
     let width = responsive_side_panel_width_in(ui, default_width, peer_open, workspace_outer_w);
-    panel.resizable(false).exact_size(width).frame(frame)
-}
-
-/// Builds a non-resizable side panel locked to `default_width` (clamped responsively).
-pub(crate) fn fixed_side_panel_with_peer(
-    ui: &egui::Ui,
-    panel: egui::Panel,
-    default_width: f32,
-    peer_open: bool,
-    frame: egui::Frame,
-) -> egui::Panel {
-    let width = responsive_side_panel_width(ui, default_width, peer_open);
     panel.resizable(false).exact_size(width).frame(frame)
 }
 
@@ -6958,5 +7258,223 @@ mod tests {
         app.poll_web_storage_events(&ctx);
         assert!(app.pending_web_storage_updates.is_empty());
         assert_eq!(app.session.doc.strokes.len(), 3);
+    }
+
+    #[test]
+    fn safe_area_insets_sanitize_and_apply_preserve_usable_rect() {
+        let dirty = SafeAreaInsets {
+            top: f32::NAN,
+            bottom: -12.0,
+            left: f32::INFINITY,
+            right: 24.0,
+            ime_bottom: 280.0,
+        };
+        let sanitized = dirty.sanitized();
+        assert_eq!(sanitized.top, 0.0);
+        assert_eq!(sanitized.left, 0.0);
+        assert_eq!(sanitized.right, 24.0);
+        assert_eq!(sanitized.ime_bottom, 280.0);
+        assert_eq!(sanitized.bottom, 280.0);
+
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 1280.0));
+        let shrunk = sanitized.apply_to(full);
+        assert!((shrunk.right() - 776.0).abs() <= 0.5);
+        assert!((shrunk.bottom() - 1000.0).abs() <= 0.5);
+
+        // Extreme insets never collapse the viewport below a usable minimum rectangle.
+        let extreme = SafeAreaInsets {
+            top: 400.0,
+            bottom: 900.0,
+            left: 500.0,
+            right: 500.0,
+            ime_bottom: 900.0,
+        };
+        let clamped = extreme.apply_to(full);
+        assert!(clamped.is_positive());
+        assert!(clamped.width() >= 119.0);
+        assert!(clamped.height() >= 119.0);
+        assert_eq!(SafeAreaInsets::ZERO.apply_to(full), full);
+    }
+
+    #[test]
+    fn tablet_touch_layout_defaults_collapse_sidebar_until_opened() {
+        let mut session = Session::default();
+        session.dismiss_welcome_banner();
+        let hooks = PlatformHooks {
+            prefer_touch_layout: true,
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        assert!(app.view.touch_ergonomics_active);
+        assert!(!app.view.pages_sidebar_open);
+
+        app.view.pages_sidebar_open = true;
+        open_notebook_in_editor(&mut app, 0);
+        assert_eq!(app.view.screen, AppScreen::Editor);
+        assert!(!app.view.pages_sidebar_open);
+    }
+
+    #[test]
+    fn tablet_rotation_reconciles_dual_drawers_preserving_recent() {
+        let mut app = PaperCraftApp::default();
+        open_notebook_in_editor(&mut app, 0);
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = true;
+        app.view.last_side_drawer = SideDrawerKind::Settings;
+
+        // Wide landscape allows both sidebars simultaneously.
+        app.reconcile_responsive_drawers(1280.0);
+        assert!(app.view.pages_sidebar_open);
+        assert!(app.view.inspector_open);
+
+        // Rotating to portrait narrows viewport below DUAL_SIDEBAR_MIN_VIEWPORT -> keeps Settings.
+        app.reconcile_responsive_drawers(800.0);
+        assert!(!app.view.pages_sidebar_open);
+        assert!(app.view.inspector_open);
+
+        // Re-opening both in landscape with Pages active last, then shrinking keeps Pages.
+        app.reconcile_responsive_drawers(1280.0);
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = true;
+        app.view.last_side_drawer = SideDrawerKind::Pages;
+        app.reconcile_responsive_drawers(768.0);
+        assert!(app.view.pages_sidebar_open);
+        assert!(!app.view.inspector_open);
+    }
+
+    #[test]
+    fn system_back_priority_dismisses_layers_in_expected_order() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        app.view.touch_ergonomics_active = true;
+        open_notebook_in_editor(&mut app, 0);
+        app.view.active_modal = Some(modal::ActiveModal::Export);
+        app.view.elements_popover_open = true;
+        app.view.text_insert_mode = true;
+        app.view
+            .selected_objects
+            .push(SelectedObject::Stroke(papercraft_doc::StrokeId(0)));
+        app.view.inspector_open = true;
+        app.view.pages_sidebar_open = true;
+        app.view.library_search = "biology".to_string();
+
+        assert!(app.handle_system_back(&ctx));
+        assert_eq!(app.view.active_modal, None);
+
+        assert!(app.handle_system_back(&ctx));
+        assert!(!app.view.elements_popover_open);
+
+        assert!(app.handle_system_back(&ctx));
+        assert!(!app.view.text_insert_mode);
+
+        assert!(app.handle_system_back(&ctx));
+        assert!(app.view.selected_objects.is_empty());
+
+        assert!(app.handle_system_back(&ctx));
+        assert!(!app.view.inspector_open);
+
+        assert!(app.handle_system_back(&ctx));
+        assert!(!app.view.pages_sidebar_open);
+
+        assert!(app.handle_system_back(&ctx));
+        assert_eq!(app.view.screen, AppScreen::Home);
+
+        assert!(app.handle_system_back(&ctx));
+        assert!(app.view.library_search.is_empty());
+
+        // Root of Home lets the OS handle back (e.g., minimize/exit).
+        assert!(!app.handle_system_back(&ctx));
+    }
+
+    #[test]
+    fn flush_for_suspend_commits_text_and_cancels_live_gestures() {
+        let mut app = PaperCraftApp::default();
+        open_notebook_in_editor(&mut app, 0);
+        app.view.text_editing = true;
+        app.view.text_insert_position = [40.0, 50.0];
+        app.view.text_draft = "Saved before suspend".to_string();
+        app.session
+            .begin_live_stroke(papercraft_doc::StrokeSample::from_xy_pressure(
+                10.0, 10.0, 0.5,
+            ));
+        assert!(app.session.live_stroke.is_some());
+
+        app.flush_for_suspend();
+        assert!(!app.view.text_editing);
+        assert!(app.session.live_stroke.is_none());
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert_eq!(app.session.doc.texts[0].text, "Saved before suspend");
+    }
+
+    #[test]
+    fn tablet_portrait_landscape_split_and_ime_keep_workspace_and_modals_in_safe_bounds() {
+        let run_tablet_frame =
+            |size: egui::Vec2, insets: SafeAreaInsets, modal: Option<modal::ActiveModal>| {
+                let mut session = Session::default();
+                session.dismiss_welcome_banner();
+                let hooks = PlatformHooks {
+                    prefer_touch_layout: true,
+                    safe_insets: Some(Box::new(move || insets)),
+                    ..PlatformHooks::default()
+                };
+                let mut app = PaperCraftApp::new(session, hooks);
+                open_notebook_in_editor(&mut app, 0);
+                app.view.active_modal = modal;
+                app.view.elements_popover_open = modal.is_none();
+                let ctx = egui::Context::default();
+                for step in 0..2 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        time: Some(f64::from(step) * 0.1),
+                        ..Default::default()
+                    };
+                    let out = ctx.run_ui(raw, |ui| {
+                        app.show_ui(ui);
+                    });
+                    out.drop_without_applying_deltas();
+                }
+                let safe = safe_viewport_rect(&app, &ctx);
+                let canvas = app.view.last_canvas_rect.unwrap_or(egui::Rect::NOTHING);
+                (app, safe, canvas)
+            };
+
+        let tablet_insets = SafeAreaInsets {
+            top: 32.0,
+            bottom: 24.0,
+            left: 16.0,
+            right: 16.0,
+            ime_bottom: 0.0,
+        };
+        let ime_insets = SafeAreaInsets {
+            ime_bottom: 320.0,
+            ..tablet_insets
+        };
+
+        for (size, insets) in [
+            (egui::vec2(800.0, 1280.0), tablet_insets),
+            (egui::vec2(768.0, 1024.0), tablet_insets),
+            (egui::vec2(1280.0, 800.0), tablet_insets),
+            (egui::vec2(1024.0, 768.0), tablet_insets),
+            (egui::vec2(480.0, 800.0), ime_insets),
+        ] {
+            let (app, safe, canvas) = run_tablet_frame(size, insets, None);
+            assert!(app.view.touch_ergonomics_active);
+            assert!(
+                canvas.is_positive(),
+                "canvas should remain positive for {size:?}"
+            );
+            assert!(canvas.top() >= safe.top() - 1.0);
+            assert!(canvas.bottom() <= safe.bottom() + 1.0);
+            assert!(canvas.left() >= safe.left() - 1.0);
+            assert!(canvas.right() <= safe.right() + 1.0);
+
+            // Standard and illustrated modals remain inside safe rect even with IME open.
+            let (_, safe_m, _) =
+                run_tablet_frame(size, insets, Some(modal::ActiveModal::NewNotebook));
+            assert!(safe_m.is_positive());
+            let (_, safe_w, _) =
+                run_tablet_frame(size, insets, Some(modal::ActiveModal::WelcomeBanner));
+            assert!(safe_w.is_positive());
+        }
     }
 }

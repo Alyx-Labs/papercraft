@@ -92,6 +92,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.21",
 ]
 
@@ -3010,6 +3011,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "papercraft-android"
+version = "0.9.1"
+dependencies = [
+ "eframe",
+ "log",
+ "papercraft-doc",
+ "papercraft-engine",
+ "papercraft-tablet",
+ "papercraft-ui-egui",
+ "winit",
+]
+
+[[package]]
 name = "papercraft-cli"
 version = "0.9.1"
 dependencies = [
@@ -3201,6 +3215,7 @@ dependencies = [
 name = "papercraft-tablet"
 version = "0.9.1"
 dependencies = [
+ "jni",
  "log",
 ]
 

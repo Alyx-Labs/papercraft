@@ -1,0 +1,15 @@
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+
+-keep class ink.papercraft.app.MainActivity {
+    public void onRustBridgeReady();
+    public void openDocumentPicker(java.lang.String, java.lang.String);
+    public void openImagePicker();
+    public void saveDocumentBytes(java.lang.String, java.lang.String, byte[]);
+    public void openExternalUrl(java.lang.String);
+    public java.lang.String readClipboardText();
+    public void writeClipboardText(java.lang.String);
+}
+
+-keep class com.google.androidgamesdk.** { *; }

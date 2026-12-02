@@ -61,6 +61,95 @@ fn web_app_dir() -> Result<PathBuf, String> {
     Ok(workspace_root()?.join("apps").join("papercraft-web"))
 }
 
+fn android_gradle_dir() -> Result<PathBuf, String> {
+    Ok(workspace_root()?
+        .join("apps")
+        .join("papercraft-android")
+        .join("android"))
+}
+
+fn android_jnilibs_dir() -> Result<PathBuf, String> {
+    Ok(android_gradle_dir()?
+        .join("app")
+        .join("src")
+        .join("main")
+        .join("jniLibs"))
+}
+
+fn run_android_check() -> Result<(), String> {
+    run_cargo_step(
+        "Checking Android arm64-v8a crate",
+        &[
+            "check",
+            "--target",
+            "aarch64-linux-android",
+            "-p",
+            "papercraft-android",
+            "--all-targets",
+        ],
+    )?;
+    run_cargo_step(
+        "Running Clippy for Android arm64-v8a",
+        &[
+            "clippy",
+            "--target",
+            "aarch64-linux-android",
+            "-p",
+            "papercraft-android",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )
+}
+
+fn run_android_apk() -> Result<(), String> {
+    let jni_dir = android_jnilibs_dir()?;
+    let gradle_dir = android_gradle_dir()?;
+    let jni_arg = jni_dir.display().to_string();
+    println!("==> Building arm64-v8a native library into {jni_arg}");
+    let ndk_status = Command::new("cargo")
+        .args([
+            "ndk",
+            "-t",
+            "arm64-v8a",
+            "-o",
+            &jni_arg,
+            "build",
+            "--release",
+            "-p",
+            "papercraft-android",
+        ])
+        .status()
+        .map_err(|err| format!("failed to start `cargo ndk`: {err}"))?;
+    if !ndk_status.success() {
+        return Err(format!("`cargo ndk` exited with status {ndk_status}"));
+    }
+
+    let gradle_bin = if cfg!(windows) {
+        "gradle.bat"
+    } else {
+        "gradle"
+    };
+    println!(
+        "==> Running `{gradle_bin} assembleRelease` in {}",
+        gradle_dir.display()
+    );
+    let gradle_status = Command::new(gradle_bin)
+        .current_dir(&gradle_dir)
+        .args(["--no-daemon", "assembleRelease"])
+        .status()
+        .map_err(|err| format!("failed to start `{gradle_bin}`: {err}"))?;
+    if !gradle_status.success() {
+        return Err(format!(
+            "`{gradle_bin} assembleRelease` exited with status {gradle_status}"
+        ));
+    }
+    Ok(())
+}
+
 fn run_trunk(subcommand: &str, default_args: &[&str], extra_args: &[String]) -> Result<(), String> {
     let web_dir = web_app_dir()?;
     let mut cmd = Command::new("trunk");
@@ -166,14 +255,30 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("android-check") => match run_android_check() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("android-apk") => match run_android_apk() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        },
         Some(other) => {
             eprintln!(
-                "unknown xtask command `{other}` (expected: layers, branding, ci, web, web-build, or update-dev-server)"
+                "unknown xtask command `{other}` (expected: layers, branding, ci, web, web-build, update-dev-server, android-check, or android-apk)"
             );
             ExitCode::FAILURE
         }
         None => {
-            eprintln!("usage: cargo xtask <layers|branding|ci|web|web-build|update-dev-server>");
+            eprintln!(
+                "usage: cargo xtask <layers|branding|ci|web|web-build|update-dev-server|android-check|android-apk>"
+            );
             ExitCode::FAILURE
         }
     }
@@ -188,5 +293,17 @@ mod tests {
     fn web_app_dir_resolves_existing_directory() {
         let dir = web_app_dir().unwrap();
         assert!(dir.is_dir(), "expected web app dir at {}", dir.display());
+    }
+
+    #[test]
+    fn android_gradle_dir_resolves_manifest_directory() {
+        let dir = android_gradle_dir().unwrap();
+        assert!(
+            dir.join("settings.gradle.kts").is_file(),
+            "expected Android settings.gradle.kts at {}",
+            dir.display()
+        );
+        let jni_dir = android_jnilibs_dir().unwrap();
+        assert!(jni_dir.ends_with("jniLibs"));
     }
 }

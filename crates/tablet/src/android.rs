@@ -1,0 +1,523 @@
+//! Localized JNI bridge for Android `GameActivity` (`MainActivity`), forwarding stylus telemetry,
+//! window safe-area/IME insets, back gestures, lifecycle flush signals, SAF pickers, and clipboard.
+
+#![allow(unsafe_code)]
+
+use std::ffi::c_void;
+use std::sync::{Mutex, OnceLock};
+
+use jni::errors::LogErrorAndDefault;
+use jni::objects::{JByteArray, JObject, JString, JValue, JValueOwned};
+use jni::refs::Global;
+use jni::sys::{jboolean, jfloat, jint, jlong, jobject};
+use jni::{EnvUnowned, JavaVM, NativeMethod, jni_sig, jni_str};
+
+use crate::ConnectedPenDevice;
+use crate::android_motion::{
+    AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind, RawAndroidSample,
+    parse_connected_devices_summary,
+};
+
+const MAX_IMPORTED_FILE_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Default)]
+struct AndroidPlatformState {
+    motion: AndroidMotionState,
+    insets: AndroidInsets,
+    pending_back_presses: u32,
+    pending_lifecycle_flush: bool,
+    connected_devices: Vec<ConnectedPenDevice>,
+    devices_dirty: bool,
+}
+
+static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
+static ACTIVITY_REF: OnceLock<Global<JObject<'static>>> = OnceLock::new();
+static PLATFORM_STATE: OnceLock<Mutex<AndroidPlatformState>> = OnceLock::new();
+
+fn state_lock() -> &'static Mutex<AndroidPlatformState> {
+    PLATFORM_STATE.get_or_init(|| Mutex::new(AndroidPlatformState::default()))
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_on_stylus_sample<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    x_px: jfloat,
+    y_px: jfloat,
+    pressure: jfloat,
+    tilt_rad: jfloat,
+    orientation_rad: jfloat,
+    pointer_id: jint,
+    action: jint,
+    tool_type: jint,
+    button_state: jint,
+    event_time_ms: jlong,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.motion.push_raw_sample(RawAndroidSample {
+                    x_px,
+                    y_px,
+                    pressure,
+                    tilt_rad,
+                    orientation_rad,
+                    pointer_id,
+                    action,
+                    tool_type,
+                    button_state,
+                    event_time_ms,
+                });
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_insets_changed<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    top: jfloat,
+    bottom: jfloat,
+    left: jfloat,
+    right: jfloat,
+    ime_bottom: jfloat,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.insets = AndroidInsets {
+                    top,
+                    bottom,
+                    left,
+                    right,
+                    ime_bottom,
+                }
+                .sanitized();
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_back_pressed<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.pending_back_presses = guard.pending_back_presses.saturating_add(1);
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_lifecycle_flush<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.pending_lifecycle_flush = true;
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_file_opened<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    jname: JString<'local>,
+    jbytes: JByteArray<'local>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let name = if jname.is_null() {
+                "document".to_string()
+            } else {
+                jname.try_to_string(env)?
+            };
+            if jbytes.is_null() {
+                if let Ok(mut guard) = state_lock().lock() {
+                    guard
+                        .motion
+                        .push_file_event(AndroidFileEvent::Error("Empty file payload.".into()));
+                }
+                return Ok(());
+            }
+            let bytes = env.convert_byte_array(jbytes)?;
+            if bytes.len() > MAX_IMPORTED_FILE_BYTES {
+                if let Ok(mut guard) = state_lock().lock() {
+                    guard.motion.push_file_event(AndroidFileEvent::Error(
+                        "Selected file exceeds the 128 MiB limit.".into(),
+                    ));
+                }
+                return Ok(());
+            }
+            if let Ok(mut guard) = state_lock().lock() {
+                guard
+                    .motion
+                    .push_file_event(AndroidFileEvent::Opened { name, bytes });
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_file_result<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    cancelled: jboolean,
+    jmessage: JString<'local>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let msg = if jmessage.is_null() {
+                String::new()
+            } else {
+                jmessage.try_to_string(env)?
+            };
+            let event = if cancelled {
+                AndroidFileEvent::Cancelled
+            } else if msg.starts_with("Error:") {
+                AndroidFileEvent::Error(msg)
+            } else {
+                AndroidFileEvent::Saved {
+                    message: if msg.is_empty() {
+                        "File saved.".to_string()
+                    } else {
+                        msg
+                    },
+                }
+            };
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.motion.push_file_event(event);
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_stylus_devices_changed<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    jsummary: JString<'local>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let summary = if jsummary.is_null() {
+                String::new()
+            } else {
+                jsummary.try_to_string(env)?
+            };
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.connected_devices = parse_connected_devices_summary(&summary);
+                guard.devices_dirty = true;
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+/// Initializes the Android JNI bridge and registers native callbacks on `MainActivity`.
+pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(), String> {
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        return Err("Android JavaVM or Activity pointer was null".to_string());
+    }
+    // SAFETY: Android's GameActivity guarantees `vm_ptr` is a valid non-null `*mut JavaVM`
+    // that outlives the process.
+    let vm = unsafe { JavaVM::from_raw(vm_ptr.cast()) };
+    let _ = JAVA_VM.set(vm);
+
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Failed to store Android JavaVM".to_string())?;
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let raw_obj = activity_ptr as jobject;
+        // SAFETY: `activity_ptr` is the live Activity JNI jobject owned by android-activity/GameActivity.
+        let activity_cast = unsafe { env.as_cast_raw::<JObject>(&raw_obj) }?;
+        let activity_obj: &JObject<'_> = &activity_cast;
+        let global_ref = env.new_global_ref(activity_obj)?;
+        let _ = ACTIVITY_REF.set(global_ref);
+        let cls = env.get_object_class(activity_obj)?;
+        let natives = [
+            // SAFETY: Method name, signature "(FFFFFIIIIJ)V", and `native_on_stylus_sample` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnStylusSample"),
+                    jni_str!("(FFFFFIIIIJ)V"),
+                    native_on_stylus_sample as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(FFFFF)V", and `native_on_insets_changed` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnInsetsChanged"),
+                    jni_str!("(FFFFF)V"),
+                    native_on_insets_changed as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "()V", and `native_on_back_pressed` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnBackPressed"),
+                    jni_str!("()V"),
+                    native_on_back_pressed as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "()V", and `native_on_lifecycle_flush` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnLifecycleFlush"),
+                    jni_str!("()V"),
+                    native_on_lifecycle_flush as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(Ljava/lang/String;[B)V", and `native_on_file_opened` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnFileOpened"),
+                    jni_str!("(Ljava/lang/String;[B)V"),
+                    native_on_file_opened as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(ZLjava/lang/String;)V", and `native_on_file_result` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnFileResult"),
+                    jni_str!("(ZLjava/lang/String;)V"),
+                    native_on_file_result as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(Ljava/lang/String;)V", and `native_on_stylus_devices_changed` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnStylusDevicesChanged"),
+                    jni_str!("(Ljava/lang/String;)V"),
+                    native_on_stylus_devices_changed as *const () as *mut c_void,
+                )
+            },
+        ];
+        // SAFETY: All `NativeMethod` entries have verified signatures matching Kotlin `external fun` declarations.
+        unsafe { env.register_native_methods(&cls, &natives)? };
+        env.call_method(
+            activity_obj,
+            jni_str!("onRustBridgeReady"),
+            jni_sig!("()V"),
+            &[],
+        )?;
+        Ok(())
+    })
+    .map_err(|err| format!("Android JNI init failed: {err}"))
+}
+
+fn with_activity<T>(
+    f: impl FnOnce(&mut jni::Env<'_>, &JObject<'_>) -> jni::errors::Result<T>,
+) -> Option<T> {
+    let vm = JAVA_VM.get()?;
+    let activity = ACTIVITY_REF.get()?;
+    vm.attach_current_thread(|env| f(env, activity.as_obj()))
+        .ok()
+}
+
+pub fn drain_samples() -> Vec<crate::Sample> {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.drain_samples())
+        .unwrap_or_default()
+}
+
+#[must_use]
+pub fn pen_pointer_id() -> Option<u64> {
+    state_lock()
+        .lock()
+        .ok()
+        .and_then(|g| g.motion.pen_pointer_id())
+}
+
+#[must_use]
+pub fn pen_in_proximity() -> bool {
+    state_lock()
+        .lock()
+        .ok()
+        .is_some_and(|g| g.motion.pen_in_proximity())
+}
+
+#[must_use]
+pub fn pointer_device_kind() -> AndroidPointerKind {
+    state_lock()
+        .lock()
+        .map(|g| g.motion.pointer_device_kind())
+        .unwrap_or(AndroidPointerKind::Unknown)
+}
+
+#[must_use]
+pub fn pen_end() -> Option<bool> {
+    state_lock().lock().ok().and_then(|g| g.motion.pen_end())
+}
+
+#[must_use]
+pub fn is_barrel_button_down() -> bool {
+    state_lock()
+        .lock()
+        .ok()
+        .is_some_and(|g| g.motion.barrel_down())
+}
+
+#[must_use]
+pub fn is_secondary_barrel_button_down() -> bool {
+    state_lock()
+        .lock()
+        .ok()
+        .is_some_and(|g| g.motion.secondary_barrel_down())
+}
+
+pub fn take_barrel_press_count() -> u32 {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.take_barrel_press_count())
+        .unwrap_or(0)
+}
+
+pub fn take_secondary_barrel_press_count() -> u32 {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.take_secondary_barrel_press_count())
+        .unwrap_or(0)
+}
+
+pub fn connected_pen_devices() -> Vec<ConnectedPenDevice> {
+    state_lock()
+        .lock()
+        .map(|g| g.connected_devices.clone())
+        .unwrap_or_default()
+}
+
+pub fn take_pen_devices_dirty() -> bool {
+    state_lock()
+        .lock()
+        .map(|mut g| std::mem::take(&mut g.devices_dirty))
+        .unwrap_or(false)
+}
+
+#[must_use]
+pub fn safe_insets() -> AndroidInsets {
+    state_lock().lock().map(|g| g.insets).unwrap_or_default()
+}
+
+pub fn take_back_pressed() -> bool {
+    state_lock()
+        .lock()
+        .map(|mut g| {
+            if g.pending_back_presses > 0 {
+                g.pending_back_presses -= 1;
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false)
+}
+
+pub fn take_lifecycle_flush() -> bool {
+    state_lock()
+        .lock()
+        .map(|mut g| std::mem::take(&mut g.pending_lifecycle_flush))
+        .unwrap_or(false)
+}
+
+pub fn poll_file_events() -> Vec<AndroidFileEvent> {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.drain_file_events())
+        .unwrap_or_default()
+}
+
+pub fn open_document_picker(mime_types_csv: &str, extensions_csv: &str) {
+    let _ = with_activity(|env, activity| {
+        let j_mimes = env.new_string(mime_types_csv)?;
+        let j_exts = env.new_string(extensions_csv)?;
+        env.call_method(
+            activity,
+            jni_str!("openDocumentPicker"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+            &[JValue::from(&j_mimes), JValue::from(&j_exts)],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn open_image_picker() {
+    let _ = with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("openImagePicker"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+pub fn save_document_bytes(mime_type: &str, suggested_name: &str, bytes: &[u8]) {
+    let _ = with_activity(|env, activity| {
+        let j_mime = env.new_string(mime_type)?;
+        let j_name = env.new_string(suggested_name)?;
+        let j_bytes = env.byte_array_from_slice(bytes)?;
+        env.call_method(
+            activity,
+            jni_str!("saveDocumentBytes"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;[B)V"),
+            &[
+                JValue::from(&j_mime),
+                JValue::from(&j_name),
+                JValue::from(&j_bytes),
+            ],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn open_external_url(url: &str) {
+    let _ = with_activity(|env, activity| {
+        let j_url = env.new_string(url)?;
+        env.call_method(
+            activity,
+            jni_str!("openExternalUrl"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::from(&j_url)],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn read_clipboard_text() -> Option<String> {
+    with_activity(|env, activity| {
+        let val = env.call_method(
+            activity,
+            jni_str!("readClipboardText"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?;
+        match val {
+            JValueOwned::Object(obj) if !obj.is_null() => {
+                let s = env.cast_local::<JString>(obj)?;
+                Ok(Some(s.try_to_string(env)?))
+            }
+            _ => Ok(None),
+        }
+    })
+    .flatten()
+}
+
+pub fn write_clipboard_text(text: &str) {
+    let _ = with_activity(|env, activity| {
+        let j_text = env.new_string(text)?;
+        env.call_method(
+            activity,
+            jni_str!("writeClipboardText"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::from(&j_text)],
+        )?;
+        Ok(())
+    });
+}

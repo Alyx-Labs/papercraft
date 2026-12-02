@@ -104,11 +104,12 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> SidebarM
         .fill(t.panel_bg)
         .stroke(egui::Stroke::new(1.0, t.border))
         .inner_margin(egui::Margin::same(10));
-    if let Some(panel_resp) = crate::fixed_side_panel_with_peer(
+    if let Some(panel_resp) = crate::fixed_side_panel_with_peer_in(
         ui,
         egui::Panel::left("papercraft_pages_sidebar").drag_to_open(false),
         DEFAULT_SIDEBAR_WIDTH,
         app.view.inspector_open,
+        crate::safe_viewport_rect(app, ui.ctx()).width(),
         frame,
     )
     .show_collapsible(ui, &mut panel_open, |ui| {
@@ -989,7 +990,7 @@ fn paint_page_drag_ghost(
     let est_size = ctx
         .data(|d| d.get_temp::<egui::Vec2>(size_id))
         .unwrap_or_else(|| egui::vec2(sheet_w + 16.0, sheet_h + 48.0));
-    let screen_rect = ctx.content_rect();
+    let screen_rect = crate::safe_viewport_rect(app, ctx);
     let clamped_pos = clamp_ghost_pos(
         pos + egui::vec2(14.0, 12.0),
         est_size,

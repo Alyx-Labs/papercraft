@@ -644,13 +644,15 @@ fn draw_home_vertical_search_button(
         .stroke(Stroke::new(1.0, t.header_border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(8));
+    let popup_w = SEARCH_INPUT_WIDTH
+        .min((crate::safe_viewport_rect(app, ui.ctx()).width() - 24.0).max(150.0));
     egui::Popup::from_toggle_button_response(&search_resp)
         .id(popup_id)
         .align(align)
         .gap(8.0)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(popup_frame)
-        .width(SEARCH_INPUT_WIDTH)
+        .width(popup_w)
         .show(|ui| {
             draw_search_input_inner(app, ui, t, just_opened);
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {

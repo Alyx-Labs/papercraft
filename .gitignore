@@ -32,3 +32,10 @@ Desktop.ini
 
 # WebAssembly / Trunk build output
 /dist/
+
+# Android Gradle & native library outputs
+apps/papercraft-android/android/.gradle/
+apps/papercraft-android/android/build/
+apps/papercraft-android/android/app/build/
+apps/papercraft-android/android/local.properties
+apps/papercraft-android/android/app/src/main/jniLibs/

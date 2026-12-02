@@ -5,8 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "Cross-platform pen tablet pressure, tilt, rotation, barrel button, and eraser-end input"
 
-# Only `src/windows.rs` allows localized unsafe Win32 pointer hooks with SAFETY comments;
-# all pure decoding (`win_ink`, `appkit`, `xi`) and all other workspace crates stay safe.
+# Only `src/windows.rs` and `src/android.rs` allow localized unsafe OS interop with SAFETY comments;
+# all pure decoding (`win_ink`, `appkit`, `xi`, `android_motion`) and all other workspace crates stay safe.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -19,3 +19,6 @@ todo = "warn"
 
 [dependencies]
 log.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"

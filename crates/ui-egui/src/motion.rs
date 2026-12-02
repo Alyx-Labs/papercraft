@@ -159,7 +159,7 @@ pub fn paint_screen_veil(ui: &Ui, veil_alpha: f32, color: Color32) {
     if alpha <= 0.001 {
         return;
     }
-    let viewport = ui.ctx().content_rect();
+    let viewport = crate::context_safe_viewport(ui.ctx());
     ui.painter()
         .with_clip_rect(viewport)
         .rect_filled(viewport, 0.0, color.gamma_multiply(alpha));

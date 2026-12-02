@@ -106,6 +106,7 @@ impl fmt::Display for Violation {
 
 const EXEMPT: &[&str] = &[
     "papercraft",
+    "papercraft-android",
     "papercraft-server",
     "papercraft-server-cli",
     "papercraft-web",

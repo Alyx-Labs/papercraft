@@ -13,11 +13,14 @@
     clippy::unreachable
 )]
 
+pub mod android_motion;
 pub mod appkit;
 pub mod linux;
 pub mod win_ink;
 pub mod xi;
 
+#[cfg(target_os = "android")]
+pub mod android;
 #[cfg(target_os = "windows")]
 pub mod windows;
 

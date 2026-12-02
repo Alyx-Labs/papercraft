@@ -47,7 +47,7 @@ redb = "4.6"
 argon2 = "0.6"
 sha2 = "0.11"
 uuid = { version = "1", features = ["v4", "js"] }
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "json", "gzip"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "json", "gzip"] }
 getrandom = "0.4"
 env_logger = "0.11"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }

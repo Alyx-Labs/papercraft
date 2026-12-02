@@ -1595,6 +1595,14 @@ fn clear_finger_pan(app: &mut PaperCraftApp) {
     app.view.finger_pan_engaged = false;
 }
 
+fn ruler_rotate_handle_hit_radius(app: &PaperCraftApp) -> f64 {
+    if app.view.touch_ergonomics_active {
+        24.0
+    } else {
+        16.0
+    }
+}
+
 fn screen_pos_hits_ruler_body_or_handle(app: &PaperCraftApp, screen_pos: Pos2) -> bool {
     let xf = page_affine(app);
     let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
@@ -1604,7 +1612,7 @@ fn screen_pos_hits_ruler_body_or_handle(app: &PaperCraftApp, screen_pos: Pos2) -
     let (along, across) = ruler_local_position(app, page_pos);
     let (_, _, _, half_length, half_width) = ruler_geometry(app);
     let end_margin = 4.0 / f64::from(app.view.zoom.max(0.05));
-    handle_dx.hypot(handle_dy) <= 16.0
+    handle_dx.hypot(handle_dy) <= ruler_rotate_handle_hit_radius(app)
         || (along.abs() <= half_length + end_margin
             && across.abs() <= half_width
             && ruler_edge_for_point(app, page_pos).is_none())
@@ -3584,7 +3592,7 @@ fn handle_ruler_input(
             let handle_screen = xf.to_screen(handle);
             let handle_dx = f64::from(screen_pos.x) - handle_screen.x;
             let handle_dy = f64::from(screen_pos.y) - handle_screen.y;
-            if handle_dx.hypot(handle_dy) <= 16.0 {
+            if handle_dx.hypot(handle_dy) <= ruler_rotate_handle_hit_radius(app) {
                 start_ruler_drag(app, crate::RulerDragMode::Rotate, page_pos, touch_id);
                 return true;
             }
@@ -5843,13 +5851,22 @@ fn selected_single_text(app: &PaperCraftApp) -> Option<(usize, TextItem)> {
         .map(|item| (index, item.as_ref().sanitized()))
 }
 
+fn selection_handle_hit_radius_sq(app: &PaperCraftApp) -> f32 {
+    if app.view.touch_ergonomics_active {
+        18.0 * 18.0
+    } else {
+        100.0
+    }
+}
+
 fn pick_closest_handle(
     best: &mut Option<(f32, SelectionHandleVisual, SelectionHandle)>,
     dist_sq: f32,
+    max_dist_sq: f32,
     visual: SelectionHandleVisual,
     handle: SelectionHandle,
 ) {
-    if dist_sq <= 100.0 && best.as_ref().is_none_or(|(d, _, _)| dist_sq < *d) {
+    if dist_sq <= max_dist_sq && best.as_ref().is_none_or(|(d, _, _)| dist_sq < *d) {
         *best = Some((dist_sq, visual, handle));
     }
 }
@@ -5857,9 +5874,10 @@ fn pick_closest_handle(
 fn non_text_handle_hit(
     bounds: Rect,
     pos: Pos2,
+    max_dist_sq: f32,
 ) -> Option<(SelectionHandleVisual, SelectionHandle)> {
     let rotate_handle = non_text_rotation_handle_center(bounds);
-    if rotate_handle.distance_sq(pos) <= 100.0 {
+    if rotate_handle.distance_sq(pos) <= max_dist_sq {
         return Some((
             SelectionHandleVisual::Rotate,
             SelectionHandle::Rotate {
@@ -5893,6 +5911,7 @@ fn non_text_handle_hit(
         pick_closest_handle(
             &mut best,
             corner.distance_sq(pos),
+            max_dist_sq,
             SelectionHandleVisual::Corner(idx),
             SelectionHandle::Resize {
                 pivot,
@@ -5941,6 +5960,7 @@ fn non_text_handle_hit(
         pick_closest_handle(
             &mut best,
             handle_pos.distance_sq(pos),
+            max_dist_sq,
             SelectionHandleVisual::Side(idx),
             SelectionHandle::Resize {
                 pivot,
@@ -5959,8 +5979,9 @@ fn text_handle_hit(
     index: usize,
     geom: &TextSelectionGeometry,
     pos: Pos2,
+    max_dist_sq: f32,
 ) -> Option<(SelectionHandleVisual, SelectionHandle)> {
-    if geom.rotate_handle.distance_sq(pos) <= 100.0 {
+    if geom.rotate_handle.distance_sq(pos) <= max_dist_sq {
         return Some((
             SelectionHandleVisual::Rotate,
             SelectionHandle::Rotate { pivot: geom.center },
@@ -5984,6 +6005,7 @@ fn text_handle_hit(
         pick_closest_handle(
             &mut best,
             corner.distance_sq(pos),
+            max_dist_sq,
             SelectionHandleVisual::Corner(corner_idx),
             SelectionHandle::Resize {
                 pivot,
@@ -6003,6 +6025,7 @@ fn text_handle_hit(
         pick_closest_handle(
             &mut best,
             mid.distance_sq(pos),
+            max_dist_sq,
             SelectionHandleVisual::Side(idx),
             SelectionHandle::ResizeTextWidth {
                 index,
@@ -6020,13 +6043,14 @@ fn selection_handle_for_app(
     xf: Affine2,
     pos: Pos2,
 ) -> Option<SelectionHandle> {
+    let max_dist_sq = selection_handle_hit_radius_sq(app);
     if let Some((index, item)) = selected_single_text(app) {
         let geom =
             text_selection_geometry(painter, app.session.doc.width, &item, xf, app.view.zoom);
-        return text_handle_hit(index, &geom, pos).map(|(_, h)| h);
+        return text_handle_hit(index, &geom, pos, max_dist_sq).map(|(_, h)| h);
     }
     selected_objects_bounds(app, painter, xf)
-        .and_then(|bounds| non_text_handle_hit(bounds, pos).map(|(_, h)| h))
+        .and_then(|bounds| non_text_handle_hit(bounds, pos, max_dist_sq).map(|(_, h)| h))
 }
 
 fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
@@ -7271,8 +7295,9 @@ fn render_selected_object_outline(
         if app.session.active_tool != ToolKind::Select {
             return;
         }
-        let active_handle =
-            pointer_pos.and_then(|pos| text_handle_hit(index, &geom, pos).map(|(v, _)| v));
+        let max_dist_sq = selection_handle_hit_radius_sq(app);
+        let active_handle = pointer_pos
+            .and_then(|pos| text_handle_hit(index, &geom, pos, max_dist_sq).map(|(v, _)| v));
         paint_text_selection_handles(painter, &geom, t, active_handle);
         let box_rect = geom.aabb();
         let mut top_y = box_rect.top() - SELECTION_FRAME_PAD;
@@ -7327,8 +7352,9 @@ fn render_selected_object_outline(
     if app.session.active_tool != ToolKind::Select {
         return;
     }
+    let max_dist_sq = selection_handle_hit_radius_sq(app);
     let active_handle =
-        pointer_pos.and_then(|pos| non_text_handle_hit(bounds, pos).map(|(v, _)| v));
+        pointer_pos.and_then(|pos| non_text_handle_hit(bounds, pos, max_dist_sq).map(|(v, _)| v));
     paint_selection_handles(painter, bounds, t, active_handle);
     let rotate_handle = non_text_rotation_handle_center(bounds);
     app.view.last_selection_anchor = Some(crate::selection_popup::SelectionAnchorGeometry {
@@ -8001,7 +8027,8 @@ fn render_inline_text_editor(
     {
         ctx.request_repaint();
     }
-    if text_changed
+    let ime_shrunk_pan = app.view.safe_insets.ime_bottom > 0.5;
+    if (text_changed || ime_shrunk_pan)
         && editor_focused
         && !toolbar_overlay_after
         && let Some(crange) = output.state.cursor.char_range()

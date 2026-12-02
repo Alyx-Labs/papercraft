@@ -381,7 +381,7 @@ fn paint_drag_size_readout(
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
     let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.0), t.text);
     let pill_size = galley.size() + Vec2::new(12.0, 6.0);
-    let screen = ctx.content_rect().shrink(4.0);
+    let screen = crate::context_safe_viewport(ctx).shrink(4.0);
     let min_x = screen.left();
     let max_x = (screen.right() - pill_size.x).max(min_x);
     let left = (thumb_center.x - pill_size.x * 0.5).clamp(min_x, max_x);
@@ -898,7 +898,7 @@ fn draw_pages_edge_button(
     .on_hover_text(tip)
     .clicked()
     {
-        crate::toggle_pages_sidebar(app, ui.ctx().content_rect().width());
+        crate::toggle_pages_sidebar(app, crate::safe_viewport_rect(app, ui.ctx()).width());
     }
 }
 
@@ -4804,9 +4804,9 @@ fn draw_settings_edge_button_sized(
     size: SidebarEdgeSize,
     t: &Tokens,
 ) {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
     let has_update = app.updater.has_actionable_update();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     let has_update = false;
 
     let settings_tip = if has_update {
@@ -4849,7 +4849,7 @@ fn draw_settings_edge_button_sized(
         ui.painter().circle_filled(dot_c, 3.0, badge_dot);
     }
     if settings_resp.clicked() {
-        crate::toggle_inspector_sidebar(app, ui.ctx().content_rect().width());
+        crate::toggle_inspector_sidebar(app, crate::safe_viewport_rect(app, ui.ctx()).width());
     }
 }
 
@@ -5475,7 +5475,7 @@ fn show_top_context_tray_in_rect(
 
     let t = Tokens::for_prefs(&app.session.prefs);
     let toolbar_pos = app.session.prefs.toolbar_position;
-    let viewport = ui.ctx().content_rect();
+    let viewport = crate::safe_viewport_rect(app, ui.ctx());
     let bounds = tray_workspace_bounds(viewport, header_rect, workspace_rect, toolbar_pos);
     let bounds_left = bounds.left() + CONTEXT_TRAY_OUTER_MARGIN;
     let bounds_right = (bounds.right() - CONTEXT_TRAY_OUTER_MARGIN).max(bounds_left + 120.0);
@@ -5866,7 +5866,7 @@ fn show_color_dock_in_rect(
 
     let t = Tokens::for_prefs(&app.session.prefs);
     let toolbar_pos = app.session.prefs.toolbar_position;
-    let viewport = ui.ctx().content_rect();
+    let viewport = crate::safe_viewport_rect(app, ui.ctx());
     let bounds = tray_workspace_bounds(viewport, header_rect, workspace_rect, toolbar_pos);
     let max_frame_h = (bounds.height() - COLOR_DOCK_OUTER_MARGIN * 2.0).max(96.0);
     let layout = plan_color_dock_layout(
@@ -6027,7 +6027,7 @@ fn show_color_dock_in_rect(
 }
 
 fn show_context_tray(app: &mut PaperCraftApp, ui: &mut egui::Ui, header_rect: egui::Rect) {
-    let viewport = ui.ctx().content_rect();
+    let viewport = crate::safe_viewport_rect(app, ui.ctx());
     let workspace_rect = tray_workspace_bounds(
         viewport,
         header_rect,
@@ -6509,8 +6509,10 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
     let mut place_id: Option<String> = None;
     let mut delete_id: Option<String> = None;
 
-    let viewport = ctx.content_rect();
-    let pop_w = 404.0_f32;
+    let viewport = crate::safe_viewport_rect(app, &ctx);
+    let pop_w = 404.0_f32.min((viewport.width() - 16.0).max(240.0));
+    let inner_w = (pop_w - 28.0).max(212.0);
+    let scroll_h = 276.0_f32.min((viewport.height() - 180.0).max(120.0));
     let h_id = ui.make_persistent_id("papercraft_elements_popover_h");
     let pop_h = ctx
         .data(|d| d.get_temp::<f32>(h_id))
@@ -6525,14 +6527,19 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
             ToolbarPosition::Left => (r.right() + 8.0, r.center().y - pop_h * 0.5),
             ToolbarPosition::Right => (r.left() - pop_w - 8.0, r.center().y - pop_h * 0.5),
         },
-        _ => (viewport.center().x - pop_w * 0.5, 56.0),
+        _ => (viewport.center().x - pop_w * 0.5, viewport.top() + 56.0),
     };
-    let pop_x = raw_x.clamp(8.0, (viewport.right() - pop_w - 8.0).max(8.0));
-    let pop_y = raw_y.clamp(8.0, (viewport.bottom() - pop_h - 8.0).max(8.0));
+    let min_x = viewport.left() + 8.0;
+    let min_y = viewport.top() + 8.0;
+    let pop_x = raw_x.clamp(min_x, (viewport.right() - pop_w - 8.0).max(min_x));
+    let pop_y = raw_y.clamp(min_y, (viewport.bottom() - pop_h - 8.0).max(min_y));
     let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_elements_popover"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(pop_x, pop_y))
-        .default_size(Vec2::new(404.0, 420.0))
+        .default_size(Vec2::new(
+            pop_w,
+            420.0_f32.min((viewport.height() - 24.0).max(180.0)),
+        ))
         .constrain_to(viewport.shrink(6.0))
         .fade_in(false)
         .show(&ctx, |ui| {
@@ -6548,7 +6555,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                 })
                 .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
-                    ui.set_width(376.0);
+                    ui.set_width(inner_w);
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new("Stickers & Elements")
@@ -6611,8 +6618,8 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                     ui.add_space(8.0);
 
                     egui::ScrollArea::vertical()
-                        .min_scrolled_height(276.0)
-                        .max_height(276.0)
+                        .min_scrolled_height(scroll_h)
+                        .max_height(scroll_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| match app.view.stickers_tab {
                             crate::StickersTab::Starter => {
@@ -6723,12 +6730,14 @@ fn popover_anchor_pos(
     pop_size: Vec2,
     toolbar_pos: ToolbarPosition,
 ) -> egui::Pos2 {
+    let min_x = viewport.left() + 8.0;
+    let min_y = viewport.top() + 8.0;
     let pop_x = anchor
         .map_or(viewport.center().x - pop_size.x * 0.5, |r| {
             r.center().x - pop_size.x * 0.5
         })
-        .clamp(8.0, (viewport.right() - pop_size.x - 8.0).max(8.0));
-    let max_y = (viewport.bottom() - pop_size.y - 8.0).max(8.0);
+        .clamp(min_x, (viewport.right() - pop_size.x - 8.0).max(min_x));
+    let max_y = (viewport.bottom() - pop_size.y - 8.0).max(min_y);
     let raw_y = match anchor {
         Some(r) => {
             let prefer_above = toolbar_pos == ToolbarPosition::Bottom
@@ -6739,9 +6748,27 @@ fn popover_anchor_pos(
                 r.bottom() + 6.0
             }
         }
-        None => 92.0,
+        None => viewport.top() + 92.0,
     };
-    egui::pos2(pop_x, raw_y.clamp(8.0, max_y))
+    egui::pos2(pop_x, raw_y.clamp(min_y, max_y))
+}
+
+fn show_popover_body(
+    ui: &mut egui::Ui,
+    id: &str,
+    max_h: f32,
+    needs_scroll: bool,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    if needs_scroll {
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(max_h)
+            .auto_shrink([false, true])
+            .show(ui, content);
+    } else {
+        content(ui);
+    }
 }
 
 const SMOOTHING_QUICK_LEVELS: [(&str, f32, &str); 4] = [
@@ -6898,7 +6925,7 @@ fn paint_smoothing_slider_readout(
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
     let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.0), t.text);
     let pill_size = galley.size() + Vec2::new(12.0, 6.0);
-    let screen = ctx.content_rect().shrink(4.0);
+    let screen = crate::context_safe_viewport(ctx).shrink(4.0);
     let left = (thumb_center.x - pill_size.x * 0.5).clamp(
         screen.left(),
         (screen.right() - pill_size.x).max(screen.left()),
@@ -7076,18 +7103,20 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
     let is_off = sm.is_smoothing_disabled();
     let value_label = smoothing_value_label(eff_strength);
 
-    let viewport = ctx.content_rect();
-    let pop_w = 264.0_f32;
+    let viewport = crate::safe_viewport_rect(app, &ctx);
+    let pop_w = 264.0_f32.min((viewport.width() - 16.0).max(200.0));
     let h_id = ui.make_persistent_id("papercraft_smoothing_popover_h");
     let pop_h = ctx
         .data(|d| d.get_temp::<f32>(h_id))
         .filter(|h| h.is_finite() && *h > 40.0)
         .unwrap_or(138.0);
+    let max_inner_h = (viewport.height() - 40.0).max(120.0);
+    let needs_scroll = pop_h > max_inner_h;
     let anchor = app.view.smoothing_popover_anchor;
     let pop_pos = popover_anchor_pos(
         viewport,
         anchor,
-        Vec2::new(pop_w, pop_h),
+        Vec2::new(pop_w, pop_h.min(max_inner_h + 24.0)),
         app.session.prefs.toolbar_position,
     );
 
@@ -7113,65 +7142,86 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                 .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(pop_w - 24.0);
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(ui.painter(), ir, Icon::Stabilizer, t.accent);
-                        ui.label(
-                            egui::RichText::new("Stroke Smoothing")
-                                .size(13.0)
-                                .strong()
-                                .color(t.text),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            egui::Frame::new()
-                                .fill(if is_off { t.field_bg } else { t.accent_soft })
-                                .stroke(Stroke::new(1.0, if is_off { t.border } else { t.accent }))
-                                .corner_radius(CornerRadius::same(5))
-                                .inner_margin(egui::Margin::symmetric(7, 2))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(&value_label)
-                                            .size(11.0)
-                                            .strong()
-                                            .monospace()
-                                            .color(if is_off { t.text_muted } else { t.accent }),
-                                    );
-                                });
-                        });
-                    });
-
-                    ui.add_space(6.0);
-                    if let Some(val) = draw_smoothing_quick_switch(
+                    show_popover_body(
                         ui,
-                        "toolbar_smoothing_quick_levels",
-                        eff_strength,
-                        &t,
-                    ) {
-                        next_strength = Some((val, true));
-                    }
+                        "papercraft_smoothing_popover_scroll",
+                        max_inner_h,
+                        needs_scroll,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                let (ir, _) =
+                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                paint_icon(ui.painter(), ir, Icon::Stabilizer, t.accent);
+                                ui.label(
+                                    egui::RichText::new("Stroke Smoothing")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(t.text),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        egui::Frame::new()
+                                            .fill(if is_off { t.field_bg } else { t.accent_soft })
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                if is_off { t.border } else { t.accent },
+                                            ))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(egui::Margin::symmetric(7, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&value_label)
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .monospace()
+                                                        .color(if is_off {
+                                                            t.text_muted
+                                                        } else {
+                                                            t.accent
+                                                        }),
+                                                );
+                                            });
+                                    },
+                                );
+                            });
 
-                    ui.add_space(4.0);
-                    let slider_w = ui.available_width();
-                    if let Some((val, persist)) = draw_smoothing_strength_slider(
-                        ui,
-                        ("toolbar_smoothing_strength_slider", kind),
-                        eff_strength,
-                        slider_w,
-                        &t,
-                    ) {
-                        next_strength = Some((val, persist));
-                    }
+                            ui.add_space(6.0);
+                            if let Some(val) = draw_smoothing_quick_switch(
+                                ui,
+                                "toolbar_smoothing_quick_levels",
+                                eff_strength,
+                                &t,
+                            ) {
+                                next_strength = Some((val, true));
+                            }
 
-                    ui.add_space(3.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                papercraft_doc::SmoothingConfig::strength_guidance(eff_strength),
-                            )
-                            .size(11.0)
-                            .color(t.text_muted),
-                        )
-                        .wrap(),
+                            ui.add_space(4.0);
+                            let slider_w = ui.available_width();
+                            if let Some((val, persist)) = draw_smoothing_strength_slider(
+                                ui,
+                                ("toolbar_smoothing_strength_slider", kind),
+                                eff_strength,
+                                slider_w,
+                                &t,
+                            ) {
+                                next_strength = Some((val, persist));
+                            }
+
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        papercraft_doc::SmoothingConfig::strength_guidance(
+                                            eff_strength,
+                                        ),
+                                    )
+                                    .size(11.0)
+                                    .color(t.text_muted),
+                                )
+                                .wrap(),
+                            );
+                        },
                     );
                 });
         });
@@ -7220,18 +7270,20 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let any_enabled = snap_grid || snap_align;
     let status_label = snap_status_label(snap_grid, snap_align);
 
-    let viewport = ctx.content_rect();
-    let pop_w = 272.0_f32;
+    let viewport = crate::safe_viewport_rect(app, &ctx);
+    let pop_w = 272.0_f32.min((viewport.width() - 16.0).max(200.0));
     let h_id = ui.make_persistent_id("papercraft_snap_popover_h");
     let pop_h = ctx
         .data(|d| d.get_temp::<f32>(h_id))
         .filter(|h| h.is_finite() && *h > 40.0)
         .unwrap_or(172.0);
+    let max_inner_h = (viewport.height() - 40.0).max(120.0);
+    let needs_scroll = pop_h > max_inner_h;
     let anchor = app.view.snap_popover_anchor;
     let pop_pos = popover_anchor_pos(
         viewport,
         anchor,
-        Vec2::new(pop_w, pop_h),
+        Vec2::new(pop_w, pop_h.min(max_inner_h + 24.0)),
         app.session.prefs.toolbar_position,
     );
 
@@ -7259,77 +7311,91 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(pop_w - 24.0);
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        paint_icon(ui.painter(), ir, Icon::GridView, t.accent);
-                        ui.label(
-                            egui::RichText::new("Snap & Alignment")
-                                .size(13.0)
-                                .strong()
-                                .color(t.text),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            egui::Frame::new()
-                                .fill(if any_enabled {
-                                    t.accent_soft
-                                } else {
-                                    t.field_bg
-                                })
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    if any_enabled { t.accent } else { t.border },
-                                ))
-                                .corner_radius(CornerRadius::same(5))
-                                .inner_margin(egui::Margin::symmetric(7, 2))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(status_label)
-                                            .size(11.0)
-                                            .strong()
-                                            .color(if any_enabled {
-                                                t.accent
+                    show_popover_body(
+                        ui,
+                        "papercraft_snap_popover_scroll",
+                        max_inner_h,
+                        needs_scroll,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                let (ir, _) =
+                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                paint_icon(ui.painter(), ir, Icon::GridView, t.accent);
+                                ui.label(
+                                    egui::RichText::new("Snap & Alignment")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(t.text),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        egui::Frame::new()
+                                            .fill(if any_enabled {
+                                                t.accent_soft
                                             } else {
-                                                t.text_muted
-                                            }),
-                                    );
-                                });
-                        });
-                    });
+                                                t.field_bg
+                                            })
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                if any_enabled { t.accent } else { t.border },
+                                            ))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(egui::Margin::symmetric(7, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(status_label)
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(if any_enabled {
+                                                            t.accent
+                                                        } else {
+                                                            t.text_muted
+                                                        }),
+                                                );
+                                            });
+                                    },
+                                );
+                            });
 
-                    ui.add_space(8.0);
-                    if toggle_switch_row(
-                        ui,
-                        "toolbar_snap_grid_switch",
-                        "Snap to Grid",
-                        "Align edges and endpoints to the active paper grid or ruled lines.",
-                        &mut next_grid,
-                        &t,
-                    )
-                    .changed()
-                    {
-                        changed = true;
-                    }
-                    ui.add_space(4.0);
-                    if toggle_switch_row(
-                        ui,
-                        "toolbar_snap_align_switch",
-                        "Alignment Guides",
-                        "Show smart guides when aligning with other objects or the page center.",
-                        &mut next_align,
-                        &t,
-                    )
-                    .changed()
-                    {
-                        changed = true;
-                    }
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new("Hold Alt while dragging to bypass snapping.")
-                                .size(11.0)
-                                .color(t.text_muted),
-                        )
-                        .wrap(),
+                            ui.add_space(8.0);
+                            if toggle_switch_row(
+                                ui,
+                                "toolbar_snap_grid_switch",
+                                "Snap to Grid",
+                                "Align edges and endpoints to the active paper grid or ruled lines.",
+                                &mut next_grid,
+                                &t,
+                            )
+                            .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.add_space(4.0);
+                            if toggle_switch_row(
+                                ui,
+                                "toolbar_snap_align_switch",
+                                "Alignment Guides",
+                                "Show smart guides when aligning with other objects or the page center.",
+                                &mut next_align,
+                                &t,
+                            )
+                            .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Hold Alt while dragging to bypass snapping.",
+                                    )
+                                    .size(11.0)
+                                    .color(t.text_muted),
+                                )
+                                .wrap(),
+                            );
+                        },
                     );
                 });
         });
