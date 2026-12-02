@@ -80,10 +80,13 @@ fn run_android_check() -> Result<(), String> {
     run_cargo_step(
         "Checking Android arm64-v8a crate",
         &[
+            "ndk",
+            "-P",
+            "26",
+            "-t",
+            "arm64-v8a",
             "check",
-            "--target",
-            "aarch64-linux-android",
-            "-p",
+            "--package",
             "papercraft-android",
             "--all-targets",
         ],
@@ -91,10 +94,13 @@ fn run_android_check() -> Result<(), String> {
     run_cargo_step(
         "Running Clippy for Android arm64-v8a",
         &[
+            "ndk",
+            "-P",
+            "26",
+            "-t",
+            "arm64-v8a",
             "clippy",
-            "--target",
-            "aarch64-linux-android",
-            "-p",
+            "--package",
             "papercraft-android",
             "--all-targets",
             "--no-deps",
@@ -113,13 +119,15 @@ fn run_android_apk() -> Result<(), String> {
     let ndk_status = Command::new("cargo")
         .args([
             "ndk",
+            "-P",
+            "26",
             "-t",
             "arm64-v8a",
             "-o",
             &jni_arg,
             "build",
             "--release",
-            "-p",
+            "--package",
             "papercraft-android",
         ])
         .status()
