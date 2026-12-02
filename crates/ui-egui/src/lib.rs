@@ -2387,13 +2387,9 @@ pub(crate) fn can_apply_live_document_updates_now(app: &PaperCraftApp) -> bool {
         return false;
     }
     let now_ms = papercraft_sync_protocol::now_unix_ms() as f64;
-    if app.last_writing_activity_ms.is_finite()
+    !(app.last_writing_activity_ms.is_finite()
         && now_ms >= app.last_writing_activity_ms
-        && (now_ms - app.last_writing_activity_ms) < LIVE_WRITING_SYNC_COOLDOWN_MS
-    {
-        return false;
-    }
-    true
+        && (now_ms - app.last_writing_activity_ms) < LIVE_WRITING_SYNC_COOLDOWN_MS)
 }
 
 impl PaperCraftApp {
