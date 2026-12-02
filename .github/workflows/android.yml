@@ -38,7 +38,9 @@ jobs:
           set -euo pipefail
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      - uses: taiki-e/install-action@cargo-ndk
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
       - uses: gradle/actions/setup-gradle@v4
         with:
