@@ -27,6 +27,7 @@ import com.google.androidgamesdk.GameActivity
 import com.google.androidgamesdk.gametextinput.State
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
+import kotlin.math.min
 
 class MainActivity : GameActivity() {
 
@@ -51,6 +52,9 @@ class MainActivity : GameActivity() {
 
     @Volatile
     private var pendingSaveBytes: ByteArray? = null
+
+    @Volatile
+    private var smallestScreenWidthDp: Int = 0
 
     private var lastInsetsDp: FloatArray = floatArrayOf(0f, 0f, 0f, 0f, 0f)
     private val contentOrigin: IntArray = IntArray(2)
@@ -87,6 +91,8 @@ class MainActivity : GameActivity() {
         imeBottom: Float,
     )
 
+    private external fun nativeOnDisplayMetricsChanged(smallestScreenWidthDp: Int)
+
     private external fun nativeOnBackPressed()
 
     private external fun nativeOnLifecycleFlush()
@@ -110,6 +116,7 @@ class MainActivity : GameActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         registerActivityResultLaunchers()
+        smallestScreenWidthDp = resolveSmallestScreenWidthDp(resources.configuration)
         super.onCreate(savedInstanceState)
 
         ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, windowInsets ->
@@ -165,6 +172,10 @@ class MainActivity : GameActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        smallestScreenWidthDp = resolveSmallestScreenWidthDp(newConfig)
+        if (rustBridgeReady) {
+            safeNativeCall { nativeOnDisplayMetricsChanged(smallestScreenWidthDp) }
+        }
         requestMaxRefreshRate()
     }
 
@@ -205,12 +216,33 @@ class MainActivity : GameActivity() {
         return super.dispatchGenericMotionEvent(ev)
     }
 
+    fun getSmallestScreenWidthDp(): Int {
+        val current = smallestScreenWidthDp
+        if (current > 0) return current
+        val resolved = resolveSmallestScreenWidthDp(resources.configuration)
+        smallestScreenWidthDp = resolved
+        return resolved
+    }
+
+    private fun resolveSmallestScreenWidthDp(config: Configuration): Int {
+        if (config.smallestScreenWidthDp > 0 &&
+            config.smallestScreenWidthDp != Configuration.SMALLEST_SCREEN_WIDTH_DP_UNDEFINED
+        ) {
+            return config.smallestScreenWidthDp
+        }
+        val dm = resources.displayMetrics
+        val density = max(dm.density, 1.0f)
+        return (min(dm.widthPixels, dm.heightPixels) / density).toInt()
+    }
+
     fun onRustBridgeReady() {
         rustBridgeReady = true
+        smallestScreenWidthDp = resolveSmallestScreenWidthDp(resources.configuration)
         runOnUiThread {
             val ins = lastInsetsDp
             safeNativeCall {
                 nativeOnInsetsChanged(ins[0], ins[1], ins[2], ins[3], ins[4])
+                nativeOnDisplayMetricsChanged(smallestScreenWidthDp)
             }
             dispatchStylusDeviceInventory()
             ViewCompat.requestApplyInsets(window.decorView)

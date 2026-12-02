@@ -562,7 +562,7 @@ pub(crate) fn move_notebook_to_folder(app: &mut PaperCraftApp, index: usize, fol
 // Shared drawing helpers
 // ---------------------------------------------------------------------------
 
-fn truncated_galley(
+pub(crate) fn truncated_galley(
     ui: &egui::Ui,
     text: &str,
     size: f32,
@@ -605,7 +605,7 @@ fn menu_item_tinted(
     danger: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let width = ui.available_width().clamp(180.0, 320.0);
+    let width = ui.available_width().clamp(60.0, 320.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -892,11 +892,17 @@ pub(crate) fn move_to_folder_menu_contents(
                     folder: String::new(),
                 });
             }
+            let compact_indent = ui.available_width() < 240.0;
             for node in tree {
                 let here = node.path.eq_ignore_ascii_case(current_folder);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(node.depth as f32 * INDENT);
+                    let indent_px = if compact_indent {
+                        node.depth.min(4) as f32 * 10.0
+                    } else {
+                        node.depth as f32 * INDENT
+                    };
+                    ui.add_space(indent_px);
                     let icon = if here { Icon::FolderOpen } else { Icon::Folder };
                     let label = if here {
                         format!("{} (current)", node.name())
@@ -1002,6 +1008,7 @@ struct NavRowSpec<'a> {
     drop: DropKind,
     muted: bool,
     item_color: Option<Color>,
+    touch_ergonomics: bool,
 }
 
 struct NavRowResponse {
@@ -1054,7 +1061,18 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
     };
     let pointer_inside = row.contains_pointer();
 
-    let mut x = rect.left() + 6.0 + spec.depth as f32 * INDENT;
+    let compact_indent = rect.width() < 220.0;
+    let indent_step = if compact_indent {
+        INDENT.min(10.0)
+    } else {
+        INDENT
+    };
+    let effective_depth = if compact_indent {
+        spec.depth.min(4)
+    } else {
+        spec.depth
+    };
+    let mut x = rect.left() + 6.0 + effective_depth as f32 * indent_step;
     let chevron_rect = (spec.expander != Expander::None).then(|| {
         let r = Rect::from_center_size(pos2(x + 7.0, rect.center().y), Vec2::splat(14.0));
         x += 16.0;
@@ -1078,7 +1096,8 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
     let more_id = spec.id.with("more");
     let menu_open =
         spec.menu_tooltip.is_some() && egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
-    let show_more = spec.menu_tooltip.is_some() && (pointer_inside || menu_open);
+    let show_more =
+        spec.menu_tooltip.is_some() && (pointer_inside || menu_open || spec.touch_ergonomics);
     let more = show_more.then(|| {
         let resp = ui
             .interact(slot_rect, more_id, Sense::click())
@@ -1236,6 +1255,7 @@ struct NavSnapshot {
     visible_folders: Vec<(FolderNode, bool)>,
     folder_count: usize,
     tags: Vec<TagEntry>,
+    touch_ergonomics: bool,
 }
 
 impl NavSnapshot {
@@ -1271,6 +1291,7 @@ impl NavSnapshot {
             visible_folders,
             folder_count,
             tags,
+            touch_ergonomics: app.view.touch_ergonomics_active,
         }
     }
 }
@@ -1779,6 +1800,7 @@ fn draw_library_views(
             drop: drop_kind,
             muted: false,
             item_color: None,
+            touch_ergonomics: snap.touch_ergonomics,
         };
         let resp = nav_row(ui, &spec, t);
         if let Some(index) = resp.dropped {
@@ -1793,6 +1815,9 @@ fn draw_library_views(
         }
         if resp.row.on_hover_text(tooltip).clicked() {
             actions.push(LibraryAction::Navigate(scope));
+            if mode == NavMode::Popup {
+                ui.close();
+            }
         }
     }
 }
@@ -1811,6 +1836,9 @@ fn draw_folder_section(
             parent: String::new(),
             move_notebook: None,
         });
+        if mode == NavMode::Popup {
+            ui.close();
+        }
     }
     if snap.visible_folders.is_empty() {
         ui.add(
@@ -1846,6 +1874,7 @@ fn draw_folder_section(
             drop,
             muted: true,
             item_color: None,
+            touch_ergonomics: snap.touch_ergonomics,
         };
         let resp = nav_row(ui, &spec, t);
         if let Some(index) = resp.dropped {
@@ -1863,6 +1892,9 @@ fn draw_folder_section(
                 parent: String::new(),
                 move_notebook: None,
             });
+            if mode == NavMode::Popup {
+                ui.close();
+            }
         }
     }
 }
@@ -1904,6 +1936,7 @@ fn draw_folder_row(
         },
         muted: false,
         item_color: node.color,
+        touch_ergonomics: snap.touch_ergonomics,
     };
     let resp = nav_row(ui, &spec, t);
     let can_add = snap.folder_count < MAX_LIBRARY_FOLDERS;
@@ -1916,14 +1949,15 @@ fn draw_folder_row(
             folder: node.path.clone(),
         });
     }
+    let menu_w = 226.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
     if let Some(more) = &resp.more {
         egui::Popup::menu(more)
-            .width(226.0)
+            .width(menu_w)
             .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
     }
     if sidebar {
         egui::Popup::context_menu(&resp.row)
-            .width(226.0)
+            .width(menu_w)
             .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
     }
     let more_clicked = resp.more.as_ref().is_some_and(egui::Response::clicked);
@@ -1941,6 +1975,9 @@ fn draw_folder_row(
         actions.push(LibraryAction::Navigate(LibraryScope::Folder(
             node.path.clone(),
         )));
+        if mode == NavMode::Popup {
+            ui.close();
+        }
     }
 }
 
@@ -1980,16 +2017,18 @@ fn draw_tag_row(
         drop: DropKind::None,
         muted: false,
         item_color: entry.color,
+        touch_ergonomics: snap.touch_ergonomics,
     };
     let resp = nav_row(ui, &spec, t);
+    let menu_w = 226.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
     if let Some(more) = &resp.more {
         egui::Popup::menu(more)
-            .width(226.0)
+            .width(menu_w)
             .show(|ui| tag_menu_contents(ui, &entry.name, entry.color, t, actions));
     }
     if sidebar {
         egui::Popup::context_menu(&resp.row)
-            .width(226.0)
+            .width(menu_w)
             .show(|ui| tag_menu_contents(ui, &entry.name, entry.color, t, actions));
     }
     let more_clicked = resp.more.as_ref().is_some_and(egui::Response::clicked);
@@ -2002,6 +2041,9 @@ fn draw_tag_row(
         actions.push(LibraryAction::Navigate(LibraryScope::Tag(
             entry.name.clone(),
         )));
+        if mode == NavMode::Popup {
+            ui.close();
+        }
     }
 }
 
@@ -2009,14 +2051,27 @@ fn draw_tag_row(
 /// that drops down the full Library navigation.
 pub(crate) fn draw_browse_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let scope = current_scope(app);
-    let label = format!("{}  ▾", scope.title());
+    let raw_title = scope.title();
+    let short_title = if ui.available_width() < 260.0 && raw_title.chars().count() > 14 {
+        format!("{}…", raw_title.chars().take(14).collect::<String>())
+    } else {
+        raw_title
+    };
+    let label = format!("{short_title}  ▾");
     let resp = compact_icon_button(ui, scope.icon(), Some(&label), true, true, t)
         .on_hover_text("Browse folders, favorites, tags, and Trash");
-    let popup_w =
-        SIDEBAR_WIDTH.min((crate::safe_viewport_rect(app, ui.ctx()).width() - 16.0).max(200.0));
-    egui::Popup::menu(&resp).width(popup_w).show(|ui| {
-        draw_library_nav(app, ui, t, NavMode::Popup);
-    });
+    let popup_w = crate::home::clamped_home_popup_width(
+        app,
+        ui.ctx(),
+        SIDEBAR_WIDTH,
+        app.session.prefs.toolbar_position.is_vertical(),
+    );
+    egui::Popup::menu(&resp)
+        .width(popup_w)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            draw_library_nav(app, ui, t, NavMode::Popup);
+        });
 }
 
 // ---------------------------------------------------------------------------
@@ -2030,7 +2085,7 @@ pub(crate) fn draw_breadcrumb(
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         if crumb(ui, "Library", "root", t).clicked() {
             actions.push(LibraryAction::Navigate(LibraryScope::All));
@@ -2088,6 +2143,7 @@ pub(crate) fn draw_subfolder_tiles(
     t: &Tokens,
 ) -> Vec<Rect> {
     let can_add = known_library_folders(app).len() < MAX_LIBRARY_FOLDERS;
+    let touch_ergonomics = app.view.touch_ergonomics_active;
     let mut actions = Vec::new();
     let mut rects = Vec::new();
     for (row_idx, row) in nodes.chunks(cols.max(1)).enumerate() {
@@ -2097,7 +2153,15 @@ pub(crate) fn draw_subfolder_tiles(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for node in row {
-                rects.push(draw_folder_tile(ui, node, tile_w, can_add, t, &mut actions));
+                rects.push(draw_folder_tile(
+                    ui,
+                    node,
+                    tile_w,
+                    can_add,
+                    touch_ergonomics,
+                    t,
+                    &mut actions,
+                ));
             }
         });
     }
@@ -2112,6 +2176,7 @@ fn draw_folder_tile(
     node: &FolderNode,
     tile_w: f32,
     can_add: bool,
+    touch_ergonomics: bool,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) -> Rect {
@@ -2133,7 +2198,8 @@ fn draw_folder_tile(
     );
     let more_id = id.with("more");
     let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
-    let more = (hovered || menu_open).then(|| {
+    let show_more = hovered || menu_open || touch_ergonomics;
+    let more = show_more.then(|| {
         ui.interact(more_rect, more_id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Folder actions")
@@ -2178,20 +2244,21 @@ fn draw_folder_tile(
                 rect: more_rect,
                 radius: 6,
                 id: more_id,
-                visible: hovered || menu_open,
+                visible: show_more,
                 hovered: more_hovered,
             },
             t,
         );
     }
 
+    let tile_menu_w = 226.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
     if let Some(more_resp) = &more {
         egui::Popup::menu(more_resp)
-            .width(226.0)
+            .width(tile_menu_w)
             .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
     }
     egui::Popup::context_menu(&resp)
-        .width(226.0)
+        .width(tile_menu_w)
         .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
     let more_clicked = more.as_ref().is_some_and(egui::Response::clicked);
     if !more_clicked
@@ -2259,18 +2326,24 @@ pub(crate) fn draw_folder_picker(
                 .collect::<Vec<String>>()
         });
     }
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let display = if folder.is_empty() {
-            "Unfiled (no folder)".to_string()
-        } else {
-            display_folder_path(folder)
-        };
+    let picker_avail_w = ui.available_width();
+    let stack_new_btn = picker_avail_w < 280.0 && !*new_open;
+    let combo_w = if *new_open || stack_new_btn {
+        picker_avail_w.clamp(120.0, 260.0)
+    } else {
+        (picker_avail_w - 104.0).clamp(120.0, 260.0)
+    };
+    let display = if folder.is_empty() {
+        "Unfiled (no folder)".to_string()
+    } else {
+        display_folder_path(folder)
+    };
+    let mut draw_picker_combo = |ui: &mut egui::Ui| {
         crate::theme::studio_combo_box(
             ui,
             id_salt,
-            RichText::new(display).size(12.0).color(t.text),
-            260.0,
+            RichText::new(&display).size(12.0).color(t.text),
+            combo_w,
             |ui| {
                 if picker_option_row(
                     ui,
@@ -2313,15 +2386,31 @@ pub(crate) fn draw_folder_picker(
                 }
             },
         );
-        if !*new_open
-            && compact_icon_button(ui, Icon::FolderPlus, Some("New Folder"), false, true, t)
-                .on_hover_text("Create a new folder for this notebook")
-                .clicked()
+    };
+    if stack_new_btn {
+        draw_picker_combo(ui);
+        ui.add_space(6.0);
+        if compact_icon_button(ui, Icon::FolderPlus, Some("New Folder"), false, true, t)
+            .on_hover_text("Create a new folder for this notebook")
+            .clicked()
         {
             *new_open = true;
             new_name.clear();
         }
-    });
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            draw_picker_combo(ui);
+            if !*new_open
+                && compact_icon_button(ui, Icon::FolderPlus, Some("New Folder"), false, true, t)
+                    .on_hover_text("Create a new folder for this notebook")
+                    .clicked()
+            {
+                *new_open = true;
+                new_name.clear();
+            }
+        });
+    }
     let new_folder_id = ui.make_persistent_id((id_salt, "inline_new_folder"));
     crate::motion::animated_collapse(ui, new_folder_id, *new_open, 92.0, |ui| {
         draw_inline_new_folder(ui, &options, folder, new_open, new_name, t);
@@ -2379,15 +2468,21 @@ fn draw_inline_new_folder(
 ) {
     let validation = validate_folder_name(new_name, folder, options, None);
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let hint = if folder.is_empty() {
-            "New folder name".to_string()
-        } else {
-            format!("New folder inside {}", folder_leaf(folder))
-        };
+    let hint = if folder.is_empty() {
+        "New folder name".to_string()
+    } else {
+        format!("New folder inside {}", folder_leaf(folder))
+    };
+    let avail_w = ui.available_width();
+    let stack_actions = avail_w < 340.0;
+    let input_w = if stack_actions {
+        avail_w.max(120.0)
+    } else {
+        (avail_w - 126.0).clamp(120.0, 220.0)
+    };
+    let draw_edit = |ui: &mut egui::Ui, w: f32, new_name: &mut String| {
         let edit = ui.add_sized(
-            [220.0, 28.0],
+            [w, 28.0],
             egui::TextEdit::singleline(new_name)
                 .hint_text(hint)
                 .char_limit(MAX_FOLDER_NAME_CHARS)
@@ -2395,7 +2490,13 @@ fn draw_inline_new_folder(
                 .align(egui::Align2::LEFT_CENTER),
         );
         crate::record_text_edit_snapshot(ui.ctx(), &edit, new_name, false, false);
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    };
+    let draw_action_btns = |ui: &mut egui::Ui,
+                            enter: bool,
+                            folder: &mut String,
+                            new_open: &mut bool,
+                            new_name: &mut String| {
         let add = compact_icon_button(ui, Icon::Check, Some("Add"), true, validation.is_ok(), t)
             .on_hover_text("Use this new folder for the notebook");
         if (add.clicked() || enter)
@@ -2409,7 +2510,21 @@ fn draw_inline_new_folder(
             *new_open = false;
             new_name.clear();
         }
-    });
+    };
+    if stack_actions {
+        let enter = draw_edit(ui, input_w, new_name);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            draw_action_btns(ui, enter, folder, new_open, new_name);
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let enter = draw_edit(ui, input_w, new_name);
+            draw_action_btns(ui, enter, folder, new_open, new_name);
+        });
+    }
     if let Err(message) = &validation
         && !new_name.trim().is_empty()
     {

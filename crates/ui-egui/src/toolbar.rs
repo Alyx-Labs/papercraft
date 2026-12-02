@@ -246,19 +246,25 @@ fn measure_left_zone(ui: &egui::Ui) -> f32 {
     notebook_w + EDGE_TAB_NEIGHBOR_GAP + TOOLBAR_ROW_HEIGHT
 }
 
-fn measure_center_zone(ui: &egui::Ui) -> f32 {
+fn measure_primary_tool_switch_width(ui: &egui::Ui) -> f32 {
     let dummy_options = [SwitchOption::new(Some(Icon::Select), None, "", true); 10];
-    let tools_w = segmented_switch_width(ui, &dummy_options, SwitchLayout::Toolbar);
+    segmented_switch_width(ui, &dummy_options, SwitchLayout::Toolbar)
+}
+
+fn measure_center_zone(ui: &egui::Ui) -> f32 {
+    let tools_w = measure_primary_tool_switch_width(ui);
     let addons_w = 3.0 * TOOLBAR_ROW_HEIGHT + 3.0 * ZONE_ITEM_SPACING;
     tools_w + addons_w
 }
 
-fn measure_right_zone(ui: &egui::Ui) -> f32 {
-    RIGHT_UTILITIES_WIDTH
-        + EDGE_TAB_NEIGHBOR_GAP
-        + TOOLBAR_ROW_HEIGHT
+fn measure_right_edge_zone(ui: &egui::Ui) -> f32 {
+    TOOLBAR_ROW_HEIGHT
         + ZONE_ITEM_SPACING
         + sidebar_edge_button_sized_width(ui, "", None, SidebarEdgeSize::Toolbar)
+}
+
+fn measure_right_zone(ui: &egui::Ui) -> f32 {
+    RIGHT_UTILITIES_WIDTH + EDGE_TAB_NEIGHBOR_GAP + measure_right_edge_zone(ui)
 }
 
 fn hairline_divider_with_color(ui: &mut egui::Ui, row_height: f32, color: Color32) {
@@ -274,10 +280,6 @@ fn hairline_divider_with_color(ui: &mut egui::Ui, row_height: f32, color: Color3
             Stroke::new(1.0, color),
         );
     }
-}
-
-fn hairline_divider_sized(ui: &mut egui::Ui, row_height: f32, t: &Tokens) {
-    hairline_divider_with_color(ui, row_height, t.border);
 }
 
 fn hairline_divider(ui: &mut egui::Ui, t: &Tokens) {
@@ -1528,6 +1530,87 @@ fn plan_dock_rows(
     out
 }
 
+struct DockRowStyle {
+    container_width: f32,
+    row_height: f32,
+    row_gap: f32,
+    divider_color: Color32,
+}
+
+fn plan_flow_rows(flow: &DockFlow<'_>) -> Vec<PlannedDockRow> {
+    let specs: Vec<DockSpec> = flow
+        .entries
+        .iter()
+        .map(|e| DockSpec {
+            width: e.width,
+            break_before: e.break_before,
+            has_divider_before: e.has_divider_before,
+        })
+        .collect();
+    let divider_extra = DIVIDER_WIDTH + ZONE_ITEM_SPACING;
+    plan_dock_rows(&specs, flow.max_content_w, ZONE_ITEM_SPACING, divider_extra)
+}
+
+fn draw_centered_row_box(
+    ui: &mut egui::Ui,
+    container_width: f32,
+    content_width: f32,
+    row_height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let (row_rect, _) =
+        ui.allocate_exact_size(Vec2::new(container_width, row_height), Sense::hover());
+    let row_left = (row_rect.center().x - content_width * 0.5).max(row_rect.left());
+    let child_rect = egui::Rect::from_min_max(
+        egui::pos2(row_left, row_rect.top()),
+        egui::pos2(row_rect.right(), row_rect.bottom()),
+    );
+    let mut row_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(child_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row_ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+    add_contents(&mut row_ui);
+}
+
+fn render_dock_rows(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    flow: DockFlow<'_>,
+    rows: &[PlannedDockRow],
+    style: DockRowStyle,
+    t: &Tokens,
+) {
+    let mut entries: Vec<Option<DockEntry<'_>>> = flow.entries.into_iter().map(Some).collect();
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, style.row_gap);
+        for row in rows {
+            draw_centered_row_box(
+                ui,
+                style.container_width,
+                row.width,
+                style.row_height,
+                |row_ui| {
+                    for idx in row.start..row.end {
+                        let Some(entry) = entries.get_mut(idx).and_then(Option::take) else {
+                            continue;
+                        };
+                        if idx > row.start && entry.has_divider_before {
+                            hairline_divider_with_color(
+                                row_ui,
+                                style.row_height,
+                                style.divider_color,
+                            );
+                        }
+                        (entry.draw)(app, row_ui, t);
+                    }
+                },
+            );
+        }
+    });
+}
+
 const SHAPE_KIND_ITEMS: [(ShapeKind, Icon); 6] = [
     (ShapeKind::Line, Icon::LineShape),
     (ShapeKind::Rectangle, Icon::RectangleShape),
@@ -1542,6 +1625,7 @@ fn draw_shape_kind_switch(
     id_salt: impl egui::AsIdSalt,
     active: Option<ShapeKind>,
     tooltip_suffix: &str,
+    icons_only: bool,
     t: &Tokens,
 ) -> Option<ShapeKind> {
     let tooltips: Vec<String> = SHAPE_KIND_ITEMS
@@ -1552,7 +1636,12 @@ fn draw_shape_kind_switch(
         .iter()
         .enumerate()
         .map(|(idx, (kind, icon))| {
-            SwitchOption::new(Some(*icon), Some(kind.label()), &tooltips[idx], true)
+            SwitchOption::new(
+                Some(*icon),
+                (!icons_only).then_some(kind.label()),
+                &tooltips[idx],
+                true,
+            )
         })
         .collect();
     let active_idx = active.and_then(|cur| SHAPE_KIND_ITEMS.iter().position(|(k, _)| *k == cur));
@@ -1579,27 +1668,45 @@ fn push_shape_kind_controls<'a>(
         .iter()
         .map(|(kind, _)| format!("{}{tooltip_suffix}", kind.label()))
         .collect();
-    let options: Vec<SwitchOption<'_>> = SHAPE_KIND_ITEMS
+    let labeled_options: Vec<SwitchOption<'_>> = SHAPE_KIND_ITEMS
         .iter()
         .enumerate()
         .map(|(idx, (kind, icon))| {
             SwitchOption::new(Some(*icon), Some(kind.label()), &tooltips[idx], true)
         })
         .collect();
-    let switch_w = segmented_switch_width(ui, &options, SwitchLayout::TrayCompact);
-    if switch_w <= flow.max_content_w {
+    let switch_w = segmented_switch_width(ui, &labeled_options, SwitchLayout::TrayCompact);
+    if switch_w <= flow.max_content_w && flow.max_content_w >= 320.0 {
         flow.push(switch_w, move |app, ui, t| {
-            if let Some(kind) = draw_shape_kind_switch(ui, id_salt, active, tooltip_suffix, t) {
+            if let Some(kind) =
+                draw_shape_kind_switch(ui, id_salt, active, tooltip_suffix, false, t)
+            {
+                on_select(app, kind);
+            }
+        });
+        return;
+    }
+
+    let icon_options: Vec<SwitchOption<'_>> = SHAPE_KIND_ITEMS
+        .iter()
+        .enumerate()
+        .map(|(idx, (_, icon))| SwitchOption::new(Some(*icon), None, &tooltips[idx], true))
+        .collect();
+    let compact_switch_w = segmented_switch_width(ui, &icon_options, SwitchLayout::TrayCompact);
+    if compact_switch_w <= flow.max_content_w {
+        flow.push(compact_switch_w, move |app, ui, t| {
+            if let Some(kind) = draw_shape_kind_switch(ui, id_salt, active, tooltip_suffix, true, t)
+            {
                 on_select(app, kind);
             }
         });
     } else {
         for (idx, (kind, icon)) in SHAPE_KIND_ITEMS.iter().copied().enumerate() {
-            let btn_w = tray_icon_button_width(ui, kind.label());
+            let btn_w = CONTEXT_TRAY_ROW_HEIGHT;
             let tip = tooltips[idx].clone();
             let cb = on_select.clone();
             flow.push(btn_w, move |app, ui, t| {
-                if tray_icon_button(ui, icon, Some(kind.label()), active == Some(kind), true, t)
+                if tray_icon_button(ui, icon, None, active == Some(kind), true, t)
                     .on_hover_text(tip)
                     .clicked()
                 {
@@ -1947,6 +2054,7 @@ fn plan_color_dock_layout(
     has_shape_channels: bool,
     has_presets_col: bool,
     max_frame_h: f32,
+    max_cols_limit: usize,
 ) -> ColorDockLayout {
     let shape_block_h = if has_shape_channels {
         COLOR_DOCK_SHAPE_SWITCH_H + COLOR_DOCK_ITEM_GAP + COLOR_DOCK_DIVIDER_H + COLOR_DOCK_ITEM_GAP
@@ -1986,10 +2094,11 @@ fn plan_color_dock_layout(
         .floor()
         .max(1.0) as usize;
     let min_cols = if has_shape_channels { 2 } else { 1 };
+    let max_cols = max_cols_limit.max(min_cols).min(4);
     let cols = if swatch_count <= max_rows && min_cols == 1 {
         1
     } else {
-        swatch_count.div_ceil(max_rows).clamp(min_cols, 4)
+        swatch_count.div_ceil(max_rows).clamp(min_cols, max_cols)
     };
     let rows = if swatch_count == 0 {
         0
@@ -4159,9 +4268,82 @@ fn push_inline_link_editor_bar<'a>(
     on_action: impl FnOnce(&mut PaperCraftApp, LinkEditorAction) + 'a,
 ) {
     flow.divider();
-    let (_, _, bar_w) =
-        inline_link_editor_widths(ui, &app.view.text_link_input, flow.max_content_w);
     let max_content_w = flow.max_content_w;
+    if max_content_w < 230.0 {
+        let on_action_slot = std::rc::Rc::new(std::cell::Cell::new(Some(on_action)));
+        let on_action_input = on_action_slot.clone();
+        let row_input_w = max_content_w.max(96.0);
+        flow.push(row_input_w, move |app, ui, _t| {
+            let edit_resp = ui.add_sized(
+                Vec2::new(row_input_w, CONTEXT_TRAY_ROW_HEIGHT),
+                egui::TextEdit::singleline(&mut app.view.text_link_input)
+                    .id_salt("text_dock_link_url_input")
+                    .margin(egui::Margin::symmetric(8, 2))
+                    .align(egui::Align2::LEFT_CENTER)
+                    .hint_text("Enter URL..."),
+            );
+            crate::record_text_edit_snapshot(
+                ui.ctx(),
+                &edit_resp,
+                &app.view.text_link_input,
+                false,
+                false,
+            );
+            if edit_resp.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && let Some(url) = sanitize_link_url(&app.view.text_link_input)
+                && let Some(cb) = on_action_input.take()
+            {
+                cb(app, LinkEditorAction::Apply(url));
+            }
+        });
+        let normalized = sanitize_link_url(&app.view.text_link_input);
+        let apply_w = tray_icon_button_width(ui, "Apply");
+        let extra_btns = if normalized.is_some() { 2 } else { 1 };
+        let btns_w =
+            (apply_w + (extra_btns as f32) * CONTEXT_TRAY_ROW_HEIGHT + (extra_btns as f32) * 4.0)
+                .min(row_input_w);
+        flow.group();
+        flow.push(btns_w, move |app, ui, t| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = CONTEXT_TRAY_ROW_HEIGHT;
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let normalized = sanitize_link_url(&app.view.text_link_input);
+                if tray_icon_button(
+                    ui,
+                    Icon::Check,
+                    Some("Apply"),
+                    false,
+                    normalized.is_some(),
+                    t,
+                )
+                .on_hover_text("Apply link URL (Enter)")
+                .clicked()
+                    && let Some(url) = normalized.clone()
+                    && let Some(cb) = on_action_slot.take()
+                {
+                    cb(app, LinkEditorAction::Apply(url));
+                }
+                if let Some(url) = normalized
+                    && tray_icon_button(ui, Icon::ArrowShape, None, false, true, t)
+                        .on_hover_text(format!("Test link: {url}"))
+                        .clicked()
+                {
+                    let _ = crate::open_external_url(app, ui.ctx(), &url);
+                }
+                if tray_icon_button(ui, Icon::Close, None, false, true, t)
+                    .on_hover_text("Remove link / close link editor")
+                    .clicked()
+                    && let Some(cb) = on_action_slot.take()
+                {
+                    cb(app, LinkEditorAction::Clear);
+                }
+            });
+        });
+        return;
+    }
+
+    let (_, _, bar_w) = inline_link_editor_widths(ui, &app.view.text_link_input, max_content_w);
     flow.push(bar_w, move |app, ui, t| {
         if let Some(action) = draw_inline_link_editor_bar(app, ui, t, max_content_w) {
             on_action(app, action);
@@ -4444,7 +4626,7 @@ fn push_eraser_quick_bar(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow
     let is_stroke = app.session.eraser_mode == EraserMode::StrokeEraser;
     let stroke_desc = EraserMode::StrokeEraser.description();
     let precision_desc = EraserMode::PrecisionEraser.description();
-    let options = [
+    let labeled_options = [
         SwitchOption::new(Some(Icon::StrokeEraser), Some("Stroke"), stroke_desc, true),
         SwitchOption::new(
             Some(Icon::PrecisionEraser),
@@ -4453,13 +4635,25 @@ fn push_eraser_quick_bar(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow
             true,
         ),
     ];
-    let switch_w = segmented_switch_width(ui, &options, SwitchLayout::TrayCompact);
+    let labeled_w = segmented_switch_width(ui, &labeled_options, SwitchLayout::TrayCompact);
+    let compact_icons_only = flow.max_content_w < 196.0 || labeled_w > flow.max_content_w;
+    let switch_w = if compact_icons_only {
+        let icon_opts = [
+            SwitchOption::new(Some(Icon::StrokeEraser), None, stroke_desc, true),
+            SwitchOption::new(Some(Icon::PrecisionEraser), None, precision_desc, true),
+        ];
+        segmented_switch_width(ui, &icon_opts, SwitchLayout::TrayCompact)
+    } else {
+        labeled_w
+    };
     flow.push(switch_w, move |app, ui, t| {
+        let label_stroke = (!compact_icons_only).then_some("Stroke");
+        let label_precision = (!compact_icons_only).then_some("Precision");
         let opts = [
-            SwitchOption::new(Some(Icon::StrokeEraser), Some("Stroke"), stroke_desc, true),
+            SwitchOption::new(Some(Icon::StrokeEraser), label_stroke, stroke_desc, true),
             SwitchOption::new(
                 Some(Icon::PrecisionEraser),
-                Some("Precision"),
+                label_precision,
                 precision_desc,
                 true,
             ),
@@ -5483,6 +5677,12 @@ fn show_top_context_tray_in_rect(
     let t = Tokens::for_prefs(&app.session.prefs);
     let toolbar_pos = app.session.prefs.toolbar_position;
     let viewport = crate::safe_viewport_rect(app, ui.ctx());
+    if (app.view.pages_sidebar_open || app.view.inspector_open)
+        && workspace_rect.is_positive()
+        && workspace_rect.width() < CONTEXT_TRAY_MIN_CANVAS_WIDTH
+    {
+        return None;
+    }
     let bounds = tray_workspace_bounds(viewport, header_rect, workspace_rect, toolbar_pos);
     let bounds_left = bounds.left() + CONTEXT_TRAY_OUTER_MARGIN;
     let bounds_right = (bounds.right() - CONTEXT_TRAY_OUTER_MARGIN).max(bounds_left + 120.0);
@@ -5495,17 +5695,7 @@ fn show_top_context_tray_in_rect(
         return None;
     }
 
-    let specs: Vec<DockSpec> = flow
-        .entries
-        .iter()
-        .map(|e| DockSpec {
-            width: e.width,
-            break_before: e.break_before,
-            has_divider_before: e.has_divider_before,
-        })
-        .collect();
-    let divider_extra = DIVIDER_WIDTH + ZONE_ITEM_SPACING;
-    let rows = plan_dock_rows(&specs, max_content_w, ZONE_ITEM_SPACING, divider_extra);
+    let rows = plan_flow_rows(&flow);
     if rows.is_empty() {
         return None;
     }
@@ -5514,11 +5704,24 @@ fn show_top_context_tray_in_rect(
         .iter()
         .map(|row| row.width)
         .fold(0.0_f32, f32::max)
-        .max(1.0);
-    let frame_w = dock_content_w + CONTEXT_TRAY_INNER_MARGIN_X * 2.0;
-    let tray_h = CONTEXT_TRAY_INNER_MARGIN_Y * 2.0
-        + rows.len() as f32 * CONTEXT_TRAY_ROW_HEIGHT
+        .max(1.0)
+        .min(max_content_w);
+    let frame_w = (dock_content_w + CONTEXT_TRAY_INNER_MARGIN_X * 2.0).min(max_frame_w);
+    let natural_inner_h = rows.len() as f32 * CONTEXT_TRAY_ROW_HEIGHT
         + rows.len().saturating_sub(1) as f32 * CONTEXT_TRAY_ROW_GAP;
+    let natural_tray_h = CONTEXT_TRAY_INNER_MARGIN_Y * 2.0 + natural_inner_h;
+    let compact_vertical = bounds.height() < 340.0;
+    let max_inner_h = if compact_vertical {
+        (bounds.height() * 0.45).max(36.0)
+    } else {
+        natural_inner_h
+    };
+    let scroll_tray = compact_vertical && natural_inner_h > max_inner_h + 1.0;
+    let tray_h = if scroll_tray {
+        CONTEXT_TRAY_INNER_MARGIN_Y * 2.0 + max_inner_h
+    } else {
+        natural_tray_h
+    };
     let target_center_x = if workspace_rect.is_positive() {
         workspace_rect.center().x
     } else {
@@ -5553,8 +5756,6 @@ fn show_top_context_tray_in_rect(
         }
     };
 
-    let mut entries: Vec<Option<DockEntry<'_>>> = flow.entries.into_iter().map(Some).collect();
-
     let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(x_offset, y_offset))
@@ -5574,43 +5775,24 @@ fn show_top_context_tray_in_rect(
                 ))
                 .show(ui, |ui| {
                     ui.add_enabled_ui(tray_open, |ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing =
-                                Vec2::new(ZONE_ITEM_SPACING, CONTEXT_TRAY_ROW_GAP);
-                            for row in &rows {
-                                let (row_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(dock_content_w, CONTEXT_TRAY_ROW_HEIGHT),
-                                    Sense::hover(),
-                                );
-                                let row_left =
-                                    (row_rect.center().x - row.width * 0.5).max(row_rect.left());
-                                let child_rect = egui::Rect::from_min_max(
-                                    egui::pos2(row_left, row_rect.top()),
-                                    egui::pos2(row_rect.right(), row_rect.bottom()),
-                                );
-                                let mut row_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(child_rect)
-                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                                );
-                                row_ui.spacing_mut().item_spacing =
-                                    Vec2::new(ZONE_ITEM_SPACING, 0.0);
-                                for idx in row.start..row.end {
-                                    let Some(entry) = entries.get_mut(idx).and_then(Option::take)
-                                    else {
-                                        continue;
-                                    };
-                                    if idx > row.start && entry.has_divider_before {
-                                        hairline_divider_sized(
-                                            &mut row_ui,
-                                            CONTEXT_TRAY_ROW_HEIGHT,
-                                            &t,
-                                        );
-                                    }
-                                    (entry.draw)(app, &mut row_ui, &t);
-                                }
-                            }
-                        });
+                        let style = DockRowStyle {
+                            container_width: dock_content_w,
+                            row_height: CONTEXT_TRAY_ROW_HEIGHT,
+                            row_gap: CONTEXT_TRAY_ROW_GAP,
+                            divider_color: t.border,
+                        };
+                        if scroll_tray {
+                            ui.style_mut().spacing.scroll.floating = true;
+                            egui::ScrollArea::vertical()
+                                .id_salt("papercraft_context_tray_scroll")
+                                .max_height(max_inner_h)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    render_dock_rows(app, ui, flow, &rows, style, &t);
+                                });
+                        } else {
+                            render_dock_rows(app, ui, flow, &rows, style, &t);
+                        }
                     });
                 });
         });
@@ -5874,8 +6056,29 @@ fn show_color_dock_in_rect(
     let t = Tokens::for_prefs(&app.session.prefs);
     let toolbar_pos = app.session.prefs.toolbar_position;
     let viewport = crate::safe_viewport_rect(app, ui.ctx());
+    if (app.view.pages_sidebar_open || app.view.inspector_open)
+        && workspace_rect.is_positive()
+        && workspace_rect.width() < CONTEXT_TRAY_MIN_CANVAS_WIDTH
+    {
+        app.view.color_dock.clear_ephemeral();
+        return;
+    }
     let bounds = tray_workspace_bounds(viewport, header_rect, workspace_rect, toolbar_pos);
-    let max_frame_h = (bounds.height() - COLOR_DOCK_OUTER_MARGIN * 2.0).max(96.0);
+    let avail_h_with_tray = match (toolbar_pos, top_tray_rect) {
+        (ToolbarPosition::Bottom, Some(tray)) => {
+            (tray.top() - 8.0 - bounds.top().max(viewport.top()) - COLOR_DOCK_OUTER_MARGIN).max(0.0)
+        }
+        (_, Some(tray)) => {
+            (bounds.bottom() - COLOR_DOCK_OUTER_MARGIN - (tray.bottom() + 8.0)).max(0.0)
+        }
+        _ => (bounds.height() - COLOR_DOCK_OUTER_MARGIN * 2.0).max(0.0),
+    };
+    if avail_h_with_tray < 64.0 {
+        app.view.color_dock.clear_ephemeral();
+        return;
+    }
+    let max_frame_h = avail_h_with_tray.max(48.0);
+    let max_cols_limit = if bounds.width() < 280.0 { 1 } else { 4 };
     let layout = plan_color_dock_layout(
         swatch_count,
         has_wildcard,
@@ -5883,7 +6086,9 @@ fn show_color_dock_in_rect(
         has_shape_channels,
         preset_pen_kind.is_some(),
         max_frame_h,
+        max_cols_limit,
     );
+    let clamped_frame_h = layout.frame_h.min(max_frame_h);
 
     let (bounds_min, bounds_max, default_pos) =
         color_dock_bounds_and_default(ColorDockGeometryArgs {
@@ -5891,7 +6096,7 @@ fn show_color_dock_in_rect(
             bounds,
             header_rect,
             top_tray_rect,
-            frame_size: Vec2::new(layout.frame_w, layout.frame_h),
+            frame_size: Vec2::new(layout.frame_w, clamped_frame_h),
             toolbar_pos,
         });
     let next_visual = advance_color_dock_visual_pos(
@@ -5967,50 +6172,75 @@ fn show_color_dock_in_rect(
                                 &t,
                             );
                             draw_color_dock_divider(ui, layout.inner_w, &t);
-                            if let (Some(spec), Some(pen_kind)) =
-                                (palette_spec.as_ref(), preset_pen_kind)
-                            {
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                    let left_resp = ui.allocate_ui_with_layout(
-                                        Vec2::new(layout.color_inner_w, 0.0),
-                                        egui::Layout::top_down(egui::Align::Center),
-                                        |ui| {
-                                            ui.set_width(layout.color_inner_w);
-                                            ui.spacing_mut().item_spacing =
-                                                Vec2::splat(COLOR_DOCK_ITEM_GAP);
-                                            draw_palette_dock_controls(app, ui, &layout, spec, &t);
-                                        },
-                                    );
-                                    let body_h = left_resp
-                                        .response
-                                        .rect
-                                        .height()
-                                        .max(COLOR_DOCK_PALETTE_BTN_SIZE);
-                                    draw_color_dock_vertical_divider(ui, body_h, &t);
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(layout.preset_col_w, body_h),
-                                        egui::Layout::top_down(egui::Align::Center),
-                                        |ui| {
-                                            ui.set_min_size(Vec2::new(layout.preset_col_w, body_h));
-                                            ui.set_max_size(Vec2::new(layout.preset_col_w, body_h));
-                                            ui.spacing_mut().item_spacing =
-                                                Vec2::splat(COLOR_DOCK_ITEM_GAP);
-                                            draw_preset_dock_column(
-                                                app,
-                                                ui,
-                                                pen_kind,
-                                                layout.preset_col_w,
-                                                body_h,
-                                                &t,
-                                            );
-                                        },
-                                    );
-                                });
-                            } else if let Some(spec) = palette_spec.as_ref() {
-                                draw_palette_dock_controls(app, ui, &layout, spec, &t);
+                            let dock_body_max_h = (max_frame_h
+                                - COLOR_DOCK_INNER_MARGIN_Y * 2.0
+                                - COLOR_DOCK_GRIP_SIZE.y
+                                - 12.0)
+                                .max(24.0);
+                            let mut draw_body = |ui: &mut egui::Ui| {
+                                if let (Some(spec), Some(pen_kind)) =
+                                    (palette_spec.as_ref(), preset_pen_kind)
+                                {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                        let left_resp = ui.allocate_ui_with_layout(
+                                            Vec2::new(layout.color_inner_w, 0.0),
+                                            egui::Layout::top_down(egui::Align::Center),
+                                            |ui| {
+                                                ui.set_width(layout.color_inner_w);
+                                                ui.spacing_mut().item_spacing =
+                                                    Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                                                draw_palette_dock_controls(
+                                                    app, ui, &layout, spec, &t,
+                                                );
+                                            },
+                                        );
+                                        let body_h = left_resp
+                                            .response
+                                            .rect
+                                            .height()
+                                            .max(COLOR_DOCK_PALETTE_BTN_SIZE);
+                                        draw_color_dock_vertical_divider(ui, body_h, &t);
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(layout.preset_col_w, body_h),
+                                            egui::Layout::top_down(egui::Align::Center),
+                                            |ui| {
+                                                ui.set_min_size(Vec2::new(
+                                                    layout.preset_col_w,
+                                                    body_h,
+                                                ));
+                                                ui.set_max_size(Vec2::new(
+                                                    layout.preset_col_w,
+                                                    body_h,
+                                                ));
+                                                ui.spacing_mut().item_spacing =
+                                                    Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                                                draw_preset_dock_column(
+                                                    app,
+                                                    ui,
+                                                    pen_kind,
+                                                    layout.preset_col_w,
+                                                    body_h,
+                                                    &t,
+                                                );
+                                            },
+                                        );
+                                    });
+                                } else if let Some(spec) = palette_spec.as_ref() {
+                                    draw_palette_dock_controls(app, ui, &layout, spec, &t);
+                                } else {
+                                    draw_laser_dock_controls(app, ui, &layout, &t);
+                                }
+                            };
+                            if layout.frame_h > max_frame_h + 1.0 {
+                                ui.style_mut().spacing.scroll.floating = true;
+                                egui::ScrollArea::vertical()
+                                    .id_salt("papercraft_color_dock_scroll")
+                                    .max_height(dock_body_max_h)
+                                    .auto_shrink([false, true])
+                                    .show(ui, draw_body);
                             } else {
-                                draw_laser_dock_controls(app, ui, &layout, &t);
+                                draw_body(ui);
                             }
                             grip_resp
                         })
@@ -6126,37 +6356,185 @@ fn horizontal_hairline_divider(ui: &mut egui::Ui, width: f32, t: &Tokens) {
     }
 }
 
+fn push_right_utility_controls_to_flow(flow: &mut DockFlow<'_>) {
+    flow.push(TOOLBAR_ROW_HEIGHT, draw_undo_button);
+    flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_redo_button);
+    flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_clear_page_button);
+    flow.divider();
+    flow.push(TOOLBAR_ROW_HEIGHT, draw_zoom_out_button);
+    flow.push_cohesive(ZOOM_PILL_WIDTH, draw_zoom_percent_pill);
+    flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_zoom_in_button);
+    flow.divider();
+    flow.push(TOOLBAR_ROW_HEIGHT, draw_export_button);
+}
+
+fn draw_right_edge_zone(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    draw_settings_edge_button(app, ui, t);
+    crate::profile_drawer::draw_header_sync_button(app, ui, t);
+}
+
+fn draw_horizontal_edge_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    draw_right: impl FnOnce(&mut PaperCraftApp, &mut egui::Ui, &Tokens),
+) {
+    ui.horizontal(|ui| {
+        ui.set_height(TOOLBAR_ROW_HEIGHT);
+        ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+        draw_left_zone(app, ui, t);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.set_height(TOOLBAR_ROW_HEIGHT);
+            ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+            draw_right(app, ui, t);
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_horizontal_centered_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    center_w: f32,
+    right_group_w: f32,
+    min_gap: f32,
+    t: &Tokens,
+    draw_right_group: impl FnOnce(&mut PaperCraftApp, &mut egui::Ui, &Tokens),
+) {
+    ui.horizontal(|ui| {
+        ui.set_height(TOOLBAR_ROW_HEIGHT);
+        ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+        let row_left = ui.cursor().left();
+
+        draw_left_zone(app, ui, t);
+
+        let left_end = (ui.cursor().left() - ZONE_ITEM_SPACING).max(row_left);
+        let right_start = row_left + avail_w - right_group_w;
+        let slot_center_x = left_end + ((right_start - left_end) - center_w) * 0.5;
+        let min_center_x = left_end + min_gap;
+        let max_center_x = (right_start - center_w - min_gap).max(min_center_x);
+        let target_center_x = slot_center_x.clamp(min_center_x, max_center_x);
+        let left_gap = (target_center_x - ui.cursor().left()).max(0.0);
+        ui.add_space(left_gap);
+
+        draw_center_zone(app, ui, t);
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.set_height(TOOLBAR_ROW_HEIGHT);
+            ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+            draw_right_group(app, ui, t);
+        });
+    });
+}
+
+fn draw_horizontal_wrapped_toolbar_rows(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    include_tools: bool,
+) {
+    const WRAP_MARGIN_X: i8 = 8;
+    const WRAP_ROW_GAP: f32 = 6.0;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(WRAP_MARGIN_X, 0))
+        .show(ui, |ui| {
+            let container_w = ui.available_width().max(1.0);
+            let switch_w = measure_primary_tool_switch_width(ui);
+            let compact_switch_grid = include_tools && container_w < switch_w;
+            if compact_switch_grid {
+                let grid_size = segmented_switch_grid_size(10, 5, SwitchLayout::Toolbar);
+                draw_centered_row_box(ui, container_w, grid_size.x, grid_size.y, |row_ui| {
+                    draw_primary_tool_switch(
+                        app,
+                        row_ui,
+                        Some(5),
+                        "toolbar_primary_tool_switch_compact_grid",
+                        t,
+                    );
+                });
+                ui.add_space(WRAP_ROW_GAP);
+            }
+
+            let mut flow = DockFlow::new(container_w);
+            if include_tools {
+                if !compact_switch_grid {
+                    flow.push(switch_w, |app, ui, t| {
+                        draw_primary_tool_switch(app, ui, None, "toolbar_primary_tool_switch", t);
+                    });
+                    flow.group();
+                }
+                flow.push(TOOLBAR_ROW_HEIGHT, draw_ruler_button);
+                flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_image_button);
+                flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_stickers_button);
+                flow.divider();
+            }
+            push_right_utility_controls_to_flow(&mut flow);
+
+            let rows = plan_flow_rows(&flow);
+            render_dock_rows(
+                app,
+                ui,
+                flow,
+                &rows,
+                DockRowStyle {
+                    container_width: container_w,
+                    row_height: TOOLBAR_ROW_HEIGHT,
+                    row_gap: WRAP_ROW_GAP,
+                    divider_color: t.header_border,
+                },
+                t,
+            );
+        });
+}
+
 fn draw_horizontal_toolbar(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     attach_toolbar_position_menu(app, ui, t);
-    let avail_w = ui.available_width();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let raw_avail = ui.available_width();
+    let avail_w = if raw_avail.is_finite() {
+        raw_avail.max(0.0)
+    } else {
+        0.0
+    };
+    let safe_vp = crate::safe_viewport_rect(app, ui.ctx());
+    if safe_vp.height() < 420.0 && app.view.safe_insets.ime_bottom > 0.5 && app.view.text_editing {
+        ui.style_mut().spacing.scroll.floating = true;
+        egui::ScrollArea::horizontal()
+            .id_salt("papercraft_htoolbar_compact_ime_scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(TOOLBAR_ROW_HEIGHT);
+                    ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+                    draw_left_zone(app, ui, t);
+                    hairline_divider(ui, t);
+                    draw_center_zone(app, ui, t);
+                    hairline_divider(ui, t);
+                    draw_right_utility_controls(app, ui, t);
+                    hairline_divider(ui, t);
+                    draw_right_edge_zone(app, ui, t);
+                });
+            });
+        return;
+    }
     let left_w = measure_left_zone(ui);
     let center_w = measure_center_zone(ui);
+    let right_edge_w = measure_right_edge_zone(ui);
     let right_w = measure_right_zone(ui);
     let min_gap = 8.0_f32;
 
     if avail_w >= left_w + center_w + right_w + min_gap * 2.0 {
-        ui.horizontal(|ui| {
-            ui.set_height(TOOLBAR_ROW_HEIGHT);
-            ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
-            let row_left = ui.cursor().left();
-
-            draw_left_zone(app, ui, t);
-
-            let ideal_center_x = row_left + (avail_w - center_w) * 0.5;
-            let min_center_x = (ui.cursor().left() - ZONE_ITEM_SPACING).max(row_left) + min_gap;
-            let max_center_x = row_left + avail_w - right_w - center_w - min_gap;
-            let target_center_x =
-                ideal_center_x.clamp(min_center_x, max_center_x.max(min_center_x));
-            let left_gap = (target_center_x - ui.cursor().left()).max(0.0);
-            ui.add_space(left_gap);
-
-            draw_center_zone(app, ui, t);
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.set_height(TOOLBAR_ROW_HEIGHT);
-                ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
-                draw_settings_edge_button(app, ui, t);
-                crate::profile_drawer::draw_header_sync_button(app, ui, t);
+        draw_horizontal_centered_row(
+            app,
+            ui,
+            avail_w,
+            center_w,
+            right_w,
+            min_gap,
+            t,
+            |app, ui, t| {
+                draw_right_edge_zone(app, ui, t);
                 ui.add_space((EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0));
                 ui.allocate_ui_with_layout(
                     Vec2::new(RIGHT_UTILITIES_WIDTH, TOOLBAR_ROW_HEIGHT),
@@ -6165,46 +6543,40 @@ fn draw_horizontal_toolbar(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
                         draw_right_utility_controls(app, ui, t);
                     },
                 );
-            });
-        });
-    } else {
-        ui.horizontal(|ui| {
-            ui.set_height(TOOLBAR_ROW_HEIGHT);
-            ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
-            draw_left_zone(app, ui, t);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.set_height(TOOLBAR_ROW_HEIGHT);
-                ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
-                draw_settings_edge_button(app, ui, t);
-                crate::profile_drawer::draw_header_sync_button(app, ui, t);
-            });
-        });
+            },
+        );
+    } else if avail_w >= left_w + center_w + right_edge_w + min_gap * 2.0 {
+        draw_horizontal_centered_row(
+            app,
+            ui,
+            avail_w,
+            center_w,
+            right_edge_w,
+            min_gap,
+            t,
+            draw_right_edge_zone,
+        );
         ui.add_space(6.0);
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(12, 0))
-            .show(ui, |ui| {
-                crate::theme::studio_wrapped_row(
-                    ui,
-                    Vec2::new(ZONE_ITEM_SPACING, 6.0),
-                    TOOLBAR_ROW_HEIGHT,
-                    |ui| {
-                        ui.set_min_height(TOOLBAR_ROW_HEIGHT);
-                        draw_center_zone(app, ui, t);
-                        hairline_divider(ui, t);
-                        draw_right_utility_controls(app, ui, t);
-                    },
-                );
-            });
+        draw_horizontal_wrapped_toolbar_rows(app, ui, t, false);
+    } else {
+        draw_horizontal_edge_row(app, ui, t, draw_right_edge_zone);
+        ui.add_space(6.0);
+        draw_horizontal_wrapped_toolbar_rows(app, ui, t, true);
     }
 }
 
-fn vertical_toolbar_width(avail_outer_h: f32) -> f32 {
+fn vertical_toolbar_width(avail_outer_w: f32, avail_outer_h: f32) -> f32 {
     let inner_h = if avail_outer_h.is_finite() {
         (avail_outer_h - 16.0).max(0.0)
     } else {
         0.0
     };
-    if inner_h >= VERTICAL_SINGLE_COL_MIN_H {
+    let outer_w = if avail_outer_w.is_finite() {
+        avail_outer_w.max(0.0)
+    } else {
+        f32::INFINITY
+    };
+    if inner_h >= VERTICAL_SINGLE_COL_MIN_H || outer_w < 540.0 {
         VERTICAL_TOOLBAR_SINGLE_WIDTH
     } else {
         VERTICAL_TOOLBAR_DUAL_WIDTH
@@ -6272,41 +6644,7 @@ fn draw_vertical_pair_row(ui: &mut egui::Ui, draw_pair: impl FnOnce(&mut egui::U
     );
 }
 
-fn draw_vertical_toolbar_single(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    edge: SidebarEdge,
-    t: &Tokens,
-) {
-    let rail_rect = ui.available_rect_before_wrap();
-    ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
-
-    draw_vertical_single_edge_row(ui, edge, |ui| {
-        draw_pages_edge_button(app, ui, edge, SidebarEdgeSize::ToolbarCompact, t);
-    });
-    ui.vertical_centered(|ui| {
-        ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
-        draw_read_only_lock_button(app, ui, t);
-    });
-
-    let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
-    let center_h = switch_h + 3.0 * (TOOLBAR_ROW_HEIGHT + ZONE_ITEM_SPACING);
-    let bottom_h = 3.0 * TOOLBAR_ROW_HEIGHT
-        + 2.0 * ZONE_ITEM_SPACING
-        + DIVIDER_WIDTH
-        + TOOLBAR_ROW_HEIGHT * 2.0
-        + VERTICAL_ZOOM_PILL_H
-        + ZONE_ITEM_SPACING * 4.0
-        + DIVIDER_WIDTH
-        + TOOLBAR_ROW_HEIGHT * 3.0
-        + 12.0;
-    let top_end_y = ui.cursor().top();
-    let ideal_center_y = rail_rect.center().y - center_h * 0.5;
-    let min_center_y = top_end_y + 8.0;
-    let max_center_y = (rail_rect.bottom() - bottom_h - center_h - 8.0).max(min_center_y);
-    let target_center_y = ideal_center_y.clamp(min_center_y, max_center_y);
-    ui.add_space((target_center_y - top_end_y).max(0.0));
-
+fn draw_vertical_single_center_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.vertical_centered(|ui| {
         ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
         ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
@@ -6315,10 +6653,9 @@ fn draw_vertical_toolbar_single(
         draw_image_button(app, ui, t);
         draw_stickers_button(app, ui, t);
     });
+}
 
-    let rem_h = (rail_rect.bottom() - bottom_h - ui.cursor().top()).max(6.0);
-    ui.add_space(rem_h);
-
+fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.vertical_centered(|ui| {
         ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
         ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
@@ -6339,6 +6676,73 @@ fn draw_vertical_toolbar_single(
         draw_export_button(app, ui, t);
         crate::profile_drawer::draw_header_sync_button(app, ui, t);
     });
+}
+
+fn draw_vertical_toolbar_single(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    edge: SidebarEdge,
+    t: &Tokens,
+) {
+    let rail_rect = ui.available_rect_before_wrap();
+    ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
+
+    draw_vertical_single_edge_row(ui, edge, |ui| {
+        draw_pages_edge_button(app, ui, edge, SidebarEdgeSize::ToolbarCompact, t);
+    });
+    ui.vertical_centered(|ui| {
+        ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
+        draw_read_only_lock_button(app, ui, t);
+    });
+
+    if rail_rect.height() < VERTICAL_SINGLE_COL_MIN_H {
+        let bottom_edge_h =
+            (EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0) + TOOLBAR_ROW_HEIGHT + 6.0;
+        let body_h = (rail_rect.bottom() - ui.cursor().top() - bottom_edge_h).max(0.0);
+        if body_h > 0.0 {
+            ui.style_mut().spacing.scroll.floating = true;
+            egui::ScrollArea::vertical()
+                .id_salt("papercraft_vtoolbar_single_scroll")
+                .max_height(body_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
+                    draw_vertical_single_center_controls(app, ui, t);
+                    horizontal_hairline_divider(ui, 24.0, t);
+                    draw_vertical_single_bottom_controls(app, ui, t);
+                });
+        }
+        ui.add_space((EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0));
+        draw_vertical_single_edge_row(ui, edge, |ui| {
+            draw_settings_edge_button_sized(app, ui, edge, SidebarEdgeSize::ToolbarCompact, t);
+        });
+        return;
+    }
+
+    let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
+    let center_h = switch_h + 3.0 * (TOOLBAR_ROW_HEIGHT + ZONE_ITEM_SPACING);
+    let bottom_h = 3.0 * TOOLBAR_ROW_HEIGHT
+        + 2.0 * ZONE_ITEM_SPACING
+        + DIVIDER_WIDTH
+        + TOOLBAR_ROW_HEIGHT * 2.0
+        + VERTICAL_ZOOM_PILL_H
+        + ZONE_ITEM_SPACING * 4.0
+        + DIVIDER_WIDTH
+        + TOOLBAR_ROW_HEIGHT * 3.0
+        + 12.0;
+    let top_end_y = ui.cursor().top();
+    let ideal_center_y = rail_rect.center().y - center_h * 0.5;
+    let min_center_y = top_end_y + 8.0;
+    let max_center_y = (rail_rect.bottom() - bottom_h - center_h - 8.0).max(min_center_y);
+    let target_center_y = ideal_center_y.clamp(min_center_y, max_center_y);
+    ui.add_space((target_center_y - top_end_y).max(0.0));
+
+    draw_vertical_single_center_controls(app, ui, t);
+
+    let rem_h = (rail_rect.bottom() - bottom_h - ui.cursor().top()).max(6.0);
+    ui.add_space(rem_h);
+
+    draw_vertical_single_bottom_controls(app, ui, t);
     ui.add_space((EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0));
     draw_vertical_single_edge_row(ui, edge, |ui| {
         draw_settings_edge_button_sized(app, ui, edge, SidebarEdgeSize::ToolbarCompact, t);
@@ -6392,7 +6796,7 @@ fn draw_vertical_toolbar_dual(
     draw_vertical_dual_row(app, ui, edge, true, t);
     ui.add_space(6.0);
 
-    let body_h = (rail_rect.height() - TOOLBAR_ROW_HEIGHT * 2.0 - 12.0).max(40.0);
+    let body_h = (rail_rect.height() - TOOLBAR_ROW_HEIGHT * 2.0 - 12.0).max(0.0);
     if body_h < VERTICAL_DUAL_BODY_MIN_H {
         ui.style_mut().spacing.scroll.floating = true;
         egui::ScrollArea::vertical()
@@ -6464,7 +6868,8 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
                 .rect
         }
         ToolbarPosition::Left => {
-            let rail_w = vertical_toolbar_width(ui.available_rect_before_wrap().height());
+            let avail_rect = ui.available_rect_before_wrap();
+            let rail_w = vertical_toolbar_width(avail_rect.width(), avail_rect.height());
             egui::Panel::left("papercraft_toolbar_left")
                 .resizable(false)
                 .show_separator_line(false)
@@ -6477,7 +6882,8 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
                 .rect
         }
         ToolbarPosition::Right => {
-            let rail_w = vertical_toolbar_width(ui.available_rect_before_wrap().height());
+            let avail_rect = ui.available_rect_before_wrap();
+            let rail_w = vertical_toolbar_width(avail_rect.width(), avail_rect.height());
             egui::Panel::right("papercraft_toolbar_right")
                 .resizable(false)
                 .show_separator_line(false)
@@ -6519,12 +6925,15 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
     let viewport = crate::safe_viewport_rect(app, &ctx);
     let pop_w = 404.0_f32.min((viewport.width() - 16.0).max(240.0));
     let inner_w = (pop_w - 28.0).max(212.0);
-    let scroll_h = 276.0_f32.min((viewport.height() - 180.0).max(120.0));
+    let scroll_h = (viewport.height() - 165.0).clamp(56.0, 276.0);
+    let outer_scroll = viewport.height() < 280.0;
+    let outer_max_h = (viewport.height() - 40.0).max(72.0);
     let h_id = ui.make_persistent_id("papercraft_elements_popover_h");
     let pop_h = ctx
         .data(|d| d.get_temp::<f32>(h_id))
         .filter(|h| h.is_finite() && *h > 100.0)
-        .unwrap_or(420.0);
+        .unwrap_or(420.0)
+        .min((viewport.height() - 16.0).max(96.0));
     let anchor = app.view.elements_popover_anchor;
     let toolbar_pos = app.session.prefs.toolbar_position;
     let (raw_x, raw_y) = match anchor {
@@ -6545,7 +6954,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         .fixed_pos(egui::pos2(pop_x, pop_y))
         .default_size(Vec2::new(
             pop_w,
-            420.0_f32.min((viewport.height() - 24.0).max(180.0)),
+            420.0_f32.min((viewport.height() - 24.0).max(96.0)),
         ))
         .constrain_to(viewport.shrink(6.0))
         .fade_in(false)
@@ -6563,124 +6972,139 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                 .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
                     ui.set_width(inner_w);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Stickers & Elements")
-                                .size(14.0)
-                                .strong()
-                                .color(t.text),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if compact_icon_button(ui, Icon::Close, None, false, true, &t)
-                                .on_hover_text("Close Stickers & Elements library (Esc)")
-                                .clicked()
-                            {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.label(
-                        egui::RichText::new(
-                            "Click any sticker or saved element to place it onto the current page.",
-                        )
-                        .size(11.5)
-                        .color(t.text_muted),
-                    );
-                    ui.add_space(8.0);
-
-                    let starter_label = format!("App Presets ({})", built_ins.len());
-                    let saved_label = format!("My Stickers ({})", user_saved.len());
-                    let switch_options = [
-                        SwitchOption::new(
-                            Some(Icon::Preset),
-                            Some(starter_label.as_str()),
-                            "Built-in sticker presets included with the app",
-                            true,
-                        ),
-                        SwitchOption::new(
-                            Some(Icon::Sticker),
-                            Some(saved_label.as_str()),
-                            "Custom stickers and elements you saved from your pages",
-                            true,
-                        ),
-                    ];
-                    let active_tab_idx = match app.view.stickers_tab {
-                        crate::StickersTab::Starter => 0,
-                        crate::StickersTab::Saved => 1,
-                    };
-                    let (clicked_tab, _) = segmented_switch(
+                    show_popover_body(
                         ui,
-                        "papercraft_stickers_tab_switch",
-                        &switch_options,
-                        Some(active_tab_idx),
-                        SwitchLayout::EqualWidth,
-                        &t,
-                    );
-                    if let Some(idx) = clicked_tab {
-                        app.view.stickers_tab = match idx {
-                            0 => crate::StickersTab::Starter,
-                            _ => crate::StickersTab::Saved,
-                        };
-                    }
-                    ui.add_space(8.0);
-
-                    egui::ScrollArea::vertical()
-                        .min_scrolled_height(scroll_h)
-                        .max_height(scroll_h)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| match app.view.stickers_tab {
-                            crate::StickersTab::Starter => {
-                                draw_element_section(
-                                    ui,
-                                    &t,
-                                    theme,
-                                    auto_contrast,
-                                    paper_color,
-                                    &built_ins,
-                                    false,
-                                    &mut place_id,
-                                    &mut delete_id,
+                        "papercraft_elements_popover_outer_scroll",
+                        outer_max_h,
+                        outer_scroll,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Stickers & Elements")
+                                        .size(14.0)
+                                        .strong()
+                                        .color(t.text),
                                 );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if compact_icon_button(ui, Icon::Close, None, false, true, &t)
+                                            .on_hover_text("Close Stickers & Elements library (Esc)")
+                                            .clicked()
+                                        {
+                                            close = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.label(
+                                egui::RichText::new(
+                                    "Click any sticker or saved element to place it onto the current page.",
+                                )
+                                .size(11.5)
+                                .color(t.text_muted),
+                            );
+                            ui.add_space(8.0);
+
+                            let starter_label = format!("App Presets ({})", built_ins.len());
+                            let saved_label = format!("My Stickers ({})", user_saved.len());
+                            let switch_options = [
+                                SwitchOption::new(
+                                    Some(Icon::Preset),
+                                    Some(starter_label.as_str()),
+                                    "Built-in sticker presets included with the app",
+                                    true,
+                                ),
+                                SwitchOption::new(
+                                    Some(Icon::Sticker),
+                                    Some(saved_label.as_str()),
+                                    "Custom stickers and elements you saved from your pages",
+                                    true,
+                                ),
+                            ];
+                            let active_tab_idx = match app.view.stickers_tab {
+                                crate::StickersTab::Starter => 0,
+                                crate::StickersTab::Saved => 1,
+                            };
+                            let (clicked_tab, _) = segmented_switch(
+                                ui,
+                                "papercraft_stickers_tab_switch",
+                                &switch_options,
+                                Some(active_tab_idx),
+                                SwitchLayout::EqualWidth,
+                                &t,
+                            );
+                            if let Some(idx) = clicked_tab {
+                                app.view.stickers_tab = match idx {
+                                    0 => crate::StickersTab::Starter,
+                                    _ => crate::StickersTab::Saved,
+                                };
                             }
-                            crate::StickersTab::Saved => {
-                                if user_saved.is_empty() {
-                                    egui::Frame::new()
-                                        .fill(t.field_bg)
-                                        .stroke(Stroke::new(1.0, t.border))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::same(12))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.label(
-                                                egui::RichText::new("No custom stickers yet.")
-                                                    .size(12.0)
-                                                    .strong()
-                                                    .color(t.text),
+                            ui.add_space(8.0);
+
+                            let inner_scroll = egui::ScrollArea::vertical().max_height(scroll_h);
+                            let inner_scroll = if outer_scroll {
+                                inner_scroll.auto_shrink([false, true])
+                            } else {
+                                inner_scroll
+                                    .min_scrolled_height(scroll_h)
+                                    .auto_shrink([false, false])
+                            };
+                            inner_scroll.show(ui, |ui| match app.view.stickers_tab {
+                                    crate::StickersTab::Starter => {
+                                        draw_element_section(
+                                            ui,
+                                            &t,
+                                            theme,
+                                            auto_contrast,
+                                            paper_color,
+                                            &built_ins,
+                                            false,
+                                            &mut place_id,
+                                            &mut delete_id,
+                                        );
+                                    }
+                                    crate::StickersTab::Saved => {
+                                        if user_saved.is_empty() {
+                                            egui::Frame::new()
+                                                .fill(t.field_bg)
+                                                .stroke(Stroke::new(1.0, t.border))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::same(12))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.label(
+                                                        egui::RichText::new("No custom stickers yet.")
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(t.text),
+                                                    );
+                                                    ui.add_space(3.0);
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Select strokes, shapes, text, or images on a page, then click Save as Sticker in the selection popup to add them here.",
+                                                        )
+                                                        .size(11.5)
+                                                        .color(t.text_muted),
+                                                    );
+                                                });
+                                        } else {
+                                            draw_element_section(
+                                                ui,
+                                                &t,
+                                                theme,
+                                                auto_contrast,
+                                                paper_color,
+                                                &user_saved,
+                                                true,
+                                                &mut place_id,
+                                                &mut delete_id,
                                             );
-                                            ui.add_space(3.0);
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    "Select strokes, shapes, text, or images on a page, then click Save as Sticker in the selection popup to add them here.",
-                                                )
-                                                .size(11.5)
-                                                .color(t.text_muted),
-                                            );
-                                        });
-                                } else {
-                                    draw_element_section(
-                                        ui,
-                                        &t,
-                                        theme,
-                                        auto_contrast,
-                                        paper_color,
-                                        &user_saved,
-                                        true,
-                                        &mut place_id,
-                                        &mut delete_id,
-                                    );
-                                }
-                            }
-                        });
+                                        }
+                                    }
+                                });
+                        },
+                    );
                 });
         });
 
@@ -7117,7 +7541,7 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
         .data(|d| d.get_temp::<f32>(h_id))
         .filter(|h| h.is_finite() && *h > 40.0)
         .unwrap_or(138.0);
-    let max_inner_h = (viewport.height() - 40.0).max(120.0);
+    let max_inner_h = (viewport.height() - 40.0).max(72.0);
     let needs_scroll = pop_h > max_inner_h;
     let anchor = app.view.smoothing_popover_anchor;
     let pop_pos = popover_anchor_pos(
@@ -7284,7 +7708,7 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         .data(|d| d.get_temp::<f32>(h_id))
         .filter(|h| h.is_finite() && *h > 40.0)
         .unwrap_or(172.0);
-    let max_inner_h = (viewport.height() - 40.0).max(120.0);
+    let max_inner_h = (viewport.height() - 40.0).max(72.0);
     let needs_scroll = pop_h > max_inner_h;
     let anchor = app.view.snap_popover_anchor;
     let pop_pos = popover_anchor_pos(
@@ -7328,12 +7752,6 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                                 let (ir, _) =
                                     ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                                 paint_icon(ui.painter(), ir, Icon::GridView, t.accent);
-                                ui.label(
-                                    egui::RichText::new("Snap & Alignment")
-                                        .size(13.0)
-                                        .strong()
-                                        .color(t.text),
-                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -7361,6 +7779,20 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                                                         }),
                                                 );
                                             });
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new("Snap & Alignment")
+                                                            .size(13.0)
+                                                            .strong()
+                                                            .color(t.text),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
+                                        );
                                     },
                                 );
                             });
@@ -7440,9 +7872,13 @@ fn draw_element_section(
     place_id: &mut Option<String>,
     delete_id: &mut Option<String>,
 ) {
-    let cols = 3_usize;
-    let card_w = 108.0_f32;
+    let avail_w = ui.available_width().max(120.0);
+    let cols = if avail_w >= 336.0 { 3_usize } else { 2_usize };
     let gap = 8.0_f32;
+    let max_card_w = if cols == 3 { 108.0_f32 } else { 148.0_f32 };
+    let card_w = ((avail_w - gap * (cols - 1) as f32) / cols as f32)
+        .floor()
+        .clamp(64.0, max_card_w);
     for chunk in elements.chunks(cols) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -12689,5 +13125,245 @@ mod tests {
             "5th preset must remain visible without scrolling on the standard 8-swatch palette"
         );
         assert_no_clipped_preset_tiles(&shapes_5, dock_rect, "5 visible presets");
+    }
+
+    #[test]
+    fn horizontal_toolbar_centers_button_blocks_across_responsive_widths() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.session
+            .execute("theme.set", &json!({ "theme": "Dark" }))
+            .unwrap();
+
+        #[derive(Default)]
+        struct HeaderShapes {
+            tool_switch: Option<egui::Rect>,
+            compact_grid: Option<egui::Rect>,
+            square_btns: Vec<egui::Rect>,
+            zoom_pills: Vec<egui::Rect>,
+            edge_tabs: Vec<egui::Rect>,
+            dividers: Vec<(f32, f32)>,
+        }
+
+        fn scan_header(shape: &egui::Shape, header: egui::Rect, out: &mut HeaderShapes) {
+            match shape {
+                egui::Shape::Rect(rs) => {
+                    if !header.contains(rs.rect.center()) {
+                        return;
+                    }
+                    let w = rs.rect.width();
+                    let h = rs.rect.height();
+                    if (h - TOOLBAR_ROW_HEIGHT).abs() <= 0.6 {
+                        if w > 300.0 && w < 380.0 {
+                            out.tool_switch = Some(rs.rect);
+                        } else if rs.corner_radius.ne >= 14 || rs.corner_radius.nw >= 14 {
+                            out.edge_tabs.push(rs.rect);
+                        } else if (w - TOOLBAR_ROW_HEIGHT).abs() <= 0.6 {
+                            out.square_btns.push(rs.rect);
+                        } else if (w - ZOOM_PILL_WIDTH).abs() <= 0.6 {
+                            out.zoom_pills.push(rs.rect);
+                        }
+                    } else if (h - 70.0).abs() <= 1.0 && (w - 172.0).abs() <= 1.0 {
+                        out.compact_grid = Some(rs.rect);
+                    }
+                }
+                egui::Shape::LineSegment { points, .. } => {
+                    let mid = egui::pos2(
+                        (points[0].x + points[1].x) * 0.5,
+                        (points[0].y + points[1].y) * 0.5,
+                    );
+                    if header.contains(mid) && (points[0].x - points[1].x).abs() <= 0.5 {
+                        out.dividers.push((points[0].x, mid.y));
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        scan_header(s, header, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let render_at =
+            |width: f32, app: &mut PaperCraftApp| -> (egui::Rect, HeaderShapes, f32, f32, f32) {
+                let ctx = egui::Context::default();
+                let mut header = egui::Rect::NOTHING;
+                let mut shapes_out = HeaderShapes::default();
+                let mut left_w = 0.0;
+                let mut center_w = 0.0;
+                let mut right_w = 0.0;
+                for step in 0..3 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                Vec2::new(width, 800.0),
+                            )),
+                            time: Some(f64::from(step) * 0.05),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                            left_w = measure_left_zone(ui);
+                            center_w = measure_center_zone(ui);
+                            right_w = measure_right_zone(ui);
+                            header = show_inner(app, ui);
+                        },
+                    );
+                    shapes_out = HeaderShapes::default();
+                    for clipped in &out.shapes {
+                        scan_header(&clipped.shape, header, &mut shapes_out);
+                    }
+                    out.drop_without_applying_deltas();
+                }
+                (header, shapes_out, left_w, center_w, right_w)
+            };
+
+        // 1. Single-row widths (including 1090px & 1024px) keep center tools equidistant from left & right.
+        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0] {
+            let (header, s, left_w, center_w, right_w) = render_at(width, &mut app);
+            assert!(
+                header.height() <= 56.0,
+                "width {width} should be single-row, got {:?}",
+                header
+            );
+            let switch = s.tool_switch.expect("primary tool switch on single row");
+            let expected_left = left_w + (width - left_w - right_w - center_w) * 0.5;
+            let left_gap = switch.left() - left_w;
+            let right_gap = (width - right_w) - (switch.left() + center_w);
+            assert!(
+                (switch.left() - expected_left).abs() <= 1.5 && (left_gap - right_gap).abs() <= 1.5,
+                "width {width}: tool block at {:.1} not centered between left ({left_w:.1}) and right ({:.1}); left_gap={left_gap:.1}, right_gap={right_gap:.1}",
+                switch.left(),
+                width - right_w
+            );
+        }
+
+        // 2. Medium split widths (672..977) keep tools centered on row 1 and center utilities on row 2.
+        for width in [900.0_f32, 840.0, 720.0] {
+            let (header, s, left_w, center_w, _) = render_at(width, &mut app);
+            assert!(
+                header.height() > 56.0 && header.height() <= 98.0,
+                "width {width} should use 2 toolbar rows, got {:?}",
+                header
+            );
+            let switch = s.tool_switch.expect("primary tool switch on row 1");
+            let right_edge_tab = s
+                .edge_tabs
+                .iter()
+                .max_by(|a, b| a.right().total_cmp(&b.right()))
+                .copied()
+                .expect("right edge tab");
+            let sync_btn = s
+                .square_btns
+                .iter()
+                .filter(|r| r.top() < right_edge_tab.bottom() && r.right() < right_edge_tab.left())
+                .max_by(|a, b| a.right().total_cmp(&b.right()))
+                .copied()
+                .expect("sync button next to settings");
+            let left_gap = switch.left() - left_w;
+            let right_gap = sync_btn.left() - (switch.left() + center_w);
+            assert!(
+                (left_gap - right_gap).abs() <= 2.0,
+                "width {width}: row-1 tools not centered (left_gap={left_gap:.1}, right_gap={right_gap:.1})"
+            );
+
+            // Row 2 controls (below row 1) must be centered across the toolbar width.
+            let row1_bottom = right_edge_tab.bottom() + 2.0;
+            let mut row2_min = f32::INFINITY;
+            let mut row2_max = f32::NEG_INFINITY;
+            for r in s.square_btns.iter().chain(s.zoom_pills.iter()) {
+                if r.top() >= row1_bottom {
+                    row2_min = row2_min.min(r.left());
+                    row2_max = row2_max.max(r.right());
+                }
+            }
+            assert!(
+                row2_min.is_finite() && row2_max.is_finite(),
+                "width {width}: expected utility controls on row 2"
+            );
+            let row2_center = (row2_min + row2_max) * 0.5;
+            assert!(
+                (row2_center - width * 0.5).abs() <= 2.0,
+                "width {width}: row-2 utility block [{row2_min:.1}..{row2_max:.1}] center {row2_center:.1} != {:.1}",
+                width * 0.5
+            );
+        }
+
+        // 3. Narrow widths (< 672) center every wrapped row and never leave orphan boundary dividers.
+        for width in [640.0_f32, 480.0, 400.0, 340.0] {
+            let (header, s, _, _, _) = render_at(width, &mut app);
+            assert!(
+                header.width() <= width + 0.5,
+                "width {width}: header {header:?} overflowed viewport"
+            );
+            let left_tab = s
+                .edge_tabs
+                .iter()
+                .min_by(|a, b| a.left().total_cmp(&b.left()))
+                .copied()
+                .expect("left edge tab");
+            let row1_bottom = left_tab.bottom() + 2.0;
+
+            let mut row_bounds: Vec<(f32, f32, f32)> = Vec::new();
+            let mut add_rect = |r: egui::Rect| {
+                if r.top() < row1_bottom {
+                    return;
+                }
+                assert!(
+                    r.left() >= -0.5 && r.right() <= width + 0.5,
+                    "width {width}: control {r:?} overflowed toolbar width"
+                );
+                let cy = r.center().y;
+                if let Some(existing) = row_bounds
+                    .iter_mut()
+                    .find(|(y, _, _)| (*y - cy).abs() < 6.0)
+                {
+                    existing.1 = existing.1.min(r.left());
+                    existing.2 = existing.2.max(r.right());
+                } else {
+                    row_bounds.push((cy, r.left(), r.right()));
+                }
+            };
+            if let Some(sw) = s.tool_switch {
+                add_rect(sw);
+            }
+            if let Some(grid) = s.compact_grid {
+                add_rect(grid);
+            }
+            for &r in &s.square_btns {
+                add_rect(r);
+            }
+            for &r in &s.zoom_pills {
+                add_rect(r);
+            }
+            assert!(
+                row_bounds.len() >= 2,
+                "width {width}: expected wrapped rows below edge row, got {row_bounds:?}"
+            );
+            for (cy, min_x, max_x) in &row_bounds {
+                let center = (min_x + max_x) * 0.5;
+                assert!(
+                    (center - width * 0.5).abs() <= 2.0,
+                    "width {width}: row y={cy:.1} [{min_x:.1}..{max_x:.1}] center {center:.1} not centered at {:.1}",
+                    width * 0.5
+                );
+            }
+            for (div_x, div_y) in &s.dividers {
+                let row = row_bounds
+                    .iter()
+                    .find(|(y, _, _)| (*y - *div_y).abs() < 8.0)
+                    .unwrap_or_else(|| {
+                        panic!("width {width}: divider at ({div_x:.1},{div_y:.1}) without row")
+                    });
+                assert!(
+                    *div_x > row.1 + 4.0 && *div_x < row.2 - 4.0,
+                    "width {width}: orphan boundary divider at x={div_x:.1} on row [{:.1}..{:.1}]",
+                    row.1,
+                    row.2
+                );
+            }
+        }
     }
 }

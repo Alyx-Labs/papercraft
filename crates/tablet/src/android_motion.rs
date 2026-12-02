@@ -25,9 +25,24 @@ pub const ACTION_HOVER_EXIT: i32 = 10;
 pub const BUTTON_STYLUS_PRIMARY: i32 = 32;
 pub const BUTTON_STYLUS_SECONDARY: i32 = 64;
 
-const MAX_SAMPLE_QUEUE: usize = 256;
+pub const MAX_SAMPLE_QUEUE: usize = 256;
 const MAX_FILE_EVENT_QUEUE: usize = 64;
 const MAX_CONNECTED_DEVICES: usize = 16;
+
+/// Android `smallestScreenWidthDp` threshold below which a device is classified as a compact phone.
+pub const COMPACT_PHONE_MAX_SMALLEST_WIDTH_DP: u32 = 600;
+
+/// Sanitizes an Android `Configuration.smallestScreenWidthDp` reading (`0` when undefined or negative).
+#[must_use]
+pub fn sanitize_smallest_screen_width_dp(raw: i32) -> u32 {
+    if raw > 0 { raw as u32 } else { 0 }
+}
+
+/// Returns `true` when `smallest_width_dp` is a positive phone width below `600dp`.
+#[must_use]
+pub fn is_compact_phone_width_dp(smallest_width_dp: u32) -> bool {
+    smallest_width_dp > 0 && smallest_width_dp < COMPACT_PHONE_MAX_SMALLEST_WIDTH_DP
+}
 
 /// Pointer tool category inferred from Android `MotionEvent.getToolType`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -727,5 +742,21 @@ mod tests {
             });
         }
         assert_eq!(state.drain_point_events().len(), MAX_SAMPLE_QUEUE);
+    }
+
+    #[test]
+    fn compact_phone_dp_classification_respects_600dp_boundary() {
+        assert_eq!(sanitize_smallest_screen_width_dp(-1), 0);
+        assert_eq!(sanitize_smallest_screen_width_dp(0), 0);
+        assert_eq!(sanitize_smallest_screen_width_dp(390), 390);
+
+        assert!(!is_compact_phone_width_dp(0));
+        assert!(is_compact_phone_width_dp(360));
+        assert!(is_compact_phone_width_dp(390));
+        assert!(is_compact_phone_width_dp(412));
+        assert!(is_compact_phone_width_dp(599));
+        assert!(!is_compact_phone_width_dp(600));
+        assert!(!is_compact_phone_width_dp(768));
+        assert!(!is_compact_phone_width_dp(1024));
     }
 }

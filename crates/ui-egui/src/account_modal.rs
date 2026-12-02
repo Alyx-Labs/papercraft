@@ -1157,19 +1157,27 @@ pub(crate) fn render_first_access_footer(
     t: &Tokens,
 ) -> bool {
     let mut should_close = false;
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Required to begin a local session")
-                .size(11.0)
-                .color(t.text_muted),
-        );
+    let valid = !app.view.account.select_local_new_name.trim().is_empty();
+    if ui.available_width() < 310.0 {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let valid = !app.view.account.select_local_new_name.trim().is_empty();
             if primary_action_button(ui, "Start Session", valid, t).clicked() {
                 should_close = submit_first_access_nickname(app, ui.ctx());
             }
         });
-    });
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Required to begin a local session")
+                    .size(11.0)
+                    .color(t.text_muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary_action_button(ui, "Start Session", valid, t).clicked() {
+                    should_close = submit_first_access_nickname(app, ui.ctx());
+                }
+            });
+        });
+    }
     should_close
 }
 
@@ -1524,8 +1532,8 @@ fn render_selector_local_account_row(
                     }
                 });
             });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                 if is_active {
                     draw_active_pill(ui, t);
                 }
@@ -1566,11 +1574,17 @@ fn render_selector_create_local_inline(
     } else {
         112.0_f32
     };
+    let avail_w = ui.available_width();
+    let stack_create = avail_w < 300.0;
     let gap = 8.0_f32;
-    let input_w = (ui.available_width() - btn_w - gap).max(110.0);
+    let input_w = if stack_create {
+        avail_w.max(110.0)
+    } else {
+        (avail_w - btn_w - gap).max(110.0)
+    };
     let mut create_submitted = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
+    let mut trigger_create = false;
+    if stack_create {
         let resp = draw_text_input(
             ui,
             InputFieldSpec {
@@ -1594,23 +1608,62 @@ fn render_selector_create_local_inline(
         if resp.enter_pressed {
             create_submitted = true;
         }
+        ui.add_space(6.0);
         let has_name = !app.view.account.select_local_new_name.trim().is_empty();
-        if primary_action_button(ui, cta_label, has_name, t).clicked()
-            || (create_submitted && has_name)
-        {
-            let nick = app.view.account.select_local_new_name.trim().to_string();
-            match create_local_account_and_switch(app, ui.ctx(), &nick) {
-                Ok(()) => {
-                    app.view.account.select_local_new_name.clear();
-                    app.view.account.select_local_error = None;
-                    should_close = true;
-                }
-                Err(err) => {
-                    app.view.account.select_local_error = Some(err);
-                }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if primary_action_button(ui, cta_label, has_name, t).clicked()
+                || (create_submitted && has_name)
+            {
+                trigger_create = true;
+            }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let resp = draw_text_input(
+                ui,
+                InputFieldSpec {
+                    id_salt: "select_local_new_nickname_input",
+                    width: input_w,
+                    hint: "Local nickname...",
+                    border_color: None,
+                    trailing: InputTrailing::None,
+                },
+                &mut app.view.account.select_local_new_name,
+                t,
+            );
+            if std::mem::take(&mut app.view.account.select_local_focus_pending) {
+                ui.memory_mut(|m| {
+                    m.request_focus(ui.make_persistent_id("select_local_new_nickname_input"));
+                });
+            }
+            if resp.changed {
+                app.view.account.select_local_error = None;
+            }
+            if resp.enter_pressed {
+                create_submitted = true;
+            }
+            let has_name = !app.view.account.select_local_new_name.trim().is_empty();
+            if primary_action_button(ui, cta_label, has_name, t).clicked()
+                || (create_submitted && has_name)
+            {
+                trigger_create = true;
+            }
+        });
+    }
+    if trigger_create {
+        let nick = app.view.account.select_local_new_name.trim().to_string();
+        match create_local_account_and_switch(app, ui.ctx(), &nick) {
+            Ok(()) => {
+                app.view.account.select_local_new_name.clear();
+                app.view.account.select_local_error = None;
+                should_close = true;
+            }
+            Err(err) => {
+                app.view.account.select_local_error = Some(err);
             }
         }
-    });
+    }
     should_close
 }
 
@@ -1900,7 +1953,7 @@ fn render_quick_login_drawer(
     };
     let avail_w = ui.available_width();
     let cancel_w = 60.0_f32;
-    if avail_w < 285.0 {
+    if avail_w < 310.0 {
         let pw_resp = draw_password_input(
             ui,
             &pw_id_salt,
@@ -1995,13 +2048,30 @@ pub(crate) fn render_select_local_account_footer(
             } else {
                 "Pick a saved account, create a local one, or sign in to a server."
             };
-            ui.label(egui::RichText::new(hint).size(11.0).color(t.text_muted));
-            if dismissible {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if secondary_action_button(ui, "Cancel", true, t).clicked() {
-                        should_close = true;
+            if ui.available_width() < 440.0 {
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(hint).size(11.0).color(t.text_muted))
+                            .wrap(),
+                    );
+                    if dismissible {
+                        ui.add_space(6.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                                should_close = true;
+                            }
+                        });
                     }
                 });
+            } else {
+                ui.label(egui::RichText::new(hint).size(11.0).color(t.text_muted));
+                if dismissible {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                            should_close = true;
+                        }
+                    });
+                }
             }
         }
     });
@@ -2070,11 +2140,14 @@ pub(crate) fn render_convert_local_account_body(
         ui.horizontal(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             paint_icon(ui.painter(), ir, Icon::Sync, t.accent);
-            ui.label(
-                egui::RichText::new(format!("Convert '{nick}' to Server Account?"))
-                    .size(13.0)
-                    .strong()
-                    .color(t.text),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Convert '{nick}' to Server Account?"))
+                        .size(13.0)
+                        .strong()
+                        .color(t.text),
+                )
+                .wrap(),
             );
         });
         ui.add_space(4.0);
@@ -2632,21 +2705,36 @@ fn render_password_reset_flow_card(
     if show_inline_submit {
         ui.add_space(10.0);
         let busy = app.view.account.password_reset.busy;
-        ui.horizontal(|ui| {
-            if secondary_action_button(ui, "Back to Sign In", !busy, t).clicked() {
-                app.view.account.exit_password_reset_flow();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let cta = if busy {
-                    "Updating Password..."
-                } else {
-                    "Set New Password & Sign In"
-                };
+        let narrow = ui.available_width() < 310.0;
+        let cta = if busy {
+            "Updating..."
+        } else if narrow {
+            "Reset & Sign In"
+        } else {
+            "Set New Password & Sign In"
+        };
+        if narrow {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                if secondary_action_button(ui, "Back to Sign In", !busy, t).clicked() {
+                    app.view.account.exit_password_reset_flow();
+                }
                 if primary_action_button(ui, cta, !busy, t).clicked() {
                     submit_complete_password_reset(app, ui.ctx());
                 }
             });
-        });
+        } else {
+            ui.horizontal(|ui| {
+                if secondary_action_button(ui, "Back to Sign In", !busy, t).clicked() {
+                    app.view.account.exit_password_reset_flow();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if primary_action_button(ui, cta, !busy, t).clicked() {
+                        submit_complete_password_reset(app, ui.ctx());
+                    }
+                });
+            });
+        }
     }
 
     submit_on_enter
@@ -2660,17 +2748,42 @@ fn render_signed_out_local_workspace_card(app: &mut PaperCraftApp, ui: &mut egui
     let nb_count = app.session.notebooks.len();
     let profile_count = app.session.accessible_local_profiles().len();
 
+    let stack_local_header = ui.available_width() < 360.0;
     ui.horizontal(|ui| {
         let (acct_icon, icon_fg, _, _) = account_icon_and_colors(false, false, t);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         paint_icon(ui.painter(), ir, acct_icon, icon_fg);
-        ui.label(
-            egui::RichText::new(format!("On This Device: {active_name}"))
-                .size(13.0)
-                .strong()
-                .color(t.text),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("On This Device: {active_name}"))
+                    .size(13.0)
+                    .strong()
+                    .color(t.text),
+            )
+            .truncate(),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if !stack_local_header {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let toggle_lbl = if app.view.account.profiles_panel_open {
+                    "Hide Profiles"
+                } else {
+                    "Profiles"
+                };
+                if fixed_secondary_button(ui, toggle_lbl, 86.0, true, t)
+                    .on_hover_text(format!("Manage {profile_count} offline profile(s)"))
+                    .clicked()
+                {
+                    app.view.account.profiles_panel_open = !app.view.account.profiles_panel_open;
+                }
+                draw_account_type_badge(ui, false, false, t);
+            });
+        }
+    });
+    if stack_local_header {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+            draw_account_type_badge(ui, false, false, t);
             let toggle_lbl = if app.view.account.profiles_panel_open {
                 "Hide Profiles"
             } else {
@@ -2682,9 +2795,8 @@ fn render_signed_out_local_workspace_card(app: &mut PaperCraftApp, ui: &mut egui
             {
                 app.view.account.profiles_panel_open = !app.view.account.profiles_panel_open;
             }
-            draw_account_type_badge(ui, false, false, t);
         });
-    });
+    }
     ui.add_space(3.0);
     ui.label(
         egui::RichText::new(format!(
@@ -2937,21 +3049,31 @@ pub(crate) fn render_server_probe_section(
     let probe = app.view.account.probe.clone();
     let configured = app.session.is_server_configured();
 
+    let stack_probe_hdr = ui.available_width() < 260.0;
     ui.horizontal(|ui| {
         let server_online = !matches!(probe, ServerProbeState::Failed { .. });
         let (acct_icon, icon_color, _, _) = account_icon_and_colors(true, server_online, t);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         paint_icon(ui.painter(), ir, acct_icon, icon_color);
-        ui.label(
-            egui::RichText::new("Self-Hosted Server")
-                .size(13.0)
-                .strong()
-                .color(t.text),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("Self-Hosted Server")
+                    .size(13.0)
+                    .strong()
+                    .color(t.text),
+            )
+            .truncate(),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            draw_probe_status_pill_with_config(ui, &probe, configured, t);
-        });
+        if !stack_probe_hdr {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                draw_probe_status_pill_with_config(ui, &probe, configured, t);
+            });
+        }
     });
+    if stack_probe_hdr {
+        ui.add_space(4.0);
+        draw_probe_status_pill_with_config(ui, &probe, configured, t);
+    }
     ui.add_space(2.0);
     ui.add(
         egui::Label::new(
@@ -3216,35 +3338,59 @@ fn draw_connected_server_banner(
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_green_check_badge(ui.painter(), badge_rect, t);
-                let title = if version.trim().is_empty() {
-                    "Connected to PaperCraft Server".to_string()
-                } else {
-                    format!("Connected to PaperCraft Server v{version}")
-                };
-                ui.label(
-                    egui::RichText::new(title)
-                        .size(11.5)
-                        .strong()
-                        .color(t.success_fg),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (reg_lbl, reg_fg) = if registration_open {
-                        ("Registration open", t.success_fg)
-                    } else {
-                        ("Registration closed", t.warning_fg)
-                    };
-                    ui.label(
-                        egui::RichText::new(reg_lbl)
-                            .size(10.5)
-                            .strong()
-                            .color(reg_fg),
+            let title = if version.trim().is_empty() {
+                "Connected to PaperCraft Server".to_string()
+            } else {
+                format!("Connected to PaperCraft Server v{version}")
+            };
+            let (reg_lbl, reg_fg) = if registration_open {
+                ("Registration open", t.success_fg)
+            } else {
+                ("Registration closed", t.warning_fg)
+            };
+            if ui.available_width() < 340.0 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    paint_green_check_badge(ui.painter(), badge_rect, t);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&title)
+                                .size(11.5)
+                                .strong()
+                                .color(t.success_fg),
+                        )
+                        .wrap(),
                     );
                 });
-            });
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(reg_lbl)
+                        .size(10.5)
+                        .strong()
+                        .color(reg_fg),
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    paint_green_check_badge(ui.painter(), badge_rect, t);
+                    ui.label(
+                        egui::RichText::new(&title)
+                            .size(11.5)
+                            .strong()
+                            .color(t.success_fg),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(reg_lbl)
+                                .size(10.5)
+                                .strong()
+                                .color(reg_fg),
+                        );
+                    });
+                });
+            }
             ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(capability_parts.join(" · "))
@@ -3341,15 +3487,18 @@ fn render_server_auth_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
     ui.horizontal(|ui| {
         if app.view.account.password_reset.active {
             let busy = app.view.account.password_reset.busy;
+            let narrow = ui.available_width() < 310.0;
+            let cta = if busy {
+                "Updating..."
+            } else if narrow {
+                "Reset & Sign In"
+            } else {
+                "Set New Password & Sign In"
+            };
             if secondary_action_button(ui, "Back to Sign In", !busy, t).clicked() {
                 app.view.account.exit_password_reset_flow();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let cta = if busy {
-                    "Updating..."
-                } else {
-                    "Set New Password & Sign In"
-                };
                 if primary_action_button(ui, cta, !busy, t).clicked() {
                     submit_complete_password_reset(app, ui.ctx());
                 }
@@ -3423,6 +3572,8 @@ pub(crate) fn render_signed_in_account_card(
         "Server Account".to_string()
     };
 
+    let card_w = ui.available_width();
+    let stack_header_pill = card_w < 360.0;
     ui.horizontal(|ui| {
         let (avatar_rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
         ui.painter()
@@ -3441,35 +3592,61 @@ pub(crate) fn render_signed_in_account_card(
         );
 
         ui.add_space(6.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(&display)
-                        .size(14.0)
-                        .strong()
-                        .color(t.text),
-                );
-                ui.label(
-                    egui::RichText::new(&primary_id)
-                        .size(11.5)
+        let text_max_w = if stack_header_pill {
+            (card_w - 46.0).max(80.0)
+        } else {
+            (card_w - 150.0).max(80.0)
+        };
+        ui.allocate_ui_with_layout(
+            Vec2::new(text_max_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_max_width(text_max_w);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&display)
+                                .size(14.0)
+                                .strong()
+                                .color(t.text),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&primary_id)
+                                .size(11.5)
+                                .color(t.text_muted),
+                        )
+                        .truncate(),
+                    );
+                });
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "Device: {} · Offline-First Local Cache",
+                            summary.device_name
+                        ))
+                        .size(11.0)
                         .color(t.text_muted),
+                    )
+                    .wrap(),
                 );
-            });
-            ui.label(
-                egui::RichText::new(format!(
-                    "Device: {} · Offline-First Local Cache",
-                    summary.device_name
-                ))
-                .size(11.0)
-                .color(t.text_muted),
-            );
-        });
+            },
+        );
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            draw_sync_connection_pill(ui, summary.connection, t);
-        });
+        if !stack_header_pill {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                draw_sync_connection_pill(ui, summary.connection, t);
+            });
+        }
     });
+    if stack_header_pill {
+        ui.add_space(6.0);
+        draw_sync_connection_pill(ui, summary.connection, t);
+    }
 
     ui.add_space(9.0);
     draw_hairline(ui, t);
@@ -3495,11 +3672,19 @@ pub(crate) fn render_signed_in_account_card(
         "Offline-First • Synced".to_string()
     };
 
-    ui.columns(3, |cols| {
-        draw_metric_cell(&mut cols[0], "SYNC QUEUE", &queue_value, t);
-        draw_metric_cell(&mut cols[1], "LAST SYNC", &last_sync_value, t);
-        draw_metric_cell(&mut cols[2], "STORAGE", &mode_value, t);
-    });
+    if card_w < 340.0 {
+        draw_metric_cell(ui, "SYNC QUEUE", &queue_value, t);
+        ui.add_space(6.0);
+        draw_metric_cell(ui, "LAST SYNC", &last_sync_value, t);
+        ui.add_space(6.0);
+        draw_metric_cell(ui, "STORAGE", &mode_value, t);
+    } else {
+        ui.columns(3, |cols| {
+            draw_metric_cell(&mut cols[0], "SYNC QUEUE", &queue_value, t);
+            draw_metric_cell(&mut cols[1], "LAST SYNC", &last_sync_value, t);
+            draw_metric_cell(&mut cols[2], "STORAGE", &mode_value, t);
+        });
+    }
 }
 
 fn render_account_email_row(
@@ -3621,19 +3806,29 @@ pub(crate) fn render_local_profile_identity_card(
     let active = app.session.active_local_profile().cloned();
     let (acct_icon, icon_fg, _, _) = account_icon_and_colors(false, false, t);
 
+    let stack_badge = ui.available_width() < 230.0;
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         paint_icon(ui.painter(), ir, acct_icon, icon_fg);
-        ui.label(
-            egui::RichText::new("Local Account Profile")
-                .size(13.5)
-                .strong()
-                .color(t.text),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("Local Account Profile")
+                    .size(13.5)
+                    .strong()
+                    .color(t.text),
+            )
+            .truncate(),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            draw_account_type_badge(ui, false, false, t);
-        });
+        if !stack_badge {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                draw_account_type_badge(ui, false, false, t);
+            });
+        }
     });
+    if stack_badge {
+        ui.add_space(4.0);
+        draw_account_type_badge(ui, false, false, t);
+    }
     ui.add_space(3.0);
 
     let Some(active) = active else {
@@ -3691,36 +3886,35 @@ pub(crate) fn render_local_profile_identity_card(
     let dirty = !clean_draft.is_empty() && clean_draft != active.nickname;
 
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
         if secondary_action_button(ui, "Reset", dirty, t).clicked() {
             app.view.account.local_profile_rename_draft = active.nickname.clone();
             app.view.account.error_message = None;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if primary_action_button(ui, "Save Nickname", dirty, t).clicked()
-                || (submit_rename && dirty)
-            {
-                match app.session.execute(
-                    "profile.rename",
-                    &json!({
-                        "profile_id": active.local_profile_id,
-                        "nickname": clean_draft,
-                    }),
-                ) {
-                    Ok(_) => {
-                        app.view.account.error_message = None;
-                        app.view.account.status_message =
-                            Some(format!("Local account renamed to '{clean_draft}'."));
-                        app.view.account.profile_section = ProfileSection::Accounts;
-                        app.flush_web_storage(true);
-                    }
-                    Err(err) => {
-                        app.view.account.status_message = None;
-                        app.view.account.error_message = Some(err.to_string());
-                    }
+        if primary_action_button(ui, "Save Nickname", dirty, t).clicked()
+            || (submit_rename && dirty)
+        {
+            match app.session.execute(
+                "profile.rename",
+                &json!({
+                    "profile_id": active.local_profile_id,
+                    "nickname": clean_draft,
+                }),
+            ) {
+                Ok(_) => {
+                    app.view.account.error_message = None;
+                    app.view.account.status_message =
+                        Some(format!("Local account renamed to '{clean_draft}'."));
+                    app.view.account.profile_section = ProfileSection::Accounts;
+                    app.flush_web_storage(true);
+                }
+                Err(err) => {
+                    app.view.account.status_message = None;
+                    app.view.account.error_message = Some(err.to_string());
                 }
             }
-        });
+        }
     });
 }
 
@@ -4323,11 +4517,14 @@ pub(crate) fn render_expired_session_reauth_box(
             ui.horizontal(|ui| {
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 paint_icon(ui.painter(), ir, Icon::AlertCircle, t.danger_fg);
-                ui.label(
-                    egui::RichText::new("Session Expired — Sign In Again")
-                        .size(12.0)
-                        .strong()
-                        .color(t.danger_fg),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Session Expired — Sign In Again")
+                            .size(12.0)
+                            .strong()
+                            .color(t.danger_fg),
+                    )
+                    .wrap(),
                 );
             });
             ui.add_space(3.0);
@@ -4341,12 +4538,15 @@ pub(crate) fn render_expired_session_reauth_box(
             );
             if server_offline {
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(
-                        "Last check could not reach server — click Sign In & Sync to retry. Your edits stay safely saved locally.",
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Last check could not reach server — click Sign In & Sync to retry. Your edits stay safely saved locally.",
+                        )
+                        .size(10.5)
+                        .color(t.warning_fg),
                     )
-                    .size(10.5)
-                    .color(t.warning_fg),
+                    .wrap(),
                 );
             }
             ui.add_space(6.0);
@@ -4492,15 +4692,18 @@ pub(crate) fn render_forget_server_account_confirmation(
                         t.warning_fg
                     },
                 );
-                ui.label(
-                    egui::RichText::new(format!("Forget '{label}' on This Device?"))
-                        .size(12.0)
-                        .strong()
-                        .color(if pending_count > 0 {
-                            t.danger_fg
-                        } else {
-                            t.text
-                        }),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("Forget '{label}' on This Device?"))
+                            .size(12.0)
+                            .strong()
+                            .color(if pending_count > 0 {
+                                t.danger_fg
+                            } else {
+                                t.text
+                            }),
+                    )
+                    .wrap(),
                 );
             });
             ui.add_space(4.0);
@@ -4533,23 +4736,22 @@ pub(crate) fn render_forget_server_account_confirmation(
                 );
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                 if secondary_action_button(ui, "Cancel", true, t).clicked() {
                     app.view.account.clear_pending_forget_server();
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if danger_action_button(ui, "Confirm Forget", true, t).clicked()
-                        && let Err(err) = complete_forget_server_account(
-                            app,
-                            ui.ctx(),
-                            server_url,
-                            user_id,
-                            label,
-                        )
-                    {
-                        app.view.account.error_message = Some(err);
-                    }
-                });
+                if danger_action_button(ui, "Confirm Forget", true, t).clicked()
+                    && let Err(err) = complete_forget_server_account(
+                        app,
+                        ui.ctx(),
+                        server_url,
+                        user_id,
+                        label,
+                    )
+                {
+                    app.view.account.error_message = Some(err);
+                }
             });
         });
 }
@@ -4940,12 +5142,18 @@ pub(crate) fn render_local_profiles_manager(
     ui.add_space(8.0);
     draw_hairline(ui, t);
     ui.add_space(8.0);
+    let avail_w = ui.available_width();
+    let stack_profile_create = avail_w < 260.0;
     let create_w = 88.0_f32;
     let gap = 8.0_f32;
-    let input_w = (ui.available_width() - create_w - gap).max(120.0);
+    let input_w = if stack_profile_create {
+        avail_w.max(100.0)
+    } else {
+        (avail_w - create_w - gap).max(120.0)
+    };
     let mut create_submitted = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
+    let mut trigger_create = false;
+    if stack_profile_create {
         let resp = draw_text_input(
             ui,
             InputFieldSpec {
@@ -4961,34 +5169,65 @@ pub(crate) fn render_local_profiles_manager(
         if resp.enter_pressed {
             create_submitted = true;
         }
+        ui.add_space(6.0);
         let has_name = !app.view.account.new_profile_name.trim().is_empty();
-        if fixed_secondary_button(ui, "Add Profile", create_w, has_name, t).clicked()
-            || (create_submitted && has_name)
-        {
-            let name = app.view.account.new_profile_name.trim().to_string();
-            let switch_now = !app.session.is_signed_in();
-            let res = if switch_now {
-                create_local_account_and_switch(app, ui.ctx(), &name)
-            } else {
-                crate::canvas::commit_pending_text(app);
-                app.session
-                    .execute(
-                        "profile.create",
-                        &json!({ "nickname": name, "switch_now": false }),
-                    )
-                    .map(|_| {
-                        app.flush_web_storage(true);
-                    })
-                    .map_err(|e| e.to_string())
-            };
-            if let Err(err) = res {
-                app.view.account.error_message = Some(err);
-            } else {
-                app.view.account.new_profile_name.clear();
-                app.view.account.error_message = None;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if fixed_secondary_button(ui, "Add Profile", create_w, has_name, t).clicked()
+                || (create_submitted && has_name)
+            {
+                trigger_create = true;
             }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let resp = draw_text_input(
+                ui,
+                InputFieldSpec {
+                    id_salt: "acct_new_local_profile_name",
+                    width: input_w,
+                    hint: "New local profile nickname...",
+                    border_color: None,
+                    trailing: InputTrailing::None,
+                },
+                &mut app.view.account.new_profile_name,
+                t,
+            );
+            if resp.enter_pressed {
+                create_submitted = true;
+            }
+            let has_name = !app.view.account.new_profile_name.trim().is_empty();
+            if fixed_secondary_button(ui, "Add Profile", create_w, has_name, t).clicked()
+                || (create_submitted && has_name)
+            {
+                trigger_create = true;
+            }
+        });
+    }
+    if trigger_create {
+        let name = app.view.account.new_profile_name.trim().to_string();
+        let switch_now = !app.session.is_signed_in();
+        let res = if switch_now {
+            create_local_account_and_switch(app, ui.ctx(), &name)
+        } else {
+            crate::canvas::commit_pending_text(app);
+            app.session
+                .execute(
+                    "profile.create",
+                    &json!({ "nickname": name, "switch_now": false }),
+                )
+                .map(|_| {
+                    app.flush_web_storage(true);
+                })
+                .map_err(|e| e.to_string())
+        };
+        if let Err(err) = res {
+            app.view.account.error_message = Some(err);
+        } else {
+            app.view.account.new_profile_name.clear();
+            app.view.account.error_message = None;
         }
-    });
+    }
 }
 
 fn execute_local_profile_delete(
@@ -5092,17 +5331,16 @@ fn render_local_profile_delete_confirmation(
             );
             matched = manual.matched;
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                 if secondary_action_button(ui, "Cancel", true, t).clicked() {
                     cancel_delete = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if danger_action_button(ui, "Delete Profile", matched, t).clicked()
-                        || (manual.enter_pressed && matched)
-                    {
-                        confirm_delete = true;
-                    }
-                });
+                if danger_action_button(ui, "Delete Profile", matched, t).clicked()
+                    || (manual.enter_pressed && matched)
+                {
+                    confirm_delete = true;
+                }
             });
             manual.edit_id
         });
@@ -5391,32 +5629,58 @@ pub(crate) fn render_signed_in_server_card(
             && !matches!(probe, ServerProbeState::Failed { .. }));
     let (acct_icon, icon_color, _, _) = account_icon_and_colors(true, server_online, t);
 
+    let stack_server_pill = ui.available_width() < 290.0;
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         paint_icon(ui.painter(), ir, acct_icon, icon_color);
-        ui.label(
-            egui::RichText::new("Server Address & Connection")
-                .size(13.0)
-                .strong()
-                .color(t.text),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("Server Address & Connection")
+                    .size(13.0)
+                    .strong()
+                    .color(t.text),
+            )
+            .truncate(),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if matches!(probe, ServerProbeState::Untested) && synced_active {
-                draw_pill_badge(
-                    ui,
-                    PillStyle {
-                        fill: t.success_bg,
-                        border: t.success_border,
-                        fg: t.success_fg,
-                        icon: PillIcon::GreenCheck(t),
-                    },
-                    "Connected",
-                );
-            } else if !matches!(probe, ServerProbeState::Untested) {
-                draw_probe_status_pill(ui, &probe, t);
-            }
-        });
+        if !stack_server_pill {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if matches!(probe, ServerProbeState::Untested) && synced_active {
+                    draw_pill_badge(
+                        ui,
+                        PillStyle {
+                            fill: t.success_bg,
+                            border: t.success_border,
+                            fg: t.success_fg,
+                            icon: PillIcon::GreenCheck(t),
+                        },
+                        "Connected",
+                    );
+                } else if !matches!(probe, ServerProbeState::Untested) {
+                    draw_probe_status_pill(ui, &probe, t);
+                }
+            });
+        }
     });
+    if stack_server_pill
+        && (matches!(probe, ServerProbeState::Untested) && synced_active
+            || !matches!(probe, ServerProbeState::Untested))
+    {
+        ui.add_space(4.0);
+        if matches!(probe, ServerProbeState::Untested) && synced_active {
+            draw_pill_badge(
+                ui,
+                PillStyle {
+                    fill: t.success_bg,
+                    border: t.success_border,
+                    fg: t.success_fg,
+                    icon: PillIcon::GreenCheck(t),
+                },
+                "Connected",
+            );
+        } else if !matches!(probe, ServerProbeState::Untested) {
+            draw_probe_status_pill(ui, &probe, t);
+        }
+    }
     ui.add_space(2.0);
     ui.add(
         egui::Label::new(
@@ -5573,18 +5837,22 @@ pub(crate) fn render_signed_in_server_card(
 
 fn render_signed_in_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let mut should_close = false;
-    ui.horizontal(|ui| {
-        if danger_action_button(ui, "Sign Out", true, t).clicked() {
-            complete_sign_out(app, ui.ctx());
-        }
-        if secondary_action_button(ui, "Switch Account", true, t).clicked() {
-            crate::modal::open(app, crate::modal::ActiveModal::SelectLocalAccount);
-        }
+    let in_flight = app.session.is_sync_in_flight();
+    let sync_lbl = if in_flight { "Syncing..." } else { "Sync Now" };
+    let can_sync = !in_flight && app.session.is_viewing_cloud();
+    if ui.available_width() < 350.0 {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+            if danger_action_button(ui, "Sign Out", true, t).clicked() {
+                complete_sign_out(app, ui.ctx());
+            }
+            if secondary_action_button(ui, "Switch Account", true, t).clicked() {
+                crate::modal::open(app, crate::modal::ActiveModal::SelectLocalAccount);
+            }
+        });
+        ui.add_space(6.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let in_flight = app.session.is_sync_in_flight();
-            let sync_lbl = if in_flight { "Syncing..." } else { "Sync Now" };
-            let can_sync = !in_flight && app.session.is_viewing_cloud();
             if primary_action_button(ui, sync_lbl, can_sync, t).clicked() {
                 app.view.account.error_message = None;
                 app.view.account.status_message = None;
@@ -5594,7 +5862,27 @@ fn render_signed_in_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
                 should_close = true;
             }
         });
-    });
+    } else {
+        ui.horizontal(|ui| {
+            if danger_action_button(ui, "Sign Out", true, t).clicked() {
+                complete_sign_out(app, ui.ctx());
+            }
+            if secondary_action_button(ui, "Switch Account", true, t).clicked() {
+                crate::modal::open(app, crate::modal::ActiveModal::SelectLocalAccount);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if primary_action_button(ui, sync_lbl, can_sync, t).clicked() {
+                    app.view.account.error_message = None;
+                    app.view.account.status_message = None;
+                    trigger_manual_sync(app, ui.ctx());
+                }
+                if secondary_action_button(ui, "Close", true, t).clicked() {
+                    should_close = true;
+                }
+            });
+        });
+    }
     should_close
 }
 
@@ -5724,11 +6012,14 @@ pub(crate) fn render_unsynced_switch_confirmation(
             ui.horizontal(|ui| {
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 paint_icon(ui.painter(), ir, Icon::AlertCircle, t.warning_fg);
-                ui.label(
-                    egui::RichText::new("Unsynced Changes on Current Account")
-                        .size(12.5)
-                        .strong()
-                        .color(t.text),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Unsynced Changes on Current Account")
+                            .size(12.5)
+                            .strong()
+                            .color(t.text),
+                    )
+                    .wrap(),
                 );
             });
             ui.add_space(4.0);
@@ -6141,17 +6432,40 @@ enum FieldHint {
 }
 
 fn draw_field_label_row(ui: &mut egui::Ui, label: &str, hint: FieldHint, t: &Tokens) {
-    ui.horizontal_top(|ui| {
-        ui.label(egui::RichText::new(label).size(11.5).strong().color(t.text));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            let (text, color) = match hint {
-                FieldHint::Muted(s) => (s.to_string(), t.text_muted),
-                FieldHint::Success(s) => (s.to_string(), t.success_fg),
-                FieldHint::Warning(s) => (s, t.warning_fg),
-            };
-            ui.label(egui::RichText::new(text).size(10.5).color(color));
+    let (hint_text, hint_color) = match hint {
+        FieldHint::Muted(s) => (s.to_string(), t.text_muted),
+        FieldHint::Success(s) => (s.to_string(), t.success_fg),
+        FieldHint::Warning(s) => (s, t.warning_fg),
+    };
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), egui::FontId::proportional(11.5), t.text)
+        .size()
+        .x;
+    let hint_w = ui
+        .painter()
+        .layout_no_wrap(
+            hint_text.clone(),
+            egui::FontId::proportional(10.5),
+            hint_color,
+        )
+        .size()
+        .x;
+    if label_w + hint_w + 12.0 > ui.available_width() {
+        ui.add(
+            egui::Label::new(egui::RichText::new(label).size(11.5).strong().color(t.text)).wrap(),
+        );
+        ui.add(
+            egui::Label::new(egui::RichText::new(hint_text).size(10.5).color(hint_color)).wrap(),
+        );
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.label(egui::RichText::new(label).size(11.5).strong().color(t.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.label(egui::RichText::new(hint_text).size(10.5).color(hint_color));
+            });
         });
-    });
+    }
 }
 
 enum InputTrailing {

@@ -114,6 +114,12 @@ pub fn map_android_insets(insets: AndroidInsets) -> SafeAreaInsets {
     .sanitized()
 }
 
+/// Returns `true` when Android reports a compact smartphone width (`smallestScreenWidthDp < 600`).
+#[must_use]
+pub fn is_compact_phone_dp(smallest_screen_width_dp: u32) -> bool {
+    papercraft_tablet::android_motion::is_compact_phone_width_dp(smallest_screen_width_dp)
+}
+
 #[must_use]
 pub fn map_pointer_kind(kind: AndroidPointerKind) -> PointerDeviceKind {
     match kind {
@@ -217,10 +223,10 @@ mod android_entry {
     use winit::platform::android::activity::AndroidApp;
 
     use super::{
-        android_storage_dir, append_diagnostic_log, is_safe_external_url, map_android_insets,
-        map_file_event, map_pointer_kind, map_stylus_point_event, map_tablet_sample,
-        map_text_edit_event, mime_type_for_save_kind, mime_types_for_dialog_kind,
-        sanitize_android_filename,
+        android_storage_dir, append_diagnostic_log, is_compact_phone_dp, is_safe_external_url,
+        map_android_insets, map_file_event, map_pointer_kind, map_stylus_point_event,
+        map_tablet_sample, map_text_edit_event, mime_type_for_save_kind,
+        mime_types_for_dialog_kind, sanitize_android_filename,
     };
 
     fn install_panic_logger(storage_dir: Option<PathBuf>) {
@@ -297,6 +303,12 @@ mod android_entry {
                 ime_app.show_soft_input(false);
             })),
             prefer_touch_layout: true,
+            prefer_compact_phone_layout: is_compact_phone_dp(
+                papercraft_tablet::android::smallest_screen_width_dp(),
+            ),
+            smallest_screen_width_dp: Some(Box::new(
+                papercraft_tablet::android::smallest_screen_width_dp,
+            )),
             pick_open_file: Some(Box::new(|kind| {
                 let mimes = mime_types_for_dialog_kind(kind);
                 let exts = kind.open_extensions().join(",");
@@ -520,5 +532,17 @@ mod tests {
             map_text_edit_event(AndroidTextEditEvent::KeyboardDismissed),
             PlatformTextEditEvent::KeyboardDismissed
         );
+    }
+
+    #[test]
+    fn compact_phone_detection_distinguishes_phones_and_tablets() {
+        assert!(!is_compact_phone_dp(0));
+        assert!(is_compact_phone_dp(360));
+        assert!(is_compact_phone_dp(390));
+        assert!(is_compact_phone_dp(412));
+        assert!(is_compact_phone_dp(599));
+        assert!(!is_compact_phone_dp(600));
+        assert!(!is_compact_phone_dp(768));
+        assert!(!is_compact_phone_dp(1200));
     }
 }

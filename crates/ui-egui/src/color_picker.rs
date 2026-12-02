@@ -333,7 +333,7 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let margin_f = f32::from(margin);
     let pop_w = POPOVER_WIDTH.min((viewport.width() - 16.0 - margin_f * 2.0).max(200.0));
     let total_w = pop_w + margin_f * 2.0;
-    let max_inner_h = (viewport.height() - 24.0 - margin_f * 2.0).max(160.0);
+    let max_inner_h = (viewport.height() - 24.0 - margin_f * 2.0).max(72.0);
     let clamped_est_h = est_height.min(max_inner_h + margin_f * 2.0);
     let anchor = app.view.color_picker.anchor_rect;
     let dock_rect = app.view.color_dock.last_rect;
@@ -395,7 +395,8 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         .show(&ctx, |ui| {
             frame.show(ui, |ui| {
                 ui.set_width(pop_w);
-                if est_height > max_inner_h {
+                if viewport.height() < 460.0 || est_height > max_inner_h {
+                    ui.style_mut().spacing.scroll.floating = true;
                     egui::ScrollArea::vertical()
                         .max_height(max_inner_h)
                         .auto_shrink([false, true])
@@ -729,7 +730,8 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
             .id_salt("color_picker_custom_palettes")
             .max_height(150.0)
             .show(ui, |ui| {
-                ui.set_width(POPOVER_WIDTH);
+                let row_w = responsive_popover_width(ui);
+                ui.set_width(row_w);
                 for preset in customs {
                     let act = draw_palette_row(
                         ui,
@@ -865,6 +867,15 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
     }
 }
 
+fn responsive_popover_width(ui: &egui::Ui) -> f32 {
+    let w = ui.available_width();
+    if w.is_finite() {
+        w.clamp(160.0, POPOVER_WIDTH)
+    } else {
+        POPOVER_WIDTH
+    }
+}
+
 fn draw_palette_row(
     ui: &mut egui::Ui,
     preset: &ColorPalettePreset,
@@ -873,7 +884,8 @@ fn draw_palette_row(
     can_duplicate: bool,
     t: &Tokens,
 ) -> PaletteRowAction {
-    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(POPOVER_WIDTH, 34.0), Sense::hover());
+    let row_w = responsive_popover_width(ui);
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, 34.0), Sense::hover());
     let action_rect = Rect::from_center_size(
         pos2(row_rect.right() - 17.0, row_rect.center().y),
         Vec2::splat(26.0),
@@ -1082,7 +1094,7 @@ fn render_palette_editor_mode(
             RichText::new("Name").size(11.5).color(t.text_muted),
             28.0,
         );
-        let edit_w = (POPOVER_WIDTH - 46.0).max(120.0);
+        let edit_w = (responsive_popover_width(ui) - 46.0).max(120.0);
         let edit_resp = ui.add_sized(
             [edit_w, 28.0],
             egui::TextEdit::singleline(&mut app.view.color_picker.preset_name_draft)
@@ -1246,7 +1258,8 @@ fn render_palette_editor_mode(
     }
 
     ui.add_space(8.0);
-    let (div_rect, _) = ui.allocate_exact_size(Vec2::new(POPOVER_WIDTH, 1.0), Sense::hover());
+    let div_w = responsive_popover_width(ui);
+    let (div_rect, _) = ui.allocate_exact_size(Vec2::new(div_w, 1.0), Sense::hover());
     if ui.is_rect_visible(div_rect) {
         ui.painter().line_segment(
             [
@@ -1545,7 +1558,8 @@ fn draw_sv_square(
     height: f32,
     t: &Tokens,
 ) -> bool {
-    if paint_sv_square_picker(ui, Vec2::new(POPOVER_WIDTH, height), &mut state.hsv, t) {
+    let w = responsive_popover_width(ui);
+    if paint_sv_square_picker(ui, Vec2::new(w, height), &mut state.hsv, t) {
         state.hex_draft = format_hex_draft(state.current_color());
         return true;
     }
@@ -1553,9 +1567,10 @@ fn draw_sv_square(
 }
 
 fn draw_hue_bar(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -> bool {
+    let w = responsive_popover_width(ui);
     if paint_hue_bar_picker(
         ui,
-        Vec2::new(POPOVER_WIDTH, HUE_BAR_HEIGHT),
+        Vec2::new(w, HUE_BAR_HEIGHT),
         false,
         &mut state.hsv[0],
         t,
@@ -1578,17 +1593,23 @@ fn draw_alpha_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -
     let mut changed = false;
     let rgb = Color::from_hsv(state.hsv[0], state.hsv[1], state.hsv[2], 1.0);
     let [r, g, b, _] = rgb.to_rgba8();
+    let row_w = responsive_popover_width(ui);
+    let alpha_bar_w = if row_w >= POPOVER_WIDTH - 0.5 {
+        ALPHA_BAR_WIDTH
+    } else {
+        (row_w - (POPOVER_WIDTH - ALPHA_BAR_WIDTH)).max(80.0)
+    };
 
     ui.horizontal(|ui| {
-        ui.set_width(POPOVER_WIDTH);
+        ui.set_width(row_w);
         ui.set_height(22.0);
         ui.spacing_mut().item_spacing.x = 8.0;
 
         let (alloc_rect, bar_resp) =
-            ui.allocate_exact_size(Vec2::new(ALPHA_BAR_WIDTH, 22.0), Sense::click_and_drag());
+            ui.allocate_exact_size(Vec2::new(alpha_bar_w, 22.0), Sense::click_and_drag());
         let bar_rect = Rect::from_center_size(
             alloc_rect.center(),
-            Vec2::new(ALPHA_BAR_WIDTH, ALPHA_BAR_HEIGHT),
+            Vec2::new(alpha_bar_w, ALPHA_BAR_HEIGHT),
         );
         if ui.is_rect_visible(bar_rect) {
             let p = ui.painter();

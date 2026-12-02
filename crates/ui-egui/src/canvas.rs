@@ -30,9 +30,9 @@ fn page_affine(app: &PaperCraftApp) -> Affine2 {
 fn compute_fit_view(app: &PaperCraftApp, rect: Rect) -> (f32, [f64; 2]) {
     let w = f32::from(app.session.doc.width as u16).max(64.0);
     let h = f32::from(app.session.doc.height as u16).max(64.0);
-    let pad = 40.0_f32;
-    let avail_w = (rect.width() - pad * 2.0).max(100.0);
-    let avail_h = (rect.height() - pad * 2.0).max(100.0);
+    let pad = (rect.width().min(rect.height()) * 0.06).clamp(8.0, 40.0);
+    let avail_w = (rect.width() - pad * 2.0).max(24.0);
+    let avail_h = (rect.height() - pad * 2.0).max(24.0);
     let scale = (avail_w / w).min(avail_h / h).clamp(0.15, 4.0);
     let ox = f64::from(rect.center().x) - f64::from(w) * f64::from(scale) * 0.5;
     let oy = f64::from(rect.center().y) - f64::from(h) * f64::from(scale) * 0.5;
@@ -3006,7 +3006,17 @@ fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui:
             app.view.clear_shape_drag();
         }
         if has_active_live(app) {
-            finish_active_stroke(app);
+            let newborn_pinch = multi_touch_active
+                && app
+                    .session
+                    .live_stroke
+                    .as_ref()
+                    .is_some_and(|s| s.raw_points.len() <= 5);
+            if newborn_pinch {
+                cancel_active_stroke(app);
+            } else {
+                finish_active_stroke(app);
+            }
         }
         return;
     }
@@ -7721,8 +7731,29 @@ fn nudge_pan_to_keep_text_cursor_visible(
     galley_pos: Pos2,
     cursor: egui::text::CCursor,
 ) {
-    let safe_avail = avail.shrink(16.0);
-    if safe_avail.width() <= 32.0 || safe_avail.height() <= 32.0 {
+    let mut clear_rect = avail;
+    if let Some(tray) = app.view.last_tray_rect
+        && tray.is_positive()
+        && tray.intersects(clear_rect)
+    {
+        if tray.center().y <= clear_rect.center().y {
+            clear_rect.min.y = clear_rect.min.y.max(tray.bottom() + 6.0);
+        } else {
+            clear_rect.max.y = clear_rect.max.y.min(tray.top() - 6.0);
+        }
+    }
+    let dock = app.view.color_dock.last_rect;
+    if dock.is_positive() && dock.intersects(clear_rect) && dock.width() < clear_rect.width() * 0.45
+    {
+        if dock.center().x <= clear_rect.center().x {
+            clear_rect.min.x = clear_rect.min.x.max(dock.right() + 6.0);
+        } else {
+            clear_rect.max.x = clear_rect.max.x.min(dock.left() - 6.0);
+        }
+    }
+    let pad = (clear_rect.width().min(clear_rect.height()) * 0.1).clamp(4.0, 16.0);
+    let safe_avail = clear_rect.shrink(pad);
+    if safe_avail.width() <= 12.0 || safe_avail.height() <= 12.0 {
         return;
     }
     let cursor_rect = galley
@@ -10942,10 +10973,18 @@ fn render_canvas_error_banners(
     avail: Rect,
     t: &Tokens,
 ) {
+    let mut banner_avail = avail;
+    if let Some(tray) = app.view.last_tray_rect
+        && tray.is_positive()
+        && tray.intersects(banner_avail)
+        && tray.center().y <= banner_avail.center().y
+    {
+        banner_avail.min.y = banner_avail.min.y.max(tray.bottom() + 4.0);
+    }
     if let Some(message) = app.view.image_insert_error.as_deref()
         && crate::pdf_view::render_floating_error_banner(
             ctx,
-            avail,
+            banner_avail,
             "canvas_image_insert_error",
             message,
             t,
@@ -10956,7 +10995,7 @@ fn render_canvas_error_banners(
     if let Some(message) = app.view.pdf_import_error.as_deref()
         && crate::pdf_view::render_floating_error_banner(
             ctx,
-            avail,
+            banner_avail,
             "canvas_pdf_import_error",
             message,
             t,

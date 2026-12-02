@@ -31,8 +31,13 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
     let summary = app.session.sync_status_summary();
     let cloud_pending = app.session.cloud_pending_changes_count();
 
-    draw_profile_drawer_header(app, ui, &summary, t);
-    ui.separator();
+    let avail_h = ui.available_height();
+    let compact_vertical = avail_h < 320.0;
+    let show_subtitle = !compact_vertical;
+    if !compact_vertical {
+        draw_profile_drawer_header(app, ui, &summary, show_subtitle, t);
+        ui.separator();
+    }
 
     let dt = ui.ctx().input(|i| i.stable_dt);
     let section_order = app.view.account.profile_section.flow_order();
@@ -57,8 +62,9 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
         .data(|d| d.get_temp::<f32>(footer_h_id))
         .unwrap_or(92.0);
     let avail_h = ui.available_height();
-    let pin_startup_footer =
-        show_startup_card && avail_h >= cached_footer_h + footer_top_gap + 140.0;
+    let pin_startup_footer = show_startup_card
+        && !compact_vertical
+        && avail_h >= cached_footer_h + footer_top_gap + 140.0;
 
     let prev_spacing_y = ui.spacing().item_spacing.y;
     if pin_startup_footer {
@@ -71,9 +77,17 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
     if pin_startup_footer {
         let max_h = (avail_h - cached_footer_h - footer_top_gap).max(140.0);
         scroll = scroll.max_height(max_h);
+    } else if compact_vertical {
+        scroll = scroll.max_height(avail_h.max(48.0));
     }
+    let ime_open = app.view.safe_insets.ime_bottom > 0.5;
     scroll.show(ui, |ui| {
         ui.set_width(ui.available_width());
+        if compact_vertical {
+            draw_profile_drawer_header(app, ui, &summary, show_subtitle, t);
+            ui.separator();
+            ui.add_space(6.0);
+        }
         let show_account_banners = !matches!(
             app.view.account.profile_section,
             ProfileSection::Appearance | ProfileSection::System
@@ -120,7 +134,7 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
             }
             render_auth_banners(app, ui, t);
         }
-        ui.add_space(12.0);
+        ui.add_space(if ime_open { 48.0 } else { 12.0 });
     });
 
     if pin_startup_footer {
@@ -147,6 +161,7 @@ fn draw_profile_drawer_header(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     summary: &SyncStatusSummary,
+    show_subtitle: bool,
     t: &Tokens,
 ) {
     match app.view.account.profile_section {
@@ -154,7 +169,7 @@ fn draw_profile_drawer_header(
         | ProfileSection::Sync
         | ProfileSection::Appearance
         | ProfileSection::System => {
-            draw_profile_main_header(app, ui, t);
+            draw_profile_main_header(app, ui, show_subtitle, t);
         }
         ProfileSection::Profile => {
             let subtitle = if summary.signed_in {
@@ -162,32 +177,42 @@ fn draw_profile_drawer_header(
             } else {
                 "Rename your local account on this device."
             };
-            draw_edit_account_header(app, ui, subtitle, t);
+            draw_edit_account_header(app, ui, subtitle, show_subtitle, t);
         }
     }
 }
 
-fn draw_profile_main_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+fn draw_profile_main_header(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    show_subtitle: bool,
+    t: &Tokens,
+) {
     let header_w = ui.available_width();
+    let safe_w = crate::safe_viewport_rect(app, ui.ctx()).width();
+    let show_close = safe_w < 540.0;
+    let compact_vp = safe_w < 480.0;
     let show_add_account = matches!(
         app.view.account.profile_section,
         ProfileSection::Accounts | ProfileSection::Sync
     );
     let title_size = if header_w < 240.0 { 15.0 } else { 17.0 };
+    let close_reserve = if show_close { 34.0 } else { 0.0 };
+    let eff_header_w = (header_w - close_reserve).max(0.0);
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         paint_icon(ui.painter(), ir, Icon::Account, t.accent);
-        let reserved_right = if !show_add_account {
+        let add_reserve = if !show_add_account {
             0.0
-        } else if header_w >= 268.0 {
+        } else if !compact_vp && eff_header_w >= 268.0 {
             112.0
-        } else if header_w >= 200.0 {
+        } else if eff_header_w >= 150.0 {
             62.0
         } else {
             34.0
         };
-        let title_max_w = (ui.available_width() - reserved_right).max(60.0);
+        let title_max_w = (ui.available_width() - add_reserve - close_reserve).max(60.0);
         ui.scope(|ui| {
             ui.set_max_width(title_max_w);
             ui.add(
@@ -200,34 +225,46 @@ fn draw_profile_main_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
                 .truncate(),
             );
         });
-        if show_add_account {
+        if show_close || show_add_account {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let add_lbl = if header_w >= 268.0 {
-                    Some("Add Account")
-                } else if header_w >= 200.0 {
-                    Some("Add")
-                } else {
-                    None
-                };
-                if compact_icon_button(ui, Icon::Plus, add_lbl, false, true, t)
-                    .on_hover_text("Sign in to a server or create another local account")
-                    .clicked()
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if show_close
+                    && compact_icon_button(ui, Icon::Close, None, false, true, t)
+                        .on_hover_text("Close Profile & Settings drawer")
+                        .clicked()
                 {
-                    app.view.account.add_account_mode = AddAccountMode::Server;
-                    crate::modal::open(app, crate::modal::ActiveModal::AddAccount);
+                    app.view.inspector_open = false;
+                }
+                if show_add_account {
+                    let add_lbl = if !compact_vp && eff_header_w >= 268.0 {
+                        Some("Add Account")
+                    } else if eff_header_w >= 150.0 {
+                        Some("Add")
+                    } else {
+                        None
+                    };
+                    if compact_icon_button(ui, Icon::Plus, add_lbl, false, true, t)
+                        .on_hover_text("Sign in to a server or create another local account")
+                        .clicked()
+                    {
+                        app.view.account.add_account_mode = AddAccountMode::Server;
+                        crate::modal::open(app, crate::modal::ActiveModal::AddAccount);
+                    }
                 }
             });
         }
     });
 
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new("Accounts, sync, studio appearance, and system info.")
-                .size(11.5)
-                .color(t.text_muted),
-        )
-        .wrap(),
-    );
+    if show_subtitle {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("Accounts, sync, studio appearance, and system info.")
+                    .size(11.5)
+                    .color(t.text_muted),
+            )
+            .wrap(),
+        );
+    }
 
     ui.add_space(8.0);
     draw_profile_subtabs(app, ui, t);
@@ -291,6 +328,7 @@ fn draw_edit_account_header(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     subtitle: &str,
+    show_subtitle: bool,
     t: &Tokens,
 ) {
     ui.horizontal(|ui| {
@@ -305,15 +343,22 @@ fn draw_edit_account_header(
         }
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
         paint_icon(ui.painter(), ir, Icon::Edit, t.accent);
-        ui.label(
-            egui::RichText::new("Edit Account")
-                .size(17.0)
-                .strong()
-                .color(t.text),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("Edit Account")
+                    .size(17.0)
+                    .strong()
+                    .color(t.text),
+            )
+            .truncate(),
         );
     });
 
-    ui.add(egui::Label::new(egui::RichText::new(subtitle).size(11.5).color(t.text_muted)).wrap());
+    if show_subtitle {
+        ui.add(
+            egui::Label::new(egui::RichText::new(subtitle).size(11.5).color(t.text_muted)).wrap(),
+        );
+    }
 }
 
 fn open_convert_active_local_account(app: &mut PaperCraftApp) -> bool {
@@ -582,24 +627,37 @@ fn draw_active_account_header(
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.horizontal(|ui| {
-                let name_max_w = (ui.available_width() - 78.0).max(48.0);
-                ui.scope(|ui| {
-                    ui.set_max_width(name_max_w);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(primary)
-                                .size(14.0)
-                                .strong()
-                                .color(t.text),
-                        )
-                        .truncate(),
-                    );
+            if ui.available_width() < 150.0 {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(primary)
+                            .size(14.0)
+                            .strong()
+                            .color(t.text),
+                    )
+                    .truncate(),
+                );
+                draw_active_pill(ui, t);
+            } else {
+                ui.horizontal(|ui| {
+                    let name_max_w = (ui.available_width() - 78.0).max(48.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(name_max_w);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(primary)
+                                    .size(14.0)
+                                    .strong()
+                                    .color(t.text),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        draw_active_pill(ui, t);
+                    });
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    draw_active_pill(ui, t);
-                });
-            });
+            }
             ui.label(
                 egui::RichText::new(type_label)
                     .size(11.0)
@@ -855,10 +913,13 @@ fn draw_storage_overview_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             );
         });
         ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(format!("{active_notebooks} · {trash_count} in Trash"))
-                .size(11.5)
-                .color(t.text),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("{active_notebooks} · {trash_count} in Trash"))
+                    .size(11.5)
+                    .color(t.text),
+            )
+            .wrap(),
         );
         ui.add_space(4.0);
         draw_hairline(ui, t);
@@ -880,10 +941,13 @@ fn draw_storage_overview_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             if let Some((usage_text, usage_tip)) = crate::inspector::web_storage_usage_row(&status)
             {
                 ui.add_space(4.0);
-                let usage_resp = ui.label(
-                    egui::RichText::new(usage_text)
-                        .size(11.0)
-                        .color(t.text_muted),
+                let usage_resp = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(usage_text)
+                            .size(11.0)
+                            .color(t.text_muted),
+                    )
+                    .wrap(),
                 );
                 if let Some(usage_tip) = usage_tip {
                     let _ = usage_resp.on_hover_text(usage_tip);

@@ -172,19 +172,28 @@ fn paint_badge_pill(
     stroke: egui::Color32,
     text_color: egui::Color32,
 ) {
-    egui::Frame::NONE
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .size(10.5)
-                    .strong()
-                    .color(text_color),
-            );
-        });
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::FontId::proportional(10.5),
+        text_color,
+    );
+    let pill_size = vec2(galley.size().x + 16.0, (galley.size().y + 6.0).max(20.0));
+    let (rect, _) = ui.allocate_exact_size(pill_size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(10), fill);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0, stroke),
+            StrokeKind::Inside,
+        );
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        p.galley(text_pos, galley, text_color);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -291,8 +300,8 @@ pub fn render_page_format_picker(
     // 1. Live Preview & Orientation Hero Card.
     card_frame(t).fill(t.toolbar_bg).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let preview_box_size = vec2(84.0, 76.0);
+        let turns = preview_ctx.preview_turns.rem_euclid(4);
+        let draw_preview = |ui: &mut egui::Ui, preview_box_size: egui::Vec2| {
             let (preview_bounds, _) = ui.allocate_exact_size(preview_box_size, Sense::hover());
             let sheet_rect =
                 fit_proportional_rect(preview_bounds.shrink2(vec2(6.0, 4.0)), eff_w, eff_h);
@@ -302,7 +311,6 @@ pub fn render_page_format_picker(
                 CornerRadius::same(4),
                 egui::Color32::from_black_alpha(if t.is_dark { 85 } else { 26 }),
             );
-            let turns = preview_ctx.preview_turns.rem_euclid(4);
             paint_paper_preview_colors_rotated(
                 ui.painter(),
                 sheet_rect,
@@ -317,21 +325,23 @@ pub fn render_page_format_picker(
                 Stroke::new(1.2, t.accent),
                 StrokeKind::Outside,
             );
+        };
 
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 5.0;
+        let orient_label = draft.orientation.label();
+        let draw_title_and_badges = |ui: &mut egui::Ui| {
+            let max_row_w = ui.available_width();
+            ui.scope(|ui| {
+                ui.set_max_width(max_row_w);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{title_name} · {}",
-                            draft.orientation.label()
-                        ))
-                        .size(13.5)
-                        .strong()
-                        .color(t.text),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{title_name} · {orient_label}"))
+                                .size(13.5)
+                                .strong()
+                                .color(t.text),
+                        )
+                        .wrap(),
                     );
                     paint_badge_pill(
                         ui,
@@ -351,7 +361,14 @@ pub fn render_page_format_picker(
                         );
                     }
                 });
+            });
+        };
 
+        let draw_desc_and_orientation =
+            |ui: &mut egui::Ui,
+             draft: &mut PageFormatDraft,
+             rotate_turns: &mut Option<&mut i32>,
+             changed: &mut bool| {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(draft.preset.description())
@@ -401,11 +418,11 @@ pub fn render_page_format_picker(
                         };
                         if next_orient != draft.orientation {
                             draft.set_orientation(next_orient);
-                            changed = true;
+                            *changed = true;
                         }
                     }
 
-                    if let Some(turns_ref) = preview_ctx.rotate_turns.as_deref_mut()
+                    if let Some(turns_ref) = rotate_turns.as_deref_mut()
                         && compact_icon_button(
                             ui,
                             Icon::RotateCw,
@@ -419,25 +436,64 @@ pub fn render_page_format_picker(
                     {
                         *turns_ref = (*turns_ref + 1).rem_euclid(4);
                         draft.swap_dimensions();
-                        changed = true;
+                        *changed = true;
                     }
 
                     if !draft.preset.supports_orientation() {
-                        ui.label(
-                            egui::RichText::new("(Square keeps equal sides)")
-                                .size(10.5)
-                                .color(t.text_muted),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("(Square keeps equal sides)")
+                                    .size(10.5)
+                                    .color(t.text_muted),
+                            )
+                            .wrap(),
                         );
                     } else if preview_ctx.custom_backdrop_active {
-                        ui.label(
-                            egui::RichText::new("(Template backdrop adapts cleanly)")
-                                .size(10.5)
-                                .color(t.text_muted),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("(Template backdrop adapts cleanly)")
+                                    .size(10.5)
+                                    .color(t.text_muted),
+                            )
+                            .wrap(),
                         );
                     }
                 });
+            };
+
+        if ui.available_width() < 400.0 {
+            ui.horizontal(|ui| {
+                draw_preview(ui, vec2(56.0, 52.0));
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    draw_title_and_badges(ui);
+                });
             });
-        });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 5.0;
+                draw_desc_and_orientation(ui, draft, &mut preview_ctx.rotate_turns, &mut changed);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                draw_preview(ui, vec2(84.0, 76.0));
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    draw_title_and_badges(ui);
+                    draw_desc_and_orientation(
+                        ui,
+                        draft,
+                        &mut preview_ctx.rotate_turns,
+                        &mut changed,
+                    );
+                });
+            });
+        }
     });
 
     ui.add_space(10.0);
@@ -511,59 +567,89 @@ pub fn render_page_format_picker(
             .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(
-                        egui::RichText::new("Custom Dimensions")
-                            .size(11.5)
-                            .strong()
-                            .color(t.text),
-                    );
-                    let mut w_val = draft.custom_width.clamp(64, 8192);
-                    let mut h_val = draft.custom_height.clamp(64, 8192);
-                    ui.label(egui::RichText::new("Width").size(11.0).color(t.text_muted));
-                    let w_resp = ui.add(
-                        egui::DragValue::new(&mut w_val)
-                            .range(64..=8192)
-                            .speed(8.0)
-                            .suffix(" pt"),
-                    );
-                    ui.label(egui::RichText::new("×").size(11.5).color(t.text_muted));
-                    ui.label(egui::RichText::new("Height").size(11.0).color(t.text_muted));
-                    let h_resp = ui.add(
-                        egui::DragValue::new(&mut h_val)
-                            .range(64..=8192)
-                            .speed(8.0)
-                            .suffix(" pt"),
-                    );
-                    if w_resp.changed() || h_resp.changed() {
-                        draft.set_custom_dimensions(w_val, h_val);
-                        changed = true;
-                    }
-                    if compact_icon_button(ui, Icon::RotateCw, None, false, true, t)
-                        .on_hover_text("Swap custom width and height")
-                        .clicked()
-                    {
-                        draft.swap_dimensions();
-                        changed = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let _ = ui.label(
-                            egui::RichText::new("Range: 64–8192 pt")
-                                .size(10.5)
-                                .color(t.text_muted),
+                let draw_dim_controls =
+                    |ui: &mut egui::Ui, draft: &mut PageFormatDraft, changed: &mut bool| {
+                        let mut w_val = draft.custom_width.clamp(64, 8192);
+                        let mut h_val = draft.custom_height.clamp(64, 8192);
+                        ui.label(egui::RichText::new("Width").size(11.0).color(t.text_muted));
+                        let w_resp = ui.add(
+                            egui::DragValue::new(&mut w_val)
+                                .range(64..=8192)
+                                .speed(8.0)
+                                .suffix(" pt"),
                         );
+                        ui.label(egui::RichText::new("×").size(11.5).color(t.text_muted));
+                        ui.label(egui::RichText::new("Height").size(11.0).color(t.text_muted));
+                        let h_resp = ui.add(
+                            egui::DragValue::new(&mut h_val)
+                                .range(64..=8192)
+                                .speed(8.0)
+                                .suffix(" pt"),
+                        );
+                        if w_resp.changed() || h_resp.changed() {
+                            draft.set_custom_dimensions(w_val, h_val);
+                            *changed = true;
+                        }
+                        if compact_icon_button(ui, Icon::RotateCw, None, false, true, t)
+                            .on_hover_text("Swap custom width and height")
+                            .clicked()
+                        {
+                            draft.swap_dimensions();
+                            *changed = true;
+                        }
+                    };
+
+                if ui.available_width() < 530.0 {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Custom Dimensions")
+                                .size(11.5)
+                                .strong()
+                                .color(t.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let _ = ui.label(
+                                egui::RichText::new("Range: 64–8192 pt")
+                                    .size(10.5)
+                                    .color(t.text_muted),
+                            );
+                        });
                     });
-                });
+                    ui.add_space(4.0);
+                    crate::theme::studio_wrapped_row(ui, vec2(6.0, 4.0), 26.0, |ui| {
+                        draw_dim_controls(ui, draft, &mut changed);
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(
+                            egui::RichText::new("Custom Dimensions")
+                                .size(11.5)
+                                .strong()
+                                .color(t.text),
+                        );
+                        draw_dim_controls(ui, draft, &mut changed);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let _ = ui.label(
+                                egui::RichText::new("Range: 64–8192 pt")
+                                    .size(10.5)
+                                    .color(t.text_muted),
+                            );
+                        });
+                    });
+                }
             });
     });
     if !custom_open {
-        let _ = ui.label(
-            egui::RichText::new(
-                "Tip: Portrait or Landscape adjusts the sheet shape while keeping strokes upright.",
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Tip: Portrait or Landscape adjusts the sheet shape while keeping strokes upright.",
+                )
+                .size(10.5)
+                .color(t.text_muted),
             )
-            .size(10.5)
-            .color(t.text_muted),
+            .wrap(),
         );
     }
 

@@ -483,9 +483,35 @@ pub(crate) fn show(
         app.view.selection_popup.overflow_open = false;
     }
 
-    let spec = build_selection_popup_spec(&sel_ctx);
-    let btn_size = popup_btn_size(app);
-    let popup_size = compute_popup_size_for_btn(&spec, btn_size);
+    let mut spec = build_selection_popup_spec(&sel_ctx);
+    let mut btn_size = popup_btn_size(app);
+    let max_pill_w = (canvas_rect.width() - 16.0).max(80.0);
+    if compute_popup_size_for_btn(&spec, btn_size).x + 8.0 > canvas_rect.width() {
+        let mut demoted = Vec::new();
+        for group in &mut spec.primary_groups {
+            let mut idx = 0;
+            while idx < group.len() {
+                if matches!(
+                    group[idx].action,
+                    SelectionPopupAction::Cut | SelectionPopupAction::SaveAsSticker
+                ) {
+                    demoted.push(group.remove(idx));
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+        spec.primary_groups.retain(|g| !g.is_empty());
+        if !demoted.is_empty() {
+            demoted.extend(spec.overflow_items);
+            spec.overflow_items = demoted;
+        }
+    }
+    let mut popup_size = compute_popup_size_for_btn(&spec, btn_size);
+    if popup_size.x > max_pill_w && btn_size > 30.0 {
+        btn_size = 30.0;
+        popup_size = compute_popup_size_for_btn(&spec, btn_size);
+    }
     if popup_size.x <= 0.0 || popup_size.y <= 0.0 {
         clear_ephemeral(&mut app.view.selection_popup);
         return;

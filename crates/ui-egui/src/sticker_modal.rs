@@ -163,7 +163,11 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         .show(ui, |ui| {
             let card_inner_w = (inner_w - 22.0).max(160.0).floor_ui();
             ui.set_width(card_inner_w);
-            let preview_h = 112.0_f32;
+            let preview_h = if crate::safe_viewport_rect(app, ui.ctx()).height() < 480.0 {
+                60.0
+            } else {
+                112.0
+            };
             let (preview_rect, _) =
                 ui.allocate_exact_size(Vec2::new(card_inner_w, preview_h), egui::Sense::hover());
             let preview_bg = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
@@ -189,13 +193,16 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 );
             }
             ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!(
-                    "Selection: {}",
-                    format_selection_summary(&app.view.save_sticker_targets)
-                ))
-                .size(11.0)
-                .color(t.text_muted),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "Selection: {}",
+                        format_selection_summary(&app.view.save_sticker_targets)
+                    ))
+                    .size(11.0)
+                    .color(t.text_muted),
+                )
+                .wrap(),
             );
         });
 

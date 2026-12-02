@@ -973,6 +973,8 @@ struct SetThemeParams {
     infinite_hue: Option<f32>,
     infinite_saturation: Option<f32>,
     toolbar_position: Option<ToolbarPosition>,
+    #[serde(default)]
+    mark_toolbar_position_customized: Option<bool>,
     persist: Option<bool>,
 }
 
@@ -6324,6 +6326,9 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     }
     if let Some(toolbar_position) = p.toolbar_position {
         session.prefs.toolbar_position = toolbar_position;
+        if p.mark_toolbar_position_customized.unwrap_or(true) {
+            session.prefs.toolbar_position_customized = true;
+        }
     }
     if p.persist.unwrap_or(true) {
         let _ = session.save_prefs();
@@ -6335,6 +6340,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "ui_scale": session.prefs.ui_scale,
         "infinite_theme": session.prefs.infinite_theme,
         "toolbar_position": session.prefs.toolbar_position,
+        "toolbar_position_customized": session.prefs.toolbar_position_customized,
     }))
 }
 

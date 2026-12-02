@@ -183,11 +183,20 @@ pub(crate) fn show_illustrated_modal(
     let full_viewport = ctx.content_rect();
     let viewport = crate::safe_viewport_rect(app, &ctx);
     let max_dialog_w = if viewport.width() >= 332.0 {
-        (viewport.width() - 32.0).max(300.0)
+        if viewport.width() < 440.0 {
+            (viewport.width() - 16.0).max(280.0)
+        } else {
+            (viewport.width() - 32.0).max(300.0)
+        }
     } else {
         (viewport.width() - 16.0).clamp(240.0, viewport.width())
     };
     let dialog_width = PREFERRED_WIDTH.min(max_dialog_w).floor_ui();
+    let est_bottom_inner =
+        (dialog_width - if dialog_width >= 620.0 { 136.0 } else { 48.0 }).max(200.0);
+    let est_two_cols = est_bottom_inner >= 460.0;
+    let scroll_threshold_h = if est_two_cols { 580.0 } else { 740.0 };
+    let needs_scroll = viewport.height() < scroll_threshold_h;
     let is_dark_theme = app.session.prefs.theme == papercraft_doc::UiTheme::Dark;
 
     let backdrop_id = ui.make_persistent_id("papercraft_modal_backdrop");
@@ -222,14 +231,13 @@ pub(crate) fn show_illustrated_modal(
     );
     let safe_shift = viewport.center() - full_viewport.center();
 
+    let max_total_h = (viewport.height() - 16.0).max(80.0).floor_ui();
     let modal_resp = egui::Area::new(modal_id)
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
         .default_size(egui::vec2(
             dialog_width,
-            540.0_f32
-                .min((viewport.height() - 32.0).max(260.0))
-                .floor_ui(),
+            540.0_f32.min(max_total_h).floor_ui(),
         ))
         .constrain_to(viewport)
         .fade_in(false)
@@ -244,7 +252,35 @@ pub(crate) fn show_illustrated_modal(
                     ui.set_max_width(dialog_width);
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                    let mut draw_card = |ui: &mut egui::Ui| {
+                    if needs_scroll {
+                        let cta_footer_reserve = if dialog_width >= 620.0 { 96.0 } else { 76.0 };
+                        let scroll_max_h = (max_total_h - cta_footer_reserve).max(40.0).floor_ui();
+                        egui::ScrollArea::vertical()
+                            .id_salt("papercraft_illustrated_modal_scroll")
+                            .max_height(scroll_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let (close_clicked, x_rect) =
+                                    draw_top_header(ui, spec, dialog_width, viewport.height());
+                                close_btn_rect = x_rect;
+                                if close_clicked {
+                                    action = Some(IllustratedModalAction::Close);
+                                }
+                                body_rect = draw_bottom_body_section(
+                                    ui,
+                                    spec,
+                                    dialog_width,
+                                    viewport.height(),
+                                    false,
+                                );
+                            });
+                        let (cta_clicked, f_rect) =
+                            draw_bottom_cta_section(ui, spec, dialog_width, viewport.height());
+                        footer_rect = f_rect;
+                        if cta_clicked {
+                            action = Some(IllustratedModalAction::Cta);
+                        }
+                    } else {
                         let (close_clicked, x_rect) =
                             draw_top_header(ui, spec, dialog_width, viewport.height());
                         close_btn_rect = x_rect;
@@ -259,14 +295,6 @@ pub(crate) fn show_illustrated_modal(
                         if cta_clicked {
                             action = Some(IllustratedModalAction::Cta);
                         }
-                    };
-                    if viewport.height() < 560.0 {
-                        egui::ScrollArea::vertical()
-                            .max_height((viewport.height() - 24.0).max(200.0))
-                            .auto_shrink([false, true])
-                            .show(ui, draw_card);
-                    } else {
-                        draw_card(ui);
                     }
                 });
         });
@@ -292,11 +320,33 @@ fn draw_top_header(
 ) -> (bool, Rect) {
     let mut close_clicked = false;
     let mut close_rect = Rect::NOTHING;
-    let top_pad: i8 = if viewport_h < 600.0 { 18 } else { 26 };
-    let bottom_pad: i8 = if viewport_h < 600.0 { 12 } else { 18 };
-    let side_pad: i8 = 24;
-    let inner_w = (width - f32::from(side_pad) * 2.0).max(200.0);
-    let art_w = if viewport_h < 600.0 { 164.0 } else { 224.0 };
+    let compact_h = viewport_h < 600.0;
+    let short_h = viewport_h < 460.0;
+    let narrow_w = width < 480.0;
+    let top_pad: i8 = if short_h {
+        12
+    } else if compact_h {
+        18
+    } else {
+        26
+    };
+    let bottom_pad: i8 = if short_h {
+        8
+    } else if compact_h {
+        12
+    } else {
+        18
+    };
+    let side_pad: i8 = if narrow_w { 16 } else { 24 };
+    let inner_w = (width - f32::from(side_pad) * 2.0).max(160.0).floor_ui();
+    let art_w = if short_h {
+        96.0
+    } else if compact_h || narrow_w {
+        148.0
+    } else {
+        224.0
+    };
+    let title_size = if narrow_w || short_h { 20.0 } else { 25.0 };
     let theme = &spec.theme;
 
     egui::Frame::NONE
@@ -329,7 +379,7 @@ fn draw_top_header(
                             egui::Label::new(
                                 RichText::new(spec.title)
                                     .font(FontId::new(
-                                        25.0,
+                                        title_size,
                                         FontFamily::Name(BRAND_DISPLAY_FAMILY.into()),
                                     ))
                                     .color(theme.top_title),
@@ -399,6 +449,118 @@ fn draw_illustration(ui: &mut egui::Ui, spec: &IllustratedModalSpec, inner_w: f3
     }
 }
 
+fn draw_bottom_body_section(
+    ui: &mut egui::Ui,
+    spec: &IllustratedModalSpec,
+    width: f32,
+    viewport_h: f32,
+    round_bottom: bool,
+) -> Rect {
+    let mut body_rect = Rect::NOTHING;
+    let narrow_w = width < 480.0;
+    let compact_v = viewport_h < 600.0 || narrow_w;
+    let side_pad_f = if width >= 620.0 {
+        68.0
+    } else if narrow_w {
+        16.0
+    } else {
+        24.0
+    };
+    let side_pad = side_pad_f as i8;
+    let inner_w = (width - side_pad_f * 2.0).max(160.0).floor_ui();
+    let v_pad: i8 = if compact_v { 16 } else { 26 };
+    let theme = &spec.theme;
+
+    egui::Frame::NONE
+        .fill(theme.bottom_bg)
+        .corner_radius(CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: if round_bottom { CARD_RADIUS } else { 0 },
+            se: if round_bottom { CARD_RADIUS } else { 0 },
+        })
+        .inner_margin(Margin {
+            left: side_pad,
+            right: side_pad,
+            top: v_pad,
+            bottom: if round_bottom { 30 } else { 14 },
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+
+            let body_resp = ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, 0.0),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(spec.body_heading)
+                                .size(if compact_v { 15.0 } else { 16.0 })
+                                .strong()
+                                .color(theme.bottom_text),
+                        )
+                        .selectable(false)
+                        .wrap(),
+                    );
+                    ui.add_space(if compact_v { 14.0 } else { 22.0 });
+                    draw_feature_grid(ui, &spec.features, theme, inner_w, width);
+                },
+            );
+            body_rect = body_resp.response.rect;
+        });
+    body_rect
+}
+
+fn draw_bottom_cta_section(
+    ui: &mut egui::Ui,
+    spec: &IllustratedModalSpec,
+    width: f32,
+    viewport_h: f32,
+) -> (bool, Rect) {
+    let mut cta_clicked = false;
+    let mut footer_rect = Rect::NOTHING;
+    let narrow_w = width < 480.0;
+    let compact_v = viewport_h < 600.0 || narrow_w;
+    let side_pad_f = if width >= 620.0 {
+        68.0
+    } else if narrow_w {
+        16.0
+    } else {
+        24.0
+    };
+    let side_pad = side_pad_f as i8;
+    let inner_w = (width - side_pad_f * 2.0).max(160.0).floor_ui();
+    let theme = &spec.theme;
+
+    egui::Frame::NONE
+        .fill(theme.bottom_bg)
+        .corner_radius(CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: CARD_RADIUS,
+            se: CARD_RADIUS,
+        })
+        .inner_margin(Margin {
+            left: side_pad,
+            right: side_pad,
+            top: if compact_v { 10 } else { 14 },
+            bottom: if compact_v { 14 } else { 20 },
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            let (clicked, btn_rect) = draw_cta_button(ui, spec.cta_label, theme, inner_w);
+            footer_rect = btn_rect;
+            if clicked {
+                cta_clicked = true;
+            }
+        });
+    (cta_clicked, footer_rect)
+}
+
 fn draw_bottom_section(
     ui: &mut egui::Ui,
     spec: &IllustratedModalSpec,
@@ -447,7 +609,7 @@ fn draw_bottom_section(
                         .wrap(),
                     );
                     ui.add_space(22.0);
-                    draw_feature_grid(ui, &spec.features, theme, inner_w);
+                    draw_feature_grid(ui, &spec.features, theme, inner_w, width);
                 },
             );
             body_rect = body_resp.response.rect;
@@ -468,10 +630,11 @@ fn draw_feature_grid(
     features: &[FeatureItem; 4],
     theme: &IllustratedModalTheme,
     inner_w: f32,
+    dialog_w: f32,
 ) {
-    let badge_dim = 42.0_f32;
-    let icon_gap = 14.0_f32;
-    let two_cols = inner_w >= 420.0;
+    let badge_dim = if dialog_w < 480.0 { 36.0_f32 } else { 42.0_f32 };
+    let icon_gap = if dialog_w < 480.0 { 10.0_f32 } else { 14.0_f32 };
+    let two_cols = inner_w >= 460.0;
     if two_cols {
         let min_col_gap = 24.0_f32;
         let max_text_w = ((inner_w - min_col_gap) * 0.5 - badge_dim - icon_gap).max(80.0);
@@ -502,6 +665,8 @@ fn draw_feature_grid(
             paint_feature_tile(
                 ui,
                 left_rect,
+                badge_dim,
+                icon_gap,
                 features[left_idx].icon,
                 std::sync::Arc::clone(&galleys[left_idx]),
                 theme,
@@ -509,6 +674,8 @@ fn draw_feature_grid(
             paint_feature_tile(
                 ui,
                 right_rect,
+                badge_dim,
+                icon_gap,
                 features[right_idx].icon,
                 std::sync::Arc::clone(&galleys[right_idx]),
                 theme,
@@ -520,17 +687,22 @@ fn draw_feature_grid(
     } else {
         let text_w = (inner_w - badge_dim - icon_gap).max(80.0);
         for (idx, item) in features.iter().enumerate() {
+            let display_label = if inner_w < 300.0 {
+                item.label.replace('\n', " ")
+            } else {
+                item.label.to_string()
+            };
             let galley = ui.painter().layout(
-                item.label.to_string(),
-                FontId::proportional(13.5),
+                display_label,
+                FontId::proportional(13.0),
                 theme.bottom_text,
                 text_w,
             );
             let row_h = badge_dim.max(galley.size().y);
             let (row_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, row_h), Sense::hover());
-            paint_feature_tile(ui, row_rect, item.icon, galley, theme);
+            paint_feature_tile(ui, row_rect, badge_dim, icon_gap, item.icon, galley, theme);
             if idx + 1 < features.len() {
-                ui.add_space(14.0);
+                ui.add_space(12.0);
             }
         }
     }
@@ -539,19 +711,19 @@ fn draw_feature_grid(
 fn paint_feature_tile(
     ui: &mut egui::Ui,
     tile_rect: Rect,
+    badge_dim: f32,
+    icon_gap: f32,
     icon: Icon,
     galley: std::sync::Arc<egui::Galley>,
     theme: &IllustratedModalTheme,
 ) {
-    let badge_dim = 42.0_f32;
-    let icon_gap = 14.0_f32;
     let badge_center = pos2(tile_rect.left() + badge_dim * 0.5, tile_rect.center().y);
     let badge_rect = Rect::from_center_size(badge_center, Vec2::splat(badge_dim));
     ui.painter()
         .circle_filled(badge_center, badge_dim * 0.5, theme.badge_bg);
     paint_icon(
         ui.painter(),
-        badge_rect.shrink(11.0),
+        badge_rect.shrink((badge_dim * 0.26).round()),
         icon,
         theme.badge_icon,
     );

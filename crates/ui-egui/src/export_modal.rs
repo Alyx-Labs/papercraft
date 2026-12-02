@@ -868,7 +868,8 @@ fn draw_scope_pill(
     let btn = egui::Button::new(RichText::new(label).size(11.5).color(text_color))
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(6));
+        .corner_radius(CornerRadius::same(6))
+        .min_size(Vec2::new(0.0, 28.0));
     ui.add_enabled(enabled, btn).on_hover_cursor(if enabled {
         egui::CursorIcon::PointingHand
     } else {
@@ -1132,7 +1133,8 @@ fn draw_format_radio_row(
     t: &Tokens,
 ) -> egui::Response {
     let width = ui.available_width().max(160.0);
-    let row_h = 44.0_f32;
+    let compact_two_line = width < 340.0;
+    let row_h = if compact_two_line { 50.0_f32 } else { 44.0_f32 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
     if ui.is_rect_visible(rect) {
         let ctx = ui.ctx();
@@ -1180,29 +1182,60 @@ fn draw_format_radio_row(
             egui::FontId::monospace(11.5),
             t.text_muted,
         );
-        let scope_galley = p.layout_no_wrap(
-            scope.to_string(),
-            egui::FontId::proportional(11.5),
-            t.text_muted,
-        );
-
         let ext_x = label_x + label_galley.size().x + 8.0;
-        let scope_x = (rect.right() - 14.0 - scope_galley.size().x).max(ext_x + 12.0);
-        p.galley(
-            pos2(label_x, rect.center().y - label_galley.size().y * 0.5),
-            label_galley,
-            t.text,
-        );
-        p.galley(
-            pos2(ext_x, rect.center().y - ext_galley.size().y * 0.5 + 0.5),
-            ext_galley,
-            t.text_muted,
-        );
-        p.galley(
-            pos2(scope_x, rect.center().y - scope_galley.size().y * 0.5),
-            scope_galley,
-            t.text_muted,
-        );
+
+        if compact_two_line {
+            let line1_y = rect.top() + 8.0;
+            let scope_max_w = (rect.right() - 12.0 - label_x).max(40.0);
+            let scope_galley = crate::library_folders::truncated_galley(
+                ui,
+                scope,
+                11.5,
+                t.text_muted,
+                scope_max_w,
+            );
+            let p = ui.painter();
+            p.galley(pos2(label_x, line1_y), label_galley.clone(), t.text);
+            if ext_x + ext_galley.size().x <= rect.right() - 10.0 {
+                p.galley(
+                    pos2(
+                        ext_x,
+                        line1_y + (label_galley.size().y - ext_galley.size().y) * 0.5 + 0.5,
+                    ),
+                    ext_galley,
+                    t.text_muted,
+                );
+            }
+            let line2_y = line1_y + label_galley.size().y + 3.0;
+            p.galley(pos2(label_x, line2_y), scope_galley, t.text_muted);
+        } else {
+            let scope_min_x = ext_x + ext_galley.size().x + 8.0;
+            let scope_max_w = (rect.right() - 14.0 - scope_min_x).max(40.0);
+            let scope_galley = crate::library_folders::truncated_galley(
+                ui,
+                scope,
+                11.5,
+                t.text_muted,
+                scope_max_w,
+            );
+            let scope_x = (rect.right() - 14.0 - scope_galley.size().x).max(scope_min_x);
+            let p = ui.painter();
+            p.galley(
+                pos2(label_x, rect.center().y - label_galley.size().y * 0.5),
+                label_galley,
+                t.text,
+            );
+            p.galley(
+                pos2(ext_x, rect.center().y - ext_galley.size().y * 0.5 + 0.5),
+                ext_galley,
+                t.text_muted,
+            );
+            p.galley(
+                pos2(scope_x, rect.center().y - scope_galley.size().y * 0.5),
+                scope_galley,
+                t.text_muted,
+            );
+        }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(spec.tooltip)

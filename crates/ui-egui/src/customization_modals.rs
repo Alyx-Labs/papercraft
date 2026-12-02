@@ -905,62 +905,58 @@ pub(crate) fn render_notebook_settings_footer(
 
     let writable = !app.session.is_read_only();
 
-    ui.horizontal(|ui| {
+    let draw_secondary_actions = |ui: &mut egui::Ui,
+                                  app: &mut PaperCraftApp,
+                                  add_page_clicked: &mut bool| {
         if tab == 0 {
-            if danger_action_button(ui, "Move to Trash", true, t)
-                .on_hover_text("Move this notebook to Trash, where it stays for 30 days")
+                if danger_action_button(ui, "Move to Trash", true, t)
+                    .on_hover_text("Move this notebook to Trash, where it stays for 30 days")
+                    .clicked()
+                {
+                    app.view.pending_delete_notebook = app
+                        .session
+                        .notebooks
+                        .get(app.session.active_notebook)
+                        .cloned();
+                    modal::open(app, modal::ActiveModal::ConfirmDeleteNotebook);
+                }
+                if app.session.notebooks.len() > 1
+                    && secondary_action_button(ui, "Merge...", true, t)
+                        .on_hover_text("Append all pages of this notebook into another notebook")
+                        .clicked()
+                {
+                    app.view.transfer_merge_whole_notebook = Some(app.session.active_notebook);
+                    app.view.transfer_merge_delete_source = false;
+                    modal::open(app, modal::ActiveModal::TransferPages);
+                }
+            } else if secondary_action_button(ui, "+ Add Page with Style", writable, t)
+                .on_hover_text(if writable {
+                    "Insert a new page right after the active page using the selected size, orientation, and paper style"
+                } else {
+                    "Disabled in Read-Only mode"
+                })
                 .clicked()
             {
-                app.view.pending_delete_notebook = app
-                    .session
-                    .notebooks
-                    .get(app.session.active_notebook)
-                    .cloned();
-                modal::open(app, modal::ActiveModal::ConfirmDeleteNotebook);
+                *add_page_clicked = true;
             }
-            if app.session.notebooks.len() > 1
-                && secondary_action_button(ui, "Merge...", true, t)
-                    .on_hover_text("Append all pages of this notebook into another notebook")
-                    .clicked()
-            {
-                app.view.transfer_merge_whole_notebook = Some(app.session.active_notebook);
-                app.view.transfer_merge_delete_source = false;
-                modal::open(app, modal::ActiveModal::TransferPages);
-            }
-        } else if secondary_action_button(ui, "+ Add Page with Style", writable, t)
-            .on_hover_text(if writable {
-                "Insert a new page right after the active page using the selected size, orientation, and paper style"
-            } else {
-                "Disabled in Read-Only mode"
-            })
-            .clicked()
-        {
-            add_page_clicked = true;
-        }
+    };
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if primary_action_button(ui, save_label, writable, t).clicked() {
-                save_clicked = true;
-            }
-            if secondary_action_button(ui, "Cancel", true, t).clicked() {
-                cancel_clicked = true;
-            }
-            if tab > 0 && page_count > 1 {
-                ui.add_space(4.0);
-                let active_num = (app.session.doc.active_page_index() + 1).min(page_count);
-                let single_tip =
-                    format!("Apply size, style, and orientation only to Page {active_num}");
-                let all_label = format!("All {page_count} Pages");
-                let scope_options = [
-                    SwitchOption::new(None, Some("This Page Only"), &single_tip, true),
-                    SwitchOption::new(
-                        None,
-                        Some(&all_label),
-                        "Apply sheet size, ruling, tint, template, and orientation to every page",
-                        true,
-                    ),
-                ];
+    let draw_apply_scope = |ui: &mut egui::Ui, app: &mut PaperCraftApp, rtl: bool| {
+        if tab > 0 && page_count > 1 {
+            let active_num = (app.session.doc.active_page_index() + 1).min(page_count);
+            let single_tip =
+                format!("Apply size, style, and orientation only to Page {active_num}");
+            let all_label = format!("All {page_count} Pages");
+            let scope_options = [
+                SwitchOption::new(None, Some("This Page Only"), &single_tip, true),
+                SwitchOption::new(
+                    None,
+                    Some(&all_label),
+                    "Apply sheet size, ruling, tint, template, and orientation to every page",
+                    true,
+                ),
+            ];
+            let render_switch = |ui: &mut egui::Ui, app: &mut PaperCraftApp| {
                 let (scope_clicked, _) = segmented_switch(
                     ui,
                     "page_setup_apply_scope_switch",
@@ -972,6 +968,8 @@ pub(crate) fn render_notebook_settings_footer(
                 if let Some(idx) = scope_clicked {
                     app.view.page_setup_apply_all = idx == 1;
                 }
+            };
+            let render_label = |ui: &mut egui::Ui| {
                 crate::theme::studio_row_label(
                     ui,
                     RichText::new("Apply to:")
@@ -980,9 +978,50 @@ pub(crate) fn render_notebook_settings_footer(
                         .color(t.text_muted),
                     28.0,
                 );
+            };
+            if rtl {
+                ui.add_space(4.0);
+                render_switch(ui, app);
+                render_label(ui);
+            } else {
+                render_label(ui);
+                render_switch(ui, app);
             }
+        }
+    };
+
+    let draw_primary_pair =
+        |ui: &mut egui::Ui, save_clicked: &mut bool, cancel_clicked: &mut bool| {
+            if primary_action_button(ui, save_label, writable, t).clicked() {
+                *save_clicked = true;
+            }
+            if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                *cancel_clicked = true;
+            }
+        };
+
+    if ui.available_width() < 600.0 {
+        crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 6.0), 28.0, |ui| {
+            draw_secondary_actions(ui, app, &mut add_page_clicked);
+            draw_apply_scope(ui, app, false);
         });
-    });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                draw_primary_pair(ui, &mut save_clicked, &mut cancel_clicked);
+            });
+        });
+    } else {
+        ui.horizontal(|ui| {
+            draw_secondary_actions(ui, app, &mut add_page_clicked);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                draw_primary_pair(ui, &mut save_clicked, &mut cancel_clicked);
+                draw_apply_scope(ui, app, true);
+            });
+        });
+    }
 
     if cancel_clicked {
         return true;
@@ -1222,41 +1261,61 @@ fn draw_notebook_organization_section(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 5.0;
 
-            // Row 1: Folder picker on the left, Favorite toggle right-aligned on the same bar.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            // Row 1: Folder picker on the left, Favorite toggle right-aligned on the same bar
+            // (stacked vertically on narrow phone widths so neither control clips).
+            let mut draw_org_folder_picker = |ui: &mut egui::Ui| {
+                draw_folder_picker(
+                    ui,
+                    &format!("{id_prefix}_folder_combo"),
+                    known_folders,
+                    prefs,
+                    FolderPickerDrafts {
+                        folder,
+                        new_open: folder_new_open,
+                        new_name: folder_new_name,
+                    },
+                    t,
+                );
+            };
+            let draw_org_favorite_btn = |ui: &mut egui::Ui, favorite: &mut bool| {
+                let fav = *favorite;
+                if icon_button(
+                    ui,
+                    Icon::Star,
+                    Some(if fav { "Favorite" } else { "Mark Favorite" }),
+                    fav,
+                    true,
+                    t,
+                )
+                .on_hover_text("Pin this notebook in your Favorites filter on the Home library")
+                .clicked()
+                {
+                    *favorite = !fav;
+                }
+            };
+            let row1_avail_w = ui.available_width();
+            if row1_avail_w < 460.0 {
                 ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - 150.0).max(240.0));
-                    draw_folder_picker(
-                        ui,
-                        &format!("{id_prefix}_folder_combo"),
-                        known_folders,
-                        prefs,
-                        FolderPickerDrafts {
-                            folder,
-                            new_open: folder_new_open,
-                            new_name: folder_new_name,
-                        },
-                        t,
-                    );
+                    ui.set_max_width(row1_avail_w);
+                    draw_org_folder_picker(ui);
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    let fav = *favorite;
-                    if icon_button(
-                        ui,
-                        Icon::Star,
-                        Some(if fav { "Favorite" } else { "Mark Favorite" }),
-                        fav,
-                        true,
-                        t,
-                    )
-                    .on_hover_text("Pin this notebook in your Favorites filter on the Home library")
-                    .clicked()
-                    {
-                        *favorite = !fav;
-                    }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    draw_org_favorite_btn(ui, favorite);
                 });
-            });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 150.0).max(240.0));
+                        draw_org_folder_picker(ui);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        draw_org_favorite_btn(ui, favorite);
+                    });
+                });
+            }
 
             // Row 2: Existing inline-editable tag pills (click pill text to edit inline, X to remove).
             if !tags.is_empty() {
@@ -1398,10 +1457,48 @@ fn draw_notebook_organization_section(
             if !tags.is_empty() {
                 ui.add_space(2.0);
             }
+            let row3_avail_w = ui.available_width();
+            let input_w = (row3_avail_w - 86.0).clamp(110.0, 210.0);
+            let unused_suggestions: Vec<String> = library_tags
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .filter(|cand| !tags.iter().any(|existing| existing == cand))
+                .take(4)
+                .map(str::to_owned)
+                .collect();
+
+            let draw_suggestions = |ui: &mut egui::Ui, tags: &mut Vec<String>| {
+                ui.label(RichText::new("Suggestions:").size(10.5).color(t.text_muted));
+                for suggestion in &unused_suggestions {
+                    let sug_color = prefs.tag_color(suggestion);
+                    let sug_border = sug_color.map_or(t.border, |c| {
+                        crate::library_folders::folder_visual_colors(Some(c), t).icon
+                    });
+                    let resp = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("+#{suggestion}"))
+                                    .size(10.5)
+                                    .color(t.text_muted),
+                            )
+                            .fill(t.toolbar_bg)
+                            .stroke(Stroke::new(1.0, sug_border))
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(Vec2::new(0.0, 22.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Click to add existing library tag");
+                    if resp.clicked() {
+                        tags.push(suggestion.clone());
+                        *tags = papercraft_doc::sanitize_notebook_tags(tags);
+                    }
+                }
+            };
+
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let tag_resp = ui.add_sized(
-                    [210.0, 26.0],
+                    [input_w, 26.0],
                     egui::TextEdit::singleline(tag_input)
                         .id_source((id_prefix, "tag_add_input"))
                         .margin(egui::Margin::symmetric(8, 2))
@@ -1418,41 +1515,19 @@ fn draw_notebook_organization_section(
                     tag_input.clear();
                 }
 
-                let unused_suggestions: Vec<&str> = library_tags
-                    .iter()
-                    .map(|(name, _)| name.as_str())
-                    .filter(|cand| !tags.iter().any(|existing| existing == cand))
-                    .take(4)
-                    .collect();
-                if !unused_suggestions.is_empty() {
+                if row3_avail_w >= 480.0 && !unused_suggestions.is_empty() {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Suggestions:").size(10.5).color(t.text_muted));
-                    for suggestion in unused_suggestions {
-                        let sug_color = prefs.tag_color(suggestion);
-                        let sug_border = sug_color.map_or(t.border, |c| {
-                            crate::library_folders::folder_visual_colors(Some(c), t).icon
-                        });
-                        let resp = ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(format!("+#{suggestion}"))
-                                        .size(10.5)
-                                        .color(t.text_muted),
-                                )
-                                .fill(t.toolbar_bg)
-                                .stroke(Stroke::new(1.0, sug_border))
-                                .corner_radius(CornerRadius::same(8))
-                                .min_size(Vec2::new(0.0, 22.0)),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Click to add existing library tag");
-                        if resp.clicked() {
-                            tags.push(suggestion.to_string());
-                            *tags = papercraft_doc::sanitize_notebook_tags(tags);
-                        }
-                    }
+                    draw_suggestions(ui, tags);
                 }
             });
+
+            if row3_avail_w < 480.0 && !unused_suggestions.is_empty() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    draw_suggestions(ui, tags);
+                });
+            }
         });
 }
 
@@ -2069,44 +2144,45 @@ fn draw_custom_cover_hex_and_swatches(
     let current = draft.current_color();
     let [r, g, b, _] = current.to_rgba8();
 
-    ui.horizontal(|ui| {
-        ui.set_height(28.0);
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::hover());
-        ui.painter()
-            .rect_filled(swatch_rect, 5.0, to_color32(current));
-        ui.painter().rect_stroke(
-            swatch_rect,
-            5.0,
-            Stroke::new(1.0, t.border),
-            StrokeKind::Inside,
-        );
+    let draw_hex_field =
+        |ui: &mut egui::Ui, draft: &mut CoverColorDraftState, selected: &mut NotebookCover| {
+            let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::hover());
+            ui.painter()
+                .rect_filled(swatch_rect, 5.0, to_color32(current));
+            ui.painter().rect_stroke(
+                swatch_rect,
+                5.0,
+                Stroke::new(1.0, t.border),
+                StrokeKind::Inside,
+            );
 
-        crate::theme::studio_row_label(
-            ui,
-            RichText::new("Hex").size(11.5).color(t.text_muted),
-            28.0,
-        );
-        let hex_resp = ui.add_sized(
-            [78.0, 26.0],
-            egui::TextEdit::singleline(&mut draft.hex_draft)
-                .desired_width(74.0)
-                .char_limit(7)
-                .font(egui::TextStyle::Monospace)
-                .margin(egui::Margin::symmetric(6, 2))
-                .align(egui::Align2::LEFT_CENTER),
-        );
-        crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &draft.hex_draft, false, false);
-        if hex_resp.changed()
-            && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
-        {
-            draft.hsv = parsed.with_alpha(1.0).to_hsv();
-            *selected = NotebookCover::from_color(parsed);
-        }
-        if hex_resp.lost_focus() {
-            draft.hex_draft = draft.current_color().to_hex();
-        }
+            crate::theme::studio_row_label(
+                ui,
+                RichText::new("Hex").size(11.5).color(t.text_muted),
+                28.0,
+            );
+            let hex_resp = ui.add_sized(
+                [78.0, 26.0],
+                egui::TextEdit::singleline(&mut draft.hex_draft)
+                    .desired_width(74.0)
+                    .char_limit(7)
+                    .font(egui::TextStyle::Monospace)
+                    .margin(egui::Margin::symmetric(6, 2))
+                    .align(egui::Align2::LEFT_CENTER),
+            );
+            crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &draft.hex_draft, false, false);
+            if hex_resp.changed()
+                && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
+            {
+                draft.hsv = parsed.with_alpha(1.0).to_hsv();
+                *selected = NotebookCover::from_color(parsed);
+            }
+            if hex_resp.lost_focus() {
+                draft.hex_draft = draft.current_color().to_hex();
+            }
+        };
 
+    let draw_rgb_and_done = |ui: &mut egui::Ui, draft: &mut CoverColorDraftState| {
         crate::theme::studio_row_label(
             ui,
             RichText::new(format!("{r}, {g}, {b}"))
@@ -2124,7 +2200,28 @@ fn draw_custom_cover_hex_and_swatches(
                 draft.open = false;
             }
         });
-    });
+    };
+
+    if ui.available_width() < 310.0 {
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            draw_hex_field(ui, draft, selected);
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            draw_rgb_and_done(ui, draft);
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            draw_hex_field(ui, draft, selected);
+            draw_rgb_and_done(ui, draft);
+        });
+    }
 
     ui.add_space(7.0);
     ui.label(
@@ -2133,6 +2230,11 @@ fn draw_custom_cover_hex_and_swatches(
             .color(t.text_muted),
     );
     ui.add_space(4.0);
+    let swatch_target = if ui.available_width() < 420.0 {
+        26.0
+    } else {
+        20.0
+    };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(7.0, 6.0);
         for &(name, hex) in CUSTOM_COVER_QUICK_HEXES {
@@ -2141,7 +2243,8 @@ fn draw_custom_cover_hex_and_swatches(
             };
             let target_cover = NotebookCover::from_color(swatch_color);
             let active = *selected == target_cover;
-            let (dot_rect, dot_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+            let (dot_rect, dot_resp) =
+                ui.allocate_exact_size(Vec2::splat(swatch_target), Sense::click());
             if ui.is_rect_visible(dot_rect) {
                 let p = ui.painter();
                 if active {
@@ -2186,14 +2289,22 @@ pub(crate) fn draw_custom_template_chip(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let name_color = if active { t.accent } else { t.text };
-                if ui
-                    .add(
-                        egui::Label::new(RichText::new(name).size(11.5).strong().color(name_color))
+                let max_name_w = (ui.available_width() - 24.0).max(48.0);
+                let label_clicked = ui
+                    .scope(|ui| {
+                        ui.set_max_width(max_name_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(name).size(11.5).strong().color(name_color),
+                            )
+                            .truncate()
                             .sense(Sense::click()),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    })
+                    .inner;
+                if label_clicked {
                     select_clicked = true;
                 }
                 if chip_close_button(ui, "Delete custom template", t.text_muted, t).clicked() {
@@ -2945,18 +3056,27 @@ pub(crate) fn render_reorder_page_confirmation_body(
                             .rect_filled(badge, CornerRadius::same(9), t.accent_soft);
                         paint_icon(ui.painter(), badge.shrink(9.0), Icon::Paper, t.accent);
                         ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(format!("Move Page {from_num} to position {to_num}?"))
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "Move Page {from_num} to position {to_num}?"
+                                    ))
                                     .size(14.5)
                                     .strong()
                                     .color(t.text),
+                                )
+                                .wrap(),
                             );
-                            ui.label(
-                                RichText::new(format!(
-                                    "Page {from_num} -> Position {to_num}  •  {direction}"
-                                ))
-                                .size(11.5)
-                                .color(t.text_muted),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "Page {from_num} -> Position {to_num}  •  {direction}"
+                                    ))
+                                    .size(11.5)
+                                    .color(t.text_muted),
+                                )
+                                .wrap(),
                             );
                         });
                     });

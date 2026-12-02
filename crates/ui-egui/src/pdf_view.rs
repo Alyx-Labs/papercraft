@@ -1387,11 +1387,12 @@ pub(crate) fn render_floating_error_banner(
     t: &Tokens,
 ) -> bool {
     let mut dismiss = false;
-    let max_w = (avail.width() - 32.0).clamp(180.0, 520.0);
+    let max_w = (avail.width() - 32.0).clamp(140.0, 520.0);
     egui::Area::new(egui::Id::unique(id_salt))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(pos2(avail.center().x, avail.top() + 12.0))
+        .constrain_to(avail.shrink(4.0))
         .show(ctx, |ui| {
             egui::Frame::NONE
                 .fill(t.danger_bg)

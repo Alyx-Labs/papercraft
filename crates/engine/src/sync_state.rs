@@ -2328,7 +2328,7 @@ impl Session {
             } else if outcome.ack_prefs.is_none() && rp.version > self.sync.manifest.prefs_version {
                 if !self.sync.prefs_dirty_pending
                     && self.sync.manifest.prefs_version == 0
-                    && self.prefs == UserStudioConfig::default()
+                    && prefs_matches_default_ignoring_uncustomized_toolbar(&self.prefs)
                 {
                     self.apply_remote_prefs_preserving_folders(&rp.prefs);
                     self.sync.manifest.prefs_version = rp.version;
@@ -3472,11 +3472,22 @@ struct CapturedProfileData {
 }
 
 /// Merges folders, colors, custom templates, elements, and style presets cleanly into `target`.
+pub(crate) fn prefs_matches_default_ignoring_uncustomized_toolbar(
+    prefs: &UserStudioConfig,
+) -> bool {
+    let mut normalized = prefs.clone();
+    if !normalized.toolbar_position_customized {
+        normalized.toolbar_position = papercraft_doc::ToolbarPosition::default();
+    }
+    normalized == UserStudioConfig::default()
+}
+
 pub(crate) fn merge_studio_prefs(
     target: &mut UserStudioConfig,
     incoming: UserStudioConfig,
     overwrite_appearance: bool,
 ) {
+    let incoming_explicit_toolbar = incoming.has_explicit_toolbar_position();
     let mut combined_folders = target.library_folders.clone();
     combined_folders.extend(incoming.library_folders);
     target.library_folders = sanitize_library_folders(&combined_folders);
@@ -3530,6 +3541,7 @@ pub(crate) fn merge_studio_prefs(
         target.auto_contrast_with_theme = incoming.auto_contrast_with_theme;
         target.ui_scale = incoming.ui_scale;
         target.toolbar_position = incoming.toolbar_position;
+        target.toolbar_position_customized = incoming_explicit_toolbar;
         target.pen_sizes = incoming.pen_sizes;
         target.pen_smoothings = incoming.pen_smoothings;
         target.ink_palette = incoming.ink_palette;
@@ -5116,6 +5128,20 @@ mod tests {
             target.toolbar_position,
             papercraft_doc::ToolbarPosition::Left
         );
+        assert!(target.toolbar_position_customized);
+
+        let mut uncustomized_phone = papercraft_doc::UserStudioConfig {
+            toolbar_position: papercraft_doc::ToolbarPosition::Left,
+            toolbar_position_customized: false,
+            ..Default::default()
+        };
+        assert!(super::prefs_matches_default_ignoring_uncustomized_toolbar(
+            &uncustomized_phone
+        ));
+        uncustomized_phone.toolbar_position_customized = true;
+        assert!(!super::prefs_matches_default_ignoring_uncustomized_toolbar(
+            &uncustomized_phone
+        ));
     }
 
     #[test]

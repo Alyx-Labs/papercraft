@@ -251,9 +251,12 @@ pub(crate) fn show_trigger_button(
     tray_rect: Option<Rect>,
     t: &Tokens,
 ) {
+    let safe_w = crate::safe_viewport_rect(app, ui.ctx()).width();
     if !workspace_rect.is_positive()
-        || workspace_rect.width() < MIN_WORKSPACE_DIM
+        || workspace_rect.width() < 260.0
         || workspace_rect.height() < MIN_WORKSPACE_DIM
+        || app.view.safe_insets.ime_bottom > 0.5
+        || (app.view.touch_ergonomics_active && safe_w < 600.0)
     {
         return;
     }
@@ -365,7 +368,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 t,
             );
         });
-    } else if avail_w >= 430.0 {
+    } else if avail_w >= 480.0 {
         let gap = 18.0;
         let col_w = ((avail_w - gap) * 0.5).max(160.0);
         ui.horizontal_top(|ui| {
@@ -404,12 +407,15 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 /// Renders the Keyboard Shortcuts modal footer (`Close`). Returns `true` when closed.
 pub(crate) fn render_footer(_app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let mut should_close = false;
+    let avail_w = ui.available_width();
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Press ? anytime to toggle shortcuts")
-                .size(11.0)
-                .color(t.text_muted),
-        );
+        if avail_w >= 280.0 {
+            ui.label(
+                RichText::new("Press ? anytime to toggle shortcuts")
+                    .size(11.0)
+                    .color(t.text_muted),
+            );
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if secondary_action_button(ui, "Close", true, t).clicked() {
                 should_close = true;

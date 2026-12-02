@@ -196,60 +196,121 @@ pub(crate) fn show_contents(
         (0..page_count).collect()
     };
 
-    let scroll_out = egui::ScrollArea::vertical()
-        .id_salt("pages_thumbnail_scroll")
-        .max_height(scroll_h)
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, viewport| {
-            let scroll_y_id = ui.make_persistent_id("papercraft_pages_sidebar_scroll_y");
-            let prev_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_y_id));
-            if prev_scroll_y.is_some_and(|y| (y - viewport.min.y).abs() > 0.5) {
-                crate::pdf_view::note_sidebar_scroll_motion(ui.ctx());
-            }
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(scroll_y_id, viewport.min.y));
+    let compact_scroll = avail_h < expected_footer_h + 64.0;
+    let (footer_layout, scroll_rect, grid_tiles, drag_drop_target) = if compact_scroll {
+        let outer_scroll = egui::ScrollArea::vertical()
+            .id_salt("pages_sidebar_compact_scroll")
+            .max_height(avail_h.max(48.0))
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, viewport| {
+                let scroll_y_id = ui.make_persistent_id("papercraft_pages_sidebar_scroll_y");
+                let prev_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_y_id));
+                if prev_scroll_y.is_some_and(|y| (y - viewport.min.y).abs() > 0.5) {
+                    crate::pdf_view::note_sidebar_scroll_motion(ui.ctx());
+                }
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(scroll_y_id, viewport.min.y));
 
-            let tiles = draw_thumbnail_grid(
+                let tiles = draw_thumbnail_grid(
+                    app,
+                    ui,
+                    page_count,
+                    &visible_indices,
+                    active_idx,
+                    viewport,
+                    t,
+                );
+                if scroll_to_active
+                    && prev_outer_settled
+                    && tiles.layout_settled
+                    && tiles.active_tile_rect != egui::Rect::NOTHING
+                {
+                    ui.scroll_to_rect(tiles.active_tile_rect, None);
+                }
+                ui.add_space(footer_gap);
+                let footer = if app.view.pages_select_mode {
+                    draw_batch_selection_footer(app, ui, page_count, &visible_indices, t)
+                } else {
+                    draw_active_page_footer(
+                        app,
+                        ui,
+                        ActivePageFooterCtx {
+                            active_idx,
+                            page_count,
+                            active_page: active_page.as_ref(),
+                            expand_t,
+                            natural_drawer_h: cached_drawer_h,
+                        },
+                        t,
+                    )
+                };
+                (tiles, footer)
+            });
+        let (tiles_out, footer) = outer_scroll.inner;
+        let drag_drop = tiles_out.drag_drop_target;
+        (footer, outer_scroll.inner_rect, tiles_out, drag_drop)
+    } else {
+        let scroll_out = egui::ScrollArea::vertical()
+            .id_salt("pages_thumbnail_scroll")
+            .max_height(scroll_h)
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, viewport| {
+                let scroll_y_id = ui.make_persistent_id("papercraft_pages_sidebar_scroll_y");
+                let prev_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_y_id));
+                if prev_scroll_y.is_some_and(|y| (y - viewport.min.y).abs() > 0.5) {
+                    crate::pdf_view::note_sidebar_scroll_motion(ui.ctx());
+                }
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(scroll_y_id, viewport.min.y));
+
+                let tiles = draw_thumbnail_grid(
+                    app,
+                    ui,
+                    page_count,
+                    &visible_indices,
+                    active_idx,
+                    viewport,
+                    t,
+                );
+                if scroll_to_active
+                    && prev_outer_settled
+                    && tiles.layout_settled
+                    && tiles.active_tile_rect != egui::Rect::NOTHING
+                {
+                    ui.scroll_to_rect(tiles.active_tile_rect, None);
+                }
+                tiles
+            });
+
+        ui.add_space(footer_gap);
+        let footer_layout = if app.view.pages_select_mode {
+            draw_batch_selection_footer(app, ui, page_count, &visible_indices, t)
+        } else {
+            draw_active_page_footer(
                 app,
                 ui,
-                page_count,
-                &visible_indices,
-                active_idx,
-                viewport,
+                ActivePageFooterCtx {
+                    active_idx,
+                    page_count,
+                    active_page: active_page.as_ref(),
+                    expand_t,
+                    natural_drawer_h: cached_drawer_h,
+                },
                 t,
-            );
-            if scroll_to_active
-                && prev_outer_settled
-                && tiles.layout_settled
-                && tiles.active_tile_rect != egui::Rect::NOTHING
-            {
-                ui.scroll_to_rect(tiles.active_tile_rect, None);
-            }
-            tiles
-        });
-    metrics.scroll_rect = scroll_out.inner_rect;
-    metrics.first_tile_rect = scroll_out.inner.first_tile_rect;
-    metrics.active_tile_rect = scroll_out.inner.active_tile_rect;
-    metrics.first_bookmark_rect = scroll_out.inner.first_bookmark_rect;
-    let drag_drop_target = scroll_out.inner.drag_drop_target;
-
-    ui.add_space(footer_gap);
-    let footer_layout = if app.view.pages_select_mode {
-        draw_batch_selection_footer(app, ui, page_count, &visible_indices, t)
-    } else {
-        draw_active_page_footer(
-            app,
-            ui,
-            ActivePageFooterCtx {
-                active_idx,
-                page_count,
-                active_page: active_page.as_ref(),
-                expand_t,
-                natural_drawer_h: cached_drawer_h,
-            },
-            t,
+            )
+        };
+        let drag_drop = scroll_out.inner.drag_drop_target;
+        (
+            footer_layout,
+            scroll_out.inner_rect,
+            scroll_out.inner,
+            drag_drop,
         )
     };
+    metrics.scroll_rect = scroll_rect;
+    metrics.first_tile_rect = grid_tiles.first_tile_rect;
+    metrics.active_tile_rect = grid_tiles.active_tile_rect;
+    metrics.first_bookmark_rect = grid_tiles.first_bookmark_rect;
     metrics.footer_rect = footer_layout.footer_rect;
     metrics.prev_btn_rect = footer_layout.prev_rect;
     metrics.next_btn_rect = footer_layout.next_rect;
@@ -282,7 +343,7 @@ pub(crate) fn show_contents(
     let outer_settled = footer_settled;
     ui.ctx()
         .data_mut(|d| d.insert_temp(outer_settled_id, outer_settled));
-    let all_settled = prev_outer_settled && outer_settled && scroll_out.inner.layout_settled;
+    let all_settled = prev_outer_settled && outer_settled && grid_tiles.layout_settled;
     if scroll_to_active {
         if all_settled {
             ui.ctx()
@@ -333,12 +394,21 @@ fn draw_pages_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> 
                     .color(t.text),
             );
 
+            let show_close = crate::safe_viewport_rect(app, ui.ctx()).width() < 540.0;
+            let btn_avail_w = header_w - if show_close { 34.0 } else { 0.0 };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if show_close
+                    && compact_icon_button(ui, Icon::Close, None, false, true, t)
+                        .on_hover_text("Close Pages sidebar")
+                        .clicked()
+                {
+                    app.view.pages_sidebar_open = false;
+                }
                 let nb_settings_open = app.view.active_modal == Some(ActiveModal::NotebookSettings);
                 let editable = !app.session.is_read_only();
-                let btn_label = if header_w >= 200.0 {
+                let btn_label = if btn_avail_w >= 235.0 {
                     Some("Notebook Settings")
-                } else if header_w >= 145.0 {
+                } else if btn_avail_w >= 170.0 {
                     Some("Settings")
                 } else {
                     None
@@ -444,15 +514,17 @@ fn tile_sheet_height(doc: &papercraft_doc::Document, page_idx: usize, sheet_w: f
 fn compute_grid_row_metrics(
     doc: &papercraft_doc::Document,
     visible_indices: &[usize],
+    cols: usize,
     sheet_w: f32,
     chrome_h: f32,
     row_gap: f32,
 ) -> (Vec<f32>, Vec<f32>, f32) {
-    let total_rows = visible_indices.len().div_ceil(2);
+    let cols = cols.max(1);
+    let total_rows = visible_indices.len().div_ceil(cols);
     let mut row_tops = Vec::with_capacity(total_rows);
     let mut row_heights = Vec::with_capacity(total_rows);
     let mut y = 0.0_f32;
-    for pair in visible_indices.chunks(2) {
+    for pair in visible_indices.chunks(cols) {
         let max_sheet_h = pair
             .iter()
             .map(|&idx| tile_sheet_height(doc, idx, sheet_w))
@@ -539,6 +611,7 @@ struct GridRowMetricsKey {
     notebook: usize,
     revision: u64,
     bookmarked_only: bool,
+    cols: usize,
     visible_len: usize,
     sheet_w_bits: u32,
     chrome_h_bits: u32,
@@ -591,7 +664,12 @@ fn draw_thumbnail_grid(
     let avail_w = ui.available_width();
     let col_gap = ui.spacing().item_spacing.x;
     let item_spacing_y = ui.spacing().item_spacing.y;
-    let col_w = ((avail_w - col_gap).max(16.0)) * 0.5;
+    let grid_cols = if avail_w < 190.0 { 1_usize } else { 2_usize };
+    let col_w = if grid_cols == 1 {
+        avail_w.max(16.0)
+    } else {
+        ((avail_w - col_gap).max(16.0)) * 0.5
+    };
     let sheet_w = (col_w - 14.0).clamp(16.0, 128.0);
     let row_gap = 6.0 + item_spacing_y;
 
@@ -604,6 +682,7 @@ fn draw_thumbnail_grid(
         notebook: app.session.active_notebook,
         revision: app.session.revision,
         bookmarked_only: app.view.pages_bookmarked_only,
+        cols: grid_cols,
         visible_len: visible_indices.len(),
         sheet_w_bits: sheet_w.to_bits(),
         chrome_h_bits: cached_chrome_h.to_bits(),
@@ -619,6 +698,7 @@ fn draw_thumbnail_grid(
             let computed = std::sync::Arc::new(compute_grid_row_metrics(
                 &app.session.doc,
                 visible_indices,
+                grid_cols,
                 sheet_w,
                 cached_chrome_h,
                 row_gap,
@@ -661,10 +741,10 @@ fn draw_thumbnail_grid(
         if row_idx > first_vis {
             ui.add_space(6.0);
         }
-        let start = row_idx * 2;
-        let end = (start + 2).min(visible_indices.len());
+        let start = row_idx * grid_cols;
+        let end = (start + grid_cols).min(visible_indices.len());
         let pair = &visible_indices[start..end];
-        ui.columns(2, |cols| {
+        ui.columns(grid_cols, |cols| {
             for (col_idx, &page_idx) in pair.iter().enumerate() {
                 let Some(page) = app.session.doc.with_resolved_page(page_idx, Clone::clone) else {
                     continue;
@@ -1591,32 +1671,20 @@ fn draw_batch_selection_footer(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
 
-            ui.horizontal(|ui| {
-                ui.set_height(28.0);
-                let label_w = (ui.available_width() - 108.0).max(28.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(label_w, 28.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("{count} selected"))
-                                    .size(13.0)
-                                    .strong()
-                                    .color(t.text),
-                            )
-                            .truncate(),
-                        );
-                    },
+            let header_avail = ui.available_width();
+            if header_avail < 165.0 {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{count} selected"))
+                            .size(13.0)
+                            .strong()
+                            .color(t.text),
+                    )
+                    .truncate(),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if compact_icon_button(ui, Icon::Close, Some("Clear"), false, has_sel, t)
-                        .on_hover_text("Clear selected pages")
-                        .clicked()
-                    {
-                        app.view.selected_page_indices.clear();
-                    }
                     if compact_icon_button(
                         ui,
                         Icon::Check,
@@ -1630,8 +1698,56 @@ fn draw_batch_selection_footer(
                     {
                         app.view.selected_page_indices = visible_indices.to_vec();
                     }
+                    if compact_icon_button(ui, Icon::Close, Some("Clear"), false, has_sel, t)
+                        .on_hover_text("Clear selected pages")
+                        .clicked()
+                    {
+                        app.view.selected_page_indices.clear();
+                    }
                 });
-            });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.set_height(28.0);
+                    let label_w = (ui.available_width() - 108.0).max(28.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(label_w, 28.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{count} selected"))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(t.text),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if compact_icon_button(ui, Icon::Close, Some("Clear"), false, has_sel, t)
+                            .on_hover_text("Clear selected pages")
+                            .clicked()
+                        {
+                            app.view.selected_page_indices.clear();
+                        }
+                        if compact_icon_button(
+                            ui,
+                            Icon::Check,
+                            Some("All"),
+                            false,
+                            !visible_indices.is_empty() && !all_visible_selected,
+                            t,
+                        )
+                        .on_hover_text("Select all visible pages")
+                        .clicked()
+                        {
+                            app.view.selected_page_indices = visible_indices.to_vec();
+                        }
+                    });
+                });
+            }
 
             ui.add_space(3.0);
             let can_drag_reorder =

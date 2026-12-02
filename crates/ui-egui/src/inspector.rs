@@ -298,7 +298,7 @@ fn draw_stylus_shortcuts_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                 ui.horizontal(|ui| {
                     let reset_w = crate::icons::compact_icon_button_width(ui, "Reset");
                     let left_w =
-                        (ui.available_width() - reset_w - ui.spacing().item_spacing.x).max(40.0);
+                        (ui.available_width() - reset_w - ui.spacing().item_spacing.x).max(16.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(left_w, 28.0),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -563,7 +563,6 @@ fn draw_infinite_slider(
     let value_text = format!("{clean_cur:.0}{}", spec.unit_suffix);
 
     ui.horizontal(|ui| {
-        ui.label(RichText::new(spec.label).size(12.0).color(t.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             Frame::new()
                 .fill(if is_default {
@@ -586,6 +585,11 @@ fn draw_infinite_slider(
                             .color(if is_default { t.text_muted } else { t.accent }),
                     );
                 });
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(spec.label).size(12.0).color(t.text)).truncate(),
+                );
+            });
         });
     });
 
@@ -790,7 +794,12 @@ fn draw_appearance_controls(
         .wrap(),
     );
     ui.add_space(6.0);
-    if compact_icon_button(ui, Icon::Info, Some("How Infinite works"), false, true, t)
+    let guide_label = if ui.available_width() < 140.0 {
+        "Guide"
+    } else {
+        "How Infinite works"
+    };
+    if compact_icon_button(ui, Icon::Info, Some(guide_label), false, true, t)
         .on_hover_text(
             "Open the Infinite theme guide explaining the hue and saturation color matrix",
         )
@@ -855,12 +864,16 @@ fn draw_appearance_controls(
                 );
 
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("UI only · documents unchanged")
-                            .size(10.5)
-                            .color(t.text_muted),
+                if ui.available_width() < 235.0 {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("UI only · documents unchanged")
+                                .size(10.5)
+                                .color(t.text_muted),
+                        )
+                        .wrap(),
                     );
+                    ui.add_space(4.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if compact_icon_button(
                             ui,
@@ -876,7 +889,30 @@ fn draw_appearance_controls(
                             reset_requested = true;
                         }
                     });
-                });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("UI only · documents unchanged")
+                                .size(10.5)
+                                .color(t.text_muted),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if compact_icon_button(
+                                ui,
+                                Icon::Reset,
+                                Some("Reset"),
+                                false,
+                                is_customized,
+                                t,
+                            )
+                            .on_hover_text("Restore default hue (0°) and saturation (100%)")
+                            .clicked()
+                            {
+                                reset_requested = true;
+                            }
+                        });
+                    });
+                }
             });
 
         if reset_requested {
@@ -1359,7 +1395,13 @@ fn draw_system_info_row(
 ) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(RichText::new(label).size(11.5).color(t.text_muted));
+        let max_label_w = (ui.available_width() - 56.0).clamp(28.0, 140.0);
+        ui.scope(|ui| {
+            ui.set_max_width(max_label_w);
+            ui.add(
+                egui::Label::new(RichText::new(label).size(11.5).color(t.text_muted)).truncate(),
+            );
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut text = RichText::new(value).size(11.5).strong().color(t.text);
             if monospace {
@@ -1701,15 +1743,47 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             ),
         ];
         let active_idx = ToolbarPosition::ALL.iter().position(|&pos| pos == current);
-        let (clicked, _) = segmented_switch(
-            ui,
-            "inspector_toolbar_position_switch",
-            &options,
-            active_idx,
-            SwitchLayout::EqualWidth,
-            t,
-        );
-        if let Some(idx) = clicked
+        let clicked_pos = if ui.available_width() < 240.0 {
+            let top_active = match current {
+                ToolbarPosition::Top => Some(0),
+                ToolbarPosition::Bottom => Some(1),
+                _ => None,
+            };
+            let (top_clicked, _) = segmented_switch(
+                ui,
+                "inspector_toolbar_position_switch_tb",
+                &options[..2],
+                top_active,
+                SwitchLayout::EqualWidth,
+                t,
+            );
+            ui.add_space(4.0);
+            let lr_active = match current {
+                ToolbarPosition::Left => Some(0),
+                ToolbarPosition::Right => Some(1),
+                _ => None,
+            };
+            let (lr_clicked, _) = segmented_switch(
+                ui,
+                "inspector_toolbar_position_switch_lr",
+                &options[2..],
+                lr_active,
+                SwitchLayout::EqualWidth,
+                t,
+            );
+            top_clicked.or_else(|| lr_clicked.map(|idx| idx + 2))
+        } else {
+            let (clicked, _) = segmented_switch(
+                ui,
+                "inspector_toolbar_position_switch",
+                &options,
+                active_idx,
+                SwitchLayout::EqualWidth,
+                t,
+            );
+            clicked
+        };
+        if let Some(idx) = clicked_pos
             && let Some(&next) = ToolbarPosition::ALL.get(idx)
             && next != current
         {
@@ -1737,35 +1811,46 @@ pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::U
 
 fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, kind: PenKind, t: &Tokens) {
     let header_w = ui.available_width();
+    let show_close = crate::safe_viewport_rect(app, ui.ctx()).width() < 540.0;
+    let reset_avail_w = header_w - if show_close { 34.0 } else { 0.0 };
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         paint_icon(ui.painter(), ir, Icon::Settings, t.accent);
         ui.label(RichText::new("Settings").size(17.0).strong().color(t.text));
-        if app.view.settings_tab == SettingsTab::Pen {
-            let reset_label = if header_w >= 210.0 {
-                Some("Reset Tool")
-            } else if header_w >= 165.0 {
-                Some("Reset")
-            } else {
-                None
-            };
+        if show_close || app.view.settings_tab == SettingsTab::Pen {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Reset, reset_label, false, true, t)
-                    .on_hover_text(
-                        "Restore factory default settings for the currently selected pen.",
-                    )
-                    .clicked()
+                if show_close
+                    && compact_icon_button(ui, Icon::Close, None, false, true, t)
+                        .on_hover_text("Close Settings sidebar")
+                        .clicked()
                 {
-                    let mut defaults = PenSettings::for_kind(kind);
-                    if let Some(size) = UserStudioConfig::DEFAULT_PEN_SIZES.get(kind.index()) {
-                        defaults.size = *size;
+                    app.view.inspector_open = false;
+                }
+                if app.view.settings_tab == SettingsTab::Pen {
+                    let reset_label = if reset_avail_w >= 210.0 {
+                        Some("Reset Tool")
+                    } else if reset_avail_w >= 165.0 {
+                        Some("Reset")
+                    } else {
+                        None
+                    };
+                    if icon_button(ui, Icon::Reset, reset_label, false, true, t)
+                        .on_hover_text(
+                            "Restore factory default settings for the currently selected pen.",
+                        )
+                        .clicked()
+                    {
+                        let mut defaults = PenSettings::for_kind(kind);
+                        if let Some(size) = UserStudioConfig::DEFAULT_PEN_SIZES.get(kind.index()) {
+                            defaults.size = *size;
+                        }
+                        defaults.color = app.session.pen(kind).color;
+                        let _ = app.session.execute(
+                            "pen.setSettings",
+                            &json!({ "kind": kind, "settings": defaults }),
+                        );
                     }
-                    defaults.color = app.session.pen(kind).color;
-                    let _ = app.session.execute(
-                        "pen.setSettings",
-                        &json!({ "kind": kind, "settings": defaults }),
-                    );
                 }
             });
         }

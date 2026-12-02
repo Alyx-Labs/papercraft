@@ -605,7 +605,7 @@ fn draw_notebook_tab(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tab_tooltip(spec.title));
     let hovered = resp.contains_pointer();
-    let allow_close = active || rect.width() >= TAB_CLOSE_MIN_WIDTH;
+    let allow_close = active || (!spec.touch_ergonomics && rect.width() >= TAB_CLOSE_MIN_WIDTH);
     let close_rect = Rect::from_center_size(
         pos2(
             rect.right() - TAB_PAD_X * 0.5 - TAB_CLOSE_SIZE * 0.5,
@@ -716,19 +716,21 @@ fn draw_vertical_notebook_tab(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tab_tooltip(spec.title));
     let hovered = resp.contains_pointer();
+    let allow_close = active || !spec.touch_ergonomics;
     let close_rect = Rect::from_center_size(
         pos2(rect.right() - 8.5, rect.top() + 8.5),
         Vec2::splat(VERT_CLOSE_SIZE),
     );
-    let close_hit_rect = if spec.touch_ergonomics {
-        close_rect.expand(6.0).intersect(rect)
-    } else {
-        close_rect
-    };
-    let close_resp = ui
-        .interact(close_hit_rect, tab_id.with("close"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Close tab");
+    let close_resp = allow_close.then(|| {
+        let close_hit_rect = if spec.touch_ergonomics && active {
+            close_rect.expand(6.0).intersect(rect)
+        } else {
+            close_rect
+        };
+        ui.interact(close_hit_rect, tab_id.with("close"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Close tab")
+    });
 
     let hover_t = crate::motion::hover_factor(ui.ctx(), tab_id.with("hov"), hovered && !active);
     let painter = ui.painter();
@@ -744,8 +746,9 @@ fn draw_vertical_notebook_tab(
     );
 
     let content_painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    let cover_center = pos2(rect.center().x - 1.0, rect.center().y + 3.5);
-    let cover_rect = Rect::from_center_size(cover_center, VERT_COVER_SIZE);
+    let cover_scale = (rect.height() / VERT_TAB_HEIGHT).clamp(0.65, 1.0);
+    let cover_center = pos2(rect.center().x - 1.0, rect.center().y + 3.5 * cover_scale);
+    let cover_rect = Rect::from_center_size(cover_center, VERT_COVER_SIZE * cover_scale);
     crate::customization_modals::paint_hardcover_book_cover(
         &content_painter,
         cover_rect,
@@ -756,7 +759,7 @@ fn draw_vertical_notebook_tab(
 
     paint_tab_close_badge(
         ui,
-        Some(&close_resp),
+        close_resp.as_ref(),
         &CloseBadgeArgs {
             close_rect,
             icon_dim: VERT_CLOSE_ICON_DIM,
@@ -767,13 +770,14 @@ fn draw_vertical_notebook_tab(
         t,
     );
 
-    let action = if close_resp.clicked() || resp.middle_clicked() {
-        Some(TabAction::Close(spec.pos_idx))
-    } else if resp.clicked() && !active {
-        Some(TabAction::Activate(spec.tab.index))
-    } else {
-        None
-    };
+    let action =
+        if close_resp.as_ref().is_some_and(egui::Response::clicked) || resp.middle_clicked() {
+            Some(TabAction::Close(spec.pos_idx))
+        } else if resp.clicked() && !active {
+            Some(TabAction::Activate(spec.tab.index))
+        } else {
+            None
+        };
     let slot = TabSlot {
         pos: spec.pos_idx,
         rect,
@@ -827,18 +831,30 @@ fn draw_vertical_tab_separators(
     }
 }
 
-fn update_vertical_tab_window(
-    ui: &egui::Ui,
+struct TabScrollWindowSpec<'a> {
     base_id: egui::Id,
+    prefix: &'a str,
     area_rect: Rect,
     n: usize,
     visible: usize,
     active_pos: Option<usize>,
-) -> usize {
+    horizontal: bool,
+}
+
+fn update_tab_scroll_window(ui: &egui::Ui, spec: TabScrollWindowSpec<'_>) -> usize {
+    let TabScrollWindowSpec {
+        base_id,
+        prefix,
+        area_rect,
+        n,
+        visible,
+        active_pos,
+        horizontal,
+    } = spec;
     let max_first = n.saturating_sub(visible);
-    let first_id = base_id.with("vert_first");
-    let prev_active_id = base_id.with("vert_prev_active");
-    let accum_id = base_id.with("vert_scroll_accum");
+    let first_id = base_id.with((prefix, "first"));
+    let prev_active_id = base_id.with((prefix, "prev_active"));
+    let accum_id = base_id.with((prefix, "scroll_accum"));
 
     let mut first = ui
         .ctx()
@@ -860,26 +876,59 @@ fn update_vertical_tab_window(
     }
 
     if max_first > 0 {
-        let ptr = ui.ctx().input(|i| i.pointer.hover_pos());
-        if ptr.is_some_and(|p| area_rect.contains(p)) {
-            let dy = ui.ctx().input(|i| i.smooth_scroll_delta.y);
-            let mut accum = ui
-                .ctx()
-                .data(|d| d.get_temp::<f32>(accum_id))
-                .unwrap_or(0.0);
-            if dy.is_finite() && dy.abs() > 0.1 {
-                accum += dy;
-                while accum >= 24.0 {
-                    first = first.saturating_sub(1);
-                    accum -= 24.0;
-                }
-                while accum <= -24.0 {
-                    first = (first + 1).min(max_first);
-                    accum += 24.0;
+        let mut step_delta = 0.0_f32;
+        ui.ctx().input(|i| {
+            let hovered = i.pointer.hover_pos().is_some_and(|p| area_rect.contains(p));
+            if hovered {
+                let d = if horizontal {
+                    if i.smooth_scroll_delta.x.abs() > 0.1 {
+                        i.smooth_scroll_delta.x
+                    } else {
+                        i.smooth_scroll_delta.y
+                    }
+                } else {
+                    i.smooth_scroll_delta.y
+                };
+                if d.is_finite() && d.abs() > 0.1 {
+                    step_delta += d;
                 }
             }
-            ui.ctx().data_mut(|d| d.insert_temp(accum_id, accum));
+            if i.pointer.primary_down()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| area_rect.contains(p))
+                && i.pointer
+                    .latest_pos()
+                    .is_some_and(|p| area_rect.contains(p))
+            {
+                let d = if horizontal {
+                    i.pointer.delta().x
+                } else {
+                    i.pointer.delta().y
+                };
+                if d.is_finite() && d.abs() > 0.1 {
+                    step_delta += d;
+                }
+            }
+        });
+        let mut accum = ui
+            .ctx()
+            .data(|d| d.get_temp::<f32>(accum_id))
+            .unwrap_or(0.0);
+        if step_delta.abs() > 0.1 {
+            accum += step_delta;
+            while accum >= 24.0 {
+                first = first.saturating_sub(1);
+                accum -= 24.0;
+            }
+            while accum <= -24.0 {
+                first = (first + 1).min(max_first);
+                accum += 24.0;
+            }
+        } else if !ui.ctx().input(|i| i.pointer.primary_down()) {
+            accum = 0.0;
         }
+        ui.ctx().data_mut(|d| d.insert_temp(accum_id, accum));
     }
 
     ui.ctx().data_mut(|d| {
@@ -934,10 +983,19 @@ fn draw_strip(
     let area_left = home_rect.right() + TAB_GAP * 2.0;
     let area_right = (new_rect.left() - 6.0).max(area_left);
     let area_w = area_right - area_left;
+    let area_rect = Rect::from_min_max(
+        pos2(area_left, strip.top()),
+        pos2(area_right, strip.bottom()),
+    );
     let n = tabs.len();
     let mut slots: Vec<TabSlot> = Vec::new();
-    if n > 0 && area_w.is_finite() && area_w >= TAB_MIN_WIDTH {
-        let fit = ((area_w + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP))
+    let min_tab_w = if area_w < TAB_MIN_WIDTH {
+        area_w.clamp(36.0, TAB_MIN_WIDTH)
+    } else {
+        TAB_MIN_WIDTH
+    };
+    if n > 0 && area_w.is_finite() && area_w >= min_tab_w {
+        let fit = ((area_w + TAB_GAP) / (min_tab_w + TAB_GAP))
             .floor()
             .max(1.0) as usize;
         let visible = n.min(fit);
@@ -947,12 +1005,20 @@ fn draw_strip(
                     .position(|tab| tab.index == app.session.active_notebook)
             })
             .flatten();
-        let first = match active_pos {
-            Some(p) if p >= visible => p + 1 - visible,
-            _ => 0,
-        };
+        let first = update_tab_scroll_window(
+            ui,
+            TabScrollWindowSpec {
+                base_id,
+                prefix: "horiz",
+                area_rect,
+                n,
+                visible,
+                active_pos,
+                horizontal: true,
+            },
+        );
         let gaps = TAB_GAP * visible.saturating_sub(1) as f32;
-        let tab_w = ((area_w - gaps) / visible as f32).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
+        let tab_w = ((area_w - gaps) / visible as f32).clamp(min_tab_w, TAB_MAX_WIDTH);
 
         for (slot_idx, pos_idx) in (first..(first + visible).min(n)).enumerate() {
             let x = area_left + slot_idx as f32 * (tab_w + TAB_GAP);
@@ -1048,8 +1114,9 @@ fn draw_vertical_strip(
     );
     let n = tabs.len();
     let mut slots: Vec<TabSlot> = Vec::new();
-    if n > 0 && area_h.is_finite() && area_h >= VERT_TAB_HEIGHT {
-        let fit = ((area_h + TAB_GAP) / (VERT_TAB_HEIGHT + TAB_GAP))
+    let vert_tab_h = area_h.clamp(24.0, VERT_TAB_HEIGHT);
+    if n > 0 && area_h.is_finite() && area_h >= vert_tab_h {
+        let fit = ((area_h + TAB_GAP) / (vert_tab_h + TAB_GAP))
             .floor()
             .max(1.0) as usize;
         let visible = n.min(fit);
@@ -1059,14 +1126,23 @@ fn draw_vertical_strip(
                     .position(|tab| tab.index == app.session.active_notebook)
             })
             .flatten();
-        let first = update_vertical_tab_window(ui, base_id, area_rect, n, visible, active_pos);
+        let first = update_tab_scroll_window(
+            ui,
+            TabScrollWindowSpec {
+                base_id,
+                prefix: "vert",
+                area_rect,
+                n,
+                visible,
+                active_pos,
+                horizontal: false,
+            },
+        );
 
         for (slot_idx, pos_idx) in (first..(first + visible).min(n)).enumerate() {
-            let y = area_top + slot_idx as f32 * (VERT_TAB_HEIGHT + TAB_GAP);
-            let rect = Rect::from_min_size(
-                pos2(strip.left(), y),
-                Vec2::new(strip.width(), VERT_TAB_HEIGHT),
-            );
+            let y = area_top + slot_idx as f32 * (vert_tab_h + TAB_GAP);
+            let rect =
+                Rect::from_min_size(pos2(strip.left(), y), Vec2::new(strip.width(), vert_tab_h));
             let tab = &tabs[pos_idx];
             let active = active_pos == Some(pos_idx);
             let Some((title, cover)) = tab_display_info(app, tab.index) else {

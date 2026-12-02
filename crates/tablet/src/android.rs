@@ -19,7 +19,8 @@ use crate::android_ime::{
 };
 use crate::android_motion::{
     AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind,
-    AndroidStylusPointEvent, RawAndroidSample, parse_connected_devices_summary,
+    AndroidStylusPointEvent, RawAndroidSample, is_compact_phone_width_dp,
+    parse_connected_devices_summary, sanitize_smallest_screen_width_dp,
 };
 
 const MAX_IMPORTED_FILE_BYTES: usize = 128 * 1024 * 1024;
@@ -30,6 +31,7 @@ struct AndroidPlatformState {
     motion: AndroidMotionState,
     ime: AndroidImeState,
     insets: AndroidInsets,
+    smallest_screen_width_dp: u32,
     pending_back_presses: u32,
     pending_lifecycle_flush: bool,
     connected_devices: Vec<ConnectedPenDevice>,
@@ -123,6 +125,23 @@ extern "system" fn native_on_insets_changed<'local>(
                     ime_bottom,
                 }
                 .sanitized();
+            }
+            request_repaint();
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_display_metrics_changed<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    smallest_screen_width_dp: jint,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            if let Ok(mut guard) = state_lock().lock() {
+                guard.smallest_screen_width_dp =
+                    sanitize_smallest_screen_width_dp(smallest_screen_width_dp);
             }
             request_repaint();
             Ok(())
@@ -357,6 +376,14 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
                     native_on_insets_changed as *const () as *mut c_void,
                 )
             },
+            // SAFETY: Method name, signature "(I)V", and `native_on_display_metrics_changed` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnDisplayMetricsChanged"),
+                    jni_str!("(I)V"),
+                    native_on_display_metrics_changed as *const () as *mut c_void,
+                )
+            },
             // SAFETY: Method name, signature "()V", and `native_on_back_pressed` ABI match MainActivity.kt.
             unsafe {
                 NativeMethod::from_raw_parts(
@@ -416,6 +443,15 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
         ];
         // SAFETY: All `NativeMethod` entries have verified signatures matching Kotlin `external fun` declarations.
         unsafe { env.register_native_methods(&cls, &natives)? };
+        if let Ok(JValueOwned::Int(sw_dp)) = env.call_method(
+            activity_obj,
+            jni_str!("getSmallestScreenWidthDp"),
+            jni_sig!("()I"),
+            &[],
+        ) && let Ok(mut guard) = state_lock().lock()
+        {
+            guard.smallest_screen_width_dp = sanitize_smallest_screen_width_dp(sw_dp);
+        }
         env.call_method(
             activity_obj,
             jni_str!("onRustBridgeReady"),
@@ -526,6 +562,21 @@ pub fn take_pen_devices_dirty() -> bool {
 #[must_use]
 pub fn safe_insets() -> AndroidInsets {
     state_lock().lock().map(|g| g.insets).unwrap_or_default()
+}
+
+/// Returns the current Android `Configuration.smallestScreenWidthDp` (`0` if unavailable).
+#[must_use]
+pub fn smallest_screen_width_dp() -> u32 {
+    state_lock()
+        .lock()
+        .map(|g| g.smallest_screen_width_dp)
+        .unwrap_or(0)
+}
+
+/// Returns `true` when running on a phone form factor (`smallestScreenWidthDp < 600`).
+#[must_use]
+pub fn is_compact_phone() -> bool {
+    is_compact_phone_width_dp(smallest_screen_width_dp())
 }
 
 pub fn take_back_pressed() -> bool {

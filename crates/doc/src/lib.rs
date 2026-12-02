@@ -8011,6 +8011,8 @@ pub struct UserStudioConfig {
     pub ui_scale: f32,
     #[serde(default)]
     pub toolbar_position: ToolbarPosition,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub toolbar_position_customized: bool,
     /// Last selected stroke size for fountain, ball, brush, highlighter, and pencil tools.
     #[serde(
         default = "default_pen_sizes",
@@ -8080,6 +8082,7 @@ impl Default for UserStudioConfig {
             auto_contrast_with_theme: false,
             ui_scale: Self::DEFAULT_UI_SCALE,
             toolbar_position: ToolbarPosition::default(),
+            toolbar_position_customized: false,
             pen_sizes: Self::DEFAULT_PEN_SIZES,
             pen_smoothings: Self::default_pen_smoothings(),
             ink_palette: Self::default_ink_palette(),
@@ -8535,6 +8538,7 @@ impl UserStudioConfig {
             auto_contrast_with_theme: self.auto_contrast_with_theme,
             ui_scale: Self::sanitize_ui_scale(self.ui_scale),
             toolbar_position: self.toolbar_position,
+            toolbar_position_customized: self.toolbar_position_customized,
             pen_sizes,
             pen_smoothings,
             ink_palette: synced_ink,
@@ -8565,6 +8569,13 @@ impl UserStudioConfig {
             auto_check_updates: self.auto_check_updates,
             auto_create_desktop_shortcut: self.auto_create_desktop_shortcut,
         }
+    }
+
+    /// Returns `true` when the user has explicitly selected a toolbar position (including choosing
+    /// `Top` explicitly on a phone) or already persisted a non-default edge in preferences.
+    #[must_use]
+    pub const fn has_explicit_toolbar_position(&self) -> bool {
+        self.toolbar_position_customized || !matches!(self.toolbar_position, ToolbarPosition::Top)
     }
 }
 
@@ -10148,5 +10159,22 @@ mod tests {
             assert_eq!(decoded.toolbar_position, pos);
             assert_eq!(decoded.sanitized().toolbar_position, pos);
         }
+
+        assert!(!def.has_explicit_toolbar_position());
+        assert!(!legacy.has_explicit_toolbar_position());
+        let legacy_left: UserStudioConfig =
+            serde_json::from_str(r#"{"toolbar_position":"Left"}"#).expect("legacy left config");
+        assert!(legacy_left.has_explicit_toolbar_position());
+        let explicit_top = UserStudioConfig {
+            toolbar_position: ToolbarPosition::Top,
+            toolbar_position_customized: true,
+            ..UserStudioConfig::default()
+        };
+        assert!(explicit_top.has_explicit_toolbar_position());
+        let encoded_top = serde_json::to_string(&explicit_top).expect("serialize explicit top");
+        let decoded_top: UserStudioConfig =
+            serde_json::from_str(&encoded_top).expect("deserialize explicit top");
+        assert!(decoded_top.toolbar_position_customized);
+        assert!(decoded_top.has_explicit_toolbar_position());
     }
 }

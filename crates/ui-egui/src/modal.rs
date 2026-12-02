@@ -52,20 +52,24 @@ struct DialogSpec {
 #[derive(Clone, Copy)]
 struct ModalStepSpec {
     label: &'static str,
+    short_label: &'static str,
     icon: Icon,
 }
 
 const NOTEBOOK_SECTION_STEPS: &[ModalStepSpec] = &[
     ModalStepSpec {
         label: "Details & Cover",
+        short_label: "Details",
         icon: Icon::Notebook,
     },
     ModalStepSpec {
         label: "Size & Orientation",
+        short_label: "Size",
         icon: Icon::FitPage,
     },
     ModalStepSpec {
         label: "Paper & Templates",
+        short_label: "Paper",
         icon: Icon::Paper,
     },
 ];
@@ -911,17 +915,69 @@ fn show_dialog(
     let t = Tokens::for_prefs(&app.session.prefs);
     let full_viewport = ctx.content_rect();
     let viewport = crate::safe_viewport_rect(app, &ctx);
-    let margin = 18_i8;
-    let margin_f = f32::from(margin);
-    let max_dialog_w = if viewport.width() >= 352.0 {
-        (viewport.width() - 32.0).max(320.0)
+    let narrow_vp = viewport.width() < 480.0;
+    let short_vp = viewport.height() < 460.0;
+    let margin_x: i8 = if narrow_vp { 12 } else { 18 };
+    let margin_y: i8 = if short_vp { 10 } else { 18 };
+    let margin = egui::Margin::symmetric(margin_x, margin_y);
+    let margin_xf = f32::from(margin_x);
+    let h_gutter = if narrow_vp && viewport.width() < 440.0 {
+        16.0
     } else {
-        (viewport.width() - 16.0).clamp(240.0, viewport.width())
+        32.0
+    };
+    let max_dialog_w = if viewport.width() >= 300.0 {
+        (viewport.width() - h_gutter).max(240.0)
+    } else {
+        viewport.width().max(120.0)
     };
     let dialog_width = spec.width.min(max_dialog_w).floor_ui();
-    let inner_w = (dialog_width - margin_f * 2.0 - 2.0).max(200.0).floor_ui();
-    let chrome_reserve = if steps.is_some() { 268.0 } else { 240.0 };
-    let max_body_height = (viewport.height() - chrome_reserve).max(160.0).floor_ui();
+    let inner_w = (dialog_width - margin_xf * 2.0 - 2.0).max(160.0).floor_ui();
+
+    let step_gap = if short_vp { 6.0 } else { 10.0 };
+    let section_gap = if short_vp { 6.0 } else { 12.0 };
+    let outer_v_pad = if short_vp {
+        16.0
+    } else if viewport.height() < 640.0 {
+        32.0
+    } else {
+        62.0
+    };
+    let show_subtitle = viewport.height() >= 400.0;
+    let fallback_chrome_h = f32::from(margin_y) * 2.0
+        + 4.0
+        + if show_subtitle { 38.0 } else { 28.0 }
+        + if steps.is_some() {
+            30.0 + step_gap * 2.0
+        } else {
+            section_gap
+        }
+        + section_gap * 3.0
+        + 30.0;
+    let use_dynamic_chrome = short_vp || narrow_vp || viewport.height() < 640.0;
+    let chrome_cache_id = ui.make_persistent_id((
+        "papercraft_modal_chrome_h",
+        tag,
+        (inner_w / 32.0).floor() as i32,
+        (viewport.height() / 32.0).floor() as i32,
+    ));
+    let desktop_chrome_reserve = if steps.is_some() { 268.0 } else { 240.0 };
+    let cached_chrome_h = if use_dynamic_chrome {
+        ctx.data(|d| d.get_temp::<f32>(chrome_cache_id))
+            .filter(|h| h.is_finite() && *h > 40.0)
+            .unwrap_or(fallback_chrome_h)
+    } else {
+        desktop_chrome_reserve
+    };
+    let max_body_height = if use_dynamic_chrome {
+        (viewport.height() - outer_v_pad - cached_chrome_h)
+            .max(44.0)
+            .floor_ui()
+    } else {
+        (viewport.height() - desktop_chrome_reserve)
+            .max(160.0)
+            .floor_ui()
+    };
 
     let backdrop_id = ui.make_persistent_id("papercraft_modal_backdrop");
     let modal_id = ui.make_persistent_id(("papercraft_modal_surface", tag));
@@ -953,7 +1009,7 @@ fn show_dialog(
         .fill(t.field_bg)
         .stroke(egui::Stroke::new(1.0, t.border))
         .corner_radius(12.0)
-        .inner_margin(egui::Margin::same(margin))
+        .inner_margin(margin)
         .shadow(shadow);
 
     let settle_offset = egui::vec2(
@@ -966,12 +1022,46 @@ fn show_dialog(
         && !(active == ActiveModal::ConvertLocalAccount && app.view.account.convert_busy)
         && !(active == ActiveModal::Export && app.is_pdf_export_active());
 
-    let modal_resp = egui::Area::new(modal_id)
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
+    let surface_size_id = ui.make_persistent_id((
+        "papercraft_modal_surface_size",
+        tag,
+        (dialog_width / 16.0).floor() as i32,
+        (viewport.height() / 32.0).floor() as i32,
+    ));
+    let cached_size = ctx
+        .data(|d| d.get_temp::<egui::Vec2>(surface_size_id))
+        .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 40.0 && s.y > 40.0);
+    let prev_area_rect = ctx.memory(|m| m.area_rect(modal_id));
+    let prev_area_overflows = prev_area_rect
+        .is_some_and(|r| r.width() > dialog_width + 4.0 || r.height() > viewport.height() + 4.0);
+    let mut modal_area = egui::Area::new(modal_id).order(egui::Order::Foreground);
+    modal_area = if prev_area_overflows {
+        let est_w = dialog_width.min(viewport.width()).floor_ui();
+        let est_h = cached_size
+            .map_or_else(
+                || {
+                    let est_body = spec.min_body_height.max(120.0).min(max_body_height);
+                    (cached_chrome_h + est_body).min((viewport.height() - outer_v_pad).max(100.0))
+                },
+                |s| s.y,
+            )
+            .min(viewport.height())
+            .round_ui();
+        let max_x = (viewport.right() - est_w).max(viewport.left());
+        let max_y = (viewport.bottom() - est_h).max(viewport.top());
+        let fixed_pos = egui::pos2(
+            (viewport.center().x - est_w * 0.5).clamp(viewport.left(), max_x),
+            (viewport.center().y - est_h * 0.5 + settle_offset.y).clamp(viewport.top(), max_y),
+        )
+        .round_ui();
+        modal_area.fixed_pos(fixed_pos)
+    } else {
+        modal_area.anchor(egui::Align2::CENTER_CENTER, settle_offset + safe_shift)
+    };
+    let modal_resp = modal_area
         .default_size(egui::vec2(
             dialog_width,
-            (viewport.height() - 48.0).max(260.0).floor_ui(),
+            (viewport.height() - outer_v_pad).max(100.0).floor_ui(),
         ))
         .constrain_to(viewport)
         .fade_in(false)
@@ -983,15 +1073,22 @@ fn show_dialog(
                 ui.set_max_width(inner_w);
                 ui.spacing_mut().item_spacing.y = 0.0;
 
-                let (close_clicked, x_rect) =
-                    draw_dialog_header(ui, &spec, inner_w, allow_close, &t);
+                let (close_clicked, x_rect) = draw_dialog_header(
+                    ui,
+                    &spec,
+                    inner_w,
+                    allow_close,
+                    show_subtitle,
+                    short_vp,
+                    &t,
+                );
                 close_btn_rect = x_rect;
                 if allow_close && close_clicked {
                     should_close = true;
                 }
 
                 if let Some(step_list) = steps {
-                    ui.add_space(10.0);
+                    ui.add_space(step_gap);
                     let picked = if active == ActiveModal::NotebookSettings {
                         draw_dialog_tabs(
                             ui,
@@ -1007,12 +1104,12 @@ fn show_dialog(
                     if let Some(picked_step) = picked {
                         set_active_step_index(app, active, picked_step);
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(step_gap);
                 } else {
-                    ui.add_space(12.0);
+                    ui.add_space(section_gap);
                 }
                 draw_modal_divider(ui, inner_w, &t);
-                ui.add_space(12.0);
+                ui.add_space(section_gap);
 
                 let (body_closed, b_rect) = show_adaptive_body(
                     app,
@@ -1031,9 +1128,9 @@ fn show_dialog(
                     should_close = true;
                 }
 
-                ui.add_space(12.0);
+                ui.add_space(section_gap);
                 draw_modal_divider(ui, inner_w, &t);
-                ui.add_space(12.0);
+                ui.add_space(section_gap);
 
                 let footer_resp = ui.allocate_ui_with_layout(
                     egui::vec2(inner_w, 0.0),
@@ -1052,6 +1149,27 @@ fn show_dialog(
         });
 
     let modal_rect = modal_resp.response.rect;
+    #[cfg(test)]
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(("papercraft_test_modal_rect", tag)),
+            modal_rect,
+        );
+    });
+    if cached_size.is_none_or(|s| (s - modal_rect.size()).length() > 1.0) {
+        ctx.data_mut(|d| d.insert_temp(surface_size_id, modal_rect.size()));
+        ctx.request_repaint();
+    }
+    if use_dynamic_chrome {
+        let chrome_max =
+            (fallback_chrome_h + 72.0).min((viewport.height() - outer_v_pad - 44.0).max(40.0));
+        let measured_chrome_h =
+            (modal_rect.height() - body_rect.height()).clamp(40.0, chrome_max.max(40.0));
+        if (measured_chrome_h - cached_chrome_h).abs() > 1.5 {
+            ctx.data_mut(|d| d.insert_temp(chrome_cache_id, measured_chrome_h));
+            ctx.request_repaint();
+        }
+    }
     let pointer_in_modal = backdrop_resp
         .interact_pointer_pos()
         .is_some_and(|pos| modal_rect.contains(pos));
@@ -1068,7 +1186,7 @@ fn show_dialog(
         close_btn_rect,
         body_rect,
         footer_rect,
-        inner_margin: margin_f + 1.0,
+        inner_margin: margin_xf + 1.0,
     }
 }
 
@@ -1167,7 +1285,9 @@ fn show_adaptive_body(
     t: &Tokens,
     body: impl FnOnce(&mut PaperCraftApp, &mut egui::Ui, &Tokens) -> bool,
 ) -> (bool, egui::Rect) {
-    let height_cache_id = ui.make_persistent_id(("papercraft_modal_natural_h", tag, step_idx));
+    let w_bucket = (inner_w / 32.0).floor() as i32;
+    let height_cache_id =
+        ui.make_persistent_id(("papercraft_modal_natural_h", tag, step_idx, w_bucket));
     let last_natural_h = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(height_cache_id))
@@ -1260,6 +1380,9 @@ fn show_adaptive_body(
 
     ui.ctx()
         .data_mut(|d| d.insert_temp(height_cache_id, measured_natural_h));
+    if last_natural_h <= 0.0 || needs_scroll != (measured_natural_h > max_body_height + 2.0) {
+        ui.ctx().request_repaint();
+    }
     if motion.animate_flows {
         let target_h = measured_natural_h
             .max(base_min)
@@ -1312,11 +1435,13 @@ fn draw_dialog_header(
     spec: &DialogSpec,
     inner_w: f32,
     show_close: bool,
+    show_subtitle: bool,
+    compact_height: bool,
     t: &Tokens,
 ) -> (bool, egui::Rect) {
     let mut close_clicked = false;
     let mut close_rect = egui::Rect::NOTHING;
-    let badge_w = 32.0;
+    let badge_w = if compact_height { 26.0 } else { 32.0 };
     let close_btn_w = 28.0;
     let gap = 10.0;
     let text_w = (inner_w - badge_w - close_btn_w - gap * 2.0)
@@ -1331,7 +1456,12 @@ fn draw_dialog_header(
             let (badge_rect, _) =
                 ui.allocate_exact_size(egui::vec2(badge_w, badge_w), egui::Sense::hover());
             ui.painter().rect_filled(badge_rect, 8.0, t.accent_soft);
-            paint_icon(ui.painter(), badge_rect.shrink(6.0), spec.icon, t.accent);
+            paint_icon(
+                ui.painter(),
+                badge_rect.shrink(if compact_height { 4.5 } else { 6.0 }),
+                spec.icon,
+                t.accent,
+            );
             ui.add_space(gap);
 
             ui.allocate_ui_with_layout(
@@ -1347,14 +1477,16 @@ fn draw_dialog_header(
                             .strong()
                             .color(t.text),
                     );
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(spec.subtitle)
-                                .size(11.5)
-                                .color(t.text_muted),
-                        )
-                        .wrap(),
-                    );
+                    if show_subtitle {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(spec.subtitle)
+                                    .size(11.5)
+                                    .color(t.text_muted),
+                            )
+                            .wrap(),
+                        );
+                    }
                 },
             );
             ui.add_space(gap);
@@ -1457,10 +1589,15 @@ fn draw_dialog_tabs(
     if tabs.is_empty() {
         return None;
     }
+    let narrow_tabs = ui.available_width() < 500.0;
     let options: Vec<crate::icons::SwitchOption<'_>> = tabs
         .iter()
         .map(|tab| {
-            crate::icons::SwitchOption::new(Some(tab.icon), Some(tab.label), tab.label, true)
+            if narrow_tabs {
+                crate::icons::SwitchOption::new(None, Some(tab.short_label), tab.label, true)
+            } else {
+                crate::icons::SwitchOption::new(Some(tab.icon), Some(tab.label), tab.label, true)
+            }
         })
         .collect();
     let (picked, _) = crate::icons::segmented_switch(
@@ -1494,8 +1631,10 @@ fn draw_dialog_stepper(
         .show(ui, |ui| {
             let count = steps.len().max(1);
             let gap = 6.0_f32;
-            let track_w = (inner_w - 10.0).max(160.0);
-            let pill_w = ((track_w - gap * ((count - 1) as f32)) / (count as f32)).max(80.0);
+            let track_w = (inner_w - 12.0).max(150.0).floor_ui();
+            let raw_pill_w = ((track_w - gap * ((count - 1) as f32)) / (count as f32)).max(40.0);
+            let pill_w =
+                (raw_pill_w / egui::emath::GUI_ROUNDING).floor() * egui::emath::GUI_ROUNDING;
             let pill_h = 30.0_f32;
             let (track_rect, _) =
                 ui.allocate_exact_size(egui::vec2(track_w, pill_h), egui::Sense::hover());
@@ -1591,9 +1730,13 @@ fn draw_dialog_stepper(
                 let rect = step_rects[idx];
                 let is_active = idx == current_step;
                 let is_completed = idx < current_step;
+                let compact_pill = pill_w < 165.0;
 
-                let badge_center = egui::pos2(rect.left() + 18.0, rect.center().y);
-                let badge_r = 9.0_f32;
+                let badge_center = egui::pos2(
+                    rect.left() + if compact_pill { 14.0 } else { 18.0 },
+                    rect.center().y,
+                );
+                let badge_r = if compact_pill { 8.0_f32 } else { 9.0_f32 };
                 let badge_rect = egui::Rect::from_center_size(
                     badge_center,
                     egui::vec2(badge_r * 2.0, badge_r * 2.0),
@@ -1627,10 +1770,6 @@ fn draw_dialog_stepper(
                     );
                 }
 
-                let icon_rect = egui::Rect::from_center_size(
-                    egui::pos2(rect.left() + 39.0, rect.center().y),
-                    egui::vec2(14.0, 14.0),
-                );
                 let fg = if is_active {
                     t.text
                 } else if is_completed {
@@ -1638,13 +1777,41 @@ fn draw_dialog_stepper(
                 } else {
                     t.text_muted
                 };
-                paint_icon(ui.painter(), icon_rect, step.icon, fg);
-                ui.painter().text(
-                    egui::pos2(icon_rect.right() + 6.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    step.label,
-                    egui::FontId::proportional(12.0),
-                    if is_active { t.text } else { fg },
+                let label_color = if is_active { t.text } else { fg };
+                let label_left = if compact_pill {
+                    badge_rect.right() + 5.0
+                } else {
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.left() + 39.0, rect.center().y),
+                        egui::vec2(14.0, 14.0),
+                    );
+                    paint_icon(ui.painter(), icon_rect, step.icon, fg);
+                    icon_rect.right() + 6.0
+                };
+                let label_text = if compact_pill {
+                    step.short_label
+                } else {
+                    step.label
+                };
+                let pill_painter = ui
+                    .painter()
+                    .with_clip_rect(rect.shrink2(egui::vec2(3.0, 0.0)));
+                let max_label_w = (rect.right() - 4.0 - label_left).max(8.0);
+                let job = egui::text::LayoutJob::single_section(
+                    label_text.to_owned(),
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(if compact_pill { 11.5 } else { 12.0 }),
+                        color: label_color,
+                        ..Default::default()
+                    },
+                );
+                let mut truncated_job = job;
+                truncated_job.wrap = egui::text::TextWrapping::truncate_at_width(max_label_w);
+                let galley = pill_painter.layout_job(truncated_job);
+                pill_painter.galley(
+                    egui::pos2(label_left, rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    label_color,
                 );
             }
         });
@@ -1680,7 +1847,9 @@ pub(crate) fn step_action_button(
     } else {
         egui::Stroke::new(1.0, t.border)
     };
-    let pad_x = 12.0_f32;
+    let narrow_footer = ui.available_width() < 340.0;
+    let pad_x = if narrow_footer { 9.0_f32 } else { 12.0_f32 };
+    let min_btn_w = if narrow_footer { 58.0_f32 } else { 76.0_f32 };
     let icon_sz = 13.0_f32;
     let icon_gap = 5.0_f32;
     let galley = ui.painter().layout_no_wrap(
@@ -1692,7 +1861,7 @@ pub(crate) fn step_action_button(
         .ceil()
         * egui::emath::GUI_ROUNDING;
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(width.max(76.0), 30.0),
+        egui::vec2(width.max(min_btn_w), 30.0),
         if enabled {
             egui::Sense::click()
         } else {

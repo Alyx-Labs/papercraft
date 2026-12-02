@@ -1156,8 +1156,69 @@ mod tests {
             reopened.prefs.toolbar_position,
             papercraft_doc::ToolbarPosition::Right
         );
+        assert!(reopened.prefs.toolbar_position_customized);
+        assert!(reopened.prefs.has_explicit_toolbar_position());
         assert_eq!(reopened.prefs.theme, papercraft_doc::UiTheme::Dark);
         assert!((reopened.prefs.ui_scale - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn toolbar_position_transient_default_does_not_mark_customized_while_explicit_top_does() {
+        let guard = temp_lib_dir("toolbar_position_customized");
+        let dir = guard.0.clone();
+
+        {
+            let mut session = Session::open_library(dir.clone());
+            assert_eq!(
+                session.prefs.toolbar_position,
+                papercraft_doc::ToolbarPosition::Top
+            );
+            assert!(!session.prefs.toolbar_position_customized);
+            assert!(!session.prefs.has_explicit_toolbar_position());
+
+            let res = session
+                .execute(
+                    "theme.set",
+                    &json!({
+                        "toolbar_position": "Left",
+                        "mark_toolbar_position_customized": false,
+                        "persist": false
+                    }),
+                )
+                .unwrap();
+            assert_eq!(res["toolbar_position"], "Left");
+            assert_eq!(res["toolbar_position_customized"], false);
+            assert_eq!(
+                session.prefs.toolbar_position,
+                papercraft_doc::ToolbarPosition::Left
+            );
+            assert!(!session.prefs.toolbar_position_customized);
+        }
+
+        // Unpersisted transient default did not overwrite disk; explicit Top persists & marks customized.
+        {
+            let mut reopened = Session::open_library(dir.clone());
+            assert_eq!(
+                reopened.prefs.toolbar_position,
+                papercraft_doc::ToolbarPosition::Top
+            );
+            assert!(!reopened.prefs.toolbar_position_customized);
+
+            let res = reopened
+                .execute("theme.set", &json!({ "toolbar_position": "Top" }))
+                .unwrap();
+            assert_eq!(res["toolbar_position"], "Top");
+            assert_eq!(res["toolbar_position_customized"], true);
+            assert!(reopened.prefs.has_explicit_toolbar_position());
+        }
+
+        let reopened_explicit = Session::open_library(dir);
+        assert_eq!(
+            reopened_explicit.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Top
+        );
+        assert!(reopened_explicit.prefs.toolbar_position_customized);
+        assert!(reopened_explicit.prefs.has_explicit_toolbar_position());
     }
 
     #[test]

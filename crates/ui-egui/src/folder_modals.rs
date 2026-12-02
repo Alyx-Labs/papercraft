@@ -179,12 +179,18 @@ fn location_row(
         }
         let fg = if selected { t.accent } else { t.text };
         let icon_fg = icon_color.unwrap_or(fg);
-        let x = rect.left() + 8.0 + depth as f32 * 16.0;
+        let step = if rect.width() < 260.0 { 11.0 } else { 16.0 };
+        let max_indent = (rect.width() - 64.0).max(0.0);
+        let x = rect.left() + 8.0 + (depth as f32 * step).min(max_indent);
         let icon_rect = Rect::from_center_size(pos2(x + 7.5, rect.center().y), Vec2::splat(15.0));
         paint_icon(p, icon_rect, icon, icon_fg);
-        let galley = p.layout_no_wrap(label.to_string(), egui::FontId::proportional(12.5), fg);
+        let text_x = x + 22.0;
+        let check_reserve = if selected { 26.0 } else { 10.0 };
+        let max_text_w = (rect.right() - check_reserve - text_x).max(24.0);
+        let galley = crate::library_folders::truncated_galley(ui, label, 12.5, fg, max_text_w);
+        let p = ui.painter();
         p.galley(
-            pos2(x + 22.0, rect.center().y - galley.size().y * 0.5),
+            pos2(text_x, rect.center().y - galley.size().y * 0.5),
             galley,
             fg,
         );
@@ -217,9 +223,14 @@ fn draw_location_list(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().scroll.floating = false;
+            let list_max_h = if crate::context_safe_viewport(ui.ctx()).height() < 450.0 {
+                110.0
+            } else {
+                200.0
+            };
             egui::ScrollArea::vertical()
                 .id_salt(("papercraft_folder_location_list", exclude.is_some()))
-                .max_height(200.0)
+                .max_height(list_max_h)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -320,12 +331,18 @@ fn draw_color_section(
         } else {
             Color32::from_black_alpha(38)
         };
+        let dot_target = if ui.available_width() < 420.0 {
+            28.0
+        } else {
+            22.0
+        };
         for &(name, hex) in FOLDER_COLOR_PRESETS {
             let Some(swatch) = Color::from_hex(hex) else {
                 continue;
             };
             let active = selected.is_some_and(|c| same_rgb(c, swatch));
-            let (dot_rect, dot_resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+            let (dot_rect, dot_resp) =
+                ui.allocate_exact_size(Vec2::splat(dot_target), Sense::click());
             if ui.is_rect_visible(dot_rect) {
                 let p = ui.painter();
                 if active {
@@ -412,43 +429,44 @@ fn draw_color_hex_row(
 ) {
     let current = draft.current_color();
     let [r, g, b, _] = current.to_rgba8();
-    ui.horizontal(|ui| {
-        ui.set_height(28.0);
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::hover());
-        ui.painter()
-            .rect_filled(swatch_rect, 5.0, to_color32(current));
-        ui.painter().rect_stroke(
-            swatch_rect,
-            5.0,
-            Stroke::new(1.0, t.border),
-            StrokeKind::Inside,
-        );
-        crate::theme::studio_row_label(
-            ui,
-            RichText::new("Hex").size(11.5).color(t.text_muted),
-            28.0,
-        );
-        let hex_resp = ui.add_sized(
-            [78.0, 26.0],
-            egui::TextEdit::singleline(&mut draft.hex_draft)
-                .desired_width(74.0)
-                .char_limit(7)
-                .font(egui::TextStyle::Monospace)
-                .margin(Margin::symmetric(6, 2))
-                .align(egui::Align2::LEFT_CENTER),
-        );
-        crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &draft.hex_draft, false, false);
-        if hex_resp.changed()
-            && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
-        {
-            let opaque = parsed.with_alpha(1.0);
-            draft.hsv = opaque.to_hsv();
-            *selected = Some(opaque);
-        }
-        if hex_resp.lost_focus() {
-            draft.hex_draft = draft.current_color().to_hex();
-        }
+    let draw_hex_field =
+        |ui: &mut egui::Ui, draft: &mut FolderColorDraftState, selected: &mut Option<Color>| {
+            let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::hover());
+            ui.painter()
+                .rect_filled(swatch_rect, 5.0, to_color32(current));
+            ui.painter().rect_stroke(
+                swatch_rect,
+                5.0,
+                Stroke::new(1.0, t.border),
+                StrokeKind::Inside,
+            );
+            crate::theme::studio_row_label(
+                ui,
+                RichText::new("Hex").size(11.5).color(t.text_muted),
+                28.0,
+            );
+            let hex_resp = ui.add_sized(
+                [78.0, 26.0],
+                egui::TextEdit::singleline(&mut draft.hex_draft)
+                    .desired_width(74.0)
+                    .char_limit(7)
+                    .font(egui::TextStyle::Monospace)
+                    .margin(Margin::symmetric(6, 2))
+                    .align(egui::Align2::LEFT_CENTER),
+            );
+            crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, &draft.hex_draft, false, false);
+            if hex_resp.changed()
+                && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
+            {
+                let opaque = parsed.with_alpha(1.0);
+                draft.hsv = opaque.to_hsv();
+                *selected = Some(opaque);
+            }
+            if hex_resp.lost_focus() {
+                draft.hex_draft = draft.current_color().to_hex();
+            }
+        };
+    let draw_rgb_and_done = |ui: &mut egui::Ui, draft: &mut FolderColorDraftState| {
         crate::theme::studio_row_label(
             ui,
             RichText::new(format!("{r}, {g}, {b}"))
@@ -467,7 +485,28 @@ fn draw_color_hex_row(
                 draft.custom_open = false;
             }
         });
-    });
+    };
+
+    if ui.available_width() < 310.0 {
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            draw_hex_field(ui, draft, selected);
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            draw_rgb_and_done(ui, draft);
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            draw_hex_field(ui, draft, selected);
+            draw_rgb_and_done(ui, draft);
+        });
+    }
 }
 
 fn draw_validation(
@@ -801,9 +840,18 @@ fn draw_color_preview_card(
                 ui.painter()
                     .rect_filled(badge, CornerRadius::same(9), vis.soft_fill);
                 paint_icon(ui.painter(), badge.shrink(9.0), icon, vis.icon);
+                let middle_w =
+                    (ui.available_width() - if show_color_pill { 84.0 } else { 0.0 }).max(48.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(title).size(14.0).strong().color(t.text));
-                    ui.label(RichText::new(subtitle).size(11.0).color(t.text_muted));
+                    ui.set_width(middle_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(title).size(14.0).strong().color(t.text))
+                            .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(subtitle).size(11.0).color(t.text_muted))
+                            .wrap(),
+                    );
                 });
                 if show_color_pill {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

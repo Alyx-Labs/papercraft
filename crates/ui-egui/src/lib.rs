@@ -580,6 +580,7 @@ pub struct ViewState {
     pub rich_fonts_installed: bool,
     pub last_canvas_rect: Option<egui::Rect>,
     pub last_home_rect: Option<egui::Rect>,
+    pub last_tray_rect: Option<egui::Rect>,
     pub desktop_shortcut_feedback: Option<(bool, String)>,
     pub(crate) last_side_drawer: SideDrawerKind,
     pub safe_insets: SafeAreaInsets,
@@ -780,6 +781,7 @@ impl Default for ViewState {
             rich_fonts_installed: false,
             last_canvas_rect: None,
             last_home_rect: None,
+            last_tray_rect: None,
             desktop_shortcut_feedback: None,
             last_side_drawer: SideDrawerKind::default(),
             safe_insets: SafeAreaInsets::ZERO,
@@ -1024,6 +1026,7 @@ pub struct PlatformImeSession {
 pub type PollTextEditEventsFn = Box<dyn FnMut() -> Vec<PlatformTextEditEvent>>;
 pub type SyncImeSessionFn = Box<dyn FnMut(&PlatformImeSession)>;
 pub type ShowSoftKeyboardFn = Box<dyn FnMut()>;
+pub type SmallestScreenWidthDpFn = Box<dyn Fn() -> u32>;
 
 #[derive(Default)]
 pub struct PlatformHooks {
@@ -1068,6 +1071,8 @@ pub struct PlatformHooks {
     pub sync_ime_session: Option<SyncImeSessionFn>,
     pub show_soft_keyboard: Option<ShowSoftKeyboardFn>,
     pub prefer_touch_layout: bool,
+    pub prefer_compact_phone_layout: bool,
+    pub smallest_screen_width_dp: Option<SmallestScreenWidthDpFn>,
 }
 
 type AutosaveJob = (usize, PathBuf, Arc<Document>);
@@ -1338,6 +1343,8 @@ pub struct PaperCraftApp {
     ime_last_synced: Option<PlatformImeSession>,
     ime_events_injected_this_frame: bool,
     ime_dismissed_this_frame: bool,
+    last_default_toolbar_check_rev: u64,
+    last_compact_phone_observed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1412,7 +1419,7 @@ impl PaperCraftApp {
         if let Some(query) = hooks.connected_pen_devices.as_mut() {
             stylus.set_connected_devices(query());
         }
-        Self {
+        let mut app = Self {
             session,
             stylus,
             view,
@@ -1454,6 +1461,39 @@ impl PaperCraftApp {
             ime_last_synced: None,
             ime_events_injected_this_frame: false,
             ime_dismissed_this_frame: false,
+            last_default_toolbar_check_rev: 0,
+            last_compact_phone_observed: false,
+        };
+        app.apply_platform_default_toolbar_position_if_needed();
+        app.last_default_toolbar_check_rev = app.session.revision;
+        app.last_compact_phone_observed = app.is_compact_phone();
+        app
+    }
+
+    /// True when the host reports a compact smartphone form factor (`smallestScreenWidthDp < 600`).
+    #[must_use]
+    pub(crate) fn is_compact_phone(&self) -> bool {
+        if let Some(query) = self.hooks.smallest_screen_width_dp.as_ref() {
+            let sw = query();
+            if sw > 0 {
+                return sw < 600;
+            }
+        }
+        self.hooks.prefer_compact_phone_layout
+    }
+
+    /// Applies `ToolbarPosition::Left` as the initial platform default on smartphones when the
+    /// user has not yet persisted or chosen an explicit toolbar edge.
+    pub(crate) fn apply_platform_default_toolbar_position_if_needed(&mut self) {
+        if self.is_compact_phone() && !self.session.prefs.has_explicit_toolbar_position() {
+            let _ = self.session.execute(
+                "theme.set",
+                &json!({
+                    "toolbar_position": "Left",
+                    "mark_toolbar_position_customized": false,
+                    "persist": false
+                }),
+            );
         }
     }
 
@@ -3360,7 +3400,19 @@ impl PaperCraftApp {
             .as_ref()
             .map_or(SafeAreaInsets::ZERO, |f| f().sanitized());
         let safe_rect = safe_viewport_rect(self, &ctx);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(SAFE_VIEWPORT_DATA_ID), safe_rect));
+        let prev_safe_h = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(SAFE_VIEWPORT_DATA_ID)))
+            .filter(|r| r.is_positive())
+            .map_or(safe_rect.height(), |r| r.height());
+        let safe_h_changed = (safe_rect.height() - prev_safe_h).abs() > 1.0;
+        let ime_open = self.view.safe_insets.ime_bottom > 0.5;
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique(SAFE_VIEWPORT_DATA_ID), safe_rect);
+            d.insert_temp(
+                egui::Id::unique(SAFE_VIEWPORT_IME_STATE_ID),
+                (ime_open, safe_h_changed),
+            );
+        });
         self.install_rich_fonts_if_needed(&ctx);
         self.sync_ui_scale_before_render(&ctx);
         self.sync_writing_activity(&ctx);
@@ -3407,6 +3459,14 @@ impl PaperCraftApp {
         self.poll_async_file_events_and_drops(&ctx);
         self.poll_web_storage_events(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
+        let compact_phone_now = self.is_compact_phone();
+        if self.session.revision != self.last_default_toolbar_check_rev
+            || (!self.last_compact_phone_observed && compact_phone_now)
+        {
+            self.apply_platform_default_toolbar_position_if_needed();
+            self.last_default_toolbar_check_rev = self.session.revision;
+        }
+        self.last_compact_phone_observed = compact_phone_now;
         self.pump_background_autosave(now_s);
 
         if self.session.tick_live_catch_up(now_ms) {
@@ -3433,6 +3493,7 @@ impl PaperCraftApp {
         let mut editor_tray_rect = None;
         match self.view.motion.screen.rendered {
             AppScreen::Home => {
+                self.view.last_tray_rect = None;
                 home::show(self, ui);
                 tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
                 let home_rect = self
@@ -3475,6 +3536,7 @@ impl PaperCraftApp {
                 let canvas_rect = ui.available_rect_before_wrap();
                 let tray_rect =
                     toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
+                self.view.last_tray_rect = tray_rect;
                 editor_tray_rect = tray_rect;
                 shortcuts_modal::show_trigger_button(self, ui, canvas_rect, tray_rect, &tokens);
                 canvas::show(self, ui);
@@ -4063,12 +4125,15 @@ fn render_importing_pdf_banner(
     name: &str,
     t: &theme::Tokens,
 ) {
+    let max_w = (rect.width() - 24.0).clamp(160.0, 420.0);
     egui::Area::new(egui::Id::unique("papercraft_pdf_importing_banner"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(egui::pos2(rect.center().x, rect.top() + 14.0))
+        .constrain_to(rect.shrink(6.0))
         .interactable(false)
         .show(ctx, |ui| {
+            ui.set_max_width(max_w);
             egui::Frame::NONE
                 .fill(t.panel_bg)
                 .stroke(egui::Stroke::new(1.0, t.accent))
@@ -4078,10 +4143,13 @@ fn render_importing_pdf_banner(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.add(egui::Spinner::new().size(14.0).color(t.accent));
-                        ui.label(
-                            egui::RichText::new(format!("Importing \"{name}\"..."))
-                                .size(12.5)
-                                .color(t.text),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Importing \"{name}\"..."))
+                                    .size(12.5)
+                                    .color(t.text),
+                            )
+                            .truncate(),
                         );
                     });
                 });
@@ -4858,6 +4926,7 @@ pub(crate) fn open_profile_sync_drawer(app: &mut PaperCraftApp) {
 }
 
 const SAFE_VIEWPORT_DATA_ID: &str = "papercraft_safe_viewport_rect";
+const SAFE_VIEWPORT_IME_STATE_ID: &str = "papercraft_safe_viewport_ime_state";
 
 /// Returns the viewport content rectangle inset by any host safe-area / cutout / IME bounds.
 pub(crate) fn safe_viewport_rect(app: &PaperCraftApp, ctx: &egui::Context) -> egui::Rect {
@@ -4894,6 +4963,24 @@ pub(crate) fn record_text_edit_snapshot(
     is_multiline: bool,
     is_password: bool,
 ) {
+    if response.has_focus() {
+        let (ime_open, safe_h_changed, safe_opt) = ctx.data(|d| {
+            let (ime, sh) = d
+                .get_temp::<(bool, bool)>(egui::Id::unique(SAFE_VIEWPORT_IME_STATE_ID))
+                .unwrap_or((false, false));
+            let safe = d
+                .get_temp::<egui::Rect>(egui::Id::unique(SAFE_VIEWPORT_DATA_ID))
+                .filter(|r| r.is_positive());
+            (ime, sh, safe)
+        });
+        let safe_rect = safe_opt.unwrap_or_else(|| ctx.content_rect());
+        let clipped_bottom = response.rect.bottom() > safe_rect.bottom() - 12.0;
+        if safe_h_changed
+            || (ime_open && (response.gained_focus() || (response.changed() && clipped_bottom)))
+        {
+            response.scroll_to_me(Some(egui::Align::Center));
+        }
+    }
     let entry = FrameTextEditSnapshot {
         id: response.id,
         text: text.to_owned(),
@@ -5299,6 +5386,8 @@ pub(crate) fn responsive_side_panel_width_in(
     let dual_active = peer_open || taken_by_peer > 0.5;
     let min_center = if dual_active {
         (total_w * 0.30).clamp(80.0, 184.0).min(total_w * 0.5)
+    } else if total_w < 460.0 {
+        16.0_f32.min(total_w * 0.2)
     } else {
         (total_w * 0.35).clamp(80.0, 184.0).min(total_w * 0.5)
     };
@@ -8151,5 +8240,562 @@ mod tests {
         step_frame(&mut app);
 
         assert_eq!(app.view.text_draft, "Hello\nWorld");
+    }
+
+    #[test]
+    fn compact_phone_defaults_toolbar_to_left_without_overriding_tablets_desktop_or_user_choice() {
+        use papercraft_doc::ToolbarPosition;
+
+        let step_ui = |app: &mut PaperCraftApp, ctx: &egui::Context, size: egui::Vec2, t: f64| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(t),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            app.raw_input_hook(ctx, &mut raw);
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        };
+
+        // Desktop keeps ToolbarPosition::Top by default.
+        let mut desktop_session = Session::default();
+        desktop_session.dismiss_welcome_banner();
+        let desktop_app = PaperCraftApp::new(desktop_session, PlatformHooks::default());
+        assert_eq!(
+            desktop_app.session.prefs.toolbar_position,
+            ToolbarPosition::Top
+        );
+        assert!(!desktop_app.session.prefs.has_explicit_toolbar_position());
+
+        // Tablet (smallestScreenWidthDp >= 600) also keeps ToolbarPosition::Top by default.
+        let mut tablet_session = Session::default();
+        tablet_session.dismiss_welcome_banner();
+        let tablet_app = PaperCraftApp::new(
+            tablet_session,
+            PlatformHooks {
+                prefer_touch_layout: true,
+                smallest_screen_width_dp: Some(Box::new(|| 600)),
+                ..PlatformHooks::default()
+            },
+        );
+        assert_eq!(
+            tablet_app.session.prefs.toolbar_position,
+            ToolbarPosition::Top
+        );
+        assert!(!tablet_app.session.prefs.has_explicit_toolbar_position());
+
+        // Compact phone flag fallback (when dp query isn't provided) defaults to Left transiently.
+        let mut flag_session = Session::default();
+        flag_session.dismiss_welcome_banner();
+        let flag_app = PaperCraftApp::new(
+            flag_session,
+            PlatformHooks {
+                prefer_touch_layout: true,
+                prefer_compact_phone_layout: true,
+                ..PlatformHooks::default()
+            },
+        );
+        assert_eq!(
+            flag_app.session.prefs.toolbar_position,
+            ToolbarPosition::Left
+        );
+        assert!(!flag_app.session.prefs.toolbar_position_customized);
+
+        // Smartphone (smallestScreenWidthDp < 600) starts with Left transiently without locking it.
+        let phone_hooks = || PlatformHooks {
+            prefer_touch_layout: true,
+            prefer_compact_phone_layout: true,
+            smallest_screen_width_dp: Some(Box::new(|| 360)),
+            ..PlatformHooks::default()
+        };
+        let mut phone_session = Session::default();
+        phone_session.dismiss_welcome_banner();
+        let mut phone_app = PaperCraftApp::new(phone_session, phone_hooks());
+        let _ = phone_app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        assert_eq!(
+            phone_app.session.prefs.toolbar_position,
+            ToolbarPosition::Left
+        );
+        assert!(!phone_app.session.prefs.toolbar_position_customized);
+
+        // User remains free to switch toolbar position, which marks it customized and persists across frames & reopen.
+        let ctx = egui::Context::default();
+        let mut time_s = 0.02;
+        for (pos_str, expected_pos) in [
+            ("Top", ToolbarPosition::Top),
+            ("Bottom", ToolbarPosition::Bottom),
+            ("Right", ToolbarPosition::Right),
+        ] {
+            phone_app
+                .session
+                .execute("theme.set", &json!({ "toolbar_position": pos_str }))
+                .expect("theme.set should accept user toolbar position");
+            assert_eq!(phone_app.session.prefs.toolbar_position, expected_pos);
+            assert!(phone_app.session.prefs.toolbar_position_customized);
+            assert!(phone_app.session.prefs.has_explicit_toolbar_position());
+
+            for size in [egui::vec2(390.0, 844.0), egui::vec2(844.0, 390.0)] {
+                step_ui(&mut phone_app, &ctx, size, time_s);
+                time_s += 0.03;
+                assert_eq!(
+                    phone_app.session.prefs.toolbar_position, expected_pos,
+                    "user toolbar position must not revert to Left across phone rotations"
+                );
+            }
+        }
+
+        // Reopening a new PaperCraftApp on a smartphone preserves the saved custom position,
+        // including an explicit user choice of Top.
+        let saved_prefs = phone_app.session.prefs.clone();
+        let mut reopened_session = Session::default();
+        reopened_session.dismiss_welcome_banner();
+        reopened_session.prefs = saved_prefs;
+        let mut reopened_app = PaperCraftApp::new(reopened_session, phone_hooks());
+        step_ui(
+            &mut reopened_app,
+            &ctx,
+            egui::vec2(360.0, 800.0),
+            time_s + 0.05,
+        );
+        assert_eq!(
+            reopened_app.session.prefs.toolbar_position,
+            ToolbarPosition::Right
+        );
+        assert!(reopened_app.session.prefs.toolbar_position_customized);
+        assert!(reopened_app.session.prefs.has_explicit_toolbar_position());
+
+        let _ = reopened_app
+            .session
+            .execute("theme.set", &json!({ "toolbar_position": "Top" }));
+        let top_prefs = reopened_app.session.prefs.clone();
+        let mut reopened_top_session = Session::default();
+        reopened_top_session.dismiss_welcome_banner();
+        reopened_top_session.prefs = top_prefs;
+        let reopened_top_app = PaperCraftApp::new(reopened_top_session, phone_hooks());
+        assert_eq!(
+            reopened_top_app.session.prefs.toolbar_position,
+            ToolbarPosition::Top
+        );
+        assert!(reopened_top_app.session.prefs.toolbar_position_customized);
+        assert!(
+            reopened_top_app
+                .session
+                .prefs
+                .has_explicit_toolbar_position()
+        );
+    }
+
+    const PHONE_PORTRAIT_INSETS: SafeAreaInsets = SafeAreaInsets {
+        top: 24.0,
+        bottom: 18.0,
+        left: 0.0,
+        right: 0.0,
+        ime_bottom: 0.0,
+    };
+
+    const PHONE_LANDSCAPE_INSETS: SafeAreaInsets = SafeAreaInsets {
+        top: 0.0,
+        bottom: 16.0,
+        left: 28.0,
+        right: 28.0,
+        ime_bottom: 0.0,
+    };
+
+    const PHONE_PORTRAIT_IME_INSETS: SafeAreaInsets = SafeAreaInsets {
+        top: 24.0,
+        bottom: 280.0,
+        left: 0.0,
+        right: 0.0,
+        ime_bottom: 280.0,
+    };
+
+    const PHONE_LANDSCAPE_IME_INSETS: SafeAreaInsets = SafeAreaInsets {
+        top: 0.0,
+        bottom: 180.0,
+        left: 28.0,
+        right: 28.0,
+        ime_bottom: 180.0,
+    };
+
+    fn visit_phone_shape_texts(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        texts: &mut Vec<(String, egui::Rect)>,
+        unaligned: &mut Vec<String>,
+    ) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let txt = t.galley.text();
+                let bounds = egui::Rect::from_min_size(t.pos, t.galley.size());
+                if txt.contains("Unaligned") && clip.intersects(bounds) {
+                    unaligned.push(txt.to_string());
+                }
+                texts.push((txt.to_string(), bounds));
+            }
+            egui::Shape::Vec(items) => {
+                for item in items {
+                    visit_phone_shape_texts(item, clip, texts, unaligned);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_phone_shape_texts_and_unaligned(
+        shapes: &[egui::epaint::ClippedShape],
+    ) -> (Vec<(String, egui::Rect)>, Vec<String>) {
+        let mut texts = Vec::new();
+        let mut unaligned = Vec::new();
+        for c in shapes {
+            visit_phone_shape_texts(&c.shape, c.clip_rect, &mut texts, &mut unaligned);
+        }
+        (texts, unaligned)
+    }
+
+    fn make_compact_phone_app(insets: SafeAreaInsets) -> PaperCraftApp {
+        let mut session = Session::default();
+        session.dismiss_welcome_banner();
+        let hooks = PlatformHooks {
+            prefer_touch_layout: true,
+            prefer_compact_phone_layout: true,
+            smallest_screen_width_dp: Some(Box::new(|| 360)),
+            safe_insets: Some(Box::new(move || insets)),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        app
+    }
+
+    fn run_phone_step(
+        app: &mut PaperCraftApp,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        time_s: f64,
+        label: &str,
+    ) -> (egui::Rect, Vec<(String, egui::Rect)>) {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(time_s),
+            predicted_dt: 0.016,
+            ..Default::default()
+        };
+        app.raw_input_hook(ctx, &mut raw);
+        let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+        let (texts, unaligned) = collect_phone_shape_texts_and_unaligned(&out.shapes);
+        out.drop_without_applying_deltas();
+        assert!(
+            unaligned.is_empty(),
+            "found Unaligned warnings on {label} at {size:?}: {unaligned:?}"
+        );
+        (safe_viewport_rect(app, ctx), texts)
+    }
+
+    #[test]
+    fn smartphone_editor_portrait_landscape_and_ime_render_cleanly() {
+        for (size, insets, label) in [
+            (
+                egui::vec2(360.0, 800.0),
+                PHONE_PORTRAIT_INSETS,
+                "portrait-360",
+            ),
+            (
+                egui::vec2(390.0, 844.0),
+                PHONE_PORTRAIT_INSETS,
+                "portrait-390",
+            ),
+            (
+                egui::vec2(412.0, 915.0),
+                PHONE_PORTRAIT_INSETS,
+                "portrait-412",
+            ),
+            (
+                egui::vec2(800.0, 360.0),
+                PHONE_LANDSCAPE_INSETS,
+                "landscape-800",
+            ),
+            (
+                egui::vec2(844.0, 390.0),
+                PHONE_LANDSCAPE_INSETS,
+                "landscape-844",
+            ),
+            (
+                egui::vec2(360.0, 800.0),
+                PHONE_PORTRAIT_IME_INSETS,
+                "portrait-ime",
+            ),
+            (
+                egui::vec2(800.0, 360.0),
+                PHONE_LANDSCAPE_IME_INSETS,
+                "landscape-ime",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = make_compact_phone_app(insets);
+            open_notebook_in_editor(&mut app, 0);
+            app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+            let mut t = 0.02;
+
+            // Default Left toolbar + Top toolbar.
+            for toolbar_pos in ["Left", "Top"] {
+                let _ = app
+                    .session
+                    .execute("theme.set", &json!({ "toolbar_position": toolbar_pos }));
+                app.view.pages_sidebar_open = false;
+                app.view.inspector_open = false;
+                let (safe, _) = run_phone_step(
+                    &mut app,
+                    &ctx,
+                    size,
+                    t,
+                    &format!("editor-{label}-{toolbar_pos}"),
+                );
+                t += 0.03;
+                let canvas = app.view.last_canvas_rect.unwrap_or(egui::Rect::NOTHING);
+                assert!(
+                    canvas.is_positive(),
+                    "canvas should stay positive in {label} ({toolbar_pos}): {canvas:?}"
+                );
+                assert!(canvas.left() >= safe.left() - 1.0);
+                assert!(canvas.right() <= safe.right() + 1.0);
+                assert!(canvas.top() >= safe.top() - 1.0);
+                assert!(canvas.bottom() <= safe.bottom() + 1.0);
+            }
+
+            // Pages drawer open on Left toolbar.
+            let _ = app
+                .session
+                .execute("theme.set", &json!({ "toolbar_position": "Left" }));
+            app.view.pages_sidebar_open = true;
+            app.view.inspector_open = false;
+            let _ = run_phone_step(&mut app, &ctx, size, t, &format!("editor-pages-{label}"));
+            t += 0.03;
+
+            // Settings drawer tabs (Pen, Appearance, System).
+            app.view.pages_sidebar_open = false;
+            app.view.inspector_open = true;
+            for tab in [
+                SettingsTab::Pen,
+                SettingsTab::Appearance,
+                SettingsTab::System,
+            ] {
+                app.view.settings_tab = tab;
+                let _ = run_phone_step(
+                    &mut app,
+                    &ctx,
+                    size,
+                    t,
+                    &format!("editor-settings-{tab:?}-{label}"),
+                );
+                t += 0.03;
+            }
+            app.view.inspector_open = false;
+
+            // Active editor popovers (Color Picker, Smoothing, Snap, Elements).
+            let anchor = egui::Rect::from_min_size(egui::pos2(60.0, 96.0), egui::vec2(28.0, 28.0));
+            app.view.color_picker.open_palettes(
+                papercraft_doc::PenKind::FountainPen,
+                papercraft_color::Color::BLACK,
+                anchor,
+            );
+            let _ = run_phone_step(&mut app, &ctx, size, t, &format!("popover-color-{label}"));
+            t += 0.03;
+            app.view.color_picker.close();
+
+            app.view.smoothing_popover_open = true;
+            let _ = run_phone_step(
+                &mut app,
+                &ctx,
+                size,
+                t,
+                &format!("popover-smoothing-{label}"),
+            );
+            t += 0.03;
+            app.view.smoothing_popover_open = false;
+
+            app.view.snap_popover_open = true;
+            let _ = run_phone_step(&mut app, &ctx, size, t, &format!("popover-snap-{label}"));
+            t += 0.03;
+            app.view.snap_popover_open = false;
+
+            app.view.elements_popover_open = true;
+            let _ = run_phone_step(
+                &mut app,
+                &ctx,
+                size,
+                t,
+                &format!("popover-elements-{label}"),
+            );
+            t += 0.03;
+            app.view.elements_popover_open = false;
+
+            // Text editing with IME open stays cleanly rendered and within safe rect.
+            if insets.ime_bottom > 0.5 {
+                app.view.text_editing = true;
+                app.view.text_insert_position = [60.0, 110.0];
+                app.view.text_draft = "Smartphone IME note".to_string();
+                let (safe, _) =
+                    run_phone_step(&mut app, &ctx, size, t, &format!("editor-text-ime-{label}"));
+                let canvas = app.view.last_canvas_rect.unwrap_or(egui::Rect::NOTHING);
+                assert!(canvas.bottom() <= safe.bottom() + 1.0);
+                app.view.text_editing = false;
+            }
+        }
+    }
+
+    #[test]
+    fn smartphone_home_library_portrait_landscape_and_ime_render_cleanly() {
+        for (size, insets, label) in [
+            (
+                egui::vec2(360.0, 800.0),
+                PHONE_PORTRAIT_INSETS,
+                "home-portrait-360",
+            ),
+            (
+                egui::vec2(390.0, 844.0),
+                PHONE_PORTRAIT_INSETS,
+                "home-portrait-390",
+            ),
+            (
+                egui::vec2(800.0, 360.0),
+                PHONE_LANDSCAPE_INSETS,
+                "home-landscape-800",
+            ),
+            (
+                egui::vec2(360.0, 800.0),
+                PHONE_PORTRAIT_IME_INSETS,
+                "home-portrait-ime",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = make_compact_phone_app(insets);
+            app.view.screen = AppScreen::Home;
+            app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Home);
+            let mut t = 0.02;
+
+            for mode in [
+                papercraft_doc::LibraryViewMode::Grid,
+                papercraft_doc::LibraryViewMode::List,
+            ] {
+                app.session.prefs.library_view_mode = mode;
+                app.view.inspector_open = false;
+                app.view.library_search = if insets.ime_bottom > 0.5 {
+                    "Welcome".to_string()
+                } else {
+                    String::new()
+                };
+                let (safe, _) =
+                    run_phone_step(&mut app, &ctx, size, t, &format!("{label}-{mode:?}"));
+                t += 0.03;
+                let home = app.view.last_home_rect.unwrap_or(egui::Rect::NOTHING);
+                assert!(
+                    home.is_positive(),
+                    "home rect should be positive for {label} ({mode:?})"
+                );
+                assert!(home.left() >= safe.left() - 1.0);
+                assert!(home.right() <= safe.right() + 1.0);
+                assert!(home.top() >= safe.top() - 1.0);
+                assert!(home.bottom() <= safe.bottom() + 1.0);
+            }
+
+            // Profile drawer across all 4 sections.
+            app.view.inspector_open = true;
+            for section in [
+                account_modal::ProfileSection::Accounts,
+                account_modal::ProfileSection::Sync,
+                account_modal::ProfileSection::Appearance,
+                account_modal::ProfileSection::System,
+            ] {
+                app.view.account.profile_section = section;
+                let _ = run_phone_step(
+                    &mut app,
+                    &ctx,
+                    size,
+                    t,
+                    &format!("{label}-profile-{section:?}"),
+                );
+                t += 0.03;
+            }
+        }
+    }
+
+    #[test]
+    fn smartphone_modals_portrait_landscape_and_ime_fit_safe_bounds() {
+        let modals: &[(modal::ActiveModal, usize)] = &[
+            (modal::ActiveModal::NewNotebook, 0),
+            (modal::ActiveModal::NewNotebook, 1),
+            (modal::ActiveModal::NewNotebook, 2),
+            (modal::ActiveModal::NotebookSettings, 0),
+            (modal::ActiveModal::Export, 0),
+            (modal::ActiveModal::NewFolder, 0),
+            (modal::ActiveModal::AccountSync, 0),
+            (modal::ActiveModal::KeyboardShortcuts, 0),
+            (modal::ActiveModal::WelcomeBanner, 0),
+            (modal::ActiveModal::InfiniteTheme, 0),
+            (modal::ActiveModal::SaveSticker, 0),
+        ];
+        for (size, insets, label) in [
+            (
+                egui::vec2(360.0, 800.0),
+                PHONE_PORTRAIT_INSETS,
+                "modal-portrait",
+            ),
+            (
+                egui::vec2(800.0, 360.0),
+                PHONE_LANDSCAPE_INSETS,
+                "modal-landscape",
+            ),
+            (
+                egui::vec2(360.0, 800.0),
+                PHONE_PORTRAIT_IME_INSETS,
+                "modal-portrait-ime",
+            ),
+        ] {
+            for &(active_modal, step) in modals {
+                let ctx = egui::Context::default();
+                let mut app = make_compact_phone_app(insets);
+                open_notebook_in_editor(&mut app, 0);
+                app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+                modal::open(&mut app, active_modal);
+                match active_modal {
+                    modal::ActiveModal::NewNotebook => app.view.new_notebook_step = step,
+                    modal::ActiveModal::NotebookSettings => app.view.notebook_settings_step = step,
+                    _ => {}
+                }
+                let mut safe = egui::Rect::NOTHING;
+                let mut last_texts = Vec::new();
+                for frame in 0..4 {
+                    let (s, texts) = run_phone_step(
+                        &mut app,
+                        &ctx,
+                        size,
+                        0.02 + f64::from(frame) * 0.04,
+                        &format!("{label}-{active_modal:?}-step{step}-f{frame}"),
+                    );
+                    safe = s;
+                    last_texts = texts;
+                }
+                assert!(!last_texts.is_empty());
+                if let Some(m_rect) = ctx.data(|d| {
+                    d.get_temp::<egui::Rect>(egui::Id::unique((
+                        "papercraft_test_modal_rect",
+                        active_modal.id_tag(),
+                    )))
+                }) {
+                    assert!(
+                        m_rect.left() >= safe.left() - 2.0
+                            && m_rect.right() <= safe.right() + 2.0
+                            && m_rect.top() >= safe.top() - 2.0
+                            && m_rect.bottom() <= safe.bottom() + 2.0,
+                        "{active_modal:?} (step {step}) at {label} overflowed safe rect {safe:?}: modal={m_rect:?}"
+                    );
+                }
+            }
+        }
     }
 }

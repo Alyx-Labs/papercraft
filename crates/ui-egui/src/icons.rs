@@ -1333,14 +1333,8 @@ fn paint_switch_segment_content(
                 );
                 p.galley_with_override_text_color(text_pos, g.clone(), fg);
             } else {
-                let start_x = seg_rect.left() + 3.0;
-                let icon_rect = Rect::from_center_size(
-                    pos2(start_x + icon_dim * 0.5, cy),
-                    Vec2::splat(icon_dim),
-                );
+                let icon_rect = Rect::from_center_size(seg_rect.center(), Vec2::splat(icon_dim));
                 paint_icon(&p, icon_rect, icon, fg);
-                let text_pos = pos2(start_x + icon_dim + gap, cy - g.size().y * 0.5);
-                p.galley_with_override_text_color(text_pos, g.clone(), fg);
             }
         }
         (Some(icon), None) => {
@@ -1862,7 +1856,7 @@ pub fn toggle_switch_row_enabled(
     let gap = 8.0_f32;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let label_w = (ui.available_width() - switch_w - gap).max(80.0);
+        let label_w = (ui.available_width() - switch_w - gap).max(24.0);
         let label_color = if interactive { t.text } else { t.text_muted };
         let label_sense = if interactive {
             Sense::click()
