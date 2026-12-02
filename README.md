@@ -43,6 +43,14 @@
   <a href="#security">Security</a>
 </p>
 
+<p align="center">
+  <a href="https://idmo.app/p/paper-craft" title="PaperCraft on idmo.app"><img src="https://idmo.app/badge/paper-craft" alt="PaperCraft on idmo.app" height="54"></a>
+  &nbsp;
+  <a href="https://alternativeto.net/software/paper-craft/about/" title="PaperCraft on AlternativeTo"><img src="https://alternativeto.net/static/badges/badge-compact-color.svg" alt="Listed on AlternativeTo" height="54"></a>
+  <br>
+  <sub>Listed on <a href="https://idmo.app/p/paper-craft">idmo.app</a> and <a href="https://alternativeto.net/software/paper-craft/about/">AlternativeTo</a> — stars, follows, and reviews help others discover PaperCraft.</sub>
+</p>
+
 > [!IMPORTANT]
 > **Initial Alpha — Concept Validation & Community Release**
 >
