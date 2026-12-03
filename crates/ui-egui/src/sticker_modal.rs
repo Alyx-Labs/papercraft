@@ -535,12 +535,18 @@ mod tests {
             );
         }
         assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
-        assert!(crate::motion::is_reject_shaking(&ctx, save_sticker_cta_id()));
+        assert!(crate::motion::is_reject_shaking(
+            &ctx,
+            save_sticker_cta_id()
+        ));
 
         for _ in 0..16 {
             t += 0.04;
             let _ = run_modal_frame(&ctx, &mut app, t, Vec::new());
         }
-        assert!(!crate::motion::is_reject_shaking(&ctx, save_sticker_cta_id()));
+        assert!(!crate::motion::is_reject_shaking(
+            &ctx,
+            save_sticker_cta_id()
+        ));
     }
 }

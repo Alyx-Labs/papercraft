@@ -1882,8 +1882,7 @@ fn paint_add_swatch_cell(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
             crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
         let center = rect.center() + Vec2::new(shake_x, 0.0);
         let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
-        let base_fill =
-            crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hov_t);
+        let base_fill = crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hov_t);
         let base_stroke = crate::motion::lerp_color(t.border, t.text_muted, hov_t);
         let base_icon = crate::motion::lerp_color(t.text_muted, t.text, hov_t);
         let (fill, stroke_c, icon_c) =
@@ -2802,76 +2801,55 @@ mod tests {
         }
         assert_eq!(app.session.prefs.palette_presets.len(), MAX_PALETTE_PRESETS);
 
-        app.view.color_picker.mode = ColorPopoverMode::Palettes;
+        crate::open_notebook_in_editor(&mut app, 0);
+        let anchor = Rect::from_min_size(pos2(500.0, 12.0), Vec2::splat(24.0));
+        let ink = app.session.active_pen().color;
+        app.view
+            .color_picker
+            .open_palettes(PenKind::FountainPen, ink, anchor);
         let ctx = egui::Context::default();
-        let t = Tokens::light();
-
-        let run_palettes = |ctx: &egui::Context,
-                            app: &mut PaperCraftApp,
-                            events: Vec<egui::Event>,
-                            time: f64| {
-            let out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(360.0, 520.0))),
-                    time: Some(time),
-                    predicted_dt: 0.03,
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::Window::new("pal_limit_test").show(ui.ctx(), |ui| {
-                        render_palettes_mode(app, ui, PaletteTarget::Ink, &t);
-                    });
-                },
-            );
-            let shapes = out.shapes.clone();
-            out.drop_without_applying_deltas();
-            shapes
-        };
-
-        let find_new_pal_rect = |shapes: &[egui::epaint::ClippedShape]| -> Option<Rect> {
-            for cs in shapes {
-                if let egui::Shape::Text(text) = &cs.shape
-                    && text.galley.text() == "New Palette"
-                {
-                    return Some(text.galley.rect.translate(text.pos.to_vec2()));
-                }
-            }
-            None
-        };
-
-        let shapes = run_palettes(&ctx, &mut app, Vec::new(), 0.05);
-        let new_rect_0 = find_new_pal_rect(&shapes).expect("New Palette button");
-        let click_pos = new_rect_0.center();
-        for pressed in [true, false] {
-            let _ = run_palettes(
-                &ctx,
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(click_pos),
-                    egui::Event::PointerButton {
-                        pos: click_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-                if pressed { 0.08 } else { 0.11 },
-            );
+        let mut time = 0.0_f64;
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            time += 0.05;
+            shapes = step_popover_frame(&ctx, &mut app, time, Vec::new());
         }
+        let new_btn_0 =
+            find_picker_text_center(&shapes, "New Palette").expect("New Palette button");
+        let _ = click_popover_point(&ctx, &mut app, &mut time, new_btn_0);
         assert_eq!(app.session.prefs.palette_presets.len(), MAX_PALETTE_PRESETS);
-        let shapes_shake = run_palettes(&ctx, &mut app, Vec::new(), 0.14);
-        let new_rect_shake = find_new_pal_rect(&shapes_shake).expect("shaking New Palette");
+        assert!(matches!(
+            app.view.color_picker.mode,
+            ColorPopoverMode::Palettes
+        ));
+        time += 0.03;
+        let shapes_shake = step_popover_frame(&ctx, &mut app, time, Vec::new());
+        let new_btn_shake =
+            find_picker_text_center(&shapes_shake, "New Palette").expect("shaking New Palette");
         assert!(
-            (new_rect_shake.center().x - new_rect_0.center().x).abs() > 0.25,
+            (new_btn_shake.x - new_btn_0.x).abs() > 0.25,
             "expected New Palette label to shake horizontally: before={} after={}",
-            new_rect_0.center().x,
-            new_rect_shake.center().x
+            new_btn_0.x,
+            new_btn_shake.x
         );
+        for _ in 0..16 {
+            time += 0.04;
+            shapes = step_popover_frame(&ctx, &mut app, time, Vec::new());
+        }
+        let new_btn_settled =
+            find_picker_text_center(&shapes, "New Palette").expect("settled New Palette");
+        assert!((new_btn_settled.x - new_btn_0.x).abs() < 0.05);
 
         // Duplicate palette rename is rejected without losing the existing palette name.
         let edit_id = app.session.prefs.palette_presets.last().unwrap().id.clone();
-        let orig_name = app.session.prefs.palette_presets.last().unwrap().name.clone();
+        let orig_name = app
+            .session
+            .prefs
+            .palette_presets
+            .last()
+            .unwrap()
+            .name
+            .clone();
         app.view.color_picker.mode = ColorPopoverMode::PaletteEditor {
             preset_id: edit_id.clone(),
             selected_slot: 0,

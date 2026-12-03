@@ -1434,13 +1434,10 @@ mod tests {
     fn duplicate_new_and_rename_folder_clicks_keep_modal_open_and_shake_cta() {
         let mut app = PaperCraftApp::default();
         app.session
-            .execute("notebook.setFolder", &json!({ "folder": "Math" }))
+            .execute("library.folder.create", &json!({ "path": "Math" }))
             .unwrap();
         app.session
-            .execute("notebook.create", &json!({ "title": "Second" }))
-            .unwrap();
-        app.session
-            .execute("notebook.setFolder", &json!({ "folder": "Science" }))
+            .execute("library.folder.create", &json!({ "path": "Science" }))
             .unwrap();
 
         let ctx = egui::Context::default();
@@ -1453,7 +1450,10 @@ mod tests {
                                    time: f64| {
             let mut close = false;
             let raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(640.0, 520.0))),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(640.0, 520.0),
+                )),
                 time: Some(time),
                 predicted_dt: 0.03,
                 events,
@@ -1492,7 +1492,17 @@ mod tests {
 
         open_new_folder(&mut app, "", None);
         app.view.folder_dialog_name = "math".to_string();
-        let (_, shapes) = render_folder_modal(&ctx, &mut app, false, Vec::new(), 0.05);
+        let mut shapes = Vec::new();
+        for frame in 0..4 {
+            shapes = render_folder_modal(
+                &ctx,
+                &mut app,
+                false,
+                Vec::new(),
+                0.02 + f64::from(frame) * 0.01,
+            )
+            .1;
+        }
         let create_pos = find_btn_center(&shapes, "Create Folder").expect("Create Folder CTA");
         let _ = render_folder_modal(
             &ctx,
@@ -1526,7 +1536,17 @@ mod tests {
 
         open_rename_folder(&mut app, "Science");
         app.view.folder_dialog_name = "MATH".to_string();
-        let (_, shapes_r) = render_folder_modal(&ctx, &mut app, true, Vec::new(), 0.55);
+        let mut shapes_r = Vec::new();
+        for frame in 0..4 {
+            shapes_r = render_folder_modal(
+                &ctx,
+                &mut app,
+                true,
+                Vec::new(),
+                0.5 + f64::from(frame) * 0.01,
+            )
+            .1;
+        }
         let save_pos = find_btn_center(&shapes_r, "Save").expect("Save CTA");
         let _ = render_folder_modal(
             &ctx,
@@ -1556,6 +1576,9 @@ mod tests {
             0.61,
         );
         assert!(!closed_r);
-        assert!(crate::motion::is_reject_shaking(&ctx, rename_folder_cta_id()));
+        assert!(crate::motion::is_reject_shaking(
+            &ctx,
+            rename_folder_cta_id()
+        ));
     }
 }

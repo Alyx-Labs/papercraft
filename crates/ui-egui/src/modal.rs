@@ -1565,9 +1565,7 @@ fn modal_pill_action_button(
     } else {
         t.text
     };
-    let mut rich = egui::RichText::new(spec.label)
-        .size(12.0)
-        .color(text_color);
+    let mut rich = egui::RichText::new(spec.label).size(12.0).color(text_color);
     if spec.primary {
         rich = rich.strong();
     }
@@ -2059,7 +2057,11 @@ pub(crate) fn step_action_button_rejectable(
     });
     let hovered = spec.enabled && resp.hovered();
     let base_fill = if hovered {
-        if spec.primary { t.accent_hover } else { t.field_bg }
+        if spec.primary {
+            t.accent_hover
+        } else {
+            t.field_bg
+        }
     } else {
         fill
     };

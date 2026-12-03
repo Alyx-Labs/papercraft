@@ -6914,11 +6914,7 @@ pub(crate) fn fixed_secondary_button_rejectable(
         ui.allocate_exact_size(size, sense)
     };
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            enabled || allow_reject_click,
-            label,
-        )
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled || allow_reject_click, label)
     });
     let hov_t = crate::motion::hover_factor(
         ui.ctx(),

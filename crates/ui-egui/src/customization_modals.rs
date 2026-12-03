@@ -1439,8 +1439,11 @@ fn draw_notebook_organization_section(
                                             && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                         let pressed_escape = edit_resp.has_focus()
                                             && ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                        let inline_save_id =
-                                            ui.make_persistent_id((id_prefix, "tag_inline_save", idx));
+                                        let inline_save_id = ui.make_persistent_id((
+                                            id_prefix,
+                                            "tag_inline_save",
+                                            idx,
+                                        ));
                                         let rename_ok =
                                             can_commit_inline_tag_edit(tags, idx, tag_edit_draft);
                                         let save_tip = if rename_ok {
@@ -4182,7 +4185,7 @@ mod tests {
         let mut tags = vec!["draft".to_string(), "notes".to_string()];
         assert!(!try_commit_tag_input_tokens("DRAFT", &mut tags));
         assert_eq!(tags, vec!["draft", "notes"]);
-        assert!(!try_commit_tag_input_tokens("   !!!  ", &mut tags));
+        assert!(!try_commit_tag_input_tokens("  , ;  ", &mut tags));
         assert!(try_commit_tag_input_tokens("final", &mut tags));
         assert_eq!(tags, vec!["draft", "notes", "final"]);
 
