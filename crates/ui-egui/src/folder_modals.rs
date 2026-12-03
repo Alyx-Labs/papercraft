@@ -1475,12 +1475,19 @@ mod tests {
             (close, shapes)
         };
 
-        let find_btn_center = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
-            let mut rects = Vec::new();
-            for cs in shapes {
-                collect_text_rects(&cs.shape, needle, &mut rects);
+        fn collect_btn_center(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == needle => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| collect_btn_center(s, needle)),
+                _ => None,
             }
-            rects.into_iter().next().map(|r| r.center())
+        }
+        let find_btn_center = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
+            shapes
+                .iter()
+                .find_map(|cs| collect_btn_center(&cs.shape, needle))
         };
 
         open_new_folder(&mut app, "", None);

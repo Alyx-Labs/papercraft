@@ -4240,10 +4240,14 @@ mod tests {
 
         assert_eq!(app.view.notebook_tags_draft, vec!["draft"]);
         assert_eq!(app.view.notebook_tag_input_draft, "DRAFT");
-        let add_tag_id = egui::Id::NULL
-            .with("ns_org")
-            .with("tag_add_btn");
-        // Check via any persistent id OR re-verify id salt: `tag_add_btn` uses `(id_prefix, "tag_add_btn")` with UI parent id, so step a frame cleanly!
-        let _ = add_tag_id;
+        let shake_shapes = run_page_setup_modal_frame(&ctx, &mut app, Vec::new(), 0.32);
+        let add_pos_shaking =
+            find_modal_label_center(&shake_shapes, "Add Tag").expect("shaking Add Tag button");
+        assert!(
+            (add_pos_shaking.x - add_pos.x).abs() > 0.25,
+            "expected Add Tag button to shake horizontally: before={} after={}",
+            add_pos.x,
+            add_pos_shaking.x
+        );
     }
 }
