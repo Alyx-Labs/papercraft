@@ -5983,10 +5983,19 @@ fn cmd_palette_save_preset(
             .iter()
             .position(|x| x.id == req)
     {
-        let existing = &mut session.prefs.palette_presets[pos];
-        if existing.built_in {
+        if session.prefs.palette_presets[pos].built_in {
             return Err(invalid(id, "built-in default color palettes are read-only"));
         }
+        if session
+            .prefs
+            .palette_presets
+            .iter()
+            .enumerate()
+            .any(|(idx, x)| idx != pos && x.name.eq_ignore_ascii_case(&clean_name))
+        {
+            return Err(invalid(id, "a palette with that name already exists"));
+        }
+        let existing = &mut session.prefs.palette_presets[pos];
         existing.name = clean_name;
         if let Some(ink) = custom_ink {
             existing.ink_colors = ink;
@@ -5998,6 +6007,14 @@ fn cmd_palette_save_preset(
     } else {
         if session.prefs.palette_presets.len() >= MAX_PALETTE_PRESETS {
             return Err(invalid(id, "color palette preset limit reached"));
+        }
+        if session
+            .prefs
+            .palette_presets
+            .iter()
+            .any(|x| x.name.eq_ignore_ascii_case(&clean_name))
+        {
+            return Err(invalid(id, "a palette with that name already exists"));
         }
         let seed_color = match (p.seed_color, p.seed_color_hex.as_deref()) {
             (None, None) => None,

@@ -537,6 +537,14 @@ fn draw_validation(
 // New Folder
 // ---------------------------------------------------------------------------
 
+fn new_folder_cta_id() -> egui::Id {
+    egui::Id::NULL.with("papercraft_new_folder_cta")
+}
+
+fn rename_folder_cta_id() -> egui::Id {
+    egui::Id::NULL.with("papercraft_rename_folder_cta")
+}
+
 fn new_folder_validation(app: &PaperCraftApp) -> Result<String, String> {
     validate_folder_name(
         &app.view.folder_dialog_name,
@@ -605,7 +613,14 @@ pub(crate) fn render_new_folder_body(
                 .color(t.accent),
         );
     }
-    enter && result.is_ok() && submit_new_folder(app)
+    if enter {
+        if result.is_ok() && submit_new_folder(app) {
+            crate::motion::clear_reject_shake(ui.ctx(), new_folder_cta_id());
+            return true;
+        }
+        crate::motion::trigger_reject_shake(ui.ctx(), new_folder_cta_id());
+    }
+    false
 }
 
 /// Renders the New Folder dialog footer. Returns `true` when the modal should close.
@@ -618,12 +633,25 @@ pub(crate) fn render_new_folder_footer(
     let mut close = false;
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if primary_action_button(ui, "Create Folder", valid, t).clicked()
-                && submit_new_folder(app)
+            if crate::modal::primary_action_button_rejectable(
+                ui,
+                "Create Folder",
+                valid,
+                true,
+                Some(new_folder_cta_id()),
+                t,
+            )
+            .clicked()
             {
-                close = true;
+                if submit_new_folder(app) {
+                    crate::motion::clear_reject_shake(ui.ctx(), new_folder_cta_id());
+                    close = true;
+                } else {
+                    crate::motion::trigger_reject_shake(ui.ctx(), new_folder_cta_id());
+                }
             }
             if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                crate::motion::clear_reject_shake(ui.ctx(), new_folder_cta_id());
                 close = true;
             }
         });
@@ -725,7 +753,14 @@ pub(crate) fn render_rename_folder_body(
         &mut app.view.folder_color_draft,
         t,
     );
-    enter && result.is_ok() && submit_rename_folder(app)
+    if enter {
+        if result.is_ok() && submit_rename_folder(app) {
+            crate::motion::clear_reject_shake(ui.ctx(), rename_folder_cta_id());
+            return true;
+        }
+        crate::motion::trigger_reject_shake(ui.ctx(), rename_folder_cta_id());
+    }
+    false
 }
 
 /// Renders the Rename Folder dialog footer. Returns `true` when the modal should close.
@@ -738,10 +773,25 @@ pub(crate) fn render_rename_folder_footer(
     let mut close = false;
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if primary_action_button(ui, "Save", valid, t).clicked() && submit_rename_folder(app) {
-                close = true;
+            if crate::modal::primary_action_button_rejectable(
+                ui,
+                "Save",
+                valid,
+                true,
+                Some(rename_folder_cta_id()),
+                t,
+            )
+            .clicked()
+            {
+                if submit_rename_folder(app) {
+                    crate::motion::clear_reject_shake(ui.ctx(), rename_folder_cta_id());
+                    close = true;
+                } else {
+                    crate::motion::trigger_reject_shake(ui.ctx(), rename_folder_cta_id());
+                }
             }
             if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                crate::motion::clear_reject_shake(ui.ctx(), rename_folder_cta_id());
                 close = true;
             }
         });
@@ -1378,5 +1428,127 @@ mod tests {
         app.view.tag_dialog_color = None;
         assert!(submit_tag_color(&mut app));
         assert_eq!(app.session.prefs.tag_color("example"), None);
+    }
+
+    #[test]
+    fn duplicate_new_and_rename_folder_clicks_keep_modal_open_and_shake_cta() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("notebook.setFolder", &json!({ "folder": "Math" }))
+            .unwrap();
+        app.session
+            .execute("notebook.create", &json!({ "title": "Second" }))
+            .unwrap();
+        app.session
+            .execute("notebook.setFolder", &json!({ "folder": "Science" }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+
+        let render_folder_modal = |ctx: &egui::Context,
+                                   app: &mut PaperCraftApp,
+                                   is_rename: bool,
+                                   events: Vec<egui::Event>,
+                                   time: f64| {
+            let mut close = false;
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(640.0, 520.0))),
+                time: Some(time),
+                predicted_dt: 0.03,
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::Window::new("folder_test").show(ui.ctx(), |ui| {
+                    if is_rename {
+                        close |= render_rename_folder_body(app, ui, &t);
+                        close |= render_rename_folder_footer(app, ui, &t);
+                    } else {
+                        close |= render_new_folder_body(app, ui, &t);
+                        close |= render_new_folder_footer(app, ui, &t);
+                    }
+                });
+            });
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            (close, shapes)
+        };
+
+        let find_btn_center = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
+            let mut rects = Vec::new();
+            for cs in shapes {
+                collect_text_rects(&cs.shape, needle, &mut rects);
+            }
+            rects.into_iter().next().map(|r| r.center())
+        };
+
+        open_new_folder(&mut app, "", None);
+        app.view.folder_dialog_name = "math".to_string();
+        let (_, shapes) = render_folder_modal(&ctx, &mut app, false, Vec::new(), 0.05);
+        let create_pos = find_btn_center(&shapes, "Create Folder").expect("Create Folder CTA");
+        let _ = render_folder_modal(
+            &ctx,
+            &mut app,
+            false,
+            vec![
+                egui::Event::PointerMoved(create_pos),
+                egui::Event::PointerButton {
+                    pos: create_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.08,
+        );
+        let (closed, _) = render_folder_modal(
+            &ctx,
+            &mut app,
+            false,
+            vec![egui::Event::PointerButton {
+                pos: create_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.11,
+        );
+        assert!(!closed);
+        assert!(crate::motion::is_reject_shaking(&ctx, new_folder_cta_id()));
+
+        open_rename_folder(&mut app, "Science");
+        app.view.folder_dialog_name = "MATH".to_string();
+        let (_, shapes_r) = render_folder_modal(&ctx, &mut app, true, Vec::new(), 0.55);
+        let save_pos = find_btn_center(&shapes_r, "Save").expect("Save CTA");
+        let _ = render_folder_modal(
+            &ctx,
+            &mut app,
+            true,
+            vec![
+                egui::Event::PointerMoved(save_pos),
+                egui::Event::PointerButton {
+                    pos: save_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.58,
+        );
+        let (closed_r, _) = render_folder_modal(
+            &ctx,
+            &mut app,
+            true,
+            vec![egui::Event::PointerButton {
+                pos: save_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.61,
+        );
+        assert!(!closed_r);
+        assert!(crate::motion::is_reject_shaking(&ctx, rename_folder_cta_id()));
     }
 }

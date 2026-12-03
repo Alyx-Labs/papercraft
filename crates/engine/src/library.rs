@@ -2055,4 +2055,60 @@ mod tests {
         assert_eq!(res_on["auto_create_desktop_shortcut"], true);
         assert!(reopened.prefs.auto_create_desktop_shortcut);
     }
+
+    #[test]
+    fn palette_save_preset_rejects_duplicate_names_case_insensitively() {
+        let guard = temp_lib_dir("palette_dup_names");
+        let mut session = Session::open_library(guard.0.clone());
+
+        let first = session
+            .execute(
+                "palette.savePreset",
+                &json!({ "name": "Studio Alpha", "seed_color_hex": "#1D4ED8" }),
+            )
+            .unwrap();
+        let first_id = first["id"].as_str().unwrap().to_string();
+
+        assert!(
+            session
+                .execute(
+                    "palette.savePreset",
+                    &json!({ "name": "  studio alpha  ", "seed_color_hex": "#DC2626" }),
+                )
+                .is_err()
+        );
+
+        let second = session
+            .execute(
+                "palette.savePreset",
+                &json!({ "name": "Studio Beta", "seed_color_hex": "#16A34A" }),
+            )
+            .unwrap();
+        let second_id = second["id"].as_str().unwrap().to_string();
+
+        assert!(
+            session
+                .execute(
+                    "palette.savePreset",
+                    &json!({ "id": second_id, "name": "STUDIO ALPHA" }),
+                )
+                .is_err()
+        );
+        assert!(
+            session
+                .execute(
+                    "palette.savePreset",
+                    &json!({ "id": first_id, "name": "studio alpha" }),
+                )
+                .is_ok()
+        );
+        assert!(
+            session
+                .execute(
+                    "palette.savePreset",
+                    &json!({ "id": second_id, "name": "Studio Beta Renamed" }),
+                )
+                .is_ok()
+        );
+    }
 }

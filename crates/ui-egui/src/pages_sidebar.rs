@@ -1778,7 +1778,7 @@ fn draw_batch_selection_footer(
             let editable = !app.session.is_read_only();
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.columns(2, |cols| {
-                if sidebar_action_button(
+                let batch_dup_resp = sidebar_action_button(
                     &mut cols[0],
                     Icon::Duplicate,
                     "Duplicate",
@@ -1791,15 +1791,21 @@ fn draw_batch_selection_footer(
                     "Duplicate all selected pages"
                 } else {
                     "Disabled in Read-Only mode"
-                })
-                .clicked()
-                {
+                });
+                let batch_dup_id = batch_dup_resp.id;
+                if batch_dup_resp.clicked() {
                     crate::canvas::commit_pending_text(app);
-                    let _ = app
+                    if app
                         .session
-                        .execute("page.batchDuplicate", &json!({ "indices": selected }));
-                    app.view.selected_page_indices.clear();
-                    app.mesh_cache.clear();
+                        .execute("page.batchDuplicate", &json!({ "indices": selected }))
+                        .is_ok()
+                    {
+                        crate::motion::clear_reject_shake(cols[0].ctx(), batch_dup_id);
+                        app.view.selected_page_indices.clear();
+                        app.mesh_cache.clear();
+                    } else {
+                        crate::motion::trigger_reject_shake(cols[0].ctx(), batch_dup_id);
+                    }
                 }
 
                 if sidebar_action_button(
@@ -3256,7 +3262,7 @@ fn draw_footer_expandable_options(
             app.trigger_import_pdf_dialog(crate::PdfImportTarget::InsertIntoActive);
         }
 
-        if sidebar_action_button(
+        let dup_resp = sidebar_action_button(
             &mut cols[1],
             Icon::Duplicate,
             "Duplicate",
@@ -3269,12 +3275,16 @@ fn draw_footer_expandable_options(
             format!("Create a copy of Page {page_num} right after it")
         } else {
             "Disabled in Read-Only mode".to_string()
-        })
-        .clicked()
-        {
+        });
+        let dup_id = dup_resp.id;
+        if dup_resp.clicked() {
             crate::canvas::commit_pending_text(app);
-            let _ = app.session.execute("page.duplicate", &json!({}));
-            app.mesh_cache.clear();
+            if app.session.execute("page.duplicate", &json!({})).is_ok() {
+                crate::motion::clear_reject_shake(cols[1].ctx(), dup_id);
+                app.mesh_cache.clear();
+            } else {
+                crate::motion::trigger_reject_shake(cols[1].ctx(), dup_id);
+            }
             cols[1].ctx().request_repaint();
         }
     });
@@ -3381,7 +3391,7 @@ fn draw_footer_primary_bar(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 let editable = !app.session.is_read_only();
-                if sidebar_action_button(
+                let add_resp = sidebar_action_button(
                     ui,
                     Icon::AddPage,
                     "Add Page",
@@ -3394,12 +3404,16 @@ fn draw_footer_primary_bar(
                     format!("Insert a new blank page after Page {page_num}")
                 } else {
                     "Read-Only Mode is active — unlock to add pages".to_string()
-                })
-                .clicked()
-                {
+                });
+                let add_id = add_resp.id;
+                if add_resp.clicked() {
                     crate::canvas::commit_pending_text(app);
-                    let _ = app.session.execute("page.add", &json!({}));
-                    app.mesh_cache.clear();
+                    if app.session.execute("page.add", &json!({})).is_ok() {
+                        crate::motion::clear_reject_shake(ui.ctx(), add_id);
+                        app.mesh_cache.clear();
+                    } else {
+                        crate::motion::trigger_reject_shake(ui.ctx(), add_id);
+                    }
                     ui.ctx().request_repaint();
                 }
             },
@@ -3427,7 +3441,7 @@ fn draw_footer_toggle_button(
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        let fg_c = paint_footer_pill_box(ui, rect, &resp, ActionTone::Neutral, true, t);
+        let fg_c = paint_footer_pill_box(ui, rect, &resp, ActionTone::Neutral, true, 0.0, t);
         let icon = if expanded {
             Icon::ChevronDown
         } else {
@@ -3665,11 +3679,19 @@ fn paint_footer_pill_box(
     resp: &egui::Response,
     tone: ActionTone,
     enabled: bool,
+    reject_t: f32,
     t: &Tokens,
 ) -> Color32 {
     let hover_t =
         crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), enabled && resp.hovered());
-    let (fill, stroke_c, stroke_w, fg_c) = footer_pill_colors(tone, enabled, hover_t, t);
+    let (base_fill, base_stroke, stroke_w, base_fg) = footer_pill_colors(tone, enabled, hover_t, t);
+    let (fill, stroke_c, fg_c) =
+        crate::motion::lerp_reject_colors(base_fill, base_stroke, base_fg, t, reject_t);
+    let stroke_w = if reject_t > 0.001 {
+        stroke_w.max(1.0)
+    } else {
+        stroke_w
+    };
     let p = ui.painter();
     if fill != Color32::TRANSPARENT {
         p.rect_filled(rect, egui::CornerRadius::same(7), fill);
@@ -3702,12 +3724,15 @@ fn sidebar_action_button(
     };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
     if ui.is_rect_visible(rect) {
-        let fg_c = paint_footer_pill_box(ui, rect, &resp, tone, enabled, t);
+        let (shake_x, reject_t) =
+            crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
+        let paint_rect = rect.translate(egui::vec2(shake_x, 0.0));
+        let fg_c = paint_footer_pill_box(ui, paint_rect, &resp, tone, enabled, reject_t, t);
         let p = ui.painter();
 
         let icon_dim = 13.5_f32;
         let gap = 5.0_f32;
-        let max_text_w = (rect.width() - 12.0 - icon_dim - gap).max(16.0);
+        let max_text_w = (paint_rect.width() - 12.0 - icon_dim - gap).max(16.0);
         let mut job = egui::text::LayoutJob::single_section(
             label.to_string(),
             egui::TextFormat {
@@ -3722,16 +3747,16 @@ fn sidebar_action_button(
         job.wrap.overflow_character = Some('…');
         let galley = p.layout_job(job);
         let content_w = icon_dim + gap + galley.size().x;
-        let start_x = (rect.center().x - content_w * 0.5).max(rect.left() + 6.0);
+        let start_x = (paint_rect.center().x - content_w * 0.5).max(paint_rect.left() + 6.0);
         let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(start_x + icon_dim * 0.5, rect.center().y),
+            egui::pos2(start_x + icon_dim * 0.5, paint_rect.center().y),
             egui::vec2(icon_dim, icon_dim),
         );
         paint_icon(p, icon_rect, icon, fg_c);
         p.galley(
             egui::pos2(
                 icon_rect.right() + gap,
-                rect.center().y - galley.size().y * 0.5,
+                paint_rect.center().y - galley.size().y * 0.5,
             ),
             galley,
             fg_c,

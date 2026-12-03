@@ -1142,4 +1142,63 @@ mod tests {
         let settled_close = run(false, 0.75);
         assert_eq!(settled_close, 0.0);
     }
+
+    #[test]
+    fn reject_shake_oscillates_and_settles_cleanly() {
+        assert!(reject_shake_sample(-0.1).is_none());
+        assert!(reject_shake_sample(f32::NAN).is_none());
+        assert!(reject_shake_sample(REJECT_SHAKE_DURATION_S).is_none());
+        let (dx0, tint0) = reject_shake_sample(0.0).expect("t=0 sample");
+        assert!((dx0 - 0.0).abs() < 1e-4);
+        assert!((tint0 - 1.0).abs() < 1e-4);
+        let (dx_peak, tint_peak) =
+            reject_shake_sample(REJECT_SHAKE_DURATION_S / 12.0).expect("first quarter-cycle peak");
+        assert!(dx_peak > 2.5, "dx_peak={dx_peak}");
+        assert!(tint_peak > 0.8 && tint_peak < 1.0);
+
+        let ctx = Context::default();
+        let btn_id = Id::unique("reject_shake_test_btn");
+        trigger_reject_shake(&ctx, btn_id);
+        assert!(is_reject_shaking(&ctx, btn_id));
+
+        let mut mid_sample = None;
+        for (idx, time) in [0.02, 0.05, 0.08].into_iter().enumerate() {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    predicted_dt: 0.03,
+                    ..Default::default()
+                },
+                |_| {
+                    let s = step_reject_shake(&ctx, btn_id);
+                    if idx == 1 {
+                        mid_sample = s;
+                    }
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert!(mid_sample.is_some());
+
+        for step in 0..20 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(0.12 + f64::from(step) * 0.03),
+                    predicted_dt: 0.03,
+                    ..Default::default()
+                },
+                |_| {
+                    let _ = step_reject_shake(&ctx, btn_id);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert!(!is_reject_shaking(&ctx, btn_id));
+
+        let t = crate::theme::Tokens::light();
+        let (fill, border, fg) = lerp_reject_colors(t.accent, t.border, t.on_accent, &t, 1.0);
+        assert_eq!(fill, t.danger_bg);
+        assert_eq!(border, t.danger_border);
+        assert_eq!(fg, t.danger_fg);
+    }
 }

@@ -14,7 +14,7 @@ use papercraft_engine::ToolKind;
 use serde_json::json;
 
 use crate::PaperCraftApp;
-use crate::icons::{Icon, compact_icon_button, icon_button, paint_icon};
+use crate::icons::{Icon, compact_icon_button, icon_button, icon_button_rejectable, paint_icon};
 use crate::theme::{Tokens, to_color32};
 
 const POPOVER_WIDTH: f32 = 288.0;
@@ -682,7 +682,7 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
     let builtins: Vec<&ColorPalettePreset> = presets.iter().filter(|p| p.built_in).collect();
     let customs: Vec<&ColorPalettePreset> = presets.iter().filter(|p| !p.built_in).collect();
 
-    let mut chosen_action: Option<(String, String, PaletteRowAction)> = None;
+    let mut chosen_action: Option<(String, String, PaletteRowAction, egui::Id)> = None;
 
     ui.label(
         RichText::new("Built-in")
@@ -692,7 +692,7 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
     );
     ui.add_space(4.0);
     for preset in builtins {
-        let act = draw_palette_row(
+        let (act, act_id) = draw_palette_row(
             ui,
             preset,
             target,
@@ -701,7 +701,7 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
             t,
         );
         if act != PaletteRowAction::None {
-            chosen_action = Some((preset.id.clone(), preset.name.clone(), act));
+            chosen_action = Some((preset.id.clone(), preset.name.clone(), act, act_id));
         }
         ui.add_space(4.0);
     }
@@ -733,7 +733,7 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
                 let row_w = responsive_popover_width(ui);
                 ui.set_width(row_w);
                 for preset in customs {
-                    let act = draw_palette_row(
+                    let (act, act_id) = draw_palette_row(
                         ui,
                         preset,
                         target,
@@ -742,7 +742,7 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
                         t,
                     );
                     if act != PaletteRowAction::None {
-                        chosen_action = Some((preset.id.clone(), preset.name.clone(), act));
+                        chosen_action = Some((preset.id.clone(), preset.name.clone(), act, act_id));
                     }
                     ui.add_space(4.0);
                 }
@@ -755,18 +755,22 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
     } else {
         "Maximum number of palettes reached"
     };
-    let create_clicked = icon_button(
+    let create_resp = icon_button_rejectable(
         ui,
         Icon::Plus,
         Some("New Palette"),
         false,
         can_add_preset,
+        crate::icons::RejectClickOptions {
+            allow_reject_click: true,
+            explicit_id: None,
+        },
         t,
-    )
-    .on_hover_text(new_tip)
-    .clicked();
+    );
+    let create_id = create_resp.id;
+    let create_clicked = create_resp.on_hover_text(new_tip).clicked();
 
-    if let Some((preset_id, preset_name, act)) = chosen_action {
+    if let Some((preset_id, preset_name, act, act_id)) = chosen_action {
         match act {
             PaletteRowAction::Select => {
                 if app
@@ -792,6 +796,7 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
                     }),
                 ) && let Some(new_id) = res["id"].as_str().map(str::to_string)
                 {
+                    crate::motion::clear_reject_shake(ui.ctx(), act_id);
                     let saved_name = app
                         .session
                         .prefs
@@ -809,6 +814,8 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
                         app.view.color_picker.sync_from_color(first);
                         apply_color_to_target(app, first);
                     }
+                } else {
+                    crate::motion::trigger_reject_shake(ui.ctx(), act_id);
                 }
             }
             PaletteRowAction::Edit => {
@@ -834,34 +841,41 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
             PaletteRowAction::None => {}
         }
     } else if create_clicked {
-        let new_name = next_unique_palette_name(&presets, "My Palette");
-        let seed_color = app.view.color_picker.current_color();
-        if let Ok(res) = app.session.execute(
-            "palette.savePreset",
-            &json!({
-                "name": new_name,
-                "copy_from_active": false,
-                "seed_color": seed_color,
-                "select": true,
-            }),
-        ) && let Some(new_id) = res["id"].as_str().map(str::to_string)
-        {
-            let saved_name = app
-                .session
-                .prefs
-                .palette_by_id(&new_id)
-                .map_or(new_name, |p| p.name.clone());
-            app.view.color_dock.selected_wildcard = None;
-            app.view.color_picker.preset_name_draft = saved_name;
-            app.view.color_picker.request_focus_name_edit = true;
-            app.view.color_picker.mode = ColorPopoverMode::PaletteEditor {
-                preset_id: new_id,
-                selected_slot: 0,
-                confirm_delete: false,
-            };
-            if let Some(&first) = app.session.prefs.palette(target).first() {
-                app.view.color_picker.sync_from_color(first);
-                apply_color_to_target(app, first);
+        if !can_add_preset {
+            crate::motion::trigger_reject_shake(ui.ctx(), create_id);
+        } else {
+            let new_name = next_unique_palette_name(&presets, "My Palette");
+            let seed_color = app.view.color_picker.current_color();
+            if let Ok(res) = app.session.execute(
+                "palette.savePreset",
+                &json!({
+                    "name": new_name,
+                    "copy_from_active": false,
+                    "seed_color": seed_color,
+                    "select": true,
+                }),
+            ) && let Some(new_id) = res["id"].as_str().map(str::to_string)
+            {
+                crate::motion::clear_reject_shake(ui.ctx(), create_id);
+                let saved_name = app
+                    .session
+                    .prefs
+                    .palette_by_id(&new_id)
+                    .map_or(new_name, |p| p.name.clone());
+                app.view.color_dock.selected_wildcard = None;
+                app.view.color_picker.preset_name_draft = saved_name;
+                app.view.color_picker.request_focus_name_edit = true;
+                app.view.color_picker.mode = ColorPopoverMode::PaletteEditor {
+                    preset_id: new_id,
+                    selected_slot: 0,
+                    confirm_delete: false,
+                };
+                if let Some(&first) = app.session.prefs.palette(target).first() {
+                    app.view.color_picker.sync_from_color(first);
+                    apply_color_to_target(app, first);
+                }
+            } else {
+                crate::motion::trigger_reject_shake(ui.ctx(), create_id);
             }
         }
     }
@@ -883,7 +897,7 @@ fn draw_palette_row(
     is_active: bool,
     can_duplicate: bool,
     t: &Tokens,
-) -> PaletteRowAction {
+) -> (PaletteRowAction, egui::Id) {
     let row_w = responsive_popover_width(ui);
     let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, 34.0), Sense::hover());
     let action_rect = Rect::from_center_size(
@@ -899,7 +913,7 @@ fn draw_palette_row(
     let act_id = ui.make_persistent_id(("pal_row_act", &preset.id));
     let sel_resp = ui.interact(select_rect, sel_id, Sense::click());
     let act_enabled = !preset.built_in || can_duplicate;
-    let act_sense = if act_enabled {
+    let act_sense = if act_enabled || preset.built_in {
         Sense::click()
     } else {
         Sense::hover()
@@ -987,31 +1001,50 @@ fn draw_palette_row(
             dot_x -= 8.0;
         }
 
+        let (shake_x, reject_t) =
+            crate::motion::step_reject_shake(ui.ctx(), act_id).unwrap_or((0.0, 0.0));
+        let paint_action_rect = action_rect.translate(egui::vec2(shake_x, 0.0));
         let act_hov = if act_enabled {
             crate::motion::hover_factor(ui.ctx(), act_id.with("hov"), act_resp.hovered())
         } else {
             0.0
         };
-        if act_hov > 0.01 {
-            p.rect_filled(
-                action_rect,
-                CornerRadius::same(5),
-                t.border.gamma_multiply(0.45 * act_hov),
-            );
-        }
         let icon = if preset.built_in {
             Icon::Duplicate
         } else {
             Icon::Edit
         };
-        let icon_color = if !act_enabled {
+        let base_fill = if act_hov > 0.01 {
+            t.border.gamma_multiply(0.45 * act_hov)
+        } else {
+            Color32::TRANSPARENT
+        };
+        let base_icon = if !act_enabled {
             t.text_muted.gamma_multiply(0.45)
         } else {
             crate::motion::lerp_color(t.text_muted, t.text, act_hov)
         };
+        let (act_fill, act_border, icon_color) = crate::motion::lerp_reject_colors(
+            base_fill,
+            Color32::TRANSPARENT,
+            base_icon,
+            t,
+            reject_t,
+        );
+        if act_fill != Color32::TRANSPARENT {
+            p.rect_filled(paint_action_rect, CornerRadius::same(5), act_fill);
+        }
+        if reject_t > 0.001 {
+            p.rect_stroke(
+                paint_action_rect,
+                CornerRadius::same(5),
+                Stroke::new(1.0, act_border),
+                StrokeKind::Inside,
+            );
+        }
         paint_icon(
             p,
-            Rect::from_center_size(action_rect.center(), Vec2::splat(14.0)),
+            Rect::from_center_size(paint_action_rect.center(), Vec2::splat(14.0)),
             icon,
             icon_color,
         );
@@ -1034,8 +1067,11 @@ fn draw_palette_row(
     let sel_clicked = sel_resp.on_hover_text(sel_tip).clicked();
     let act_clicked = act_resp.on_hover_text(act_tip).clicked();
 
-    if act_clicked && act_enabled {
-        if preset.built_in {
+    let action = if act_clicked {
+        if !act_enabled {
+            crate::motion::trigger_reject_shake(ui.ctx(), act_id);
+            PaletteRowAction::None
+        } else if preset.built_in {
             PaletteRowAction::Duplicate
         } else {
             PaletteRowAction::Edit
@@ -1044,7 +1080,8 @@ fn draw_palette_row(
         PaletteRowAction::Select
     } else {
         PaletteRowAction::None
-    }
+    };
+    (action, act_id)
 }
 
 fn render_palette_editor_mode(
@@ -1094,9 +1131,14 @@ fn render_palette_editor_mode(
             RichText::new("Name").size(11.5).color(t.text_muted),
             28.0,
         );
+        let name_shake_id = ui.make_persistent_id(("palette_name_edit", &preset_id));
+        let (shake_x, reject_t) =
+            crate::motion::step_reject_shake(ui.ctx(), name_shake_id).unwrap_or((0.0, 0.0));
         let edit_w = (responsive_popover_width(ui) - 46.0).max(120.0);
-        let edit_resp = ui.add_sized(
-            [edit_w, 28.0],
+        let (_, slot_rect) = ui.allocate_space(egui::vec2(edit_w, 28.0));
+        let edit_rect = slot_rect.translate(egui::vec2(shake_x, 0.0));
+        let edit_resp = ui.put(
+            edit_rect,
             egui::TextEdit::singleline(&mut app.view.color_picker.preset_name_draft)
                 .desired_width(edit_w)
                 .char_limit(MAX_PALETTE_NAME_LEN)
@@ -1104,6 +1146,14 @@ fn render_palette_editor_mode(
                 .align(egui::Align2::LEFT_CENTER)
                 .hint_text("Palette name..."),
         );
+        if reject_t > 0.001 {
+            ui.painter().rect_stroke(
+                edit_resp.rect,
+                CornerRadius::same(6),
+                Stroke::new(1.3, t.danger_border.gamma_multiply(reject_t)),
+                StrokeKind::Inside,
+            );
+        }
         if app.view.color_picker.request_focus_name_edit {
             edit_resp.request_focus();
             app.view.color_picker.request_focus_name_edit = false;
@@ -1116,7 +1166,11 @@ fn render_palette_editor_mode(
             false,
         );
         if edit_resp.lost_focus() {
-            commit_palette_name_draft(app);
+            if commit_palette_name_draft(app) {
+                crate::motion::clear_reject_shake(ui.ctx(), name_shake_id);
+            } else {
+                crate::motion::trigger_reject_shake(ui.ctx(), name_shake_id);
+            }
         }
     });
 
@@ -1152,6 +1206,7 @@ fn render_palette_editor_mode(
     ui.add_space(4.0);
     let mut clicked_slot: Option<usize> = None;
     let mut add_slot_clicked = false;
+    let mut add_slot_id: Option<egui::Id> = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
         for (idx, &sw_color) in swatches.iter().enumerate() {
@@ -1167,12 +1222,12 @@ fn render_palette_editor_mode(
                 clicked_slot = Some(idx);
             }
         }
-        if swatches.len() < MAX_PALETTE_COLORS
-            && paint_add_swatch_cell(ui, t)
-                .on_hover_text("Add swatch")
-                .clicked()
-        {
-            add_slot_clicked = true;
+        if swatches.len() < MAX_PALETTE_COLORS {
+            let resp = paint_add_swatch_cell(ui, t);
+            add_slot_id = Some(resp.id);
+            if resp.on_hover_text("Add swatch").clicked() {
+                add_slot_clicked = true;
+            }
         }
     });
 
@@ -1186,20 +1241,25 @@ fn render_palette_editor_mode(
         next_confirm = false;
         let next_color =
             next_distinct_swatch_color(app.view.color_picker.current_color(), &swatches);
-        if app
-            .session
-            .execute(
-                "palette.setColor",
-                &json!({
-                    "preset_id": preset_id,
-                    "target": palette_target_str(target),
-                    "color": next_color,
-                    "apply_to_pen": false,
-                }),
-            )
-            .is_ok()
+        let already_exists = swatches.iter().any(|&c| same_rgba(c, next_color));
+        if !already_exists
+            && app
+                .session
+                .execute(
+                    "palette.setColor",
+                    &json!({
+                        "preset_id": preset_id,
+                        "target": palette_target_str(target),
+                        "color": next_color,
+                        "apply_to_pen": false,
+                    }),
+                )
+                .is_ok()
             && let Some(updated) = app.session.prefs.palette_by_id(&preset_id)
         {
+            if let Some(id) = add_slot_id {
+                crate::motion::clear_reject_shake(ui.ctx(), id);
+            }
             let new_len = updated.colors(target).len();
             if new_len > 0 {
                 active_slot = new_len - 1;
@@ -1207,6 +1267,8 @@ fn render_palette_editor_mode(
                 app.view.color_picker.sync_from_color(added_color);
                 apply_color_to_target(app, added_color);
             }
+        } else if let Some(id) = add_slot_id {
+            crate::motion::trigger_reject_shake(ui.ctx(), id);
         }
     } else if remove_slot_clicked
         && can_remove
@@ -1320,34 +1382,41 @@ fn render_palette_editor_mode(
     }
 }
 
-pub(crate) fn commit_palette_name_draft(app: &mut PaperCraftApp) {
+pub(crate) fn commit_palette_name_draft(app: &mut PaperCraftApp) -> bool {
     let ColorPopoverMode::PaletteEditor { ref preset_id, .. } = app.view.color_picker.mode else {
-        return;
+        return true;
     };
     let preset_id = preset_id.clone();
     let Some(existing) = app.session.prefs.palette_by_id(&preset_id).cloned() else {
-        return;
+        return true;
     };
     if existing.built_in {
-        return;
+        return true;
     }
     let trimmed = app.view.color_picker.preset_name_draft.trim().to_string();
     if trimmed.is_empty() || !trimmed.chars().any(|c| !c.is_control()) {
         app.view.color_picker.preset_name_draft = existing.name;
-        return;
+        return false;
     }
     if trimmed != existing.name {
-        let _ = app.session.execute(
-            "palette.savePreset",
-            &json!({
-                "id": preset_id,
-                "name": trimmed,
-            }),
-        );
-        if let Some(updated) = app.session.prefs.palette_by_id(&preset_id) {
+        let ok = app
+            .session
+            .execute(
+                "palette.savePreset",
+                &json!({
+                    "id": preset_id,
+                    "name": trimmed,
+                }),
+            )
+            .is_ok();
+        if ok && let Some(updated) = app.session.prefs.palette_by_id(&preset_id) {
             app.view.color_picker.preset_name_draft = updated.name.clone();
+        } else if !ok {
+            app.view.color_picker.preset_name_draft = existing.name;
         }
+        return ok;
     }
+    true
 }
 
 fn next_distinct_swatch_color(current: Color, existing: &[Color]) -> Color {
@@ -1809,15 +1878,21 @@ fn paint_add_swatch_cell(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
+        let (shake_x, reject_t) =
+            crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
+        let center = rect.center() + Vec2::new(shake_x, 0.0);
         let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
-        let fill = crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hov_t);
-        let stroke_c = crate::motion::lerp_color(t.border, t.text_muted, hov_t);
-        let icon_c = crate::motion::lerp_color(t.text_muted, t.text, hov_t);
-        p.circle_filled(rect.center(), 8.5, fill);
-        p.circle_stroke(rect.center(), 8.5, Stroke::new(1.0, stroke_c));
+        let base_fill =
+            crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hov_t);
+        let base_stroke = crate::motion::lerp_color(t.border, t.text_muted, hov_t);
+        let base_icon = crate::motion::lerp_color(t.text_muted, t.text, hov_t);
+        let (fill, stroke_c, icon_c) =
+            crate::motion::lerp_reject_colors(base_fill, base_stroke, base_icon, t, reject_t);
+        p.circle_filled(center, 8.5, fill);
+        p.circle_stroke(center, 8.5, Stroke::new(1.0, stroke_c));
         paint_icon(
             p,
-            Rect::from_center_size(rect.center(), Vec2::splat(11.0)),
+            Rect::from_center_size(center, Vec2::splat(11.0)),
             Icon::Plus,
             icon_c,
         );
@@ -2710,6 +2785,104 @@ mod tests {
         assert!(
             texts.contains("37,99,235,128"),
             "expected RGBA readout: {texts}"
+        );
+    }
+
+    #[test]
+    fn palettes_limit_and_duplicate_rename_trigger_shake_feedback() {
+        let mut app = PaperCraftApp::default();
+        let presets_before = app.session.prefs.palette_presets.len();
+        for idx in presets_before..MAX_PALETTE_PRESETS {
+            app.session
+                .execute(
+                    "palette.savePreset",
+                    &json!({ "name": format!("Custom {}", idx + 1), "seed_color_hex": "#2563EB" }),
+                )
+                .unwrap();
+        }
+        assert_eq!(app.session.prefs.palette_presets.len(), MAX_PALETTE_PRESETS);
+
+        app.view.color_picker.mode = ColorPopoverMode::Palettes;
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+
+        let run_palettes = |ctx: &egui::Context,
+                            app: &mut PaperCraftApp,
+                            events: Vec<egui::Event>,
+                            time: f64| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(360.0, 520.0))),
+                    time: Some(time),
+                    predicted_dt: 0.03,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Window::new("pal_limit_test").show(ui.ctx(), |ui| {
+                        render_palettes_mode(app, ui, PaletteTarget::Ink, &t);
+                    });
+                },
+            );
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            shapes
+        };
+
+        let find_new_pal_rect = |shapes: &[egui::epaint::ClippedShape]| -> Option<Rect> {
+            for cs in shapes {
+                if let egui::Shape::Text(text) = &cs.shape
+                    && text.galley.text() == "New Palette"
+                {
+                    return Some(text.galley.rect.translate(text.pos.to_vec2()));
+                }
+            }
+            None
+        };
+
+        let shapes = run_palettes(&ctx, &mut app, Vec::new(), 0.05);
+        let new_rect_0 = find_new_pal_rect(&shapes).expect("New Palette button");
+        let click_pos = new_rect_0.center();
+        for pressed in [true, false] {
+            let _ = run_palettes(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                if pressed { 0.08 } else { 0.11 },
+            );
+        }
+        assert_eq!(app.session.prefs.palette_presets.len(), MAX_PALETTE_PRESETS);
+        let shapes_shake = run_palettes(&ctx, &mut app, Vec::new(), 0.14);
+        let new_rect_shake = find_new_pal_rect(&shapes_shake).expect("shaking New Palette");
+        assert!(
+            (new_rect_shake.center().x - new_rect_0.center().x).abs() > 0.25,
+            "expected New Palette label to shake horizontally: before={} after={}",
+            new_rect_0.center().x,
+            new_rect_shake.center().x
+        );
+
+        // Duplicate palette rename is rejected without losing the existing palette name.
+        let edit_id = app.session.prefs.palette_presets.last().unwrap().id.clone();
+        let orig_name = app.session.prefs.palette_presets.last().unwrap().name.clone();
+        app.view.color_picker.mode = ColorPopoverMode::PaletteEditor {
+            preset_id: edit_id.clone(),
+            selected_slot: 0,
+            confirm_delete: false,
+        };
+        app.view.color_picker.preset_name_draft = "Classic".to_string();
+        assert!(!commit_palette_name_draft(&mut app));
+        assert_eq!(app.view.color_picker.preset_name_draft, orig_name);
+        assert_eq!(
+            app.session.prefs.palette_by_id(&edit_id).unwrap().name,
+            orig_name
         );
     }
 }

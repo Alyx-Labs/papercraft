@@ -12,7 +12,7 @@ use papercraft_doc::{
 use serde_json::json;
 
 use crate::icons::Icon;
-use crate::modal::{self, ActiveModal, secondary_action_button, step_action_button};
+use crate::modal::{self, ActiveModal, secondary_action_button};
 use crate::theme::Tokens;
 use crate::{PaperCraftApp, SelectedObject};
 
@@ -259,7 +259,18 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             });
     }
 
-    enter_submit && commit_save_sticker(app)
+    if enter_submit {
+        if commit_save_sticker(app) {
+            crate::motion::clear_reject_shake(ui.ctx(), save_sticker_cta_id());
+            return true;
+        }
+        crate::motion::trigger_reject_shake(ui.ctx(), save_sticker_cta_id());
+    }
+    false
+}
+
+fn save_sticker_cta_id() -> egui::Id {
+    egui::Id::NULL.with("papercraft_save_sticker_cta")
 }
 
 /// Renders the Save as Sticker modal footer. Returns `true` when the modal should close.
@@ -269,13 +280,30 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if step_action_button(ui, "Save Sticker", Icon::Check, false, true, can_save, t)
-                .clicked()
-                && commit_save_sticker(app)
+            if crate::modal::step_action_button_rejectable(
+                ui,
+                crate::modal::StepButtonSpec {
+                    label: "Save Sticker",
+                    icon: Icon::Check,
+                    icon_after: false,
+                    primary: true,
+                    enabled: can_save,
+                    allow_reject_click: true,
+                    explicit_id: Some(save_sticker_cta_id()),
+                },
+                t,
+            )
+            .clicked()
             {
-                should_close = true;
+                if commit_save_sticker(app) {
+                    crate::motion::clear_reject_shake(ui.ctx(), save_sticker_cta_id());
+                    should_close = true;
+                } else {
+                    crate::motion::trigger_reject_shake(ui.ctx(), save_sticker_cta_id());
+                }
             }
             if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                crate::motion::clear_reject_shake(ui.ctx(), save_sticker_cta_id());
                 should_close = true;
             }
         });
@@ -486,5 +514,33 @@ mod tests {
             err_text.contains("My Stickers library is full"),
             "got:\n{err_text}"
         );
+
+        let save_pos =
+            find_text_center(&err_shapes, "Save Sticker").expect("Save Sticker button at limit");
+        for pressed in [true, false] {
+            t += 0.04;
+            run_modal_frame(
+                &ctx,
+                &mut app,
+                t,
+                vec![
+                    egui::Event::PointerMoved(save_pos),
+                    egui::Event::PointerButton {
+                        pos: save_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
+        assert!(crate::motion::is_reject_shaking(&ctx, save_sticker_cta_id()));
+
+        for _ in 0..16 {
+            t += 0.04;
+            let _ = run_modal_frame(&ctx, &mut app, t, Vec::new());
+        }
+        assert!(!crate::motion::is_reject_shaking(&ctx, save_sticker_cta_id()));
     }
 }

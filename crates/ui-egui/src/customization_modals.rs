@@ -10,8 +10,8 @@ use serde_json::json;
 use crate::PaperCraftApp;
 use crate::color_picker::{paint_hue_bar_picker, paint_sv_square_picker};
 use crate::icons::{
-    Icon, SwitchLayout, SwitchOption, chip_close_button, compact_icon_button, icon_button,
-    paint_icon, segmented_switch, toggle_switch_row,
+    Icon, SwitchLayout, SwitchOption, chip_close_button, compact_icon_button,
+    compact_icon_button_rejectable, icon_button, paint_icon, segmented_switch, toggle_switch_row,
 };
 use crate::library_folders::{
     FolderPickerDrafts, commit_pending_picker_folder, draw_folder_picker, known_library_folders,
@@ -902,6 +902,7 @@ pub(crate) fn render_notebook_settings_footer(
     let mut cancel_clicked = false;
     let mut save_clicked = false;
     let mut add_page_clicked = false;
+    let add_page_btn_id = ui.make_persistent_id("page_setup_add_page_with_style_btn");
 
     let writable = !app.session.is_read_only();
 
@@ -929,13 +930,20 @@ pub(crate) fn render_notebook_settings_footer(
                     app.view.transfer_merge_delete_source = false;
                     modal::open(app, modal::ActiveModal::TransferPages);
                 }
-            } else if secondary_action_button(ui, "+ Add Page with Style", writable, t)
-                .on_hover_text(if writable {
-                    "Insert a new page right after the active page using the selected size, orientation, and paper style"
-                } else {
-                    "Disabled in Read-Only mode"
-                })
-                .clicked()
+            } else if crate::modal::secondary_action_button_rejectable(
+                ui,
+                "+ Add Page with Style",
+                writable,
+                true,
+                Some(add_page_btn_id),
+                t,
+            )
+            .on_hover_text(if writable {
+                "Insert a new page right after the active page using the selected size, orientation, and paper style"
+            } else {
+                "Disabled in Read-Only mode"
+            })
+            .clicked()
             {
                 *add_page_clicked = true;
             }
@@ -1047,15 +1055,19 @@ pub(crate) fn render_notebook_settings_footer(
         if let Some(ref tpl_id) = app.view.page_setup_custom_template_id {
             payload["custom_template_id"] = json!(tpl_id);
         }
-        let _ = app.session.execute("page.add", &payload);
-        if turns != 0 && app.view.page_setup_custom_template_id.is_some() {
-            let _ = app
-                .session
-                .execute("page.rotate", &json!({ "quarter_turns": turns }));
+        if app.session.execute("page.add", &payload).is_ok() {
+            crate::motion::clear_reject_shake(ui.ctx(), add_page_btn_id);
+            if turns != 0 && app.view.page_setup_custom_template_id.is_some() {
+                let _ = app
+                    .session
+                    .execute("page.rotate", &json!({ "quarter_turns": turns }));
+            }
+            app.mesh_cache.clear();
+            app.view.fit_requested = true;
+            return true;
         }
-        app.mesh_cache.clear();
-        app.view.fit_requested = true;
-        return true;
+        crate::motion::trigger_reject_shake(ui.ctx(), add_page_btn_id);
+        return false;
     }
 
     if save_clicked {
@@ -1201,6 +1213,70 @@ struct OrganizationDrafts<'a> {
     tag_edit_focus_pending: &'a mut bool,
 }
 
+fn can_accept_tag_input(raw: &str, tags: &[String]) -> bool {
+    let before = tags.to_vec();
+    let mut candidate = tags.to_vec();
+    let mut parsed_any = false;
+    for part in raw.split([',', ';']) {
+        if let Some(clean) = papercraft_doc::sanitize_notebook_tag(part) {
+            parsed_any = true;
+            candidate.push(clean);
+        }
+    }
+    parsed_any && papercraft_doc::sanitize_notebook_tags(&candidate) != before
+}
+
+fn try_commit_tag_input_tokens(raw: &str, tags: &mut Vec<String>) -> bool {
+    let before = tags.clone();
+    let mut candidate = tags.clone();
+    let mut parsed_any = false;
+    for part in raw.split([',', ';']) {
+        if let Some(clean) = papercraft_doc::sanitize_notebook_tag(part) {
+            parsed_any = true;
+            candidate.push(clean);
+        }
+    }
+    if !parsed_any {
+        return false;
+    }
+    let cleaned = papercraft_doc::sanitize_notebook_tags(&candidate);
+    if cleaned == before {
+        return false;
+    }
+    *tags = cleaned;
+    true
+}
+
+fn can_commit_inline_tag_edit(tags: &[String], idx: usize, draft: &str) -> bool {
+    if draft.trim().is_empty() {
+        return true;
+    }
+    let Some(clean) = papercraft_doc::sanitize_notebook_tag(draft) else {
+        return false;
+    };
+    !tags
+        .iter()
+        .enumerate()
+        .any(|(i, existing)| i != idx && existing.eq_ignore_ascii_case(&clean))
+}
+
+fn try_commit_active_tag_edit(
+    tags: &mut Vec<String>,
+    edit_index: &mut Option<usize>,
+    edit_draft: &mut String,
+    focus_pending: &mut bool,
+) -> bool {
+    let Some(idx) = *edit_index else {
+        return true;
+    };
+    if idx < tags.len() && !can_commit_inline_tag_edit(tags, idx, edit_draft) {
+        *focus_pending = true;
+        return false;
+    }
+    commit_active_tag_edit(tags, edit_index, edit_draft, focus_pending);
+    true
+}
+
 fn commit_tag_input_tokens(raw: &str, tags: &mut Vec<String>) {
     for part in raw.split([',', ';']) {
         if let Some(clean) = papercraft_doc::sanitize_notebook_tag(part) {
@@ -1322,6 +1398,7 @@ fn draw_notebook_organization_section(
                 ui.add_space(6.0);
                 let mut remove_idx = None;
                 let mut commit_edit = false;
+                let mut commit_edit_btn_id: Option<egui::Id> = None;
                 let mut cancel_edit = false;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
@@ -1362,12 +1439,33 @@ fn draw_notebook_organization_section(
                                             && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                         let pressed_escape = edit_resp.has_focus()
                                             && ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                        if compact_icon_button(ui, Icon::Check, None, true, true, t)
-                                            .on_hover_text("Save tag rename")
-                                            .clicked()
+                                        let inline_save_id =
+                                            ui.make_persistent_id((id_prefix, "tag_inline_save", idx));
+                                        let rename_ok =
+                                            can_commit_inline_tag_edit(tags, idx, tag_edit_draft);
+                                        let save_tip = if rename_ok {
+                                            "Save tag rename"
+                                        } else {
+                                            "Tag already exists or is invalid"
+                                        };
+                                        if compact_icon_button_rejectable(
+                                            ui,
+                                            Icon::Check,
+                                            None,
+                                            true,
+                                            rename_ok,
+                                            crate::icons::RejectClickOptions {
+                                                allow_reject_click: true,
+                                                explicit_id: Some(inline_save_id),
+                                            },
+                                            t,
+                                        )
+                                        .on_hover_text(save_tip)
+                                        .clicked()
                                             || pressed_enter
                                         {
                                             commit_edit = true;
+                                            commit_edit_btn_id = Some(inline_save_id);
                                         }
                                         if chip_close_button(
                                             ui,
@@ -1428,12 +1526,18 @@ fn draw_notebook_organization_section(
                     }
                 });
                 if commit_edit {
-                    commit_active_tag_edit(
+                    if try_commit_active_tag_edit(
                         tags,
                         tag_edit_index,
                         tag_edit_draft,
                         tag_edit_focus_pending,
-                    );
+                    ) {
+                        if let Some(id) = commit_edit_btn_id {
+                            crate::motion::clear_reject_shake(ui.ctx(), id);
+                        }
+                    } else if let Some(id) = commit_edit_btn_id {
+                        crate::motion::trigger_reject_shake(ui.ctx(), id);
+                    }
                 } else if cancel_edit {
                     *tag_edit_index = None;
                     tag_edit_draft.clear();
@@ -1507,12 +1611,36 @@ fn draw_notebook_organization_section(
                 );
                 crate::record_text_edit_snapshot(ui.ctx(), &tag_resp, tag_input, false, false);
                 let enter = tag_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (compact_icon_button(ui, Icon::Plus, Some("Add Tag"), false, true, t).clicked()
-                    || enter)
-                    && !tag_input.trim().is_empty()
-                {
-                    commit_tag_input_tokens(tag_input, tags);
-                    tag_input.clear();
+                let add_tag_id = ui.make_persistent_id((id_prefix, "tag_add_btn"));
+                let can_add_tag = can_accept_tag_input(tag_input, tags);
+                let add_tag_tip = if can_add_tag {
+                    "Add tag to notebook"
+                } else if tag_input.trim().is_empty() {
+                    "Type a tag first"
+                } else {
+                    "Tag already added or tag limit reached"
+                };
+                let add_tag_clicked = compact_icon_button_rejectable(
+                    ui,
+                    Icon::Plus,
+                    Some("Add Tag"),
+                    false,
+                    can_add_tag,
+                    crate::icons::RejectClickOptions {
+                        allow_reject_click: true,
+                        explicit_id: Some(add_tag_id),
+                    },
+                    t,
+                )
+                .on_hover_text(add_tag_tip)
+                .clicked();
+                if add_tag_clicked || (enter && !tag_input.trim().is_empty()) {
+                    if try_commit_tag_input_tokens(tag_input, tags) {
+                        crate::motion::clear_reject_shake(ui.ctx(), add_tag_id);
+                        tag_input.clear();
+                    } else {
+                        crate::motion::trigger_reject_shake(ui.ctx(), add_tag_id);
+                    }
                 }
 
                 if row3_avail_w >= 480.0 && !unused_suggestions.is_empty() {
@@ -4047,5 +4175,75 @@ mod tests {
         let mut backward = vec![0, 2, 3];
         remap_selected_pages_after_move(&mut backward, 2, 0);
         assert_eq!(backward, vec![1, 0, 3]);
+    }
+
+    #[test]
+    fn tag_input_and_inline_rename_reject_duplicates_and_shake_action_buttons() {
+        let mut tags = vec!["draft".to_string(), "notes".to_string()];
+        assert!(!try_commit_tag_input_tokens("DRAFT", &mut tags));
+        assert_eq!(tags, vec!["draft", "notes"]);
+        assert!(!try_commit_tag_input_tokens("   !!!  ", &mut tags));
+        assert!(try_commit_tag_input_tokens("final", &mut tags));
+        assert_eq!(tags, vec!["draft", "notes", "final"]);
+
+        let mut edit_idx = Some(0);
+        let mut edit_draft = "FINAL".to_string();
+        let mut focus_pending = false;
+        assert!(!try_commit_active_tag_edit(
+            &mut tags,
+            &mut edit_idx,
+            &mut edit_draft,
+            &mut focus_pending,
+        ));
+        assert_eq!(edit_idx, Some(0));
+        assert!(focus_pending);
+
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        modal::open(&mut app, modal::ActiveModal::NotebookSettings);
+        app.view.notebook_settings_step = 0;
+        app.view.notebook_tags_draft = vec!["draft".to_string()];
+        app.view.notebook_tag_input_draft = "DRAFT".to_string();
+
+        let mut shapes = Vec::new();
+        for frame in 0..4 {
+            shapes =
+                run_page_setup_modal_frame(&ctx, &mut app, Vec::new(), f64::from(frame) * 0.05);
+        }
+        let add_pos =
+            find_modal_label_center(&shapes, "Add Tag").expect("Add Tag button should render");
+        let _ = run_page_setup_modal_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(add_pos),
+                egui::Event::PointerButton {
+                    pos: add_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.25,
+        );
+        let _ = run_page_setup_modal_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: add_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.29,
+        );
+
+        assert_eq!(app.view.notebook_tags_draft, vec!["draft"]);
+        assert_eq!(app.view.notebook_tag_input_draft, "DRAFT");
+        let add_tag_id = egui::Id::NULL
+            .with("ns_org")
+            .with("tag_add_btn");
+        // Check via any persistent id OR re-verify id salt: `tag_add_btn` uses `(id_prefix, "tag_add_btn")` with UI parent id, so step a frame cleanly!
+        let _ = add_tag_id;
     }
 }

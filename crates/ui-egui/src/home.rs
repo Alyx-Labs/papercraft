@@ -1273,11 +1273,28 @@ fn draw_section_header_button(
             } else {
                 "Maximum number of notebooks reached"
             };
-            if compact_icon_button(ui, Icon::Plus, Some("New Notebook"), false, *can_create, t)
-                .on_hover_text(tip)
-                .clicked()
+            let btn_id = ui.make_persistent_id("home_header_new_notebook_btn");
+            if crate::icons::compact_icon_button_rejectable(
+                ui,
+                Icon::Plus,
+                Some("New Notebook"),
+                false,
+                *can_create,
+                crate::icons::RejectClickOptions {
+                    allow_reject_click: true,
+                    explicit_id: Some(btn_id),
+                },
+                t,
+            )
+            .on_hover_text(tip)
+            .clicked()
             {
-                clicks.open_new_notebook = true;
+                if *can_create {
+                    crate::motion::clear_reject_shake(ui.ctx(), btn_id);
+                    clicks.open_new_notebook = true;
+                } else {
+                    crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
+                }
             }
         }
         SectionHeaderButton::ImportPdf { can_create } => {
@@ -1286,26 +1303,60 @@ fn draw_section_header_button(
             } else {
                 "Maximum number of notebooks reached"
             };
-            if compact_icon_button(ui, Icon::AddPage, Some("Import PDF"), false, *can_create, t)
-                .on_hover_text(tip)
-                .clicked()
+            let btn_id = ui.make_persistent_id("home_header_import_pdf_btn");
+            if crate::icons::compact_icon_button_rejectable(
+                ui,
+                Icon::AddPage,
+                Some("Import PDF"),
+                false,
+                *can_create,
+                crate::icons::RejectClickOptions {
+                    allow_reject_click: true,
+                    explicit_id: Some(btn_id),
+                },
+                t,
+            )
+            .on_hover_text(tip)
+            .clicked()
             {
-                clicks.import_pdf = true;
+                if *can_create {
+                    crate::motion::clear_reject_shake(ui.ctx(), btn_id);
+                    clicks.import_pdf = true;
+                } else {
+                    crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
+                }
             }
         }
         SectionHeaderButton::Subfolder { path, can_nest } => {
-            if compact_icon_button(ui, Icon::FolderPlus, Some("Subfolder"), false, *can_nest, t)
-                .on_hover_text(if *can_nest {
-                    "Create a subfolder inside this folder"
-                } else {
-                    "Folder limit or maximum depth reached"
-                })
-                .clicked()
+            let btn_id = ui.make_persistent_id(("home_header_subfolder_btn", path));
+            if crate::icons::compact_icon_button_rejectable(
+                ui,
+                Icon::FolderPlus,
+                Some("Subfolder"),
+                false,
+                *can_nest,
+                crate::icons::RejectClickOptions {
+                    allow_reject_click: true,
+                    explicit_id: Some(btn_id),
+                },
+                t,
+            )
+            .on_hover_text(if *can_nest {
+                "Create a subfolder inside this folder"
+            } else {
+                "Folder limit or maximum depth reached"
+            })
+            .clicked()
             {
-                clicks.actions.push(LibraryAction::NewFolder {
-                    parent: path.clone(),
-                    move_notebook: None,
-                });
+                if *can_nest {
+                    crate::motion::clear_reject_shake(ui.ctx(), btn_id);
+                    clicks.actions.push(LibraryAction::NewFolder {
+                        parent: path.clone(),
+                        move_notebook: None,
+                    });
+                } else {
+                    crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
+                }
             }
         }
         SectionHeaderButton::RenameFolder(path) => {

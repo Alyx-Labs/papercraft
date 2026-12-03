@@ -3785,11 +3785,28 @@ fn render_account_email_row(
             let busy = app.view.account.change_email_busy;
             ui.horizontal(|ui| {
                 let save_lbl = if busy { "Saving..." } else { "Save Email" };
-                if (fixed_secondary_button(ui, save_lbl, 96.0, !busy, t).clicked()
-                    || (ui.is_enabled() && submit_email))
-                    && !busy
-                {
-                    submit_change_email(app, ui.ctx());
+                let save_email_id = ui.make_persistent_id("acct_save_email_btn");
+                let clicked = fixed_secondary_button_rejectable(
+                    ui,
+                    save_lbl,
+                    96.0,
+                    !busy,
+                    true,
+                    Some(save_email_id),
+                    t,
+                )
+                .clicked();
+                if clicked || (ui.is_enabled() && submit_email) {
+                    if busy {
+                        crate::motion::trigger_reject_shake(ui.ctx(), save_email_id);
+                    } else {
+                        submit_change_email(app, ui.ctx());
+                        if app.view.account.change_email_busy {
+                            crate::motion::clear_reject_shake(ui.ctx(), save_email_id);
+                        } else {
+                            crate::motion::trigger_reject_shake(ui.ctx(), save_email_id);
+                        }
+                    }
                 }
             });
         },
@@ -3884,34 +3901,49 @@ pub(crate) fn render_local_profile_identity_card(
         .trim()
         .to_string();
     let dirty = !clean_draft.is_empty() && clean_draft != active.nickname;
+    let save_nick_id = ui.make_persistent_id(("acct_save_nickname_btn", &active.local_profile_id));
 
     ui.add_space(10.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(8.0);
         if secondary_action_button(ui, "Reset", dirty, t).clicked() {
+            crate::motion::clear_reject_shake(ui.ctx(), save_nick_id);
             app.view.account.local_profile_rename_draft = active.nickname.clone();
             app.view.account.error_message = None;
         }
-        if primary_action_button(ui, "Save Nickname", dirty, t).clicked()
-            || (submit_rename && dirty)
-        {
-            match app.session.execute(
-                "profile.rename",
-                &json!({
-                    "profile_id": active.local_profile_id,
-                    "nickname": clean_draft,
-                }),
-            ) {
-                Ok(_) => {
-                    app.view.account.error_message = None;
-                    app.view.account.status_message =
-                        Some(format!("Local account renamed to '{clean_draft}'."));
-                    app.view.account.profile_section = ProfileSection::Accounts;
-                    app.flush_web_storage(true);
-                }
-                Err(err) => {
-                    app.view.account.status_message = None;
-                    app.view.account.error_message = Some(err.to_string());
+        let save_clicked = crate::modal::primary_action_button_rejectable(
+            ui,
+            "Save Nickname",
+            dirty,
+            true,
+            Some(save_nick_id),
+            t,
+        )
+        .clicked();
+        if save_clicked || submit_rename {
+            if !dirty {
+                crate::motion::trigger_reject_shake(ui.ctx(), save_nick_id);
+            } else {
+                match app.session.execute(
+                    "profile.rename",
+                    &json!({
+                        "profile_id": active.local_profile_id,
+                        "nickname": clean_draft,
+                    }),
+                ) {
+                    Ok(_) => {
+                        crate::motion::clear_reject_shake(ui.ctx(), save_nick_id);
+                        app.view.account.error_message = None;
+                        app.view.account.status_message =
+                            Some(format!("Local account renamed to '{clean_draft}'."));
+                        app.view.account.profile_section = ProfileSection::Accounts;
+                        app.flush_web_storage(true);
+                    }
+                    Err(err) => {
+                        crate::motion::trigger_reject_shake(ui.ctx(), save_nick_id);
+                        app.view.account.status_message = None;
+                        app.view.account.error_message = Some(err.to_string());
+                    }
                 }
             }
         }
@@ -5153,6 +5185,7 @@ pub(crate) fn render_local_profiles_manager(
     };
     let mut create_submitted = false;
     let mut trigger_create = false;
+    let add_profile_id = ui.make_persistent_id("acct_add_profile_btn");
     if stack_profile_create {
         let resp = draw_text_input(
             ui,
@@ -5172,8 +5205,17 @@ pub(crate) fn render_local_profiles_manager(
         ui.add_space(6.0);
         let has_name = !app.view.account.new_profile_name.trim().is_empty();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if fixed_secondary_button(ui, "Add Profile", create_w, has_name, t).clicked()
-                || (create_submitted && has_name)
+            if fixed_secondary_button_rejectable(
+                ui,
+                "Add Profile",
+                create_w,
+                has_name,
+                true,
+                Some(add_profile_id),
+                t,
+            )
+            .clicked()
+                || create_submitted
             {
                 trigger_create = true;
             }
@@ -5197,8 +5239,17 @@ pub(crate) fn render_local_profiles_manager(
                 create_submitted = true;
             }
             let has_name = !app.view.account.new_profile_name.trim().is_empty();
-            if fixed_secondary_button(ui, "Add Profile", create_w, has_name, t).clicked()
-                || (create_submitted && has_name)
+            if fixed_secondary_button_rejectable(
+                ui,
+                "Add Profile",
+                create_w,
+                has_name,
+                true,
+                Some(add_profile_id),
+                t,
+            )
+            .clicked()
+                || create_submitted
             {
                 trigger_create = true;
             }
@@ -5206,26 +5257,32 @@ pub(crate) fn render_local_profiles_manager(
     }
     if trigger_create {
         let name = app.view.account.new_profile_name.trim().to_string();
-        let switch_now = !app.session.is_signed_in();
-        let res = if switch_now {
-            create_local_account_and_switch(app, ui.ctx(), &name)
+        if name.is_empty() {
+            crate::motion::trigger_reject_shake(ui.ctx(), add_profile_id);
         } else {
-            crate::canvas::commit_pending_text(app);
-            app.session
-                .execute(
-                    "profile.create",
-                    &json!({ "nickname": name, "switch_now": false }),
-                )
-                .map(|_| {
-                    app.flush_web_storage(true);
-                })
-                .map_err(|e| e.to_string())
-        };
-        if let Err(err) = res {
-            app.view.account.error_message = Some(err);
-        } else {
-            app.view.account.new_profile_name.clear();
-            app.view.account.error_message = None;
+            let switch_now = !app.session.is_signed_in();
+            let res = if switch_now {
+                create_local_account_and_switch(app, ui.ctx(), &name)
+            } else {
+                crate::canvas::commit_pending_text(app);
+                app.session
+                    .execute(
+                        "profile.create",
+                        &json!({ "nickname": name, "switch_now": false }),
+                    )
+                    .map(|_| {
+                        app.flush_web_storage(true);
+                    })
+                    .map_err(|e| e.to_string())
+            };
+            if let Err(err) = res {
+                crate::motion::trigger_reject_shake(ui.ctx(), add_profile_id);
+                app.view.account.error_message = Some(err);
+            } else {
+                crate::motion::clear_reject_shake(ui.ctx(), add_profile_id);
+                app.view.account.new_profile_name.clear();
+                app.view.account.error_message = None;
+            }
         }
     }
 }
@@ -6826,6 +6883,18 @@ pub(crate) fn fixed_secondary_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
+    fixed_secondary_button_rejectable(ui, label, width, enabled, false, None, t)
+}
+
+pub(crate) fn fixed_secondary_button_rejectable(
+    ui: &mut egui::Ui,
+    label: &str,
+    width: f32,
+    enabled: bool,
+    allow_reject_click: bool,
+    explicit_id: Option<egui::Id>,
+    t: &Tokens,
+) -> egui::Response {
     let text_color = if enabled { t.text } else { t.text_muted };
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
@@ -6833,43 +6902,60 @@ pub(crate) fn fixed_secondary_button(
         text_color,
     );
     let size = Vec2::new(width.max(galley.size().x + 16.0), INPUT_HEIGHT);
-    let sense = if enabled {
+    let sense = if enabled || allow_reject_click {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let (rect, resp) = if let Some(id) = explicit_id {
+        let (_, space_rect) = ui.allocate_space(size);
+        (space_rect, ui.interact(space_rect, id, sense))
+    } else {
+        ui.allocate_exact_size(size, sense)
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            enabled || allow_reject_click,
+            label,
+        )
+    });
     let hov_t = crate::motion::hover_factor(
         ui.ctx(),
         resp.id.with("hov"),
         enabled && ui.is_enabled() && resp.hovered(),
     );
-    let fill = if enabled {
+    let base_fill = if enabled {
         crate::motion::lerp_color(t.toolbar_bg, t.field_bg, hov_t)
     } else {
         t.toolbar_bg
     };
-    let border = if enabled {
+    let base_border = if enabled {
         crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), hov_t * 0.65)
     } else {
         t.border
     };
-    let fg = if enabled {
+    let base_fg = if enabled {
         crate::motion::lerp_color(t.text, t.accent, hov_t * 0.25)
     } else {
         t.text_muted
     };
+    let (shake_x, reject_t) =
+        crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
+    let (fill, border, fg) =
+        crate::motion::lerp_reject_colors(base_fill, base_border, base_fg, t, reject_t);
+    let paint_rect = rect.translate(Vec2::new(shake_x, 0.0));
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(CONTROL_RADIUS as u8), fill);
+    painter.rect_filled(paint_rect, CornerRadius::same(CONTROL_RADIUS as u8), fill);
     painter.rect_stroke(
-        rect,
+        paint_rect,
         CornerRadius::same(CONTROL_RADIUS as u8),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     let text_pos = egui::pos2(
-        rect.center().x - galley.size().x * 0.5,
-        rect.center().y - galley.size().y * 0.5,
+        paint_rect.center().x - galley.size().x * 0.5,
+        paint_rect.center().y - galley.size().y * 0.5,
     );
     painter.galley(text_pos, galley, fg);
     if enabled {

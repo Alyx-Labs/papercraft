@@ -749,7 +749,7 @@ fn draw_styled_icon_button_with_opts(
     if let Some(lbl) = label {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
+                egui::Role::Button,
                 enabled || state.opts.allow_reject_click,
                 lbl,
             )

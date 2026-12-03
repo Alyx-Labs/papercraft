@@ -1544,23 +1544,34 @@ pub(crate) fn primary_action_button(
     add_modal_action_button(ui, btn, enabled)
 }
 
-/// Primary dialog CTA button supporting explicit widget IDs and click-to-shake rejection feedback.
-pub(crate) fn primary_action_button_rejectable(
-    ui: &mut egui::Ui,
-    label: &str,
+#[derive(Clone, Copy)]
+struct ModalPillSpec<'a> {
+    label: &'a str,
+    primary: bool,
     enabled: bool,
     allow_reject_click: bool,
     explicit_id: Option<egui::Id>,
+}
+
+fn modal_pill_action_button(
+    ui: &mut egui::Ui,
+    spec: ModalPillSpec<'_>,
     t: &Tokens,
 ) -> egui::Response {
-    let text_color = if enabled { t.on_accent } else { t.text_muted };
-    let galley = egui::WidgetText::from(
-        egui::RichText::new(label)
-            .size(12.0)
-            .strong()
-            .color(text_color),
-    )
-    .into_galley(
+    let text_color = if !spec.enabled {
+        t.text_muted
+    } else if spec.primary {
+        t.on_accent
+    } else {
+        t.text
+    };
+    let mut rich = egui::RichText::new(spec.label)
+        .size(12.0)
+        .color(text_color);
+    if spec.primary {
+        rich = rich.strong();
+    }
+    let galley = egui::WidgetText::from(rich).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
         f32::INFINITY,
@@ -1569,12 +1580,12 @@ pub(crate) fn primary_action_button_rejectable(
     let pad_x = ui.spacing().button_padding.x.max(8.0);
     let width = ((galley.size().x + pad_x * 2.0) / egui::emath::GUI_ROUNDING).ceil()
         * egui::emath::GUI_ROUNDING;
-    let sense = if enabled || allow_reject_click {
+    let sense = if spec.enabled || spec.allow_reject_click {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (rect, resp) = if let Some(id) = explicit_id {
+    let (rect, resp) = if let Some(id) = spec.explicit_id {
         let (_, space_rect) = ui.allocate_space(egui::vec2(width, 30.0));
         (space_rect, ui.interact(space_rect, id, sense))
     } else {
@@ -1582,32 +1593,38 @@ pub(crate) fn primary_action_button_rejectable(
     };
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            enabled || allow_reject_click,
-            label,
+            egui::Role::Button,
+            spec.enabled || spec.allow_reject_click,
+            spec.label,
         )
     });
-    let hovered = enabled && resp.hovered();
-    let base_fill = if !enabled {
-        t.border
+    let hovered = spec.enabled && resp.hovered();
+    let base_fill = if !spec.enabled {
+        if spec.primary { t.border } else { t.toolbar_bg }
     } else if hovered {
-        t.accent_hover
-    } else {
+        if spec.primary {
+            t.accent_hover
+        } else {
+            t.field_bg
+        }
+    } else if spec.primary {
         t.accent
+    } else {
+        t.toolbar_bg
+    };
+    let base_border = if spec.primary {
+        egui::Color32::TRANSPARENT
+    } else {
+        t.border
     };
     let (shake_x, reject_t) =
         crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
-    let (final_fill, final_border, final_fg) = crate::motion::lerp_reject_colors(
-        base_fill,
-        egui::Color32::TRANSPARENT,
-        text_color,
-        t,
-        reject_t,
-    );
-    let final_stroke = if reject_t > 0.001 {
-        egui::Stroke::new(1.0, final_border)
-    } else {
+    let (final_fill, final_border, final_fg) =
+        crate::motion::lerp_reject_colors(base_fill, base_border, text_color, t, reject_t);
+    let final_stroke = if spec.primary && reject_t <= 0.001 {
         egui::Stroke::NONE
+    } else {
+        egui::Stroke::new(1.0, final_border)
     };
     let paint_rect = rect.translate(egui::vec2(shake_x, 0.0));
     ui.painter().rect(
@@ -1622,11 +1639,55 @@ pub(crate) fn primary_action_button_rejectable(
         paint_rect.center().y - galley.size().y * 0.5,
     );
     ui.painter().galley(text_pos, galley, final_fg);
-    if enabled {
+    if spec.enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         resp
     }
+}
+
+/// Primary dialog CTA button supporting explicit widget IDs and click-to-shake rejection feedback.
+pub(crate) fn primary_action_button_rejectable(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    allow_reject_click: bool,
+    explicit_id: Option<egui::Id>,
+    t: &Tokens,
+) -> egui::Response {
+    modal_pill_action_button(
+        ui,
+        ModalPillSpec {
+            label,
+            primary: true,
+            enabled,
+            allow_reject_click,
+            explicit_id,
+        },
+        t,
+    )
+}
+
+/// Secondary dialog CTA button supporting explicit widget IDs and click-to-shake rejection feedback.
+pub(crate) fn secondary_action_button_rejectable(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    allow_reject_click: bool,
+    explicit_id: Option<egui::Id>,
+    t: &Tokens,
+) -> egui::Response {
+    modal_pill_action_button(
+        ui,
+        ModalPillSpec {
+            label,
+            primary: false,
+            enabled,
+            allow_reject_click,
+            explicit_id,
+        },
+        t,
+    )
 }
 
 /// Renders a clean secondary/outlined dialog action button.
@@ -1991,7 +2052,7 @@ pub(crate) fn step_action_button_rejectable(
     };
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
+            egui::Role::Button,
             spec.enabled || spec.allow_reject_click,
             spec.label,
         )

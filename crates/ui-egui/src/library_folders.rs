@@ -2492,21 +2492,41 @@ fn draw_inline_new_folder(
         crate::record_text_edit_snapshot(ui.ctx(), &edit, new_name, false, false);
         edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
+    let add_btn_id = ui.make_persistent_id("inline_new_folder_add_btn");
     let draw_action_btns = |ui: &mut egui::Ui,
                             enter: bool,
                             folder: &mut String,
                             new_open: &mut bool,
                             new_name: &mut String| {
-        let add = compact_icon_button(ui, Icon::Check, Some("Add"), true, validation.is_ok(), t)
-            .on_hover_text("Use this new folder for the notebook");
-        if (add.clicked() || enter)
-            && let Ok(path) = &validation
-        {
-            *folder = path.clone();
-            *new_open = false;
-            new_name.clear();
+        let add = crate::icons::compact_icon_button_rejectable(
+            ui,
+            Icon::Check,
+            Some("Add"),
+            true,
+            validation.is_ok(),
+            crate::icons::RejectClickOptions {
+                allow_reject_click: true,
+                explicit_id: Some(add_btn_id),
+            },
+            t,
+        )
+        .on_hover_text(if validation.is_ok() {
+            "Use this new folder for the notebook"
+        } else {
+            "Enter a valid, unique folder name"
+        });
+        if add.clicked() || (enter && !new_name.trim().is_empty()) {
+            if let Ok(path) = &validation {
+                crate::motion::clear_reject_shake(ui.ctx(), add_btn_id);
+                *folder = path.clone();
+                *new_open = false;
+                new_name.clear();
+            } else {
+                crate::motion::trigger_reject_shake(ui.ctx(), add_btn_id);
+            }
         }
         if compact_icon_button(ui, Icon::Close, Some("Cancel"), false, true, t).clicked() {
+            crate::motion::clear_reject_shake(ui.ctx(), add_btn_id);
             *new_open = false;
             new_name.clear();
         }
