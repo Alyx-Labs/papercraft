@@ -486,6 +486,41 @@ pub fn icon_button(
     draw_styled_icon_button(ui, icon, label, selected, enabled, &style, t)
 }
 
+/// Optional click-to-reject configuration for tactile icon buttons.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RejectClickOptions {
+    pub allow_reject_click: bool,
+    pub explicit_id: Option<egui::Id>,
+}
+
+/// Tactile toolbar button supporting disabled-click rejection shake and optional explicit ID.
+pub fn icon_button_rejectable(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: Option<&str>,
+    selected: bool,
+    enabled: bool,
+    opts: RejectClickOptions,
+    t: &Tokens,
+) -> Response {
+    let mut style = ButtonStyle::standard(None);
+    if icon == Icon::Palette {
+        style.icon_dim = 20.0;
+    }
+    draw_styled_icon_button_with_opts(
+        ui,
+        icon,
+        label,
+        ButtonInteractState {
+            selected,
+            enabled,
+            opts,
+        },
+        &style,
+        t,
+    )
+}
+
 /// Dimensions for [`sized_icon_button`].
 #[derive(Clone, Copy, Debug)]
 pub struct SquareButtonSpec {
@@ -549,6 +584,30 @@ pub fn compact_icon_button(
         label,
         selected,
         enabled,
+        &ButtonStyle::compact(),
+        t,
+    )
+}
+
+/// Compact tactile toolbar button supporting disabled-click rejection shake and optional explicit ID.
+pub fn compact_icon_button_rejectable(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: Option<&str>,
+    selected: bool,
+    enabled: bool,
+    opts: RejectClickOptions,
+    t: &Tokens,
+) -> Response {
+    draw_styled_icon_button_with_opts(
+        ui,
+        icon,
+        label,
+        ButtonInteractState {
+            selected,
+            enabled,
+            opts,
+        },
         &ButtonStyle::compact(),
         t,
     )
@@ -621,6 +680,13 @@ pub fn max_width_icon_button(
     )
 }
 
+#[derive(Clone, Copy)]
+struct ButtonInteractState {
+    selected: bool,
+    enabled: bool,
+    opts: RejectClickOptions,
+}
+
 fn draw_styled_icon_button(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -630,6 +696,30 @@ fn draw_styled_icon_button(
     style: &ButtonStyle,
     t: &Tokens,
 ) -> Response {
+    draw_styled_icon_button_with_opts(
+        ui,
+        icon,
+        label,
+        ButtonInteractState {
+            selected,
+            enabled,
+            opts: RejectClickOptions::default(),
+        },
+        style,
+        t,
+    )
+}
+
+fn draw_styled_icon_button_with_opts(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: Option<&str>,
+    state: ButtonInteractState,
+    style: &ButtonStyle,
+    t: &Tokens,
+) -> Response {
+    let selected = state.selected;
+    let enabled = state.enabled;
     let icon_dim = style.icon_dim;
     let height = style.height;
     let (text_rest, text_muted_base) = if style.on_header {
@@ -645,13 +735,30 @@ fn draw_styled_icon_button(
 
     let (galley, width) = layout_button_label_and_width(ui, label, style, base_color);
 
-    let sense = if enabled {
+    let sense = if enabled || state.opts.allow_reject_click {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    let (rect, response) = if let Some(explicit_id) = state.opts.explicit_id {
+        let (_, space_rect) = ui.allocate_space(Vec2::new(width, height));
+        (space_rect, ui.interact(space_rect, explicit_id, sense))
+    } else {
+        ui.allocate_exact_size(Vec2::new(width, height), sense)
+    };
+    if let Some(lbl) = label {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                enabled || state.opts.allow_reject_click,
+                lbl,
+            )
+        });
+    }
     if ui.is_rect_visible(rect) {
+        let (shake_x, reject_t) =
+            crate::motion::step_reject_shake(ui.ctx(), response.id).unwrap_or((0.0, 0.0));
+        let paint_rect = rect.translate(Vec2::new(shake_x, 0.0));
         let painter = ui.painter();
         let hovered = enabled && response.hovered();
         let hover_t =
@@ -697,18 +804,28 @@ fn draw_styled_icon_button(
                 )
             };
         let rest_fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t);
-        let fill = crate::motion::lerp_color(rest_fill, active_fill, select_t);
+        let base_fill = crate::motion::lerp_color(rest_fill, active_fill, select_t);
         let rest_stroke = crate::motion::lerp_color(rest_stroke_base, hover_stroke, hover_t);
-        let stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
-        let stroke = Stroke::new(crate::motion::lerp_f32(1.0, 1.5, select_t), stroke_color);
-        let foreground = if !enabled {
+        let base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
+        let base_foreground = if !enabled {
             base_color
         } else {
             crate::motion::lerp_color(text_rest, active_fg, select_t)
         };
-        painter.rect_filled(rect, CornerRadius::same(style.corner_radius), fill);
+        let (fill, stroke_color, foreground) = crate::motion::lerp_reject_colors(
+            base_fill,
+            base_stroke_color,
+            base_foreground,
+            t,
+            reject_t,
+        );
+        let stroke = Stroke::new(
+            crate::motion::lerp_f32(1.0, 1.5, select_t.max(reject_t * 0.5)),
+            stroke_color,
+        );
+        painter.rect_filled(paint_rect, CornerRadius::same(style.corner_radius), fill);
         painter.rect_stroke(
-            rect,
+            paint_rect,
             CornerRadius::same(style.corner_radius),
             stroke,
             StrokeKind::Inside,
@@ -718,19 +835,19 @@ fn draw_styled_icon_button(
             Some(galley) => {
                 let icon_rect = Rect::from_center_size(
                     pos2(
-                        rect.left() + style.pad_left + icon_dim * 0.5,
-                        rect.center().y,
+                        paint_rect.left() + style.pad_left + icon_dim * 0.5,
+                        paint_rect.center().y,
                     ),
                     Vec2::splat(icon_dim),
                 );
                 let text_pos = pos2(
                     icon_rect.right() + style.gap,
-                    rect.center().y - galley.size().y * 0.5,
+                    paint_rect.center().y - galley.size().y * 0.5,
                 );
                 painter.galley_with_override_text_color(text_pos, galley.clone(), foreground);
                 icon_rect
             }
-            None => Rect::from_center_size(rect.center(), Vec2::splat(icon_dim)),
+            None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
         };
         paint_icon(painter, icon_rect, icon, foreground);
     }

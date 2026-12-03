@@ -129,6 +129,120 @@ pub fn step_towards(current: f32, target: f32, dt: f32, duration_s: f32) -> f32 
     }
 }
 
+/// Duration in seconds of horizontal rejection shake + error-tint feedback.
+pub const REJECT_SHAKE_DURATION_S: f32 = 0.36;
+/// Number of full horizontal oscillation cycles during a rejection shake.
+pub const REJECT_SHAKE_CYCLES: f32 = 3.0;
+/// Peak horizontal pixel displacement at the start of a rejection shake.
+pub const REJECT_SHAKE_AMPLITUDE_PX: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug)]
+struct RejectShakeState {
+    elapsed_s: f32,
+    trigger_pass_nr: u64,
+    last_step_pass_nr: u64,
+}
+
+fn reject_shake_storage_id(id: Id) -> Id {
+    id.with("papercraft_reject_shake")
+}
+
+/// Samples a damped horizontal rejection shake at `elapsed_s` seconds.
+///
+/// Returns `Some((offset_px, tint_intensity))` while active, or `None` once finished.
+pub fn reject_shake_sample(elapsed_s: f32) -> Option<(f32, f32)> {
+    if !elapsed_s.is_finite() || elapsed_s < 0.0 || elapsed_s >= REJECT_SHAKE_DURATION_S {
+        return None;
+    }
+    let p = clamp01(elapsed_s / REJECT_SHAKE_DURATION_S);
+    let decay = 1.0 - p;
+    let offset_px =
+        (p * REJECT_SHAKE_CYCLES * std::f32::consts::TAU).sin() * REJECT_SHAKE_AMPLITUDE_PX * decay;
+    Some((offset_px, decay))
+}
+
+/// Starts (or restarts) a horizontal rejection shake keyed by `id` in `ctx` temp state.
+pub fn trigger_reject_shake(ctx: &Context, id: Id) {
+    let key = reject_shake_storage_id(id);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            key,
+            RejectShakeState {
+                elapsed_s: 0.0,
+                trigger_pass_nr: pass,
+                last_step_pass_nr: pass,
+            },
+        );
+    });
+    ctx.request_repaint();
+}
+
+/// Clears any active rejection shake for `id`.
+pub fn clear_reject_shake(ctx: &Context, id: Id) {
+    let key = reject_shake_storage_id(id);
+    ctx.data_mut(|d| {
+        d.remove::<RejectShakeState>(key);
+    });
+}
+
+/// Returns `true` if `id` currently has an active rejection shake.
+pub fn is_reject_shaking(ctx: &Context, id: Id) -> bool {
+    let key = reject_shake_storage_id(id);
+    ctx.data(|d| d.get_temp::<RejectShakeState>(key))
+        .is_some_and(|st| st.elapsed_s.is_finite() && st.elapsed_s < REJECT_SHAKE_DURATION_S)
+}
+
+/// Advances and samples an active rejection shake for `id`, returning `(offset_px, tint)`.
+///
+/// Calling this multiple times within the same `egui` pass advances elapsed time at most once.
+pub fn step_reject_shake(ctx: &Context, id: Id) -> Option<(f32, f32)> {
+    let key = reject_shake_storage_id(id);
+    let state = ctx.data(|d| d.get_temp::<RejectShakeState>(key))?;
+    let pass = ctx.cumulative_pass_nr();
+    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
+    let elapsed_s = if pass == state.last_step_pass_nr || pass == state.trigger_pass_nr {
+        state.elapsed_s
+    } else {
+        state.elapsed_s + dt
+    };
+    let Some(sample) = reject_shake_sample(elapsed_s) else {
+        clear_reject_shake(ctx, id);
+        return None;
+    };
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            key,
+            RejectShakeState {
+                elapsed_s,
+                trigger_pass_nr: state.trigger_pass_nr,
+                last_step_pass_nr: pass,
+            },
+        );
+    });
+    ctx.request_repaint();
+    Some(sample)
+}
+
+/// Tints `(fill, border, foreground)` colors toward the theme's danger palette.
+pub fn lerp_reject_colors(
+    fill: Color32,
+    border: Color32,
+    fg: Color32,
+    t: &crate::theme::Tokens,
+    intensity: f32,
+) -> (Color32, Color32, Color32) {
+    let k = clamp01(intensity);
+    if k <= 0.001 {
+        return (fill, border, fg);
+    }
+    (
+        lerp_color(fill, t.danger_bg, k),
+        lerp_color(border, t.danger_border, k),
+        lerp_color(fg, t.danger_fg, k),
+    )
+}
+
 /// Applies PaperCraft's calm motion timing to `egui`'s global `Style`.
 pub fn apply_motion_style(style: &mut Style) {
     style.animation_time = STANDARD_DURATION_S;

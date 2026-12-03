@@ -82,9 +82,6 @@ const PRESET_DOCK_ITEM_GAP: f32 = 4.0;
 const PRESET_DOCK_DIVIDER_H: f32 = 1.0;
 const PRESET_DOCK_ADD_BTN_SIZE: f32 = 26.0;
 const PRESET_DOCK_DELETE_ICON_SIZE: f32 = 18.0;
-const PRESET_DOCK_ADD_SHAKE_DURATION_S: f32 = 0.36;
-const PRESET_DOCK_ADD_SHAKE_CYCLES: f32 = 3.0;
-const PRESET_DOCK_ADD_SHAKE_AMPLITUDE_PX: f32 = 4.0;
 
 #[derive(Clone, Debug)]
 pub(crate) enum ContextTrayMode {
@@ -3338,6 +3335,7 @@ struct PresetDockButtonSpec<'a> {
     icon_size: f32,
     corner_radius: u8,
     enabled: bool,
+    allow_reject_click: bool,
     offset_x: f32,
     shake_strength: f32,
     tooltip: &'a str,
@@ -3348,7 +3346,7 @@ fn draw_preset_dock_icon_button(
     spec: PresetDockButtonSpec<'_>,
     t: &Tokens,
 ) -> egui::Response {
-    let sense = if spec.enabled {
+    let sense = if spec.enabled || spec.allow_reject_click {
         Sense::click()
     } else {
         Sense::hover()
@@ -3373,11 +3371,6 @@ fn draw_preset_dock_icon_button(
         } else {
             Color32::TRANSPARENT
         };
-        let fill = if shake_t > 0.001 {
-            crate::motion::lerp_color(base_fill, t.danger_bg, shake_t)
-        } else {
-            base_fill
-        };
         let base_stroke = if spec.enabled {
             crate::motion::lerp_color(
                 Color32::TRANSPARENT,
@@ -3387,21 +3380,13 @@ fn draw_preset_dock_icon_button(
         } else {
             Color32::TRANSPARENT
         };
-        let stroke_c = if shake_t > 0.001 {
-            crate::motion::lerp_color(base_stroke, t.danger_border, shake_t)
-        } else {
-            base_stroke
-        };
         let base_icon = if spec.enabled {
             t.text
         } else {
             t.text_muted.gamma_multiply(0.45)
         };
-        let icon_c = if shake_t > 0.001 {
-            crate::motion::lerp_color(base_icon, t.danger_fg, shake_t)
-        } else {
-            base_icon
-        };
+        let (fill, stroke_c, icon_c) =
+            crate::motion::lerp_reject_colors(base_fill, base_stroke, base_icon, t, shake_t);
         p.rect(
             paint_rect,
             CornerRadius::same(spec.corner_radius),
@@ -3439,13 +3424,14 @@ fn step_preset_add_shake(
         dock.preset_add_shake = None;
         return (0.0, 0.0);
     }
+    let elapsed_s = (crate::motion::REJECT_SHAKE_DURATION_S - next_rem).max(0.0);
+    let Some(sample) = crate::motion::reject_shake_sample(elapsed_s) else {
+        dock.preset_add_shake = None;
+        return (0.0, 0.0);
+    };
     dock.preset_add_shake = Some((kind, next_rem));
     ctx.request_repaint();
-    let progress = (1.0 - next_rem / PRESET_DOCK_ADD_SHAKE_DURATION_S).clamp(0.0, 1.0);
-    let envelope = 1.0 - progress;
-    let phase = progress * PRESET_DOCK_ADD_SHAKE_CYCLES * std::f32::consts::TAU;
-    let offset_x = phase.sin() * PRESET_DOCK_ADD_SHAKE_AMPLITUDE_PX * envelope;
-    (offset_x, envelope)
+    sample
 }
 
 fn draw_preset_dock_add_button(
@@ -3480,6 +3466,7 @@ fn draw_preset_dock_add_button(
             icon_size: 16.0,
             corner_radius: (PRESET_DOCK_ADD_BTN_SIZE * 0.5).round() as u8,
             enabled: can_add,
+            allow_reject_click: true,
             offset_x: shake.0,
             shake_strength: shake.1,
             tooltip: &tip,
@@ -3505,6 +3492,7 @@ fn draw_preset_dock_delete_button(
             icon_size: PRESET_DOCK_DELETE_ICON_SIZE,
             corner_radius: COLOR_DOCK_INNER_CORNER_RADIUS,
             enabled: selected_preset_name.is_some(),
+            allow_reject_click: false,
             offset_x: 0.0,
             shake_strength: 0.0,
             tooltip: &tip,
@@ -3769,7 +3757,7 @@ fn draw_preset_dock_column(
             .clicked()
                 && action.is_none()
             {
-                action = Some(if duplicate_exists {
+                action = Some(if !can_add || duplicate_exists {
                     PresetDockAction::RejectDuplicate
                 } else {
                     PresetDockAction::SaveNew
@@ -3835,13 +3823,13 @@ fn draw_preset_dock_column(
                     app.view.color_dock.preset_add_shake = None;
                 } else {
                     app.view.color_dock.preset_add_shake =
-                        Some((kind, PRESET_DOCK_ADD_SHAKE_DURATION_S));
+                        Some((kind, crate::motion::REJECT_SHAKE_DURATION_S));
                     ui.ctx().request_repaint();
                 }
             }
             PresetDockAction::RejectDuplicate => {
                 app.view.color_dock.preset_add_shake =
-                    Some((kind, PRESET_DOCK_ADD_SHAKE_DURATION_S));
+                    Some((kind, crate::motion::REJECT_SHAKE_DURATION_S));
                 ui.ctx().request_repaint();
             }
             PresetDockAction::Delete(id) => {

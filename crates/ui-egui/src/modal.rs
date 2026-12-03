@@ -1544,6 +1544,91 @@ pub(crate) fn primary_action_button(
     add_modal_action_button(ui, btn, enabled)
 }
 
+/// Primary dialog CTA button supporting explicit widget IDs and click-to-shake rejection feedback.
+pub(crate) fn primary_action_button_rejectable(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    allow_reject_click: bool,
+    explicit_id: Option<egui::Id>,
+    t: &Tokens,
+) -> egui::Response {
+    let text_color = if enabled { t.on_accent } else { t.text_muted };
+    let galley = egui::WidgetText::from(
+        egui::RichText::new(label)
+            .size(12.0)
+            .strong()
+            .color(text_color),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let pad_x = ui.spacing().button_padding.x.max(8.0);
+    let width = ((galley.size().x + pad_x * 2.0) / egui::emath::GUI_ROUNDING).ceil()
+        * egui::emath::GUI_ROUNDING;
+    let sense = if enabled || allow_reject_click {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = if let Some(id) = explicit_id {
+        let (_, space_rect) = ui.allocate_space(egui::vec2(width, 30.0));
+        (space_rect, ui.interact(space_rect, id, sense))
+    } else {
+        ui.allocate_exact_size(egui::vec2(width, 30.0), sense)
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            enabled || allow_reject_click,
+            label,
+        )
+    });
+    let hovered = enabled && resp.hovered();
+    let base_fill = if !enabled {
+        t.border
+    } else if hovered {
+        t.accent_hover
+    } else {
+        t.accent
+    };
+    let (shake_x, reject_t) =
+        crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
+    let (final_fill, final_border, final_fg) = crate::motion::lerp_reject_colors(
+        base_fill,
+        egui::Color32::TRANSPARENT,
+        text_color,
+        t,
+        reject_t,
+    );
+    let final_stroke = if reject_t > 0.001 {
+        egui::Stroke::new(1.0, final_border)
+    } else {
+        egui::Stroke::NONE
+    };
+    let paint_rect = rect.translate(egui::vec2(shake_x, 0.0));
+    ui.painter().rect(
+        paint_rect,
+        egui::CornerRadius::same(7),
+        final_fill,
+        final_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let text_pos = egui::pos2(
+        paint_rect.center().x - galley.size().x * 0.5,
+        paint_rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, final_fg);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
 /// Renders a clean secondary/outlined dialog action button.
 pub(crate) fn secondary_action_button(
     ui: &mut egui::Ui,
@@ -1819,6 +1904,17 @@ fn draw_dialog_stepper(
 }
 
 /// Renders an outlined or primary dialog action button with a small Lucide icon + text label.
+/// Configuration for a stepped dialog action pill button with optional shake feedback.
+pub(crate) struct StepButtonSpec<'a> {
+    pub label: &'a str,
+    pub icon: Icon,
+    pub icon_after: bool,
+    pub primary: bool,
+    pub enabled: bool,
+    pub allow_reject_click: bool,
+    pub explicit_id: Option<egui::Id>,
+}
+
 pub(crate) fn step_action_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -1828,24 +1924,45 @@ pub(crate) fn step_action_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let text_color = if !enabled {
+    step_action_button_rejectable(
+        ui,
+        StepButtonSpec {
+            label,
+            icon,
+            icon_after,
+            primary,
+            enabled,
+            allow_reject_click: false,
+            explicit_id: None,
+        },
+        t,
+    )
+}
+
+/// Stepped dialog action pill button with optional explicit ID and click-to-shake support.
+pub(crate) fn step_action_button_rejectable(
+    ui: &mut egui::Ui,
+    spec: StepButtonSpec<'_>,
+    t: &Tokens,
+) -> egui::Response {
+    let text_color = if !spec.enabled {
         t.text_muted
-    } else if primary {
+    } else if spec.primary {
         t.on_accent
     } else {
         t.text
     };
-    let fill = if !enabled {
-        if primary { t.border } else { t.toolbar_bg }
-    } else if primary {
+    let fill = if !spec.enabled {
+        if spec.primary { t.border } else { t.toolbar_bg }
+    } else if spec.primary {
         t.accent
     } else {
         t.toolbar_bg
     };
-    let stroke = if primary {
-        egui::Stroke::NONE
+    let base_border = if spec.primary {
+        egui::Color32::TRANSPARENT
     } else {
-        egui::Stroke::new(1.0, t.border)
+        t.border
     };
     let narrow_footer = ui.available_width() < 340.0;
     let pad_x = if narrow_footer { 9.0_f32 } else { 12.0_f32 };
@@ -1853,34 +1970,50 @@ pub(crate) fn step_action_button(
     let icon_sz = 13.0_f32;
     let icon_gap = 5.0_f32;
     let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
+        spec.label.to_string(),
         egui::FontId::proportional(12.0),
         text_color,
     );
     let width = ((pad_x * 2.0 + icon_sz + icon_gap + galley.size().x) / egui::emath::GUI_ROUNDING)
         .ceil()
         * egui::emath::GUI_ROUNDING;
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(width.max(min_btn_w), 30.0),
-        if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        },
-    );
-    let resp = if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let sense = if spec.enabled || spec.allow_reject_click {
+        egui::Sense::click()
     } else {
-        resp
+        egui::Sense::hover()
     };
-    let hovered = enabled && resp.hovered();
-    let final_fill = if hovered {
-        if primary { t.accent_hover } else { t.field_bg }
+    let size = egui::vec2(width.max(min_btn_w), 30.0);
+    let (rect, resp) = if let Some(id) = spec.explicit_id {
+        let (_, space_rect) = ui.allocate_space(size);
+        (space_rect, ui.interact(space_rect, id, sense))
+    } else {
+        ui.allocate_exact_size(size, sense)
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            spec.enabled || spec.allow_reject_click,
+            spec.label,
+        )
+    });
+    let hovered = spec.enabled && resp.hovered();
+    let base_fill = if hovered {
+        if spec.primary { t.accent_hover } else { t.field_bg }
     } else {
         fill
     };
+    let (shake_x, reject_t) =
+        crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
+    let (final_fill, final_border, final_fg) =
+        crate::motion::lerp_reject_colors(base_fill, base_border, text_color, t, reject_t);
+    let stroke = if spec.primary && reject_t <= 0.001 {
+        egui::Stroke::NONE
+    } else {
+        egui::Stroke::new(1.0, final_border)
+    };
+    let paint_rect = rect.translate(egui::vec2(shake_x, 0.0));
     ui.painter().rect(
-        rect,
+        paint_rect,
         egui::CornerRadius::same(7),
         final_fill,
         stroke,
@@ -1888,23 +2021,27 @@ pub(crate) fn step_action_button(
     );
 
     let total_inner_w = icon_sz + icon_gap + galley.size().x;
-    let left_x = rect.center().x - total_inner_w * 0.5;
-    let (icon_x, text_x) = if icon_after {
+    let left_x = paint_rect.center().x - total_inner_w * 0.5;
+    let (icon_x, text_x) = if spec.icon_after {
         (left_x + galley.size().x + icon_gap, left_x)
     } else {
         (left_x, left_x + icon_sz + icon_gap)
     };
     let icon_rect = egui::Rect::from_min_size(
-        egui::pos2(icon_x, rect.center().y - icon_sz * 0.5),
+        egui::pos2(icon_x, paint_rect.center().y - icon_sz * 0.5),
         egui::vec2(icon_sz, icon_sz),
     );
-    paint_icon(ui.painter(), icon_rect, icon, text_color);
+    paint_icon(ui.painter(), icon_rect, spec.icon, final_fg);
     ui.painter().galley(
-        egui::pos2(text_x, rect.center().y - galley.size().y * 0.5),
+        egui::pos2(text_x, paint_rect.center().y - galley.size().y * 0.5),
         galley,
-        text_color,
+        final_fg,
     );
-    resp
+    if spec.enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 /// Outcome returned by [`render_stepped_footer`].
