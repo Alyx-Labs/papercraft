@@ -300,10 +300,6 @@ pub const INK_PALETTE: &[Swatch] = &[
         name: "Tangerine Orange",
         color: rgba_const(0xFF, 0x6D, 0x00, 0xFF),
     },
-    Swatch {
-        name: "Vivid Teal",
-        color: rgba_const(0x00, 0xB4, 0xB8, 0xFF),
-    },
 ];
 
 /// Curated highlighter colors (Classic preset).
@@ -364,10 +360,6 @@ pub const PASTEL_INK_PALETTE: &[Swatch] = &[
         name: "Apricot Glow",
         color: rgba_const(0xFF, 0x9E, 0x44, 0xFF),
     },
-    Swatch {
-        name: "Seafoam",
-        color: rgba_const(0x22, 0xC7, 0xD6, 0xFF),
-    },
 ];
 
 /// Milky pastel highlighter colors (Pastel preset).
@@ -427,10 +419,6 @@ pub const EARTH_INK_PALETTE: &[Swatch] = &[
     Swatch {
         name: "Deep Pine",
         color: rgba_const(0x16, 0x82, 0x72, 0xFF),
-    },
-    Swatch {
-        name: "Warm Umber",
-        color: rgba_const(0x7D, 0x4A, 0x8C, 0xFF),
     },
 ];
 
@@ -970,7 +958,7 @@ mod contrast_tests {
     #[test]
     fn builtin_pastel_and_earth_palettes_are_valid_and_distinct() {
         for pal in [INK_PALETTE, PASTEL_INK_PALETTE, EARTH_INK_PALETTE] {
-            assert_eq!(pal.len(), 8);
+            assert_eq!(pal.len(), 7);
             for sw in pal {
                 assert_eq!(sw.color.sanitized(), sw.color);
                 assert_eq!(sw.color.a, 1.0);

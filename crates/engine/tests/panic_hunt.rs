@@ -37,6 +37,8 @@ fn panic_hunt_all_commands_resist_adversarial_inputs() {
         json!({ "name": " \x00 ", "ink_colors": [], "highlighter_colors": [{ "r": 1e38, "g": -9.0, "b": 0.0, "a": 1.0 }] }),
         json!({ "theme": "Dark" }),
         json!({ "theme": "NeonUltraViolet" }),
+        json!({ "dock_presets_pinned": true }),
+        json!({ "dock_presets_pinned": "invalid" }),
         json!({ "bytes": [1, 2, 3, 4], "x": 1e38, "y": -1e38 }),
         json!({ "bytes": [1, 2, 3, 4], "center_x": 1e308, "center_y": -1e308 }),
         json!({ "base64_bytes": "not!valid!base64" }),

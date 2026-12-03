@@ -1163,6 +1163,30 @@ mod tests {
     }
 
     #[test]
+    fn dock_presets_pinned_persists_across_reopen() {
+        let guard = temp_lib_dir("dock_presets_pinned");
+        let dir = guard.0.clone();
+
+        {
+            let mut session = Session::open_library(dir.clone());
+            assert!(!session.prefs.dock_presets_pinned);
+            let res = session
+                .execute("theme.set", &json!({ "dock_presets_pinned": true }))
+                .unwrap();
+            assert_eq!(res["dock_presets_pinned"], true);
+            assert!(session.prefs.dock_presets_pinned);
+        }
+
+        let mut reopened = Session::open_library(dir);
+        assert!(reopened.prefs.dock_presets_pinned);
+        let res = reopened
+            .execute("theme.set", &json!({ "dock_presets_pinned": false }))
+            .unwrap();
+        assert_eq!(res["dock_presets_pinned"], false);
+        assert!(!reopened.prefs.dock_presets_pinned);
+    }
+
+    #[test]
     fn toolbar_position_transient_default_does_not_mark_customized_while_explicit_top_does() {
         let guard = temp_lib_dir("toolbar_position_customized");
         let dir = guard.0.clone();

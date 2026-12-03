@@ -53,6 +53,7 @@ const PATH_SIZE_THUMB_RADIUS: f32 = 8.8;
 const PATH_SIZE_THUMB_HOVER_RADIUS: f32 = 9.8;
 const CONTEXT_TRAY_SETTLE_OFFSET_Y: f32 = 8.0;
 const COLOR_DOCK_OUTER_MARGIN: f32 = 12.0;
+const COLOR_DOCK_TRAY_GAP: f32 = 8.0;
 const COLOR_DOCK_INNER_MARGIN_X: f32 = 8.0;
 const COLOR_DOCK_INNER_MARGIN_Y: f32 = 8.0;
 const COLOR_DOCK_BORDER_WIDTH: f32 = 1.0;
@@ -183,6 +184,13 @@ pub(crate) struct ColorDockState {
     pub(crate) last_rect: egui::Rect,
     pub(crate) selected_wildcard: Option<PaletteTarget>,
     scroll_presets_to_bottom: Option<PenKind>,
+    presets_hover_open: bool,
+    presets_hover_suppressed: bool,
+    presets_on_left: bool,
+    presets_expand_progress: f32,
+    presets_expand_initialized: bool,
+    presets_hover_anchor: Option<egui::Pos2>,
+    presets_hover_last_direct_s: f64,
 }
 
 impl Default for ColorDockState {
@@ -196,6 +204,13 @@ impl Default for ColorDockState {
             last_rect: egui::Rect::NOTHING,
             selected_wildcard: None,
             scroll_presets_to_bottom: None,
+            presets_hover_open: false,
+            presets_hover_suppressed: false,
+            presets_on_left: false,
+            presets_expand_progress: 0.0,
+            presets_expand_initialized: false,
+            presets_hover_anchor: None,
+            presets_hover_last_direct_s: 0.0,
         }
     }
 }
@@ -207,6 +222,13 @@ impl ColorDockState {
         self.is_dragging = false;
         self.last_rect = egui::Rect::NOTHING;
         self.scroll_presets_to_bottom = None;
+        self.presets_hover_open = false;
+        self.presets_hover_suppressed = false;
+        self.presets_on_left = false;
+        self.presets_expand_progress = 0.0;
+        self.presets_expand_initialized = false;
+        self.presets_hover_anchor = None;
+        self.presets_hover_last_direct_s = 0.0;
     }
 
     fn clamp_pos(pos: egui::Pos2, min_pos: egui::Pos2, max_pos: egui::Pos2) -> egui::Pos2 {
@@ -2042,75 +2064,87 @@ struct ColorDockLayout {
     cols: usize,
     cell_size: Vec2,
     color_inner_w: f32,
-    preset_col_w: f32,
     inner_w: f32,
+    body_h: f32,
     frame_w: f32,
     frame_h: f32,
 }
 
-fn plan_color_dock_layout(
+struct ColorDockLayoutArgs {
     swatch_count: usize,
     has_wildcard: bool,
     has_palette_btn: bool,
     has_shape_channels: bool,
-    has_presets_col: bool,
+    has_preset_toggle: bool,
+    preset_ext_w: f32,
     max_frame_h: f32,
     max_cols_limit: usize,
-) -> ColorDockLayout {
-    let shape_block_h = if has_shape_channels {
+}
+
+fn plan_color_dock_layout(args: ColorDockLayoutArgs) -> ColorDockLayout {
+    let shape_block_h = if args.has_shape_channels {
         COLOR_DOCK_SHAPE_SWITCH_H + COLOR_DOCK_ITEM_GAP + COLOR_DOCK_DIVIDER_H + COLOR_DOCK_ITEM_GAP
     } else {
         0.0
     };
-    let special_row_h = if has_shape_channels {
+    let special_row_h = if args.has_shape_channels {
         COLOR_DOCK_SHAPE_SPECIAL_SIZE.y
     } else {
         COLOR_DOCK_WILDCARD_SIZE.y
     };
-    let wildcard_block_h = if has_wildcard {
+    let wildcard_block_h = if args.has_wildcard {
         special_row_h + COLOR_DOCK_ITEM_GAP + COLOR_DOCK_DIVIDER_H + COLOR_DOCK_ITEM_GAP
     } else {
         0.0
     };
-    let palette_block_h = if has_palette_btn {
+    let palette_block_h = if args.has_palette_btn {
         2.0 + COLOR_DOCK_ITEM_GAP + COLOR_DOCK_PALETTE_BTN_SIZE
     } else {
         0.0
     };
+    let preset_toggle_block_h = if args.has_preset_toggle {
+        COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_PALETTE_BTN_SIZE
+    } else {
+        0.0
+    };
     let stroke_pad = COLOR_DOCK_BORDER_WIDTH * 2.0;
-    let overhead_h = stroke_pad
+    let top_chrome_h = stroke_pad
         + COLOR_DOCK_INNER_MARGIN_Y * 2.0
         + COLOR_DOCK_GRIP_SIZE.y
         + COLOR_DOCK_ITEM_GAP
         + COLOR_DOCK_DIVIDER_H
-        + COLOR_DOCK_ITEM_GAP
-        + shape_block_h
-        + wildcard_block_h
-        + palette_block_h;
-    let swatch_h = if has_shape_channels {
+        + COLOR_DOCK_ITEM_GAP;
+    let overhead_h =
+        top_chrome_h + shape_block_h + wildcard_block_h + palette_block_h + preset_toggle_block_h;
+    let swatch_h = if args.has_shape_channels {
         COLOR_DOCK_SHAPE_SWATCH_SIZE.y
     } else {
         COLOR_DOCK_SWATCH_SIZE.y
     };
-    let avail_swatch_h = (max_frame_h - overhead_h).max(swatch_h);
+    let avail_swatch_h = (args.max_frame_h - overhead_h).max(swatch_h);
     let max_rows = ((avail_swatch_h + COLOR_DOCK_ITEM_GAP) / (swatch_h + COLOR_DOCK_ITEM_GAP))
         .floor()
         .max(1.0) as usize;
-    let min_cols = if has_shape_channels { 2 } else { 1 };
-    let max_cols = max_cols_limit.max(min_cols).min(4);
-    let cols = if swatch_count <= max_rows && min_cols == 1 {
+    let min_cols = if args.has_shape_channels { 2 } else { 1 };
+    let max_cols = args.max_cols_limit.max(min_cols).min(4);
+    let cols = if args.swatch_count <= max_rows && min_cols == 1 {
         1
     } else {
-        swatch_count.div_ceil(max_rows).clamp(min_cols, max_cols)
+        args.swatch_count
+            .div_ceil(max_rows)
+            .clamp(min_cols, max_cols)
     };
-    let rows = if swatch_count == 0 {
+    let rows = if args.swatch_count == 0 {
         0
     } else {
-        swatch_count.div_ceil(cols)
+        args.swatch_count.div_ceil(cols)
     };
     let cell_size = if cols == 1 {
         COLOR_DOCK_SWATCH_SIZE
-    } else if has_shape_channels && cols == 2 {
+    } else if args.has_shape_channels && cols == 2 {
         COLOR_DOCK_SHAPE_SWATCH_SIZE
     } else {
         COLOR_DOCK_GRID_CELL_SIZE
@@ -2127,13 +2161,13 @@ fn plan_color_dock_layout(
     };
     let color_inner_w = grid_w
         .max(COLOR_DOCK_GRIP_SIZE.x)
-        .max(if has_shape_channels {
+        .max(if args.has_shape_channels {
             COLOR_DOCK_SHAPE_SWITCH_W
         } else {
             0.0
         })
-        .max(if has_wildcard {
-            if has_shape_channels {
+        .max(if args.has_wildcard {
+            if args.has_shape_channels {
                 COLOR_DOCK_SHAPE_SPECIAL_SIZE.x * 2.0 + COLOR_DOCK_ITEM_GAP
             } else {
                 COLOR_DOCK_WILDCARD_SIZE.x
@@ -2141,29 +2175,27 @@ fn plan_color_dock_layout(
         } else {
             0.0
         })
-        .max(if has_palette_btn {
+        .max(if args.has_palette_btn || args.has_preset_toggle {
             COLOR_DOCK_PALETTE_BTN_SIZE
         } else {
             0.0
         });
-    let preset_col_w = if has_presets_col {
-        PRESET_DOCK_COL_W
+    let preset_ext_w = if args.preset_ext_w.is_finite() && args.preset_ext_w > 0.0 {
+        args.preset_ext_w
     } else {
         0.0
     };
-    let inner_w = if has_presets_col {
-        color_inner_w + COLOR_DOCK_COL_DIVIDER_W + preset_col_w
-    } else {
-        color_inner_w
-    };
+    let inner_w = color_inner_w + preset_ext_w;
+    let body_h =
+        shape_block_h + wildcard_block_h + grid_h + palette_block_h + preset_toggle_block_h;
     ColorDockLayout {
         cols,
         cell_size,
         color_inner_w,
-        preset_col_w,
         inner_w,
+        body_h,
         frame_w: inner_w + COLOR_DOCK_INNER_MARGIN_X * 2.0 + stroke_pad,
-        frame_h: overhead_h + grid_h,
+        frame_h: top_chrome_h + body_h,
     }
 }
 
@@ -2805,13 +2837,49 @@ fn draw_shape_channel_switch(
     clicked
 }
 
+fn draw_color_dock_preset_toggle_button(
+    ui: &mut egui::Ui,
+    inner_w: f32,
+    pen_kind: PenKind,
+    presets_pinned: bool,
+    t: &Tokens,
+) -> egui::Response {
+    draw_color_dock_divider(ui, inner_w, t);
+    let tip = if presets_pinned {
+        format!(
+            "{} presets (pinned open)\nClick to unpin and collapse",
+            pen_kind.label()
+        )
+    } else {
+        format!(
+            "{} presets\nHover to preview · Click to pin open",
+            pen_kind.label()
+        )
+    };
+    sized_borderless_icon_button(
+        ui,
+        pen_icon(pen_kind),
+        SquareButtonSpec {
+            size: COLOR_DOCK_PALETTE_BTN_SIZE,
+            icon_dim: COLOR_DOCK_PALETTE_ICON_SIZE,
+            corner_radius: COLOR_DOCK_INNER_CORNER_RADIUS,
+        },
+        presets_pinned,
+        true,
+        t,
+    )
+    .on_hover_text(tip)
+}
+
 fn draw_palette_dock_controls(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     layout: &ColorDockLayout,
     spec: &PaletteDockSpec,
+    preset_toggle_kind: Option<PenKind>,
+    presets_pinned: bool,
     t: &Tokens,
-) {
+) -> Option<egui::Response> {
     let theme = app.session.prefs.theme;
     let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
     let is_highlighter = spec.picker_kind == PenKind::Highlighter;
@@ -3085,6 +3153,10 @@ fn draw_palette_dock_controls(
             );
         }
     }
+
+    preset_toggle_kind.map(|pen_kind| {
+        draw_color_dock_preset_toggle_button(ui, layout.color_inner_w, pen_kind, presets_pinned, t)
+    })
 }
 
 const LASER_COLOR_COUNT: usize = 4;
@@ -3383,13 +3455,7 @@ fn step_preset_scroll_snap(
     snap: &mut PresetScrollSnapState,
     stride: f32,
     visible_slots: usize,
-) {
-    let max_offset = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-    if max_offset <= 0.5 || visible_slots == 0 || !stride.is_finite() || stride <= 0.0 {
-        *snap = PresetScrollSnapState::default();
-        return;
-    }
-
+) -> bool {
     let area_drag_id = scroll_out.id.with("area");
     let bar_drag_id = scroll_out.id.with(1_usize);
     let (pointer_down, is_wheel_scrolling, dt_raw) = ui.ctx().input(|i| {
@@ -3403,6 +3469,14 @@ fn step_preset_scroll_snap(
     let dragging_area = ui.ctx().is_being_dragged(area_drag_id);
     let dragging_bar =
         ui.ctx().is_being_dragged(bar_drag_id) || (pointer_down && pointer_over_scroll);
+    let is_dragging_scroll = dragging_area || dragging_bar;
+
+    let max_offset = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    if max_offset <= 0.5 || visible_slots == 0 || !stride.is_finite() || stride <= 0.0 {
+        *snap = PresetScrollSnapState::default();
+        return is_dragging_scroll;
+    }
+
     let wheel_active = is_wheel_scrolling && pointer_over_scroll;
     let rubber_banding = scroll_out.state.overscroll().y.abs() > 0.1;
 
@@ -3413,12 +3487,12 @@ fn step_preset_scroll_snap(
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(160));
         }
-        return;
+        return is_dragging_scroll;
     }
 
     let vel_y = scroll_out.state.velocity().y;
     if vel_y.abs() >= 0.5 && snap.goal_offset.is_none() {
-        return;
+        return false;
     }
 
     let cur_offset = scroll_out.state.unclamped_offset().y;
@@ -3446,6 +3520,7 @@ fn step_preset_scroll_snap(
         snap.pending_offset = Some(cur_offset + delta * alpha);
         ui.ctx().request_repaint();
     }
+    false
 }
 
 fn draw_preset_dock_divider(ui: &mut egui::Ui, col_w: f32, t: &Tokens) {
@@ -3469,7 +3544,7 @@ fn draw_preset_dock_column(
     col_w: f32,
     body_h: f32,
     t: &Tokens,
-) {
+) -> bool {
     let total_count = app.session.prefs.custom_presets.len();
     let can_add = total_count < MAX_CUSTOM_PRESETS;
     let tool_presets: Vec<CustomPenPreset> = app
@@ -3508,6 +3583,7 @@ fn draw_preset_dock_column(
     };
 
     let mut action: Option<PresetDockAction> = None;
+    let mut scroll_dragging = false;
 
     ui.allocate_ui_with_layout(
         Vec2::new(col_w, top_h),
@@ -3592,7 +3668,7 @@ fn draw_preset_dock_column(
                                 });
                             });
 
-                            step_preset_scroll_snap(
+                            scroll_dragging = step_preset_scroll_snap(
                                 ui,
                                 &scroll_out,
                                 &mut snap_state,
@@ -3676,6 +3752,7 @@ fn draw_preset_dock_column(
             }
         }
     }
+    scroll_dragging
 }
 
 fn push_selected_stroke_controls(
@@ -5667,7 +5744,7 @@ fn show_top_context_tray_in_rect(
     let mode = context_tray_mode(app);
     let tray_open = mode.is_some();
     let area_id = ui.make_persistent_id("papercraft_context_tray");
-    let dt = ui.ctx().input(|i| i.stable_dt);
+    let dt = crate::motion::sanitize_dt(ui.ctx().input(|i| i.stable_dt));
     let (reveal, display_mode, animating) = app.view.context_tray.advance(mode, dt);
     if animating {
         ui.ctx().request_repaint();
@@ -5886,16 +5963,16 @@ fn color_dock_bounds_and_default(
     };
     if let Some(tray) = args.top_tray_rect.filter(|r| rect_is_valid(*r)) {
         if args.toolbar_pos == ToolbarPosition::Bottom {
-            bounds_bottom = bounds_bottom.min(tray.top() - 8.0);
+            bounds_bottom = bounds_bottom.min(tray.top() - COLOR_DOCK_TRAY_GAP);
         } else {
-            bounds_top = bounds_top.max(tray.bottom() + 8.0);
+            bounds_top = bounds_top.max(tray.bottom() + COLOR_DOCK_TRAY_GAP);
         }
     }
     if bounds_bottom < bounds_top {
         if args.toolbar_pos == ToolbarPosition::Bottom {
-            bounds_bottom = bounds_top;
-        } else {
             bounds_top = bounds_bottom;
+        } else {
+            bounds_bottom = bounds_top;
         }
     }
     bounds_left = bounds_left.min(bounds_right);
@@ -6054,6 +6131,319 @@ fn handle_color_dock_drag(
     }
 }
 
+fn point_in_preset_hover_corridor(
+    pos: egui::Pos2,
+    anchor: egui::Pos2,
+    expanded_panel: egui::Rect,
+    presets_on_left: bool,
+) -> bool {
+    if !pos.x.is_finite() || !pos.y.is_finite() || !anchor.x.is_finite() || !anchor.y.is_finite() {
+        return false;
+    }
+    let edge_x = if presets_on_left {
+        expanded_panel.right()
+    } else {
+        expanded_panel.left()
+    };
+    if presets_on_left {
+        if pos.x > anchor.x + 1.0 || pos.x < edge_x - 1.0 {
+            return false;
+        }
+    } else if pos.x < anchor.x - 1.0 || pos.x > edge_x + 1.0 {
+        return false;
+    }
+    let dx_total = edge_x - anchor.x;
+    let t = if dx_total.abs() <= 0.5 {
+        1.0
+    } else {
+        ((pos.x - anchor.x) / dx_total).clamp(0.0, 1.0)
+    };
+    let y_min = crate::motion::lerp_f32(anchor.y, expanded_panel.top(), t) - 2.0;
+    let y_max = crate::motion::lerp_f32(anchor.y, expanded_panel.bottom(), t) + 2.0;
+    pos.y >= y_min && pos.y <= y_max
+}
+
+fn area_rect_unoccluded_pointer(
+    ctx: &egui::Context,
+    area_layer_id: egui::LayerId,
+    rect: egui::Rect,
+) -> Option<egui::Pos2> {
+    let pos = ctx.input(|i| i.pointer.hover_pos())?;
+    if !rect.contains(pos) {
+        return None;
+    }
+    let top_ok = ctx
+        .layer_id_at(pos)
+        .is_none_or(|top| top == area_layer_id || top.order == egui::Order::Background);
+    top_ok.then_some(pos)
+}
+
+struct DockPresetExtArgs {
+    pen_kind: PenKind,
+    ext_w: f32,
+    full_ext_w: f32,
+    body_h: f32,
+    expand_t: f32,
+    want_expanded: bool,
+    presets_on_left: bool,
+}
+
+fn step_color_dock_preset_expansion(
+    ctx: &egui::Context,
+    dock: &mut ColorDockState,
+    has_preset_toggle: bool,
+    presets_pinned: bool,
+    dt: f32,
+) -> (bool, f32, f32, f32) {
+    if !has_preset_toggle {
+        dock.presets_hover_open = false;
+        dock.presets_hover_suppressed = false;
+        dock.presets_hover_anchor = None;
+    }
+    if !dock.presets_expand_initialized {
+        dock.presets_expand_progress = if has_preset_toggle && presets_pinned {
+            1.0
+        } else {
+            0.0
+        };
+        dock.presets_expand_initialized = true;
+    }
+    let want_expanded = has_preset_toggle && (presets_pinned || dock.presets_hover_open);
+    let target_expand = if want_expanded { 1.0 } else { 0.0 };
+    dock.presets_expand_progress = crate::motion::step_towards(
+        dock.presets_expand_progress,
+        target_expand,
+        dt,
+        crate::motion::MICRO_DURATION_S,
+    );
+    if (dock.presets_expand_progress - target_expand).abs() > 0.001 {
+        ctx.request_repaint();
+    }
+    let expand_t = crate::motion::ease_out_cubic(dock.presets_expand_progress);
+    let full_ext_w = if has_preset_toggle {
+        COLOR_DOCK_COL_DIVIDER_W + PRESET_DOCK_COL_W
+    } else {
+        0.0
+    };
+    let ext_w = if has_preset_toggle && expand_t > 0.001 {
+        full_ext_w * expand_t
+    } else {
+        0.0
+    };
+    (want_expanded, expand_t, full_ext_w, ext_w)
+}
+
+fn draw_color_dock_preset_extension(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    args: DockPresetExtArgs,
+    t: &Tokens,
+) -> bool {
+    ui.push_id("color_dock_preset_ext", |ui| {
+        let (slot_rect, _) =
+            ui.allocate_exact_size(Vec2::new(args.ext_w, args.body_h), Sense::hover());
+        let full_rect = if args.presets_on_left {
+            egui::Rect::from_min_max(
+                egui::pos2(slot_rect.right() - args.full_ext_w, slot_rect.top()),
+                slot_rect.max,
+            )
+        } else {
+            egui::Rect::from_min_max(
+                slot_rect.min,
+                egui::pos2(slot_rect.left() + args.full_ext_w, slot_rect.bottom()),
+            )
+        };
+        let clip_rect = ui.clip_rect().intersect(slot_rect);
+        let mut ext_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(full_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Min)),
+        );
+        ext_ui.set_clip_rect(clip_rect);
+        ext_ui.multiply_opacity(crate::motion::panel_content_opacity(args.expand_t));
+        if !args.want_expanded {
+            ext_ui.disable();
+        }
+        ext_ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+        let draw_preset_col = |app: &mut PaperCraftApp, ui: &mut egui::Ui| -> bool {
+            ui.allocate_ui_with_layout(
+                Vec2::new(PRESET_DOCK_COL_W, args.body_h),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.set_min_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
+                    ui.set_max_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
+                    ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                    draw_preset_dock_column(
+                        app,
+                        ui,
+                        args.pen_kind,
+                        PRESET_DOCK_COL_W,
+                        args.body_h,
+                        t,
+                    )
+                },
+            )
+            .inner
+        };
+        if args.presets_on_left {
+            let dragging = draw_preset_col(app, &mut ext_ui);
+            draw_color_dock_vertical_divider(&mut ext_ui, args.body_h, t);
+            dragging
+        } else {
+            draw_color_dock_vertical_divider(&mut ext_ui, args.body_h, t);
+            draw_preset_col(app, &mut ext_ui)
+        }
+    })
+    .inner
+}
+
+struct DockPresetHoverArgs {
+    dock_open: bool,
+    dock_rect: egui::Rect,
+    area_layer_id: egui::LayerId,
+    toggle_resp: egui::Response,
+    preset_scroll_dragging: bool,
+    presets_on_left: bool,
+    color_inner_w: f32,
+    full_ext_w: f32,
+}
+
+fn update_color_dock_preset_hover_and_pin(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    args: DockPresetHoverArgs,
+) {
+    let mut toggle_clicked = false;
+    if args.toggle_resp.clicked() && args.dock_open {
+        toggle_clicked = true;
+        let next_pinned = !app.session.prefs.dock_presets_pinned;
+        let _ = app
+            .session
+            .execute("theme.set", &json!({ "dock_presets_pinned": next_pinned }));
+        if next_pinned {
+            app.view.color_dock.presets_hover_suppressed = false;
+        } else {
+            app.view.color_dock.presets_hover_open = false;
+            app.view.color_dock.presets_hover_suppressed = true;
+            app.view.color_dock.presets_hover_anchor = None;
+        }
+        ctx.request_repaint();
+    }
+
+    if app.session.prefs.dock_presets_pinned
+        || !args.dock_open
+        || app.view.color_dock.is_dragging
+        || toggle_clicked
+    {
+        return;
+    }
+
+    let ptr_over_btn = area_rect_unoccluded_pointer(ctx, args.area_layer_id, args.toggle_resp.rect);
+    let over_btn = args.toggle_resp.hovered() || ptr_over_btn.is_some();
+    if !over_btn {
+        app.view.color_dock.presets_hover_suppressed = false;
+    }
+    let btn_active_hover = over_btn && !app.view.color_dock.presets_hover_suppressed;
+    let was_hover_open = app.view.color_dock.presets_hover_open;
+
+    let expanded_panel_hit_rect = if args.presets_on_left {
+        let split_x = args.dock_rect.right()
+            - COLOR_DOCK_BORDER_WIDTH
+            - COLOR_DOCK_INNER_MARGIN_X
+            - args.color_inner_w;
+        egui::Rect::from_min_max(
+            egui::pos2(
+                split_x - args.full_ext_w - COLOR_DOCK_INNER_MARGIN_X - COLOR_DOCK_BORDER_WIDTH,
+                args.dock_rect.top(),
+            ),
+            egui::pos2(split_x, args.dock_rect.bottom()),
+        )
+    } else {
+        let split_x = args.dock_rect.left()
+            + COLOR_DOCK_BORDER_WIDTH
+            + COLOR_DOCK_INNER_MARGIN_X
+            + args.color_inner_w;
+        egui::Rect::from_min_max(
+            egui::pos2(split_x, args.dock_rect.top()),
+            egui::pos2(
+                split_x + args.full_ext_w + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_BORDER_WIDTH,
+                args.dock_rect.bottom(),
+            ),
+        )
+    };
+
+    let ptr_over_expanded = if was_hover_open {
+        area_rect_unoccluded_pointer(ctx, args.area_layer_id, expanded_panel_hit_rect)
+    } else {
+        None
+    };
+    let over_expanded =
+        was_hover_open && (ptr_over_expanded.is_some() || args.preset_scroll_dragging);
+    let now_s = ctx.input(|i| i.time);
+
+    if btn_active_hover || over_expanded {
+        app.view.color_dock.presets_hover_open = true;
+        if let Some(pos) = ptr_over_btn
+            .or(ptr_over_expanded)
+            .or_else(|| ctx.input(|i| i.pointer.hover_pos()))
+        {
+            app.view.color_dock.presets_hover_anchor = Some(pos);
+        }
+        app.view.color_dock.presets_hover_last_direct_s = now_s;
+    } else if was_hover_open {
+        let ptr_in_dock = area_rect_unoccluded_pointer(ctx, args.area_layer_id, args.dock_rect);
+        let in_corridor = ptr_in_dock.is_some_and(|pos| {
+            !app.view.color_dock.presets_hover_suppressed
+                && app
+                    .view
+                    .color_dock
+                    .presets_hover_anchor
+                    .is_some_and(|anchor| {
+                        (now_s - app.view.color_dock.presets_hover_last_direct_s) <= 0.35
+                            && point_in_preset_hover_corridor(
+                                pos,
+                                anchor,
+                                expanded_panel_hit_rect,
+                                args.presets_on_left,
+                            )
+                    })
+        });
+        app.view.color_dock.presets_hover_open = in_corridor;
+        if in_corridor {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        } else {
+            app.view.color_dock.presets_hover_anchor = None;
+        }
+    }
+
+    if app.view.color_dock.presets_hover_open != was_hover_open {
+        ctx.request_repaint();
+    }
+}
+
+fn color_dock_area_constrain_rect(
+    viewport: egui::Rect,
+    active_tray: Option<egui::Rect>,
+    toolbar_pos: ToolbarPosition,
+) -> egui::Rect {
+    let base = viewport.shrink(4.0);
+    let Some(tray) = active_tray else {
+        return base;
+    };
+    if toolbar_pos == ToolbarPosition::Bottom {
+        let max_y = (tray.top() - COLOR_DOCK_TRAY_GAP)
+            .min(base.bottom())
+            .max(base.top());
+        egui::Rect::from_min_max(base.min, egui::pos2(base.right(), max_y))
+    } else {
+        let min_y = (tray.bottom() + COLOR_DOCK_TRAY_GAP)
+            .max(base.top())
+            .min(base.bottom());
+        egui::Rect::from_min_max(egui::pos2(base.left(), min_y), base.max)
+    }
+}
+
 fn show_color_dock_in_rect(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -6107,12 +6497,14 @@ fn show_color_dock_in_rect(
     let bounds = tray_workspace_bounds(viewport, header_rect, workspace_rect, toolbar_pos);
     let active_tray = top_tray_rect.filter(|r| rect_is_valid(*r));
     let avail_h_with_tray = match (toolbar_pos, active_tray) {
-        (ToolbarPosition::Bottom, Some(tray)) => {
-            (tray.top() - 8.0 - bounds.top().max(viewport.top()) - COLOR_DOCK_OUTER_MARGIN).max(0.0)
-        }
+        (ToolbarPosition::Bottom, Some(tray)) => (tray.top()
+            - COLOR_DOCK_TRAY_GAP
+            - bounds.top().max(viewport.top())
+            - COLOR_DOCK_OUTER_MARGIN)
+            .max(0.0),
         (_, Some(tray)) => (bounds.bottom().min(viewport.bottom())
             - COLOR_DOCK_OUTER_MARGIN
-            - (tray.bottom() + 8.0))
+            - (tray.bottom() + COLOR_DOCK_TRAY_GAP))
             .max(0.0),
         _ => (bounds.height() - COLOR_DOCK_OUTER_MARGIN * 2.0).max(0.0),
     };
@@ -6122,35 +6514,94 @@ fn show_color_dock_in_rect(
     }
     let max_frame_h = avail_h_with_tray.max(48.0);
     let max_cols_limit = if bounds.width() < 280.0 { 1 } else { 4 };
-    let layout = plan_color_dock_layout(
+    let has_preset_toggle = preset_pen_kind.is_some();
+    let presets_pinned = app.session.prefs.dock_presets_pinned;
+    let (want_expanded, expand_t, full_ext_w, ext_w) = step_color_dock_preset_expansion(
+        ui.ctx(),
+        &mut app.view.color_dock,
+        has_preset_toggle,
+        presets_pinned,
+        dt,
+    );
+
+    let collapsed_layout = plan_color_dock_layout(ColorDockLayoutArgs {
         swatch_count,
         has_wildcard,
         has_palette_btn,
         has_shape_channels,
-        preset_pen_kind.is_some(),
+        has_preset_toggle,
+        preset_ext_w: 0.0,
         max_frame_h,
         max_cols_limit,
-    );
-    let clamped_frame_h = layout.frame_h.min(max_frame_h);
+    });
+    let layout = plan_color_dock_layout(ColorDockLayoutArgs {
+        swatch_count,
+        has_wildcard,
+        has_palette_btn,
+        has_shape_channels,
+        has_preset_toggle,
+        preset_ext_w: ext_w,
+        max_frame_h,
+        max_cols_limit,
+    });
+    let clamped_frame_h = collapsed_layout.frame_h.min(max_frame_h);
 
-    let (bounds_min, bounds_max, default_pos) =
+    let (c_bounds_min, c_bounds_max, c_default_pos) =
         color_dock_bounds_and_default(ColorDockGeometryArgs {
             viewport,
             bounds,
             header_rect,
             top_tray_rect,
-            frame_size: Vec2::new(layout.frame_w, clamped_frame_h),
+            frame_size: Vec2::new(collapsed_layout.frame_w, clamped_frame_h),
             toolbar_pos,
         });
-    let next_visual = advance_color_dock_visual_pos(
+    let collapsed_visual = advance_color_dock_visual_pos(
         app,
         ui.ctx(),
         dock_open,
-        bounds_min,
-        bounds_max,
-        default_pos,
+        c_bounds_min,
+        c_bounds_max,
+        c_default_pos,
         dt,
     );
+
+    let full_frame_w = collapsed_layout.frame_w + full_ext_w;
+    let bounds_right = (c_bounds_max.x + collapsed_layout.frame_w).max(c_bounds_min.x);
+    if app.view.color_dock.presets_expand_progress <= 0.001 && !want_expanded {
+        app.view.color_dock.presets_on_left = if app.view.color_dock.custom_pos.is_none() {
+            toolbar_pos == ToolbarPosition::Right
+        } else {
+            let overflow_right = collapsed_visual.x + full_frame_w > bounds_right + 1.0;
+            let fits_left = collapsed_visual.x - full_ext_w >= c_bounds_min.x - 1.0;
+            overflow_right && fits_left
+        };
+    }
+    let presets_on_left = app.view.color_dock.presets_on_left;
+
+    let drag_bounds_min = egui::pos2(
+        if presets_on_left {
+            (c_bounds_min.x + ext_w).min(c_bounds_max.x)
+        } else {
+            c_bounds_min.x
+        },
+        c_bounds_min.y,
+    );
+    let drag_bounds_max = egui::pos2(
+        if presets_on_left {
+            c_bounds_max.x
+        } else {
+            (bounds_right - layout.frame_w).max(c_bounds_min.x)
+        },
+        c_bounds_max.y,
+    );
+    let clamped_collapsed_x = collapsed_visual
+        .x
+        .clamp(drag_bounds_min.x, drag_bounds_max.x);
+    let raw_render_x = if presets_on_left {
+        (clamped_collapsed_x - ext_w).max(c_bounds_min.x)
+    } else {
+        clamped_collapsed_x
+    };
 
     let settle_x = if app.view.color_dock.custom_pos.is_none() {
         let sign = if toolbar_pos == ToolbarPosition::Right {
@@ -6162,7 +6613,7 @@ fn show_color_dock_in_rect(
     } else {
         0.0
     };
-    let render_pos = egui::pos2(next_visual.x + settle_x, next_visual.y);
+    let render_pos = egui::pos2(raw_render_x + settle_x, collapsed_visual.y);
 
     let drag_lift = crate::motion::hover_factor(
         ui.ctx(),
@@ -6184,13 +6635,22 @@ fn show_color_dock_in_rect(
         ),
     };
 
+    struct DockAreaOutput {
+        grip_resp: egui::Response,
+        area_layer_id: egui::LayerId,
+        preset_toggle_resp: Option<egui::Response>,
+        preset_scroll_dragging: bool,
+    }
+
+    let area_constrain_rect = color_dock_area_constrain_rect(viewport, active_tray, toolbar_pos);
     let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Middle)
         .fixed_pos(render_pos)
-        .constrain_to(viewport.shrink(4.0))
+        .constrain_to(area_constrain_rect)
         .interactable(dock_open)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
+            let area_layer_id = ui.layer_id();
             ui.multiply_opacity(reveal);
             let frame_resp = egui::Frame::new()
                 .fill(t.panel_bg)
@@ -6221,57 +6681,70 @@ fn show_color_dock_in_rect(
                                 - COLOR_DOCK_GRIP_SIZE.y
                                 - 12.0)
                                 .max(24.0);
+                            let mut preset_toggle_resp: Option<egui::Response> = None;
+                            let mut preset_scroll_dragging = false;
+                            let body_h = layout.body_h.max(COLOR_DOCK_PALETTE_BTN_SIZE);
                             let mut draw_body = |ui: &mut egui::Ui| {
                                 if let (Some(spec), Some(pen_kind)) =
                                     (palette_spec.as_ref(), preset_pen_kind)
                                 {
                                     ui.horizontal_top(|ui| {
                                         ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                        let left_resp = ui.allocate_ui_with_layout(
-                                            Vec2::new(layout.color_inner_w, 0.0),
-                                            egui::Layout::top_down(egui::Align::Center),
-                                            |ui| {
-                                                ui.set_width(layout.color_inner_w);
-                                                ui.spacing_mut().item_spacing =
-                                                    Vec2::splat(COLOR_DOCK_ITEM_GAP);
-                                                draw_palette_dock_controls(
-                                                    app, ui, &layout, spec, &t,
+                                        let ext_args = DockPresetExtArgs {
+                                            pen_kind,
+                                            ext_w,
+                                            full_ext_w,
+                                            body_h,
+                                            expand_t,
+                                            want_expanded,
+                                            presets_on_left,
+                                        };
+                                        let draw_color_col = |app: &mut PaperCraftApp,
+                                                              ui: &mut egui::Ui|
+                                         -> Option<egui::Response> {
+                                            ui.push_id("color_dock_palette_col", |ui| {
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(layout.color_inner_w, 0.0),
+                                                    egui::Layout::top_down(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.set_width(layout.color_inner_w);
+                                                        ui.spacing_mut().item_spacing =
+                                                            Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                                                        draw_palette_dock_controls(
+                                                            app,
+                                                            ui,
+                                                            &layout,
+                                                            spec,
+                                                            Some(pen_kind),
+                                                            presets_pinned,
+                                                            &t,
+                                                        )
+                                                    },
+                                                )
+                                                .inner
+                                            })
+                                            .inner
+                                        };
+                                        if ext_w > 0.05 && presets_on_left {
+                                            preset_scroll_dragging =
+                                                draw_color_dock_preset_extension(
+                                                    app, ui, ext_args, &t,
                                                 );
-                                            },
-                                        );
-                                        let body_h = left_resp
-                                            .response
-                                            .rect
-                                            .height()
-                                            .max(COLOR_DOCK_PALETTE_BTN_SIZE);
-                                        draw_color_dock_vertical_divider(ui, body_h, &t);
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(layout.preset_col_w, body_h),
-                                            egui::Layout::top_down(egui::Align::Center),
-                                            |ui| {
-                                                ui.set_min_size(Vec2::new(
-                                                    layout.preset_col_w,
-                                                    body_h,
-                                                ));
-                                                ui.set_max_size(Vec2::new(
-                                                    layout.preset_col_w,
-                                                    body_h,
-                                                ));
-                                                ui.spacing_mut().item_spacing =
-                                                    Vec2::splat(COLOR_DOCK_ITEM_GAP);
-                                                draw_preset_dock_column(
-                                                    app,
-                                                    ui,
-                                                    pen_kind,
-                                                    layout.preset_col_w,
-                                                    body_h,
-                                                    &t,
-                                                );
-                                            },
-                                        );
+                                            preset_toggle_resp = draw_color_col(app, ui);
+                                        } else {
+                                            preset_toggle_resp = draw_color_col(app, ui);
+                                            if ext_w > 0.05 {
+                                                preset_scroll_dragging =
+                                                    draw_color_dock_preset_extension(
+                                                        app, ui, ext_args, &t,
+                                                    );
+                                            }
+                                        }
                                     });
                                 } else if let Some(spec) = palette_spec.as_ref() {
-                                    draw_palette_dock_controls(app, ui, &layout, spec, &t);
+                                    let _ = draw_palette_dock_controls(
+                                        app, ui, &layout, spec, None, false, &t,
+                                    );
                                 } else {
                                     draw_laser_dock_controls(app, ui, &layout, &t);
                                 }
@@ -6286,7 +6759,12 @@ fn show_color_dock_in_rect(
                             } else {
                                 draw_body(ui);
                             }
-                            grip_resp
+                            DockAreaOutput {
+                                grip_resp,
+                                area_layer_id,
+                                preset_toggle_resp,
+                                preset_scroll_dragging,
+                            }
                         })
                         .inner
                     })
@@ -6295,14 +6773,34 @@ fn show_color_dock_in_rect(
             frame_resp.inner
         });
 
-    app.view.color_dock.last_rect = area_resp.response.rect;
+    let dock_rect = area_resp.response.rect;
+    app.view.color_dock.last_rect = dock_rect;
+    let out = area_resp.inner;
+
+    if let Some(toggle_resp) = out.preset_toggle_resp {
+        update_color_dock_preset_hover_and_pin(
+            app,
+            ui.ctx(),
+            DockPresetHoverArgs {
+                dock_open,
+                dock_rect,
+                area_layer_id: out.area_layer_id,
+                toggle_resp,
+                preset_scroll_dragging: out.preset_scroll_dragging,
+                presets_on_left,
+                color_inner_w: layout.color_inner_w,
+                full_ext_w,
+            },
+        );
+    }
+
     handle_color_dock_drag(
         app,
         ui.ctx(),
-        &area_resp.inner,
+        &out.grip_resp,
         dock_open,
-        (bounds_min, bounds_max),
-        next_visual,
+        (drag_bounds_min, drag_bounds_max),
+        collapsed_visual,
         dt,
     );
 }
@@ -9681,9 +10179,10 @@ mod tests {
         );
         let dock_rect = app.view.color_dock.last_rect;
         assert!(dock_rect.is_positive(), "pen mode must show floating dock");
+        assert!(!app.session.prefs.dock_presets_pinned);
         assert!(
-            dock_rect.height() > dock_rect.width() && (104.0..=118.0).contains(&dock_rect.width()),
-            "pen floating dock should expand horizontally for colors + presets without changing height, got {dock_rect:?}"
+            dock_rect.height() > dock_rect.width() && (46.0..=56.0).contains(&dock_rect.width()),
+            "pen floating dock should start with presets collapsed (~50 px wide), got {dock_rect:?}"
         );
         assert!(
             (dock_rect.left() - COLOR_DOCK_OUTER_MARGIN).abs() <= 2.0,
@@ -10031,10 +10530,7 @@ mod tests {
         }
 
         let dock_rect = app.view.color_dock.last_rect;
-        let palette_btn_pos = egui::pos2(
-            dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
-            dock_rect.bottom() - COLOR_DOCK_INNER_MARGIN_Y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
-        );
+        let palette_btn_pos = dock_palette_btn_pos(dock_rect, true, false);
         for pressed in [true, false] {
             time += 0.04;
             let _ = step_editor_frame(
@@ -12076,11 +12572,64 @@ mod tests {
     }
 
     fn dock_preset_col_x(dock: egui::Rect) -> f32 {
-        dock.right() - COLOR_DOCK_INNER_MARGIN_X - PRESET_DOCK_COL_W * 0.5
+        dock.right() - COLOR_DOCK_BORDER_WIDTH - COLOR_DOCK_INNER_MARGIN_X - PRESET_DOCK_COL_W * 0.5
+    }
+
+    fn dock_preset_toggle_btn_pos(dock: egui::Rect, on_right_col: bool) -> egui::Pos2 {
+        let x = if on_right_col {
+            dock.right()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_X
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+        } else {
+            dock.left()
+                + COLOR_DOCK_BORDER_WIDTH
+                + COLOR_DOCK_INNER_MARGIN_X
+                + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+        };
+        egui::pos2(
+            x,
+            dock.bottom()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_Y
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
+        )
+    }
+
+    fn dock_palette_btn_pos(
+        dock: egui::Rect,
+        has_preset_toggle: bool,
+        on_right_col: bool,
+    ) -> egui::Pos2 {
+        let x = if on_right_col {
+            dock.right()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_X
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+        } else {
+            dock.left()
+                + COLOR_DOCK_BORDER_WIDTH
+                + COLOR_DOCK_INNER_MARGIN_X
+                + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+        };
+        let toggle_offset = if has_preset_toggle {
+            COLOR_DOCK_PALETTE_BTN_SIZE + COLOR_DOCK_ITEM_GAP * 2.0 + COLOR_DOCK_DIVIDER_H
+        } else {
+            0.0
+        };
+        egui::pos2(
+            x,
+            dock.bottom()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_Y
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+                - toggle_offset,
+        )
     }
 
     fn dock_body_top_y(dock: egui::Rect) -> f32 {
         dock.top()
+            + COLOR_DOCK_BORDER_WIDTH
             + COLOR_DOCK_INNER_MARGIN_Y
             + COLOR_DOCK_GRIP_SIZE.y
             + COLOR_DOCK_ITEM_GAP
@@ -12091,8 +12640,23 @@ mod tests {
     fn dock_delete_btn_pos(dock: egui::Rect) -> egui::Pos2 {
         egui::pos2(
             dock_preset_col_x(dock),
-            dock.bottom() - COLOR_DOCK_INNER_MARGIN_Y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
+            dock.bottom()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_Y
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
         )
+    }
+
+    fn pin_dock_presets_via_button(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        on_right_col: bool,
+    ) {
+        let toggle_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, on_right_col);
+        click_toolbar_pos(ctx, app, time, toggle_pos);
+        let _ = step_toolbar_frames(ctx, app, time, 4);
+        assert!(app.session.prefs.dock_presets_pinned);
     }
 
     #[test]
@@ -12103,13 +12667,14 @@ mod tests {
         let ctx = egui::Context::default();
         let mut time = 0.0_f64;
 
-        // Top context tray no longer renders a "Presets" pill; dock hosts presets on the right.
+        // Top context tray no longer renders a "Presets" pill; dock starts with presets collapsed.
         let initial_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
         assert!(
             find_popover_text(&initial_shapes, "Presets").is_none(),
             "top context tray must not contain the old Presets pill"
         );
         assert!(app.view.color_dock.last_rect.is_positive());
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
 
         // Configure BrushPen with #DC2626, 9.5 pt, 0.65 opacity, 75% smoothing and click "+" in dock.
         app.session
@@ -12244,6 +12809,7 @@ mod tests {
         let fp_preset_id = fp_saved["id"].as_str().unwrap().to_string();
 
         let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
         let brush_dock = app.view.color_dock.last_rect;
 
         // Change color via color dock swatch & change thickness via pen.setSettings.
@@ -12319,6 +12885,7 @@ mod tests {
         let mut time = 0.0_f64;
 
         let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
         let height_empty = app.view.color_dock.last_rect.height();
         for i in 1..=10 {
             let size = 1.0 + i as f32;
@@ -12532,7 +13099,9 @@ mod tests {
         }
 
         // 1. At rest (offset 0), every visible preset tile fits completely without clipping.
-        let rest_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+        let rest_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
         let dock_rect = app.view.color_dock.last_rect;
         assert_no_clipped_preset_tiles(&rest_shapes, dock_rect, "initial rest");
 
@@ -12875,10 +13444,7 @@ mod tests {
             canvas_right.right() - COLOR_DOCK_OUTER_MARGIN
         );
 
-        let palette_btn_pos = egui::pos2(
-            dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
-            dock_rect.bottom() - COLOR_DOCK_INNER_MARGIN_Y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
-        );
+        let palette_btn_pos = dock_palette_btn_pos(dock_rect, true, false);
         let _ = click_toolbar_pos(&ctx, &mut app, &mut time, palette_btn_pos);
         assert!(app.view.color_picker.open);
         let picker_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
@@ -13028,13 +13594,12 @@ mod tests {
             Some(first_id.as_str())
         );
 
-        let rest_shapes_4 = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+        let rest_shapes_4 = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
         let dock_rect = app.view.color_dock.last_rect;
         let preset_col_x = dock_preset_col_x(dock_rect);
-        let palette_center = egui::pos2(
-            dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
-            dock_rect.bottom() - COLOR_DOCK_INNER_MARGIN_Y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
-        );
+        let palette_center = dock_palette_btn_pos(dock_rect, true, false);
         let del_center = dock_delete_btn_pos(dock_rect);
         let add_center = egui::pos2(
             preset_col_x,
@@ -13154,7 +13719,7 @@ mod tests {
             );
         }
 
-        // Adding a 5th preset shows all 5 presets cleanly without clipping on an 8-swatch palette.
+        // Adding a 5th preset shows all 5 presets cleanly without clipping on the 7-swatch palette.
         let mut ps5 = papercraft_doc::PenSettings::fountain_pen();
         ps5.size = 6.0;
         app.session
@@ -13166,9 +13731,512 @@ mod tests {
         let shapes_5 = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
         assert!(
             find_text_inside_rect(&shapes_5, dock_rect, "6 pt").is_some(),
-            "5th preset must remain visible without scrolling on the standard 8-swatch palette"
+            "5th preset must remain visible without scrolling on the standard 7-swatch palette"
         );
         assert_no_clipped_preset_tiles(&shapes_5, dock_rect, "5 visible presets");
+    }
+
+    fn count_dock_swatch_circles(
+        shapes: &[egui::epaint::ClippedShape],
+        dock_rect: egui::Rect,
+    ) -> usize {
+        fn visit(shape: &egui::Shape, dock_rect: egui::Rect) -> usize {
+            match shape {
+                egui::Shape::Circle(c)
+                    if dock_rect.contains(c.center)
+                        && c.fill != Color32::TRANSPARENT
+                        && (c.radius - 7.8).abs() <= 0.25 =>
+                {
+                    1
+                }
+                egui::Shape::Vec(items) => items.iter().map(|s| visit(s, dock_rect)).sum(),
+                _ => 0,
+            }
+        }
+        shapes.iter().map(|c| visit(&c.shape, dock_rect)).sum()
+    }
+
+    #[test]
+    fn floating_dock_presets_collapse_by_default_show_active_tool_icon_and_divider() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let mut ps = papercraft_doc::PenSettings::fountain_pen();
+        ps.size = 9.5;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 9.5 pt", "settings": ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let dock_rect = app.view.color_dock.last_rect;
+        assert!(dock_rect.is_positive());
+        assert!(!app.session.prefs.dock_presets_pinned);
+        assert!(
+            (46.0..=56.0).contains(&dock_rect.width()),
+            "presets must be collapsed by default (~50 px wide), got {dock_rect:?}"
+        );
+        assert!(
+            find_text_inside_rect(&shapes, dock_rect, "9.5 pt").is_none(),
+            "saved presets must stay hidden while dock is collapsed"
+        );
+        assert_eq!(app.session.prefs.ink_palette.len(), 7);
+        assert_eq!(
+            count_dock_swatch_circles(&shapes, dock_rect),
+            7,
+            "dock should show 7 ink swatches after removing one color option for the presets button"
+        );
+
+        let palette_pos = dock_palette_btn_pos(dock_rect, true, false);
+        let toggle_pos = dock_preset_toggle_btn_pos(dock_rect, false);
+        let has_divider_between = shapes.iter().any(|c| {
+            fn visit(shape: &egui::Shape, x0: f32, x1: f32, y_min: f32, y_max: f32) -> bool {
+                match shape {
+                    egui::Shape::LineSegment { points, .. } => {
+                        (points[0].y - points[1].y).abs() < 0.5
+                            && points[0].x >= x0
+                            && points[1].x <= x1
+                            && points[0].y > y_min
+                            && points[0].y < y_max
+                            && (points[1].x - points[0].x) >= 20.0
+                    }
+                    egui::Shape::Vec(items) => items.iter().any(|s| visit(s, x0, x1, y_min, y_max)),
+                    _ => false,
+                }
+            }
+            visit(
+                &c.shape,
+                dock_rect.left(),
+                dock_rect.right(),
+                palette_pos.y + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5 - 1.0,
+                toggle_pos.y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5 + 1.0,
+            )
+        });
+        assert!(
+            has_divider_between,
+            "a horizontal divider must separate the new presets button from the palette button above it"
+        );
+
+        // Switching pen tools updates the icon texture rendered inside the new presets toggle button.
+        let toggle_rect =
+            egui::Rect::from_center_size(toggle_pos, Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE));
+        let button_texture = |shapes: &[egui::epaint::ClippedShape], rect: egui::Rect| {
+            fn visit(shape: &egui::Shape, rect: egui::Rect) -> Option<egui::TextureId> {
+                match shape {
+                    egui::Shape::Mesh(m) => {
+                        let mut b = egui::Rect::NOTHING;
+                        for v in &m.vertices {
+                            b.extend_with(v.pos);
+                        }
+                        (b.is_positive() && rect.contains(b.center())).then_some(m.texture_id)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, rect)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, rect))
+        };
+
+        let fp_tex = button_texture(&shapes, toggle_rect).expect("FountainPen icon texture");
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let brush_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let brush_rect = egui::Rect::from_center_size(
+            dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false),
+            Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+        );
+        let brush_tex = button_texture(&brush_shapes, brush_rect).expect("BrushPen icon texture");
+        assert_ne!(
+            fp_tex, brush_tex,
+            "presets button icon must update to reflect active BrushPen tool"
+        );
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let hl_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let hl_rect = egui::Rect::from_center_size(
+            dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false),
+            Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+        );
+        let hl_tex = button_texture(&hl_shapes, hl_rect).expect("Highlighter icon texture");
+        assert_ne!(hl_tex, fp_tex);
+        assert_ne!(hl_tex, brush_tex);
+    }
+
+    #[test]
+    fn floating_dock_presets_expand_on_hover_and_collapse_on_exit_for_mouse_and_stylus() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let mut ps = papercraft_doc::PenSettings::fountain_pen();
+        ps.size = 9.5;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 9.5 pt", "settings": ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let collapsed_dock = app.view.color_dock.last_rect;
+        assert!((46.0..=56.0).contains(&collapsed_dock.width()));
+
+        // 1. Hovering a color swatch above the button does NOT expand presets.
+        let swatch_pos = egui::pos2(
+            collapsed_dock.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_SWATCH_SIZE.x * 0.5,
+            dock_body_top_y(collapsed_dock) + COLOR_DOCK_WILDCARD_SIZE.y + 20.0,
+        );
+        for _ in 0..4 {
+            time += 0.06;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(swatch_pos)],
+            );
+        }
+        assert!(
+            app.view.color_dock.last_rect.width() <= 56.0,
+            "hovering color swatches must keep presets collapsed"
+        );
+
+        // 2. Hovering the new presets toggle button expands presets smoothly.
+        let toggle_pos = dock_preset_toggle_btn_pos(collapsed_dock, false);
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(toggle_pos)],
+            )
+            .0;
+        }
+        let expanded_dock = app.view.color_dock.last_rect;
+        assert!(
+            (104.0..=118.0).contains(&expanded_dock.width()),
+            "hovering presets button must expand presets column, got {expanded_dock:?}"
+        );
+        assert!(find_text_inside_rect(&shapes, expanded_dock, "9.5 pt").is_some());
+        assert!(!app.session.prefs.dock_presets_pinned);
+
+        // 3. Moving diagonally through the hover corridor onto the expanded preset tile keeps it open.
+        let mid_corridor = egui::pos2(toggle_pos.x + 14.0, toggle_pos.y - 45.0);
+        time += 0.04;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.04,
+            vec![egui::Event::PointerMoved(mid_corridor)],
+        );
+        let tile_pos = egui::pos2(
+            dock_preset_col_x(expanded_dock),
+            dock_body_top_y(expanded_dock) + PRESET_DOCK_TILE_SIZE.y * 0.5,
+        );
+        for _ in 0..4 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(tile_pos)],
+            )
+            .0;
+        }
+        assert!(
+            app.view.color_dock.last_rect.width() >= 104.0,
+            "pointer over expanded presets panel must keep presets open"
+        );
+        assert!(find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "9.5 pt").is_some());
+
+        // 4. Moving pointer off to the canvas collapses presets automatically.
+        let canvas_pos = egui::pos2(640.0, 400.0);
+        for _ in 0..8 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            )
+            .0;
+        }
+        assert!(
+            app.view.color_dock.last_rect.width() <= 56.0,
+            "leaving dock onto canvas must collapse presets, got {:?}",
+            app.view.color_dock.last_rect
+        );
+        assert!(find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "9.5 pt").is_none());
+
+        // 5. Stylus HoverMove -> expands, HoverExit (PointerGone) -> collapses automatically.
+        let mut hover_raw = egui::RawInput::default();
+        app.stylus.apply_platform_stylus_point_events(
+            &mut hover_raw,
+            1.0,
+            &[crate::stylus::PlatformStylusPointEvent::HoverMove {
+                x_px: toggle_pos.x,
+                y_px: toggle_pos.y,
+            }],
+        );
+        assert!(
+            hover_raw
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+        );
+        for _ in 0..8 {
+            time += 0.06;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                hover_raw.events.clone(),
+            );
+        }
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+
+        let mut exit_raw = egui::RawInput::default();
+        app.stylus.apply_platform_stylus_point_events(
+            &mut exit_raw,
+            1.0,
+            &[crate::stylus::PlatformStylusPointEvent::HoverExit],
+        );
+        assert!(
+            exit_raw
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerGone))
+        );
+        time += 0.06;
+        let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.06, exit_raw.events);
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        assert!(
+            app.view.color_dock.last_rect.width() <= 56.0,
+            "stylus HoverExit must collapse unpinned presets"
+        );
+    }
+
+    #[test]
+    fn floating_dock_presets_click_pins_unpins_and_persists_across_tools() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let mut fp_ps = papercraft_doc::PenSettings::fountain_pen();
+        fp_ps.size = 7.0;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 7 pt", "settings": fp_ps, "include_color": true }),
+            )
+            .unwrap();
+        let mut br_ps = papercraft_doc::PenSettings::brush_pen();
+        br_ps.size = 11.0;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "Brush · 11 pt", "settings": br_ps, "include_color": true }),
+            )
+            .unwrap();
+        let mut hl_ps = papercraft_doc::PenSettings::highlighter();
+        hl_ps.size = 18.0;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "HL · 18 pt", "settings": hl_ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        assert!(!app.session.prefs.dock_presets_pinned);
+
+        // 1. Click presets toggle button -> pins open even after moving pointer far away.
+        let toggle_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        click_toolbar_pos(&ctx, &mut app, &mut time, toggle_pos);
+        assert!(app.session.prefs.dock_presets_pinned);
+
+        let canvas_pos = egui::pos2(700.0, 420.0);
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            )
+            .0;
+        }
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+        assert!(find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "7 pt").is_some());
+
+        // 2. Switching between pen tools keeps presets expanded globally & updates preset list.
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let br_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+        assert!(
+            find_text_inside_rect(&br_shapes, app.view.color_dock.last_rect, "11 pt").is_some()
+        );
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let hl_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+        assert!(
+            find_text_inside_rect(&hl_shapes, app.view.color_dock.last_rect, "18 pt").is_some()
+        );
+
+        // 3. Switching through non-preset tools hides presets temporarily without losing global pin.
+        app.session
+            .execute("tool.select", &json!({ "tool": "LaserPointer" }))
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        assert!(app.view.color_dock.last_rect.width() <= 56.0);
+        assert!(app.session.prefs.dock_presets_pinned);
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "Eraser" }))
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        assert!(!app.view.color_dock.last_rect.is_positive());
+        assert!(app.session.prefs.dock_presets_pinned);
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let back_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+        assert!(
+            find_text_inside_rect(&back_shapes, app.view.color_dock.last_rect, "7 pt").is_some(),
+            "global pin must restore expanded presets when returning to a pen tool"
+        );
+
+        // 4. Clicking the presets button again unpins and collapses immediately even while pointer stays over button.
+        let toggle_pos_2 = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        click_toolbar_pos(&ctx, &mut app, &mut time, toggle_pos_2);
+        assert!(!app.session.prefs.dock_presets_pinned);
+        let unpinned_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        assert!(
+            app.view.color_dock.last_rect.width() <= 56.0,
+            "clicking to unpin must collapse immediately even without moving cursor away, got {:?}",
+            app.view.color_dock.last_rect
+        );
+        assert!(
+            find_text_inside_rect(&unpinned_shapes, app.view.color_dock.last_rect, "7 pt")
+                .is_none()
+        );
+
+        // Moving pointer out and back onto the button re-enables hover expansion cleanly.
+        for _ in 0..3 {
+            time += 0.05;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.05,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            );
+        }
+        for _ in 0..5 {
+            time += 0.06;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(toggle_pos_2)],
+            );
+        }
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+    }
+
+    #[test]
+    fn floating_dock_presets_expand_inward_on_right_toolbar_without_shifting_toggle_button() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Right);
+
+        let mut ps = papercraft_doc::PenSettings::fountain_pen();
+        ps.size = 6.5;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 6.5 pt", "settings": ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+
+        let collapsed = app.view.color_dock.last_rect;
+        assert!((46.0..=56.0).contains(&collapsed.width()));
+        let toggle_pos = dock_preset_toggle_btn_pos(collapsed, true);
+
+        // Hovering expands inward (leftward) while keeping dock.right() and the button stationary.
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(toggle_pos)],
+            )
+            .0;
+        }
+        let expanded = app.view.color_dock.last_rect;
+        assert!((104.0..=118.0).contains(&expanded.width()));
+        assert!(
+            (expanded.right() - collapsed.right()).abs() <= 1.0,
+            "right-docked dock must stay pinned to right edge during inward preset expansion"
+        );
+        assert!(find_text_inside_rect(&shapes, expanded, "6.5 pt").is_some());
+
+        // Clicking at the exact same toggle_pos while hovering pins presets reliably.
+        click_toolbar_pos(&ctx, &mut app, &mut time, toggle_pos);
+        assert!(
+            app.session.prefs.dock_presets_pinned,
+            "click at toggle_pos must hit the stationary button and pin presets in Right mode"
+        );
     }
 
     #[test]
@@ -13596,5 +14664,235 @@ mod tests {
                 "{pos:?}-mode color dock {side_clamped:?} must stay cleanly below top tray {side_tray:?}"
             );
         }
+    }
+
+    #[test]
+    fn floating_color_dock_respects_full_width_limit_when_center_tray_varies_and_wraps() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+
+        let mut time = 0.0_f64;
+        let run_settled = |ctx: &egui::Context,
+                           app: &mut PaperCraftApp,
+                           viewport: Vec2,
+                           time: &mut f64|
+         -> Vec<egui::epaint::ClippedShape> {
+            let mut shapes = Vec::new();
+            for _ in 0..8 {
+                *time += 0.06;
+                shapes = step_editor_frame(ctx, app, viewport, *time, 0.06, Vec::new()).0;
+            }
+            shapes
+        };
+
+        let drag_dock_in = |ctx: &egui::Context,
+                            app: &mut PaperCraftApp,
+                            viewport: Vec2,
+                            time: &mut f64,
+                            start_grip: egui::Pos2,
+                            target_grip: egui::Pos2| {
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(start_grip),
+                    egui::Event::PointerButton {
+                        pos: start_grip,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![egui::Event::PointerMoved(target_grip)],
+            );
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(target_grip),
+                    egui::Event::PointerButton {
+                        pos: target_grip,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..16 {
+                *time += 0.03;
+                let _ = step_editor_frame(ctx, app, viewport, *time, 0.03, Vec::new());
+            }
+        };
+
+        let ctx = egui::Context::default();
+        let wide_viewport = Vec2::new(1280.0, 800.0);
+        let t = Tokens::for_prefs(&app.session.prefs);
+
+        // 1. In Pen mode, the center tray is narrow and centered, leaving empty space on the left.
+        // Dragging the left-aligned dock straight up into that empty space still stops below
+        // the center tray's bottom edge across the entire workspace width.
+        let pen_shapes = run_settled(&ctx, &mut app, wide_viewport, &mut time);
+        let pen_tray = find_rounded_frame_in_shapes(
+            &pen_shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(1200.0, 320.0),
+        )
+        .expect("narrow pen center tray");
+        let start_dock = app.view.color_dock.last_rect;
+        assert!(
+            start_dock.right() < pen_tray.left(),
+            "dock {start_dock:?} should be laterally outside narrow pen tray {pen_tray:?}"
+        );
+        let start_grip = egui::pos2(
+            start_dock.center().x,
+            start_dock.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock_in(
+            &ctx,
+            &mut app,
+            wide_viewport,
+            &mut time,
+            start_grip,
+            egui::pos2(start_grip.x, 4.0),
+        );
+        let pen_top_dock = app.view.color_dock.last_rect;
+        assert!(
+            pen_top_dock.top() >= pen_tray.bottom() + 7.5,
+            "full-width ceiling must block climbing above narrow tray bottom: dock={pen_top_dock:?}, tray={pen_tray:?}"
+        );
+
+        // 2. Switching to Shape mode widens the center tray dramatically; because the limit spanned
+        // the entire width, the dock stays completely clear of the wide Shape tray.
+        app.view.shape_insert_mode = true;
+        let shape_shapes = run_settled(&ctx, &mut app, wide_viewport, &mut time);
+        let shape_tray = find_rounded_frame_in_shapes(
+            &shape_shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(1240.0, 320.0),
+        )
+        .expect("wide shape center tray");
+        assert!(
+            shape_tray.width() > pen_tray.width() + 150.0,
+            "shape tray {shape_tray:?} should be much wider than pen tray {pen_tray:?}"
+        );
+        let wide_shape_dock = app.view.color_dock.last_rect;
+        assert!(
+            !wide_shape_dock.intersects(shape_tray)
+                && wide_shape_dock.top() >= shape_tray.bottom() + 7.5,
+            "dock {wide_shape_dock:?} must stay cleanly below wider shape tray {shape_tray:?}"
+        );
+
+        // 3. Shrinking viewport height & width forces the wide Shape tray to wrap onto multiple
+        // taller rows AND triggers color dock height clamping/ScrollArea; the dock shifts down
+        // below the wrapped tray and never gets pushed up into it by Area constraints.
+        let tight_viewport = Vec2::new(720.0, 480.0);
+        let tight_shapes = run_settled(&ctx, &mut app, tight_viewport, &mut time);
+        let wrapped_tray = find_rounded_frame_in_shapes(
+            &tight_shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 50.0),
+            Vec2::new(700.0, 320.0),
+        )
+        .expect("wrapped shape center tray");
+        assert!(
+            wrapped_tray.height() > shape_tray.height() + 20.0,
+            "narrow viewport should wrap shape tray taller: wrapped={wrapped_tray:?}, wide={shape_tray:?}"
+        );
+        let tight_dock = app.view.color_dock.last_rect;
+        assert!(
+            !tight_dock.intersects(wrapped_tray) && tight_dock.top() >= wrapped_tray.bottom() + 7.5,
+            "dock {tight_dock:?} must never overlap or be pushed under wrapped tray {wrapped_tray:?}"
+        );
+
+        // 4. Dragging horizontally across the canvas at the top limit with pinned presets keeps
+        // the dock safely below the wrapped tray everywhere along the X axis, and still movable down.
+        let _ = app
+            .session
+            .execute("theme.set", &json!({ "dock_presets_pinned": true }));
+        let _ = run_settled(&ctx, &mut app, tight_viewport, &mut time);
+        let pinned_dock = app.view.color_dock.last_rect;
+        assert!(
+            !pinned_dock.intersects(wrapped_tray)
+                && pinned_dock.top() >= wrapped_tray.bottom() + 7.5,
+            "pinned expanded dock {pinned_dock:?} must stay clear of tray {wrapped_tray:?}"
+        );
+        let pinned_grip = egui::pos2(
+            pinned_dock.center().x,
+            pinned_dock.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock_in(
+            &ctx,
+            &mut app,
+            tight_viewport,
+            &mut time,
+            pinned_grip,
+            egui::pos2(tight_viewport.x * 0.6, 8.0),
+        );
+        let dragged_across = app.view.color_dock.last_rect;
+        assert!(
+            !dragged_across.intersects(wrapped_tray)
+                && dragged_across.top() >= wrapped_tray.bottom() + 7.5,
+            "dock {dragged_across:?} dragged across top must remain below {wrapped_tray:?}"
+        );
+
+        // 5. Bottom toolbar on a short viewport also keeps the tight dock strictly above the tray.
+        app.view.shape_insert_mode = false;
+        let _ = app
+            .session
+            .execute("theme.set", &json!({ "dock_presets_pinned": false }));
+        app.view.color_dock.custom_pos = None;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+        let bot_shapes = run_settled(&ctx, &mut app, tight_viewport, &mut time);
+        let bot_tray = find_rounded_frame_in_shapes(
+            &bot_shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(700.0, 320.0),
+        )
+        .expect("bottom tray on short viewport");
+        let bot_grip_dock = app.view.color_dock.last_rect;
+        let bot_grip = egui::pos2(
+            bot_grip_dock.center().x,
+            bot_grip_dock.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock_in(
+            &ctx,
+            &mut app,
+            tight_viewport,
+            &mut time,
+            bot_grip,
+            egui::pos2(bot_tray.center().x, tight_viewport.y - 4.0),
+        );
+        let bot_clamped = app.view.color_dock.last_rect;
+        assert!(
+            !bot_clamped.intersects(bot_tray) && bot_clamped.bottom() <= bot_tray.top() - 7.5,
+            "bottom-mode tight dock {bot_clamped:?} must stay strictly above tray {bot_tray:?}"
+        );
     }
 }

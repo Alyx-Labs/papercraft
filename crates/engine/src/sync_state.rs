@@ -3542,6 +3542,7 @@ pub(crate) fn merge_studio_prefs(
         target.ui_scale = incoming.ui_scale;
         target.toolbar_position = incoming.toolbar_position;
         target.toolbar_position_customized = incoming_explicit_toolbar;
+        target.dock_presets_pinned = incoming.dock_presets_pinned;
         target.pen_sizes = incoming.pen_sizes;
         target.pen_smoothings = incoming.pen_smoothings;
         target.ink_palette = incoming.ink_palette;
@@ -5142,6 +5143,14 @@ mod tests {
         assert!(!super::prefs_matches_default_ignoring_uncustomized_toolbar(
             &uncustomized_phone
         ));
+
+        let mut pinned_target = papercraft_doc::UserStudioConfig::default();
+        let pinned_incoming = papercraft_doc::UserStudioConfig {
+            dock_presets_pinned: true,
+            ..Default::default()
+        };
+        super::merge_studio_prefs(&mut pinned_target, pinned_incoming, true);
+        assert!(pinned_target.dock_presets_pinned);
     }
 
     #[test]

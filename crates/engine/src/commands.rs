@@ -473,8 +473,8 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "theme.set",
-        label: "Set UI Theme, Infinite Tint, Scale, Contrast & Toolbar Position",
-        description: "Switch between Light and Dark studio themes, configure Infinite theme hue/saturation, adjust interface scale, toggle automatic canvas color contrast, or dock the toolbar on any screen edge",
+        label: "Set UI Theme, Infinite Tint, Scale, Contrast, Toolbar & Dock Preferences",
+        description: "Switch between Light and Dark studio themes, configure Infinite theme hue/saturation, adjust interface scale, toggle automatic canvas color contrast, dock the toolbar on any screen edge, or pin floating dock presets open",
     },
     CommandSpec {
         id: "stylus.setButtons",
@@ -975,6 +975,8 @@ struct SetThemeParams {
     toolbar_position: Option<ToolbarPosition>,
     #[serde(default)]
     mark_toolbar_position_customized: Option<bool>,
+    #[serde(default)]
+    dock_presets_pinned: Option<bool>,
     persist: Option<bool>,
 }
 
@@ -6283,10 +6285,11 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         && p.infinite_hue.is_none()
         && p.infinite_saturation.is_none()
         && p.toolbar_position.is_none()
+        && p.dock_presets_pinned.is_none()
     {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, or `toolbar_position`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `toolbar_position`, or `dock_presets_pinned`",
         ));
     }
     if let Some(raw_scale) = p.ui_scale
@@ -6330,6 +6333,9 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
             session.prefs.toolbar_position_customized = true;
         }
     }
+    if let Some(dock_presets_pinned) = p.dock_presets_pinned {
+        session.prefs.dock_presets_pinned = dock_presets_pinned;
+    }
     if p.persist.unwrap_or(true) {
         let _ = session.save_prefs();
         session.bump_revision();
@@ -6341,6 +6347,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "infinite_theme": session.prefs.infinite_theme,
         "toolbar_position": session.prefs.toolbar_position,
         "toolbar_position_customized": session.prefs.toolbar_position_customized,
+        "dock_presets_pinned": session.prefs.dock_presets_pinned,
     }))
 }
 

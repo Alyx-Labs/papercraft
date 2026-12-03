@@ -6935,7 +6935,7 @@ impl Default for ColorPalettePreset {
 }
 
 fn is_legacy_unmodified_builtin_ink(id: &str, colors: &[Color]) -> bool {
-    const LEGACY_CLASSIC: [[u8; 3]; 8] = [
+    const LEGACY_CLASSIC_2024: [[u8; 3]; 8] = [
         [0x1A, 0x1A, 0x1E],
         [0x1B, 0x3B, 0x6F],
         [0x1E, 0x63, 0xE9],
@@ -6945,7 +6945,17 @@ fn is_legacy_unmodified_builtin_ink(id: &str, colors: &[Color]) -> bool {
         [0xD9, 0x6B, 0x1E],
         [0x0E, 0x7C, 0x7B],
     ];
-    const LEGACY_PASTEL: [[u8; 3]; 8] = [
+    const LEGACY_CLASSIC_V2: [[u8; 3]; 8] = [
+        [0x11, 0x18, 0x27],
+        [0x00, 0x52, 0xFF],
+        [0x00, 0x96, 0xFF],
+        [0xF5, 0x17, 0x20],
+        [0x00, 0xB8, 0x4C],
+        [0x7C, 0x1E, 0xF5],
+        [0xFF, 0x6D, 0x00],
+        [0x00, 0xB4, 0xB8],
+    ];
+    const LEGACY_PASTEL_2024: [[u8; 3]; 8] = [
         [0x6E, 0x5A, 0x7A],
         [0xDE, 0x7C, 0x9C],
         [0xE8, 0x96, 0x7A],
@@ -6955,7 +6965,17 @@ fn is_legacy_unmodified_builtin_ink(id: &str, colors: &[Color]) -> bool {
         [0x98, 0x86, 0xD2],
         [0x5E, 0xAE, 0xB2],
     ];
-    const LEGACY_EARTH: [[u8; 3]; 8] = [
+    const LEGACY_PASTEL_V2: [[u8; 3]; 8] = [
+        [0x9B, 0x72, 0xF2],
+        [0x5B, 0x7C, 0xFA],
+        [0x38, 0xB6, 0xFF],
+        [0xFF, 0x6B, 0x8B],
+        [0x2E, 0xD1, 0x99],
+        [0xC7, 0x6B, 0xFF],
+        [0xFF, 0x9E, 0x44],
+        [0x22, 0xC7, 0xD6],
+    ];
+    const LEGACY_EARTH_2024: [[u8; 3]; 8] = [
         [0x3B, 0x28, 0x20],
         [0xB8, 0x53, 0x3E],
         [0xC6, 0x8B, 0x2C],
@@ -6965,17 +6985,29 @@ fn is_legacy_unmodified_builtin_ink(id: &str, colors: &[Color]) -> bool {
         [0x7D, 0x44, 0x57],
         [0x8C, 0x72, 0x62],
     ];
-    let legacy = match id {
-        BUILTIN_PALETTE_CLASSIC_ID => &LEGACY_CLASSIC,
-        BUILTIN_PALETTE_PASTEL_ID => &LEGACY_PASTEL,
-        BUILTIN_PALETTE_EARTH_ID => &LEGACY_EARTH,
+    const LEGACY_EARTH_V2: [[u8; 3]; 8] = [
+        [0x23, 0x1E, 0x1A],
+        [0x2B, 0x65, 0x9E],
+        [0xE0, 0x53, 0x28],
+        [0x2D, 0x8C, 0x4E],
+        [0xD9, 0x86, 0x16],
+        [0xA6, 0x3D, 0x33],
+        [0x16, 0x82, 0x72],
+        [0x7D, 0x4A, 0x8C],
+    ];
+    let candidates: &[&[[u8; 3]; 8]] = match id {
+        BUILTIN_PALETTE_CLASSIC_ID => &[&LEGACY_CLASSIC_2024, &LEGACY_CLASSIC_V2],
+        BUILTIN_PALETTE_PASTEL_ID => &[&LEGACY_PASTEL_2024, &LEGACY_PASTEL_V2],
+        BUILTIN_PALETTE_EARTH_ID => &[&LEGACY_EARTH_2024, &LEGACY_EARTH_V2],
         _ => return false,
     };
-    colors.len() == legacy.len()
-        && colors.iter().zip(legacy.iter()).all(|(c, rgb)| {
-            let [r, g, b, _] = c.to_rgba8();
-            [r, g, b] == *rgb
-        })
+    candidates.iter().any(|legacy| {
+        colors.len() == legacy.len()
+            && colors.iter().zip(legacy.iter()).all(|(c, rgb)| {
+                let [r, g, b, _] = c.to_rgba8();
+                [r, g, b] == *rgb
+            })
+    })
 }
 
 impl ColorPalettePreset {
@@ -8013,6 +8045,8 @@ pub struct UserStudioConfig {
     pub toolbar_position: ToolbarPosition,
     #[serde(default, skip_serializing_if = "is_false")]
     pub toolbar_position_customized: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dock_presets_pinned: bool,
     /// Last selected stroke size for fountain, ball, brush, highlighter, and pencil tools.
     #[serde(
         default = "default_pen_sizes",
@@ -8083,6 +8117,7 @@ impl Default for UserStudioConfig {
             ui_scale: Self::DEFAULT_UI_SCALE,
             toolbar_position: ToolbarPosition::default(),
             toolbar_position_customized: false,
+            dock_presets_pinned: false,
             pen_sizes: Self::DEFAULT_PEN_SIZES,
             pen_smoothings: Self::default_pen_smoothings(),
             ink_palette: Self::default_ink_palette(),
@@ -8539,6 +8574,7 @@ impl UserStudioConfig {
             ui_scale: Self::sanitize_ui_scale(self.ui_scale),
             toolbar_position: self.toolbar_position,
             toolbar_position_customized: self.toolbar_position_customized,
+            dock_presets_pinned: self.dock_presets_pinned,
             pen_sizes,
             pen_smoothings,
             ink_palette: synced_ink,
@@ -10176,5 +10212,24 @@ mod tests {
             serde_json::from_str(&encoded_top).expect("deserialize explicit top");
         assert!(decoded_top.toolbar_position_customized);
         assert!(decoded_top.has_explicit_toolbar_position());
+    }
+
+    #[test]
+    fn dock_presets_pinned_defaults_false_and_roundtrips() {
+        let def = UserStudioConfig::default();
+        assert!(!def.dock_presets_pinned);
+
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert!(!legacy.dock_presets_pinned);
+
+        let pinned = UserStudioConfig {
+            dock_presets_pinned: true,
+            ..UserStudioConfig::default()
+        };
+        let encoded = serde_json::to_string(&pinned).expect("serialize pinned config");
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&encoded).expect("deserialize pinned config");
+        assert!(decoded.dock_presets_pinned);
+        assert!(decoded.sanitized().dock_presets_pinned);
     }
 }
