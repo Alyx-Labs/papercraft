@@ -309,6 +309,7 @@ pub struct Stylus {
     synthetic_contact_active: bool,
     pen_in_proximity: bool,
     active_pointer_kind: PointerDeviceKind,
+    platform_pen_identity_available: bool,
     forwarded_non_pen_touches: Vec<(egui::TouchDeviceId, egui::TouchId, egui::Pos2)>,
     active_pen_touch_ids: Vec<egui::TouchId>,
     pub telemetry: StylusTelemetry,
@@ -330,12 +331,16 @@ impl Stylus {
         self.pen_in_proximity || self.os_pen_id.is_some()
     }
 
+    /// Force is a pen hint only on platforms without explicit pen contact IDs. `Pen` describes
+    /// the latest device (including hover), so an explicit-ID platform must never promote an
+    /// arbitrary pressure-bearing finger contact without a matching platform pen ID.
     #[must_use]
     pub fn is_pen_touch(&self, id: egui::TouchId, force: Option<f32>) -> bool {
         self.os_pen_id == Some(id.0)
             || self.last_pen_touch_id == Some(id)
             || self.active_pen_touch_ids.contains(&id)
-            || (self.os_pen_id.is_none()
+            || (!self.platform_pen_identity_available
+                && self.os_pen_id.is_none()
                 && self.active_pointer_kind != PointerDeviceKind::Touch
                 && force.is_some_and(|f| f.is_finite() && f > 0.0))
     }
@@ -1455,6 +1460,7 @@ impl Stylus {
         self.prune_ended_ignored_touches();
         let prev_os_pen_id = self.os_pen_id;
         let prev_pen_proximity = self.pen_in_proximity;
+        self.platform_pen_identity_available = has_pen_hook;
         self.os_pen_id = os_pen_id;
         self.pen_in_proximity = pen_in_proximity || os_pen_id.is_some();
         if self.pen_in_proximity {
@@ -3003,10 +3009,25 @@ mod tests {
 
         stylus.set_pointer_device_kind(PointerDeviceKind::Pen);
         assert!(!stylus.is_touch_pointer_blocked_for_drawing());
-        assert!(stylus.is_pen_touch(egui::TouchId(1), Some(0.5)));
+        assert!(
+            stylus.is_pen_touch(egui::TouchId(1), Some(0.5)),
+            "pressure remains a compatibility fallback when no pen-ID hook exists"
+        );
 
         stylus.set_pointer_device_kind(PointerDeviceKind::Mouse);
         assert!(!stylus.is_touch_pointer_blocked_for_drawing());
+
+        // With an explicit platform pen-ID hook, neither a stale `Pen` nor a reset `Unknown`
+        // latest-device value may promote a pressure-bearing finger without a matching ID.
+        for latest_kind in [PointerDeviceKind::Pen, PointerDeviceKind::Unknown] {
+            stylus.set_pointer_device_kind(latest_kind);
+            let mut raw = egui::RawInput::default();
+            stylus.sanitize_raw_input_with_proximity(&mut raw, None, false, true);
+            assert!(
+                !stylus.is_pen_touch(egui::TouchId(1), Some(0.5)),
+                "explicit pen identity must disable pressure-only promotion for {latest_kind:?}"
+            );
+        }
     }
 
     #[test]

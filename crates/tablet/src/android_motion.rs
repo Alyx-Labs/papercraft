@@ -285,13 +285,13 @@ impl AndroidMotionState {
     pub fn push_raw_sample(&mut self, raw: RawAndroidSample) -> bool {
         let kind = classify_pointer_kind(raw.tool_type);
         let pen_tool = is_stylus_tool(raw.tool_type);
-        let action_ending = matches!(
+        let is_hover = matches!(
             raw.action,
-            ACTION_UP | ACTION_POINTER_UP | ACTION_CANCEL | ACTION_HOVER_EXIT
+            ACTION_HOVER_MOVE | ACTION_HOVER_ENTER | ACTION_HOVER_EXIT
         );
 
         if !pen_tool {
-            // Preserve an active/hovering stylus pointer ID so concurrent resting palms still reject cleanly.
+            // Preserve an active/hovering stylus stream so concurrent palms cannot steal its kind.
             if !self.pen_in_proximity && self.pen_pointer_id.is_none() {
                 self.pointer_kind = kind;
             }
@@ -320,26 +320,38 @@ impl AndroidMotionState {
         if raw.action == ACTION_HOVER_EXIT || raw.action == ACTION_CANCEL {
             self.pen_in_proximity = false;
             self.pen_pointer_id = None;
+            self.pointer_kind = AndroidPointerKind::Unknown;
             self.barrel_down = false;
             self.secondary_barrel_down = false;
         } else {
             self.pen_in_proximity = true;
-            if let Some(pid) = pointer_id {
-                self.pen_pointer_id = if action_ending && raw.action != ACTION_HOVER_MOVE {
-                    // Stylus lifted off glass; keep proximity briefly until HOVER_EXIT clears it.
-                    None
-                } else {
-                    Some(pid)
-                };
+            match raw.action {
+                // Hover proves digitizer proximity, never glass contact. In particular, do not let
+                // a same-ID finger inherited from the windowing backend become a stylus contact.
+                ACTION_HOVER_ENTER | ACTION_HOVER_MOVE => self.pen_pointer_id = None,
+                ACTION_DOWN | ACTION_POINTER_DOWN => self.pen_pointer_id = pointer_id,
+                ACTION_UP | ACTION_POINTER_UP => {
+                    // Keep proximity after lift; the following hover stream still owns the reticle.
+                    self.pen_pointer_id = None;
+                }
+                ACTION_MOVE | ACTION_HISTORICAL_MOVE
+                    if self.pen_pointer_id.is_none()
+                        && raw.pressure.is_finite()
+                        && raw.pressure > 0.0 =>
+                {
+                    // Recover if the original DOWN was missed, but never acquire contact from a
+                    // zero-pressure stylus included in a finger-driven ACTION_MOVE batch.
+                    self.pen_pointer_id = pointer_id;
+                }
+                _ => {}
             }
         }
 
-        self.record_point_event(&raw, pointer_id);
+        // Only actual contact may contribute sub-frame drawing points. Hover remains a separate
+        // pointer-only stream and cannot inject historical touches or move commits.
+        let contact_pointer_id = if is_hover { None } else { self.pen_pointer_id };
+        self.record_point_event(&raw, contact_pointer_id);
 
-        let is_hover = matches!(
-            raw.action,
-            ACTION_HOVER_MOVE | ACTION_HOVER_ENTER | ACTION_HOVER_EXIT
-        );
         let (tilt_x, tilt_y) = tilt_orientation_to_xy_deg(raw.tilt_rad, raw.orientation_rad);
         let sample = Sample {
             x_px: raw
@@ -457,7 +469,7 @@ mod tests {
     fn stylus_motion_tracks_proximity_eraser_barrel_and_palm_isolation() {
         let mut state = AndroidMotionState::default();
 
-        // Hover enter sets proximity without active pointer contact yet or keeps hover pointer id.
+        // Hover enter sets proximity but must not claim an active contact pointer ID.
         state.push_raw_sample(RawAndroidSample {
             x_px: 120.4,
             y_px: 240.6,
@@ -471,7 +483,7 @@ mod tests {
             event_time_ms: 100,
         });
         assert!(state.pen_in_proximity());
-        assert_eq!(state.pen_pointer_id(), Some(7));
+        assert_eq!(state.pen_pointer_id(), None);
         assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Pen);
         assert_eq!(state.pen_end(), Some(false));
 
@@ -489,7 +501,7 @@ mod tests {
             event_time_ms: 105,
         });
         assert!(state.pen_in_proximity());
-        assert_eq!(state.pen_pointer_id(), Some(7));
+        assert_eq!(state.pen_pointer_id(), None);
         assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Pen);
 
         // Eraser end with barrel buttons triggers rising-edge press counts.
@@ -534,6 +546,64 @@ mod tests {
         assert_eq!(drained[0].pressure, 0.0); // Hover sample forced to 0 pressure.
         assert!((drained[1].pressure - 0.62).abs() < 1e-4);
         assert!(drained[1].eraser);
+    }
+
+    #[test]
+    fn hover_and_mixed_zero_pressure_motion_never_become_pen_contact() {
+        let mut state = AndroidMotionState::default();
+        let raw = |action, pressure| RawAndroidSample {
+            x_px: 120.0,
+            y_px: 240.0,
+            pressure,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            pointer_id: 7,
+            action,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 100,
+        };
+
+        state.push_raw_sample(raw(ACTION_HOVER_ENTER, 0.0));
+        assert!(state.pen_in_proximity());
+        assert_eq!(state.pen_pointer_id(), None);
+        let _ = state.drain_point_events();
+
+        // Samsung-style mixed touch batches can contain a hovering stylus while fingers move.
+        // Neither current nor historical zero-pressure motion may acquire its pointer ID.
+        state.push_raw_sample(raw(ACTION_HISTORICAL_MOVE, 0.0));
+        state.push_raw_sample(raw(ACTION_MOVE, 0.0));
+        assert_eq!(state.pen_pointer_id(), None);
+        assert!(state.drain_point_events().is_empty());
+
+        // A real DOWN still supports hardware whose first contact reports zero pressure, and its
+        // historical samples remain eligible until the matching UP.
+        state.push_raw_sample(raw(ACTION_DOWN, 0.0));
+        assert_eq!(state.pen_pointer_id(), Some(7));
+        state.push_raw_sample(raw(ACTION_HISTORICAL_MOVE, 0.0));
+        state.push_raw_sample(raw(ACTION_MOVE, 0.0));
+        assert_eq!(state.pen_pointer_id(), Some(7));
+        assert_eq!(
+            state.drain_point_events(),
+            vec![
+                AndroidStylusPointEvent::HistoricalMove {
+                    pointer_id: 7,
+                    x_px: 120.0,
+                    y_px: 240.0,
+                    pressure: 0.0,
+                },
+                AndroidStylusPointEvent::MoveCommit { pointer_id: 7 },
+            ]
+        );
+
+        state.push_raw_sample(raw(ACTION_UP, 0.0));
+        assert_eq!(state.pen_pointer_id(), None);
+        assert!(state.pen_in_proximity());
+        state.push_raw_sample(raw(ACTION_HOVER_MOVE, 0.0));
+        assert_eq!(state.pen_pointer_id(), None);
+        state.push_raw_sample(raw(ACTION_HOVER_EXIT, 0.0));
+        assert!(!state.pen_in_proximity());
+        assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Unknown);
     }
 
     #[test]

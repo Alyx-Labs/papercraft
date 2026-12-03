@@ -16882,6 +16882,113 @@ mod tests {
     }
 
     #[test]
+    fn pressure_bearing_finger_pinch_after_pen_hover_never_draws() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = true;
+        app.view.fit_requested = false;
+        app.view.zoom = 1.0;
+        app.session.zoom = 1.0;
+
+        // Android can report pressure for fingers. A stale latest-device `Pen` value after hover
+        // must not turn either finger into a stylus when no platform pen contact ID exists.
+        app.hooks.pen_pointer_id = Some(Box::new(|| None));
+        app.hooks.pen_in_proximity = Some(Box::new(|| false));
+        app.hooks.pointer_device_kind = Some(Box::new(|| crate::stylus::PointerDeviceKind::Pen));
+
+        let dev = egui::TouchDeviceId(0);
+        let finger_a = egui::TouchId(5);
+        let finger_b = egui::TouchId(6);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.016,
+            vec![
+                egui::Event::PointerMoved(pos2(500.0, 350.0)),
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger_a,
+                    phase: egui::TouchPhase::Start,
+                    pos: pos2(450.0, 350.0),
+                    force: Some(1.0),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger_b,
+                    phase: egui::TouchPhase::Start,
+                    pos: pos2(550.0, 350.0),
+                    force: Some(1.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.live_stroke.is_none());
+        assert!(app.session.doc.strokes.is_empty());
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger_a,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(400.0, 350.0),
+                    force: Some(1.0),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger_b,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(600.0, 350.0),
+                    force: Some(1.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+
+        // With no previous pointer position, `egui` uses the first Move frame as the pinch
+        // baseline. A second Move frame produces the actual zoom delta.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.048,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger_a,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(300.0, 350.0),
+                    force: Some(1.0),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger_b,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(700.0, 350.0),
+                    force: Some(1.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+
+        let multi_touch = ctx.input(|i| i.multi_touch());
+        assert!(
+            multi_touch.is_some(),
+            "expected an active two-finger gesture, events: {:?}",
+            ctx.input(|i| i.events.clone())
+        );
+        assert!(
+            app.view.zoom > 1.5,
+            "two fingers should pinch-zoom instead of drawing, got zoom {} ({multi_touch:?})",
+            app.view.zoom
+        );
+        assert!(app.session.live_stroke.is_none());
+        assert!(app.session.doc.strokes.is_empty());
+    }
+
+    #[test]
     fn stylus_only_drawing_allows_stylus_zero_force_and_mouse_to_draw() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};

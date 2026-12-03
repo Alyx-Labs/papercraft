@@ -802,7 +802,12 @@ class MainActivity : GameActivity() {
     private fun forwardMotionEvent(ev: MotionEvent) {
         val actionMasked = ev.actionMasked
         val pointerIdx = when (actionMasked) {
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
+            // Contact transitions belong to the action pointer. Preferring a hovering stylus here
+            // can misattribute a finger down/up to the pen when both tool types share an event.
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_POINTER_DOWN,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
             else -> findPreferredPointerIndex(ev)
         }
         if (pointerIdx < 0 || pointerIdx >= ev.pointerCount) return
