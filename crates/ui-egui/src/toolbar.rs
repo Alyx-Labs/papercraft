@@ -6225,8 +6225,10 @@ fn step_color_dock_preset_expansion(
     } else {
         0.0
     };
+    // Whole-pixel widths keep the color column pixel-stable while the dock area snaps
+    // its position to pixels during the animation.
     let ext_w = if has_preset_toggle && expand_t > 0.001 {
-        full_ext_w * expand_t
+        (full_ext_w * expand_t).round().clamp(0.0, full_ext_w)
     } else {
         0.0
     };
@@ -6662,6 +6664,10 @@ fn show_color_dock_in_rect(
                     COLOR_DOCK_INNER_MARGIN_Y as i8,
                 ))
                 .show(ui, |ui| {
+                    // Pin the content width to this frame's layout before centering. The Area's
+                    // max rect still reflects last frame's size, so centering against it while the
+                    // presets column animates would shift every control sideways (visible shake).
+                    ui.set_width(layout.inner_w);
                     ui.add_enabled_ui(dock_open, |ui| {
                         ui.vertical_centered(|ui| {
                             ui.set_width(layout.inner_w);
@@ -14662,6 +14668,108 @@ mod tests {
                 !side_clamped.intersects(side_tray)
                     && side_clamped.top() >= side_tray.bottom() + 7.5,
                 "{pos:?}-mode color dock {side_clamped:?} must stay cleanly below top tray {side_tray:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn floating_dock_color_column_stays_still_while_presets_expand_and_collapse() {
+        fn swatch_centers_x(shapes: &[egui::epaint::ClippedShape], dock: egui::Rect) -> Vec<f32> {
+            fn visit(shape: &egui::Shape, dock: egui::Rect, out: &mut Vec<f32>) {
+                match shape {
+                    egui::Shape::Vec(items) => items.iter().for_each(|s| visit(s, dock, out)),
+                    egui::Shape::Circle(c)
+                        if dock.contains(c.center) && (6.0..=9.0).contains(&c.radius) =>
+                    {
+                        out.push(c.center.x);
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for c in shapes {
+                visit(&c.shape, dock, &mut out);
+            }
+            out
+        }
+
+        for pos in [ToolbarPosition::Top, ToolbarPosition::Right] {
+            let mut app = PaperCraftApp::default();
+            crate::open_notebook_in_editor(&mut app, 0);
+            app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+            app.view.pages_sidebar_open = false;
+            app.view.inspector_open = false;
+            crate::apply_toolbar_position(&mut app, pos);
+            let ctx = egui::Context::default();
+            let viewport = Vec2::new(1280.0, 800.0);
+            let t = Tokens::for_prefs(&app.session.prefs);
+            let mut time = 0.0_f64;
+            let mut shapes = Vec::new();
+            for _ in 0..10 {
+                time += 0.05;
+                shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+            }
+            let collapsed = app.view.color_dock.last_rect;
+            let rest_xs = swatch_centers_x(&shapes, collapsed);
+            assert!(
+                !rest_xs.is_empty(),
+                "{pos:?}: collapsed dock must paint color swatches"
+            );
+            let rest_x = rest_xs[0];
+            let toggle = dock_preset_toggle_btn_pos(collapsed, pos == ToolbarPosition::Right);
+
+            // Expand via hover at 60 fps, then collapse by leaving the dock.
+            let mut frames = 0;
+            for (pointer, steps) in [(toggle, 24), (egui::pos2(640.0, 420.0), 24)] {
+                for _ in 0..steps {
+                    time += 0.016;
+                    shapes = step_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        0.016,
+                        vec![egui::Event::PointerMoved(pointer)],
+                    )
+                    .0;
+                    frames += 1;
+                    let dock = app.view.color_dock.last_rect;
+                    assert_eq!(
+                        dock.min.x.fract(),
+                        0.0,
+                        "{pos:?} frame {frames}: dock edge must stay pixel-aligned, got {dock:?}"
+                    );
+                    assert_eq!(
+                        dock.width().fract(),
+                        0.0,
+                        "{pos:?} frame {frames}: animated dock width must be whole pixels, got {dock:?}"
+                    );
+                    let painted = find_rounded_frame_in_shapes(
+                        &shapes,
+                        t.panel_bg,
+                        COLOR_DOCK_CORNER_RADIUS,
+                        Vec2::new(40.0, 200.0),
+                        Vec2::new(200.0, 700.0),
+                    )
+                    .expect("painted dock frame");
+                    assert!(
+                        (painted.left() - dock.left()).abs() < 0.01
+                            && (painted.right() - dock.right()).abs() < 0.01,
+                        "{pos:?} frame {frames}: painted frame {painted:?} must match dock area {dock:?}"
+                    );
+                    for x in swatch_centers_x(&shapes, dock) {
+                        if (x - rest_x).abs() < 20.0 {
+                            assert!(
+                                (x - rest_x).abs() < 0.01,
+                                "{pos:?} frame {frames}: color column shook from x={rest_x} to x={x}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(
+                (app.view.color_dock.last_rect.width() - collapsed.width()).abs() < 0.5,
+                "{pos:?}: dock must collapse back after leaving"
             );
         }
     }
