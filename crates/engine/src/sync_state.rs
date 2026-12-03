@@ -3526,7 +3526,11 @@ pub(crate) fn merge_studio_prefs(
             if overwrite_appearance {
                 *existing = preset;
             }
-        } else {
+        } else if !target
+            .custom_presets
+            .iter()
+            .any(|p| p.has_equivalent_config(&preset.settings, preset.include_color))
+        {
             target.custom_presets.push(preset);
         }
     }

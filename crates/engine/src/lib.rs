@@ -3487,6 +3487,100 @@ mod tests {
     }
 
     #[test]
+    fn preset_save_rejects_exact_duplicates_while_allowing_distinct_configs() {
+        let mut s = Session::default();
+        s.execute("tool.select", &serde_json::json!({ "tool": "BrushPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({
+                "kind": "BrushPen",
+                "color_hex": "#DC2626",
+                "size": 8.0,
+            }),
+        )
+        .unwrap();
+
+        let first = s
+            .execute(
+                "preset.save",
+                &serde_json::json!({ "name": "Red Brush", "include_color": true }),
+            )
+            .unwrap();
+        let first_id = first["id"].as_str().unwrap().to_string();
+        assert_eq!(s.prefs.custom_presets.len(), 1);
+
+        // Saving an exact duplicate (even with a different name) must fail cleanly.
+        assert!(
+            s.execute(
+                "preset.save",
+                &serde_json::json!({ "name": "Red Brush Copy", "include_color": true }),
+            )
+            .is_err()
+        );
+        assert_eq!(s.prefs.custom_presets.len(), 1);
+
+        // Renaming the existing preset in place by id succeeds without colliding with itself.
+        s.execute(
+            "preset.save",
+            &serde_json::json!({
+                "id": first_id,
+                "name": "Renamed Red Brush",
+                "include_color": true,
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.prefs.custom_presets.len(), 1);
+        assert_eq!(s.prefs.custom_presets[0].name, "Renamed Red Brush");
+
+        // Changing include_color, color, size, smoothing, or tool creates distinct presets.
+        s.execute(
+            "preset.save",
+            &serde_json::json!({ "name": "Red Brush (no color)", "include_color": false }),
+        )
+        .unwrap();
+        assert_eq!(s.prefs.custom_presets.len(), 2);
+
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({ "kind": "BrushPen", "color_hex": "#2563EB" }),
+        )
+        .unwrap();
+        s.execute(
+            "preset.save",
+            &serde_json::json!({ "name": "Blue Brush", "include_color": true }),
+        )
+        .unwrap();
+        assert_eq!(s.prefs.custom_presets.len(), 3);
+
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({ "kind": "BrushPen", "size": 8.2 }),
+        )
+        .unwrap();
+        s.execute(
+            "preset.save",
+            &serde_json::json!({ "name": "Blue Brush 8.2", "include_color": true }),
+        )
+        .unwrap();
+        assert_eq!(s.prefs.custom_presets.len(), 4);
+
+        s.execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        s.execute(
+            "pen.setSettings",
+            &serde_json::json!({ "kind": "FountainPen", "color_hex": "#DC2626", "size": 8.0 }),
+        )
+        .unwrap();
+        s.execute(
+            "preset.save",
+            &serde_json::json!({ "name": "Red FP", "include_color": true }),
+        )
+        .unwrap();
+        assert_eq!(s.prefs.custom_presets.len(), 5);
+    }
+
+    #[test]
     fn notebook_set_metadata_on_other_slot_preserves_active_doc_timestamp() {
         let mut s = Session::default();
         s.execute(

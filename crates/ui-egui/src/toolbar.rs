@@ -82,6 +82,9 @@ const PRESET_DOCK_ITEM_GAP: f32 = 4.0;
 const PRESET_DOCK_DIVIDER_H: f32 = 1.0;
 const PRESET_DOCK_ADD_BTN_SIZE: f32 = 26.0;
 const PRESET_DOCK_DELETE_ICON_SIZE: f32 = 18.0;
+const PRESET_DOCK_ADD_SHAKE_DURATION_S: f32 = 0.36;
+const PRESET_DOCK_ADD_SHAKE_CYCLES: f32 = 3.0;
+const PRESET_DOCK_ADD_SHAKE_AMPLITUDE_PX: f32 = 4.0;
 
 #[derive(Clone, Debug)]
 pub(crate) enum ContextTrayMode {
@@ -191,6 +194,7 @@ pub(crate) struct ColorDockState {
     presets_expand_initialized: bool,
     presets_hover_anchor: Option<egui::Pos2>,
     presets_hover_last_direct_s: f64,
+    preset_add_shake: Option<(PenKind, f32)>,
 }
 
 impl Default for ColorDockState {
@@ -211,6 +215,7 @@ impl Default for ColorDockState {
             presets_expand_initialized: false,
             presets_hover_anchor: None,
             presets_hover_last_direct_s: 0.0,
+            preset_add_shake: None,
         }
     }
 }
@@ -229,6 +234,7 @@ impl ColorDockState {
         self.presets_expand_initialized = false;
         self.presets_hover_anchor = None;
         self.presets_hover_last_direct_s = 0.0;
+        self.preset_add_shake = None;
     }
 
     fn clamp_pos(pos: egui::Pos2, min_pos: egui::Pos2, max_pos: egui::Pos2) -> egui::Pos2 {
@@ -3190,6 +3196,7 @@ fn draw_laser_dock_controls(
 enum PresetDockAction {
     Apply(String),
     SaveNew,
+    RejectDuplicate,
     Delete(String),
 }
 
@@ -3331,6 +3338,8 @@ struct PresetDockButtonSpec<'a> {
     icon_size: f32,
     corner_radius: u8,
     enabled: bool,
+    offset_x: f32,
+    shake_strength: f32,
     tooltip: &'a str,
 }
 
@@ -3350,14 +3359,26 @@ fn draw_preset_dock_icon_button(
     } else {
         0.0
     };
+    let shake_t = crate::motion::clamp01(spec.shake_strength);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let fill = if spec.enabled {
+        let paint_offset = if spec.offset_x.is_finite() {
+            spec.offset_x
+        } else {
+            0.0
+        };
+        let paint_rect = rect.translate(Vec2::new(paint_offset, 0.0));
+        let base_fill = if spec.enabled {
             crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hover_t)
         } else {
             Color32::TRANSPARENT
         };
-        let stroke_c = if spec.enabled {
+        let fill = if shake_t > 0.001 {
+            crate::motion::lerp_color(base_fill, t.danger_bg, shake_t)
+        } else {
+            base_fill
+        };
+        let base_stroke = if spec.enabled {
             crate::motion::lerp_color(
                 Color32::TRANSPARENT,
                 t.text_muted.gamma_multiply(0.42),
@@ -3366,19 +3387,30 @@ fn draw_preset_dock_icon_button(
         } else {
             Color32::TRANSPARENT
         };
-        let icon_c = if spec.enabled {
+        let stroke_c = if shake_t > 0.001 {
+            crate::motion::lerp_color(base_stroke, t.danger_border, shake_t)
+        } else {
+            base_stroke
+        };
+        let base_icon = if spec.enabled {
             t.text
         } else {
             t.text_muted.gamma_multiply(0.45)
         };
+        let icon_c = if shake_t > 0.001 {
+            crate::motion::lerp_color(base_icon, t.danger_fg, shake_t)
+        } else {
+            base_icon
+        };
         p.rect(
-            rect,
+            paint_rect,
             CornerRadius::same(spec.corner_radius),
             fill,
             Stroke::new(1.0, stroke_c),
             StrokeKind::Inside,
         );
-        let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(spec.icon_size));
+        let icon_rect =
+            egui::Rect::from_center_size(paint_rect.center(), Vec2::splat(spec.icon_size));
         paint_icon(p, icon_rect, spec.icon, icon_c);
     }
     let resp = if spec.enabled {
@@ -3389,21 +3421,55 @@ fn draw_preset_dock_icon_button(
     resp.on_hover_text(spec.tooltip)
 }
 
+fn step_preset_add_shake(
+    dock: &mut ColorDockState,
+    kind: PenKind,
+    ctx: &egui::Context,
+) -> (f32, f32) {
+    let Some((shake_kind, rem)) = dock.preset_add_shake else {
+        return (0.0, 0.0);
+    };
+    if shake_kind != kind || !rem.is_finite() || rem <= 0.0 {
+        dock.preset_add_shake = None;
+        return (0.0, 0.0);
+    }
+    let dt = crate::motion::sanitize_dt(ctx.input(|i| i.stable_dt));
+    let next_rem = (rem - dt).max(0.0);
+    if next_rem <= 0.001 {
+        dock.preset_add_shake = None;
+        return (0.0, 0.0);
+    }
+    dock.preset_add_shake = Some((kind, next_rem));
+    ctx.request_repaint();
+    let progress = (1.0 - next_rem / PRESET_DOCK_ADD_SHAKE_DURATION_S).clamp(0.0, 1.0);
+    let envelope = 1.0 - progress;
+    let phase = progress * PRESET_DOCK_ADD_SHAKE_CYCLES * std::f32::consts::TAU;
+    let offset_x = phase.sin() * PRESET_DOCK_ADD_SHAKE_AMPLITUDE_PX * envelope;
+    (offset_x, envelope)
+}
+
 fn draw_preset_dock_add_button(
     ui: &mut egui::Ui,
     kind: PenKind,
     total_count: usize,
     can_add: bool,
+    duplicate_exists: bool,
+    shake: (f32, f32),
     t: &Tokens,
 ) -> egui::Response {
-    let tip = if can_add {
+    let tip = if !can_add {
         format!(
-            "Save current {} settings as a new preset ({total_count}/{MAX_CUSTOM_PRESETS})",
+            "Preset limit reached ({MAX_CUSTOM_PRESETS}/{MAX_CUSTOM_PRESETS}) — delete a preset to add another"
+        )
+    } else if duplicate_exists {
+        format!(
+            "Current {} settings are already saved as a preset",
             kind.label()
         )
     } else {
         format!(
-            "Preset limit reached ({MAX_CUSTOM_PRESETS}/{MAX_CUSTOM_PRESETS}) — delete a preset to add another"
+            "Save current {} settings as a new preset ({total_count}/{MAX_CUSTOM_PRESETS})",
+            kind.label()
         )
     };
     draw_preset_dock_icon_button(
@@ -3414,6 +3480,8 @@ fn draw_preset_dock_add_button(
             icon_size: 16.0,
             corner_radius: (PRESET_DOCK_ADD_BTN_SIZE * 0.5).round() as u8,
             enabled: can_add,
+            offset_x: shake.0,
+            shake_strength: shake.1,
             tooltip: &tip,
         },
         t,
@@ -3437,6 +3505,8 @@ fn draw_preset_dock_delete_button(
             icon_size: PRESET_DOCK_DELETE_ICON_SIZE,
             corner_radius: COLOR_DOCK_INNER_CORNER_RADIUS,
             enabled: selected_preset_name.is_some(),
+            offset_x: 0.0,
+            shake_strength: 0.0,
             tooltip: &tip,
         },
         t,
@@ -3556,6 +3626,10 @@ fn draw_preset_dock_column(
         .cloned()
         .collect();
     let active_pen = app.session.pen(kind).sanitized();
+    let duplicate_exists = tool_presets
+        .iter()
+        .any(|p| p.has_equivalent_config(&active_pen, true));
+    let add_shake = step_preset_add_shake(&mut app.view.color_dock, kind, ui.ctx());
     let selected_id = app.session.active_custom_preset(kind).map(str::to_string);
     let selected_name = selected_id
         .as_deref()
@@ -3683,10 +3757,23 @@ fn draw_preset_dock_column(
                 draw_preset_dock_divider(ui, col_w, t);
             }
 
-            if draw_preset_dock_add_button(ui, kind, total_count, can_add, t).clicked()
+            if draw_preset_dock_add_button(
+                ui,
+                kind,
+                total_count,
+                can_add,
+                duplicate_exists,
+                add_shake,
+                t,
+            )
+            .clicked()
                 && action.is_none()
             {
-                action = Some(PresetDockAction::SaveNew);
+                action = Some(if duplicate_exists {
+                    PresetDockAction::RejectDuplicate
+                } else {
+                    PresetDockAction::SaveNew
+                });
             }
         },
     );
@@ -3745,7 +3832,17 @@ fn draw_preset_dock_column(
                     .is_ok()
                 {
                     app.view.color_dock.scroll_presets_to_bottom = Some(kind);
+                    app.view.color_dock.preset_add_shake = None;
+                } else {
+                    app.view.color_dock.preset_add_shake =
+                        Some((kind, PRESET_DOCK_ADD_SHAKE_DURATION_S));
+                    ui.ctx().request_repaint();
                 }
+            }
+            PresetDockAction::RejectDuplicate => {
+                app.view.color_dock.preset_add_shake =
+                    Some((kind, PRESET_DOCK_ADD_SHAKE_DURATION_S));
+                ui.ctx().request_repaint();
             }
             PresetDockAction::Delete(id) => {
                 let _ = app.session.execute("preset.delete", &json!({ "id": id }));
@@ -15001,6 +15098,196 @@ mod tests {
         assert!(
             !bot_clamped.intersects(bot_tray) && bot_clamped.bottom() <= bot_tray.top() - 7.5,
             "bottom-mode tight dock {bot_clamped:?} must stay strictly above tray {bot_tray:?}"
+        );
+    }
+
+    #[test]
+    fn floating_dock_presets_reject_duplicates_and_shake_add_button() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({
+                    "kind": "BrushPen",
+                    "color_hex": "#DC2626",
+                    "size": 9.5,
+                }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+
+        // 1. Saving the initial preset succeeds.
+        let dock_0 = app.view.color_dock.last_rect;
+        let add_pos_0 = egui::pos2(
+            dock_preset_col_x(dock_0),
+            dock_body_top_y(dock_0) + PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        );
+        click_toolbar_pos(&ctx, &mut app, &mut time, add_pos_0);
+        assert_eq!(app.session.prefs.custom_presets.len(), 1);
+        assert!(app.view.color_dock.preset_add_shake.is_none());
+
+        // 2. Immediately clicking '+' again with identical settings must NOT duplicate it,
+        // and must shake the '+' button smoothly before settling back cleanly.
+        let dock_1 = app.view.color_dock.last_rect;
+        let del_center = dock_delete_btn_pos(dock_1);
+        let add_pos_1 = egui::pos2(
+            dock_preset_col_x(dock_1),
+            del_center.y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5 - 4.0 - PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        );
+        let find_shaking_add_center =
+            |shapes: &[egui::epaint::ClippedShape]| -> Option<(f32, Color32)> {
+                fn visit(shape: &egui::Shape, center_y: f32, col_x: f32) -> Option<(f32, Color32)> {
+                    match shape {
+                        egui::Shape::Rect(rs)
+                            if (rs.rect.width() - PRESET_DOCK_ADD_BTN_SIZE).abs() < 0.6
+                                && (rs.rect.height() - PRESET_DOCK_ADD_BTN_SIZE).abs() < 0.6
+                                && (rs.rect.center().y - center_y).abs() < 2.0
+                                && (rs.rect.center().x - col_x).abs() <= 10.0 =>
+                        {
+                            Some((rs.rect.center().x, rs.stroke.color))
+                        }
+                        egui::Shape::Vec(items) => {
+                            items.iter().find_map(|s| visit(s, center_y, col_x))
+                        }
+                        _ => None,
+                    }
+                }
+                shapes
+                    .iter()
+                    .find_map(|c| visit(&c.shape, add_pos_1.y, add_pos_1.x))
+            };
+        let shapes_before = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let (rest_cx, _) = find_shaking_add_center(&shapes_before)
+            .unwrap_or_else(|| panic!("add button rect at {add_pos_1:?}"));
+        assert!((rest_cx - add_pos_1.x).abs() < 0.05);
+
+        // Click '+' cleanly using fast frames so we capture the shake animation mid-flight.
+        time += 0.016;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.016,
+            vec![
+                egui::Event::PointerMoved(add_pos_1),
+                egui::Event::PointerButton {
+                    pos: add_pos_1,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        time += 0.016;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.016,
+            vec![
+                egui::Event::PointerMoved(add_pos_1),
+                egui::Event::PointerButton {
+                    pos: add_pos_1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+
+        assert_eq!(
+            app.session.prefs.custom_presets.len(),
+            1,
+            "clicking '+' on duplicate preset settings must not add a duplicate"
+        );
+        assert!(
+            app.view.color_dock.preset_add_shake.is_some(),
+            "duplicate click must trigger shake feedback on '+' button"
+        );
+
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut saw_tint = false;
+
+        for _ in 0..18 {
+            time += 0.016;
+            let shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.016, Vec::new()).0;
+            if let Some((cx, stroke_c)) = find_shaking_add_center(&shapes) {
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                if stroke_c != Color32::TRANSPARENT && stroke_c != t.text_muted.gamma_multiply(0.42)
+                {
+                    saw_tint = true;
+                }
+            }
+            assert_eq!(
+                app.view.color_dock.last_rect, dock_1,
+                "button shake must not shift the dock container itself"
+            );
+        }
+        assert!(
+            min_x < add_pos_1.x - 1.5 && max_x > add_pos_1.x + 1.5,
+            "add button must visibly oscillate left and right of center ({}): min={min_x}, max={max_x}",
+            add_pos_1.x
+        );
+        assert!(
+            saw_tint,
+            "shake feedback should briefly tint the add button stroke"
+        );
+
+        // Let shake settle completely and verify it returns cleanly to center.
+        let settled_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 10);
+        assert!(app.view.color_dock.preset_add_shake.is_none());
+        let (settled_cx, settled_stroke) =
+            find_shaking_add_center(&settled_shapes).expect("settled add button");
+        assert!(
+            (settled_cx - add_pos_1.x).abs() < 0.05,
+            "add button must settle back cleanly at {}, got {settled_cx}",
+            add_pos_1.x
+        );
+        assert_ne!(settled_stroke, t.danger_border);
+
+        // 3. Switching color lets the user save a second distinct preset.
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "BrushPen", "color_hex": "#2563EB" }),
+            )
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        click_toolbar_pos(&ctx, &mut app, &mut time, add_pos_1);
+        assert_eq!(app.session.prefs.custom_presets.len(), 2);
+
+        // 4. Switching back to the exact first preset config still blocks creating a duplicate.
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({
+                    "kind": "BrushPen",
+                    "color_hex": "#DC2626",
+                    "size": 9.5,
+                }),
+            )
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        click_toolbar_pos(&ctx, &mut app, &mut time, add_pos_1);
+        assert_eq!(
+            app.session.prefs.custom_presets.len(),
+            2,
+            "manually matching an earlier preset must still block duplicate save"
         );
     }
 }

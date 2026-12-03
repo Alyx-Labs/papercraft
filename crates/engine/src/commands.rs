@@ -6165,6 +6165,19 @@ fn cmd_preset_save(session: &mut Session, id: &str, params: &Value) -> Result<Va
             ),
     };
 
+    let duplicate_exists = session
+        .prefs
+        .custom_presets
+        .iter()
+        .enumerate()
+        .any(|(idx, preset)| {
+            existing_pos != Some(idx)
+                && preset.has_equivalent_config(&clean_settings, include_color)
+        });
+    if duplicate_exists {
+        return Err(invalid(id, "an identical custom preset already exists"));
+    }
+
     let preset_id = if let Some(pos) = existing_pos {
         let existing_id = session.prefs.custom_presets[pos].id.clone();
         session.prefs.custom_presets[pos] = CustomPenPreset {

@@ -3397,6 +3397,38 @@ impl SmoothingConfig {
             buffer_finalize_stroke: self.buffer_finalize_stroke,
         }
     }
+
+    /// Returns `true` when two smoothing configs represent the exact same stabilization setup.
+    pub fn approx_eq(&self, other: &Self) -> bool {
+        if self.is_smoothing_disabled() && other.is_smoothing_disabled() {
+            return true;
+        }
+        let a = self.sanitized();
+        let b = other.sanitized();
+        a.stabilizer_mode == b.stabilizer_mode
+            && a.buffer_averaging == b.buffer_averaging
+            && a.buffer_preprocessor == b.buffer_preprocessor
+            && a.catmull_rom_subdivision == b.catmull_rom_subdivision
+            && a.adjust_for_zoom == b.adjust_for_zoom
+            && a.catch_up == b.catch_up
+            && a.catch_up_on_end == b.catch_up_on_end
+            && a.buffer_cusp_detection == b.buffer_cusp_detection
+            && a.buffer_finalize_stroke == b.buffer_finalize_stroke
+            && a.buffer_size == b.buffer_size
+            && approx_eq_f32(a.stabilizer_strength, b.stabilizer_strength, 0.002)
+            && approx_eq_f32(a.spline_tension, b.spline_tension, 0.002)
+            && approx_eq_f32(a.streamline_amount, b.streamline_amount, 0.002)
+            && approx_eq_f32(a.prediction_ms, b.prediction_ms, 0.05)
+            && approx_eq_f32(a.buffer_sigma, b.buffer_sigma, 0.002)
+            && approx_eq_f32(a.buffer_deadzone_radius, b.buffer_deadzone_radius, 0.05)
+            && approx_eq_f32(a.buffer_drag, b.buffer_drag, 0.002)
+            && approx_eq_f32(a.buffer_mass, b.buffer_mass, 0.05)
+    }
+}
+
+#[inline]
+fn approx_eq_f32(a: f32, b: f32, eps: f32) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= eps
 }
 
 /// Built-in pressure response curve presets.
@@ -3821,6 +3853,17 @@ impl PressureCurve {
             && (self.points[0][1] - 0.0).abs() < 1e-4
             && (self.points[1][0] - 1.0).abs() < 1e-4
             && (self.points[1][1] - 1.0).abs() < 1e-4
+    }
+
+    /// Returns `true` when two pressure curves contain matching control points.
+    pub fn approx_eq(&self, other: &Self) -> bool {
+        let a = Self::new(self.points.clone());
+        let b = Self::new(other.points.clone());
+        a.points.len() == b.points.len()
+            && a.points
+                .iter()
+                .zip(b.points.iter())
+                .all(|(p, q)| approx_eq_f32(p[0], q[0], 0.002) && approx_eq_f32(p[1], q[1], 0.002))
     }
 
     /// Evaluates the pressure curve using Fritsch-Carlson monotone cubic Hermite interpolation.
@@ -7233,6 +7276,36 @@ impl CustomPenPreset {
             && clean.pressure_curve == ref_pen.pressure_curve
             && clean.smoothing == ref_pen.smoothing
     }
+
+    /// Returns `true` when `(settings, include_color)` produces the exact same preset configuration.
+    pub fn has_equivalent_config(&self, settings: &PenSettings, include_color: bool) -> bool {
+        if self.include_color != include_color {
+            return false;
+        }
+        let a = self.settings.sanitized();
+        let b = settings.sanitized();
+        let color_ok = !self.include_color
+            || (approx_eq_f32(a.color.r, b.color.r, 0.002)
+                && approx_eq_f32(a.color.g, b.color.g, 0.002)
+                && approx_eq_f32(a.color.b, b.color.b, 0.002)
+                && approx_eq_f32(a.color.a, b.color.a, 0.005));
+        color_ok
+            && a.kind == b.kind
+            && approx_eq_f32(a.size, b.size, 0.01)
+            && approx_eq_f32(a.opacity, b.opacity, 0.002)
+            && approx_eq_f32(a.hardness, b.hardness, 0.002)
+            && approx_eq_f32(a.nib_flatness, b.nib_flatness, 0.002)
+            && approx_eq_f32(a.nib_angle_deg, b.nib_angle_deg, 0.05)
+            && approx_eq_f32(a.start_taper_px, b.start_taper_px, 0.05)
+            && approx_eq_f32(a.end_taper_px, b.end_taper_px, 0.05)
+            && a.pressure_enabled == b.pressure_enabled
+            && a.velocity_pressure_simulation == b.velocity_pressure_simulation
+            && approx_eq_f32(a.pressure_size_min, b.pressure_size_min, 0.002)
+            && approx_eq_f32(a.pressure_opacity_min, b.pressure_opacity_min, 0.002)
+            && approx_eq_f32(a.tilt_sensitivity, b.tilt_sensitivity, 0.002)
+            && a.smoothing.approx_eq(&b.smoothing)
+            && a.pressure_curve.approx_eq(&b.pressure_curve)
+    }
 }
 
 /// Application workspace UI color theme.
@@ -8520,6 +8593,11 @@ impl UserStudioConfig {
         let mut presets = Vec::with_capacity(self.custom_presets.len().min(MAX_CUSTOM_PRESETS));
         for raw_preset in self.custom_presets.iter().take(MAX_CUSTOM_PRESETS) {
             let mut preset = raw_preset.sanitized();
+            if presets.iter().any(|existing: &CustomPenPreset| {
+                existing.has_equivalent_config(&preset.settings, preset.include_color)
+            }) {
+                continue;
+            }
             if preset.id.is_empty() || !used_ids.insert(preset.id.clone()) {
                 loop {
                     let candidate = format!("custom_{next_seq}");
@@ -9016,6 +9094,20 @@ mod tests {
             !alpha_preset.matches_pen(&matching_pen),
             "include_color presets must distinguish translucent alpha differences"
         );
+
+        let mut dup_cfg = clean.custom_presets.clone();
+        let dup_clone = CustomPenPreset {
+            id: "dup_copy".to_string(),
+            name: "Duplicate Copy".to_string(),
+            ..clean.custom_presets[1].clone()
+        };
+        dup_cfg.push(dup_clone);
+        let deduped = UserStudioConfig {
+            custom_presets: dup_cfg,
+            ..clean
+        }
+        .sanitized();
+        assert_eq!(deduped.custom_presets.len(), 2);
     }
 
     #[test]
