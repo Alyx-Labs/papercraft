@@ -430,6 +430,22 @@ fn is_picked_package(picked: &PickedOpenFile) -> bool {
     }
 }
 
+fn is_sticker_pack_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pcraftstickers"))
+}
+
+fn is_picked_sticker_pack(picked: &PickedOpenFile) -> bool {
+    match picked {
+        PickedOpenFile::Path(path) => is_sticker_pack_path(path),
+        PickedOpenFile::Bytes { name, bytes } => {
+            papercraft_engine::looks_like_sticker_pack_bytes(bytes)
+                || is_sticker_pack_path(std::path::Path::new(name))
+        }
+    }
+}
+
 /// Quick page scope selection shown inside the Export Notebook modal for multi-page formats.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportPageScope {
@@ -632,7 +648,11 @@ pub struct ViewState {
     pub active_snap_guides: snap::ActiveSnapGuides,
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
     pub stickers_tab: StickersTab,
+    pub sticker_folder_filter: StickerFolderFilter,
+    pub sticker_folder_draft: String,
+    pub sticker_folder_editor_open: bool,
     pub pending_sticker_import: bool,
+    pub pending_sticker_pack_import: bool,
     pub sticker_import_error: Option<String>,
     pub modal_open_seq: u64,
     pub element_name_draft: String,
@@ -835,7 +855,11 @@ impl Default for ViewState {
             active_snap_guides: snap::ActiveSnapGuides::default(),
             shape_snap_targets: None,
             stickers_tab: StickersTab::Starter,
+            sticker_folder_filter: StickerFolderFilter::All,
+            sticker_folder_draft: String::new(),
+            sticker_folder_editor_open: false,
             pending_sticker_import: false,
+            pending_sticker_pack_import: false,
             sticker_import_error: None,
             modal_open_seq: 0,
             element_name_draft: String::new(),
@@ -893,6 +917,47 @@ pub enum StickersTab {
     Saved,
 }
 
+/// Folder filter used by the custom sticker library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum StickerFolderFilter {
+    #[default]
+    All,
+    Unfiled,
+    Folder(String),
+}
+
+impl StickerFolderFilter {
+    pub(crate) fn matches(&self, element: &papercraft_doc::SavedElement) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unfiled => element.folder_path.is_none(),
+            Self::Folder(path) => element.folder_path.as_deref() == Some(path.as_str()),
+        }
+    }
+
+    pub(crate) fn target_folder(&self) -> Option<&str> {
+        match self {
+            Self::Folder(path) => Some(path.as_str()),
+            Self::All | Self::Unfiled => None,
+        }
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Self::All => "All stickers",
+            Self::Unfiled => "Unfiled",
+            Self::Folder(path) => path.as_str(),
+        }
+    }
+}
+
+pub(crate) fn current_sticker_folder(app: &PaperCraftApp) -> Option<String> {
+    app.view
+        .sticker_folder_filter
+        .target_folder()
+        .map(str::to_string)
+}
+
 /// File format selected in native Desktop or browser Open/Save dialogs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileDialogKind {
@@ -901,6 +966,7 @@ pub enum FileDialogKind {
     Png,
     Pcraft,
     Package,
+    StickerPack,
 }
 
 impl FileDialogKind {
@@ -911,6 +977,7 @@ impl FileDialogKind {
             Self::Png => "png",
             Self::Pcraft => "pcraft",
             Self::Package => "pcraftpkg",
+            Self::StickerPack => "pcraftstickers",
         }
     }
 
@@ -921,6 +988,7 @@ impl FileDialogKind {
             Self::Png => &["png"],
             Self::Pcraft => &["pcraft", "ncraft"],
             Self::Package => &["pcraftpkg", "ncraftpkg"],
+            Self::StickerPack => &["pcraftstickers"],
         }
     }
 
@@ -931,6 +999,7 @@ impl FileDialogKind {
             Self::Png => "PNG Image",
             Self::Pcraft => "PaperCraft Notebook",
             Self::Package => "PaperCraft Complete Package",
+            Self::StickerPack => "PaperCraft Sticker Pack",
         }
     }
 
@@ -939,7 +1008,7 @@ impl FileDialogKind {
             Self::Pdf => "application/pdf",
             Self::Svg => "image/svg+xml",
             Self::Png => "image/png",
-            Self::Pcraft | Self::Package => "application/octet-stream",
+            Self::Pcraft | Self::Package | Self::StickerPack => "application/octet-stream",
         }
     }
 }
@@ -1587,6 +1656,9 @@ impl PaperCraftApp {
         if is_picked_package(&picked) {
             return self.import_package_from_picked(picked);
         }
+        if is_picked_sticker_pack(&picked) {
+            return finish_sticker_pack_import_from_picked(self, picked);
+        }
         if is_picked_pdf(&picked) {
             let target = self.view.pdf_import_target;
             return self.import_pdf_from_picked(picked, target);
@@ -1598,6 +1670,12 @@ impl PaperCraftApp {
             PickedOpenFile::Bytes { name, bytes } => {
                 if papercraft_engine::looks_like_package_bytes(&bytes) {
                     return self.import_package_from_picked(PickedOpenFile::Bytes { name, bytes });
+                }
+                if papercraft_engine::looks_like_sticker_pack_bytes(&bytes) {
+                    return finish_sticker_pack_import_from_picked(
+                        self,
+                        PickedOpenFile::Bytes { name, bytes },
+                    );
                 }
                 self.session.load_notebook_bytes(&bytes, Some(&name), false)
             }
@@ -2407,6 +2485,11 @@ impl PaperCraftApp {
     }
 
     fn handle_opened_file_event(&mut self, picked: PickedOpenFile) {
+        if self.view.pending_sticker_pack_import {
+            self.view.pending_sticker_pack_import = false;
+            let _ = finish_sticker_pack_import_from_picked(self, picked);
+            return;
+        }
         if self.view.pending_sticker_import {
             self.view.pending_sticker_import = false;
             let _ = finish_sticker_import_from_picked(self, picked);
@@ -2451,6 +2534,7 @@ impl PaperCraftApp {
     }
 
     fn handle_external_open_file_event(&mut self, picked: PickedOpenFile) {
+        self.view.pending_sticker_pack_import = false;
         self.view.pending_sticker_import = false;
         self.view.pending_template_import = None;
         self.view.pdf_import_error = None;
@@ -2462,6 +2546,46 @@ impl PaperCraftApp {
             && let Some(err) = self.session.last_export_status.clone()
         {
             self.view.pdf_import_error = Some(err);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn handle_native_dropped_bytes(&mut self, bytes: Vec<u8>, drop_pdf_target: PdfImportTarget) {
+        if papercraft_doc::looks_like_pdf_bytes(&bytes) {
+            if self.view.screen == AppScreen::Editor && self.session.is_read_only() {
+                self.session.last_export_status = Some(
+                    "Read-Only mode is active — unlock the notebook to insert files.".to_string(),
+                );
+                return;
+            }
+            let _ = self.import_pdf_from_picked(
+                PickedOpenFile::Bytes {
+                    name: "Imported.pdf".to_string(),
+                    bytes,
+                },
+                drop_pdf_target,
+            );
+        } else if papercraft_engine::looks_like_package_bytes(&bytes) {
+            let _ = self.import_package_from_picked(PickedOpenFile::Bytes {
+                name: "dropped.pcraftpkg".to_string(),
+                bytes,
+            });
+        } else if papercraft_engine::looks_like_sticker_pack_bytes(&bytes) {
+            let _ = finish_sticker_pack_import_from_picked(
+                self,
+                PickedOpenFile::Bytes {
+                    name: "dropped.pcraftstickers".to_string(),
+                    bytes,
+                },
+            );
+        } else if self.view.screen == AppScreen::Editor {
+            if self.session.is_read_only() {
+                self.session.last_export_status = Some(
+                    "Read-Only mode is active — unlock the notebook to insert files.".to_string(),
+                );
+            } else {
+                let _ = self.insert_image_from_bytes(&bytes);
+            }
         }
     }
 
@@ -2478,6 +2602,7 @@ impl PaperCraftApp {
                         self.session.last_export_status = Some(message);
                     }
                     AsyncFileEvent::Cancelled => {
+                        self.view.pending_sticker_pack_import = false;
                         self.view.pending_sticker_import = false;
                         self.view.pending_template_import = None;
                         self.session.last_export_status =
@@ -2485,7 +2610,8 @@ impl PaperCraftApp {
                     }
                     AsyncFileEvent::Error(msg) => {
                         let had_sticker_import =
-                            std::mem::take(&mut self.view.pending_sticker_import);
+                            std::mem::take(&mut self.view.pending_sticker_pack_import)
+                                | std::mem::take(&mut self.view.pending_sticker_import);
                         let had_template_import =
                             self.view.pending_template_import.take().is_some();
                         if had_sticker_import {
@@ -2586,36 +2712,12 @@ impl PaperCraftApp {
 
             #[cfg(not(target_arch = "wasm32"))]
             if let Ok(bytes) = file.bytes() {
-                if papercraft_doc::looks_like_pdf_bytes(&bytes) {
-                    if self.view.screen == AppScreen::Editor && self.session.is_read_only() {
-                        self.session.last_export_status = Some(
-                            "Read-Only mode is active — unlock the notebook to insert files."
-                                .to_string(),
-                        );
-                        continue;
-                    }
-                    let _ = self.import_pdf_from_picked(
-                        PickedOpenFile::Bytes {
-                            name: "Imported.pdf".to_string(),
-                            bytes,
-                        },
-                        drop_pdf_target,
-                    );
-                } else if papercraft_engine::looks_like_package_bytes(&bytes) {
-                    let _ = self.import_package_from_picked(PickedOpenFile::Bytes {
-                        name: "dropped.pcraftpkg".to_string(),
-                        bytes,
-                    });
-                } else if self.view.screen == AppScreen::Editor {
-                    if self.session.is_read_only() {
-                        self.session.last_export_status = Some(
-                            "Read-Only mode is active — unlock the notebook to insert files."
-                                .to_string(),
-                        );
-                    } else {
-                        let _ = self.insert_image_from_bytes(&bytes);
-                    }
-                }
+                self.handle_native_dropped_bytes(bytes, drop_pdf_target);
+            } else if is_sticker_pack_path(path) {
+                let _ = finish_sticker_pack_import_from_picked(
+                    self,
+                    PickedOpenFile::Path(path.to_path_buf()),
+                );
             } else if self.view.screen == AppScreen::Editor
                 && (is_supported_image_path(path) || looks_like_raster_image_path(path))
                 && let Ok(bytes) = std::fs::read(path)
@@ -4570,9 +4672,14 @@ pub(crate) fn finish_sticker_import_from_picked(
             return false;
         }
     };
+    let folder_path = current_sticker_folder(app);
     match app.session.execute(
         "element.importImage",
-        &json!({ "name": name, "bytes": bytes }),
+        &json!({
+            "name": name,
+            "bytes": bytes,
+            "folder_path": folder_path,
+        }),
     ) {
         Ok(_) => {
             app.view.pending_sticker_import = false;
@@ -4592,6 +4699,7 @@ pub(crate) fn finish_sticker_import_from_picked(
 }
 
 pub(crate) fn trigger_import_sticker_dialog(app: &mut PaperCraftApp) -> bool {
+    app.view.pending_sticker_pack_import = false;
     app.view.sticker_import_error = None;
     app.view.pending_sticker_import = true;
     let picked = app.hooks.pick_image_file.as_mut().and_then(|pick| pick());
@@ -4611,7 +4719,127 @@ pub(crate) fn trigger_import_sticker_dialog(app: &mut PaperCraftApp) -> bool {
     }
 }
 
+fn sticker_pack_bytes_from_picked(picked: PickedOpenFile) -> Result<Vec<u8>, String> {
+    match picked {
+        PickedOpenFile::Path(path) => clipboard_images::read_bounded_file(&path),
+        PickedOpenFile::Bytes { bytes, .. } => Ok(bytes),
+    }
+}
+
+pub(crate) fn finish_sticker_pack_import_from_picked(
+    app: &mut PaperCraftApp,
+    picked: PickedOpenFile,
+) -> bool {
+    let bytes = match sticker_pack_bytes_from_picked(picked) {
+        Ok(bytes) => bytes,
+        Err(message) => {
+            app.view.sticker_import_error = Some(message.clone());
+            app.session.last_export_status = Some(message);
+            return false;
+        }
+    };
+    let folder_path = current_sticker_folder(app);
+    match app.session.execute(
+        "element.importPack",
+        &json!({ "bytes": bytes, "folder_path": folder_path }),
+    ) {
+        Ok(result) => {
+            let imported = result["imported"].as_u64().unwrap_or(0);
+            app.view.pending_sticker_pack_import = false;
+            app.view.sticker_import_error = None;
+            app.view.stickers_tab = StickersTab::Saved;
+            app.view.elements_popover_open = true;
+            app.session.last_export_status =
+                Some(format!("Imported {imported} stickers into My Stickers."));
+            true
+        }
+        Err(err) => {
+            let message = err.to_string();
+            app.view.sticker_import_error = Some(message.clone());
+            app.session.last_export_status = Some(message);
+            false
+        }
+    }
+}
+
+pub(crate) fn trigger_import_sticker_pack_dialog(app: &mut PaperCraftApp) -> bool {
+    app.view.pending_sticker_import = false;
+    app.view.sticker_import_error = None;
+    app.view.pending_sticker_pack_import = true;
+    let picked = app
+        .hooks
+        .pick_open_file
+        .as_mut()
+        .and_then(|pick| pick(FileDialogKind::StickerPack));
+    match picked {
+        Some(picked) => {
+            app.view.pending_sticker_pack_import = false;
+            finish_sticker_pack_import_from_picked(app, picked)
+        }
+        None if app.hooks.pick_open_file.is_some() => true,
+        None => {
+            app.view.pending_sticker_pack_import = false;
+            let message = "No file picker is available to import a sticker pack.".to_string();
+            app.view.sticker_import_error = Some(message.clone());
+            app.session.last_export_status = Some(message);
+            false
+        }
+    }
+}
+
+pub(crate) fn trigger_export_sticker_pack_dialog(app: &mut PaperCraftApp) -> bool {
+    let default_name = "My_Stickers.pcraftstickers".to_string();
+    if let Some(pick_save) = app.hooks.pick_save_path.as_mut() {
+        let Some(path) = pick_save(FileDialogKind::StickerPack, &default_name) else {
+            return false;
+        };
+        return match app.session.execute(
+            "element.exportPack",
+            &json!({ "path": path.to_string_lossy() }),
+        ) {
+            Ok(_) => true,
+            Err(err) => {
+                app.view.sticker_import_error = Some(err.to_string());
+                false
+            }
+        };
+    }
+    if let Some(save_bytes) = app.hooks.save_bytes_dialog.as_mut() {
+        return match app
+            .session
+            .execute("element.exportPack", &json!({ "in_memory": true }))
+        {
+            Ok(result) => match serde_json::from_value::<Vec<u8>>(result["data"].clone()) {
+                Ok(bytes) => {
+                    save_bytes(FileDialogKind::StickerPack, &default_name, bytes);
+                    true
+                }
+                Err(err) => {
+                    app.view.sticker_import_error = Some(err.to_string());
+                    false
+                }
+            },
+            Err(err) => {
+                app.view.sticker_import_error = Some(err.to_string());
+                false
+            }
+        };
+    }
+    let path = inspector::export_target_with_ext("exports/My_Stickers", "pcraftstickers");
+    match app
+        .session
+        .execute("element.exportPack", &json!({ "path": path }))
+    {
+        Ok(_) => true,
+        Err(err) => {
+            app.view.sticker_import_error = Some(err.to_string());
+            false
+        }
+    }
+}
+
 pub(crate) fn trigger_open_image_dialog(app: &mut PaperCraftApp) -> bool {
+    app.view.pending_sticker_pack_import = false;
     app.view.pending_sticker_import = false;
     let picked = app.hooks.pick_image_file.as_mut().and_then(|pick| pick());
     match picked {
@@ -5916,6 +6144,56 @@ mod tests {
         assert_eq!(imported.name, "badge");
         assert_eq!(imported.images.len(), 1);
         assert!((imported.width / imported.height - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn async_sticker_pack_import_merges_collection_without_touching_page() {
+        let mut app = PaperCraftApp::default();
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+            <circle cx="8" cy="8" r="7" fill="#ee8844"/>
+        </svg>"##;
+        app.session
+            .execute(
+                "element.importImage",
+                &json!({ "name": "Shared", "bytes": svg.as_slice() }),
+            )
+            .unwrap();
+        let exported = app
+            .session
+            .execute("element.exportPack", &json!({ "in_memory": true }))
+            .unwrap();
+        let bytes: Vec<u8> = serde_json::from_value(exported["data"].clone()).unwrap();
+        let original_id = app.session.prefs.saved_elements[0].id.clone();
+
+        app.view.pending_sticker_pack_import = true;
+        app.handle_opened_file_event(PickedOpenFile::Bytes {
+            name: "shared.pcraftstickers".to_string(),
+            bytes,
+        });
+
+        assert!(!app.view.pending_sticker_pack_import);
+        assert!(app.view.sticker_import_error.is_none());
+        assert_eq!(app.view.stickers_tab, StickersTab::Saved);
+        assert!(app.session.doc.images.is_empty());
+        assert_eq!(app.session.prefs.saved_elements.len(), 2);
+        assert!(
+            app.session
+                .prefs
+                .saved_elements
+                .iter()
+                .any(|element| element.id == original_id)
+        );
+        assert!(
+            app.session
+                .prefs
+                .saved_elements
+                .iter()
+                .any(|element| element.id != original_id)
+        );
+        assert_ne!(
+            app.session.prefs.saved_elements[0].id,
+            app.session.prefs.saved_elements[1].id
+        );
     }
 
     #[test]

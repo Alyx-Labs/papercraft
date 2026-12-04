@@ -3511,11 +3511,30 @@ pub(crate) fn merge_studio_prefs(
             target.custom_templates.push(tmpl);
         }
     }
+    let mut combined_sticker_folders = target.sticker_folders.clone();
+    combined_sticker_folders.extend(incoming.sticker_folders);
+    target.sticker_folders = papercraft_doc::sanitize_library_folders(&combined_sticker_folders);
     for elem in incoming.saved_elements {
-        if !target.saved_elements.iter().any(|e| e.id == elem.id) {
+        if let Some(existing) = target
+            .saved_elements
+            .iter_mut()
+            .find(|existing| existing.id == elem.id)
+        {
+            if elem.updated_at_ms > existing.updated_at_ms {
+                *existing = elem;
+            }
+        } else {
             target.saved_elements.push(elem);
         }
     }
+    let mut referenced_sticker_folders = target.sticker_folders.clone();
+    referenced_sticker_folders.extend(
+        target
+            .saved_elements
+            .iter()
+            .filter_map(|element| element.folder_path.clone()),
+    );
+    target.sticker_folders = papercraft_doc::sanitize_library_folders(&referenced_sticker_folders);
     for fav in incoming.style_favorites {
         if !target.style_favorites.iter().any(|f| f.id == fav.id) {
             target.style_favorites.push(fav);
@@ -5101,6 +5120,44 @@ mod tests {
             "local_discovery_report must never create missing profile directories on disk"
         );
         assert_ne!(secondary.local_profile_id, uninitialized.local_profile_id);
+    }
+
+    #[test]
+    fn merge_studio_prefs_uses_newer_sticker_folder_metadata() {
+        let mut target = papercraft_doc::UserStudioConfig::default();
+        target.saved_elements.push(papercraft_doc::SavedElement {
+            id: "el_shared".to_string(),
+            name: "Shared".to_string(),
+            folder_path: Some("Old".to_string()),
+            updated_at_ms: 10,
+            shapes: vec![papercraft_doc::GeometricShape::default()],
+            ..papercraft_doc::SavedElement::default()
+        });
+        let mut incoming = papercraft_doc::UserStudioConfig {
+            sticker_folders: vec!["New".to_string()],
+            ..papercraft_doc::UserStudioConfig::default()
+        };
+        incoming.saved_elements.push(papercraft_doc::SavedElement {
+            id: "el_shared".to_string(),
+            name: "Shared".to_string(),
+            folder_path: Some("New".to_string()),
+            updated_at_ms: 20,
+            shapes: vec![papercraft_doc::GeometricShape::default()],
+            ..papercraft_doc::SavedElement::default()
+        });
+        super::merge_studio_prefs(&mut target, incoming, false);
+        assert_eq!(target.saved_elements[0].folder_path.as_deref(), Some("New"));
+
+        let mut older = papercraft_doc::UserStudioConfig::default();
+        older.saved_elements.push(papercraft_doc::SavedElement {
+            id: "el_shared".to_string(),
+            folder_path: Some("Old".to_string()),
+            updated_at_ms: 5,
+            shapes: vec![papercraft_doc::GeometricShape::default()],
+            ..papercraft_doc::SavedElement::default()
+        });
+        super::merge_studio_prefs(&mut target, older, false);
+        assert_eq!(target.saved_elements[0].folder_path.as_deref(), Some("New"));
     }
 
     #[test]

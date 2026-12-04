@@ -38,7 +38,9 @@ pub fn mime_types_for_dialog_kind(kind: FileDialogKind) -> &'static str {
         FileDialogKind::Pdf => "application/pdf",
         FileDialogKind::Png => "image/png",
         FileDialogKind::Svg => "image/svg+xml",
-        FileDialogKind::Pcraft | FileDialogKind::Package => "application/octet-stream,*/*",
+        FileDialogKind::Pcraft | FileDialogKind::Package | FileDialogKind::StickerPack => {
+            "application/octet-stream,*/*"
+        }
     }
 }
 
@@ -49,7 +51,9 @@ pub fn mime_type_for_save_kind(kind: FileDialogKind) -> &'static str {
         FileDialogKind::Pdf => "application/pdf",
         FileDialogKind::Png => "image/png",
         FileDialogKind::Svg => "image/svg+xml",
-        FileDialogKind::Pcraft | FileDialogKind::Package => "application/octet-stream",
+        FileDialogKind::Pcraft | FileDialogKind::Package | FileDialogKind::StickerPack => {
+            "application/octet-stream"
+        }
     }
 }
 

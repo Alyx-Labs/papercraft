@@ -33,8 +33,9 @@ use papercraft_doc::{
     sanitize_preset_description, sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
 };
 use papercraft_format::{
-    PackagedTrashEntry, WorkspacePackage, load_document, load_document_bytes, load_package_bytes,
-    save_document, save_document_bytes, save_package_bytes,
+    PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
+    load_package_bytes, load_sticker_pack_bytes, save_document, save_document_bytes,
+    save_package_bytes, save_sticker_pack_bytes,
 };
 use papercraft_geom::Point;
 use papercraft_paint::eraser::erase_along_path_filtered;
@@ -470,6 +471,31 @@ const COMMANDS: &[CommandSpec] = &[
         id: "element.delete",
         label: "Delete Saved Element",
         description: "Remove a user-saved sticker or element from the library",
+    },
+    CommandSpec {
+        id: "element.folderCreate",
+        label: "Create Sticker Folder",
+        description: "Create an empty folder in the custom sticker library",
+    },
+    CommandSpec {
+        id: "element.folderDelete",
+        label: "Delete Sticker Folder",
+        description: "Delete a sticker folder and move its contents to Unfiled",
+    },
+    CommandSpec {
+        id: "element.setFolder",
+        label: "Move Sticker to Folder",
+        description: "Move a saved sticker to a folder or back to Unfiled",
+    },
+    CommandSpec {
+        id: "element.exportPack",
+        label: "Export Sticker Pack",
+        description: "Export custom stickers and folder metadata as a portable .pcraftstickers file",
+    },
+    CommandSpec {
+        id: "element.importPack",
+        label: "Import Sticker Pack",
+        description: "Merge a validated .pcraftstickers file into the custom sticker library",
     },
     CommandSpec {
         id: "styleFavorite.save",
@@ -1400,6 +1426,11 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "element.importImage" => cmd_element_import_image(session, id, params),
         "element.place" => cmd_element_place(session, id, params),
         "element.delete" => cmd_element_delete(session, id, params),
+        "element.folderCreate" => cmd_element_folder_create(session, id, params),
+        "element.folderDelete" => cmd_element_folder_delete(session, id, params),
+        "element.setFolder" => cmd_element_set_folder(session, id, params),
+        "element.exportPack" => cmd_element_export_pack(session, id, params),
+        "element.importPack" => cmd_element_import_pack(session, id, params),
         "styleFavorite.save" => cmd_style_favorite_save(session, id, params),
         "styleFavorite.apply" => cmd_style_favorite_apply(session, id, params),
         "styleFavorite.delete" => cmd_style_favorite_delete(session, id, params),
@@ -1446,6 +1477,10 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "element.save"
                 || id == "element.importImage"
                 || id == "element.delete"
+                || id == "element.folderCreate"
+                || id == "element.folderDelete"
+                || id == "element.setFolder"
+                || id == "element.importPack"
                 || id == "styleFavorite.save"
                 || id == "styleFavorite.delete"
                 || id == "theme.set"
@@ -5104,6 +5139,32 @@ impl Session {
         ))
     }
 
+    /// Exports custom stickers and their folder metadata without including notebooks or preferences.
+    pub fn export_sticker_pack_bytes(&mut self) -> Result<Vec<u8>, EngineError> {
+        if self.prefs.saved_elements.is_empty() {
+            return Err(invalid(
+                "element.exportPack",
+                "there are no custom stickers to export",
+            ));
+        }
+        let source_name = self.active_local_profile().map_or_else(
+            || "Personal".to_string(),
+            |profile| profile.nickname.clone(),
+        );
+        let pack = StickerPack {
+            exported_at_ms: papercraft_sync_protocol::now_unix_ms(),
+            source_name,
+            elements: self.prefs.saved_elements.clone(),
+            folders: self.prefs.sticker_folders.clone(),
+        };
+        save_sticker_pack_bytes(&pack).map_err(|err| {
+            invalid(
+                "element.exportPack",
+                format!("sticker pack export failed: {err}"),
+            )
+        })
+    }
+
     /// Exports all active notebooks, trashed notebooks, folders, templates, and preferences
     /// into a single compressed `.pcraftpkg` package archive.
     pub fn export_package_bytes(&mut self) -> Result<Vec<u8>, EngineError> {
@@ -7900,6 +7961,8 @@ fn cmd_selection_duplicate(
 struct SaveElementParams {
     name: String,
     targets: Vec<TransformTarget>,
+    #[serde(default)]
+    folder_path: Option<String>,
 }
 
 fn build_saved_element_from_targets(
@@ -7951,6 +8014,8 @@ fn build_saved_element_from_targets(
         shapes: bundle.shapes,
         texts: bundle.texts,
         images: bundle.images,
+        folder_path: None,
+        updated_at_ms: 0,
     };
     candidate
         .sanitized()
@@ -7978,17 +8043,8 @@ pub(crate) fn preview_element_from_targets(
 
 const MAX_STUDIO_PREFS_JSON_BYTES: usize = 16 * 1024 * 1024;
 
-fn store_saved_element(
-    session: &mut Session,
-    id: &str,
-    clean_el: SavedElement,
-) -> Result<usize, EngineError> {
-    if session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
-        return Err(invalid(id, "saved elements limit reached"));
-    }
-    let mut next_prefs = session.prefs.clone();
-    next_prefs.saved_elements.push(clean_el);
-    let serialized = serde_json::to_vec(&next_prefs.sanitized()).map_err(|err| {
+fn validate_studio_prefs_storage(prefs: &UserStudioConfig, id: &str) -> Result<(), EngineError> {
+    let serialized = serde_json::to_vec(&prefs.sanitized()).map_err(|err| {
         invalid(
             id,
             format!("failed to validate sticker library storage: {err}"),
@@ -8000,6 +8056,25 @@ fn store_saved_element(
             "sticker library exceeds the 16 MiB portable storage limit; delete unused stickers or import a smaller image",
         ));
     }
+    Ok(())
+}
+
+fn store_saved_element(
+    session: &mut Session,
+    id: &str,
+    clean_el: SavedElement,
+) -> Result<usize, EngineError> {
+    if session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
+        return Err(invalid(id, "saved elements limit reached"));
+    }
+    let mut next_prefs = session.prefs.clone();
+    if let Some(folder) = clean_el.folder_path.clone() {
+        let mut folders = next_prefs.sticker_folders.clone();
+        folders.push(folder);
+        next_prefs.sticker_folders = sanitize_library_folders(&folders);
+    }
+    next_prefs.saved_elements.push(clean_el);
+    validate_studio_prefs_storage(&next_prefs, id)?;
     session.prefs = next_prefs;
     let _ = session.save_prefs();
     session.bump_revision();
@@ -8015,7 +8090,14 @@ fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<V
         .map(|el| el.id.as_str())
         .collect();
     let new_id = allocate_unique_id(&existing_ids, None, "el");
-    let clean_el = build_saved_element_from_targets(&session.doc, id, new_id, p.name, &p.targets)?;
+    let mut clean_el =
+        build_saved_element_from_targets(&session.doc, id, new_id, p.name, &p.targets)?;
+    clean_el.folder_path = p
+        .folder_path
+        .as_deref()
+        .map(sanitize_folder_path)
+        .filter(|path| !path.is_empty());
+    clean_el.updated_at_ms = papercraft_sync_protocol::now_unix_ms();
     let count = store_saved_element(session, id, clean_el.clone())?;
     Ok(json!({
         "element": clean_el,
@@ -8030,6 +8112,8 @@ struct ImportElementImageParams {
     bytes: Option<Vec<u8>>,
     #[serde(default)]
     base64_bytes: Option<String>,
+    #[serde(default)]
+    folder_path: Option<String>,
 }
 
 fn cmd_element_import_image(
@@ -8097,6 +8181,12 @@ fn cmd_element_import_image(
         shapes: Vec::new(),
         texts: Vec::new(),
         images: vec![image],
+        folder_path: p
+            .folder_path
+            .as_deref()
+            .map(sanitize_folder_path)
+            .filter(|path| !path.is_empty()),
+        updated_at_ms: papercraft_sync_protocol::now_unix_ms(),
     };
     let clean_el = candidate
         .sanitized()
@@ -8204,6 +8294,213 @@ fn cmd_element_delete(
     Ok(json!({
         "deleted_id": req_id,
         "count": session.prefs.saved_elements.len(),
+    }))
+}
+
+fn sanitize_optional_sticker_folder(raw: Option<&str>) -> Option<String> {
+    raw.map(sanitize_folder_path)
+        .filter(|path| !path.is_empty())
+}
+
+#[derive(Deserialize)]
+struct StickerFolderPathParams {
+    path: String,
+}
+
+fn cmd_element_folder_create(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: StickerFolderPathParams = parse_params(id, params)?;
+    let clean = sanitize_folder_path(&p.path);
+    if clean.is_empty() {
+        return Err(invalid(id, "folder name must not be empty"));
+    }
+    if session
+        .prefs
+        .sticker_folders
+        .iter()
+        .any(|folder| folder.eq_ignore_ascii_case(&clean))
+    {
+        return Ok(json!({ "path": clean, "created": false }));
+    }
+    let mut folders = session.prefs.sticker_folders.clone();
+    folders.push(clean.clone());
+    session.prefs.sticker_folders = sanitize_library_folders(&folders);
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({ "path": clean, "created": true }))
+}
+
+fn cmd_element_folder_delete(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: StickerFolderPathParams = parse_params(id, params)?;
+    let clean = sanitize_folder_path(&p.path);
+    if clean.is_empty() {
+        return Err(invalid(id, "folder name must not be empty"));
+    }
+    let folder_existed = session
+        .prefs
+        .sticker_folders
+        .iter()
+        .any(|folder| folder.eq_ignore_ascii_case(&clean));
+    let now = papercraft_sync_protocol::now_unix_ms();
+    let mut moved = 0usize;
+    for element in &mut session.prefs.saved_elements {
+        if element
+            .folder_path
+            .as_deref()
+            .is_some_and(|folder| folder.eq_ignore_ascii_case(&clean))
+        {
+            element.folder_path = None;
+            element.updated_at_ms = now;
+            moved += 1;
+        }
+    }
+    if !folder_existed && moved == 0 {
+        return Err(invalid(id, format!("unknown sticker folder `{clean}`")));
+    }
+    session
+        .prefs
+        .sticker_folders
+        .retain(|folder| !folder.eq_ignore_ascii_case(&clean));
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({ "path": clean, "moved_to_unfiled": moved }))
+}
+
+#[derive(Deserialize)]
+struct SetStickerFolderParams {
+    id: String,
+    #[serde(default)]
+    folder_path: Option<String>,
+}
+
+fn cmd_element_set_folder(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetStickerFolderParams = parse_params(id, params)?;
+    let req_id = sanitize_preset_id(&p.id);
+    let folder_path = sanitize_optional_sticker_folder(p.folder_path.as_deref());
+    let now = papercraft_sync_protocol::now_unix_ms();
+    let Some(element) = session
+        .prefs
+        .saved_elements
+        .iter_mut()
+        .find(|element| element.id == req_id)
+    else {
+        return Err(invalid(id, format!("unknown saved element `{}`", p.id)));
+    };
+    if element.folder_path == folder_path {
+        return Ok(json!({ "id": req_id, "folder_path": folder_path, "changed": false }));
+    }
+    element.folder_path = folder_path.clone();
+    element.updated_at_ms = now;
+    if let Some(folder) = folder_path.clone() {
+        let mut folders = session.prefs.sticker_folders.clone();
+        folders.push(folder);
+        session.prefs.sticker_folders = sanitize_library_folders(&folders);
+    }
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({ "id": req_id, "folder_path": folder_path, "changed": true }))
+}
+
+fn cmd_element_export_pack(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SaveOrExportParams = parse_optional_params(id, params)?;
+    let count = session.prefs.saved_elements.len();
+    let bytes = session.export_sticker_pack_bytes()?;
+    if p.in_memory == Some(true) {
+        return Ok(json!({ "data": bytes, "count": count }));
+    }
+    let written = write_export_bytes(id, p.path.as_deref(), &bytes)?;
+    session.last_export_status = Some(format!("Saved {count} stickers to `{written}`."));
+    Ok(json!({ "path": written, "bytes": bytes.len(), "count": count }))
+}
+
+#[derive(Deserialize)]
+struct ImportStickerPackParams {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    bytes: Option<Vec<u8>>,
+    #[serde(default)]
+    base64_bytes: Option<String>,
+    #[serde(default)]
+    folder_path: Option<String>,
+}
+
+fn cmd_element_import_pack(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ImportStickerPackParams = parse_params(id, params)?;
+    let raw = if let Some(path) = p.path.as_deref() {
+        let clean = sanitize_io_path(id, path)?;
+        std::fs::read(clean)
+            .map_err(|err| invalid(id, format!("failed to read sticker pack: {err}")))?
+    } else {
+        extract_image_raw_parts(id, p.bytes.as_ref(), p.base64_bytes.as_ref())?
+    };
+    let pack = load_sticker_pack_bytes(&raw)
+        .map_err(|err| invalid(id, format!("invalid sticker pack: {err}")))?;
+    let imported_count = pack.elements.len();
+    if session
+        .prefs
+        .saved_elements
+        .len()
+        .saturating_add(imported_count)
+        > MAX_SAVED_ELEMENTS
+    {
+        return Err(invalid(
+            id,
+            format!("importing this pack would exceed the {MAX_SAVED_ELEMENTS} sticker limit"),
+        ));
+    }
+    let target_folder = sanitize_optional_sticker_folder(p.folder_path.as_deref());
+    let mut next_prefs = session.prefs.clone();
+    let now = papercraft_sync_protocol::now_unix_ms();
+    let mut used_ids: Vec<String> = next_prefs
+        .saved_elements
+        .iter()
+        .map(|element| element.id.clone())
+        .collect();
+    next_prefs.sticker_folders.extend(pack.folders);
+    for mut element in pack.elements {
+        let id_refs: Vec<&str> = used_ids.iter().map(String::as_str).collect();
+        let new_id = allocate_unique_id(&id_refs, None, "el");
+        used_ids.push(new_id.clone());
+        element.id = new_id;
+        element.built_in = false;
+        element.updated_at_ms = now;
+        element.folder_path = target_folder
+            .clone()
+            .or_else(|| sanitize_optional_sticker_folder(element.folder_path.as_deref()));
+        if let Some(folder) = element.folder_path.clone() {
+            next_prefs.sticker_folders.push(folder);
+        }
+        next_prefs.saved_elements.push(element);
+    }
+    next_prefs.sticker_folders = sanitize_library_folders(&next_prefs.sticker_folders);
+    validate_studio_prefs_storage(&next_prefs, id)?;
+    session.prefs = next_prefs;
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "imported": imported_count,
+        "count": session.prefs.saved_elements.len(),
+        "sourceName": pack.source_name,
     }))
 }
 

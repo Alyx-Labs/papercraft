@@ -49,6 +49,7 @@ Additional Lucide `1.72.0` outline assets for writing tools, shape styling, sele
 - `page-lock-open.svg` (`Icon::PageLockOpen`) — Read-Only mode unlocked page indicator in the editor toolbar (custom Lucide-style sheet with open padlock)
 - `scissors.svg` (`Icon::Cut`) — cut selected objects in the floating selection popup (shared with `Icon::StrokeEraser`)
 - `group.svg` / `ungroup.svg` (`Icon::Group` / `Icon::Ungroup`) — persistent object grouping controls in the floating selection popup
+- `download.svg` (`Icon::Download`) — import a portable sticker pack in the Stickers & Elements library
 - `panel-top.svg` (`Icon::PanelTop`) — Top toolbar docking option in Appearance settings
 - `panel-bottom.svg` (`Icon::PanelBottom`) — Bottom toolbar docking option in Appearance settings
 - `panel-left.svg` (`Icon::PanelLeft`) — Left toolbar docking option in Appearance settings

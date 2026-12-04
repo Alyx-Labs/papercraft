@@ -130,11 +130,13 @@ fn commit_save_sticker(app: &mut PaperCraftApp) -> bool {
         trimmed.to_string()
     };
     let targets_json = crate::toolbar::selected_targets_json(&app.view.save_sticker_targets);
+    let folder_path = crate::current_sticker_folder(app);
     match app.session.execute(
         "element.save",
         &json!({
             "name": resolved_name,
             "targets": targets_json,
+            "folder_path": folder_path,
         }),
     ) {
         Ok(_) => {

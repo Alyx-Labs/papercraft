@@ -13899,8 +13899,8 @@ mod tests {
         fn find_card_rect(s: &egui::Shape, pt: Pos2) -> Option<Rect> {
             match s {
                 egui::Shape::Rect(r)
-                    if (r.rect.width() - 108.0).abs() <= 0.5
-                        && (r.rect.height() - 86.0).abs() <= 0.5
+                    if (72.0..=180.0).contains(&r.rect.width())
+                        && (r.rect.height() - 96.0).abs() <= 0.5
                         && r.rect.contains(pt) =>
                 {
                     Some(r.rect)
@@ -13913,7 +13913,7 @@ mod tests {
             .shapes
             .iter()
             .find_map(|c| find_card_rect(&c.shape, cat_pos))
-            .expect("expected 108x86 sticker card rect around My Study Cat");
+            .expect("expected responsive sticker card rect around My Study Cat");
         out2.drop_without_applying_deltas();
         assert!(rendered2.contains("My Stickers (1)"), "got:\n{rendered2}");
         assert!(rendered2.contains("My Study Cat"), "got:\n{rendered2}");
@@ -13927,7 +13927,7 @@ mod tests {
         );
 
         // Click the minimalist delete icon on the saved card: deletes without placing onto page.
-        let del_center = pos2(card_rect.right() - 13.0, card_rect.bottom() - 13.0);
+        let del_center = pos2(card_rect.right() - 13.0, card_rect.top() + 13.0);
         let del_out = run_editor_frame_with_hooks(
             &ctx,
             &mut app,

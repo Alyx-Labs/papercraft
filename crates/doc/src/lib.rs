@@ -7750,6 +7750,12 @@ pub struct SavedElement {
     pub texts: Vec<TextItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<PageImage>,
+    /// Optional user sticker-library folder path (`None` means unfiled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_path: Option<String>,
+    /// Last local modification timestamp used to reconcile folder changes during sync.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub updated_at_ms: i64,
 }
 
 impl Default for SavedElement {
@@ -7764,6 +7770,8 @@ impl Default for SavedElement {
             shapes: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
+            folder_path: None,
+            updated_at_ms: 0,
         }
     }
 }
@@ -7804,6 +7812,8 @@ fn builtin_image_sticker(id: &str, name: &str, size: f64, png_bytes: &[u8]) -> S
             z_order: 0,
             group_id: 0,
         }],
+        folder_path: None,
+        updated_at_ms: 0,
     }
 }
 
@@ -7855,6 +7865,12 @@ impl SavedElement {
             shapes,
             texts,
             images,
+            folder_path: self
+                .folder_path
+                .as_deref()
+                .map(sanitize_folder_path)
+                .filter(|path| !path.is_empty()),
+            updated_at_ms: self.updated_at_ms.max(0),
         })
     }
 
@@ -8277,6 +8293,9 @@ pub struct UserStudioConfig {
     pub style_favorites: Vec<StyleFavorite>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saved_elements: Vec<SavedElement>,
+    /// Explicit user-created sticker folders, including folders that are currently empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sticker_folders: Vec<String>,
     #[serde(default)]
     pub stylus_buttons: StylusButtonConfig,
     #[serde(default = "default_stylus_only_drawing")]
@@ -8325,6 +8344,7 @@ impl Default for UserStudioConfig {
             custom_templates: Vec::new(),
             style_favorites: Vec::new(),
             saved_elements: Vec::new(),
+            sticker_folders: Vec::new(),
             stylus_buttons: StylusButtonConfig::default(),
             stylus_only_drawing: default_stylus_only_drawing(),
             draw_and_hold_enabled: default_draw_and_hold_enabled(),
@@ -8760,6 +8780,13 @@ impl UserStudioConfig {
 
         let style_favorites = sanitize_style_favorites(&self.style_favorites);
         let saved_elements = sanitize_saved_elements(&self.saved_elements);
+        let mut raw_sticker_folders = self.sticker_folders.clone();
+        raw_sticker_folders.extend(
+            saved_elements
+                .iter()
+                .filter_map(|element| element.folder_path.clone()),
+        );
+        let sticker_folders = sanitize_library_folders(&raw_sticker_folders);
 
         Self {
             theme: self.theme,
@@ -8787,6 +8814,7 @@ impl UserStudioConfig {
             custom_templates,
             style_favorites,
             saved_elements,
+            sticker_folders,
             stylus_buttons: self.stylus_buttons.sanitized(),
             stylus_only_drawing: self.stylus_only_drawing,
             draw_and_hold_enabled: self.draw_and_hold_enabled,
@@ -8840,7 +8868,9 @@ fn sanitize_style_favorites(raw: &[StyleFavorite]) -> Vec<StyleFavorite> {
     out
 }
 
-fn sanitize_saved_elements(raw: &[SavedElement]) -> Vec<SavedElement> {
+/// Sanitizes and deduplicates a collection of user-saved stickers while enforcing library limits.
+#[must_use]
+pub fn sanitize_saved_elements(raw: &[SavedElement]) -> Vec<SavedElement> {
     let mut used = std::collections::HashSet::new();
     let mut seq = 1usize;
     let mut out = Vec::with_capacity(raw.len().min(MAX_SAVED_ELEMENTS));

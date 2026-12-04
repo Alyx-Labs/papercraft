@@ -24,7 +24,7 @@ pub use papercraft_compose::{
     PdfDocumentSummary, PdfError, PdfExportStep, PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF,
     ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage,
 };
-pub use papercraft_format::looks_like_package_bytes;
+pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -2838,6 +2838,78 @@ mod tests {
             s.execute(
                 "element.importImage",
                 &json!({ "name": "Bad", "bytes": b"<svg".as_slice() })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sticker_folders_and_pack_roundtrip_merge_without_id_collisions() {
+        let mut s = Session::default();
+        s.execute("element.folderCreate", &json!({ "path": "Work" }))
+            .unwrap();
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+            <rect width="16" height="16" fill="#3366cc"/>
+        </svg>"##;
+        let imported = s
+            .execute(
+                "element.importImage",
+                &json!({ "name": "Blue Square", "bytes": svg.as_slice(), "folder_path": "Work" }),
+            )
+            .unwrap();
+        let original_id = imported["element"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            s.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Work")
+        );
+
+        s.execute("element.folderCreate", &json!({ "path": "Personal" }))
+            .unwrap();
+        s.execute(
+            "element.setFolder",
+            &json!({ "id": original_id, "folder_path": "Personal" }),
+        )
+        .unwrap();
+        assert_eq!(
+            s.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Personal")
+        );
+        assert!(s.prefs.saved_elements[0].updated_at_ms > 0);
+
+        let exported = s
+            .execute("element.exportPack", &json!({ "in_memory": true }))
+            .unwrap();
+        let pack_bytes: Vec<u8> = serde_json::from_value(exported["data"].clone()).unwrap();
+        s.execute(
+            "element.importPack",
+            &json!({ "bytes": pack_bytes.clone() }),
+        )
+        .unwrap();
+        assert_eq!(s.prefs.saved_elements.len(), 2);
+        assert_ne!(s.prefs.saved_elements[0].id, s.prefs.saved_elements[1].id);
+        assert_eq!(
+            s.prefs.saved_elements[1].folder_path.as_deref(),
+            Some("Personal")
+        );
+
+        s.execute("element.folderDelete", &json!({ "path": "Personal" }))
+            .unwrap();
+        assert!(
+            s.prefs
+                .saved_elements
+                .iter()
+                .all(|el| el.folder_path.is_none())
+        );
+        assert!(
+            !s.prefs
+                .sticker_folders
+                .iter()
+                .any(|folder| folder == "Personal")
+        );
+        assert!(
+            s.execute(
+                "element.importPack",
+                &json!({ "bytes": b"not a pack".as_slice() })
             )
             .is_err()
         );

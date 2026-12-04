@@ -12,6 +12,7 @@
 
 pub mod binary;
 pub mod package;
+pub mod sticker_pack;
 
 use papercraft_doc::Document;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,10 @@ pub use package::{
     LEGACY_PACKAGE_MAGIC, MAX_PACKAGE_NOTEBOOKS, MAX_PACKAGE_TRASHED, PACKAGE_MAGIC,
     PACKAGE_VERSION, PackagedTrashEntry, WorkspacePackage, load_package_bytes,
     looks_like_package_bytes, save_package_bytes,
+};
+pub use sticker_pack::{
+    STICKER_PACK_MAGIC, STICKER_PACK_VERSION, StickerPack, load_sticker_pack_bytes,
+    looks_like_sticker_pack_bytes, save_sticker_pack_bytes,
 };
 
 pub const FORMAT_MAGIC: &str = "papercraft";

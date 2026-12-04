@@ -151,7 +151,7 @@ fn resolve_scope_for_kind(
     let annotated = app.session.annotated_page_indices();
     let annotated_count = annotated.len();
     match kind {
-        FileDialogKind::Package => ResolvedExportScope {
+        FileDialogKind::Package | FileDialogKind::StickerPack => ResolvedExportScope {
             pages: None,
             annotated_count,
             error: None,
@@ -511,6 +511,7 @@ fn export_bytes_for_pages(
             _ => session.save_notebook_bytes(),
         },
         FileDialogKind::Package => session.export_package_bytes(),
+        FileDialogKind::StickerPack => session.export_sticker_pack_bytes(),
     }
 }
 
@@ -760,6 +761,7 @@ const fn command_for_kind(kind: FileDialogKind) -> &'static str {
         FileDialogKind::Png => "export.png",
         FileDialogKind::Pcraft => "notebook.save",
         FileDialogKind::Package => "package.export",
+        FileDialogKind::StickerPack => "element.exportPack",
     }
 }
 
@@ -842,6 +844,7 @@ fn format_scope_label(
         FileDialogKind::Png | FileDialogKind::Svg => format!("Page {active_num}"),
         FileDialogKind::Pcraft => "Full notebook".to_string(),
         FileDialogKind::Package => "All saves & notebooks".to_string(),
+        FileDialogKind::StickerPack => "Sticker pack".to_string(),
     }
 }
 
