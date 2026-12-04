@@ -599,8 +599,8 @@ pub fn pick_open_image_file(title: &str, initial_dir: Option<&Path>) -> Option<P
     let filter_wide = build_multi_filter_wide(
         "Image Files",
         &[
-            "*.png", "*.svg", "*.jpg", "*.jpeg", "*.jfif", "*.webp", "*.gif", "*.bmp", "*.ico",
-            "*.tif", "*.tiff", "*.tga", "*.qoi",
+            "*.png", "*.svg", "*.svgz", "*.jpg", "*.jpeg", "*.jfif", "*.webp", "*.gif", "*.bmp",
+            "*.ico", "*.tif", "*.tiff", "*.tga", "*.qoi",
         ],
     );
     run_file_dialog(FileDialogSpec {
@@ -1297,6 +1297,27 @@ fn read_clipboard_webp_format(name: &str) -> Option<Vec<u8>> {
     (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP").then_some(bytes)
 }
 
+fn read_clipboard_svg_format(name: &str) -> Option<Vec<u8>> {
+    let wide = str_to_wide_null(name);
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string valid for this call.
+    let fmt = unsafe { RegisterClipboardFormatW(wide.as_ptr()) };
+    if fmt == 0 {
+        return None;
+    }
+    let mut bytes = copy_clipboard_hglobal_bytes(fmt)?;
+    while bytes
+        .last()
+        .is_some_and(|byte| *byte == 0 || byte.is_ascii_whitespace())
+    {
+        bytes.pop();
+    }
+    let head = &bytes[..bytes.len().min(4096)];
+    std::str::from_utf8(head)
+        .ok()?
+        .contains("<svg")
+        .then_some(bytes)
+}
+
 fn read_clipboard_hdrop_images() -> Vec<PathBuf> {
     let mut out = Vec::new();
     // SAFETY: Caller holds an open clipboard via `ClipboardGuard` on the current thread.
@@ -1399,7 +1420,7 @@ pub fn write_clipboard_text(text: &str) -> bool {
     true
 }
 
-/// Reads ordered candidate image payloads (`PNG`, `WebP`, `JPEG`, `GIF`, `TIFF`,
+/// Reads ordered candidate image payloads (`PNG`, `WebP`, `SVG`, `JPEG`, `GIF`, `TIFF`,
 /// `CF_DIBV5`, `CF_DIB`, `CF_HDROP`) from the Windows clipboard so callers can fall back
 /// cleanly if one provider format fails decoding.
 pub fn read_clipboard_image_candidates() -> Vec<crate::ClipboardImage> {
@@ -1426,6 +1447,16 @@ pub fn read_clipboard_image_candidates() -> Vec<crate::ClipboardImage> {
     }
     if let Some(webp) = read_clipboard_webp_format("image/webp") {
         out.push(crate::ClipboardImage::EncodedBytes(webp));
+    }
+    for name in [
+        "image/svg+xml",
+        "SVG",
+        "SVG Image",
+        "Scalable Vector Graphics",
+    ] {
+        if let Some(svg) = read_clipboard_svg_format(name) {
+            out.push(crate::ClipboardImage::EncodedBytes(svg));
+        }
     }
     for format in [CF_DIBV5, CF_DIB] {
         if let Some(dib) = copy_clipboard_hglobal_bytes(format)

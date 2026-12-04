@@ -12,6 +12,7 @@
 
 pub mod account_modal;
 pub mod canvas;
+mod clipboard_images;
 pub mod color_picker;
 pub mod customization_modals;
 pub mod data_privacy_modal;
@@ -4393,6 +4394,7 @@ fn is_supported_image_path(path: &std::path::Path) -> bool {
                 ext.to_ascii_lowercase().as_str(),
                 "png"
                     | "svg"
+                    | "svgz"
                     | "jpg"
                     | "jpeg"
                     | "jfif"
@@ -4481,14 +4483,13 @@ impl PaperCraftApp {
     }
 
     pub(crate) fn insert_image_from_bytes(&mut self, bytes: &[u8]) -> bool {
-        const MAX_UI_RAW_IMAGE_BYTES: usize = 64 * 1024 * 1024;
         if bytes.is_empty() {
             let msg = "Selected image file is empty.".to_string();
             self.session.last_export_status = Some(msg.clone());
             self.view.image_insert_error = Some(msg);
             return false;
         }
-        if bytes.len() > MAX_UI_RAW_IMAGE_BYTES {
+        if bytes.len() > MAX_EXTERNAL_IMAGE_BYTES {
             let msg = "Image exceeds the 64 MiB maximum file size.".to_string();
             self.session.last_export_status = Some(msg.clone());
             self.view.image_insert_error = Some(msg);
@@ -4628,6 +4629,8 @@ pub(crate) fn trigger_open_image_dialog(app: &mut PaperCraftApp) -> bool {
     }
 }
 
+const MAX_EXTERNAL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
 fn collect_clipboard_image_candidates(app: &mut PaperCraftApp) -> Vec<ClipboardImagePayload> {
     if let Some(get_all) = app.hooks.clipboard_image_candidates.as_mut() {
         let candidates = get_all();
@@ -4648,10 +4651,12 @@ pub(crate) fn trigger_paste_image(app: &mut PaperCraftApp, events: &[egui::Event
     for candidate in candidates {
         let inserted = match candidate {
             ClipboardImagePayload::EncodedBytes(bytes) => app.insert_image_from_bytes(&bytes),
-            ClipboardImagePayload::FilePath(path) => match std::fs::read(&path) {
-                Ok(bytes) => app.insert_image_from_bytes(&bytes),
-                Err(_) => false,
-            },
+            ClipboardImagePayload::FilePath(path) => {
+                match clipboard_images::read_bounded_file(&path) {
+                    Ok(bytes) => app.insert_image_from_bytes(&bytes),
+                    Err(message) => clipboard_images::report_file_error(app, message),
+                }
+            }
         };
         if inserted {
             return true;
@@ -4916,13 +4921,14 @@ pub(crate) fn copy_selection(
     {
         Ok(_) => {
             app.view.last_copied_plain_text = text_payload.clone();
-            if let Some(text) = text_payload {
-                if let Some(set_cb) = app.hooks.set_clipboard_text.as_mut() {
-                    set_cb(&text);
-                }
-                if let Some(ctx) = ctx {
-                    ctx.copy_text(text);
-                }
+            // Writing an empty text payload replaces stale platform image formats, ensuring a
+            // subsequent paste uses the newer in-app selection instead of an older OS image.
+            let os_text = text_payload.unwrap_or_default();
+            if let Some(set_cb) = app.hooks.set_clipboard_text.as_mut() {
+                set_cb(&os_text);
+            }
+            if let Some(ctx) = ctx {
+                ctx.copy_text(os_text);
             }
             if cut {
                 app.view.clear_selection();
@@ -5009,50 +5015,50 @@ pub(crate) fn trigger_paste_on_page(app: &mut PaperCraftApp, events: &[egui::Eve
     if has_paste_image_event && trigger_paste_image(app, events) {
         return true;
     }
+
     let event_paste_text = events.iter().find_map(|event| match event {
         egui::Event::Paste(text) if !text.trim().is_empty() => Some(text.as_str()),
         _ => None,
     });
-    if app.session.clipboard.is_some() {
-        let external_text_override = event_paste_text.is_some_and(|txt| {
-            app.view
-                .last_copied_plain_text
-                .as_deref()
-                .is_none_or(|last| last != txt)
-        });
-        if !external_text_override
-            && !has_paste_image_event
-            && let Ok(val) = app.session.execute("selection.paste", &json!({}))
-        {
-            select_stamped_result(app, &val);
-            return true;
-        }
-    }
-    if event_paste_text.is_none() && trigger_paste_image(app, events) {
-        return true;
-    }
-    if let Some(text) = event_paste_text {
-        return insert_text_on_page(app, text, None);
-    }
-    if trigger_paste_image(app, events) {
-        return true;
-    }
-    if let Some(text) = app.hooks.clipboard_text.as_mut().and_then(|f| f())
-        && !text.trim().is_empty()
-    {
-        let matches_internal = app
-            .view
+    let os_paste_text = if event_paste_text.is_none() {
+        app.hooks.clipboard_text.as_mut().and_then(|f| f())
+    } else {
+        None
+    };
+    let external_text = event_paste_text.or(os_paste_text.as_deref());
+    let external_text_override = external_text.is_some_and(|text| {
+        app.view
             .last_copied_plain_text
             .as_deref()
-            .is_some_and(|last| last == text);
-        if matches_internal
-            && app.session.clipboard.is_some()
-            && let Ok(val) = app.session.execute("selection.paste", &json!({}))
-        {
-            select_stamped_result(app, &val);
-            return true;
+            .is_none_or(|last| last != text)
+    });
+
+    // Explicit SVG markup, data URLs, and local paths are newer external content and must not be
+    // shadowed by an older in-app selection or a stale platform image format.
+    if external_text_override
+        && let Some(text) = external_text
+        && let Some(inserted) = clipboard_images::try_insert_from_text(app, text)
+    {
+        return inserted;
+    }
+    if !has_paste_image_event && trigger_paste_image(app, events) {
+        return true;
+    }
+
+    if app.session.clipboard.is_some()
+        && !external_text_override
+        && !has_paste_image_event
+        && let Ok(val) = app.session.execute("selection.paste", &json!({}))
+    {
+        select_stamped_result(app, &val);
+        return true;
+    }
+
+    if let Some(text) = external_text {
+        if let Some(inserted) = clipboard_images::try_insert_from_text(app, text) {
+            return inserted;
         }
-        return insert_text_on_page(app, &text, None);
+        return insert_text_on_page(app, text, None);
     }
     false
 }
@@ -6545,6 +6551,100 @@ mod tests {
         assert_eq!(app.session.doc.images.len(), 2);
         assert!(app.session.execute("edit.undo", &json!({})).is_ok());
         assert_eq!(app.session.doc.images.len(), 3);
+    }
+
+    #[test]
+    fn clipboard_text_svg_data_urls_and_local_paths_insert_as_images() {
+        let mut app = PaperCraftApp::default();
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16" viewBox="0 0 32 16">
+            <rect width="32" height="16" fill="#22cc88"/>
+        </svg>"##;
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste(String::from_utf8_lossy(svg).to_string())],
+        ));
+        assert_eq!(app.session.doc.images.len(), 1);
+        assert!(app.session.doc.texts.is_empty());
+
+        let png =
+            papercraft_raster::png_encode(4, 2, &[80u8, 160, 240, 255].repeat(4 * 2)).unwrap();
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            papercraft_doc::base64_encode_bytes(&png)
+        );
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste(data_url)],
+        ));
+        assert_eq!(app.session.doc.images.len(), 2);
+        assert!(app.session.doc.texts.is_empty());
+
+        let local_path = std::env::temp_dir().join(format!(
+            "papercraft-clipboard-paste-{}.svg",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&local_path);
+        std::fs::write(&local_path, svg).unwrap();
+        let path_text = local_path.to_string_lossy().to_string();
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste(path_text.clone())],
+        ));
+        assert_eq!(app.session.doc.images.len(), 3);
+        assert!(app.session.doc.texts.is_empty());
+        let _ = std::fs::remove_file(&local_path);
+
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste("Plain pasted note".to_string())],
+        ));
+        assert_eq!(app.session.doc.images.len(), 3);
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert_eq!(app.session.doc.texts[0].text, "Plain pasted note");
+    }
+
+    #[test]
+    fn external_clipboard_image_wins_over_older_inapp_selection() {
+        let png =
+            papercraft_raster::png_encode(5, 3, &[20u8, 120, 220, 255].repeat(5 * 3)).unwrap();
+        let external_png = png.clone();
+
+        let mut app = PaperCraftApp::new(
+            Session::default(),
+            PlatformHooks {
+                clipboard_image: Some(Box::new(move || {
+                    Some(ClipboardImagePayload::EncodedBytes(external_png.clone()))
+                })),
+                ..PlatformHooks::default()
+            },
+        );
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        open_notebook_in_editor(&mut app, 0);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 100.0, "y1": 100.0, "x2": 220.0, "y2": 180.0 }),
+            )
+            .unwrap();
+        app.view.selected_object = Some(SelectedObject::Shape(0));
+        app.view.selected_objects = vec![SelectedObject::Shape(0)];
+        assert!(copy_selection(&mut app, None, false));
+        assert!(app.session.clipboard.is_some());
+
+        // A newer OS clipboard image must beat the older in-app selection clipboard.
+        assert!(trigger_paste_on_page(&mut app, &[]));
+        assert_eq!(app.session.doc.images.len(), 1);
+        assert_eq!(app.session.doc.shapes.len(), 1);
+
+        // Once the external hook is gone, the still-valid in-app selection pastes normally.
+        app.hooks.clipboard_image = None;
+        assert!(trigger_paste_on_page(&mut app, &[]));
+        assert_eq!(app.session.doc.images.len(), 1);
+        assert_eq!(app.session.doc.shapes.len(), 2);
     }
 
     #[test]

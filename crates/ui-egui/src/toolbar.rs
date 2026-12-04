@@ -5676,18 +5676,15 @@ fn push_select_empty_bar(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow
     push_select_mode_switch(app, ui, flow, true, "toolbar_select_mode_switch");
     flow.divider();
     push_snap_toggle_button(app, ui, flow);
-    if app.session.clipboard.is_some() {
-        flow.divider();
-        flow.push(tray_icon_button_width(ui, "Paste"), |app, ui, t| {
-            if tray_icon_button(ui, Icon::Paste, Some("Paste"), false, true, t)
-                .on_hover_text("Paste clipboard selection onto current page (Ctrl+V)")
-                .clicked()
-                && let Ok(val) = app.session.execute("selection.paste", &json!({}))
-            {
-                crate::select_stamped_result(app, &val);
-            }
-        });
-    }
+    flow.divider();
+    flow.push(tray_icon_button_width(ui, "Paste"), |app, ui, t| {
+        if tray_icon_button(ui, Icon::Paste, Some("Paste"), false, true, t)
+            .on_hover_text("Paste an image, SVG, or copied selection onto this page (Ctrl+V)")
+            .clicked()
+        {
+            let _ = crate::trigger_paste_on_page(app, &[]);
+        }
+    });
 }
 
 fn push_laser_quick_bar(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow<'_>) {
@@ -9968,6 +9965,10 @@ mod tests {
             out.drop_without_applying_deltas();
             b
         };
+        assert!(
+            boxes.iter().any(|(txt, _)| txt == "Paste"),
+            "external image/SVG Paste must be available even without an in-app selection"
+        );
         let lasso_center = boxes
             .iter()
             .find(|(txt, _)| txt == "Lasso")

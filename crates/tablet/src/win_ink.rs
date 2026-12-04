@@ -324,7 +324,7 @@ pub fn dib_to_bmp_bytes(dib: &[u8]) -> Option<Vec<u8>> {
     wrap_bmp_header_and_dib(pixel_offset, &header, &dib[header_usize..])
 }
 
-/// Returns `true` when `path` has a supported raster image file extension.
+/// Returns `true` when `path` has a supported raster or SVG image file extension.
 pub fn is_supported_image_extension(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -332,6 +332,8 @@ pub fn is_supported_image_extension(path: &std::path::Path) -> bool {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
                 "png"
+                    | "svg"
+                    | "svgz"
                     | "jpg"
                     | "jpeg"
                     | "jfif"
@@ -897,6 +899,8 @@ mod tests {
     fn supported_image_extension_checks_case_insensitively() {
         use std::path::Path;
         assert!(is_supported_image_extension(Path::new("photo.png")));
+        assert!(is_supported_image_extension(Path::new("artwork.SVG")));
+        assert!(is_supported_image_extension(Path::new("compressed.svgz")));
         assert!(is_supported_image_extension(Path::new("SCAN.JPG")));
         assert!(is_supported_image_extension(Path::new("pic.Jpeg")));
         assert!(is_supported_image_extension(Path::new("browser.JFIF")));

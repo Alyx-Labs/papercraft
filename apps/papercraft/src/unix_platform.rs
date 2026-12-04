@@ -14,9 +14,10 @@ use crate::{cached_dir, is_safe_external_url, remember_parent_dir};
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(any(not(target_os = "macos"), test))]
-const PREFERRED_IMAGE_MIMES: [&str; 6] = [
+const PREFERRED_IMAGE_MIMES: [&str; 7] = [
     "image/png",
     "image/jpeg",
+    "image/svg+xml",
     "image/webp",
     "image/bmp",
     "image/gif",
@@ -483,6 +484,10 @@ mod tests {
         assert_eq!(
             pick_best_image_mime("text/html\nimage/webp\n"),
             Some("image/webp")
+        );
+        assert_eq!(
+            pick_best_image_mime("text/html\nimage/svg+xml\n"),
+            Some("image/svg+xml")
         );
         assert_eq!(pick_best_image_mime("text/plain\nUTF8_STRING\n"), None);
     }
