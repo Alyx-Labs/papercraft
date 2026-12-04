@@ -5558,6 +5558,7 @@ mod tests {
             smoothed_points: pts_arc,
             bounds,
             z_order: 0,
+            group_id: 0,
         }));
         let sheet_size = egui::vec2(100.0, 140.0);
         doc.with_resolved_page(0, |page| {
@@ -5597,6 +5598,7 @@ mod tests {
                 papercraft_geom::Point::new(120.0, 460.0),
             ],
             z_order: 0,
+            group_id: 0,
         }));
         doc.texts.push(Arc::new(papercraft_doc::TextItem {
             text: "Small dense note body that renders directly into thumbnail raster".into(),
@@ -5613,6 +5615,7 @@ mod tests {
             spans: Vec::new(),
             link_url: None,
             z_order: 0,
+            group_id: 0,
         }));
         let ctx = egui::Context::default();
         let mut img_opt = None;
@@ -5814,6 +5817,7 @@ mod tests {
             smoothed_points: left_arc,
             bounds: left_bounds,
             z_order: 0,
+            group_id: 0,
         }));
 
         let top_pts = vec![
@@ -5830,6 +5834,7 @@ mod tests {
             smoothed_points: top_arc,
             bounds: top_bounds,
             z_order: 0,
+            group_id: 0,
         }));
 
         let sheet_size = egui::vec2(100.0, 125.0);
@@ -5903,6 +5908,7 @@ mod tests {
                 smoothed_points: arc,
                 bounds,
                 z_order: 0,
+                group_id: 0,
             }));
         }
         doc.shapes.push(Arc::new(papercraft_doc::GeometricShape {
@@ -5924,6 +5930,7 @@ mod tests {
                 papercraft_geom::Point::new(-200.0, 120.0),
             ],
             z_order: 0,
+            group_id: 0,
         }));
         doc.texts.push(Arc::new(papercraft_doc::TextItem {
             text: "Offpage start heading".into(),
@@ -5940,6 +5947,7 @@ mod tests {
             spans: Vec::new(),
             link_url: None,
             z_order: 0,
+            group_id: 0,
         }));
         doc.sync_active_to_pages();
 

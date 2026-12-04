@@ -137,6 +137,9 @@ fn canonical_stroke_element_hash(stroke: &InkStroke) -> String {
         Digest::update(&mut hasher, q.rot_cdeg.to_le_bytes());
         Digest::update(&mut hasher, q.time_ms.to_le_bytes());
     }
+    if stroke.group_id > 0 {
+        Digest::update(&mut hasher, stroke.group_id.to_le_bytes());
+    }
     short_digest(hasher)
 }
 
@@ -173,6 +176,9 @@ fn canonical_image_element_hash(img: &PageImage) -> String {
     Digest::update(&mut hasher, clean.angle_degrees.to_bits().to_le_bytes());
     Digest::update(&mut hasher, clean.pixel_width.to_le_bytes());
     Digest::update(&mut hasher, clean.pixel_height.to_le_bytes());
+    if clean.group_id > 0 {
+        Digest::update(&mut hasher, clean.group_id.to_le_bytes());
+    }
     hash_len_slice(&mut hasher, &clean.png_bytes);
     short_digest(hasher)
 }

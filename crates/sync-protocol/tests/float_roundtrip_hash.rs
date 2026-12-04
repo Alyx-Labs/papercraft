@@ -71,6 +71,7 @@ fn build_non_roundtrip_document() -> Document {
         pixel_height: 4,
         png_bytes: Arc::new(vec![0x89, b'P', b'N', b'G']),
         z_order: 0,
+        group_id: 0,
     });
     let stroke = InkStroke::new(
         StrokeId(1),
@@ -193,5 +194,28 @@ fn canonical_hashes_detect_layer_order_changes() {
         canonical_document_body_hash(&doc_a),
         canonical_document_body_hash(&doc_b),
         "sync body hash must reflect element z_order changes"
+    );
+}
+
+#[test]
+fn canonical_hashes_detect_group_membership_changes() {
+    let doc_a = build_non_roundtrip_document();
+    let mut doc_b = doc_a.clone();
+    doc_b.pages[0].shapes[0] = Arc::new(GeometricShape {
+        group_id: 42,
+        ..(*doc_b.pages[0].shapes[0]).clone()
+    });
+    doc_b.pages[0].strokes[0] = Arc::new((*doc_b.pages[0].strokes[0]).clone().with_group_id(42));
+    doc_b.load_active_from_pages();
+
+    assert_ne!(
+        canonical_document_body_hash(&doc_a),
+        canonical_document_body_hash(&doc_b),
+        "sync body hash must reflect persistent group membership"
+    );
+    assert_ne!(
+        canonical_document_hash(&doc_a),
+        canonical_document_hash(&doc_b),
+        "document hash must reflect persistent group membership"
     );
 }

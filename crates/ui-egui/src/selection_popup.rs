@@ -100,6 +100,8 @@ pub(crate) struct SelectionContext {
     #[cfg_attr(not(test), allow(dead_code))]
     pub objects: Vec<SelectedObject>,
     pub can_save_sticker: bool,
+    pub can_group: bool,
+    pub can_ungroup: bool,
 }
 
 impl SelectionContext {
@@ -137,10 +139,25 @@ impl SelectionContext {
             }
         };
         let can_save_sticker = app.session.prefs.saved_elements.len() < MAX_SAVED_ELEMENTS;
+        let group_ids: std::collections::HashSet<u64> = objects
+            .iter()
+            .filter_map(|object| {
+                let group_id = crate::selected_object_group_id(&app.session.doc, *object);
+                (group_id > 0).then_some(group_id)
+            })
+            .collect();
+        let all_in_one_group = group_ids.len() == 1
+            && objects
+                .iter()
+                .all(|object| crate::selected_object_group_id(&app.session.doc, *object) > 0);
+        let can_group = objects.len() >= 2 && !all_in_one_group;
+        let can_ungroup = !group_ids.is_empty();
         Some(Self {
             kind,
             objects,
             can_save_sticker,
+            can_group,
+            can_ungroup,
         })
     }
 }
@@ -150,6 +167,8 @@ impl SelectionContext {
 pub(crate) enum SelectionPopupAction {
     EditText(usize),
     SaveAsSticker,
+    Group,
+    Ungroup,
     Cut,
     Copy,
     Duplicate,
@@ -185,7 +204,7 @@ pub(crate) struct SelectionPopupSpec {
 ///
 /// Color picking is handled by the floating color dock and is intentionally omitted here.
 pub(crate) fn build_selection_popup_spec(ctx: &SelectionContext) -> SelectionPopupSpec {
-    let mut primary_creation = Vec::with_capacity(2);
+    let mut primary_creation = Vec::with_capacity(4);
     if let SelectionKind::SingleText(index) = ctx.kind {
         primary_creation.push(SelectionPopupItem {
             action: SelectionPopupAction::EditText(index),
@@ -208,6 +227,26 @@ pub(crate) fn build_selection_popup_spec(ctx: &SelectionContext) -> SelectionPop
         },
         tone: ActionTone::Normal,
     });
+    if ctx.can_group {
+        primary_creation.push(SelectionPopupItem {
+            action: SelectionPopupAction::Group,
+            icon: Icon::Group,
+            label: "Group",
+            shortcut: Some("Ctrl+G"),
+            tooltip: "Group objects — select and transform them together (Ctrl+G)",
+            tone: ActionTone::Normal,
+        });
+    }
+    if ctx.can_ungroup {
+        primary_creation.push(SelectionPopupItem {
+            action: SelectionPopupAction::Ungroup,
+            icon: Icon::Ungroup,
+            label: "Ungroup",
+            shortcut: Some("Ctrl+Shift+G"),
+            tooltip: "Ungroup objects — edit each member independently (Ctrl+Shift+G)",
+            tone: ActionTone::Normal,
+        });
+    }
 
     let primary_actions = vec![
         SelectionPopupItem {
@@ -894,6 +933,12 @@ fn execute_action(app: &mut PaperCraftApp, ctx: &egui::Context, action: Selectio
         SelectionPopupAction::SaveAsSticker => {
             crate::sticker_modal::open_save_sticker(app);
         }
+        SelectionPopupAction::Group => {
+            let _ = crate::set_selection_grouped(app, true);
+        }
+        SelectionPopupAction::Ungroup => {
+            let _ = crate::set_selection_grouped(app, false);
+        }
         SelectionPopupAction::Cut => {
             let _ = crate::copy_selection(app, Some(ctx), true);
         }
@@ -983,6 +1028,8 @@ mod tests {
             kind: SelectionKind::SingleText(0),
             objects: vec![SelectedObject::Text(0)],
             can_save_sticker: true,
+            can_group: false,
+            can_ungroup: false,
         };
         let text_spec = build_selection_popup_spec(&text_ctx);
         let text_actions: Vec<SelectionPopupAction> = text_spec
@@ -1022,6 +1069,8 @@ mod tests {
                 kind,
                 objects: vec![SelectedObject::Shape(0)],
                 can_save_sticker: true,
+                can_group: false,
+                can_ungroup: false,
             };
             let spec = build_selection_popup_spec(&ctx);
             let actions: Vec<SelectionPopupAction> = spec
@@ -1051,6 +1100,47 @@ mod tests {
                 assert!(!item.label.to_ascii_lowercase().contains("color"));
             }
         }
+    }
+
+    #[test]
+    fn group_context_selects_every_member_and_ungroup_restores_group_action() {
+        let (ctx, mut app) = setup_editor_with_shape();
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Ellipse", "x1": 420.0, "y1": 220.0, "x2": 520.0, "y2": 320.0 }),
+            )
+            .unwrap();
+        app.view.selected_objects = vec![SelectedObject::Shape(0), SelectedObject::Shape(1)];
+        assert!(crate::set_selection_grouped(&mut app, true));
+        let group_id = app.session.doc.shapes[0].group_id;
+        assert!(group_id > 0);
+        assert_eq!(app.session.doc.shapes[1].group_id, group_id);
+
+        app.view.clear_selection();
+        app.view.selected_object = Some(SelectedObject::Shape(1));
+        app.view.selected_objects = vec![SelectedObject::Shape(1)];
+        let grouped_ctx = SelectionContext::from_app(&app).unwrap();
+        assert_eq!(grouped_ctx.objects.len(), 2);
+        assert!(grouped_ctx.objects.contains(&SelectedObject::Shape(0)));
+        assert!(grouped_ctx.objects.contains(&SelectedObject::Shape(1)));
+        assert!(!grouped_ctx.can_group);
+        assert!(grouped_ctx.can_ungroup);
+        let grouped_spec = build_selection_popup_spec(&grouped_ctx);
+        assert!(
+            grouped_spec
+                .primary_groups
+                .iter()
+                .flatten()
+                .any(|item| item.action == SelectionPopupAction::Ungroup)
+        );
+
+        execute_action(&mut app, &ctx, SelectionPopupAction::Ungroup);
+        assert_eq!(app.session.doc.shapes[0].group_id, 0);
+        assert_eq!(app.session.doc.shapes[1].group_id, 0);
+        let ungrouped_ctx = SelectionContext::from_app(&app).unwrap();
+        assert!(ungrouped_ctx.can_group);
+        assert!(!ungrouped_ctx.can_ungroup);
     }
 
     #[test]

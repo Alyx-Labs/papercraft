@@ -2989,6 +2989,7 @@ mod tests {
             pixel_height: 300,
             png_bytes: page_img,
             z_order: 5,
+            group_id: 0,
         }));
         doc.sync_active_to_pages();
         doc.add_page(None, None).unwrap();

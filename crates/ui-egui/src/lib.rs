@@ -42,7 +42,7 @@ pub mod toolbar;
 pub mod update_modal;
 pub mod welcome_modal;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -197,6 +197,75 @@ pub enum SelectedObject {
     Shape(usize),
     Text(usize),
     Image(usize),
+}
+
+/// Returns the persistent group membership of an object on the active page (`0` means ungrouped).
+pub(crate) fn selected_object_group_id(doc: &Document, object: SelectedObject) -> u64 {
+    match object {
+        SelectedObject::Stroke(id) => doc
+            .strokes
+            .iter()
+            .find(|stroke| stroke.id == id)
+            .map_or(0, |stroke| stroke.group_id),
+        SelectedObject::Shape(index) => doc.shapes.get(index).map_or(0, |shape| shape.group_id),
+        SelectedObject::Text(index) => doc.texts.get(index).map_or(0, |text| text.group_id),
+        SelectedObject::Image(index) => doc.images.get(index).map_or(0, |image| image.group_id),
+    }
+}
+
+/// Expands a selection so every member of each touched persistent group is included exactly once.
+pub(crate) fn expand_selection_for_groups(
+    doc: &Document,
+    objects: &[SelectedObject],
+) -> Vec<SelectedObject> {
+    let needs_stroke_groups = objects
+        .iter()
+        .any(|object| matches!(object, SelectedObject::Stroke(_)));
+    let stroke_group_ids: HashMap<StrokeId, u64> = if needs_stroke_groups {
+        doc.strokes
+            .iter()
+            .map(|stroke| (stroke.id, stroke.group_id))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let mut group_ids = HashSet::new();
+    let mut expanded = Vec::with_capacity(objects.len());
+    let mut seen = HashSet::with_capacity(objects.len());
+    for &object in objects {
+        let group_id = match object {
+            SelectedObject::Stroke(id) => stroke_group_ids.get(&id).copied().unwrap_or(0),
+            _ => selected_object_group_id(doc, object),
+        };
+        if group_id > 0 {
+            group_ids.insert(group_id);
+        }
+        if seen.insert(object) {
+            expanded.push(object);
+        }
+    }
+    if group_ids.is_empty() {
+        return expanded;
+    }
+
+    let mut push_if_new = |object: SelectedObject, group_id: u64| {
+        if group_ids.contains(&group_id) && seen.insert(object) {
+            expanded.push(object);
+        }
+    };
+    for stroke in &doc.strokes {
+        push_if_new(SelectedObject::Stroke(stroke.id), stroke.group_id);
+    }
+    for (index, shape) in doc.shapes.iter().enumerate() {
+        push_if_new(SelectedObject::Shape(index), shape.group_id);
+    }
+    for (index, text) in doc.texts.iter().enumerate() {
+        push_if_new(SelectedObject::Text(index), text.group_id);
+    }
+    for (index, image) in doc.images.iter().enumerate() {
+        push_if_new(SelectedObject::Image(index), image.group_id);
+    }
+    expanded
 }
 
 /// Target channel when adjusting geometric shape colors in the floating color dock.
@@ -562,6 +631,8 @@ pub struct ViewState {
     pub active_snap_guides: snap::ActiveSnapGuides,
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
     pub stickers_tab: StickersTab,
+    pub pending_sticker_import: bool,
+    pub sticker_import_error: Option<String>,
     pub modal_open_seq: u64,
     pub element_name_draft: String,
     pub(crate) last_selection_anchor: Option<selection_popup::SelectionAnchorGeometry>,
@@ -763,6 +834,8 @@ impl Default for ViewState {
             active_snap_guides: snap::ActiveSnapGuides::default(),
             shape_snap_targets: None,
             stickers_tab: StickersTab::Starter,
+            pending_sticker_import: false,
+            sticker_import_error: None,
             modal_open_seq: 0,
             element_name_draft: String::new(),
             last_selection_anchor: None,
@@ -2333,6 +2406,11 @@ impl PaperCraftApp {
     }
 
     fn handle_opened_file_event(&mut self, picked: PickedOpenFile) {
+        if self.view.pending_sticker_import {
+            self.view.pending_sticker_import = false;
+            let _ = finish_sticker_import_from_picked(self, picked);
+            return;
+        }
         if let Some(target) = self.view.pending_template_import.take() {
             let _ = self.finish_template_import_from_picked(picked, target);
             return;
@@ -2372,6 +2450,7 @@ impl PaperCraftApp {
     }
 
     fn handle_external_open_file_event(&mut self, picked: PickedOpenFile) {
+        self.view.pending_sticker_import = false;
         self.view.pending_template_import = None;
         self.view.pdf_import_error = None;
         if is_picked_pdf(&picked) {
@@ -2398,14 +2477,19 @@ impl PaperCraftApp {
                         self.session.last_export_status = Some(message);
                     }
                     AsyncFileEvent::Cancelled => {
+                        self.view.pending_sticker_import = false;
                         self.view.pending_template_import = None;
                         self.session.last_export_status =
                             Some("File dialog cancelled.".to_string());
                     }
                     AsyncFileEvent::Error(msg) => {
+                        let had_sticker_import =
+                            std::mem::take(&mut self.view.pending_sticker_import);
                         let had_template_import =
                             self.view.pending_template_import.take().is_some();
-                        if had_template_import {
+                        if had_sticker_import {
+                            self.view.sticker_import_error = Some(msg.clone());
+                        } else if had_template_import {
                             self.view.template_import_error = Some(msg.clone());
                         } else {
                             self.view.pdf_import_error = Some(msg.clone());
@@ -3009,6 +3093,13 @@ impl PaperCraftApp {
             && i.modifiers.command
             && has_selection
         {
+            if i.key_pressed(egui::Key::G) {
+                return Some(if i.modifiers.shift {
+                    KeyboardShortcutAction::UngroupSelection
+                } else {
+                    KeyboardShortcutAction::GroupSelection
+                });
+            }
             if i.key_pressed(egui::Key::D) {
                 return Some(KeyboardShortcutAction::DuplicateSelection);
             }
@@ -3108,6 +3199,16 @@ impl PaperCraftApp {
                     let _ = duplicate_selection(self);
                 }
             }
+            KeyboardShortcutAction::GroupSelection => {
+                if !editor_read_only {
+                    let _ = set_selection_grouped(self, true);
+                }
+            }
+            KeyboardShortcutAction::UngroupSelection => {
+                if !editor_read_only {
+                    let _ = set_selection_grouped(self, false);
+                }
+            }
             KeyboardShortcutAction::CopySelection { cut } => {
                 if !(cut && editor_read_only) {
                     let _ = copy_selection(self, Some(ctx), cut);
@@ -3194,6 +3295,8 @@ enum KeyboardShortcutAction {
     Redo,
     RequestPaste,
     DuplicateSelection,
+    GroupSelection,
+    UngroupSelection,
     CopySelection { cut: bool },
     DeleteSelection,
     SelectTool(&'static str),
@@ -4289,6 +4392,7 @@ fn is_supported_image_path(path: &std::path::Path) -> bool {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
                 "png"
+                    | "svg"
                     | "jpg"
                     | "jpeg"
                     | "jfif"
@@ -4430,7 +4534,84 @@ impl PaperCraftApp {
     }
 }
 
+pub(crate) fn finish_sticker_import_from_picked(
+    app: &mut PaperCraftApp,
+    picked: PickedOpenFile,
+) -> bool {
+    let (name, bytes_result) = match picked {
+        PickedOpenFile::Path(path) => {
+            let name = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::trim)
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or("Sticker")
+                .to_string();
+            (name, std::fs::read(&path).map_err(|err| err.to_string()))
+        }
+        PickedOpenFile::Bytes { name, bytes } => {
+            let name = std::path::Path::new(&name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::trim)
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or("Sticker")
+                .to_string();
+            (name, Ok(bytes))
+        }
+    };
+    let bytes = match bytes_result {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let message = format!("Failed to read sticker image: {err}");
+            app.view.sticker_import_error = Some(message.clone());
+            app.session.last_export_status = Some(message);
+            return false;
+        }
+    };
+    match app.session.execute(
+        "element.importImage",
+        &json!({ "name": name, "bytes": bytes }),
+    ) {
+        Ok(_) => {
+            app.view.pending_sticker_import = false;
+            app.view.sticker_import_error = None;
+            app.view.stickers_tab = StickersTab::Saved;
+            app.view.elements_popover_open = true;
+            app.session.last_export_status = Some("Sticker imported into My Stickers.".to_string());
+            true
+        }
+        Err(err) => {
+            let message = err.to_string();
+            app.view.sticker_import_error = Some(message.clone());
+            app.session.last_export_status = Some(message);
+            false
+        }
+    }
+}
+
+pub(crate) fn trigger_import_sticker_dialog(app: &mut PaperCraftApp) -> bool {
+    app.view.sticker_import_error = None;
+    app.view.pending_sticker_import = true;
+    let picked = app.hooks.pick_image_file.as_mut().and_then(|pick| pick());
+    match picked {
+        Some(picked) => {
+            app.view.pending_sticker_import = false;
+            finish_sticker_import_from_picked(app, picked)
+        }
+        None if app.hooks.pick_image_file.is_some() => true,
+        None => {
+            app.view.pending_sticker_import = false;
+            let message = "No image picker is available to import a sticker.".to_string();
+            app.view.sticker_import_error = Some(message.clone());
+            app.session.last_export_status = Some(message);
+            false
+        }
+    }
+}
+
 pub(crate) fn trigger_open_image_dialog(app: &mut PaperCraftApp) -> bool {
+    app.view.pending_sticker_import = false;
     let picked = app.hooks.pick_image_file.as_mut().and_then(|pick| pick());
     match picked {
         Some(PickedOpenFile::Path(path)) => match std::fs::read(&path) {
@@ -4664,11 +4845,12 @@ pub(crate) fn insert_text_on_page(
 }
 
 pub(crate) fn active_selection_list(app: &PaperCraftApp) -> Vec<SelectedObject> {
-    if !app.view.selected_objects.is_empty() {
+    let objects = if !app.view.selected_objects.is_empty() {
         app.view.selected_objects.clone()
     } else {
         app.view.selected_object.into_iter().collect()
-    }
+    };
+    expand_selection_for_groups(&app.session.doc, &objects)
 }
 
 pub(crate) fn select_stamped_result(app: &mut PaperCraftApp, res: &serde_json::Value) {
@@ -4767,6 +4949,47 @@ pub(crate) fn duplicate_selection(app: &mut PaperCraftApp) -> bool {
     {
         Ok(val) => {
             select_stamped_result(app, &val);
+            true
+        }
+        Err(err) => {
+            app.session.last_export_status = Some(err.to_string());
+            false
+        }
+    }
+}
+
+pub(crate) fn set_selection_grouped(app: &mut PaperCraftApp, grouped: bool) -> bool {
+    if app.session.is_read_only() {
+        return false;
+    }
+    let objects = active_selection_list(app);
+    let targets = toolbar::selected_targets_json(&objects);
+    if targets.is_empty() {
+        return false;
+    }
+    let command = if grouped {
+        "selection.group"
+    } else {
+        "selection.ungroup"
+    };
+    match app.session.execute(command, &json!({ "targets": targets })) {
+        Ok(result) => {
+            let count = result["objectCount"].as_u64().unwrap_or(0);
+            app.view.selected_object = if objects.len() == 1 {
+                objects.first().copied()
+            } else {
+                None
+            };
+            app.view.selected_text = objects.iter().find_map(|object| match object {
+                SelectedObject::Text(index) if objects.len() == 1 => Some(*index),
+                _ => None,
+            });
+            app.view.selected_objects = objects;
+            app.session.last_export_status = Some(if grouped {
+                format!("Grouped {count} objects.")
+            } else {
+                format!("Ungrouped {count} objects.")
+            });
             true
         }
         Err(err) => {
@@ -5663,6 +5886,30 @@ mod tests {
         assert_eq!(view.active_modal, None);
         assert_eq!(view.settings_tab, SettingsTab::Pen);
         assert_eq!(default_pen_kind(), PenKind::FountainPen);
+    }
+
+    #[test]
+    fn async_svg_sticker_import_targets_library_without_inserting_page_image() {
+        let mut app = PaperCraftApp::default();
+        app.view.pending_sticker_import = true;
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16">
+            <circle cx="8" cy="8" r="8" fill="#22aa66"/>
+        </svg>"##;
+        app.handle_opened_file_event(PickedOpenFile::Bytes {
+            name: "badge.svg".to_string(),
+            bytes: svg.as_slice().to_vec(),
+        });
+
+        assert!(!app.view.pending_sticker_import);
+        assert_eq!(app.view.stickers_tab, StickersTab::Saved);
+        assert!(app.view.elements_popover_open);
+        assert!(app.view.sticker_import_error.is_none());
+        assert!(app.session.doc.images.is_empty());
+        assert_eq!(app.session.prefs.saved_elements.len(), 1);
+        let imported = &app.session.prefs.saved_elements[0];
+        assert_eq!(imported.name, "badge");
+        assert_eq!(imported.images.len(), 1);
+        assert!((imported.width / imported.height - 2.0).abs() < 1e-6);
     }
 
     #[test]

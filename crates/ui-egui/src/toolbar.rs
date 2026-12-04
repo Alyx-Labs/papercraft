@@ -3,10 +3,10 @@
 use egui::{Color32, CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2};
 use papercraft_color::Color;
 use papercraft_doc::{
-    CustomPenPreset, EraserMode, HighlighterMode, ListItemKind, MAX_CUSTOM_PRESETS, PaletteTarget,
-    PenKind, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset,
-    TextAlignment, TextFont, TextItem, TextStyleAttr, ToolbarPosition, find_text_url_spans,
-    parse_list_line_prefix, sanitize_link_url,
+    CustomPenPreset, EraserMode, HighlighterMode, ListItemKind, MAX_CUSTOM_PRESETS,
+    MAX_SAVED_ELEMENTS, PaletteTarget, PenKind, SavedElement, ShapeKind, ShapeLineStyle,
+    SmoothingConfig, StabilizationPreset, TextAlignment, TextFont, TextItem, TextStyleAttr,
+    ToolbarPosition, find_text_url_spans, parse_list_line_prefix, sanitize_link_url,
 };
 use papercraft_engine::ToolKind;
 use papercraft_geom::{Affine2, Point};
@@ -1268,7 +1268,7 @@ fn draw_image_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     if toolbar_icon_button(ui, Icon::Image, None, false, tools_enabled, t)
         .on_hover_text(tool_tip_text(
             read_only,
-            "Insert image from file (PNG, JPEG, WebP, GIF, BMP, ICO, TIFF) — or paste with Ctrl+V",
+            "Insert image from file (PNG, SVG, JPEG, WebP, GIF, BMP, ICO, TIFF) — or paste with Ctrl+V",
         ))
         .clicked()
     {
@@ -7554,6 +7554,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
     let mut close = false;
     let mut place_id: Option<String> = None;
     let mut delete_id: Option<String> = None;
+    let mut import_requested = false;
 
     let viewport = crate::safe_viewport_rect(app, &ctx);
     let pop_w = 404.0_f32.min((viewport.width() - 16.0).max(240.0));
@@ -7675,6 +7676,48 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                             }
                             ui.add_space(8.0);
 
+                            if app.view.stickers_tab == crate::StickersTab::Saved {
+                                let can_import = user_saved.len() < MAX_SAVED_ELEMENTS;
+                                if compact_icon_button(
+                                    ui,
+                                    Icon::Plus,
+                                    Some("Import Sticker"),
+                                    false,
+                                    can_import,
+                                    &t,
+                                )
+                                .on_hover_text(if can_import {
+                                    "Import a PNG, JPG, or SVG into My Stickers"
+                                } else {
+                                    "My Stickers library is full"
+                                })
+                                .clicked()
+                                {
+                                    import_requested = true;
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(
+                                            "Add PNG, JPG, or SVG artwork as a reusable sticker.",
+                                        )
+                                        .size(11.0)
+                                        .color(t.text_muted),
+                                    )
+                                    .wrap(),
+                                );
+                                if let Some(error) = &app.view.sticker_import_error {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(error)
+                                                .size(11.0)
+                                                .color(t.danger_fg),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                ui.add_space(8.0);
+                            }
+
                             let inner_scroll = egui::ScrollArea::vertical().max_height(scroll_h);
                             let inner_scroll = if outer_scroll {
                                 inner_scroll.auto_shrink([false, true])
@@ -7715,7 +7758,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                                     ui.add_space(3.0);
                                                     ui.label(
                                                         egui::RichText::new(
-                                                            "Select strokes, shapes, text, or images on a page, then click Save as Sticker in the selection popup to add them here.",
+                                                            "Import a PNG, JPG, or SVG above, or select page objects and choose Save as Sticker in the selection popup.",
                                                         )
                                                         .size(11.5)
                                                         .color(t.text_muted),
@@ -7747,6 +7790,9 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         ctx.request_repaint();
     }
 
+    if import_requested {
+        let _ = crate::trigger_import_sticker_dialog(app);
+    }
     if let Some(id) = place_id {
         let center = app.camera_center_page_point();
         if let Ok(val) = app.session.execute(

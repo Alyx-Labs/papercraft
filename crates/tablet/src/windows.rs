@@ -594,13 +594,13 @@ pub fn pick_open_file_exts(
     })
 }
 
-/// Opens the native Windows Explorer dialog filtered for supported raster image formats.
+/// Opens the native Windows Explorer dialog filtered for supported raster and SVG image formats.
 pub fn pick_open_image_file(title: &str, initial_dir: Option<&Path>) -> Option<PathBuf> {
     let filter_wide = build_multi_filter_wide(
         "Image Files",
         &[
-            "*.png", "*.jpg", "*.jpeg", "*.jfif", "*.webp", "*.gif", "*.bmp", "*.ico", "*.tif",
-            "*.tiff", "*.tga", "*.qoi",
+            "*.png", "*.svg", "*.jpg", "*.jpeg", "*.jfif", "*.webp", "*.gif", "*.bmp", "*.ico",
+            "*.tif", "*.tiff", "*.tga", "*.qoi",
         ],
     );
     run_file_dialog(FileDialogSpec {

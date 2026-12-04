@@ -1983,6 +1983,7 @@ fn build_pdf_backdrop_entry(
             pixel_height: rendered.height,
             png_bytes: Arc::new(Vec::new()),
             z_order: 0,
+            group_id: 0,
         },
     }
 }
@@ -2069,6 +2070,7 @@ fn decode_single_custom_image_backdrop(
             pixel_height: out_h,
             png_bytes: Arc::new(Vec::new()),
             z_order: 0,
+            group_id: 0,
         },
     })
 }
@@ -2968,6 +2970,7 @@ mod tests {
             pixel_height: 2,
             png_bytes: Arc::new(png_bytes),
             z_order: 0,
+            group_id: 0,
         }));
 
         let svg = render_document_svg(&doc);

@@ -239,14 +239,14 @@ fn pick_open_image_path_unix(initial_dir: Option<&Path>) -> Option<PathBuf> {
         let dir_str = initial_dir
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let filter = "--file-filter=Image Files | *.png *.jpg *.jpeg *.jfif *.webp *.gif *.bmp *.ico *.tif *.tiff *.tga *.qoi";
+        let filter = "--file-filter=Image Files | *.png *.svg *.jpg *.jpeg *.jfif *.webp *.gif *.bmp *.ico *.tif *.tiff *.tga *.qoi";
         run_unix_dialog_output(
             "zenity",
             &["--file-selection", "--filename", &dir_str, filter],
         )
         .or_else(|| {
             let kfilter =
-                "*.png *.jpg *.jpeg *.jfif *.webp *.gif *.bmp *.ico *.tif *.tiff|Image Files";
+                "*.png *.svg *.jpg *.jpeg *.jfif *.webp *.gif *.bmp *.ico *.tif *.tiff *.tga *.qoi|Image Files";
             run_unix_dialog_output("kdialog", &["--getopenfilename", &dir_str, kfilter])
         })
     }

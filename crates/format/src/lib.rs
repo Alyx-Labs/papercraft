@@ -313,6 +313,7 @@ mod tests {
             pixel_height: 480,
             png_bytes: Arc::new(fake_png.clone()),
             z_order: 0,
+            group_id: 0,
         };
         doc.images.push(Arc::new(image.clone()));
         doc.sync_active_to_pages();
@@ -657,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn binary_v2_and_json_preserve_element_z_order_across_reopen() {
+    fn binary_v2_and_json_preserve_element_z_order_and_groups_across_reopen() {
         use papercraft_doc::{
             GeometricShape, InkStroke, PageImage, PenSettings, StrokeSample, TextItem,
         };
@@ -669,6 +670,7 @@ mod tests {
         ];
         doc.shapes.push(Arc::new(GeometricShape {
             z_order: 1,
+            group_id: 11,
             x1: 20.0,
             y1: 20.0,
             x2: 120.0,
@@ -677,19 +679,23 @@ mod tests {
         }));
         let id = doc.alloc_stroke_id();
         doc.strokes.push(Arc::new(
-            InkStroke::new(id, PenSettings::fountain_pen(), pts.clone(), pts).with_z_order(2),
+            InkStroke::new(id, PenSettings::fountain_pen(), pts.clone(), pts)
+                .with_z_order(2)
+                .with_group_id(11),
         ));
         doc.texts.push(Arc::new(TextItem {
             text: "Layer 3".into(),
             x: 30.0,
             y: 30.0,
             z_order: 3,
+            group_id: 11,
             ..TextItem::default()
         }));
         let fake_png = vec![137u8, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
         doc.images.push(Arc::new(PageImage {
             png_bytes: Arc::new(fake_png),
             z_order: 4,
+            group_id: 11,
             ..PageImage::default()
         }));
         doc.sync_active_to_pages();
@@ -700,6 +706,10 @@ mod tests {
         assert_eq!(from_bin.strokes[0].z_order, 2);
         assert_eq!(from_bin.texts[0].z_order, 3);
         assert_eq!(from_bin.images[0].z_order, 4);
+        assert_eq!(from_bin.shapes[0].group_id, 11);
+        assert_eq!(from_bin.strokes[0].group_id, 11);
+        assert_eq!(from_bin.texts[0].group_id, 11);
+        assert_eq!(from_bin.images[0].group_id, 11);
 
         let json_str = save_document_compact(&doc).unwrap();
         let from_json = load_document_bytes(json_str.as_bytes()).unwrap();
@@ -707,6 +717,10 @@ mod tests {
         assert_eq!(from_json.strokes[0].z_order, 2);
         assert_eq!(from_json.texts[0].z_order, 3);
         assert_eq!(from_json.images[0].z_order, 4);
+        assert_eq!(from_json.shapes[0].group_id, 11);
+        assert_eq!(from_json.strokes[0].group_id, 11);
+        assert_eq!(from_json.texts[0].group_id, 11);
+        assert_eq!(from_json.images[0].group_id, 11);
     }
 
     #[test]

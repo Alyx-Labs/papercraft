@@ -130,6 +130,18 @@ const EDITING_SHORTCUTS: &[ShortcutEntry] = &[
         tool: None,
     },
     ShortcutEntry {
+        icon: Icon::Group,
+        label: "Group Objects",
+        keys: &[CMD_KEY, "G"],
+        tool: None,
+    },
+    ShortcutEntry {
+        icon: Icon::Ungroup,
+        label: "Ungroup Objects",
+        keys: &[CMD_KEY, "Shift+G"],
+        tool: None,
+    },
+    ShortcutEntry {
         icon: Icon::Trash,
         label: "Delete Selection",
         keys: &["Del"],

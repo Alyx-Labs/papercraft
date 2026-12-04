@@ -292,6 +292,16 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Apply shared color or shape format to selected page objects",
     },
     CommandSpec {
+        id: "selection.group",
+        label: "Group Selection",
+        description: "Group selected page objects so they are selected and transformed together",
+    },
+    CommandSpec {
+        id: "selection.ungroup",
+        label: "Ungroup Selection",
+        description: "Remove persistent group membership from selected page objects",
+    },
+    CommandSpec {
         id: "selection.delete",
         label: "Delete Selection",
         description: "Remove selected strokes, text items, shapes, and images from the active page",
@@ -445,6 +455,11 @@ const COMMANDS: &[CommandSpec] = &[
         id: "element.save",
         label: "Save Element / Sticker",
         description: "Save selected strokes, shapes, text, and images as a reusable sticker or element",
+    },
+    CommandSpec {
+        id: "element.importImage",
+        label: "Import Sticker Image",
+        description: "Import PNG, JPG, or SVG artwork directly into the reusable sticker library",
     },
     CommandSpec {
         id: "element.place",
@@ -1268,6 +1283,8 @@ fn is_active_doc_edit_command(id: &str) -> bool {
             | "image.update"
             | "selection.transform"
             | "selection.update"
+            | "selection.group"
+            | "selection.ungroup"
             | "selection.delete"
             | "stroke.erase"
             | "stroke.recognizeShape"
@@ -1310,6 +1327,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "image.update" => cmd_image_update(session, id, params),
         "selection.transform" => cmd_transform_selection(session, id, params),
         "selection.update" => cmd_update_selection(session, id, params),
+        "selection.group" => cmd_group_selection(session, id, params),
+        "selection.ungroup" => cmd_ungroup_selection(session, id, params),
         "selection.delete" => cmd_delete_selection(session, id, params),
         "stroke.erase" => cmd_stroke_erase(session, id, params),
         "stroke.recognizeShape" => cmd_stroke_recognize_shape(session, id, params),
@@ -1378,6 +1397,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "preset.applyCustom" => cmd_preset_apply_custom(session, id, params),
         "preset.delete" => cmd_preset_delete(session, id, params),
         "element.save" => cmd_element_save(session, id, params),
+        "element.importImage" => cmd_element_import_image(session, id, params),
         "element.place" => cmd_element_place(session, id, params),
         "element.delete" => cmd_element_delete(session, id, params),
         "styleFavorite.save" => cmd_style_favorite_save(session, id, params),
@@ -1424,6 +1444,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             && (id.starts_with("palette.")
                 || id.starts_with("preset.")
                 || id == "element.save"
+                || id == "element.importImage"
                 || id == "element.delete"
                 || id == "styleFavorite.save"
                 || id == "styleFavorite.delete"
@@ -1573,6 +1594,7 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
         alignment: p.alignment.unwrap_or_default(),
         spans: p.spans.unwrap_or_default(),
         z_order: 0,
+        group_id: 0,
     }
     .sanitized();
     if item.text.trim().is_empty() {
@@ -1804,6 +1826,7 @@ fn cmd_shape_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         line_style: p.line_style.unwrap_or_default(),
         points,
         z_order: 0,
+        group_id: 0,
     }
     .sanitized();
     if (shape.x2 - shape.x1).hypot(shape.y2 - shape.y1) < 1.0 {
@@ -1917,10 +1940,89 @@ fn looks_like_tga_header(raw_bytes: &[u8]) -> bool {
         && raw_bytes.len() > 18 + id_len
 }
 
+fn looks_like_svg_bytes(raw_bytes: &[u8]) -> bool {
+    if raw_bytes.starts_with(&[0x1f, 0x8b]) {
+        return true;
+    }
+    let head = &raw_bytes[..raw_bytes.len().min(4096)];
+    std::str::from_utf8(head).is_ok_and(|text| text.contains("<svg"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_svg_font_database() -> Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> =
+        std::sync::OnceLock::new();
+    Arc::clone(FONTS.get_or_init(|| {
+        let mut fonts = resvg::usvg::fontdb::Database::new();
+        fonts.load_system_fonts();
+        Arc::new(fonts)
+    }))
+}
+
+fn decode_svg_image(id: &str, raw_bytes: &[u8]) -> Result<image::DynamicImage, EngineError> {
+    const MAX_SVG_RENDER_DIM: f64 = 2048.0;
+    const MIN_SVG_RENDER_LONG_SIDE: f64 = 512.0;
+
+    let mut options = resvg::usvg::Options::default();
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        options.fontdb = shared_svg_font_database();
+    }
+    let tree = resvg::usvg::Tree::from_data(raw_bytes, &options)
+        .map_err(|err| invalid(id, format!("unsupported or corrupted SVG: {err}")))?;
+    let source_size = tree.size();
+    let source_w = f64::from(source_size.width());
+    let source_h = f64::from(source_size.height());
+    if !source_w.is_finite() || !source_h.is_finite() || source_w <= 0.0 || source_h <= 0.0 {
+        return Err(invalid(id, "SVG dimensions must be finite and non-zero"));
+    }
+    let long_side = source_w.max(source_h);
+    let scale = if long_side < MIN_SVG_RENDER_LONG_SIDE {
+        MIN_SVG_RENDER_LONG_SIDE / long_side
+    } else if long_side > MAX_SVG_RENDER_DIM {
+        MAX_SVG_RENDER_DIM / long_side
+    } else {
+        1.0
+    };
+    let width = (source_w * scale).round().clamp(1.0, MAX_SVG_RENDER_DIM) as u32;
+    let height = (source_h * scale).round().clamp(1.0, MAX_SVG_RENDER_DIM) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| invalid(id, "SVG dimensions exceed the supported render budget"))?;
+    resvg::render(
+        &tree,
+        resvg::usvg::Transform::from_scale(
+            (f64::from(width) / source_w) as f32,
+            (f64::from(height) / source_h) as f32,
+        ),
+        &mut pixmap.as_mut(),
+    );
+    let mut rgba = pixmap.take();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 0 {
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+        } else if alpha < 255 {
+            for channel in &mut pixel[..3] {
+                let value = (u32::from(*channel) * 255 + alpha / 2) / alpha;
+                *channel = value.min(255) as u8;
+            }
+        }
+    }
+    let image = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| invalid(id, "failed to materialize rendered SVG pixels"))?;
+    Ok(image::DynamicImage::ImageRgba8(image))
+}
+
 fn decode_image_with_orientation(
     id: &str,
     raw_bytes: &[u8],
 ) -> Result<(Option<image::ImageFormat>, image::DynamicImage), EngineError> {
+    if looks_like_svg_bytes(raw_bytes) {
+        return decode_svg_image(id, raw_bytes).map(|image| (None, image));
+    }
     let reader = image::ImageReader::new(std::io::Cursor::new(raw_bytes))
         .with_guessed_format()
         .map_err(|e| invalid(id, format!("failed reading image bytes: {e}")))?;
@@ -2011,15 +2113,23 @@ fn decode_and_normalize_image(
     Ok((rgba.width(), rgba.height(), png))
 }
 
-fn extract_image_raw_bytes(id: &str, p: &InsertImageParams) -> Result<Vec<u8>, EngineError> {
-    if let Some(bytes) = &p.bytes {
+fn extract_image_raw_parts(
+    id: &str,
+    bytes: Option<&Vec<u8>>,
+    base64_bytes: Option<&String>,
+) -> Result<Vec<u8>, EngineError> {
+    if let Some(bytes) = bytes {
         return Ok(bytes.clone());
     }
-    if let Some(b64) = &p.base64_bytes {
+    if let Some(b64) = base64_bytes {
         return base64_decode_bytes_with_limit(b64, MAX_RAW_IMAGE_BYTES)
             .map_err(|reason| invalid(id, reason));
     }
     Err(invalid(id, "provide either `bytes` or `base64_bytes`"))
+}
+
+fn extract_image_raw_bytes(id: &str, p: &InsertImageParams) -> Result<Vec<u8>, EngineError> {
+    extract_image_raw_parts(id, p.bytes.as_ref(), p.base64_bytes.as_ref())
 }
 
 fn resolve_image_placement(
@@ -2115,6 +2225,7 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         pixel_height: px_h,
         png_bytes: Arc::new(png_bytes),
         z_order: 0,
+        group_id: 0,
     }
     .sanitized();
 
@@ -6994,8 +7105,14 @@ fn cmd_stroke_recognize_shape(
         let before = Arc::clone(&session.doc);
         let mut next = (*session.doc).clone();
         let replaced_z = next.strokes.iter().find(|s| s.id == sid).map(|s| s.z_order);
+        let replaced_group = next
+            .strokes
+            .iter()
+            .find(|s| s.id == sid)
+            .map_or(0, |s| s.group_id);
         next.strokes.retain(|s| s.id != sid);
         let mut shape = shape;
+        shape.group_id = replaced_group;
         shape.z_order = replaced_z
             .filter(|&z| z > 0)
             .unwrap_or_else(|| next.alloc_z_order());
@@ -7178,6 +7295,98 @@ fn validate_targets_list(
     Ok(out)
 }
 
+fn set_selected_group_id(next: &mut Document, sel: &ValidatedSelectionIds, group_id: u64) -> usize {
+    let stroke_ids: HashSet<StrokeId> = sel.stroke_ids.iter().copied().collect();
+    let shape_indices: HashSet<usize> = sel.shape_indices.iter().copied().collect();
+    let text_indices: HashSet<usize> = sel.text_indices.iter().copied().collect();
+    let image_indices: HashSet<usize> = sel.image_indices.iter().copied().collect();
+    let mut changed = 0_usize;
+
+    for item in &mut next.strokes {
+        if stroke_ids.contains(&item.id) {
+            let item = Arc::make_mut(item);
+            if item.group_id != group_id {
+                item.group_id = group_id;
+                changed += 1;
+            }
+        }
+    }
+    for (index, item) in next.shapes.iter_mut().enumerate() {
+        if shape_indices.contains(&index) {
+            let item = Arc::make_mut(item);
+            if item.group_id != group_id {
+                item.group_id = group_id;
+                changed += 1;
+            }
+        }
+    }
+    for (index, item) in next.texts.iter_mut().enumerate() {
+        if text_indices.contains(&index) {
+            let item = Arc::make_mut(item);
+            if item.group_id != group_id {
+                item.group_id = group_id;
+                changed += 1;
+            }
+        }
+    }
+    for (index, item) in next.images.iter_mut().enumerate() {
+        if image_indices.contains(&index) {
+            let item = Arc::make_mut(item);
+            if item.group_id != group_id {
+                item.group_id = group_id;
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+fn cmd_group_selection(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: DeleteSelectionParams = parse_params(id, params)?;
+    if p.targets.len() < 2 {
+        return Err(invalid(id, "select at least two objects to create a group"));
+    }
+    let sel = validate_targets_list(&session.doc, id, &p.targets)?;
+    let group_id = session.doc.alloc_group_id();
+    let before = Arc::clone(&session.doc);
+    let mut next = (*session.doc).clone();
+    let changed = set_selected_group_id(&mut next, &sel, group_id);
+    if changed == 0 {
+        return Err(invalid(id, "selection could not be grouped"));
+    }
+    next.sync_active_to_pages();
+    session.history.record("Group Selection", before);
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+    Ok(json!({ "group_id": group_id, "objectCount": changed }))
+}
+
+fn cmd_ungroup_selection(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: DeleteSelectionParams = parse_params(id, params)?;
+    let sel = validate_targets_list(&session.doc, id, &p.targets)?;
+    let before = Arc::clone(&session.doc);
+    let mut next = (*session.doc).clone();
+    let changed = set_selected_group_id(&mut next, &sel, 0);
+    if changed == 0 {
+        return Err(invalid(id, "selection does not contain a grouped object"));
+    }
+    next.sync_active_to_pages();
+    session.history.record("Ungroup Selection", before);
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+    Ok(json!({ "group_id": 0, "objectCount": changed }))
+}
+
 fn expand_bbox_with_pt(bounds: &mut (f64, f64, f64, f64), has_pt: &mut bool, x: f64, y: f64) {
     if !x.is_finite() || !y.is_finite() {
         return;
@@ -7272,6 +7481,7 @@ fn build_clipboard_from_selection(
             shift_pts(st.smoothed_points.as_slice()),
         )
         .with_z_order(st.z_order)
+        .with_group_id(st.group_id)
     };
     let strokes = raw_strokes.iter().map(shift_stroke).collect();
     let shapes = raw_shapes
@@ -7345,11 +7555,44 @@ fn stamp_clipboard_onto_doc(
     if next.images.len().saturating_add(bundle.images.len()) > MAX_PAGE_IMAGES {
         return Err(invalid(id, "active page image limit reached"));
     }
+    let existing_image_bytes: usize = next.images.iter().map(|image| image.png_bytes.len()).sum();
+    let added_image_bytes: usize = bundle
+        .images
+        .iter()
+        .map(|image| image.png_bytes.len())
+        .sum();
+    if existing_image_bytes.saturating_add(added_image_bytes) > MAX_PAGE_IMAGE_BYTES {
+        return Err(invalid(id, "active page total image payload limit reached"));
+    }
     let existing_chars: usize = next.texts.iter().map(|t| t.text.chars().count()).sum();
     let added_chars: usize = bundle.texts.iter().map(|t| t.text.chars().count()).sum();
     if existing_chars.saturating_add(added_chars) > MAX_PAGE_TEXT_CHARS {
         return Err(invalid(id, "active page text character limit reached"));
     }
+
+    let mut old_group_ids: Vec<u64> = bundle
+        .strokes
+        .iter()
+        .map(|item| item.group_id)
+        .chain(bundle.shapes.iter().map(|item| item.group_id))
+        .chain(bundle.texts.iter().map(|item| item.group_id))
+        .chain(bundle.images.iter().map(|item| item.group_id))
+        .filter(|group_id| *group_id > 0)
+        .collect();
+    old_group_ids.sort_unstable();
+    old_group_ids.dedup();
+    let new_group_ids = next.alloc_group_ids(old_group_ids.len());
+    let mut group_remap = HashMap::with_capacity(old_group_ids.len());
+    for (old_group_id, new_group_id) in old_group_ids.into_iter().zip(new_group_ids) {
+        group_remap.insert(old_group_id, new_group_id);
+    }
+    let remap_group = |old_group_id: u64| {
+        if old_group_id == 0 {
+            0
+        } else {
+            group_remap.get(&old_group_id).copied().unwrap_or(0)
+        }
+    };
 
     let mut out = StampedResult {
         stroke_ids: Vec::with_capacity(bundle.strokes.len()),
@@ -7446,7 +7689,8 @@ fn stamp_clipboard_onto_doc(
             xform(st.raw_points.as_slice()),
             xform(st.smoothed_points.as_slice()),
         )
-        .with_z_order(stroke_z[idx]);
+        .with_z_order(stroke_z[idx])
+        .with_group_id(remap_group(st.group_id));
         next.strokes.push(Arc::new(stroke));
         out.stroke_ids.push(new_id);
     }
@@ -7464,6 +7708,7 @@ fn stamp_clipboard_onto_doc(
         shape.width = (f64::from(shape.width) * scale) as f32;
         shape.curve *= scale;
         shape.z_order = shape_z[b_idx];
+        shape.group_id = remap_group(shape.group_id);
         let idx = next.shapes.len();
         next.shapes.push(Arc::new(shape.sanitized()));
         out.shape_indices.push(idx);
@@ -7476,6 +7721,7 @@ fn stamp_clipboard_onto_doc(
         text.size = (f64::from(text.size) * scale).clamp(6.0, 120.0) as f32;
         text.max_width = text.max_width.map(|w| (f64::from(w) * scale) as f32);
         text.z_order = text_z[b_idx];
+        text.group_id = remap_group(text.group_id);
         let idx = next.texts.len();
         next.texts.push(Arc::new(text.sanitized()));
         out.text_indices.push(idx);
@@ -7488,6 +7734,7 @@ fn stamp_clipboard_onto_doc(
         img.width = (img.width * scale).max(16.0);
         img.height = (img.height * scale).max(16.0);
         img.z_order = image_z[b_idx];
+        img.group_id = remap_group(img.group_id);
         let idx = next.images.len();
         next.images.push(Arc::new(img.sanitized()));
         out.image_indices.push(idx);
@@ -7729,6 +7976,36 @@ pub(crate) fn preview_element_from_targets(
     .ok()
 }
 
+const MAX_STUDIO_PREFS_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+fn store_saved_element(
+    session: &mut Session,
+    id: &str,
+    clean_el: SavedElement,
+) -> Result<usize, EngineError> {
+    if session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
+        return Err(invalid(id, "saved elements limit reached"));
+    }
+    let mut next_prefs = session.prefs.clone();
+    next_prefs.saved_elements.push(clean_el);
+    let serialized = serde_json::to_vec(&next_prefs.sanitized()).map_err(|err| {
+        invalid(
+            id,
+            format!("failed to validate sticker library storage: {err}"),
+        )
+    })?;
+    if serialized.len() > MAX_STUDIO_PREFS_JSON_BYTES {
+        return Err(invalid(
+            id,
+            "sticker library exceeds the 16 MiB portable storage limit; delete unused stickers or import a smaller image",
+        ));
+    }
+    session.prefs = next_prefs;
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(session.prefs.saved_elements.len())
+}
+
 fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveElementParams = parse_params(id, params)?;
     let existing_ids: Vec<&str> = session
@@ -7739,16 +8016,95 @@ fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<V
         .collect();
     let new_id = allocate_unique_id(&existing_ids, None, "el");
     let clean_el = build_saved_element_from_targets(&session.doc, id, new_id, p.name, &p.targets)?;
+    let count = store_saved_element(session, id, clean_el.clone())?;
+    Ok(json!({
+        "element": clean_el,
+        "count": count,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ImportElementImageParams {
+    name: String,
+    #[serde(default)]
+    bytes: Option<Vec<u8>>,
+    #[serde(default)]
+    base64_bytes: Option<String>,
+}
+
+fn cmd_element_import_image(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ImportElementImageParams = parse_params(id, params)?;
     if session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
         return Err(invalid(id, "saved elements limit reached"));
     }
-    session.prefs.saved_elements.push(clean_el.clone());
-    let _ = session.save_prefs();
-    session.bump_revision();
-
+    let raw_bytes = extract_image_raw_parts(id, p.bytes.as_ref(), p.base64_bytes.as_ref())?;
+    let (pixel_width, pixel_height, png_bytes) = decode_and_normalize_image(id, &raw_bytes)?;
+    const IMPORTED_STICKER_LONG_SIDE: f64 = 168.0;
+    let (width, height) = if pixel_width >= pixel_height {
+        (
+            IMPORTED_STICKER_LONG_SIDE,
+            (IMPORTED_STICKER_LONG_SIDE * f64::from(pixel_height) / f64::from(pixel_width.max(1)))
+                .clamp(8.0, IMPORTED_STICKER_LONG_SIDE),
+        )
+    } else {
+        (
+            (IMPORTED_STICKER_LONG_SIDE * f64::from(pixel_width) / f64::from(pixel_height.max(1)))
+                .clamp(8.0, IMPORTED_STICKER_LONG_SIDE),
+            IMPORTED_STICKER_LONG_SIDE,
+        )
+    };
+    let clean_name: String = p
+        .name
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_ELEMENT_NAME_LEN)
+        .collect();
+    let existing_ids: Vec<&str> = session
+        .prefs
+        .saved_elements
+        .iter()
+        .map(|el| el.id.as_str())
+        .collect();
+    let element_id = allocate_unique_id(&existing_ids, None, "el");
+    let image = PageImage {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+        angle_degrees: 0.0,
+        pixel_width,
+        pixel_height,
+        png_bytes: Arc::new(png_bytes),
+        z_order: 0,
+        group_id: 0,
+    };
+    let candidate = SavedElement {
+        id: element_id,
+        name: if clean_name.trim().is_empty() {
+            "Sticker".to_string()
+        } else {
+            clean_name.trim().to_string()
+        },
+        built_in: false,
+        width,
+        height,
+        strokes: Vec::new(),
+        shapes: Vec::new(),
+        texts: Vec::new(),
+        images: vec![image],
+    };
+    let clean_el = candidate
+        .sanitized()
+        .ok_or_else(|| invalid(id, "imported sticker cannot be empty"))?;
+    let count = store_saved_element(session, id, clean_el.clone())?;
     Ok(json!({
         "element": clean_el,
-        "count": session.prefs.saved_elements.len(),
+        "count": count,
     }))
 }
 

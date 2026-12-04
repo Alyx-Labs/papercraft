@@ -6094,6 +6094,7 @@ fn selection_handle_for_app(
 }
 
 fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
+    let objects = crate::expand_selection_for_groups(&app.session.doc, &objects);
     let mut unique = Vec::with_capacity(objects.len());
     let mut seen = HashSet::with_capacity(objects.len());
     for object in objects {
@@ -6113,6 +6114,19 @@ fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
     app.view.selected_objects = unique;
     app.view.text_style_open = false;
     app.view.text_insert_error = None;
+}
+
+fn toggle_selection_object(app: &mut PaperCraftApp, object: SelectedObject) -> bool {
+    let members = crate::expand_selection_for_groups(&app.session.doc, &[object]);
+    let mut selection = app.view.selected_objects.clone();
+    let remove_members = members.iter().all(|member| selection.contains(member));
+    if remove_members {
+        selection.retain(|selected| !members.contains(selected));
+    } else {
+        selection.extend(members);
+    }
+    set_selection(app, selection);
+    remove_members
 }
 
 fn build_move_drag_mode(
@@ -6266,15 +6280,10 @@ fn begin_selection_drag(
 
     if let Some(object) = hit_object {
         if modifiers.shift {
-            let mut selection = app.view.selected_objects.clone();
-            if let Some(existing) = selection.iter().position(|selected| *selected == object) {
-                selection.remove(existing);
-                set_selection(app, selection);
+            if toggle_selection_object(app, object) {
                 app.view.selection_drag = None;
                 return;
             }
-            selection.push(object);
-            set_selection(app, selection);
         } else if !app.view.selected_objects.contains(&object) {
             set_selection(app, vec![object]);
         }
@@ -7206,15 +7215,7 @@ fn finish_selection_drag(app: &mut PaperCraftApp, painter: &egui::Painter, xf: A
                     let click_pos = pos2(sx, sy);
                     if let Some(object) = object_at_screen_position(app, painter, click_pos, xf) {
                         if additive {
-                            let mut selection = app.view.selected_objects.clone();
-                            if let Some(existing) =
-                                selection.iter().position(|selected| *selected == object)
-                            {
-                                selection.remove(existing);
-                            } else {
-                                selection.push(object);
-                            }
-                            set_selection(app, selection);
+                            let _ = toggle_selection_object(app, object);
                         } else {
                             set_selection(app, vec![object]);
                         }
@@ -9637,6 +9638,7 @@ fn paint_shape_preview(
         line_style: app.view.shape_line_style,
         points: Vec::new(),
         z_order: 0,
+        group_id: 0,
     };
     let preview_border = if let Some(border) = eff_border {
         to_color32(eff_paper_color.resolve_ink_color(
@@ -15309,6 +15311,7 @@ mod tests {
                 Point::new(190.0, 210.0),
             ],
             z_order: 0,
+            group_id: 0,
         }));
         next.shapes.push(Arc::new(GeometricShape {
             kind: papercraft_doc::ShapeKind::Rectangle,
@@ -15324,6 +15327,7 @@ mod tests {
             line_style: papercraft_doc::ShapeLineStyle::Solid,
             points: Vec::new(),
             z_order: 0,
+            group_id: 0,
         }));
         next.shapes.push(Arc::new(GeometricShape {
             kind: papercraft_doc::ShapeKind::Line,
@@ -15339,6 +15343,7 @@ mod tests {
             line_style: papercraft_doc::ShapeLineStyle::Dashed,
             points: Vec::new(),
             z_order: 0,
+            group_id: 0,
         }));
         // Off-screen shape exercises broadphase culling and `rect_contains_rect` pan checks.
         next.shapes.push(Arc::new(GeometricShape {
@@ -15355,6 +15360,7 @@ mod tests {
             line_style: papercraft_doc::ShapeLineStyle::Solid,
             points: Vec::new(),
             z_order: 0,
+            group_id: 0,
         }));
         next.sync_active_to_pages();
         app.session.doc = Arc::new(next);
@@ -15411,6 +15417,7 @@ mod tests {
                 Point::new(0.0, 100.0),
             ],
             z_order: 0,
+            group_id: 0,
         };
         for item in
             std::iter::once(&rounded_rect).chain(app.session.doc.shapes.iter().map(AsRef::as_ref))

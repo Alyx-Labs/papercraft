@@ -252,6 +252,7 @@ const EXT_TAG_PAGE_EXTRAS_AND_TEMPLATES: u8 = 6;
 const EXT_TAG_SHAPES_AND_RICH_TEXT: u8 = 7;
 const EXT_TAG_DOCUMENT_IDENTITY: u8 = 8;
 const EXT_TAG_ELEMENT_Z_ORDER: u8 = 9;
+const EXT_TAG_ELEMENT_GROUPS: u8 = 10;
 
 fn write_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -531,6 +532,7 @@ fn read_page_image(r: &mut Reader<'_>) -> Result<Arc<PageImage>, FormatError> {
             pixel_height,
             png_bytes: Arc::new(png_bytes),
             z_order: 0,
+            group_id: 0,
         }
         .sanitized(),
     ))
@@ -591,6 +593,7 @@ fn write_page_extensions(out: &mut Vec<u8>, doc: &Document, pages: &ResolvedPage
     write_page_extras_extension(out, &doc.image_templates, pages);
     write_document_identity_extension(out, doc);
     write_element_z_order_extension(out, pages);
+    write_element_groups_extension(out, pages);
 }
 
 fn write_z_order_entries<T>(out: &mut Vec<u8>, items: &[T], z_fn: impl Fn(&T) -> u64) {
@@ -662,6 +665,46 @@ fn read_element_z_order_extension(
         })?;
         read_z_order_entries(r, &mut page.images, "image z_order", |im, z| {
             im.z_order = z;
+        })?;
+    }
+    Ok(())
+}
+
+fn write_element_groups_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
+    let has_groups = pages.iter().any(|p| {
+        p.strokes.iter().any(|s| s.group_id > 0)
+            || p.texts.iter().any(|t| t.group_id > 0)
+            || p.shapes.iter().any(|s| s.group_id > 0)
+            || p.images.iter().any(|im| im.group_id > 0)
+    });
+    if !has_groups {
+        return;
+    }
+    out.push(EXT_TAG_ELEMENT_GROUPS);
+    for page in pages.iter() {
+        write_z_order_entries(out, &page.strokes, |s| s.group_id);
+        write_z_order_entries(out, &page.texts, |t| t.group_id);
+        write_z_order_entries(out, &page.shapes, |s| s.group_id);
+        write_z_order_entries(out, &page.images, |im| im.group_id);
+    }
+}
+
+fn read_element_groups_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+) -> Result<(), FormatError> {
+    for page in pages {
+        read_z_order_entries(r, &mut page.strokes, "stroke group", |s, group_id| {
+            s.group_id = group_id;
+        })?;
+        read_z_order_entries(r, &mut page.texts, "text group", |t, group_id| {
+            t.group_id = group_id;
+        })?;
+        read_z_order_entries(r, &mut page.shapes, "shape group", |s, group_id| {
+            s.group_id = group_id;
+        })?;
+        read_z_order_entries(r, &mut page.images, "image group", |im, group_id| {
+            im.group_id = group_id;
         })?;
     }
     Ok(())
@@ -1040,6 +1083,7 @@ fn read_page_extensions(
     let mut seen_shapes_rich_text = false;
     let mut seen_identity = false;
     let mut seen_element_z_order = false;
+    let mut seen_element_groups = false;
     while r.has_remaining() {
         let tag = r.read_u8()?;
         match tag {
@@ -1078,6 +1122,10 @@ fn read_page_extensions(
             EXT_TAG_ELEMENT_Z_ORDER if !seen_element_z_order => {
                 seen_element_z_order = true;
                 read_element_z_order_extension(r, pages)?;
+            }
+            EXT_TAG_ELEMENT_GROUPS if !seen_element_groups => {
+                seen_element_groups = true;
+                read_element_groups_extension(r, pages)?;
             }
             _ => {
                 return Err(FormatError::BinaryCorrupt(format!(

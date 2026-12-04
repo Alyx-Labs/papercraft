@@ -745,6 +745,33 @@ fn hash_stroke_into<H: HashSink + ?Sized>(
     }
 }
 
+fn hash_page_groups_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
+    let has_groups = page.strokes.iter().any(|item| item.group_id > 0)
+        || page.texts.iter().any(|item| item.group_id > 0)
+        || page.shapes.iter().any(|item| item.group_id > 0)
+        || page.images.iter().any(|item| item.group_id > 0);
+    if !has_groups {
+        return;
+    }
+    hasher.update(&[0xD8]);
+    hasher.update(&(page.strokes.len() as u64).to_le_bytes());
+    for item in &page.strokes {
+        hasher.update(&item.group_id.to_le_bytes());
+    }
+    hasher.update(&(page.texts.len() as u64).to_le_bytes());
+    for item in &page.texts {
+        hasher.update(&item.group_id.to_le_bytes());
+    }
+    hasher.update(&(page.shapes.len() as u64).to_le_bytes());
+    for item in &page.shapes {
+        hasher.update(&item.group_id.to_le_bytes());
+    }
+    hasher.update(&(page.images.len() as u64).to_le_bytes());
+    for item in &page.images {
+        hasher.update(&item.group_id.to_le_bytes());
+    }
+}
+
 fn hash_page_into<H: HashSink + ?Sized>(
     hasher: &mut H,
     page: &NotebookPage,
@@ -825,6 +852,7 @@ fn hash_page_into<H: HashSink + ?Sized>(
             hasher.update(&img.z_order.to_le_bytes());
         }
     }
+    hash_page_groups_into(hasher, page);
 }
 
 fn hash_pdf_documents_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
@@ -1318,6 +1346,7 @@ mod tests {
                 pixel_height: 4,
                 png_bytes: std::sync::Arc::new(vec![137, 80, 78, 71]),
                 z_order: 1,
+                group_id: 0,
             }));
         let next_hashes = canonical_document_page_hashes(&modified);
         assert_eq!(next_hashes.len(), 2);

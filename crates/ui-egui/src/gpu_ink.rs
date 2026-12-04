@@ -3163,6 +3163,7 @@ mod tests {
             smoothed_points: pts_arc,
             bounds,
             z_order: 0,
+            group_id: 0,
         })
     }
 

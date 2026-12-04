@@ -157,7 +157,9 @@ fn split_stroke_precision(
         piece_pen.start_taper_px = piece_pen.start_taper_px.min(4.0);
         piece_pen.end_taper_px = piece_pen.end_taper_px.min(4.0);
         out.push(Arc::new(
-            InkStroke::new(id, piece_pen, run.clone(), run).with_z_order(stroke.z_order),
+            InkStroke::new(id, piece_pen, run.clone(), run)
+                .with_z_order(stroke.z_order)
+                .with_group_id(stroke.group_id),
         ));
     }
     (out, true)

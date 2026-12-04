@@ -147,7 +147,7 @@ pub fn trigger_open_file(kind: FileDialogKind, events: SharedFileEvents, ctx: Sh
 
 pub fn trigger_open_image_file(events: SharedFileEvents, ctx: SharedEguiCtx) {
     trigger_input_accept_picker(
-        ".png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.ico,.tif,.tiff,.tga,.qoi,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/tiff",
+        ".png,.svg,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.ico,.tif,.tiff,.tga,.qoi,image/png,image/svg+xml,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/tiff",
         events,
         ctx,
     );

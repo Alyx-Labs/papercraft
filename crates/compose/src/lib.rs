@@ -862,6 +862,7 @@ pub fn render_document(
             pixel_height: surface.height(),
             png_bytes: std::sync::Arc::clone(&tpl.png_bytes),
             z_order: 0,
+            group_id: 0,
         };
         draw_page_image(&mut surface, &bg_img);
     } else {
@@ -1096,6 +1097,7 @@ mod tests {
             pixel_height: 2,
             png_bytes: Arc::new(png_bytes),
             z_order: 0,
+            group_id: 0,
         }));
 
         let id = doc.alloc_stroke_id();

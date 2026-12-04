@@ -10,7 +10,7 @@
     clippy::unreachable
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use papercraft_color::{
@@ -178,6 +178,9 @@ pub struct TextItem {
     /// Monotonic per-page creation draw order (`0` indicates legacy default layer order).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub z_order: u64,
+    /// Persistent page-local group membership (`0` means ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 /// Font families available for page text.
@@ -216,6 +219,7 @@ impl Default for TextItem {
             alignment: TextAlignment::Left,
             spans: Vec::new(),
             z_order: 0,
+            group_id: 0,
         }
     }
 }
@@ -576,6 +580,7 @@ impl TextItem {
             alignment: self.alignment,
             spans,
             z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -1497,6 +1502,9 @@ pub struct GeometricShape {
     /// Monotonic per-page creation draw order (`0` indicates legacy default layer order).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub z_order: u64,
+    /// Persistent page-local group membership (`0` means ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl Default for GeometricShape {
@@ -1515,6 +1523,7 @@ impl Default for GeometricShape {
             line_style: ShapeLineStyle::Solid,
             points: Vec::new(),
             z_order: 0,
+            group_id: 0,
         }
     }
 }
@@ -1586,6 +1595,7 @@ impl GeometricShape {
             line_style: self.line_style,
             points,
             z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -2062,6 +2072,9 @@ pub struct PageImage {
     /// Monotonic per-page creation draw order (`0` indicates legacy default layer order).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub z_order: u64,
+    /// Persistent page-local group membership (`0` means ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl Default for PageImage {
@@ -2076,6 +2089,7 @@ impl Default for PageImage {
             pixel_height: 1,
             png_bytes: Arc::new(Vec::new()),
             z_order: 0,
+            group_id: 0,
         }
     }
 }
@@ -2115,6 +2129,7 @@ impl PageImage {
                 Arc::clone(&self.png_bytes)
             },
             z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -4267,6 +4282,8 @@ struct InkStrokeWire {
     bounds: Option<Rect>,
     #[serde(default)]
     z_order: u64,
+    #[serde(default)]
+    group_id: u64,
 }
 
 /// One committed ink stroke in a PaperCraft page.
@@ -4282,6 +4299,9 @@ pub struct InkStroke {
     /// Monotonic per-page creation draw order (`0` indicates legacy default layer order).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub z_order: u64,
+    /// Persistent page-local group membership (`0` means ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl<'de> Deserialize<'de> for InkStroke {
@@ -4301,6 +4321,7 @@ impl<'de> Deserialize<'de> for InkStroke {
             smoothed_points: wire.smoothed_points,
             bounds,
             z_order: wire.z_order,
+            group_id: wire.group_id,
         })
     }
 }
@@ -4321,6 +4342,7 @@ impl InkStroke {
             smoothed_points: Arc::new(smoothed_points),
             bounds,
             z_order: 0,
+            group_id: 0,
         }
     }
 
@@ -4328,6 +4350,13 @@ impl InkStroke {
     #[must_use]
     pub fn with_z_order(mut self, z_order: u64) -> Self {
         self.z_order = z_order;
+        self
+    }
+
+    /// Assigns persistent group membership to this stroke (`0` means ungrouped).
+    #[must_use]
+    pub fn with_group_id(mut self, group_id: u64) -> Self {
+        self.group_id = group_id;
         self
     }
 
@@ -4377,6 +4406,7 @@ impl InkStroke {
             clean_pts(self.smoothed_points.as_slice()),
         )
         .with_z_order(self.z_order)
+        .with_group_id(self.group_id)
     }
 }
 
@@ -5551,6 +5581,19 @@ impl NotebookPage {
         max_z_order_across(&self.strokes, &self.shapes, &self.texts, &self.images)
     }
 
+    /// Returns the highest persistent group identifier used on this page.
+    #[must_use]
+    pub fn max_group_id(&self) -> u64 {
+        self.strokes
+            .iter()
+            .map(|item| item.group_id)
+            .chain(self.shapes.iter().map(|item| item.group_id))
+            .chain(self.texts.iter().map(|item| item.group_id))
+            .chain(self.images.iter().map(|item| item.group_id))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Builds sorted back-to-front draw batches for this page.
     pub fn paint_steps(&self) -> Vec<PagePaintStep> {
         page_paint_steps(&self.strokes, &self.shapes, &self.texts, &self.images)
@@ -6073,6 +6116,77 @@ impl Document {
     /// Allocates the next strictly-increasing draw-order rank for the active page.
     pub fn alloc_z_order(&self) -> u64 {
         self.max_z_order_on_page().saturating_add(1).max(1)
+    }
+
+    /// Returns the highest group identifier used anywhere in this notebook.
+    #[must_use]
+    pub fn max_group_id(&self) -> u64 {
+        self.pages
+            .iter()
+            .map(NotebookPage::max_group_id)
+            .chain(std::iter::once(
+                self.strokes
+                    .iter()
+                    .map(|item| item.group_id)
+                    .chain(self.shapes.iter().map(|item| item.group_id))
+                    .chain(self.texts.iter().map(|item| item.group_id))
+                    .chain(self.images.iter().map(|item| item.group_id))
+                    .max()
+                    .unwrap_or(0),
+            ))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn used_group_ids(&self) -> HashSet<u64> {
+        fn extend_page(ids: &mut HashSet<u64>, page: &NotebookPage) {
+            ids.extend(page.strokes.iter().map(|item| item.group_id));
+            ids.extend(page.shapes.iter().map(|item| item.group_id));
+            ids.extend(page.texts.iter().map(|item| item.group_id));
+            ids.extend(page.images.iter().map(|item| item.group_id));
+        }
+
+        let mut used = HashSet::new();
+        for page in &self.pages {
+            extend_page(&mut used, page);
+        }
+        let active = self.active_page_snapshot();
+        extend_page(&mut used, &active);
+        used.remove(&0);
+        used
+    }
+
+    /// Returns fresh, non-zero group identifiers without changing the document.
+    #[must_use]
+    pub fn alloc_group_ids(&self, count: usize) -> Vec<u64> {
+        let mut used = self.used_group_ids();
+        let mut allocated = Vec::with_capacity(count);
+        let mut candidate = used
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        while allocated.len() < count {
+            while candidate == 0 || used.contains(&candidate) {
+                candidate = if candidate == u64::MAX {
+                    1
+                } else {
+                    candidate + 1
+                };
+            }
+            used.insert(candidate);
+            allocated.push(candidate);
+            candidate = candidate.saturating_add(1);
+        }
+        allocated
+    }
+
+    /// Returns a fresh group identifier without changing the document.
+    #[must_use]
+    pub fn alloc_group_id(&self) -> u64 {
+        self.alloc_group_ids(1).first().copied().unwrap_or(1)
     }
 
     /// Builds sorted back-to-front draw batches for the active page.
@@ -6816,7 +6930,8 @@ fn rotate_page_90_cw(page: &mut NotebookPage) {
             .collect();
         *stroke = Arc::new(
             InkStroke::new(stroke.id, stroke.pen.clone(), raw_points, smoothed_points)
-                .with_z_order(stroke.z_order),
+                .with_z_order(stroke.z_order)
+                .with_group_id(stroke.group_id),
         );
     }
 
@@ -7687,6 +7802,7 @@ fn builtin_image_sticker(id: &str, name: &str, size: f64, png_bytes: &[u8]) -> S
             pixel_height,
             png_bytes: Arc::new(png_bytes.to_vec()),
             z_order: 0,
+            group_id: 0,
         }],
     }
 }
@@ -9187,6 +9303,25 @@ mod tests {
     }
 
     #[test]
+    fn group_id_allocator_skips_existing_and_extreme_identifiers() {
+        let mut doc = Document::new(800, 600);
+        doc.shapes.push(Arc::new(GeometricShape {
+            group_id: u64::MAX,
+            ..GeometricShape::default()
+        }));
+        doc.shapes.push(Arc::new(GeometricShape {
+            group_id: 1,
+            ..GeometricShape::default()
+        }));
+        doc.sync_active_to_pages();
+
+        let allocated = doc.alloc_group_ids(3);
+        assert_eq!(allocated, vec![2, 3, 4]);
+        assert!(allocated.iter().all(|id| *id > 0 && *id != u64::MAX));
+        assert_eq!(doc.alloc_group_id(), 2);
+    }
+
+    #[test]
     fn page_image_sanitizes_computes_rotated_bounds_and_base64_roundtrips() {
         let dirty = PageImage {
             x: f64::NAN,
@@ -9198,6 +9333,7 @@ mod tests {
             pixel_height: 99999,
             png_bytes: Arc::new(vec![137, 80, 78, 71, 13, 10, 26, 10]),
             z_order: 0,
+            group_id: 0,
         };
         let clean = dirty.sanitized();
         assert_eq!(clean.x, 0.0);
@@ -9218,6 +9354,7 @@ mod tests {
             pixel_height: 2,
             png_bytes: Arc::new(vec![1, 2, 3, 4, 5]),
             z_order: 0,
+            group_id: 0,
         };
         let b = rotated.bounds();
         assert!((b.x - 130.0).abs() < 1e-6);
