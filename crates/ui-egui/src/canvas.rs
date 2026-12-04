@@ -1857,7 +1857,7 @@ fn push_scribble_erase_ghost(
         });
 }
 
-fn finish_active_stroke(app: &mut PaperCraftApp) {
+pub(crate) fn finish_active_stroke(app: &mut PaperCraftApp) {
     let scribble_snapshot = app.session.live_stroke.as_ref().and_then(|live| {
         (app.session.prefs.scribble_to_erase_enabled
             && live.pen.kind != PenKind::Highlighter
@@ -2639,10 +2639,24 @@ fn count_drawing_events(app: &PaperCraftApp, ctx: &DrawingEventCtx<'_>) -> usize
                 }
             }
             egui::Event::PointerButton {
+                pos,
                 button: egui::PointerButton::Primary,
                 pressed: false,
                 ..
-            } if sim.touch_id.is_none() && sim.pointer_active => sim.clear(),
+            } if sim.touch_id.is_none() && sim.pointer_active => {
+                let page_pt = ctx
+                    .xf
+                    .to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
+                let moved_enough = sim.last_page_pos.is_none_or(|previous| {
+                    let dx = page_pt.x - previous.x;
+                    let dy = page_pt.y - previous.y;
+                    dx * dx + dy * dy >= 0.0625
+                });
+                if sim.has_live && moved_enough {
+                    sim.count += 1;
+                }
+                sim.clear();
+            }
             _ => {}
         }
     }
@@ -2703,6 +2717,7 @@ fn handle_touch_canvas_event(
                 if has_active_live(app) && last_live_distance_sq(app, pos, ctx.xf) >= 0.0625 {
                     update_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s);
                 }
+                evaluate_draw_and_hold(app, ctx.ui, ctx.now_s);
                 finish_active_stroke(app);
             }
         }
@@ -2764,10 +2779,15 @@ fn handle_pointer_canvas_event(
             }
         }
         egui::Event::PointerButton {
+            pos,
             button: egui::PointerButton::Primary,
             pressed: false,
             ..
         } if app.view.active_touch_id.is_none() && app.view.active_pointer_stroke => {
+            if has_active_live(app) && last_live_distance_sq(app, *pos, ctx.xf) >= 0.0625 {
+                update_stroke_sample(app, *pos, ctx.xf, None, cursor, ctx.now_s);
+            }
+            evaluate_draw_and_hold(app, ctx.ui, ctx.now_s);
             finish_active_stroke(app);
         }
         _ => {}
@@ -3099,34 +3119,44 @@ fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui:
         }
     }
     app.session.refresh_live_stroke_preview();
+    evaluate_draw_and_hold(app, ui, now_s);
+}
 
-    if app
+fn evaluate_draw_and_hold(app: &mut PaperCraftApp, ui: &egui::Ui, now_s: f64) {
+    if !app.session.prefs.draw_and_hold_enabled
+        || !now_s.is_finite()
+        || app.session.live_stroke.is_none()
+    {
+        return;
+    }
+    let Some(since_s) = app.view.straighten_candidate_since_s else {
+        return;
+    };
+    let delay_ms = papercraft_doc::UserStudioConfig::sanitize_draw_and_hold_delay_ms(
+        app.session.prefs.draw_and_hold_delay_ms,
+    );
+    let shape_delay_s = f64::from(delay_ms) / 1000.0;
+    let line_delay_s = shape_delay_s + 0.28;
+    let held_s = now_s - since_s;
+    let has_scribble_plan = app
         .session
         .live_stroke
         .as_ref()
-        .is_some_and(|l| l.scribble_erase_plan.is_some())
+        .is_some_and(|live| live.scribble_erase_plan.is_some());
+    if held_s >= shape_delay_s && app.session.lock_live_stroke_recognized_shape() {
+        app.view.straighten_candidate_since_s = None;
+        ui.ctx().request_repaint();
+    } else if held_s >= shape_delay_s && has_scribble_plan {
+        app.view.straighten_candidate_since_s = None;
+    } else if !has_scribble_plan
+        && held_s >= line_delay_s
+        && app.session.lock_live_stroke_straight()
     {
         app.view.straighten_candidate_since_s = None;
-    } else if app.session.prefs.draw_and_hold_enabled
-        && let Some(since_s) = app.view.straighten_candidate_since_s
-        && now_s.is_finite()
-        && app.session.live_stroke.is_some()
-    {
-        let delay_ms = papercraft_doc::UserStudioConfig::sanitize_draw_and_hold_delay_ms(
-            app.session.prefs.draw_and_hold_delay_ms,
-        );
-        let shape_delay_s = f64::from(delay_ms) / 1000.0;
-        let line_delay_s = shape_delay_s + 0.28;
-        let held_s = now_s - since_s;
-        if (held_s >= shape_delay_s && app.session.lock_live_stroke_recognized_shape())
-            || (held_s >= line_delay_s && app.session.lock_live_stroke_straight())
-        {
-            app.view.straighten_candidate_since_s = None;
-            ui.ctx().request_repaint();
-        } else if held_s < line_delay_s + 0.05 {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(55));
-        }
+        ui.ctx().request_repaint();
+    } else if held_s < line_delay_s + 0.05 {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(55));
     }
 }
 
@@ -13140,6 +13170,265 @@ mod tests {
             "Draw & Hold must keep the active pen tool selected"
         );
         assert!(app.view.selected_objects.is_empty());
+    }
+
+    #[test]
+    fn draw_and_hold_runs_despite_tentative_scribble_preview() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let target_id = app
+            .session
+            .commit_raw_stroke(
+                papercraft_doc::PenSettings::ball_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(200.0, 320.0, 0.7),
+                    StrokeSample::from_xy_pressure(440.0, 320.0, 0.7),
+                ],
+            )
+            .unwrap();
+        let xf = page_affine(&app);
+        let pts: Vec<Pos2> = (0..=48)
+            .map(|i| {
+                let angle = i as f64 / 48.0 * std::f64::consts::TAU;
+                let screen = xf.to_screen(Point::new(
+                    320.0 + 85.0 * angle.cos(),
+                    320.0 + 85.0 * angle.sin(),
+                ));
+                pos2(screen.x as f32, screen.y as f32)
+            })
+            .collect();
+        let mut events = vec![
+            egui::Event::PointerMoved(pts[0]),
+            egui::Event::PointerButton {
+                pos: pts[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        events.extend(pts.iter().skip(1).map(|&pt| egui::Event::PointerMoved(pt)));
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.0, events).drop_without_applying_deltas();
+
+        if let Some(live) = app.session.live_stroke.as_mut() {
+            live.scribble_erase_plan = Some(papercraft_paint::ScribbleErasePlan {
+                stroke_ids: vec![target_id],
+                shape_indices: Vec::new(),
+            });
+        }
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.1, Vec::new()).drop_without_applying_deltas();
+        assert!(app.view.straighten_candidate_since_s.is_some());
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.5, Vec::new()).drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|live| live.recognized_shape.is_some()),
+            "a tentative erase preview must not suppress Draw & Hold recognition"
+        );
+
+        let last = *pts.last().unwrap();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.55,
+            vec![egui::Event::PointerButton {
+                pos: last,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert!(
+            app.session
+                .doc
+                .strokes
+                .iter()
+                .any(|stroke| stroke.id == target_id)
+        );
+    }
+
+    #[test]
+    fn pointer_release_without_move_commits_terminal_coordinate() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let xf = page_affine(&app);
+        let to_screen = |point: Point| {
+            let screen = xf.to_screen(point);
+            pos2(screen.x as f32, screen.y as f32)
+        };
+        let start_page = Point::new(220.0, 240.0);
+        let end_page = Point::new(340.0, 280.0);
+        let start = to_screen(start_page);
+        let end = to_screen(end_page);
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.0,
+            vec![
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        let points = &app.session.doc.strokes[0].raw_points;
+        assert_eq!(points.len(), 2);
+        assert!(points[0].point().distance(start_page) < 0.01);
+        assert!(points[1].point().distance(end_page) < 0.01);
+    }
+
+    #[test]
+    fn draw_and_hold_recognizes_when_release_crosses_hold_threshold() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let xf = page_affine(&app);
+        let pts: Vec<Pos2> = (0..=48)
+            .map(|i| {
+                let angle = i as f64 / 48.0 * std::f64::consts::TAU;
+                let screen = xf.to_screen(Point::new(
+                    320.0 + 85.0 * angle.cos(),
+                    320.0 + 85.0 * angle.sin(),
+                ));
+                pos2(screen.x as f32, screen.y as f32)
+            })
+            .collect();
+        let mut events = vec![
+            egui::Event::PointerMoved(pts[0]),
+            egui::Event::PointerButton {
+                pos: pts[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        events.extend(pts.iter().skip(1).map(|&pt| egui::Event::PointerMoved(pt)));
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.0, events).drop_without_applying_deltas();
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.5,
+            vec![egui::Event::PointerButton {
+                pos: *pts.last().unwrap(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+
+        assert!(app.session.doc.strokes.is_empty());
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert_eq!(app.session.doc.shapes[0].kind, ShapeKind::Ellipse);
+    }
+
+    #[test]
+    fn draw_and_hold_straightens_irregular_open_polyline_without_losing_corners() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let xf = page_affine(&app);
+        let vertices = [
+            (100.0, 100.0),
+            (100.0, 180.0),
+            (150.0, 180.0),
+            (150.0, 140.0),
+            (210.0, 140.0),
+            (250.0, 220.0),
+        ];
+        let to_screen = |x: f64, y: f64| {
+            let screen = xf.to_screen(Point::new(x, y));
+            pos2(screen.x as f32, screen.y as f32)
+        };
+        let mut points = Vec::new();
+        for edge in vertices.windows(2) {
+            for step in 0..8 {
+                let t = step as f64 / 8.0;
+                points.push(to_screen(
+                    edge[0].0 + (edge[1].0 - edge[0].0) * t,
+                    edge[0].1 + (edge[1].1 - edge[0].1) * t,
+                ));
+            }
+        }
+        points.push(to_screen(250.0, 220.0));
+        let mut events = vec![
+            egui::Event::PointerMoved(points[0]),
+            egui::Event::PointerButton {
+                pos: points[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        events.extend(
+            points
+                .iter()
+                .skip(1)
+                .map(|&point| egui::Event::PointerMoved(point)),
+        );
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.0, events).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.7, Vec::new()).drop_without_applying_deltas();
+
+        let preview = app
+            .session
+            .live_stroke
+            .as_ref()
+            .map(|live| live.preview_samples());
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|live| live.recognized_shape.is_none() && live.straight_line_locked)
+        );
+        for &(x, y) in &vertices {
+            let expected = xf.to_page(Point::new(
+                f64::from(to_screen(x, y).x),
+                f64::from(to_screen(x, y).y),
+            ));
+            assert!(
+                preview.as_ref().is_some_and(|samples| samples
+                    .iter()
+                    .any(|sample| sample.point().distance(expected) < 0.11)),
+                "missing held preview corner at ({x}, {y})"
+            );
+        }
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.75,
+            vec![egui::Event::PointerButton {
+                pos: *points.last().unwrap(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.shapes.is_empty());
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        let committed = &app.session.doc.strokes[0].smoothed_points;
+        for &(x, y) in &vertices {
+            assert!(
+                committed
+                    .iter()
+                    .any(|sample| (sample.x - x).abs() < 0.11 && (sample.y - y).abs() < 0.11),
+                "missing committed corner at ({x}, {y})"
+            );
+        }
     }
 
     #[test]

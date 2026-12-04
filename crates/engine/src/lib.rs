@@ -44,6 +44,7 @@ use papercraft_paint::stabilizer::StrokeStabilizer;
 use papercraft_paint::{
     ScribbleErasePlan, evaluate_scribble_erase, evaluate_spine, finalize_smoothed_samples,
     recognize_drawn_shape, simplify_committed_spine, smooth_stroke_samples,
+    straighten_drawn_polyline,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +115,7 @@ pub struct LiveStroke {
     frozen_stabilized_count: usize,
     frozen_preview: Vec<StrokeSample>,
     locked_line_dynamics: Option<StraightLineDynamics>,
+    straightened_points: Option<Vec<StrokeSample>>,
 }
 
 impl LiveStroke {
@@ -407,6 +409,7 @@ impl Session {
             frozen_stabilized_count: 0,
             frozen_preview: Vec::new(),
             locked_line_dynamics: None,
+            straightened_points: None,
         });
     }
 
@@ -487,9 +490,9 @@ impl Session {
         let Some(live) = self.live_stroke.as_mut() else {
             return;
         };
-        if live.recognized_shape.is_some() {
-            // Once a held stroke snaps into a recognized geometric shape, allow small tremor without dropping the shape,
-            // or release to commit cleanly.
+        if live.recognized_shape.is_some() || live.straightened_points.is_some() {
+            // Once Draw & Hold latches a shape or straightened polyline, allow small tremor without
+            // dropping the converted preview, or release to commit cleanly.
             return;
         }
         live.straight_line = straight;
@@ -530,11 +533,7 @@ impl Session {
         let Some(live) = self.live_stroke.as_mut() else {
             return false;
         };
-        if live.straight_line
-            || live.straight_line_locked
-            || live.recognized_shape.is_some()
-            || live.scribble_erase_plan.is_some()
-        {
+        if live.straight_line || live.straight_line_locked || live.recognized_shape.is_some() {
             return false;
         }
         let mut pts = live.stabilized_points.clone();
@@ -559,13 +558,15 @@ impl Session {
         let shape_width = effective_recognized_shape_width(&live.pen, width_samples);
         if let Some(shape) = recognize_drawn_shape(geom_samples, shape_color, shape_width, false) {
             live.recognized_shape = Some(shape);
+            live.scribble_erase_plan = None;
             true
         } else {
             false
         }
     }
 
-    /// Converts the current live stroke to a line and keeps it straight until release.
+    /// Converts the current live stroke to a straight line or a simplified straight-segment
+    /// polyline, preserving every significant intermediate corner until release.
     pub fn lock_live_stroke_straight(&mut self) -> bool {
         self.refresh_live_scribble_plan();
         let Some(live) = self.live_stroke.as_mut() else {
@@ -577,23 +578,42 @@ impl Session {
         {
             return false;
         }
-        let (Some(&first), Some(&last)) = (live.raw_points.first(), live.raw_points.last()) else {
+        let Some(mut vertices) = straighten_drawn_polyline(&live.raw_points) else {
             return false;
         };
-        if first.point().distance(last.point()) < 1e-3 {
-            return false;
-        }
         let dynamics = extract_straight_line_dynamics(&live.raw_points);
-        let Some(endpoints) = build_straight_line_endpoints(&live.raw_points, Some(dynamics))
-        else {
-            return false;
+        let preview = if vertices.len() == 2 {
+            let Some(endpoints) = build_straight_line_endpoints(&live.raw_points, Some(dynamics))
+            else {
+                return false;
+            };
+            live.straightened_points = None;
+            densify_linear(&endpoints, 3.0)
+        } else {
+            for sample in &mut vertices {
+                sample.pressure = dynamics.pressure;
+                sample.tilt_x = dynamics.tilt_x;
+                sample.tilt_y = dynamics.tilt_y;
+            }
+            if dynamics.constant_mouse_pressure {
+                let speed = dynamics.speed_px_per_ms.clamp(0.05, 3.0);
+                for index in 1..vertices.len() {
+                    let distance = vertices[index - 1]
+                        .point()
+                        .distance(vertices[index].point());
+                    vertices[index].time_ms =
+                        vertices[index - 1].time_ms + (distance / speed).max(1.0);
+                }
+            }
+            live.straightened_points = Some(vertices.clone());
+            densify_linear(&vertices, 3.0)
         };
         live.straight_line = true;
         live.straight_line_locked = true;
         live.locked_line_dynamics = Some(dynamics);
         live.frozen_stabilized_count = 0;
         live.frozen_preview.clear();
-        live.smoothed_preview = densify_linear(&endpoints, 3.0);
+        live.smoothed_preview = preview;
         live.preview_generation = live.preview_generation.wrapping_add(1);
         live.preview_dirty = false;
         true
@@ -699,6 +719,7 @@ impl Session {
         if self.is_read_only() {
             return None;
         }
+        let had_recognized_shape = live.recognized_shape.is_some();
         if let Some(shape) = live.recognized_shape {
             let mut clean = shape.sanitized();
             if self.doc.shapes.len() < MAX_PAGE_SHAPES {
@@ -707,9 +728,15 @@ impl Session {
                 clean.z_order = next.alloc_z_order();
                 let index = next.shapes.len();
                 next.shapes.push(Arc::new(clean.clone()));
+                let now = papercraft_sync_protocol::now_unix_ms();
+                if next.created_at_ms == 0 {
+                    next.created_at_ms = now;
+                }
+                next.updated_at_ms = now.max(next.updated_at_ms);
                 next.sync_active_to_pages();
                 self.history.record("Draw Shape", before);
                 self.doc = Arc::new(next);
+                self.sync_active_notebook_slot();
                 self.mark_active_dirty();
                 self.bump_revision();
                 return Some(FinishedLiveDraw::Shape {
@@ -724,7 +751,8 @@ impl Session {
         let straight = live.straight_line_locked
             || live.straight_line
             || self.is_straight_line_active(live.pen.kind);
-        if !straight
+        if !had_recognized_shape
+            && !straight
             && self.prefs.scribble_to_erase_enabled
             && live.pen.kind != PenKind::Highlighter
             && let Some(plan) = evaluate_scribble_erase(
@@ -742,7 +770,9 @@ impl Session {
                 shape_indices: erased.shape_indices,
             });
         }
-        let densified = if straight
+        let densified = if let Some(vertices) = live.straightened_points.as_ref() {
+            densify_linear(vertices, 4.0)
+        } else if straight
             && let Some(endpoints) =
                 build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
         {
@@ -4295,6 +4325,147 @@ mod tests {
         assert_eq!(redone["redone"], true);
         assert_eq!(s.doc.strokes.len(), 1);
         assert!(s.doc.shapes.is_empty());
+    }
+
+    #[test]
+    fn draw_and_hold_irregular_polyline_preserves_corners_and_commits_stroke() {
+        let mut s = Session::default();
+        let vertices = [
+            (100.0, 100.0),
+            (100.0, 180.0),
+            (150.0, 180.0),
+            (150.0, 140.0),
+            (210.0, 140.0),
+            (250.0, 220.0),
+        ];
+        let mut samples = Vec::new();
+        for edge in vertices.windows(2) {
+            for step in 0..8 {
+                let t = step as f64 / 8.0;
+                samples.push(StrokeSample::from_xy_pressure(
+                    edge[0].0 + (edge[1].0 - edge[0].0) * t,
+                    edge[0].1 + (edge[1].1 - edge[0].1) * t,
+                    0.7,
+                ));
+            }
+        }
+        samples.push(StrokeSample::from_xy_pressure(250.0, 220.0, 0.7));
+        s.begin_live_stroke(samples[0]);
+        for &sample in samples.iter().skip(1) {
+            s.update_live_stroke(sample);
+        }
+
+        assert!(s.lock_live_stroke_straight());
+        assert_eq!(
+            s.live_stroke
+                .as_ref()
+                .and_then(|live| live.straightened_points.as_ref())
+                .map(Vec::len),
+            Some(vertices.len())
+        );
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Stroke(_))
+        ));
+        assert!(s.doc.shapes.is_empty());
+        assert_eq!(s.doc.strokes.len(), 1);
+        let committed = &s.doc.strokes[0].smoothed_points;
+        for &(x, y) in &vertices {
+            assert!(
+                committed
+                    .iter()
+                    .any(|sample| (sample.x - x).abs() < 0.11 && (sample.y - y).abs() < 0.11),
+                "missing straightened corner at ({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_self_crossing_stroke_is_preserved_instead_of_scribble_erasing() {
+        let mut s = Session::default();
+        let target_id = s
+            .commit_raw_stroke(
+                PenSettings::ball_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(160.0, 260.0, 0.7),
+                    StrokeSample::from_xy_pressure(360.0, 260.0, 0.7),
+                ],
+            )
+            .unwrap();
+        let figure_eight: Vec<StrokeSample> = (0..=72)
+            .map(|i| {
+                let a = i as f64 / 72.0 * std::f64::consts::TAU;
+                StrokeSample::from_xy_pressure(
+                    260.0 + 70.0 * (2.0 * a).sin(),
+                    260.0 + 55.0 * a.cos(),
+                    0.7,
+                )
+            })
+            .collect();
+
+        s.begin_live_stroke(figure_eight[0]);
+        for &pt in figure_eight.iter().skip(1) {
+            s.update_live_stroke(pt);
+        }
+
+        assert!(!s.lock_live_stroke_recognized_shape());
+        assert!(s.lock_live_stroke_straight());
+        assert!(
+            s.live_stroke
+                .as_ref()
+                .and_then(|live| live.straightened_points.as_ref())
+                .is_some_and(|points| points.len() >= 3)
+        );
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Stroke(_))
+        ));
+        assert_eq!(s.doc.strokes.len(), 2);
+        assert!(s.doc.strokes.iter().any(|stroke| stroke.id == target_id));
+    }
+
+    #[test]
+    fn draw_and_hold_recognition_overrides_tentative_scribble_plan_and_syncs_shape() {
+        let mut s = Session::default();
+        let target_id = s
+            .commit_raw_stroke(
+                PenSettings::ball_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(160.0, 260.0, 0.7),
+                    StrokeSample::from_xy_pressure(360.0, 260.0, 0.7),
+                ],
+            )
+            .unwrap();
+        let circle: Vec<StrokeSample> = (0..=48)
+            .map(|i| {
+                let a = i as f64 / 48.0 * std::f64::consts::TAU;
+                StrokeSample::from_xy_pressure(260.0 + 70.0 * a.cos(), 260.0 + 70.0 * a.sin(), 0.7)
+            })
+            .collect();
+        s.begin_live_stroke(circle[0]);
+        for &pt in circle.iter().skip(1) {
+            s.update_live_stroke(pt);
+        }
+        if let Some(live) = s.live_stroke.as_mut() {
+            live.scribble_erase_plan = Some(ScribbleErasePlan {
+                stroke_ids: vec![target_id],
+                shape_indices: Vec::new(),
+            });
+        }
+
+        assert!(s.lock_live_stroke_recognized_shape());
+        assert!(
+            s.live_stroke
+                .as_ref()
+                .is_some_and(|live| live.scribble_erase_plan.is_none())
+        );
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Shape { .. })
+        ));
+        assert!(s.doc.strokes.iter().any(|stroke| stroke.id == target_id));
+        assert_eq!(s.doc.shapes.len(), 1);
+        assert_eq!(s.notebooks[s.active_notebook].shapes.len(), 1);
     }
 
     #[test]

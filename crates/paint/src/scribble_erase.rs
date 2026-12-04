@@ -302,7 +302,15 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
     let self_intersections = count_self_intersections(&simp);
     let ratio = total_len / diag;
 
-    let compact_back_and_forth = leg_reversals >= 3
+    // Compact erase scribbles are open sweeps. A path that returns to its origin is much more
+    // likely to be a closed symbol or shape (for example, a figure-eight) than a cross-out.
+    // Closed multi-loop scribbles can still qualify through the independent TightCoil tier.
+    let closes_loop = pts
+        .first()
+        .zip(pts.last())
+        .is_some_and(|(first, last)| first.distance(*last) <= (diag * 0.10).max(3.0 / zoom_scale));
+    let compact_back_and_forth = !closes_loop
+        && leg_reversals >= 3
         && strong_reversals >= 2
         && major_revs >= 3
         && ratio >= 2.75
@@ -1178,6 +1186,34 @@ mod tests {
         pts.iter()
             .map(|&(x, y)| StrokeSample::from_xy_pressure(x, y, 0.7))
             .collect()
+    }
+
+    #[test]
+    fn closed_figure_eight_over_ink_is_not_compact_erase_scribble() {
+        let target = make_stroke(1, PenKind::BallPen, &[(160.0, 260.0), (360.0, 260.0)]);
+        let figure_eight: Vec<StrokeSample> = (0..=72)
+            .map(|i| {
+                let a = i as f64 / 72.0 * std::f64::consts::TAU;
+                StrokeSample::from_xy_pressure(
+                    260.0 + 70.0 * (2.0 * a).sin(),
+                    260.0 + 55.0 * a.cos(),
+                    0.7,
+                )
+            })
+            .collect();
+
+        assert!(
+            evaluate_scribble_erase(
+                &figure_eight,
+                PenKind::FountainPen,
+                2.2,
+                1.0,
+                &[target],
+                &[],
+            )
+            .is_none(),
+            "a closed self-crossing shape must remain ink instead of erasing intersected strokes"
+        );
     }
 
     #[test]

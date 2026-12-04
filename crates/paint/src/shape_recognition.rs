@@ -71,6 +71,57 @@ pub fn recognize_drawn_shape(
     None
 }
 
+/// Simplifies a freehand path into vertices that can be connected by straight segments.
+/// The original samples at those vertices are retained so pen dynamics survive the conversion.
+pub fn straighten_drawn_polyline(samples: &[StrokeSample]) -> Option<Vec<StrokeSample>> {
+    let finite: Vec<StrokeSample> = samples
+        .iter()
+        .filter(|sample| sample.x.is_finite() && sample.y.is_finite())
+        .map(|sample| sample.sanitized())
+        .collect();
+    let mut clean = Vec::with_capacity(finite.len());
+    for &sample in &finite {
+        if clean
+            .last()
+            .is_none_or(|previous: &StrokeSample| previous.point().distance(sample.point()) >= 0.75)
+        {
+            clean.push(sample);
+        }
+    }
+    if let Some(&last) = finite.last()
+        && clean
+            .last()
+            .is_some_and(|previous| previous.point().distance(last.point()) > 1e-6)
+    {
+        clean.push(last);
+    }
+    if clean.len() < 2 {
+        return None;
+    }
+
+    let pts: Vec<Point> = clean.iter().map(|sample| sample.point()).collect();
+    let (min_pt, max_pt) = points_bbox(&pts)?;
+    let diag = (max_pt.x - min_pt.x).hypot(max_pt.y - min_pt.y);
+    if !diag.is_finite() || diag <= 1e-3 {
+        return None;
+    }
+    let epsilon = (diag * 0.035).clamp(1.5, 12.0);
+    let vertices: Vec<StrokeSample> = rdp_indices(&pts, epsilon)
+        .into_iter()
+        .filter_map(|index| clean.get(index).copied())
+        .collect();
+    let is_closed = clean
+        .first()
+        .zip(clean.last())
+        .is_some_and(|(first, last)| {
+            first.point().distance(last.point()) <= (diag * 0.10).max(3.0)
+        });
+    if vertices.len() < 2 || (is_closed && vertices.len() < 3) {
+        return None;
+    }
+    Some(vertices)
+}
+
 fn trim_closure_tails(pts: &[Point], diag: f64) -> (&[Point], f64) {
     let raw_gap = pts
         .first()
@@ -1322,6 +1373,46 @@ mod tests {
 
         let hostile = vec![sample(f64::NAN, f64::INFINITY); 12];
         assert!(recognize_drawn_shape(&hostile, Color::BLACK, 2.0, true).is_none());
+    }
+
+    #[test]
+    fn straightens_irregular_open_and_closed_paths_without_collapsing_corners() {
+        let open_vertices = [
+            (100.0, 100.0),
+            (100.0, 180.0),
+            (150.0, 180.0),
+            (150.0, 140.0),
+            (210.0, 140.0),
+            (250.0, 220.0),
+        ];
+        let straightened = straighten_drawn_polyline(&polyline_samples(&open_vertices, 8)).unwrap();
+        assert_eq!(straightened.len(), open_vertices.len());
+        for (sample, &(x, y)) in straightened.iter().zip(open_vertices.iter()) {
+            assert!((sample.x - x).abs() < 1e-6);
+            assert!((sample.y - y).abs() < 1e-6);
+        }
+
+        let closed_vertices = [
+            (350.0, 100.0),
+            (390.0, 100.0),
+            (390.0, 135.0),
+            (430.0, 135.0),
+            (430.0, 95.0),
+            (470.0, 95.0),
+            (470.0, 180.0),
+            (425.0, 180.0),
+            (425.0, 220.0),
+            (370.0, 220.0),
+            (370.0, 175.0),
+            (350.0, 175.0),
+            (350.0, 100.0),
+        ];
+        let closed = straighten_drawn_polyline(&polyline_samples(&closed_vertices, 6)).unwrap();
+        assert!(closed.len() >= 8);
+        assert_eq!(
+            closed.first().map(|sample| sample.point()),
+            closed.last().map(|sample| sample.point())
+        );
     }
 
     fn polyline_samples(verts: &[(f64, f64)], steps_per_edge: usize) -> Vec<StrokeSample> {

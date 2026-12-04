@@ -3227,11 +3227,17 @@ impl PaperCraftApp {
         self.session.flush_for_exit();
     }
 
+    /// Flushes committed state without interrupting an in-progress drawing gesture.
+    fn flush_for_periodic_save(&mut self) {
+        canvas::commit_pending_text(self);
+        self.flush_pending_autosaves();
+        self.flush_web_storage(true);
+    }
+
     /// Commits active transient input and flushes dirty data safely across pause/suspend transitions.
     pub fn flush_for_suspend(&mut self) {
         canvas::commit_pending_text(self);
-        self.session.cancel_live_stroke();
-        self.session.cancel_live_eraser();
+        canvas::finish_active_stroke(self);
         self.flush_pending_autosaves();
         self.flush_web_storage(true);
     }
@@ -3959,13 +3965,13 @@ impl eframe::App for PaperCraftApp {
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
-        self.flush_for_suspend();
+        self.flush_for_periodic_save();
     }
 
     fn on_exit(&mut self) {
         self.cancel_active_pdf_export_silently();
-        self.session.cancel_live_stroke();
-        self.session.cancel_live_eraser();
+        canvas::commit_pending_text(self);
+        canvas::finish_active_stroke(self);
         self.sync_worker.shutdown();
         if let Some(mut worker) = self.autosave.take() {
             worker.shutdown(&mut self.session);
@@ -7917,7 +7923,7 @@ mod tests {
     }
 
     #[test]
-    fn flush_for_suspend_commits_text_and_cancels_live_gestures() {
+    fn flush_for_suspend_commits_text_and_live_gestures() {
         let mut app = PaperCraftApp::default();
         open_notebook_in_editor(&mut app, 0);
         app.view.text_editing = true;
@@ -7927,6 +7933,10 @@ mod tests {
             .begin_live_stroke(papercraft_doc::StrokeSample::from_xy_pressure(
                 10.0, 10.0, 0.5,
             ));
+        app.session
+            .update_live_stroke(papercraft_doc::StrokeSample::from_xy_pressure(
+                30.0, 40.0, 0.5,
+            ));
         assert!(app.session.live_stroke.is_some());
 
         app.flush_for_suspend();
@@ -7934,6 +7944,38 @@ mod tests {
         assert!(app.session.live_stroke.is_none());
         assert_eq!(app.session.doc.texts.len(), 1);
         assert_eq!(app.session.doc.texts[0].text, "Saved before suspend");
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        assert_eq!(app.session.doc.strokes[0].raw_points.len(), 2);
+        assert_eq!(app.session.doc.strokes[0].raw_points[1].x, 30.0);
+        assert_eq!(app.session.doc.strokes[0].raw_points[1].y, 40.0);
+    }
+
+    #[test]
+    fn periodic_save_preserves_active_stroke_without_committing_it_early() {
+        let mut app = PaperCraftApp::default();
+        open_notebook_in_editor(&mut app, 0);
+        app.session
+            .begin_live_stroke(papercraft_doc::StrokeSample::from_xy_pressure(
+                10.0, 10.0, 0.5,
+            ));
+        app.session
+            .update_live_stroke(papercraft_doc::StrokeSample::from_xy_pressure(
+                30.0, 40.0, 0.5,
+            ));
+
+        app.flush_for_periodic_save();
+
+        assert!(app.session.doc.strokes.is_empty());
+        assert_eq!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .map(|live| live.raw_points.len()),
+            Some(2)
+        );
+        canvas::finish_active_stroke(&mut app);
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        assert_eq!(app.session.doc.strokes[0].raw_points.len(), 2);
     }
 
     #[test]
