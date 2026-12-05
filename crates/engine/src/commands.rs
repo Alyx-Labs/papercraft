@@ -8076,8 +8076,13 @@ fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<V
         .map(|el| el.id.as_str())
         .collect();
     let new_id = allocate_unique_id(&existing_ids, None, "el");
-    let mut clean_el =
-        build_saved_element_from_targets(&session.doc, id, new_id, p.name.as_deref(), &p.targets)?;
+    let mut clean_el = build_saved_element_from_targets(
+        &session.doc,
+        id,
+        new_id,
+        p.name.as_deref(),
+        &p.targets,
+    )?;
     clean_el.folder_path = p
         .folder_path
         .as_deref()

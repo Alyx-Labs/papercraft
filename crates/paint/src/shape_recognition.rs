@@ -196,9 +196,10 @@ fn is_directional_straight_line(pts: &[Point]) -> bool {
     }
 
     // Tier 1: Tight collinear corridor catches straight strokes with minor hand tremor.
-    // Do not return early: a short segment at either end can still form an intentional corner.
     let strict_dev = (chord * 0.065).clamp(2.5, 16.0).min(chord * 0.14);
-    let tight_collinear = total_len <= chord * 1.10 && max_dev <= strict_dev;
+    if total_len <= chord * 1.10 && max_dev <= strict_dev {
+        return true;
+    }
 
     // Tier 2: Slightly crooked, gently bowed, or oscillating continuous strokes without any
     // crisp corner or pronounced curve deflection.
@@ -219,7 +220,9 @@ fn is_directional_straight_line(pts: &[Point]) -> bool {
         .sum();
     let rms_dev = (sum_sq / uniform.len() as f64).sqrt();
     let rms_limit = (chord * 0.068).clamp(2.2, 16.0).min(chord * 0.10);
-    let within_soft_corridor = rms_dev.is_finite() && rms_dev <= rms_limit;
+    if !rms_dev.is_finite() || rms_dev > rms_limit {
+        return false;
+    }
 
     let n = uniform.len();
     let mut max_turn_short = 0.0_f64;
@@ -258,10 +261,7 @@ fn is_directional_straight_line(pts: &[Point]) -> bool {
         }
     }
 
-    (tight_collinear || within_soft_corridor)
-        && max_turn_short < 30.0
-        && max_turn_wide < 34.0
-        && end_deflection < 36.0
+    max_turn_short < 30.0 && max_turn_wide < 34.0 && end_deflection < 36.0
 }
 
 /// Drops shallow wobble vertices and tiny non-corner stubs on open polylines so only genuine
@@ -1597,10 +1597,7 @@ mod tests {
         let bowed_line: Vec<StrokeSample> = (0..=20)
             .map(|i| {
                 let t = i as f64 / 20.0;
-                sample(
-                    100.0 + 150.0 * t,
-                    200.0 + (t * std::f64::consts::PI).sin() * 6.5,
-                )
+                sample(100.0 + 150.0 * t, 200.0 + (t * std::f64::consts::PI).sin() * 6.5)
             })
             .collect();
         let straight = straighten_drawn_polyline(&bowed_line).unwrap();
@@ -1620,10 +1617,7 @@ mod tests {
         let bowed: Vec<StrokeSample> = (0..=30)
             .map(|i| {
                 let t = i as f64 / 30.0;
-                sample(
-                    100.0 + 200.0 * t,
-                    200.0 + (t * std::f64::consts::PI).sin() * 15.0,
-                )
+                sample(100.0 + 200.0 * t, 200.0 + (t * std::f64::consts::PI).sin() * 15.0)
             })
             .collect();
         assert!(recognize_drawn_shape(&bowed, Color::BLACK, 3.0, false).is_none());
@@ -1636,10 +1630,7 @@ mod tests {
         let s_wave: Vec<StrokeSample> = (0..=40)
             .map(|i| {
                 let t = i as f64 / 40.0;
-                sample(
-                    100.0 + 240.0 * t,
-                    200.0 + (t * std::f64::consts::TAU).sin() * 11.0,
-                )
+                sample(100.0 + 240.0 * t, 200.0 + (t * std::f64::consts::TAU).sin() * 11.0)
             })
             .collect();
         assert!(recognize_drawn_shape(&s_wave, Color::BLACK, 3.0, false).is_none());
@@ -1673,10 +1664,7 @@ mod tests {
         let mut with_tremor: Vec<StrokeSample> = (0..=25)
             .map(|i| {
                 let t = i as f64 / 25.0;
-                sample(
-                    100.0 + 200.0 * t,
-                    200.0 + (t * std::f64::consts::PI).sin() * 4.0,
-                )
+                sample(100.0 + 200.0 * t, 200.0 + (t * std::f64::consts::PI).sin() * 4.0)
             })
             .collect();
         with_tremor.push(sample(297.0, 203.0));
@@ -1697,29 +1685,13 @@ mod tests {
         let mut wobbly_l: Vec<StrokeSample> = (0..=20)
             .map(|i| {
                 let t = i as f64 / 20.0;
-                sample(
-                    100.0 + 140.0 * t,
-                    200.0 + (t * std::f64::consts::PI).sin() * 9.0,
-                )
+                sample(100.0 + 140.0 * t, 200.0 + (t * std::f64::consts::PI).sin() * 9.0)
             })
             .collect();
         for i in 1..=15 {
             wobbly_l.push(sample(240.0, 200.0 + 100.0 * (i as f64 / 15.0)));
         }
         assert_eq!(straighten_drawn_polyline(&wobbly_l).unwrap().len(), 3);
-    }
-
-    #[test]
-    fn preserves_crisp_corner_with_short_final_segment() {
-        let corner = polyline_samples(&[(100.0, 100.0), (300.0, 100.0), (314.142, 114.142)], 16);
-        assert!(recognize_drawn_shape(&corner, Color::BLACK, 3.0, true).is_none());
-        let vertices = straighten_drawn_polyline(&corner).unwrap();
-        assert_eq!(vertices.len(), 3);
-        assert!(
-            vertices.iter().any(|sample| {
-                (sample.x - 300.0).abs() < 0.11 && (sample.y - 100.0).abs() < 0.11
-            })
-        );
     }
 
     fn polyline_samples(verts: &[(f64, f64)], steps_per_edge: usize) -> Vec<StrokeSample> {

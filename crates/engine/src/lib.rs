@@ -2794,11 +2794,11 @@ mod tests {
         s.execute(
             "shape.insert",
             &json!({
-                "kind": "Rectangle",
-                "x1": 40.0,
-                "y1": 40.0,
-                "x2": 140.0,
-                "y2": 120.0
+                "kind": "rectangle",
+                "x0": 40.0,
+                "y0": 40.0,
+                "x1": 140.0,
+                "y1": 120.0
             }),
         )
         .unwrap();
@@ -4575,9 +4575,10 @@ mod tests {
         let start = Point::new(100.0, 200.0);
         let end = Point::new(260.0, 140.0);
         let chord = start.distance(end);
-        for pt in committed.iter() {
-            let cross =
-                ((pt.x - start.x) * (end.y - start.y) - (pt.y - start.y) * (end.x - start.x)).abs();
+        for pt in committed {
+            let cross = ((pt.x - start.x) * (end.y - start.y)
+                - (pt.y - start.y) * (end.x - start.x))
+                .abs();
             assert!(
                 cross / chord < 0.5,
                 "adjusted straight line deviated into a bend at ({}, {})",

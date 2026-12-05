@@ -128,15 +128,6 @@ enum ColorDockMode {
     LaserPointer,
 }
 
-impl ColorDockMode {
-    fn preset_pen_kind(&self) -> Option<PenKind> {
-        match self {
-            Self::Pen(kind) => Some(*kind),
-            _ => None,
-        }
-    }
-}
-
 /// Smooth reveal transition state shared by floating tool trays.
 #[derive(Clone, Debug)]
 pub(crate) struct TrayTransition<M> {
@@ -6548,67 +6539,6 @@ fn draw_color_dock_swapping_body(
     (preset_toggle_resp, preset_scroll_dragging)
 }
 
-fn draw_color_dock_preset_body(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    args: DockSwapBodyArgs<'_>,
-    t: &Tokens,
-) -> (Option<egui::Response>, bool) {
-    if args.ext_w > 0.05 && args.side_t > 0.001 && args.side_t < 0.999 {
-        return draw_color_dock_swapping_body(app, ui, args, t);
-    }
-
-    let settled_presets_on_left = args.side_t >= 0.5;
-    let mut preset_toggle_resp = None;
-    let mut preset_scroll_dragging = false;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let ext_args = DockPresetExtArgs {
-            pen_kind: args.pen_kind,
-            ext_w: args.ext_w,
-            full_ext_w: args.full_ext_w,
-            body_h: args.body_h,
-            expand_t: args.expand_t,
-            want_expanded: args.want_expanded,
-            presets_on_left: settled_presets_on_left,
-        };
-        let draw_color_col =
-            |app: &mut PaperCraftApp, ui: &mut egui::Ui| -> Option<egui::Response> {
-                ui.push_id("color_dock_palette_col", |ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(args.layout.color_inner_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Center),
-                        |ui| {
-                            ui.set_width(args.layout.color_inner_w);
-                            ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
-                            draw_palette_dock_controls(
-                                app,
-                                ui,
-                                args.layout,
-                                args.spec,
-                                Some(args.pen_kind),
-                                args.presets_pinned,
-                                t,
-                            )
-                        },
-                    )
-                    .inner
-                })
-                .inner
-            };
-        if args.ext_w > 0.05 && settled_presets_on_left {
-            preset_scroll_dragging = draw_color_dock_preset_extension(app, ui, ext_args, t);
-            preset_toggle_resp = draw_color_col(app, ui);
-        } else {
-            preset_toggle_resp = draw_color_col(app, ui);
-            if args.ext_w > 0.05 {
-                preset_scroll_dragging = draw_color_dock_preset_extension(app, ui, ext_args, t);
-            }
-        }
-    });
-    (preset_toggle_resp, preset_scroll_dragging)
-}
-
 struct DockPresetHoverArgs {
     dock_open: bool,
     dock_rect: egui::Rect,
@@ -6755,26 +6685,6 @@ fn color_dock_area_constrain_rect(
     }
 }
 
-fn color_dock_available_height(
-    toolbar_pos: ToolbarPosition,
-    active_tray: Option<egui::Rect>,
-    bounds: egui::Rect,
-    viewport: egui::Rect,
-) -> f32 {
-    match (toolbar_pos, active_tray) {
-        (ToolbarPosition::Bottom, Some(tray)) => (tray.top()
-            - COLOR_DOCK_TRAY_GAP
-            - bounds.top().max(viewport.top())
-            - COLOR_DOCK_OUTER_MARGIN)
-            .max(0.0),
-        (_, Some(tray)) => (bounds.bottom().min(viewport.bottom())
-            - COLOR_DOCK_OUTER_MARGIN
-            - (tray.bottom() + COLOR_DOCK_TRAY_GAP))
-            .max(0.0),
-        _ => (bounds.height() - COLOR_DOCK_OUTER_MARGIN * 2.0).max(0.0),
-    }
-}
-
 fn show_color_dock_in_rect(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -6801,7 +6711,10 @@ fn show_color_dock_in_rect(
     }
 
     let palette_spec = palette_dock_spec(app, &display_mode);
-    let preset_pen_kind = display_mode.preset_pen_kind();
+    let preset_pen_kind = match display_mode {
+        ColorDockMode::Pen(kind) => Some(kind),
+        _ => None,
+    };
     let (swatch_count, has_wildcard, has_palette_btn, has_shape_channels) = match &palette_spec {
         Some(spec) => (
             app.session.prefs.palette(spec.target).len(),
@@ -6824,7 +6737,18 @@ fn show_color_dock_in_rect(
     }
     let bounds = tray_workspace_bounds(viewport, header_rect, workspace_rect, toolbar_pos);
     let active_tray = top_tray_rect.filter(|r| rect_is_valid(*r));
-    let avail_h_with_tray = color_dock_available_height(toolbar_pos, active_tray, bounds, viewport);
+    let avail_h_with_tray = match (toolbar_pos, active_tray) {
+        (ToolbarPosition::Bottom, Some(tray)) => (tray.top()
+            - COLOR_DOCK_TRAY_GAP
+            - bounds.top().max(viewport.top())
+            - COLOR_DOCK_OUTER_MARGIN)
+            .max(0.0),
+        (_, Some(tray)) => (bounds.bottom().min(viewport.bottom())
+            - COLOR_DOCK_OUTER_MARGIN
+            - (tray.bottom() + COLOR_DOCK_TRAY_GAP))
+            .max(0.0),
+        _ => (bounds.height() - COLOR_DOCK_OUTER_MARGIN * 2.0).max(0.0),
+    };
     if avail_h_with_tray < 64.0 {
         app.view.color_dock.clear_ephemeral();
         return;
@@ -7067,26 +6991,83 @@ fn show_color_dock_in_rect(
                                 if let (Some(spec), Some(pen_kind)) =
                                     (palette_spec.as_ref(), preset_pen_kind)
                                 {
-                                    let (toggle_resp, scroll_dragging) =
-                                        draw_color_dock_preset_body(
-                                            app,
-                                            ui,
-                                            DockSwapBodyArgs {
-                                                layout: &layout,
-                                                spec,
+                                    if ext_w > 0.05 && side_t > 0.001 && side_t < 0.999 {
+                                        let (toggle_resp, scroll_dragging) =
+                                            draw_color_dock_swapping_body(
+                                                app,
+                                                ui,
+                                                DockSwapBodyArgs {
+                                                    layout: &layout,
+                                                    spec,
+                                                    pen_kind,
+                                                    presets_pinned,
+                                                    ext_w,
+                                                    full_ext_w,
+                                                    body_h,
+                                                    expand_t,
+                                                    side_t,
+                                                    want_expanded,
+                                                },
+                                                &t,
+                                            );
+                                        preset_toggle_resp = toggle_resp;
+                                        preset_scroll_dragging = scroll_dragging;
+                                    } else {
+                                        let settled_presets_on_left = side_t >= 0.5;
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                            let ext_args = DockPresetExtArgs {
                                                 pen_kind,
-                                                presets_pinned,
                                                 ext_w,
                                                 full_ext_w,
                                                 body_h,
                                                 expand_t,
-                                                side_t,
                                                 want_expanded,
-                                            },
-                                            &t,
-                                        );
-                                    preset_toggle_resp = toggle_resp;
-                                    preset_scroll_dragging = scroll_dragging;
+                                                presets_on_left: settled_presets_on_left,
+                                            };
+                                            let draw_color_col = |app: &mut PaperCraftApp,
+                                                                  ui: &mut egui::Ui|
+                                             -> Option<egui::Response> {
+                                                ui.push_id("color_dock_palette_col", |ui| {
+                                                    ui.allocate_ui_with_layout(
+                                                        Vec2::new(layout.color_inner_w, 0.0),
+                                                        egui::Layout::top_down(egui::Align::Center),
+                                                        |ui| {
+                                                            ui.set_width(layout.color_inner_w);
+                                                            ui.spacing_mut().item_spacing =
+                                                                Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                                                            draw_palette_dock_controls(
+                                                                app,
+                                                                ui,
+                                                                &layout,
+                                                                spec,
+                                                                Some(pen_kind),
+                                                                presets_pinned,
+                                                                &t,
+                                                            )
+                                                        },
+                                                    )
+                                                    .inner
+                                                })
+                                                .inner
+                                            };
+                                            if ext_w > 0.05 && settled_presets_on_left {
+                                                preset_scroll_dragging =
+                                                    draw_color_dock_preset_extension(
+                                                        app, ui, ext_args, &t,
+                                                    );
+                                                preset_toggle_resp = draw_color_col(app, ui);
+                                            } else {
+                                                preset_toggle_resp = draw_color_col(app, ui);
+                                                if ext_w > 0.05 {
+                                                    preset_scroll_dragging =
+                                                        draw_color_dock_preset_extension(
+                                                            app, ui, ext_args, &t,
+                                                        );
+                                                }
+                                            }
+                                        });
+                                    }
                                 } else if let Some(spec) = palette_spec.as_ref() {
                                     let _ = draw_palette_dock_controls(
                                         app, ui, &layout, spec, None, false, &t,
@@ -9275,8 +9256,8 @@ fn draw_element_section(
                         );
                         let galley =
                             p.layout_no_wrap(el.name.clone(), FontId::proportional(11.0), t.text);
-                        let x =
-                            (label_rect.center().x - galley.size().x * 0.5).max(label_rect.left());
+                        let x = (label_rect.center().x - galley.size().x * 0.5)
+                            .max(label_rect.left());
                         p.with_clip_rect(label_rect).galley(
                             egui::pos2(x, label_rect.center().y - galley.size().y * 0.5),
                             galley,

@@ -91,6 +91,15 @@ struct NibBasis {
 
 impl NibBasis {
     #[inline]
+    fn circular() -> Self {
+        Self {
+            axis: Vec2::new(1.0, 0.0),
+            ortho: Vec2::new(0.0, 1.0),
+            roundness: 1.0,
+        }
+    }
+
+    #[inline]
     fn from_node(node: &SpineNode) -> Self {
         let angle = if node.angle_rad.is_finite() {
             f64::from(node.angle_rad)
@@ -245,7 +254,7 @@ fn node_span_and_dr(a: CleanNode, b: CleanNode) -> (f64, f64) {
     }
 }
 
-fn clean_spine_nodes(nodes: &[SpineNode]) -> Vec<CleanNode> {
+fn clean_spine_nodes(nodes: &[SpineNode], uniform_width: bool) -> Vec<CleanNode> {
     let mut deduped: Vec<CleanNode> = Vec::with_capacity(nodes.len());
     for node in nodes {
         if !node.point.is_finite() {
@@ -273,6 +282,16 @@ fn clean_spine_nodes(nodes: &[SpineNode]) -> Vec<CleanNode> {
             continue;
         }
         deduped.push(clean);
+    }
+
+    // Flat-capped highlighter markers keep their broad edge perpendicular to each segment.
+    // Using an isotropic nib basis across multi-point spines prevents averaged corner tangents
+    // from tilting the chisel ellipse and tapering/pinching adjacent straight segments.
+    if uniform_width && deduped.len() >= 2 {
+        let circular = NibBasis::circular();
+        for node in &mut deduped {
+            node.basis = circular;
+        }
     }
 
     // Remove disks completely swallowed inside an adjacent neighbor's nib ellipse so every
@@ -639,7 +658,7 @@ pub fn build_stroke_contour(nodes: &[SpineNode]) -> Vec<Point> {
 
 /// Extracts a stroke contour, optionally cutting the two endpoints flat like a marker nib.
 pub fn build_stroke_contour_with_flat_caps(nodes: &[SpineNode], flat_caps: bool) -> Vec<Point> {
-    let cleaned = clean_spine_nodes(nodes);
+    let cleaned = clean_spine_nodes(nodes, flat_caps);
     if cleaned.is_empty() {
         return Vec::new();
     }
@@ -1253,7 +1272,8 @@ fn append_joint_bridging<S: RibbonSink>(
 }
 
 fn build_ribbon_with_sink<S: RibbonSink>(pen: &PenSettings, nodes: &[SpineNode], sink: &mut S) {
-    let cleaned = clean_spine_nodes(nodes);
+    let flat_caps = pen.kind == PenKind::Highlighter;
+    let cleaned = clean_spine_nodes(nodes, flat_caps);
     if cleaned.is_empty() {
         return;
     }
@@ -1268,7 +1288,6 @@ fn build_ribbon_with_sink<S: RibbonSink>(pen: &PenSettings, nodes: &[SpineNode],
         return;
     }
     let m = frames.len();
-    let flat_caps = pen.kind == PenKind::Highlighter;
     let has_feather = sink.has_feather();
 
     let first = &frames[0];
@@ -1568,6 +1587,47 @@ mod tests {
                 v.pos[1]
             );
         }
+    }
+
+    #[test]
+    fn highlighter_corner_ribbon_and_contour_keep_uniform_width_without_pinching() {
+        use crate::dynamics::evaluate_spine;
+        use papercraft_doc::StrokeSample;
+
+        let mut pen = PenSettings::highlighter();
+        pen.size = 24.0;
+        let half_w = f64::from(pen.size) * 0.5;
+        let l_shape = [
+            StrokeSample::from_xy_pressure(100.0, 300.0, 0.5),
+            StrokeSample::from_xy_pressure(400.0, 300.0, 0.5),
+            StrokeSample::from_xy_pressure(400.0, 100.0, 0.5),
+        ];
+        let nodes = evaluate_spine(&pen, &l_shape);
+        let mesh = build_stroke_ribbon(&pen, &nodes, 0.0);
+        // The inner 90 deg miter corner must land cleanly at (400 - half_w, 300 - half_w)
+        // rather than pinching inward and tapering both arms into trapezoids.
+        assert!(
+            mesh.vertices.iter().any(|v| {
+                (f64::from(v.pos[0]) - (400.0 - half_w)).abs() < 0.05
+                    && (f64::from(v.pos[1]) - (300.0 - half_w)).abs() < 0.05
+            }),
+            "expected clean full-width inner miter corner at ({}, {})",
+            400.0 - half_w,
+            300.0 - half_w
+        );
+        // Start cap stays flush at x == 100 and end cap stays flush at y == 100.
+        for v in &mesh.vertices {
+            assert!(f64::from(v.pos[0]) >= 100.0 - 0.05, "start cap bulged left");
+            assert!(f64::from(v.pos[1]) >= 100.0 - 0.05, "end cap bulged up");
+        }
+        // Vector contour with flat caps must also keep full half-width at the corner.
+        let contour = build_stroke_contour_with_flat_caps(&nodes, true);
+        assert!(
+            contour.iter().any(|p| {
+                (p.x - (400.0 - half_w)).abs() < 0.05 && (p.y - (300.0 - half_w)).abs() < 0.05
+            }),
+            "expected contour to keep full width at 90 deg highlighter corner"
+        );
     }
 
     #[test]

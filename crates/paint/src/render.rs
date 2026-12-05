@@ -152,7 +152,7 @@ pub fn render_stroke_to_surface(
     samples: &[StrokeSample],
 ) -> IRect {
     let dense = densify_linear(samples, 3.0);
-    let nodes = evaluate_spine(pen, &dense);
+    let mut nodes = evaluate_spine(pen, &dense);
     if nodes.is_empty() {
         return IRect::EMPTY;
     }
@@ -191,6 +191,11 @@ pub fn render_stroke_to_surface(
     let mut color_buf = vec![[0_u8; 3]; len];
 
     let flat_caps = pen.kind == PenKind::Highlighter && nodes.len() > 1;
+    if flat_caps {
+        for node in &mut nodes {
+            node.roundness = 1.0;
+        }
+    }
     let start_tangent = flat_caps.then(|| {
         Vec2::new(
             f64::from(nodes[0].direction_rad).cos(),
@@ -331,6 +336,26 @@ mod tests {
         let p_right = s.pixel_u8(120, 40);
         assert_eq!(p_left, p_right);
         assert!(p_left[0] > 230 && p_left[1] > 220 && p_left[2] < 200);
+
+        // Straightened 90 deg highlighter corner must maintain full thickness up to the bend.
+        let mut corner_surface = Surface::new(160, 160, Color::WHITE);
+        let mut thick_hl = PenSettings::highlighter();
+        thick_hl.size = 24.0;
+        render_stroke_to_surface(
+            &mut corner_surface,
+            &thick_hl,
+            &[
+                StrokeSample::from_xy_pressure(20.0, 120.0, 0.5),
+                StrokeSample::from_xy_pressure(120.0, 120.0, 0.5),
+                StrokeSample::from_xy_pressure(120.0, 20.0, 0.5),
+            ],
+        );
+        // Full half-width is 12 px, so y = 110 (10 px above spine) right near the corner must be highlighted.
+        let near_corner_edge = corner_surface.pixel_u8(112, 110);
+        assert!(
+            near_corner_edge[2] < 220,
+            "expected full highlighter width near 90 deg corner, got {near_corner_edge:?}"
+        );
     }
 
     #[test]
