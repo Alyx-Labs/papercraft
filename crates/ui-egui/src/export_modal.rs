@@ -3,9 +3,9 @@
 use egui::{CornerRadius, Margin, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
 use serde_json::json;
 
-use crate::icons::{Icon, paint_icon, toggle_switch_row_enabled};
+use crate::icons::{Icon, paint_icon};
 use crate::inspector::{export_target_with_ext, title_to_default_filename};
-use crate::modal::{ActiveModal, primary_action_button, secondary_action_button};
+use crate::modal::{ActiveModal, secondary_action_button};
 use crate::motion::{hover_factor, lerp_color};
 use crate::theme::Tokens;
 use crate::{ExportPageScope, FileDialogKind, PaperCraftApp, PdfExportProgressView};
@@ -13,43 +13,73 @@ use crate::{ExportPageScope, FileDialogKind, PaperCraftApp, PdfExportProgressVie
 #[derive(Clone, Copy)]
 struct ExportFormatSpec {
     kind: FileDialogKind,
+    icon: Icon,
     label: &'static str,
     extension_tag: &'static str,
+    description: &'static str,
     tooltip: &'static str,
 }
 
 const EXPORT_FORMATS: [ExportFormatSpec; 5] = [
     ExportFormatSpec {
         kind: FileDialogKind::Pdf,
-        label: "PDF document",
+        icon: Icon::Paper,
+        label: "PDF Document",
         extension_tag: ".pdf",
-        tooltip: "Export all pages with ink, text, shapes, and images as a multi-page PDF.",
+        description: "Multi-page vector",
+        tooltip: "Export selected pages with ink, text, shapes, and images as a multi-page PDF.",
     },
     ExportFormatSpec {
         kind: FileDialogKind::Png,
-        label: "PNG image",
+        icon: Icon::Image,
+        label: "PNG Image",
         extension_tag: ".png",
-        tooltip: "Export the active page as a high-resolution PNG image.",
+        description: "High-res raster",
+        tooltip: "Export selected pages as high-resolution PNG images.",
     },
     ExportFormatSpec {
         kind: FileDialogKind::Svg,
-        label: "SVG vector",
+        icon: Icon::Stabilizer,
+        label: "SVG Vector",
         extension_tag: ".svg",
-        tooltip: "Export the active page as scalable vector artwork.",
+        description: "Editable strokes",
+        tooltip: "Export selected pages as scalable vector artwork.",
     },
     ExportFormatSpec {
         kind: FileDialogKind::Pcraft,
-        label: "Notebook file",
+        icon: Icon::Notebook,
+        label: "Notebook File",
         extension_tag: ".pcraft",
-        tooltip: "Save a portable PaperCraft notebook archive.",
+        description: "Full notebook",
+        tooltip: "Save the complete notebook as a portable PaperCraft archive.",
     },
     ExportFormatSpec {
         kind: FileDialogKind::Package,
-        label: "Complete package",
+        icon: Icon::Package,
+        label: "Complete Backup",
         extension_tag: ".pcraftpkg",
+        description: "All saves & books",
         tooltip: "Export all active notebooks, trashed items, folders, templates, and studio preferences into one backup file.",
     },
 ];
+
+const fn supports_page_scope(kind: FileDialogKind) -> bool {
+    matches!(
+        kind,
+        FileDialogKind::Pdf | FileDialogKind::Png | FileDialogKind::Svg
+    )
+}
+
+const fn export_action_name(kind: FileDialogKind) -> &'static str {
+    match kind {
+        FileDialogKind::Pdf => "PDF",
+        FileDialogKind::Png => "PNG",
+        FileDialogKind::Svg => "SVG",
+        FileDialogKind::Pcraft => ".pcraft",
+        FileDialogKind::Package => "Package",
+        FileDialogKind::StickerPack => "Sticker Pack",
+    }
+}
 
 /// Opens the standard Export modal pre-scoped to the ordered 0-based `pages` selection.
 pub(crate) fn open_for_pages(app: &mut PaperCraftApp, pages: Vec<usize>) {
@@ -151,17 +181,14 @@ fn resolve_scope_for_kind(
     let annotated = app.session.annotated_page_indices();
     let annotated_count = annotated.len();
     match kind {
-        FileDialogKind::Package | FileDialogKind::StickerPack => ResolvedExportScope {
-            pages: None,
-            annotated_count,
-            error: None,
-        },
-        FileDialogKind::Png | FileDialogKind::Svg => ResolvedExportScope {
-            pages: sidebar_target.map(|v| v.to_vec()),
-            annotated_count,
-            error: None,
-        },
-        FileDialogKind::Pdf | FileDialogKind::Pcraft => {
+        FileDialogKind::Package | FileDialogKind::Pcraft | FileDialogKind::StickerPack => {
+            ResolvedExportScope {
+                pages: None,
+                annotated_count,
+                error: None,
+            }
+        }
+        FileDialogKind::Pdf | FileDialogKind::Png | FileDialogKind::Svg => {
             if page_count <= 1 {
                 return ResolvedExportScope {
                     pages: None,
@@ -171,7 +198,11 @@ fn resolve_scope_for_kind(
             }
             match app.view.export_page_scope {
                 ExportPageScope::AllPages => ResolvedExportScope {
-                    pages: None,
+                    pages: if matches!(kind, FileDialogKind::Png | FileDialogKind::Svg) {
+                        Some((0..page_count).collect())
+                    } else {
+                        None
+                    },
                     annotated_count,
                     error: None,
                 },
@@ -258,7 +289,6 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     }
 
     let page_count = app.session.doc.page_count().max(1);
-    let active_num = app.session.doc.active_page_index() + 1;
     let sidebar_target = app
         .view
         .export_target_pages
@@ -267,62 +297,28 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         .filter(|v| !v.is_empty());
 
     let mut chosen_format = None;
+    let active_format = app.view.export_format;
     ui.add_enabled_ui(!is_exporting, |ui| {
-        let annotated_count = app.session.annotated_page_indices().len();
-        egui::Frame::NONE
-            .fill(t.panel_bg)
-            .stroke(Stroke::new(1.0, t.border))
-            .corner_radius(10.0)
-            .inner_margin(Margin::same(6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 4.0;
-                for spec in EXPORT_FORMATS {
-                    let row_resolved = resolve_scope_for_kind(
-                        app,
-                        spec.kind,
-                        page_count,
-                        sidebar_target.as_deref(),
-                    );
-                    let scope = format_scope_label(
-                        spec.kind,
-                        page_count,
-                        active_num,
-                        app.view.export_page_scope,
-                        &row_resolved,
-                        annotated_count,
-                        app.view.export_separate_files,
-                    );
-                    let selected = app.view.export_format == spec.kind;
-                    if draw_format_radio_row(ui, spec, &scope, selected, t).clicked() {
-                        chosen_format = Some(spec.kind);
-                    }
-                }
-            });
+        draw_section_heading(ui, "Document & Image", "Share or print pages", t);
+        draw_document_format_grid(ui, active_format, &mut chosen_format, t);
 
-        ui.add_space(8.0);
-        if app.view.export_format == FileDialogKind::Package {
-            egui::Frame::NONE
-                .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(10.0)
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(
-                                "Complete Backup Package: exports all active notebooks, Trash items, folders, custom templates, and studio settings together.",
-                            )
-                            .size(11.0)
-                            .color(t.text_muted),
-                        )
-                        .wrap(),
-                    );
-                });
-        } else {
+        ui.add_space(16.0);
+        draw_section_heading(
+            ui,
+            "PaperCraft Archive",
+            "Preserves layers & ink history",
+            t,
+        );
+        draw_archive_format_grid(ui, active_format, &mut chosen_format, t);
+
+        ui.add_space(16.0);
+        let scope_enabled = supports_page_scope(active_format);
+        ui.add_enabled_ui(scope_enabled, |ui| {
+            if !scope_enabled {
+                ui.multiply_opacity(0.45);
+            }
             draw_page_scope_options(app, ui, page_count, sidebar_target.as_deref(), t);
-        }
+        });
     });
 
     if let Some(kind) = chosen_format {
@@ -341,7 +337,84 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     false
 }
 
-/// Renders the Export Notebook modal footer (`Cancel` and `Export`). Returns `true` when closed.
+fn draw_output_summary(ui: &mut egui::Ui, width: f32, summary: &str, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(120.0), 30.0), Sense::hover());
+    let icon_rect =
+        egui::Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), Vec2::splat(15.0));
+    paint_icon(ui.painter(), icon_rect, Icon::Paper, t.accent);
+
+    let mut job = egui::text::LayoutJob::single_section(
+        summary.to_string(),
+        egui::TextFormat {
+            font_id: egui::FontId::monospace(11.0),
+            color: t.text_muted,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = (width - 26.0).max(72.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        pos2(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        t.text_muted,
+    );
+}
+
+fn export_primary_action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    t: &Tokens,
+) -> egui::Response {
+    let text_color = if enabled { t.on_accent } else { t.text_muted };
+    let galley = egui::WidgetText::from(RichText::new(label).size(12.0).strong().color(text_color))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        );
+    let width = galley.size().x + 15.0 + 7.0 + 28.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+
+    let hover_t = hover_factor(ui.ctx(), resp.id.with("hover"), enabled && resp.hovered());
+    let fill = if enabled {
+        lerp_color(t.accent, t.accent_hover, hover_t)
+    } else {
+        t.border
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+    let icon_rect = egui::Rect::from_center_size(
+        pos2(rect.left() + 14.0 + 7.5, rect.center().y),
+        Vec2::splat(15.0),
+    );
+    paint_icon(ui.painter(), icon_rect, Icon::Download, text_color);
+    ui.painter().galley(
+        pos2(
+            icon_rect.right() + 7.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_color,
+    );
+
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Renders the dynamic output summary and Export Notebook footer actions.
 pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let is_exporting = app.is_pdf_export_active();
     let cancelling = app
@@ -350,19 +423,32 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         .as_ref()
         .is_some_and(|p| p.cancelling);
 
+    let kind = app.view.export_format;
     let page_count = app.session.doc.page_count().max(1);
+    let active_num = app.session.doc.active_page_index() + 1;
     let sidebar_target = app
         .view
         .export_target_pages
         .as_deref()
         .map(|raw| sanitize_export_pages(raw, page_count))
         .filter(|v| !v.is_empty());
-    let resolved = resolve_scope_for_kind(
-        app,
-        app.view.export_format,
+    let resolved = resolve_scope_for_kind(app, kind, page_count, sidebar_target.as_deref());
+    let scope_label = format_scope_label(
+        kind,
         page_count,
-        sidebar_target.as_deref(),
+        active_num,
+        app.view.export_page_scope,
+        &resolved,
+        resolved.annotated_count,
+        app.view.export_separate_files,
     );
+    let default_name = if kind == FileDialogKind::Package {
+        "PaperCraft_Complete_Package.pcraftpkg".to_string()
+    } else {
+        title_to_default_filename(&app.session.doc.title, kind.extension())
+    };
+    let summary = format!("{default_name} · {scope_label}");
+    let cta_label = format!("Export {}", export_action_name(kind));
     let can_export = !is_exporting && resolved.error.is_none();
 
     let enter_pressed = can_export
@@ -371,10 +457,19 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     let mut should_close = false;
     let mut export_requested = enter_pressed;
 
+    let narrow = ui.available_width() < 500.0;
+    if narrow {
+        draw_output_summary(ui, ui.available_width(), &summary, t);
+        ui.add_space(8.0);
+    }
     ui.horizontal(|ui| {
+        if !narrow {
+            let summary_width = (ui.available_width() - 218.0).max(140.0);
+            draw_output_summary(ui, summary_width, &summary, t);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if primary_action_button(ui, "Export", can_export, t).clicked() && can_export {
+            if export_primary_action_button(ui, &cta_label, can_export, t).clicked() && can_export {
                 export_requested = true;
             }
             if secondary_action_button(ui, "Cancel", !cancelling, t).clicked() {
@@ -388,7 +483,7 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     });
 
     if !should_close && export_requested && can_export {
-        if trigger_export_or_save(app, app.view.export_format, ui.ctx()) {
+        if trigger_export_or_save(app, kind, ui.ctx()) {
             should_close = true;
         } else {
             ui.ctx().request_repaint();
@@ -614,16 +709,19 @@ fn trigger_export_or_save(
     }
     let target_pages = resolved.pages.filter(|v| !v.is_empty());
 
-    let separate_pages: Option<Vec<usize>> = if app.view.export_separate_files {
+    let separate_pages: Option<Vec<usize>> = if !supports_page_scope(kind) {
+        None
+    } else if matches!(kind, FileDialogKind::Png | FileDialogKind::Svg)
+        && target_pages.as_ref().is_some_and(|p| p.len() > 1)
+    {
+        // Raster and single-page vector formats cannot combine pages into one output file.
+        target_pages.clone()
+    } else if app.view.export_separate_files {
         Some(
             target_pages
                 .clone()
                 .unwrap_or_else(|| (0..page_count).collect()),
         )
-    } else if matches!(kind, FileDialogKind::Png | FileDialogKind::Svg)
-        && target_pages.as_ref().is_some_and(|p| p.len() > 1)
-    {
-        target_pages.clone()
     } else {
         None
     };
@@ -774,18 +872,13 @@ fn format_scope_label(
     annotated_count: usize,
     separate_files: bool,
 ) -> String {
-    if kind == FileDialogKind::Package {
-        return "All saves & notebooks".to_string();
+    match kind {
+        FileDialogKind::Package => return "All saves & notebooks".to_string(),
+        FileDialogKind::Pcraft => return "Full notebook".to_string(),
+        FileDialogKind::StickerPack => return "Sticker pack".to_string(),
+        FileDialogKind::Pdf | FileDialogKind::Png | FileDialogKind::Svg => {}
     }
-    if matches!(kind, FileDialogKind::Png | FileDialogKind::Svg) {
-        if let Some(pages) = resolved.pages.as_deref() {
-            if pages.len() == 1 {
-                return format!("Page {}", pages[0] + 1);
-            }
-            return format!("{} separate files", pages.len());
-        }
-        return format!("Page {active_num}");
-    }
+    let image_format = matches!(kind, FileDialogKind::Png | FileDialogKind::Svg);
 
     if page_count > 1 {
         match page_scope {
@@ -794,7 +887,7 @@ fn format_scope_label(
                     if pages.len() == 1 {
                         return format!("Page {}", pages[0] + 1);
                     }
-                    if separate_files {
+                    if separate_files || image_format {
                         return format!("{} separate files", pages.len());
                     }
                     return format!("{} selected pages", pages.len());
@@ -805,7 +898,7 @@ fn format_scope_label(
                 if annotated_count == 0 {
                     return "No annotated pages".to_string();
                 }
-                if separate_files && annotated_count > 1 {
+                if (separate_files || image_format) && annotated_count > 1 {
                     return format!("{annotated_count} separate files");
                 }
                 return if annotated_count == 1 {
@@ -819,12 +912,15 @@ fn format_scope_label(
                     if pages.len() == 1 {
                         return format!("Page {}", pages[0] + 1);
                     }
-                    if separate_files {
+                    if separate_files || image_format {
                         return format!("{} separate files", pages.len());
                     }
                     return format!("{} pages in range", pages.len());
                 }
                 return "Invalid range".to_string();
+            }
+            ExportPageScope::AllPages if image_format => {
+                return format!("{page_count} separate files");
             }
             ExportPageScope::AllPages => {}
         }
@@ -833,18 +929,14 @@ fn format_scope_label(
     if separate_files && page_count > 1 {
         return format!("{page_count} separate files");
     }
-    match kind {
-        FileDialogKind::Pdf => {
-            if page_count == 1 {
-                "1 page".to_string()
-            } else {
-                format!("All {page_count} pages")
-            }
+    if kind == FileDialogKind::Pdf {
+        if page_count == 1 {
+            "1 page".to_string()
+        } else {
+            format!("All {page_count} pages")
         }
-        FileDialogKind::Png | FileDialogKind::Svg => format!("Page {active_num}"),
-        FileDialogKind::Pcraft => "Full notebook".to_string(),
-        FileDialogKind::Package => "All saves & notebooks".to_string(),
-        FileDialogKind::StickerPack => "Sticker pack".to_string(),
+    } else {
+        format!("Page {active_num}")
     }
 }
 
@@ -855,24 +947,22 @@ fn draw_scope_pill(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let fill = if selected { t.accent_soft } else { t.field_bg };
     let text_color = if !enabled {
         t.text_muted.gamma_multiply(0.55)
     } else if selected {
         t.accent
     } else {
-        t.text
+        t.text_muted
     };
-    let stroke = if selected {
-        Stroke::new(1.2, t.accent)
-    } else {
-        Stroke::new(1.0, t.border)
-    };
-    let btn = egui::Button::new(RichText::new(label).size(11.5).color(text_color))
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(6))
-        .min_size(Vec2::new(0.0, 28.0));
+    let btn = egui::Button::new(RichText::new(label).size(11.0).color(text_color))
+        .fill(if selected {
+            t.accent_soft
+        } else {
+            egui::Color32::TRANSPARENT
+        })
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(5))
+        .min_size(Vec2::new(0.0, 24.0));
     ui.add_enabled(enabled, btn).on_hover_cursor(if enabled {
         egui::CursorIcon::PointingHand
     } else {
@@ -880,80 +970,114 @@ fn draw_scope_pill(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_page_scope_pills(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
+    page_count: usize,
+    active_num: usize,
     annotated_count: usize,
     sidebar_target: Option<&[usize]>,
     t: &Tokens,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-        if draw_scope_pill(
-            ui,
-            "All pages",
-            app.view.export_page_scope == ExportPageScope::AllPages,
-            true,
-            t,
-        )
-        .clicked()
-        {
-            app.view.export_page_scope = ExportPageScope::AllPages;
-            app.view.export_feedback = None;
-        }
-        if draw_scope_pill(
-            ui,
-            "Current page",
-            app.view.export_page_scope == ExportPageScope::CurrentPage,
-            true,
-            t,
-        )
-        .clicked()
-        {
-            app.view.export_page_scope = ExportPageScope::CurrentPage;
-            app.view.export_feedback = None;
-        }
-        let ann_label = format!("Annotated ({annotated_count})");
-        let ann_resp = draw_scope_pill(
-            ui,
-            &ann_label,
-            app.view.export_page_scope == ExportPageScope::AnnotatedOnly,
-            annotated_count > 0,
-            t,
-        )
-        .on_disabled_hover_text("No pages have annotations yet.");
-        if ann_resp.clicked() && annotated_count > 0 {
-            app.view.export_page_scope = ExportPageScope::AnnotatedOnly;
-            app.view.export_feedback = None;
-        }
-        if draw_scope_pill(
-            ui,
-            "Range",
-            app.view.export_page_scope == ExportPageScope::PageRange,
-            true,
-            t,
-        )
-        .clicked()
-        {
-            app.view.export_page_scope = ExportPageScope::PageRange;
-            app.view.export_feedback = None;
-        }
-        if let Some(pages) = sidebar_target {
-            let sel_label = format!("Selected ({})", pages.len());
-            if draw_scope_pill(
-                ui,
-                &sel_label,
-                app.view.export_page_scope == ExportPageScope::SidebarSelection,
-                true,
-                t,
-            )
-            .clicked()
-            {
-                app.view.export_page_scope = ExportPageScope::SidebarSelection;
-                app.view.export_feedback = None;
-            }
-        }
-    });
+    egui::Frame::NONE
+        .fill(t.field_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(7.0)
+        .inner_margin(Margin::same(4))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                let all_label = format!("All ({page_count})");
+                if draw_scope_pill(
+                    ui,
+                    &all_label,
+                    app.view.export_page_scope == ExportPageScope::AllPages,
+                    true,
+                    t,
+                )
+                .clicked()
+                {
+                    app.view.export_page_scope = ExportPageScope::AllPages;
+                    app.view.export_feedback = None;
+                }
+                let current_label = format!("Current ({active_num})");
+                if draw_scope_pill(
+                    ui,
+                    &current_label,
+                    app.view.export_page_scope == ExportPageScope::CurrentPage,
+                    true,
+                    t,
+                )
+                .clicked()
+                {
+                    app.view.export_page_scope = ExportPageScope::CurrentPage;
+                    app.view.export_feedback = None;
+                }
+                let ann_label = format!("Annotated ({annotated_count})");
+                let ann_resp = draw_scope_pill(
+                    ui,
+                    &ann_label,
+                    app.view.export_page_scope == ExportPageScope::AnnotatedOnly,
+                    annotated_count > 0,
+                    t,
+                )
+                .on_disabled_hover_text("No pages have annotations yet.");
+                if ann_resp.clicked() && annotated_count > 0 {
+                    app.view.export_page_scope = ExportPageScope::AnnotatedOnly;
+                    app.view.export_feedback = None;
+                }
+                if draw_scope_pill(
+                    ui,
+                    "Range",
+                    app.view.export_page_scope == ExportPageScope::PageRange,
+                    true,
+                    t,
+                )
+                .clicked()
+                {
+                    app.view.export_page_scope = ExportPageScope::PageRange;
+                    app.view.export_feedback = None;
+                }
+                if let Some(pages) = sidebar_target {
+                    let sel_label = format!("Selected ({})", pages.len());
+                    if draw_scope_pill(
+                        ui,
+                        &sel_label,
+                        app.view.export_page_scope == ExportPageScope::SidebarSelection,
+                        true,
+                        t,
+                    )
+                    .clicked()
+                    {
+                        app.view.export_page_scope = ExportPageScope::SidebarSelection;
+                        app.view.export_feedback = None;
+                    }
+                }
+            });
+        });
+}
+
+fn draw_options_divider(ui: &mut egui::Ui, t: &Tokens) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+    ui.painter()
+        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.border));
+}
+
+fn draw_page_range_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32) {
+    let edit = egui::TextEdit::singleline(&mut app.view.export_page_range_draft)
+        .font(egui::TextStyle::Monospace)
+        .hint_text("e.g. 1-3, 5")
+        .desired_width(width.max(120.0));
+    let edit_resp = ui.add(edit);
+    crate::record_text_edit_snapshot(
+        ui.ctx(),
+        &edit_resp,
+        &app.view.export_page_range_draft,
+        false,
+        false,
+    );
 }
 
 fn draw_page_scope_options(
@@ -963,69 +1087,85 @@ fn draw_page_scope_options(
     sidebar_target: Option<&[usize]>,
     t: &Tokens,
 ) {
-    let resolved = resolve_scope_for_kind(app, app.view.export_format, page_count, sidebar_target);
+    let kind = app.view.export_format;
+    let scope_supported = supports_page_scope(kind);
+    let active_num = app.session.doc.active_page_index() + 1;
+    let resolved = resolve_scope_for_kind(app, kind, page_count, sidebar_target);
     let split_count = resolved.pages.as_deref().map_or(page_count, <[usize]>::len);
     let can_split = split_count > 1;
-    let force_separate_image = matches!(
-        app.view.export_format,
-        FileDialogKind::Png | FileDialogKind::Svg
-    ) && can_split
-        && sidebar_target.is_some();
+    let force_separate_image =
+        matches!(kind, FileDialogKind::Png | FileDialogKind::Svg) && can_split;
 
     egui::Frame::NONE
         .fill(t.panel_bg)
         .stroke(Stroke::new(1.0, t.border))
         .corner_radius(10.0)
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().item_spacing.y = 7.0;
 
-            if matches!(
-                app.view.export_format,
-                FileDialogKind::Pdf | FileDialogKind::Pcraft
-            ) && page_count > 1
-            {
-                draw_page_scope_pills(app, ui, resolved.annotated_count, sidebar_target, t);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 6.0);
+                ui.label(
+                    RichText::new("Page Selection")
+                        .size(11.5)
+                        .strong()
+                        .color(t.text_muted),
+                );
+                draw_page_scope_pills(
+                    app,
+                    ui,
+                    page_count,
+                    active_num,
+                    resolved.annotated_count,
+                    sidebar_target,
+                    t,
+                );
+            });
 
-                if app.view.export_page_scope == ExportPageScope::PageRange {
+            if scope_supported && app.view.export_page_scope == ExportPageScope::PageRange {
+                ui.add_space(3.0);
+                draw_options_divider(ui, t);
+                ui.add_space(3.0);
+                if ui.available_width() >= 390.0 {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Pages:").size(12.0).color(t.text));
-                        let edit = egui::TextEdit::singleline(&mut app.view.export_page_range_draft)
-                            .hint_text("Enter page numbers or ranges...")
-                            .desired_width((ui.available_width() - 8.0).max(120.0));
-                        let edit_resp = ui.add(edit);
-                        crate::record_text_edit_snapshot(
-                            ui.ctx(),
-                            &edit_resp,
-                            &app.view.export_page_range_draft,
-                            false,
-                            false,
+                        ui.label(
+                            RichText::new("Page numbers or ranges")
+                                .size(11.0)
+                                .color(t.text_muted),
                         );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            draw_page_range_input(app, ui, 160.0)
+                        });
                     });
-                    if let Some(ref err) = resolved.error {
-                        ui.add(
-                            egui::Label::new(RichText::new(err).size(11.0).color(t.danger_fg))
-                                .wrap(),
-                        );
-                    } else if let Some(ref pages) = resolved.pages {
-                        let msg = if pages.len() == 1 {
-                            format!("1 page selected (Page {}).", pages[0] + 1)
-                        } else {
-                            format!("{} pages selected (out of {page_count}).", pages.len())
-                        };
-                        ui.add(
-                            egui::Label::new(RichText::new(msg).size(11.0).color(t.text_muted))
-                                .wrap(),
-                        );
-                    }
+                } else {
+                    ui.label(
+                        RichText::new("Page numbers or ranges")
+                            .size(11.0)
+                            .color(t.text_muted),
+                    );
+                    draw_page_range_input(app, ui, ui.available_width());
+                }
+                if let Some(ref err) = resolved.error {
+                    ui.add(
+                        egui::Label::new(RichText::new(err).size(11.0).color(t.danger_fg)).wrap(),
+                    );
+                } else if let Some(ref pages) = resolved.pages {
+                    let msg = if pages.len() == 1 {
+                        format!("1 page selected (Page {}).", pages[0] + 1)
+                    } else {
+                        format!("{} pages selected (out of {page_count}).", pages.len())
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(msg).size(11.0).color(t.text_muted)).wrap(),
+                    );
                 }
             }
 
-            let show_sidebar_order = matches!(
-                app.view.export_format,
-                FileDialogKind::Png | FileDialogKind::Svg
-            ) || app.view.export_page_scope == ExportPageScope::SidebarSelection;
+            let show_sidebar_order = scope_supported
+                && (matches!(kind, FileDialogKind::Png | FileDialogKind::Svg)
+                    || app.view.export_page_scope == ExportPageScope::SidebarSelection);
             if show_sidebar_order && let Some(pages) = sidebar_target {
                 let summary = if pages.len() == 1 {
                     format!("Selected page: Page {}", pages[0] + 1)
@@ -1038,38 +1178,94 @@ fn draw_page_scope_options(
                     format!("Selection order ({}): {order}", pages.len())
                 };
                 ui.add(
-                    egui::Label::new(RichText::new(summary).size(11.5).strong().color(t.accent))
+                    egui::Label::new(RichText::new(summary).size(11.0).strong().color(t.accent))
                         .wrap(),
                 );
             }
+
+            ui.add_space(3.0);
+            draw_options_divider(ui, t);
+            ui.add_space(3.0);
 
             let mut checked = if force_separate_image {
                 true
             } else {
                 app.view.export_separate_files
             };
-            let can_toggle_separate = can_split && !force_separate_image;
-            let switch_resp = toggle_switch_row_enabled(
-                ui,
-                "export_separate_files_switch",
-                "Export pages as separate files",
-                "Export each page as its own numbered file or combine them together in selection order",
-                &mut checked,
-                can_toggle_separate,
-                t,
-            );
-            if can_toggle_separate && switch_resp.changed() {
-                app.view.export_separate_files = checked;
-            }
-
-            let hint = if !can_split {
+            let can_toggle_separate = scope_supported && can_split && !force_separate_image;
+            let interactive = can_toggle_separate && ui.is_enabled();
+            let hint = if !scope_supported {
+                "Page selection is available for PDF, PNG, and SVG exports."
+            } else if force_separate_image {
+                "Image formats save each selected page as its own numbered file."
+            } else if !can_split {
                 "Exports the selected single page."
             } else if checked {
-                "Generate one numbered file per page preserving selection order."
+                "Saves each selected page as an individual numbered file."
             } else {
-                "Combine exported pages into a single file preserving selection order."
+                "Combines selected pages into a single file in selection order."
             };
-            ui.add(egui::Label::new(RichText::new(hint).size(11.0).color(t.text_muted)).wrap());
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let text_width = (ui.available_width() - 48.0).max(100.0);
+                let label_resp = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(text_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            let title_resp = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new("Export pages as separate files")
+                                            .size(11.5)
+                                            .color(t.text),
+                                    )
+                                    .wrap()
+                                    .sense(if interactive {
+                                        Sense::click()
+                                    } else {
+                                        Sense::hover()
+                                    }),
+                                )
+                                .on_hover_text(
+                                    "Export each page separately or combine pages in selection order",
+                                );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(hint).size(10.5).color(t.text_muted),
+                                )
+                                .wrap(),
+                            );
+                            title_resp
+                        },
+                    )
+                    .inner;
+                let label_resp = label_resp.on_hover_cursor(if interactive {
+                    egui::CursorIcon::PointingHand
+                } else {
+                    egui::CursorIcon::Default
+                });
+                let label_clicked = interactive && label_resp.clicked();
+                if label_clicked {
+                    checked = !checked;
+                }
+
+                ui.add_space(12.0);
+                let switch_resp = crate::icons::toggle_switch(
+                    ui,
+                    "export_separate_files_switch",
+                    &mut checked,
+                    can_toggle_separate,
+                    t,
+                )
+                .on_hover_text("Export each page separately or combine pages in selection order");
+                if can_toggle_separate && (label_clicked || switch_resp.changed()) {
+                    app.view.export_separate_files = checked;
+                    app.view.export_feedback = None;
+                }
+            });
         });
 }
 
@@ -1128,120 +1324,269 @@ fn draw_pdf_export_progress_card(ui: &mut egui::Ui, progress: &PdfExportProgress
         });
 }
 
-fn draw_format_radio_row(
+fn draw_section_heading(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Tokens) {
+    if ui.available_width() >= 440.0 {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(13.0).strong().color(t.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(subtitle).size(11.0).color(t.text_muted));
+            });
+        });
+    } else {
+        ui.label(RichText::new(title).size(13.0).strong().color(t.text));
+        ui.add(egui::Label::new(RichText::new(subtitle).size(11.0).color(t.text_muted)).wrap());
+    }
+    ui.add_space(8.0);
+}
+
+fn paint_format_card_base(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    resp: &egui::Response,
+    selected: bool,
+    t: &Tokens,
+) {
+    let hover_t = hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
+    let selected_t = hover_factor(ui.ctx(), resp.id.with("sel"), selected);
+    let idle_fill = lerp_color(t.panel_bg, t.toolbar_bg, hover_t * 0.7);
+    let fill = lerp_color(idle_fill, t.toolbar_bg, selected_t);
+    let border = lerp_color(t.border, t.accent, selected_t);
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(9),
+        fill,
+        Stroke::new(1.0 + selected_t * 0.5, border),
+        StrokeKind::Inside,
+    );
+}
+
+fn extension_badge_metrics(
+    ui: &egui::Ui,
+    spec: ExportFormatSpec,
+    selected: bool,
+    t: &Tokens,
+) -> (std::sync::Arc<egui::Galley>, Vec2, egui::Color32) {
+    let color = if selected { t.accent } else { t.text_muted };
+    let galley = ui.painter().layout_no_wrap(
+        spec.extension_tag.to_string(),
+        egui::FontId::monospace(10.5),
+        color,
+    );
+    (
+        galley.clone(),
+        Vec2::new(galley.size().x + 12.0, galley.size().y + 6.0),
+        color,
+    )
+}
+
+fn paint_extension_badge(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    galley: std::sync::Arc<egui::Galley>,
+    color: egui::Color32,
+    selected: bool,
+    t: &Tokens,
+) {
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(5),
+        if selected { t.accent_soft } else { t.field_bg },
+    );
+    ui.painter().galley(
+        pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+}
+
+fn draw_document_format_card(
     ui: &mut egui::Ui,
     spec: ExportFormatSpec,
-    scope: &str,
+    width: f32,
+    height: f32,
     selected: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let width = ui.available_width().max(160.0);
-    let compact_two_line = width < 340.0;
-    let row_h = if compact_two_line { 50.0_f32 } else { 44.0_f32 };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), spec.label));
     if ui.is_rect_visible(rect) {
-        let ctx = ui.ctx();
-        let hover_t = hover_factor(ctx, resp.id.with("hov"), resp.hovered() && !selected);
-        let sel_t = hover_factor(ctx, resp.id.with("sel"), selected);
-        let idle_fill = lerp_color(t.panel_bg, t.toolbar_bg, hover_t);
-        let fill = lerp_color(idle_fill, t.accent_soft, sel_t);
-        let stroke = if sel_t > 0.01 {
-            Stroke::new(1.0, t.accent.gamma_multiply(0.55 * sel_t))
-        } else {
-            Stroke::NONE
-        };
-        let p = ui.painter();
-        p.rect(
-            rect,
-            CornerRadius::same(7),
-            fill,
-            stroke,
-            StrokeKind::Inside,
+        paint_format_card_base(ui, rect, &resp, selected, t);
+        let accent = if selected { t.accent } else { t.text_muted };
+        let icon_rect = egui::Rect::from_min_size(
+            pos2(rect.left() + 14.0, rect.top() + 14.0),
+            Vec2::splat(23.0),
         );
+        paint_icon(ui.painter(), icon_rect, spec.icon, accent);
 
-        let radio_center = pos2(rect.left() + 20.0, rect.center().y);
-        let outer_r = 7.5_f32;
-        if selected {
-            p.circle(
-                radio_center,
-                outer_r,
-                t.field_bg,
-                Stroke::new(1.8, t.accent),
-            );
-            p.circle_filled(radio_center, 3.8, t.accent);
-        } else {
-            let ring_c = lerp_color(t.text_muted.gamma_multiply(0.55), t.text_muted, hover_t);
-            p.circle(radio_center, outer_r, t.field_bg, Stroke::new(1.4, ring_c));
-        }
-
-        let label_x = radio_center.x + outer_r + 12.0;
-        let label_galley = p.layout_no_wrap(
-            spec.label.to_string(),
-            egui::FontId::proportional(13.0),
-            t.text,
+        let (ext_galley, badge_size, ext_color) = extension_badge_metrics(ui, spec, selected, t);
+        let badge_rect = egui::Rect::from_min_size(
+            pos2(rect.right() - 12.0 - badge_size.x, rect.top() + 13.0),
+            badge_size,
         );
-        let ext_galley = p.layout_no_wrap(
-            spec.extension_tag.to_string(),
-            egui::FontId::monospace(11.5),
+        paint_extension_badge(ui, badge_rect, ext_galley, ext_color, selected, t);
+
+        let text_width = (rect.width() - 28.0).max(48.0);
+        let title =
+            crate::library_folders::truncated_galley(ui, spec.label, 12.5, t.text, text_width);
+        let description = crate::library_folders::truncated_galley(
+            ui,
+            spec.description,
+            10.5,
+            t.text_muted,
+            text_width,
+        );
+        ui.painter()
+            .galley(pos2(rect.left() + 14.0, rect.top() + 54.0), title, t.text);
+        ui.painter().galley(
+            pos2(rect.left() + 14.0, rect.top() + 76.0),
+            description,
             t.text_muted,
         );
-        let ext_x = label_x + label_galley.size().x + 8.0;
-
-        if compact_two_line {
-            let line1_y = rect.top() + 8.0;
-            let scope_max_w = (rect.right() - 12.0 - label_x).max(40.0);
-            let scope_galley = crate::library_folders::truncated_galley(
-                ui,
-                scope,
-                11.5,
-                t.text_muted,
-                scope_max_w,
-            );
-            let p = ui.painter();
-            p.galley(pos2(label_x, line1_y), label_galley.clone(), t.text);
-            if ext_x + ext_galley.size().x <= rect.right() - 10.0 {
-                p.galley(
-                    pos2(
-                        ext_x,
-                        line1_y + (label_galley.size().y - ext_galley.size().y) * 0.5 + 0.5,
-                    ),
-                    ext_galley,
-                    t.text_muted,
-                );
-            }
-            let line2_y = line1_y + label_galley.size().y + 3.0;
-            p.galley(pos2(label_x, line2_y), scope_galley, t.text_muted);
-        } else {
-            let scope_min_x = ext_x + ext_galley.size().x + 8.0;
-            let scope_max_w = (rect.right() - 14.0 - scope_min_x).max(40.0);
-            let scope_galley = crate::library_folders::truncated_galley(
-                ui,
-                scope,
-                11.5,
-                t.text_muted,
-                scope_max_w,
-            );
-            let scope_x = (rect.right() - 14.0 - scope_galley.size().x).max(scope_min_x);
-            let p = ui.painter();
-            p.galley(
-                pos2(label_x, rect.center().y - label_galley.size().y * 0.5),
-                label_galley,
-                t.text,
-            );
-            p.galley(
-                pos2(ext_x, rect.center().y - ext_galley.size().y * 0.5 + 0.5),
-                ext_galley,
-                t.text_muted,
-            );
-            p.galley(
-                pos2(scope_x, rect.center().y - scope_galley.size().y * 0.5),
-                scope_galley,
-                t.text_muted,
-            );
-        }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(spec.tooltip)
+}
+
+fn draw_archive_format_card(
+    ui: &mut egui::Ui,
+    spec: ExportFormatSpec,
+    width: f32,
+    selected: bool,
+    t: &Tokens,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 72.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), spec.label));
+    if ui.is_rect_visible(rect) {
+        paint_format_card_base(ui, rect, &resp, selected, t);
+        let accent = if selected { t.accent } else { t.text_muted };
+        let icon_rect = egui::Rect::from_center_size(
+            pos2(rect.left() + 26.0, rect.center().y),
+            Vec2::splat(23.0),
+        );
+        paint_icon(ui.painter(), icon_rect, spec.icon, accent);
+
+        let (ext_galley, badge_size, ext_color) = extension_badge_metrics(ui, spec, selected, t);
+        let badge_rect = egui::Rect::from_min_size(
+            pos2(
+                rect.right() - 12.0 - badge_size.x,
+                rect.center().y - badge_size.y * 0.5,
+            ),
+            badge_size,
+        );
+        let text_x = rect.left() + 48.0;
+        let badge_text_width = badge_rect.left() - text_x - 10.0;
+        let show_badge = badge_text_width >= 40.0;
+        if show_badge {
+            paint_extension_badge(ui, badge_rect, ext_galley, ext_color, selected, t);
+        }
+        let text_width = if show_badge {
+            badge_text_width
+        } else {
+            rect.right() - 12.0 - text_x
+        }
+        .max(24.0);
+        let title =
+            crate::library_folders::truncated_galley(ui, spec.label, 12.5, t.text, text_width);
+        let description = crate::library_folders::truncated_galley(
+            ui,
+            spec.description,
+            10.5,
+            t.text_muted,
+            text_width,
+        );
+        ui.painter()
+            .galley(pos2(text_x, rect.top() + 14.0), title, t.text);
+        ui.painter()
+            .galley(pos2(text_x, rect.top() + 38.0), description, t.text_muted);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(spec.tooltip)
+}
+
+fn draw_document_format_grid(
+    ui: &mut egui::Ui,
+    active_format: FileDialogKind,
+    chosen_format: &mut Option<FileDialogKind>,
+    t: &Tokens,
+) {
+    let width = ui.available_width();
+    if width >= 480.0 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let card_width = ((width - 24.0) / 3.0).max(120.0);
+            for spec in EXPORT_FORMATS
+                .iter()
+                .copied()
+                .filter(|spec| supports_page_scope(spec.kind))
+            {
+                if draw_document_format_card(
+                    ui,
+                    spec,
+                    card_width,
+                    104.0,
+                    active_format == spec.kind,
+                    t,
+                )
+                .clicked()
+                {
+                    *chosen_format = Some(spec.kind);
+                }
+            }
+        });
+    } else {
+        for spec in EXPORT_FORMATS
+            .iter()
+            .copied()
+            .filter(|spec| supports_page_scope(spec.kind))
+        {
+            if draw_document_format_card(ui, spec, width, 96.0, active_format == spec.kind, t)
+                .clicked()
+            {
+                *chosen_format = Some(spec.kind);
+            }
+            ui.add_space(8.0);
+        }
+    }
+}
+
+fn draw_archive_format_grid(
+    ui: &mut egui::Ui,
+    active_format: FileDialogKind,
+    chosen_format: &mut Option<FileDialogKind>,
+    t: &Tokens,
+) {
+    let width = ui.available_width();
+    if width >= 440.0 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let card_width = ((width - 12.0) * 0.5).max(160.0);
+            for spec in EXPORT_FORMATS
+                .iter()
+                .copied()
+                .filter(|spec| !supports_page_scope(spec.kind))
+            {
+                if draw_archive_format_card(ui, spec, card_width, active_format == spec.kind, t)
+                    .clicked()
+                {
+                    *chosen_format = Some(spec.kind);
+                }
+            }
+        });
+    } else {
+        for spec in EXPORT_FORMATS
+            .iter()
+            .copied()
+            .filter(|spec| !supports_page_scope(spec.kind))
+        {
+            if draw_archive_format_card(ui, spec, width, active_format == spec.kind, t).clicked() {
+                *chosen_format = Some(spec.kind);
+            }
+            ui.add_space(8.0);
+        }
+    }
 }
 
 fn draw_feedback_banner(ui: &mut egui::Ui, is_error: bool, message: &str, t: &Tokens) {
@@ -1327,6 +1672,21 @@ mod tests {
         out
     }
 
+    fn export_cta_rect(shapes: &[egui::epaint::ClippedShape]) -> egui::Rect {
+        [
+            "Export PDF",
+            "Export PNG",
+            "Export SVG",
+            "Export .pcraft",
+            "Export Package",
+        ]
+        .iter()
+        .flat_map(|label| find_text_rects(shapes, label))
+        .map(|(rect, _)| rect)
+        .next()
+        .unwrap()
+    }
+
     fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
         vec![
             egui::Event::PointerMoved(pos),
@@ -1370,19 +1730,33 @@ mod tests {
 
             for label in [
                 "Export Notebook",
-                "PDF document",
+                "Quick Notes · 3 pages available",
+                "Document & Image",
+                "Share or print pages",
+                "PDF Document",
+                "Multi-page vector",
                 ".pdf",
-                "All 3 pages",
-                "PNG image",
+                "PNG Image",
+                "High-res raster",
                 ".png",
-                "Page 2",
-                "SVG vector",
+                "SVG Vector",
+                "Editable strokes",
                 ".svg",
-                "Notebook file",
+                "PaperCraft Archive",
+                "Notebook File",
                 ".pcraft",
                 "Full notebook",
+                "Complete Backup",
+                ".pcraftpkg",
+                "All saves & books",
+                "Page Selection",
+                "All (3)",
+                "Current (2)",
+                "Annotated (0)",
+                "Range",
+                "Quick_Notes.pdf · All 3 pages",
                 "Cancel",
-                "Export",
+                "Export PDF",
             ] {
                 let rects = find_text_rects(&last_shapes, label);
                 assert!(
@@ -1422,12 +1796,12 @@ mod tests {
         }
 
         // Select PNG image row.
-        let png_rect = find_text_rects(&last_shapes, "PNG image")[0].0;
+        let png_rect = find_text_rects(&last_shapes, "PNG Image")[0].0;
         let shapes_after = run_modal_frame(&ctx, &mut app, click_events(png_rect.center()));
         assert_eq!(app.view.export_format, FileDialogKind::Png);
 
         // Click Export primary button.
-        let export_rect = find_text_rects(&shapes_after, "Export")[0].0;
+        let export_rect = export_cta_rect(&shapes_after);
         let _ = run_modal_frame(&ctx, &mut app, click_events(export_rect.center()));
         assert_eq!(app.view.active_modal, None);
 
@@ -1453,7 +1827,7 @@ mod tests {
             last_shapes = run_modal_frame(&ctx, &mut app, Vec::new());
         }
 
-        let export_rect = find_text_rects(&last_shapes, "Export")[0].0;
+        let export_rect = export_cta_rect(&last_shapes);
         let _ = run_modal_frame(&ctx, &mut app, click_events(export_rect.center()));
         let shapes = run_modal_frame(&ctx, &mut app, Vec::new());
         assert_eq!(app.view.active_modal, Some(ActiveModal::Export));
@@ -1463,7 +1837,7 @@ mod tests {
         );
 
         // Selecting another format clears the stale cancel notice.
-        let svg_rect = find_text_rects(&shapes, "SVG vector")[0].0;
+        let svg_rect = find_text_rects(&shapes, "SVG Vector")[0].0;
         let shapes_after = run_modal_frame(&ctx, &mut app, click_events(svg_rect.center()));
         assert_eq!(app.view.export_format, FileDialogKind::Svg);
         assert!(find_text_rects(&shapes_after, "Export cancelled.").is_empty());
@@ -1504,6 +1878,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn export_modal_supports_single_page_combined_ordered_and_separate_files_exports() {
         type CapturedBytes = Rc<RefCell<Vec<(FileDialogKind, String, Vec<u8>)>>>;
         let captured: CapturedBytes = Rc::new(RefCell::new(Vec::new()));
@@ -1538,7 +1913,7 @@ mod tests {
             shapes = run_modal_frame(&ctx, &mut app, Vec::new());
         }
         assert!(!find_text_rects(&shapes, "Selected page: Page 3").is_empty());
-        let export_rect = find_text_rects(&shapes, "Export")[0].0;
+        let export_rect = export_cta_rect(&shapes);
         let _ = run_modal_frame(&ctx, &mut app, click_events(export_rect.center()));
         for _ in 0..8 {
             if app.view.active_modal.is_none() {
@@ -1558,33 +1933,36 @@ mod tests {
         assert_eq!(captured.borrow().len(), 1);
         captured.borrow_mut().clear();
 
-        // 2. Multi-page selection [2, 0] combined together into .pcraft preserving order Page 3 -> Page 1.
+        // 2. Multi-page selection [2, 0] combined into one PDF in Page 3 -> Page 1 order.
         open_for_pages(&mut app, vec![2, 0]);
         for _ in 0..5 {
             shapes = run_modal_frame(&ctx, &mut app, Vec::new());
         }
         assert!(!find_text_rects(&shapes, "Selection order (2): Page 3 → Page 1").is_empty());
-        assert!(!find_text_rects(&shapes, "2 selected pages").is_empty());
-        let ncraft_rect = find_text_rects(&shapes, "Notebook file")[0].0;
-        let shapes_ncraft = run_modal_frame(&ctx, &mut app, click_events(ncraft_rect.center()));
-        let export_rect = find_text_rects(&shapes_ncraft, "Export")[0].0;
+        assert!(!find_text_rects(&shapes, "Quick_Notes.pdf · 2 selected pages").is_empty());
+        let export_rect = export_cta_rect(&shapes);
         let _ = run_modal_frame(&ctx, &mut app, click_events(export_rect.center()));
+        for _ in 0..16 {
+            if app.view.active_modal.is_none() {
+                break;
+            }
+            let _ = run_modal_frame(&ctx, &mut app, Vec::new());
+        }
+        assert_eq!(app.view.active_modal, None);
         {
             let calls = captured.borrow();
             assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].0, FileDialogKind::Pcraft);
-            let mut probe = Session::default();
-            probe.load_notebook_bytes(&calls[0].2, None, true).unwrap();
-            assert_eq!(probe.doc.page_count(), 2);
-            assert_eq!(
-                probe.doc.pages[0].paper_color,
-                papercraft_doc::PaperColor::DarkSlate
-            );
-            assert_eq!(
-                probe.doc.pages[1].paper_color,
-                papercraft_doc::PaperColor::WarmCream
-            );
+            assert_eq!(calls[0].0, FileDialogKind::Pdf);
+            assert!(!calls[0].2.is_empty());
         }
+        assert!(
+            app.session
+                .last_export_status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Prepared 2-page PDF")),
+            "status={:?}",
+            app.session.last_export_status
+        );
         captured.borrow_mut().clear();
 
         // 3. Toggle "Export pages as separate files" switch -> saves 2 files in order Page 3 then Page 1.
@@ -1596,8 +1974,8 @@ mod tests {
         let check_rect = find_text_rects(&shapes, "Export pages as separate files")[0].0;
         let shapes_checked = run_modal_frame(&ctx, &mut app, click_events(check_rect.center()));
         assert!(app.view.export_separate_files);
-        assert!(!find_text_rects(&shapes_checked, "2 separate files").is_empty());
-        let export_rect = find_text_rects(&shapes_checked, "Export")[0].0;
+        assert!(!find_text_rects(&shapes_checked, "Quick_Notes.pdf · 2 separate files").is_empty());
+        let export_rect = export_cta_rect(&shapes_checked);
         let _ = run_modal_frame(&ctx, &mut app, click_events(export_rect.center()));
         for _ in 0..16 {
             if app.view.active_modal.is_none() {
@@ -1618,6 +1996,89 @@ mod tests {
             "second separate file name={}",
             calls[1].1
         );
+    }
+
+    #[test]
+    fn png_and_svg_page_scopes_export_multiple_pages_as_numbered_files() {
+        type CapturedBytes = Rc<RefCell<Vec<(FileDialogKind, String, Vec<u8>)>>>;
+        let captured: CapturedBytes = Rc::new(RefCell::new(Vec::new()));
+        let captured_hook = Rc::clone(&captured);
+        let hooks = PlatformHooks {
+            save_bytes_dialog: Some(Box::new(move |kind, name, bytes| {
+                captured_hook
+                    .borrow_mut()
+                    .push((kind, name.to_string(), bytes));
+            })),
+            ..Default::default()
+        };
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        let _ = app.session.execute("page.add", &json!({}));
+        let _ = app.session.execute("page.add", &json!({}));
+        let ctx = egui::Context::default();
+
+        app.view.export_format = FileDialogKind::Png;
+        app.view.export_page_scope = ExportPageScope::AllPages;
+        app.view.export_separate_files = false;
+        assert!(trigger_export_or_save(&mut app, FileDialogKind::Png, &ctx));
+        {
+            let calls = captured.borrow();
+            assert_eq!(calls.len(), 3);
+            for (index, (kind, name, bytes)) in calls.iter().enumerate() {
+                assert_eq!(*kind, FileDialogKind::Png);
+                assert!(name.ends_with(&format!("_{:02}_page{}.png", index + 1, index + 1)));
+                assert!(!bytes.is_empty());
+            }
+        }
+        captured.borrow_mut().clear();
+
+        app.view.export_format = FileDialogKind::Svg;
+        app.view.export_page_scope = ExportPageScope::PageRange;
+        app.view.export_page_range_draft = "3, 1".to_string();
+        assert!(trigger_export_or_save(&mut app, FileDialogKind::Svg, &ctx));
+        let calls = captured.borrow();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].1.ends_with("_01_page3.svg"));
+        assert!(calls[1].1.ends_with("_02_page1.svg"));
+    }
+
+    #[test]
+    fn notebook_archive_ignores_page_scopes_and_always_saves_the_full_notebook() {
+        type CapturedBytes = Rc<RefCell<Vec<(FileDialogKind, String, Vec<u8>)>>>;
+        let captured: CapturedBytes = Rc::new(RefCell::new(Vec::new()));
+        let captured_hook = Rc::clone(&captured);
+        let hooks = PlatformHooks {
+            save_bytes_dialog: Some(Box::new(move |kind, name, bytes| {
+                captured_hook
+                    .borrow_mut()
+                    .push((kind, name.to_string(), bytes));
+            })),
+            ..Default::default()
+        };
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        let _ = app.session.execute("page.add", &json!({}));
+        let _ = app.session.execute("page.add", &json!({}));
+        app.view.export_format = FileDialogKind::Pcraft;
+        app.view.export_page_scope = ExportPageScope::CurrentPage;
+        app.view.export_separate_files = true;
+
+        for kind in [FileDialogKind::Pcraft, FileDialogKind::Package] {
+            let resolved = resolve_scope_for_kind(&app, kind, 3, Some(&[2]));
+            assert!(resolved.pages.is_none());
+            assert!(resolved.error.is_none());
+        }
+
+        let ctx = egui::Context::default();
+        assert!(trigger_export_or_save(
+            &mut app,
+            FileDialogKind::Pcraft,
+            &ctx
+        ));
+        let calls = captured.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, FileDialogKind::Pcraft);
+        let mut probe = Session::default();
+        probe.load_notebook_bytes(&calls[0].2, None, true).unwrap();
+        assert_eq!(probe.doc.page_count(), 3);
     }
 
     #[test]
@@ -1668,7 +2129,7 @@ mod tests {
                 shapes = run_modal_frame(&ctx, &mut app, Vec::new());
             }
 
-            for label in ["All pages", "Current page", "Annotated (1)", "Range"] {
+            for label in ["All (3)", "Current (2)", "Annotated (1)", "Range"] {
                 let rects = find_text_rects(&shapes, label);
                 assert!(
                     !rects.is_empty(),
@@ -1686,9 +2147,9 @@ mod tests {
             let _ = run_modal_frame(&ctx, &mut app, click_events(ann_rect.center()));
             let shapes_ann = run_modal_frame(&ctx, &mut app, Vec::new());
             assert_eq!(app.view.export_page_scope, ExportPageScope::AnnotatedOnly);
-            assert!(!find_text_rects(&shapes_ann, "1 annotated page").is_empty());
+            assert!(!find_text_rects(&shapes_ann, "Quick_Notes.pdf · 1 annotated page").is_empty());
 
-            let cur_rect = find_text_rects(&shapes_ann, "Current page")[0].0;
+            let cur_rect = find_text_rects(&shapes_ann, "Current (2)")[0].0;
             let _ = run_modal_frame(&ctx, &mut app, click_events(cur_rect.center()));
             assert_eq!(app.view.export_page_scope, ExportPageScope::CurrentPage);
         }
@@ -1722,7 +2183,7 @@ mod tests {
         // Start a chunked separate-files export of 4 pages, let 1 file finish, then cancel mid-way.
         let check_rect = find_text_rects(&shapes, "Export pages as separate files")[0].0;
         let shapes_checked = run_modal_frame(&ctx, &mut app, click_events(check_rect.center()));
-        let export_rect = find_text_rects(&shapes_checked, "Export")[0].0;
+        let export_rect = export_cta_rect(&shapes_checked);
         let _ = run_modal_frame(&ctx, &mut app, click_events(export_rect.center()));
         assert!(app.is_pdf_export_active());
         let shapes_prog = run_modal_frame(&ctx, &mut app, Vec::new());
@@ -1755,7 +2216,7 @@ mod tests {
         for _ in 0..5 {
             combined_shapes = run_modal_frame(&ctx, &mut app, Vec::new());
         }
-        let export_rect = find_text_rects(&combined_shapes, "Export")[0].0;
+        let export_rect = export_cta_rect(&combined_shapes);
         let _ = run_modal_frame(&ctx, &mut app, click_events(export_rect.center()));
         assert!(app.is_pdf_export_active());
         let prog_shapes = run_modal_frame(&ctx, &mut app, Vec::new());

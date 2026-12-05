@@ -108,7 +108,7 @@ impl ActiveModal {
                 icon: Icon::Export,
                 title: "Export Notebook",
                 subtitle: "Choose a file format to save a copy.",
-                width: 460.0,
+                width: 672.0,
                 min_body_height: 0.0,
             },
             Self::NewNotebook => DialogSpec {
@@ -886,6 +886,19 @@ pub(crate) fn is_account_picker_dismissible(app: &PaperCraftApp) -> bool {
         && !app.view.account.password_reset.busy
 }
 
+fn dialog_subtitle_override(app: &PaperCraftApp, active: ActiveModal) -> Option<String> {
+    if active != ActiveModal::Export {
+        return None;
+    }
+    let page_count = app.session.doc.page_count().max(1);
+    let page_label = if page_count == 1 {
+        "1 page available".to_string()
+    } else {
+        format!("{page_count} pages available")
+    };
+    Some(format!("{} · {page_label}", app.session.doc.title))
+}
+
 fn show_dialog(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -908,6 +921,7 @@ fn show_dialog(
             spec.subtitle = "Switch between local and server accounts, create a local workspace, or sign in to a server.";
         }
     }
+    let subtitle_override = dialog_subtitle_override(app, active);
     let tag = active.id_tag();
     let steps = modal_steps(active);
     let current_step = active_step_index(app, active);
@@ -1076,6 +1090,7 @@ fn show_dialog(
                 let (close_clicked, x_rect) = draw_dialog_header(
                     ui,
                     &spec,
+                    subtitle_override.as_deref(),
                     inner_w,
                     allow_close,
                     show_subtitle,
@@ -1430,9 +1445,11 @@ pub(crate) fn apply_subflow_motion(
     crate::motion::show_flow_content(ui, opacity, offset_x, |ui| add_contents(app, ui));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_dialog_header(
     ui: &mut egui::Ui,
     spec: &DialogSpec,
+    subtitle_override: Option<&str>,
     inner_w: f32,
     show_close: bool,
     show_subtitle: bool,
@@ -1480,7 +1497,7 @@ fn draw_dialog_header(
                     if show_subtitle {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(spec.subtitle)
+                                egui::RichText::new(subtitle_override.unwrap_or(spec.subtitle))
                                     .size(11.5)
                                     .color(t.text_muted),
                             )
