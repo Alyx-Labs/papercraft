@@ -253,9 +253,9 @@ impl ActiveModal {
             },
             Self::SaveSticker => DialogSpec {
                 icon: Icon::Sticker,
-                title: "Save as Sticker",
-                subtitle: "Name this selection to save it as a reusable sticker in My Stickers.",
-                width: 440.0,
+                title: "Add 1 element to...",
+                subtitle: "Choose an existing collection or create a new one for this sticker.",
+                width: 480.0,
                 min_body_height: 0.0,
             },
         }
@@ -526,7 +526,8 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.save_sticker_preview = None;
     app.view.save_sticker_focus_pending = false;
     app.view.save_sticker_error = None;
-    app.view.element_name_draft.clear();
+    app.view.save_sticker_step = crate::SaveStickerStep::ChooseCollection;
+    app.view.sticker_collection_name_draft.clear();
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -863,6 +864,10 @@ fn active_step_index(app: &PaperCraftApp, active: ActiveModal) -> usize {
             .view
             .notebook_settings_step
             .min(NOTEBOOK_SECTION_STEPS.len().saturating_sub(1)),
+        ActiveModal::SaveSticker => match app.view.save_sticker_step {
+            crate::SaveStickerStep::ChooseCollection => 0,
+            crate::SaveStickerStep::CreateCollection => 1,
+        },
         _ => 0,
     }
 }
@@ -920,6 +925,14 @@ fn show_dialog(
             spec.title = "Switch Account";
             spec.subtitle = "Switch between local and server accounts, create a local workspace, or sign in to a server.";
         }
+    }
+    if active == ActiveModal::SaveSticker
+        && app.view.save_sticker_step == crate::SaveStickerStep::CreateCollection
+    {
+        spec.icon = Icon::FolderPlus;
+        spec.title = "Create new collection";
+        spec.subtitle = "Name your new collection to save this sticker inside it.";
+        spec.width = 460.0;
     }
     let subtitle_override = dialog_subtitle_override(app, active);
     let tag = active.id_tag();

@@ -1,22 +1,27 @@
-//! Centered Save as Sticker dialog for saving canvas selections into `My Stickers`.
+//! Centered 2-step Save as Sticker dialog for adding canvas selections to collections.
 //!
-//! Uses the shared 3-part modal architecture in [`crate::modal`] and dispatches
-//! mutations strictly through `papercraft-engine` (`element.save`).
+//! Step 1 ("Add 1 element to...") lets the user pick an existing collection or click
+//! "New collection" to open Step 2 ("Create new collection"). Custom stickers are saved
+//! without a name and all mutations dispatch through `papercraft-engine` commands
+//! (`element.folderCreate`, `element.save`, and `element.folderDelete` on rollback).
 
 use egui::emath::GuiRounding as _;
-use egui::{CornerRadius, Margin, RichText, Stroke, Vec2};
+use egui::{CornerRadius, Margin, Rect, RichText, Stroke, Vec2};
 use papercraft_doc::{
-    MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN, MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES,
-    MAX_ELEMENT_TEXTS, MAX_SAVED_ELEMENTS,
+    MAX_ELEMENT_IMAGES, MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS,
+    MAX_SAVED_ELEMENTS, SavedElement, sanitize_folder_path,
 };
 use serde_json::json;
 
 use crate::icons::Icon;
 use crate::modal::{self, ActiveModal, secondary_action_button};
 use crate::theme::Tokens;
-use crate::{PaperCraftApp, SelectedObject};
+use crate::{PaperCraftApp, SaveStickerStep, SelectedObject, StickerFolderFilter, StickersTab};
 
-/// Snapshots the active selection and opens the centered Save as Sticker dialog.
+const MAX_COLLECTION_NAME_LEN: usize = 48;
+const DEFAULT_COLLECTION_NAME: &str = "Untitled collection";
+
+/// Snapshots the active selection and opens the centered Add to Collection dialog.
 pub(crate) fn open_save_sticker(app: &mut PaperCraftApp) {
     if crate::active_selection_list(app).is_empty() {
         return;
@@ -30,8 +35,9 @@ pub(crate) fn prepare_draft_from_selection(app: &mut PaperCraftApp) {
     let targets_json = crate::toolbar::selected_targets_json(&targets);
     let preview = app.session.preview_element_from_targets(&targets_json);
 
-    app.view.element_name_draft.clear();
-    app.view.save_sticker_focus_pending = true;
+    app.view.save_sticker_step = SaveStickerStep::ChooseCollection;
+    app.view.sticker_collection_name_draft.clear();
+    app.view.save_sticker_focus_pending = false;
     app.view.save_sticker_targets = targets.clone();
     app.view.save_sticker_preview = preview;
     app.view.save_sticker_error =
@@ -112,7 +118,41 @@ fn can_commit_save_sticker(app: &PaperCraftApp) -> bool {
         && app.session.prefs.saved_elements.len() < MAX_SAVED_ELEMENTS
 }
 
-fn commit_save_sticker(app: &mut PaperCraftApp) -> bool {
+fn folder_exists(app: &PaperCraftApp, candidate: &str) -> bool {
+    app.session
+        .prefs
+        .sticker_folders
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(candidate))
+}
+
+fn resolve_new_collection_name(app: &PaperCraftApp, draft: &str) -> Result<String, String> {
+    let trimmed = draft.trim();
+    if trimmed.is_empty() {
+        if !folder_exists(app, DEFAULT_COLLECTION_NAME) {
+            return Ok(DEFAULT_COLLECTION_NAME.to_string());
+        }
+        for suffix in 2..=999usize {
+            let candidate = format!("{DEFAULT_COLLECTION_NAME} {suffix}");
+            if !folder_exists(app, &candidate) {
+                return Ok(candidate);
+            }
+        }
+        return Err("Too many untitled collections. Enter a custom collection name.".to_string());
+    }
+    let clean = sanitize_folder_path(trimmed);
+    if clean.is_empty() {
+        return Err("Enter a valid collection name using letters or numbers.".to_string());
+    }
+    if folder_exists(app, &clean) {
+        return Err(format!(
+            "A collection named \"{clean}\" already exists. Choose a different name."
+        ));
+    }
+    Ok(clean)
+}
+
+fn commit_save_into_collection(app: &mut PaperCraftApp, folder_path: &str) -> bool {
     if !can_commit_save_sticker(app) {
         if app.view.save_sticker_error.is_none() {
             app.view.save_sticker_error = initial_validation_error(
@@ -123,25 +163,18 @@ fn commit_save_sticker(app: &mut PaperCraftApp) -> bool {
         }
         return false;
     }
-    let trimmed = app.view.element_name_draft.trim();
-    let resolved_name = if trimmed.is_empty() {
-        "Sticker".to_string()
-    } else {
-        trimmed.to_string()
-    };
     let targets_json = crate::toolbar::selected_targets_json(&app.view.save_sticker_targets);
-    let folder_path = crate::current_sticker_folder(app);
     match app.session.execute(
         "element.save",
         &json!({
-            "name": resolved_name,
             "targets": targets_json,
             "folder_path": folder_path,
         }),
     ) {
         Ok(_) => {
-            app.view.element_name_draft.clear();
             app.view.save_sticker_error = None;
+            app.view.stickers_tab = StickersTab::Saved;
+            app.view.sticker_folder_filter = StickerFolderFilter::Folder(folder_path.to_string());
             true
         }
         Err(err) => {
@@ -151,165 +184,599 @@ fn commit_save_sticker(app: &mut PaperCraftApp) -> bool {
     }
 }
 
-/// Renders the Save as Sticker modal body. Returns `true` when the modal should close.
+fn commit_create_collection_and_save(app: &mut PaperCraftApp) -> bool {
+    if !can_commit_save_sticker(app) {
+        if app.view.save_sticker_error.is_none() {
+            app.view.save_sticker_error = initial_validation_error(
+                app,
+                &app.view.save_sticker_targets,
+                app.view.save_sticker_preview.is_some(),
+            );
+        }
+        return false;
+    }
+    let folder_name = match resolve_new_collection_name(app, &app.view.sticker_collection_name_draft)
+    {
+        Ok(name) => name,
+        Err(msg) => {
+            app.view.save_sticker_error = Some(msg);
+            return false;
+        }
+    };
+    if let Err(err) = app
+        .session
+        .execute("element.folderCreate", &json!({ "path": folder_name }))
+    {
+        app.view.save_sticker_error = Some(err.to_string());
+        return false;
+    }
+    let targets_json = crate::toolbar::selected_targets_json(&app.view.save_sticker_targets);
+    match app.session.execute(
+        "element.save",
+        &json!({
+            "targets": targets_json,
+            "folder_path": folder_name,
+        }),
+    ) {
+        Ok(_) => {
+            app.view.sticker_collection_name_draft.clear();
+            app.view.save_sticker_error = None;
+            app.view.save_sticker_step = SaveStickerStep::ChooseCollection;
+            app.view.stickers_tab = StickersTab::Saved;
+            app.view.sticker_folder_filter = StickerFolderFilter::Folder(folder_name);
+            true
+        }
+        Err(err) => {
+            let _ = app
+                .session
+                .execute("element.folderDelete", &json!({ "path": folder_name }));
+            app.view.save_sticker_error = Some(err.to_string());
+            false
+        }
+    }
+}
+
+fn create_collection_cta_id() -> egui::Id {
+    egui::Id::NULL.with("papercraft_create_sticker_collection_cta")
+}
+
+/// Renders the active step body of the Save as Sticker modal. Returns `true` to close.
 pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
+    match app.view.save_sticker_step {
+        SaveStickerStep::ChooseCollection => render_choose_collection_body(app, ui, t),
+        SaveStickerStep::CreateCollection => render_create_collection_body(app, ui, t),
+    }
+}
+
+fn render_choose_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let theme = app.session.prefs.theme;
     let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
     let inner_w = ui.available_width().max(200.0).floor_ui();
+    let short_vp = crate::safe_viewport_rect(app, ui.ctx()).height() < 480.0;
+    let can_save = can_commit_save_sticker(app);
 
+    // Centered element preview strip matching the collection picker flow.
     egui::Frame::new()
         .fill(t.panel_bg)
         .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(10))
+        .inner_margin(Margin::symmetric(12, if short_vp { 8 } else { 12 }))
         .show(ui, |ui| {
-            let card_inner_w = (inner_w - 22.0).max(160.0).floor_ui();
+            let card_inner_w = (inner_w - 26.0).max(160.0).floor_ui();
             ui.set_width(card_inner_w);
-            let preview_h = if crate::safe_viewport_rect(app, ui.ctx()).height() < 480.0 {
-                60.0
-            } else {
-                112.0
-            };
-            let (preview_rect, _) =
-                ui.allocate_exact_size(Vec2::new(card_inner_w, preview_h), egui::Sense::hover());
-            let preview_bg = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
-            ui.painter()
-                .rect_filled(preview_rect, CornerRadius::same(7), preview_bg);
-            if let Some(el) = app.view.save_sticker_preview.as_ref() {
-                crate::toolbar::paint_element_preview(
-                    ui,
-                    preview_rect.shrink(6.0),
-                    el,
-                    t,
-                    theme,
-                    auto_contrast,
-                    paper_color,
+            ui.vertical_centered(|ui| {
+                let box_w = if short_vp { 80.0 } else { 104.0 };
+                let box_h = if short_vp { 58.0 } else { 78.0 };
+                let (preview_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(box_w, box_h), egui::Sense::hover());
+                let preview_bg = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
+                ui.painter().rect(
+                    preview_rect,
+                    CornerRadius::same(8),
+                    preview_bg,
+                    Stroke::new(1.0, t.border),
+                    egui::StrokeKind::Inside,
                 );
-            } else {
-                ui.painter().text(
-                    preview_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "No sticker preview available",
-                    egui::FontId::proportional(11.5),
-                    t.text_muted,
+                if let Some(el) = app.view.save_sticker_preview.as_ref() {
+                    crate::toolbar::paint_element_preview(
+                        ui,
+                        preview_rect.shrink(6.0),
+                        el,
+                        t,
+                        theme,
+                        auto_contrast,
+                        paper_color,
+                    );
+                } else {
+                    ui.painter().text(
+                        preview_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "No preview",
+                        egui::FontId::proportional(11.0),
+                        t.text_muted,
+                    );
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format_selection_summary(&app.view.save_sticker_targets))
+                        .size(11.0)
+                        .color(t.text_muted),
                 );
-            }
-            ui.add_space(6.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!(
-                        "Selection: {}",
-                        format_selection_summary(&app.view.save_sticker_targets)
-                    ))
-                    .size(11.0)
-                    .color(t.text_muted),
-                )
-                .wrap(),
-            );
+            });
         });
 
-    ui.add_space(10.0);
-    ui.label(
-        RichText::new("Sticker name")
-            .size(13.0)
-            .strong()
-            .color(t.text),
+    ui.add_space(if short_vp { 8.0 } else { 12.0 });
+
+    let folders = app.session.prefs.sticker_folders.clone();
+    let saved_elements = app.session.prefs.saved_elements.clone();
+    let cols: usize = if inner_w < 340.0 { 2 } else { 3 };
+    let gap = 10.0_f32;
+    let total_tiles = 1 + folders.len();
+    let needs_scroll = total_tiles > cols * 2;
+    let grid_w = if needs_scroll {
+        (inner_w - 10.0).max(180.0).floor_ui()
+    } else {
+        inner_w
+    };
+    let tile_w = ((grid_w - gap * (cols.saturating_sub(1) as f32)) / (cols as f32))
+        .max(88.0)
+        .floor_ui();
+    let tile_box_h = tile_w.clamp(78.0, if short_vp { 86.0 } else { 108.0 }).floor_ui();
+
+    let mut open_create_step = false;
+    let mut picked_folder: Option<String> = None;
+
+    let mut draw_grid = |ui: &mut egui::Ui| {
+        let mut tile_idx = 0usize;
+        while tile_idx < total_tiles {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for col in 0..cols {
+                    let idx = tile_idx + col;
+                    if idx >= total_tiles {
+                        break;
+                    }
+                    if idx == 0 {
+                        if draw_new_collection_tile(ui, tile_w, tile_box_h, t) {
+                            open_create_step = true;
+                        }
+                    } else if let Some(folder_name) = folders.get(idx - 1) {
+                        let members: Vec<&SavedElement> = saved_elements
+                            .iter()
+                            .filter(|el| {
+                                el.folder_path
+                                    .as_deref()
+                                    .is_some_and(|p| p.eq_ignore_ascii_case(folder_name))
+                            })
+                            .collect();
+                        if draw_collection_tile(
+                            ui,
+                            folder_name,
+                            &members,
+                            tile_w,
+                            tile_box_h,
+                            can_save,
+                            t,
+                            theme,
+                            auto_contrast,
+                            paper_color,
+                        ) {
+                            picked_folder = Some(folder_name.clone());
+                        }
+                    }
+                }
+            });
+            tile_idx += cols;
+            if tile_idx < total_tiles {
+                ui.add_space(10.0);
+            }
+        }
+    };
+
+    if needs_scroll {
+        egui::ScrollArea::vertical()
+            .id_salt("papercraft_save_sticker_collections_scroll")
+            .max_height(if short_vp { 170.0 } else { 276.0 })
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                draw_grid(ui);
+            });
+    } else {
+        draw_grid(ui);
+    }
+
+    if folders.is_empty() {
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new("No collections yet. Click New collection to create your first one.")
+                    .size(11.0)
+                    .color(t.text_muted),
+            )
+            .wrap(),
+        );
+    }
+
+    if let Some(err) = app.view.save_sticker_error.as_deref() {
+        render_error_banner(ui, inner_w, err, t);
+    }
+
+    if open_create_step {
+        app.view.save_sticker_step = SaveStickerStep::CreateCollection;
+        app.view.sticker_collection_name_draft.clear();
+        app.view.save_sticker_focus_pending = true;
+        if can_commit_save_sticker(app) {
+            app.view.save_sticker_error = None;
+        }
+        return false;
+    }
+
+    if let Some(folder) = picked_folder {
+        return commit_save_into_collection(app, &folder);
+    }
+
+    false
+}
+
+fn draw_new_collection_tile(ui: &mut egui::Ui, tile_w: f32, box_h: f32, t: &Tokens) -> bool {
+    let mut clicked = false;
+    ui.allocate_ui_with_layout(
+        Vec2::new(tile_w, box_h + 26.0),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            let (card_rect, resp) =
+                ui.allocate_exact_size(Vec2::new(tile_w, box_h), egui::Sense::click());
+            let hovered = resp.hovered();
+            let fill = if hovered {
+                crate::motion::lerp_color(t.accent_soft, t.accent, 0.14)
+            } else {
+                t.accent_soft
+            };
+            let stroke_color = if hovered {
+                t.accent
+            } else {
+                crate::motion::lerp_color(t.accent, t.border, 0.45)
+            };
+            ui.painter().rect(
+                card_rect,
+                CornerRadius::same(10),
+                fill,
+                Stroke::new(1.25, stroke_color),
+                egui::StrokeKind::Inside,
+            );
+            let circle_r = 18.0_f32;
+            let circle_center = card_rect.center();
+            ui.painter().circle_stroke(
+                circle_center,
+                circle_r,
+                Stroke::new(1.5, t.accent),
+            );
+            let plus_rect = Rect::from_center_size(circle_center, Vec2::splat(16.0));
+            crate::icons::paint_icon(ui.painter(), plus_rect, Icon::Plus, t.accent);
+
+            ui.add_space(5.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("New collection")
+                        .size(11.5)
+                        .strong()
+                        .color(t.text),
+                )
+                .truncate(),
+            );
+            if resp
+                .on_hover_text("Create a new collection and save this sticker inside it")
+                .clicked()
+            {
+                clicked = true;
+            }
+        },
     );
+    clicked
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_collection_tile(
+    ui: &mut egui::Ui,
+    folder_name: &str,
+    members: &[&SavedElement],
+    tile_w: f32,
+    box_h: f32,
+    enabled: bool,
+    t: &Tokens,
+    theme: papercraft_doc::UiTheme,
+    auto_contrast: bool,
+    paper_color: papercraft_doc::PaperColor,
+) -> bool {
+    let mut clicked = false;
+    ui.allocate_ui_with_layout(
+        Vec2::new(tile_w, box_h + 40.0),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            let (card_rect, resp) =
+                ui.allocate_exact_size(Vec2::new(tile_w, box_h), egui::Sense::click());
+            let hovered = resp.hovered() && enabled;
+            let fill = if hovered {
+                crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.35)
+            } else {
+                t.panel_bg
+            };
+            let border = if hovered { t.accent } else { t.border };
+            ui.painter().rect(
+                card_rect,
+                CornerRadius::same(10),
+                fill,
+                Stroke::new(if hovered { 1.5 } else { 1.0 }, border),
+                egui::StrokeKind::Inside,
+            );
+
+            // 2x2 miniature preview grid of up to 4 stickers in this collection.
+            let pad = 6.0_f32;
+            let cell_gap = 4.0_f32;
+            let grid_rect = card_rect.shrink(pad);
+            let cell_w = ((grid_rect.width() - cell_gap) * 0.5).max(12.0).floor_ui();
+            let cell_h = ((grid_rect.height() - cell_gap) * 0.5).max(12.0).floor_ui();
+            let filled_cell_bg = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.3);
+            let empty_cell_bg = crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.45);
+            for slot in 0..4usize {
+                let col = (slot % 2) as f32;
+                let row = (slot / 2) as f32;
+                let min = egui::pos2(
+                    (grid_rect.left() + col * (cell_w + cell_gap)).floor_ui(),
+                    (grid_rect.top() + row * (cell_h + cell_gap)).floor_ui(),
+                );
+                let cell_rect = Rect::from_min_size(min, Vec2::new(cell_w, cell_h));
+                if let Some(el) = members.get(slot) {
+                    ui.painter()
+                        .rect_filled(cell_rect, CornerRadius::same(5), filled_cell_bg);
+                    crate::toolbar::paint_element_preview(
+                        ui,
+                        cell_rect.shrink(2.0),
+                        el,
+                        t,
+                        theme,
+                        auto_contrast,
+                        paper_color,
+                    );
+                } else {
+                    ui.painter()
+                        .rect_filled(cell_rect, CornerRadius::same(5), empty_cell_bg);
+                }
+            }
+
+            ui.add_space(5.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(folder_name)
+                        .size(11.5)
+                        .strong()
+                        .color(if enabled { t.text } else { t.text_muted }),
+                )
+                .truncate(),
+            );
+            ui.label(
+                RichText::new(members.len().to_string())
+                    .size(10.5)
+                    .color(t.text_muted),
+            );
+
+            let tip = if enabled {
+                format!("Add sticker to \"{folder_name}\"")
+            } else {
+                "Delete an unused sticker before saving another".to_string()
+            };
+            if resp.on_hover_text(tip).clicked() {
+                clicked = true;
+            }
+        },
+    );
+    clicked
+}
+
+fn render_create_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
+    let inner_w = ui.available_width().max(200.0).floor_ui();
+    let short_vp = crate::safe_viewport_rect(app, ui.ctx()).height() < 480.0;
+
+    ui.label(RichText::new("Name").size(13.0).strong().color(t.text));
     ui.add(
         egui::Label::new(
-            RichText::new("Used to find and identify this sticker in your My Stickers library.")
-                .size(11.0)
-                .color(t.text_muted),
+            RichText::new(
+                "Name this collection to organize your stickers. Leave blank for \"Untitled collection\".",
+            )
+            .size(11.0)
+            .color(t.text_muted),
         )
         .wrap(),
     );
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 
-    let edit_id = ui.make_persistent_id("papercraft_save_sticker_name");
+    let edit_id = ui.make_persistent_id("papercraft_create_sticker_collection_name");
     let edit_resp = ui.add_sized(
-        [inner_w, 32.0],
-        egui::TextEdit::singleline(&mut app.view.element_name_draft)
+        [inner_w, 34.0],
+        egui::TextEdit::singleline(&mut app.view.sticker_collection_name_draft)
             .id(edit_id)
-            .hint_text("e.g. Arrow Callout, Diagram, Signature...")
-            .char_limit(MAX_ELEMENT_NAME_LEN)
-            .margin(Margin::symmetric(8, 2))
+            .hint_text(DEFAULT_COLLECTION_NAME)
+            .char_limit(MAX_COLLECTION_NAME_LEN)
+            .margin(Margin::symmetric(10, 2))
             .align(egui::Align2::LEFT_CENTER),
     );
     if app.view.save_sticker_focus_pending {
         edit_resp.request_focus();
         app.view.save_sticker_focus_pending = false;
     }
+    if edit_resp.changed() && can_commit_save_sticker(app) {
+        app.view.save_sticker_error = None;
+    }
     crate::record_text_edit_snapshot(
         ui.ctx(),
         &edit_resp,
-        &app.view.element_name_draft,
+        &app.view.sticker_collection_name_draft,
         false,
         false,
     );
     let enter_submit = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
-    if let Some(err) = app.view.save_sticker_error.as_deref() {
-        ui.add_space(8.0);
-        egui::Frame::new()
-            .fill(t.danger_bg)
-            .stroke(Stroke::new(1.0, t.danger_border))
-            .corner_radius(CornerRadius::same(7))
-            .inner_margin(Margin::symmetric(10, 7))
-            .show(ui, |ui| {
-                ui.set_width((inner_w - 22.0).max(160.0).floor_ui());
-                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(t.danger_fg)).wrap());
+    ui.add_space(if short_vp { 8.0 } else { 14.0 });
+
+    // Element preview strip matching the Create New Collection screen.
+    egui::Frame::new()
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, if short_vp { 8 } else { 12 }))
+        .show(ui, |ui| {
+            let card_inner_w = (inner_w - 26.0).max(160.0).floor_ui();
+            ui.set_width(card_inner_w);
+            ui.horizontal(|ui| {
+                let box_w = if short_vp { 68.0 } else { 84.0 };
+                let box_h = if short_vp { 54.0 } else { 68.0 };
+                let (preview_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(box_w, box_h), egui::Sense::hover());
+                let preview_bg = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
+                ui.painter().rect(
+                    preview_rect,
+                    CornerRadius::same(8),
+                    preview_bg,
+                    Stroke::new(1.0, t.border),
+                    egui::StrokeKind::Inside,
+                );
+                if let Some(el) = app.view.save_sticker_preview.as_ref() {
+                    crate::toolbar::paint_element_preview(
+                        ui,
+                        preview_rect.shrink(6.0),
+                        el,
+                        t,
+                        theme,
+                        auto_contrast,
+                        paper_color,
+                    );
+                }
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Selected element")
+                            .size(12.5)
+                            .strong()
+                            .color(t.text),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{} will be saved directly into this new collection.",
+                                format_selection_summary(&app.view.save_sticker_targets)
+                            ))
+                            .size(11.0)
+                            .color(t.text_muted),
+                        )
+                        .wrap(),
+                    );
+                });
             });
+        });
+
+    if let Some(err) = app.view.save_sticker_error.as_deref() {
+        render_error_banner(ui, inner_w, err, t);
     }
 
     if enter_submit {
-        if commit_save_sticker(app) {
-            crate::motion::clear_reject_shake(ui.ctx(), save_sticker_cta_id());
+        if commit_create_collection_and_save(app) {
+            crate::motion::clear_reject_shake(ui.ctx(), create_collection_cta_id());
             return true;
         }
-        crate::motion::trigger_reject_shake(ui.ctx(), save_sticker_cta_id());
+        crate::motion::trigger_reject_shake(ui.ctx(), create_collection_cta_id());
     }
+
     false
 }
 
-fn save_sticker_cta_id() -> egui::Id {
-    egui::Id::NULL.with("papercraft_save_sticker_cta")
+fn render_error_banner(ui: &mut egui::Ui, inner_w: f32, err: &str, t: &Tokens) {
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .fill(t.danger_bg)
+        .stroke(Stroke::new(1.0, t.danger_border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width((inner_w - 22.0).max(160.0).floor_ui());
+            ui.add(egui::Label::new(RichText::new(err).size(11.5).color(t.danger_fg)).wrap());
+        });
 }
 
-/// Renders the Save as Sticker modal footer. Returns `true` when the modal should close.
+/// Renders the active step footer of the Save as Sticker modal. Returns `true` to close.
 pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    let can_save = can_commit_save_sticker(app);
     let mut should_close = false;
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if crate::modal::step_action_button_rejectable(
-                ui,
-                crate::modal::StepButtonSpec {
-                    label: "Save Sticker",
-                    icon: Icon::Check,
-                    icon_after: false,
-                    primary: true,
-                    enabled: can_save,
-                    allow_reject_click: true,
-                    explicit_id: Some(save_sticker_cta_id()),
-                },
-                t,
-            )
-            .clicked()
-            {
-                if commit_save_sticker(app) {
-                    crate::motion::clear_reject_shake(ui.ctx(), save_sticker_cta_id());
-                    should_close = true;
-                } else {
-                    crate::motion::trigger_reject_shake(ui.ctx(), save_sticker_cta_id());
+    match app.view.save_sticker_step {
+        SaveStickerStep::ChooseCollection => {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                        crate::motion::clear_reject_shake(ui.ctx(), create_collection_cta_id());
+                        should_close = true;
+                    }
+                });
+            });
+        }
+        SaveStickerStep::CreateCollection => {
+            let can_save = can_commit_save_sticker(app);
+            ui.horizontal(|ui| {
+                if crate::modal::step_action_button(
+                    ui,
+                    "Back",
+                    Icon::PrevPage,
+                    false,
+                    false,
+                    true,
+                    t,
+                )
+                .clicked()
+                {
+                    crate::motion::clear_reject_shake(ui.ctx(), create_collection_cta_id());
+                    app.view.save_sticker_step = SaveStickerStep::ChooseCollection;
+                    app.view.sticker_collection_name_draft.clear();
+                    app.view.save_sticker_error = initial_validation_error(
+                        app,
+                        &app.view.save_sticker_targets,
+                        app.view.save_sticker_preview.is_some(),
+                    );
                 }
-            }
-            if secondary_action_button(ui, "Cancel", true, t).clicked() {
-                crate::motion::clear_reject_shake(ui.ctx(), save_sticker_cta_id());
-                should_close = true;
-            }
-        });
-    });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if crate::modal::step_action_button_rejectable(
+                        ui,
+                        crate::modal::StepButtonSpec {
+                            label: "Create collection",
+                            icon: Icon::Check,
+                            icon_after: false,
+                            primary: true,
+                            enabled: can_save,
+                            allow_reject_click: true,
+                            explicit_id: Some(create_collection_cta_id()),
+                        },
+                        t,
+                    )
+                    .clicked()
+                    {
+                        if commit_create_collection_and_save(app) {
+                            crate::motion::clear_reject_shake(ui.ctx(), create_collection_cta_id());
+                            should_close = true;
+                        } else {
+                            crate::motion::trigger_reject_shake(
+                                ui.ctx(),
+                                create_collection_cta_id(),
+                            );
+                        }
+                    }
+                    if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                        crate::motion::clear_reject_shake(ui.ctx(), create_collection_cta_id());
+                        should_close = true;
+                    }
+                });
+            });
+        }
+    }
     should_close
 }
 
@@ -317,7 +784,6 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use papercraft_doc::SavedElement;
 
     fn run_modal_frame(
         ctx: &egui::Context,
@@ -375,8 +841,35 @@ mod tests {
         shapes.iter().find_map(|c| visit(&c.shape, label))
     }
 
+    fn click_point(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        pos: egui::Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
+        for pressed in [true, false] {
+            *time += 0.05;
+            shapes = run_modal_frame(
+                ctx,
+                app,
+                *time,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        shapes
+    }
+
     #[test]
-    fn open_save_sticker_snapshots_selection_and_saves_custom_name_or_default() {
+    fn two_step_collection_flow_creates_collection_and_saves_nameless_stickers() {
         let mut app = PaperCraftApp::default();
         app.session
             .execute(
@@ -389,8 +882,8 @@ mod tests {
 
         open_save_sticker(&mut app);
         assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
+        assert_eq!(app.view.save_sticker_step, SaveStickerStep::ChooseCollection);
         assert!(app.view.save_sticker_preview.is_some());
-        assert_eq!(app.view.save_sticker_targets.len(), 1);
         assert_eq!(app.view.save_sticker_error, None);
 
         let ctx = egui::Context::default();
@@ -401,40 +894,110 @@ mod tests {
             shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
         }
         let text = collect_text(&shapes);
-        assert!(text.contains("Save as Sticker"), "got:\n{text}");
-        assert!(text.contains("1 shape"), "got:\n{text}");
+        assert!(text.contains("Add 1 element to..."), "got:\n{text}");
+        assert!(text.contains("New collection"), "got:\n{text}");
 
-        app.view.element_name_draft = "My Box".to_string();
-        let save_pos =
-            find_text_center(&shapes, "Save Sticker").expect("Save Sticker button should render");
-        for pressed in [true, false] {
+        // Click "New collection" card (just above its label).
+        let new_col_label =
+            find_text_center(&shapes, "New collection").expect("New collection tile should render");
+        click_point(
+            &ctx,
+            &mut app,
+            &mut t,
+            egui::pos2(new_col_label.x, new_col_label.y - 36.0),
+        );
+        assert_eq!(app.view.save_sticker_step, SaveStickerStep::CreateCollection);
+
+        for _ in 0..5 {
             t += 0.05;
-            run_modal_frame(
-                &ctx,
-                &mut app,
-                t,
-                vec![
-                    egui::Event::PointerMoved(save_pos),
-                    egui::Event::PointerButton {
-                        pos: save_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
+            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
         }
-        assert_eq!(app.view.active_modal, None);
-        assert_eq!(app.session.prefs.saved_elements.len(), 1);
-        assert_eq!(app.session.prefs.saved_elements[0].name, "My Box");
+        let step2_text = collect_text(&shapes);
+        assert!(
+            step2_text.contains("Create new collection"),
+            "got:\n{step2_text}"
+        );
 
-        // Blank name defaults cleanly to "Sticker" and Enter submits.
+        // Back button returns to Step 1.
+        let back_pos = find_text_center(&shapes, "Back").expect("Back button should render");
+        click_point(&ctx, &mut app, &mut t, back_pos);
+        assert_eq!(app.view.save_sticker_step, SaveStickerStep::ChooseCollection);
+
+        // Re-enter Step 2 and create a named collection.
+        for _ in 0..5 {
+            t += 0.05;
+            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
+        }
+        let new_col_label = find_text_center(&shapes, "New collection").unwrap();
+        click_point(
+            &ctx,
+            &mut app,
+            &mut t,
+            egui::pos2(new_col_label.x, new_col_label.y - 36.0),
+        );
+        for _ in 0..5 {
+            t += 0.05;
+            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
+        }
+
+        app.view.sticker_collection_name_draft = "Study Icons".to_string();
+        let create_pos = find_text_center(&shapes, "Create collection")
+            .expect("Create collection CTA should render");
+        click_point(&ctx, &mut app, &mut t, create_pos);
+
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.sticker_folders, vec!["Study Icons"]);
+        assert_eq!(app.session.prefs.saved_elements.len(), 1);
+        assert!(app.session.prefs.saved_elements[0].name.is_empty());
+        assert_eq!(
+            app.session.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Study Icons")
+        );
+        assert_eq!(
+            app.view.sticker_folder_filter,
+            StickerFolderFilter::Folder("Study Icons".to_string())
+        );
+
+        // Re-open modal and click existing "Study Icons" tile directly -> saves nameless sticker.
         open_save_sticker(&mut app);
+        for _ in 0..5 {
+            t += 0.05;
+            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
+        }
+        let existing_label =
+            find_text_center(&shapes, "Study Icons").expect("Study Icons tile should render");
+        click_point(
+            &ctx,
+            &mut app,
+            &mut t,
+            egui::pos2(existing_label.x, existing_label.y - 36.0),
+        );
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.saved_elements.len(), 2);
+        assert!(app.session.prefs.saved_elements[1].name.is_empty());
+        assert_eq!(
+            app.session.prefs.saved_elements[1].folder_path.as_deref(),
+            Some("Study Icons")
+        );
+
+        // Blank name on Step 2 defaults cleanly to "Untitled collection" and Enter submits.
+        open_save_sticker(&mut app);
+        for _ in 0..5 {
+            t += 0.05;
+            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
+        }
+        let new_col_label = find_text_center(&shapes, "New collection").unwrap();
+        click_point(
+            &ctx,
+            &mut app,
+            &mut t,
+            egui::pos2(new_col_label.x, new_col_label.y - 36.0),
+        );
         for _ in 0..6 {
             t += 0.05;
             run_modal_frame(&ctx, &mut app, t, Vec::new());
         }
-        assert!(app.view.element_name_draft.is_empty());
+        assert!(app.view.sticker_collection_name_draft.is_empty());
         t += 0.05;
         run_modal_frame(
             &ctx,
@@ -449,12 +1012,16 @@ mod tests {
             }],
         );
         assert_eq!(app.view.active_modal, None);
-        assert_eq!(app.session.prefs.saved_elements.len(), 2);
-        assert_eq!(app.session.prefs.saved_elements[1].name, "Sticker");
+        assert_eq!(app.session.prefs.saved_elements.len(), 3);
+        assert!(app.session.prefs.saved_elements[2].name.is_empty());
+        assert_eq!(
+            app.session.prefs.saved_elements[2].folder_path.as_deref(),
+            Some("Untitled collection")
+        );
     }
 
     #[test]
-    fn cancel_does_not_save_and_limit_error_renders_cleanly() {
+    fn cancel_does_not_save_and_limit_error_blocks_create_collection() {
         let mut app = PaperCraftApp::default();
         app.session
             .execute(
@@ -474,31 +1041,14 @@ mod tests {
             shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
         }
         let cancel_pos = find_text_center(&shapes, "Cancel").expect("Cancel button should render");
-        for pressed in [true, false] {
-            t += 0.05;
-            run_modal_frame(
-                &ctx,
-                &mut app,
-                t,
-                vec![
-                    egui::Event::PointerMoved(cancel_pos),
-                    egui::Event::PointerButton {
-                        pos: cancel_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
+        click_point(&ctx, &mut app, &mut t, cancel_pos);
         assert_eq!(app.view.active_modal, None);
         assert!(app.session.prefs.saved_elements.is_empty());
 
-        // Fill My Stickers to MAX_SAVED_ELEMENTS and open modal -> shows inline error & blocks save.
+        // Fill My Stickers to MAX_SAVED_ELEMENTS and verify Step 2 CTA reject-shakes and blocks save.
         for idx in 0..MAX_SAVED_ELEMENTS {
             app.session.prefs.saved_elements.push(SavedElement {
                 id: format!("el_{idx}"),
-                name: format!("Item {idx}"),
                 ..SavedElement::default()
             });
         }
@@ -517,29 +1067,25 @@ mod tests {
             "got:\n{err_text}"
         );
 
-        let save_pos =
-            find_text_center(&err_shapes, "Save Sticker").expect("Save Sticker button at limit");
-        for pressed in [true, false] {
-            t += 0.04;
-            run_modal_frame(
-                &ctx,
-                &mut app,
-                t,
-                vec![
-                    egui::Event::PointerMoved(save_pos),
-                    egui::Event::PointerButton {
-                        pos: save_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
+        let new_col_label = find_text_center(&err_shapes, "New collection").unwrap();
+        click_point(
+            &ctx,
+            &mut app,
+            &mut t,
+            egui::pos2(new_col_label.x, new_col_label.y - 36.0),
+        );
+        for _ in 0..5 {
+            t += 0.05;
+            err_shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
         }
+        let create_pos = find_text_center(&err_shapes, "Create collection")
+            .expect("Create collection button at limit");
+        click_point(&ctx, &mut app, &mut t, create_pos);
         assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
+        assert!(app.session.prefs.sticker_folders.is_empty());
         assert!(crate::motion::is_reject_shaking(
             &ctx,
-            save_sticker_cta_id()
+            create_collection_cta_id()
         ));
 
         for _ in 0..16 {
@@ -548,7 +1094,7 @@ mod tests {
         }
         assert!(!crate::motion::is_reject_shaking(
             &ctx,
-            save_sticker_cta_id()
+            create_collection_cta_id()
         ));
     }
 }

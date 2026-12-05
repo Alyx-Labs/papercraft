@@ -458,11 +458,6 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Save selected strokes, shapes, text, and images as a reusable sticker or element",
     },
     CommandSpec {
-        id: "element.importImage",
-        label: "Import Sticker Image",
-        description: "Import PNG, JPG, or SVG artwork directly into the reusable sticker library",
-    },
-    CommandSpec {
         id: "element.place",
         label: "Place Element / Sticker",
         description: "Stamp a built-in or user-saved sticker/element onto the active notebook page",
@@ -1423,7 +1418,6 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "preset.applyCustom" => cmd_preset_apply_custom(session, id, params),
         "preset.delete" => cmd_preset_delete(session, id, params),
         "element.save" => cmd_element_save(session, id, params),
-        "element.importImage" => cmd_element_import_image(session, id, params),
         "element.place" => cmd_element_place(session, id, params),
         "element.delete" => cmd_element_delete(session, id, params),
         "element.folderCreate" => cmd_element_folder_create(session, id, params),
@@ -1475,7 +1469,6 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             && (id.starts_with("palette.")
                 || id.starts_with("preset.")
                 || id == "element.save"
-                || id == "element.importImage"
                 || id == "element.delete"
                 || id == "element.folderCreate"
                 || id == "element.folderDelete"
@@ -7959,7 +7952,8 @@ fn cmd_selection_duplicate(
 
 #[derive(Deserialize)]
 struct SaveElementParams {
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
     targets: Vec<TransformTarget>,
     #[serde(default)]
     folder_path: Option<String>,
@@ -7969,7 +7963,7 @@ fn build_saved_element_from_targets(
     doc: &Document,
     cmd_id: &str,
     element_id: String,
-    name: String,
+    name: Option<&str>,
     targets: &[TransformTarget],
 ) -> Result<SavedElement, EngineError> {
     let sel = validate_targets_list(doc, cmd_id, targets)?;
@@ -7995,18 +7989,17 @@ fn build_saved_element_from_targets(
         ));
     }
     let clean_name: String = name
+        .unwrap_or_default()
         .trim()
         .chars()
         .filter(|c| !c.is_control())
         .take(MAX_ELEMENT_NAME_LEN)
-        .collect();
+        .collect::<String>()
+        .trim()
+        .to_string();
     let candidate = SavedElement {
         id: element_id,
-        name: if clean_name.trim().is_empty() {
-            "Sticker".to_string()
-        } else {
-            clean_name.trim().to_string()
-        },
+        name: clean_name,
         built_in: false,
         width: bundle.width,
         height: bundle.height,
@@ -8031,14 +8024,7 @@ pub(crate) fn preview_element_from_targets(
     }
     let parsed: Vec<TransformTarget> =
         serde_json::from_value(Value::Array(targets.to_vec())).ok()?;
-    build_saved_element_from_targets(
-        doc,
-        "element.preview",
-        String::new(),
-        "Preview".to_string(),
-        &parsed,
-    )
-    .ok()
+    build_saved_element_from_targets(doc, "element.preview", String::new(), None, &parsed).ok()
 }
 
 const MAX_STUDIO_PREFS_JSON_BYTES: usize = 16 * 1024 * 1024;
@@ -8053,7 +8039,7 @@ fn validate_studio_prefs_storage(prefs: &UserStudioConfig, id: &str) -> Result<(
     if serialized.len() > MAX_STUDIO_PREFS_JSON_BYTES {
         return Err(invalid(
             id,
-            "sticker library exceeds the 16 MiB portable storage limit; delete unused stickers or import a smaller image",
+            "sticker library exceeds the 16 MiB portable storage limit; delete unused stickers to free space",
         ));
     }
     Ok(())
@@ -8090,107 +8076,19 @@ fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<V
         .map(|el| el.id.as_str())
         .collect();
     let new_id = allocate_unique_id(&existing_ids, None, "el");
-    let mut clean_el =
-        build_saved_element_from_targets(&session.doc, id, new_id, p.name, &p.targets)?;
+    let mut clean_el = build_saved_element_from_targets(
+        &session.doc,
+        id,
+        new_id,
+        p.name.as_deref(),
+        &p.targets,
+    )?;
     clean_el.folder_path = p
         .folder_path
         .as_deref()
         .map(sanitize_folder_path)
         .filter(|path| !path.is_empty());
     clean_el.updated_at_ms = papercraft_sync_protocol::now_unix_ms();
-    let count = store_saved_element(session, id, clean_el.clone())?;
-    Ok(json!({
-        "element": clean_el,
-        "count": count,
-    }))
-}
-
-#[derive(Deserialize)]
-struct ImportElementImageParams {
-    name: String,
-    #[serde(default)]
-    bytes: Option<Vec<u8>>,
-    #[serde(default)]
-    base64_bytes: Option<String>,
-    #[serde(default)]
-    folder_path: Option<String>,
-}
-
-fn cmd_element_import_image(
-    session: &mut Session,
-    id: &str,
-    params: &Value,
-) -> Result<Value, EngineError> {
-    let p: ImportElementImageParams = parse_params(id, params)?;
-    if session.prefs.saved_elements.len() >= MAX_SAVED_ELEMENTS {
-        return Err(invalid(id, "saved elements limit reached"));
-    }
-    let raw_bytes = extract_image_raw_parts(id, p.bytes.as_ref(), p.base64_bytes.as_ref())?;
-    let (pixel_width, pixel_height, png_bytes) = decode_and_normalize_image(id, &raw_bytes)?;
-    const IMPORTED_STICKER_LONG_SIDE: f64 = 168.0;
-    let (width, height) = if pixel_width >= pixel_height {
-        (
-            IMPORTED_STICKER_LONG_SIDE,
-            (IMPORTED_STICKER_LONG_SIDE * f64::from(pixel_height) / f64::from(pixel_width.max(1)))
-                .clamp(8.0, IMPORTED_STICKER_LONG_SIDE),
-        )
-    } else {
-        (
-            (IMPORTED_STICKER_LONG_SIDE * f64::from(pixel_width) / f64::from(pixel_height.max(1)))
-                .clamp(8.0, IMPORTED_STICKER_LONG_SIDE),
-            IMPORTED_STICKER_LONG_SIDE,
-        )
-    };
-    let clean_name: String = p
-        .name
-        .trim()
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(MAX_ELEMENT_NAME_LEN)
-        .collect();
-    let existing_ids: Vec<&str> = session
-        .prefs
-        .saved_elements
-        .iter()
-        .map(|el| el.id.as_str())
-        .collect();
-    let element_id = allocate_unique_id(&existing_ids, None, "el");
-    let image = PageImage {
-        x: 0.0,
-        y: 0.0,
-        width,
-        height,
-        angle_degrees: 0.0,
-        pixel_width,
-        pixel_height,
-        png_bytes: Arc::new(png_bytes),
-        z_order: 0,
-        group_id: 0,
-    };
-    let candidate = SavedElement {
-        id: element_id,
-        name: if clean_name.trim().is_empty() {
-            "Sticker".to_string()
-        } else {
-            clean_name.trim().to_string()
-        },
-        built_in: false,
-        width,
-        height,
-        strokes: Vec::new(),
-        shapes: Vec::new(),
-        texts: Vec::new(),
-        images: vec![image],
-        folder_path: p
-            .folder_path
-            .as_deref()
-            .map(sanitize_folder_path)
-            .filter(|path| !path.is_empty()),
-        updated_at_ms: papercraft_sync_protocol::now_unix_ms(),
-    };
-    let clean_el = candidate
-        .sanitized()
-        .ok_or_else(|| invalid(id, "imported sticker cannot be empty"))?;
     let count = store_saved_element(session, id, clean_el.clone())?;
     Ok(json!({
         "element": clean_el,

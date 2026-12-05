@@ -13874,49 +13874,59 @@ mod tests {
         assert!(!app.session.doc.images.is_empty());
 
         let targets = crate::toolbar::selected_targets_json(&app.view.selected_objects);
+        app.session
+            .execute("element.folderCreate", &serde_json::json!({ "path": "Study Icons" }))
+            .unwrap();
         let saved = app
             .session
             .execute(
                 "element.save",
-                &serde_json::json!({ "name": "My Study Cat", "targets": targets }),
+                &serde_json::json!({ "targets": targets, "folder_path": "Study Icons" }),
             )
             .unwrap();
         let saved_id = saved["element"]["id"].as_str().unwrap().to_string();
         assert!(!saved_id.is_empty());
         assert_eq!(app.session.prefs.saved_elements.len(), 1);
+        assert!(app.session.prefs.saved_elements[0].name.is_empty());
         let images_before_delete = app.session.doc.images.len();
 
-        // Switch to the My Stickers tab and confirm only custom saved stickers render there.
+        // Switch to the My Stickers tab and confirm grouped collection divider + nameless custom card render.
         app.view.stickers_tab = crate::StickersTab::Saved;
+        app.view.sticker_folder_filter = crate::StickerFolderFilter::All;
         app.view.elements_popover_open = true;
         let out2 = run_editor_frame_with_hooks(&ctx, &mut app, 0.35, Vec::new());
         let mut rendered2 = String::new();
-        let mut cat_label_pos = None;
+        let mut header_pos = None;
         for c in &out2.shapes {
-            visit(&c.shape, &mut rendered2, "My Study Cat", &mut cat_label_pos);
+            visit(&c.shape, &mut rendered2, "Study Icons", &mut header_pos);
         }
-        let cat_pos = cat_label_pos.expect("expected My Study Cat card label");
-        fn find_card_rect(s: &egui::Shape, pt: Pos2) -> Option<Rect> {
+        let study_header_pos =
+            header_pos.expect("expected Study Icons group divider header in All stickers view");
+        fn find_card_rect_below(s: &egui::Shape, min_y: f32) -> Option<Rect> {
             match s {
                 egui::Shape::Rect(r)
-                    if (72.0..=180.0).contains(&r.rect.width())
-                        && (r.rect.height() - 96.0).abs() <= 0.5
-                        && r.rect.contains(pt) =>
+                    if (80.0..=190.0).contains(&r.rect.width())
+                        && (r.rect.height() - 108.0).abs() <= 0.5
+                        && r.rect.top() >= min_y =>
                 {
                     Some(r.rect)
                 }
-                egui::Shape::Vec(v) => v.iter().find_map(|c| find_card_rect(c, pt)),
+                egui::Shape::Vec(v) => v.iter().find_map(|c| find_card_rect_below(c, min_y)),
                 _ => None,
             }
         }
         let card_rect = out2
             .shapes
             .iter()
-            .find_map(|c| find_card_rect(&c.shape, cat_pos))
-            .expect("expected responsive sticker card rect around My Study Cat");
+            .find_map(|c| find_card_rect_below(&c.shape, study_header_pos.y))
+            .expect("expected responsive sticker card rect below Study Icons group divider");
         out2.drop_without_applying_deltas();
         assert!(rendered2.contains("My Stickers (1)"), "got:\n{rendered2}");
-        assert!(rendered2.contains("My Study Cat"), "got:\n{rendered2}");
+        assert!(rendered2.contains("Study Icons"), "got:\n{rendered2}");
+        assert!(
+            !rendered2.contains("Import Image") && !rendered2.contains("Image adds one sticker"),
+            "sticker image import UI should be removed:\n{rendered2}"
+        );
         assert!(
             !rendered2.contains("Save current selection") && !rendered2.contains("Save Selection"),
             "inline selection save UI should not render inside My Stickers:\n{rendered2}"
@@ -13927,7 +13937,7 @@ mod tests {
         );
 
         // Click the minimalist delete icon on the saved card: deletes without placing onto page.
-        let del_center = pos2(card_rect.right() - 13.0, card_rect.top() + 13.0);
+        let del_center = pos2(card_rect.right() - 14.0, card_rect.top() + 14.0);
         let del_out = run_editor_frame_with_hooks(
             &ctx,
             &mut app,

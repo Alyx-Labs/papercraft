@@ -7762,7 +7762,7 @@ impl Default for SavedElement {
     fn default() -> Self {
         Self {
             id: String::new(),
-            name: "Element".to_string(),
+            name: String::new(),
             built_in: false,
             width: 120.0,
             height: 120.0,
@@ -7847,9 +7847,21 @@ impl SavedElement {
         if strokes.is_empty() && shapes.is_empty() && texts.is_empty() && images.is_empty() {
             return None;
         }
+        let name = if self.built_in {
+            sanitize_trimmed_text(&self.name, MAX_ELEMENT_NAME_LEN, "Element")
+        } else {
+            self.name
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_ELEMENT_NAME_LEN)
+                .collect::<String>()
+                .trim()
+                .to_string()
+        };
         Some(Self {
             id: sanitize_preset_id(&self.id),
-            name: sanitize_trimmed_text(&self.name, MAX_ELEMENT_NAME_LEN, "Element"),
+            name,
             built_in: self.built_in,
             width: if self.width.is_finite() {
                 self.width.clamp(8.0, 2000.0)

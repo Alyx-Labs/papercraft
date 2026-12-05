@@ -649,13 +649,11 @@ pub struct ViewState {
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
     pub stickers_tab: StickersTab,
     pub sticker_folder_filter: StickerFolderFilter,
-    pub sticker_folder_draft: String,
-    pub sticker_folder_editor_open: bool,
-    pub pending_sticker_import: bool,
     pub pending_sticker_pack_import: bool,
     pub sticker_import_error: Option<String>,
     pub modal_open_seq: u64,
-    pub element_name_draft: String,
+    pub(crate) save_sticker_step: SaveStickerStep,
+    pub(crate) sticker_collection_name_draft: String,
     pub(crate) last_selection_anchor: Option<selection_popup::SelectionAnchorGeometry>,
     pub(crate) selection_popup: selection_popup::SelectionPopupState,
     pub(crate) save_sticker_targets: Vec<SelectedObject>,
@@ -856,13 +854,11 @@ impl Default for ViewState {
             shape_snap_targets: None,
             stickers_tab: StickersTab::Starter,
             sticker_folder_filter: StickerFolderFilter::All,
-            sticker_folder_draft: String::new(),
-            sticker_folder_editor_open: false,
-            pending_sticker_import: false,
             pending_sticker_pack_import: false,
             sticker_import_error: None,
             modal_open_seq: 0,
-            element_name_draft: String::new(),
+            save_sticker_step: SaveStickerStep::default(),
+            sticker_collection_name_draft: String::new(),
             last_selection_anchor: None,
             selection_popup: selection_popup::SelectionPopupState::default(),
             save_sticker_targets: Vec::new(),
@@ -917,6 +913,14 @@ pub enum StickersTab {
     Saved,
 }
 
+/// Active step inside the Save Sticker modal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveStickerStep {
+    #[default]
+    ChooseCollection,
+    CreateCollection,
+}
+
 /// Folder filter used by the custom sticker library.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum StickerFolderFilter {
@@ -931,7 +935,10 @@ impl StickerFolderFilter {
         match self {
             Self::All => true,
             Self::Unfiled => element.folder_path.is_none(),
-            Self::Folder(path) => element.folder_path.as_deref() == Some(path.as_str()),
+            Self::Folder(path) => element
+                .folder_path
+                .as_deref()
+                .is_some_and(|folder| folder.eq_ignore_ascii_case(path)),
         }
     }
 
@@ -2490,11 +2497,6 @@ impl PaperCraftApp {
             let _ = finish_sticker_pack_import_from_picked(self, picked);
             return;
         }
-        if self.view.pending_sticker_import {
-            self.view.pending_sticker_import = false;
-            let _ = finish_sticker_import_from_picked(self, picked);
-            return;
-        }
         if let Some(target) = self.view.pending_template_import.take() {
             let _ = self.finish_template_import_from_picked(picked, target);
             return;
@@ -2535,7 +2537,6 @@ impl PaperCraftApp {
 
     fn handle_external_open_file_event(&mut self, picked: PickedOpenFile) {
         self.view.pending_sticker_pack_import = false;
-        self.view.pending_sticker_import = false;
         self.view.pending_template_import = None;
         self.view.pdf_import_error = None;
         if is_picked_pdf(&picked) {
@@ -2603,15 +2604,13 @@ impl PaperCraftApp {
                     }
                     AsyncFileEvent::Cancelled => {
                         self.view.pending_sticker_pack_import = false;
-                        self.view.pending_sticker_import = false;
                         self.view.pending_template_import = None;
                         self.session.last_export_status =
                             Some("File dialog cancelled.".to_string());
                     }
                     AsyncFileEvent::Error(msg) => {
                         let had_sticker_import =
-                            std::mem::take(&mut self.view.pending_sticker_pack_import)
-                                | std::mem::take(&mut self.view.pending_sticker_import);
+                            std::mem::take(&mut self.view.pending_sticker_pack_import);
                         let had_template_import =
                             self.view.pending_template_import.take().is_some();
                         if had_sticker_import {
@@ -4637,88 +4636,6 @@ impl PaperCraftApp {
     }
 }
 
-pub(crate) fn finish_sticker_import_from_picked(
-    app: &mut PaperCraftApp,
-    picked: PickedOpenFile,
-) -> bool {
-    let (name, bytes_result) = match picked {
-        PickedOpenFile::Path(path) => {
-            let name = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .map(str::trim)
-                .filter(|stem| !stem.is_empty())
-                .unwrap_or("Sticker")
-                .to_string();
-            (name, std::fs::read(&path).map_err(|err| err.to_string()))
-        }
-        PickedOpenFile::Bytes { name, bytes } => {
-            let name = std::path::Path::new(&name)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .map(str::trim)
-                .filter(|stem| !stem.is_empty())
-                .unwrap_or("Sticker")
-                .to_string();
-            (name, Ok(bytes))
-        }
-    };
-    let bytes = match bytes_result {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            let message = format!("Failed to read sticker image: {err}");
-            app.view.sticker_import_error = Some(message.clone());
-            app.session.last_export_status = Some(message);
-            return false;
-        }
-    };
-    let folder_path = current_sticker_folder(app);
-    match app.session.execute(
-        "element.importImage",
-        &json!({
-            "name": name,
-            "bytes": bytes,
-            "folder_path": folder_path,
-        }),
-    ) {
-        Ok(_) => {
-            app.view.pending_sticker_import = false;
-            app.view.sticker_import_error = None;
-            app.view.stickers_tab = StickersTab::Saved;
-            app.view.elements_popover_open = true;
-            app.session.last_export_status = Some("Sticker imported into My Stickers.".to_string());
-            true
-        }
-        Err(err) => {
-            let message = err.to_string();
-            app.view.sticker_import_error = Some(message.clone());
-            app.session.last_export_status = Some(message);
-            false
-        }
-    }
-}
-
-pub(crate) fn trigger_import_sticker_dialog(app: &mut PaperCraftApp) -> bool {
-    app.view.pending_sticker_pack_import = false;
-    app.view.sticker_import_error = None;
-    app.view.pending_sticker_import = true;
-    let picked = app.hooks.pick_image_file.as_mut().and_then(|pick| pick());
-    match picked {
-        Some(picked) => {
-            app.view.pending_sticker_import = false;
-            finish_sticker_import_from_picked(app, picked)
-        }
-        None if app.hooks.pick_image_file.is_some() => true,
-        None => {
-            app.view.pending_sticker_import = false;
-            let message = "No image picker is available to import a sticker.".to_string();
-            app.view.sticker_import_error = Some(message.clone());
-            app.session.last_export_status = Some(message);
-            false
-        }
-    }
-}
-
 fn sticker_pack_bytes_from_picked(picked: PickedOpenFile) -> Result<Vec<u8>, String> {
     match picked {
         PickedOpenFile::Path(path) => clipboard_images::read_bounded_file(&path),
@@ -4763,7 +4680,6 @@ pub(crate) fn finish_sticker_pack_import_from_picked(
 }
 
 pub(crate) fn trigger_import_sticker_pack_dialog(app: &mut PaperCraftApp) -> bool {
-    app.view.pending_sticker_import = false;
     app.view.sticker_import_error = None;
     app.view.pending_sticker_pack_import = true;
     let picked = app
@@ -4840,7 +4756,6 @@ pub(crate) fn trigger_export_sticker_pack_dialog(app: &mut PaperCraftApp) -> boo
 
 pub(crate) fn trigger_open_image_dialog(app: &mut PaperCraftApp) -> bool {
     app.view.pending_sticker_pack_import = false;
-    app.view.pending_sticker_import = false;
     let picked = app.hooks.pick_image_file.as_mut().and_then(|pick| pick());
     match picked {
         Some(PickedOpenFile::Path(path)) => match std::fs::read(&path) {
@@ -6123,39 +6038,24 @@ mod tests {
     }
 
     #[test]
-    fn async_svg_sticker_import_targets_library_without_inserting_page_image() {
-        let mut app = PaperCraftApp::default();
-        app.view.pending_sticker_import = true;
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16">
-            <circle cx="8" cy="8" r="8" fill="#22aa66"/>
-        </svg>"##;
-        app.handle_opened_file_event(PickedOpenFile::Bytes {
-            name: "badge.svg".to_string(),
-            bytes: svg.as_slice().to_vec(),
-        });
-
-        assert!(!app.view.pending_sticker_import);
-        assert_eq!(app.view.stickers_tab, StickersTab::Saved);
-        assert!(app.view.elements_popover_open);
-        assert!(app.view.sticker_import_error.is_none());
-        assert!(app.session.doc.images.is_empty());
-        assert_eq!(app.session.prefs.saved_elements.len(), 1);
-        let imported = &app.session.prefs.saved_elements[0];
-        assert_eq!(imported.name, "badge");
-        assert_eq!(imported.images.len(), 1);
-        assert!((imported.width / imported.height - 2.0).abs() < 1e-6);
-    }
-
-    #[test]
     fn async_sticker_pack_import_merges_collection_without_touching_page() {
         let mut app = PaperCraftApp::default();
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-            <circle cx="8" cy="8" r="7" fill="#ee8844"/>
-        </svg>"##;
         app.session
             .execute(
-                "element.importImage",
-                &json!({ "name": "Shared", "bytes": svg.as_slice() }),
+                "shape.insert",
+                &json!({
+                    "kind": "rectangle",
+                    "x0": 40.0,
+                    "y0": 40.0,
+                    "x1": 120.0,
+                    "y1": 120.0
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "element.save",
+                &json!({ "targets": [{ "kind": "shape", "index": 0 }] }),
             )
             .unwrap();
         let exported = app

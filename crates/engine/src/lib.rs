@@ -2779,85 +2779,32 @@ mod tests {
     }
 
     #[test]
-    fn element_image_import_supports_svg_png_jpeg_and_placement_without_touching_page() {
-        let mut s = Session::default();
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32" viewBox="0 0 64 32">
-            <rect x="0" y="0" width="32" height="32" fill="#ff0000"/>
-            <rect x="32" y="0" width="32" height="32" fill="#0000ff" fill-opacity="0.5"/>
-        </svg>"##;
-        let svg_result = s
-            .execute(
-                "element.importImage",
-                &json!({ "name": "Vector badge.svg", "bytes": svg.as_slice() }),
-            )
-            .unwrap();
-        assert!(s.doc.images.is_empty());
-        assert_eq!(s.prefs.saved_elements.len(), 1);
-        let svg_element = &s.prefs.saved_elements[0];
-        assert_eq!(svg_element.name, "Vector badge.svg");
-        assert_eq!(svg_element.images.len(), 1);
-        assert!((svg_element.width - 168.0).abs() < 1e-6);
-        assert!((svg_element.height - 84.0).abs() < 1e-6);
-        let decoded_svg = image::load_from_memory(&svg_element.images[0].png_bytes)
-            .unwrap()
-            .to_rgba8();
-        assert_eq!(decoded_svg.dimensions(), (512, 256));
-        assert_eq!(decoded_svg.get_pixel(8, 8).0, [255, 0, 0, 255]);
-        let translucent = decoded_svg.get_pixel(400, 8).0;
-        assert!(translucent[2] > 200 && translucent[3] > 100 && translucent[3] < 155);
-
-        let rgba = image::RgbaImage::from_pixel(3, 2, image::Rgba([20, 180, 40, 255]));
-        let dynamic = image::DynamicImage::ImageRgba8(rgba);
-        for (format, name) in [
-            (image::ImageFormat::Png, "Raster PNG"),
-            (image::ImageFormat::Jpeg, "Raster JPG"),
-        ] {
-            let mut bytes = Vec::new();
-            dynamic
-                .write_to(&mut std::io::Cursor::new(&mut bytes), format)
-                .unwrap();
-            s.execute(
-                "element.importImage",
-                &json!({ "name": name, "bytes": bytes }),
-            )
-            .unwrap();
-        }
-        assert_eq!(s.prefs.saved_elements.len(), 3);
-        assert!(s.doc.images.is_empty());
-
-        let svg_id = svg_result["element"]["id"].as_str().unwrap().to_string();
-        s.execute(
-            "element.place",
-            &json!({ "id": svg_id, "x": 200.0, "y": 240.0 }),
-        )
-        .unwrap();
-        assert_eq!(s.doc.images.len(), 1);
-        assert!((s.doc.images[0].center().x - 200.0).abs() < 1e-6);
-        assert!((s.doc.images[0].center().y - 240.0).abs() < 1e-6);
-        assert!(
-            s.execute(
-                "element.importImage",
-                &json!({ "name": "Bad", "bytes": b"<svg".as_slice() })
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn sticker_folders_and_pack_roundtrip_merge_without_id_collisions() {
         let mut s = Session::default();
         s.execute("element.folderCreate", &json!({ "path": "Work" }))
             .unwrap();
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-            <rect width="16" height="16" fill="#3366cc"/>
-        </svg>"##;
-        let imported = s
+        s.execute(
+            "shape.insert",
+            &json!({
+                "kind": "rectangle",
+                "x0": 40.0,
+                "y0": 40.0,
+                "x1": 140.0,
+                "y1": 120.0
+            }),
+        )
+        .unwrap();
+        let saved = s
             .execute(
-                "element.importImage",
-                &json!({ "name": "Blue Square", "bytes": svg.as_slice(), "folder_path": "Work" }),
+                "element.save",
+                &json!({
+                    "targets": [{ "kind": "shape", "index": 0 }],
+                    "folder_path": "Work"
+                }),
             )
             .unwrap();
-        let original_id = imported["element"]["id"].as_str().unwrap().to_string();
+        let original_id = saved["element"]["id"].as_str().unwrap().to_string();
+        assert!(s.prefs.saved_elements[0].name.is_empty());
         assert_eq!(
             s.prefs.saved_elements[0].folder_path.as_deref(),
             Some("Work")

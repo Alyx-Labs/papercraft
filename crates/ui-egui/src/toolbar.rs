@@ -7541,9 +7541,11 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         app.view.elements_popover_open = false;
         return;
     }
+    let popup_open_before = egui::Popup::is_any_open(&ctx);
 
     let t = Tokens::for_prefs(&app.session.prefs);
     let theme = app.session.prefs.theme;
+    let touch_mode = app.view.touch_ergonomics_active;
     let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
     let built_ins = SavedElement::built_ins();
     if let crate::StickerFolderFilter::Folder(path) = &app.view.sticker_folder_filter
@@ -7552,7 +7554,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
             .prefs
             .sticker_folders
             .iter()
-            .any(|folder| folder == path)
+            .any(|folder| folder.eq_ignore_ascii_case(path))
     {
         app.view.sticker_folder_filter = crate::StickerFolderFilter::All;
     }
@@ -7563,26 +7565,34 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         .cloned()
         .collect();
     let sticker_folders = app.session.prefs.sticker_folders.clone();
+    let unfiled_count = user_saved
+        .iter()
+        .filter(|element| element.folder_path.is_none())
+        .count();
+    let visible_count = match app.view.stickers_tab {
+        crate::StickersTab::Starter => built_ins.len(),
+        crate::StickersTab::Saved => filtered_saved.len(),
+    };
+    let page_num = app.session.doc.active_page_index() + 1;
 
     let mut close = false;
     let mut place_id: Option<String> = None;
     let mut delete_id: Option<String> = None;
     let mut move_request: Option<(String, Option<String>)> = None;
-    let mut import_requested = false;
     let mut import_pack_requested = false;
     let mut export_pack_requested = false;
 
     let viewport = crate::safe_viewport_rect(app, &ctx);
-    let pop_w = 404.0_f32.min((viewport.width() - 16.0).max(240.0));
-    let inner_w = (pop_w - 28.0).max(212.0);
-    let scroll_h = (viewport.height() - 165.0).clamp(56.0, 276.0);
-    let outer_scroll = viewport.height() < 280.0;
+    let pop_w = 540.0_f32.min((viewport.width() - 16.0).max(240.0));
+    let inner_w = (pop_w - 32.0).max(212.0);
+    let scroll_h = (viewport.height() - 210.0).clamp(64.0, 324.0);
+    let outer_scroll = viewport.height() < 300.0;
     let outer_max_h = (viewport.height() - 40.0).max(72.0);
     let h_id = ui.make_persistent_id("papercraft_elements_popover_h");
     let pop_h = ctx
         .data(|d| d.get_temp::<f32>(h_id))
         .filter(|h| h.is_finite() && *h > 100.0)
-        .unwrap_or(420.0)
+        .unwrap_or(460.0)
         .min((viewport.height() - 16.0).max(96.0));
     let anchor = app.view.elements_popover_anchor;
     let toolbar_pos = app.session.prefs.toolbar_position;
@@ -7604,7 +7614,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         .fixed_pos(egui::pos2(pop_x, pop_y))
         .default_size(Vec2::new(
             pop_w,
-            420.0_f32.min((viewport.height() - 24.0).max(96.0)),
+            460.0_f32.min((viewport.height() - 24.0).max(96.0)),
         ))
         .constrain_to(viewport.shrink(6.0))
         .fade_in(false)
@@ -7612,14 +7622,14 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
             egui::Frame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(CornerRadius::same(14))
                 .shadow(egui::Shadow {
-                    offset: [0, 6],
-                    blur: 18,
+                    offset: [0, 8],
+                    blur: 22,
                     spread: 0,
-                    color: Color32::from_black_alpha(if t.is_dark { 110 } else { 32 }),
+                    color: Color32::from_black_alpha(if t.is_dark { 128 } else { 36 }),
                 })
-                .inner_margin(egui::Margin::same(14))
+                .inner_margin(egui::Margin::same(16))
                 .show(ui, |ui| {
                     ui.set_width(inner_w);
                     show_popover_body(
@@ -7628,13 +7638,46 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                         outer_max_h,
                         outer_scroll,
                         |ui| {
+                            // Header with icon badge, title/subtitle, and close button.
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Stickers & Elements")
-                                        .size(14.0)
-                                        .strong()
-                                        .color(t.text),
+                                let (badge_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                                ui.painter().rect(
+                                    badge_rect,
+                                    CornerRadius::same(8),
+                                    t.accent_soft,
+                                    Stroke::new(
+                                        1.0,
+                                        crate::motion::lerp_color(t.accent, t.border, 0.6),
+                                    ),
+                                    StrokeKind::Inside,
                                 );
+                                paint_icon(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        badge_rect.center(),
+                                        Vec2::splat(18.0),
+                                    ),
+                                    Icon::Preset,
+                                    t.accent,
+                                );
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.label(
+                                        egui::RichText::new("Stickers & Elements")
+                                            .size(15.0)
+                                            .strong()
+                                            .color(t.text),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Click any sticker to place it on the current page.",
+                                        )
+                                        .size(11.5)
+                                        .color(t.text_muted),
+                                    );
+                                });
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -7647,15 +7690,11 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                     },
                                 );
                             });
-                            ui.label(
-                                egui::RichText::new(
-                                    "Click any sticker or saved element to place it onto the current page.",
-                                )
-                                .size(11.5)
-                                .color(t.text_muted),
-                            );
+                            ui.add_space(8.0);
+                            ui.separator();
                             ui.add_space(8.0);
 
+                            // Segmented tabs row + right-aligned item count & page indicator.
                             let starter_label = format!("App Presets ({})", built_ins.len());
                             let saved_label = format!("My Stickers ({})", user_saved.len());
                             let switch_options = [
@@ -7668,7 +7707,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                 SwitchOption::new(
                                     Some(Icon::Sticker),
                                     Some(saved_label.as_str()),
-                                    "Custom stickers and elements you saved from your pages",
+                                    "Custom stickers and collections you saved from your pages",
                                     true,
                                 ),
                             ];
@@ -7676,237 +7715,228 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                 crate::StickersTab::Starter => 0,
                                 crate::StickersTab::Saved => 1,
                             };
-                            let (clicked_tab, _) = segmented_switch(
-                                ui,
-                                "papercraft_stickers_tab_switch",
-                                &switch_options,
-                                Some(active_tab_idx),
-                                SwitchLayout::EqualWidth,
-                                &t,
-                            );
-                            if let Some(idx) = clicked_tab {
-                                app.view.stickers_tab = match idx {
-                                    0 => crate::StickersTab::Starter,
-                                    _ => crate::StickersTab::Saved,
-                                };
-                            }
-                            ui.add_space(8.0);
-
-                            if app.view.stickers_tab == crate::StickersTab::Saved {
-                                let can_import = user_saved.len() < MAX_SAVED_ELEMENTS;
-                                ui.horizontal_wrapped(|ui| {
-                                    if compact_icon_button(
+                            let status_text = if visible_count == 1 {
+                                format!("1 item · Page {page_num}")
+                            } else {
+                                format!("{visible_count} items · Page {page_num}")
+                            };
+                            if inner_w >= 400.0 {
+                                ui.horizontal(|ui| {
+                                    let (clicked_tab, _) = segmented_switch(
                                         ui,
-                                        Icon::Plus,
-                                        Some("Image"),
-                                        false,
-                                        can_import,
+                                        "papercraft_stickers_tab_switch",
+                                        &switch_options,
+                                        Some(active_tab_idx),
+                                        SwitchLayout::Compact,
                                         &t,
-                                    )
-                                    .on_hover_text(if can_import {
-                                        "Import a PNG, JPG, or SVG into the current folder"
-                                    } else {
-                                        "My Stickers library is full"
-                                    })
-                                    .clicked()
-                                    {
-                                        import_requested = true;
-                                    }
-                                    if compact_icon_button(
-                                        ui,
-                                        Icon::Download,
-                                        Some("Pack"),
-                                        false,
-                                        can_import,
-                                        &t,
-                                    )
-                                    .on_hover_text(if can_import {
-                                        "Import a .pcraftstickers pack and merge it into My Stickers"
-                                    } else {
-                                        "My Stickers library is full"
-                                    })
-                                    .clicked()
-                                    {
-                                        import_pack_requested = true;
-                                    }
-                                    if compact_icon_button(
-                                        ui,
-                                        Icon::Export,
-                                        Some("Export"),
-                                        false,
-                                        !user_saved.is_empty(),
-                                        &t,
-                                    )
-                                    .on_hover_text("Export custom stickers and folders as a .pcraftstickers pack")
-                                    .clicked()
-                                    {
-                                        export_pack_requested = true;
-                                    }
-                                });
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(
-                                            "Image adds one sticker. Pack imports or shares a complete sticker collection.",
-                                        )
-                                        .size(10.5)
-                                        .color(t.text_muted),
-                                    )
-                                    .wrap(),
-                                );
-                                ui.add_space(6.0);
-
-                                ui.horizontal_wrapped(|ui| {
-                                    let (folder_rect, _) = ui.allocate_exact_size(
-                                        Vec2::splat(16.0),
-                                        Sense::hover(),
                                     );
-                                    paint_icon(ui.painter(), folder_rect, Icon::FolderOpen, t.text_muted);
-                                    let selected_label = app.view.sticker_folder_filter.label().to_string();
-                                    crate::theme::studio_combo_box(
-                                        ui,
-                                        "papercraft_sticker_folder_filter",
-                                        selected_label,
-                                        154.0,
+                                    if let Some(idx) = clicked_tab {
+                                        app.view.stickers_tab = match idx {
+                                            0 => crate::StickersTab::Starter,
+                                            _ => crate::StickersTab::Saved,
+                                        };
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui
-                                                .selectable_label(
-                                                    app.view.sticker_folder_filter == crate::StickerFolderFilter::All,
-                                                    "All stickers",
-                                                )
-                                                .clicked()
-                                            {
-                                                app.view.sticker_folder_filter = crate::StickerFolderFilter::All;
-                                            }
-                                            if ui
-                                                .selectable_label(
-                                                    app.view.sticker_folder_filter == crate::StickerFolderFilter::Unfiled,
-                                                    "Unfiled",
-                                                )
-                                                .clicked()
-                                            {
-                                                app.view.sticker_folder_filter = crate::StickerFolderFilter::Unfiled;
-                                            }
-                                            let folders = app.session.prefs.sticker_folders.clone();
-                                            for folder in folders {
-                                                let selected = app.view.sticker_folder_filter
-                                                    == crate::StickerFolderFilter::Folder(folder.clone());
-                                                if ui.selectable_label(selected, &folder).clicked() {
-                                                    app.view.sticker_folder_filter =
-                                                        crate::StickerFolderFilter::Folder(folder);
-                                                }
-                                            }
+                                            ui.label(
+                                                egui::RichText::new(&status_text)
+                                                    .size(11.0)
+                                                    .color(t.text_muted),
+                                            );
                                         },
                                     );
-                                    if compact_icon_button(
-                                        ui,
-                                        Icon::FolderPlus,
-                                        None,
-                                        false,
-                                        true,
-                                        &t,
-                                    )
-                                    .on_hover_text("Create a sticker folder")
-                                    .clicked()
-                                    {
-                                        app.view.sticker_folder_editor_open =
-                                            !app.view.sticker_folder_editor_open;
-                                        app.view.sticker_import_error = None;
-                                    }
-                                    let folder_selected = matches!(
-                                        app.view.sticker_folder_filter,
-                                        crate::StickerFolderFilter::Folder(_)
-                                    );
-                                    if compact_icon_button(
-                                        ui,
-                                        Icon::Trash,
-                                        None,
-                                        false,
-                                        folder_selected,
-                                        &t,
-                                    )
-                                    .on_hover_text("Delete the selected folder and move its stickers to Unfiled")
-                                    .clicked()
-                                    && let crate::StickerFolderFilter::Folder(path) =
-                                        app.view.sticker_folder_filter.clone()
-                                    {
-                                        match app.session.execute(
-                                            "element.folderDelete",
-                                            &json!({ "path": path }),
-                                        ) {
-                                            Ok(_) => {
-                                                app.view.sticker_folder_filter =
-                                                    crate::StickerFolderFilter::All;
-                                                app.view.sticker_import_error = None;
-                                            }
-                                            Err(err) => {
-                                                app.view.sticker_import_error = Some(err.to_string());
-                                            }
-                                        }
-                                    }
                                 });
+                            } else {
+                                let (clicked_tab, _) = segmented_switch(
+                                    ui,
+                                    "papercraft_stickers_tab_switch",
+                                    &switch_options,
+                                    Some(active_tab_idx),
+                                    SwitchLayout::EqualWidth,
+                                    &t,
+                                );
+                                if let Some(idx) = clicked_tab {
+                                    app.view.stickers_tab = match idx {
+                                        0 => crate::StickersTab::Starter,
+                                        _ => crate::StickersTab::Saved,
+                                    };
+                                }
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(&status_text)
+                                        .size(11.0)
+                                        .color(t.text_muted),
+                                );
+                            }
+                            ui.add_space(10.0);
 
-                                if app.view.sticker_folder_editor_open {
-                                    ui.horizontal(|ui| {
-                                        let edit = ui.add_sized(
-                                            [176.0, 28.0],
-                                            egui::TextEdit::singleline(
-                                                &mut app.view.sticker_folder_draft,
-                                            )
-                                            .hint_text("New folder name")
-                                            .char_limit(48),
-                                        );
-                                        let submit = compact_icon_button(
-                                            ui,
-                                            Icon::Check,
-                                            Some("Add"),
-                                            false,
-                                            !app.view.sticker_folder_draft.trim().is_empty(),
-                                            &t,
-                                        )
-                                        .on_hover_text("Create this folder")
-                                        .clicked()
-                                            || (edit.lost_focus()
-                                                && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                                        if submit {
-                                            let draft = app.view.sticker_folder_draft.trim().to_string();
-                                            match app.session.execute(
-                                                "element.folderCreate",
-                                                &json!({ "path": draft }),
-                                            ) {
-                                                Ok(result) => {
-                                                    if let Some(path) = result["path"].as_str() {
+                            // Unified single-row collection & pack toolbar on My Stickers tab.
+                            if app.view.stickers_tab == crate::StickersTab::Saved {
+                                let can_import = user_saved.len() < MAX_SAVED_ELEMENTS;
+                                let selected_label = format!(
+                                    "{} ({})",
+                                    app.view.sticker_folder_filter.label(),
+                                    filtered_saved.len()
+                                );
+                                let folder_selected = matches!(
+                                    app.view.sticker_folder_filter,
+                                    crate::StickerFolderFilter::Folder(_)
+                                );
+
+                                egui::Frame::new()
+                                    .fill(t.field_bg)
+                                    .stroke(Stroke::new(1.0, t.border))
+                                    .corner_radius(CornerRadius::same(9))
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_width((inner_w - 22.0).max(180.0));
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            let (folder_rect, _) = ui.allocate_exact_size(
+                                                Vec2::splat(16.0),
+                                                Sense::hover(),
+                                            );
+                                            paint_icon(
+                                                ui.painter(),
+                                                folder_rect,
+                                                Icon::FolderOpen,
+                                                t.text_muted,
+                                            );
+                                            let combo_w = if inner_w >= 430.0 { 184.0 } else { 148.0 };
+                                            crate::theme::studio_combo_box(
+                                                ui,
+                                                "papercraft_sticker_folder_filter",
+                                                selected_label,
+                                                combo_w,
+                                                |ui| {
+                                                    if ui
+                                                        .selectable_label(
+                                                            app.view.sticker_folder_filter
+                                                                == crate::StickerFolderFilter::All,
+                                                            format!(
+                                                                "All stickers ({})",
+                                                                user_saved.len()
+                                                            ),
+                                                        )
+                                                        .clicked()
+                                                    {
                                                         app.view.sticker_folder_filter =
-                                                            crate::StickerFolderFilter::Folder(
-                                                                path.to_string(),
-                                                            );
+                                                            crate::StickerFolderFilter::All;
                                                     }
-                                                    app.view.sticker_folder_draft.clear();
-                                                    app.view.sticker_folder_editor_open = false;
-                                                    app.view.sticker_import_error = None;
-                                                }
-                                                Err(err) => {
-                                                    app.view.sticker_import_error =
-                                                        Some(err.to_string());
+                                                    if ui
+                                                        .selectable_label(
+                                                            app.view.sticker_folder_filter
+                                                                == crate::StickerFolderFilter::Unfiled,
+                                                            format!("Unfiled ({unfiled_count})"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        app.view.sticker_folder_filter =
+                                                            crate::StickerFolderFilter::Unfiled;
+                                                    }
+                                                    for folder in &sticker_folders {
+                                                        let count = user_saved
+                                                            .iter()
+                                                            .filter(|el| {
+                                                                el.folder_path.as_deref().is_some_and(
+                                                                    |p| p.eq_ignore_ascii_case(folder),
+                                                                )
+                                                            })
+                                                            .count();
+                                                        let selected = app.view.sticker_folder_filter
+                                                            == crate::StickerFolderFilter::Folder(
+                                                                folder.clone(),
+                                                            );
+                                                        if ui
+                                                            .selectable_label(
+                                                                selected,
+                                                                format!("{folder} ({count})"),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            app.view.sticker_folder_filter =
+                                                                crate::StickerFolderFilter::Folder(
+                                                                    folder.clone(),
+                                                                );
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                            if compact_icon_button(
+                                                ui,
+                                                Icon::Trash,
+                                                None,
+                                                false,
+                                                folder_selected,
+                                                &t,
+                                            )
+                                            .on_hover_text(
+                                                "Delete the selected collection and move its stickers to Unfiled",
+                                            )
+                                            .clicked()
+                                                && let crate::StickerFolderFilter::Folder(path) =
+                                                    app.view.sticker_folder_filter.clone()
+                                            {
+                                                match app.session.execute(
+                                                    "element.folderDelete",
+                                                    &json!({ "path": path }),
+                                                ) {
+                                                    Ok(_) => {
+                                                        app.view.sticker_folder_filter =
+                                                            crate::StickerFolderFilter::All;
+                                                        app.view.sticker_import_error = None;
+                                                    }
+                                                    Err(err) => {
+                                                        app.view.sticker_import_error =
+                                                            Some(err.to_string());
+                                                    }
                                                 }
                                             }
-                                        }
-                                        if compact_icon_button(
-                                            ui,
-                                            Icon::Close,
-                                            None,
-                                            false,
-                                            true,
-                                            &t,
-                                        )
-                                        .on_hover_text("Cancel new folder")
-                                        .clicked()
-                                        {
-                                            app.view.sticker_folder_editor_open = false;
-                                            app.view.sticker_folder_draft.clear();
-                                        }
+
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    if compact_icon_button(
+                                                        ui,
+                                                        Icon::Export,
+                                                        Some("Export"),
+                                                        false,
+                                                        !user_saved.is_empty(),
+                                                        &t,
+                                                    )
+                                                    .on_hover_text(
+                                                        "Export custom stickers and collections as a .pcraftstickers pack",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        export_pack_requested = true;
+                                                    }
+                                                    if compact_icon_button(
+                                                        ui,
+                                                        Icon::Download,
+                                                        Some("Pack"),
+                                                        false,
+                                                        can_import,
+                                                        &t,
+                                                    )
+                                                    .on_hover_text(if can_import {
+                                                        "Import a .pcraftstickers pack and merge it into My Stickers"
+                                                    } else {
+                                                        "My Stickers library is full"
+                                                    })
+                                                    .clicked()
+                                                    {
+                                                        import_pack_requested = true;
+                                                    }
+                                                },
+                                            );
+                                        });
                                     });
-                                }
+
                                 if let Some(error) = &app.view.sticker_import_error {
+                                    ui.add_space(6.0);
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(error)
@@ -7916,7 +7946,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                         .wrap(),
                                     );
                                 }
-                                ui.add_space(8.0);
+                                ui.add_space(10.0);
                             }
 
                             let inner_scroll = egui::ScrollArea::vertical().max_height(scroll_h);
@@ -7928,68 +7958,175 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                     .auto_shrink([false, false])
                             };
                             inner_scroll.show(ui, |ui| match app.view.stickers_tab {
-                                    crate::StickersTab::Starter => {
+                                crate::StickersTab::Starter => {
+                                    draw_element_section(
+                                        ui,
+                                        &t,
+                                        theme,
+                                        auto_contrast,
+                                        paper_color,
+                                        &built_ins,
+                                        false,
+                                        touch_mode,
+                                        &[],
+                                        &mut place_id,
+                                        &mut delete_id,
+                                        &mut move_request,
+                                    );
+                                }
+                                crate::StickersTab::Saved => {
+                                    if user_saved.is_empty() {
+                                        egui::Frame::new()
+                                            .fill(t.field_bg)
+                                            .stroke(Stroke::new(1.0, t.border))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(egui::Margin::same(14))
+                                            .show(ui, |ui| {
+                                                ui.set_width((ui.available_width() - 2.0).max(160.0));
+                                                ui.label(
+                                                    egui::RichText::new("No custom stickers yet.")
+                                                        .size(12.5)
+                                                        .strong()
+                                                        .color(t.text),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(
+                                                            "Select strokes, shapes, text, or images on your page and choose Save as Sticker in the selection popup to create a collection.",
+                                                        )
+                                                        .size(11.5)
+                                                        .color(t.text_muted),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
+                                    } else if filtered_saved.is_empty() {
+                                        egui::Frame::new()
+                                            .fill(t.field_bg)
+                                            .stroke(Stroke::new(1.0, t.border))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(egui::Margin::same(14))
+                                            .show(ui, |ui| {
+                                                ui.set_width((ui.available_width() - 2.0).max(160.0));
+                                                ui.label(
+                                                    egui::RichText::new("No stickers in this collection yet.")
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(t.text),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(
+                                                            "Select objects on your page and choose Save as Sticker to add a sticker to this collection.",
+                                                        )
+                                                        .size(11.5)
+                                                        .color(t.text_muted),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
+                                    } else if app.view.sticker_folder_filter
+                                        == crate::StickerFolderFilter::All
+                                    {
+                                        let mut groups: Vec<(String, Vec<SavedElement>)> =
+                                            Vec::new();
+                                        for folder in &sticker_folders {
+                                            let items: Vec<SavedElement> = user_saved
+                                                .iter()
+                                                .filter(|el| {
+                                                    el.folder_path.as_deref().is_some_and(|p| {
+                                                        p.eq_ignore_ascii_case(folder)
+                                                    })
+                                                })
+                                                .cloned()
+                                                .collect();
+                                            if !items.is_empty() {
+                                                groups.push((folder.clone(), items));
+                                            }
+                                        }
+                                        // Include any folder_path not listed in sticker_folders.
+                                        for el in &user_saved {
+                                            let Some(folder) = el.folder_path.as_deref() else {
+                                                continue;
+                                            };
+                                            if groups
+                                                .iter()
+                                                .any(|(name, _)| name.eq_ignore_ascii_case(folder))
+                                            {
+                                                continue;
+                                            }
+                                            let items: Vec<SavedElement> = user_saved
+                                                .iter()
+                                                .filter(|candidate| {
+                                                    candidate.folder_path.as_deref().is_some_and(
+                                                        |p| p.eq_ignore_ascii_case(folder),
+                                                    )
+                                                })
+                                                .cloned()
+                                                .collect();
+                                            if !items.is_empty() {
+                                                groups.push((folder.to_string(), items));
+                                            }
+                                        }
+                                        let unfiled_items: Vec<SavedElement> = user_saved
+                                            .iter()
+                                            .filter(|el| el.folder_path.is_none())
+                                            .cloned()
+                                            .collect();
+                                        if !unfiled_items.is_empty() {
+                                            groups.push(("Unfiled".to_string(), unfiled_items));
+                                        }
+
+                                        for (section_idx, (group_name, group_elements)) in
+                                            groups.iter().enumerate()
+                                        {
+                                            if section_idx > 0 {
+                                                ui.add_space(6.0);
+                                            }
+                                            ui.push_id(("sticker_group", group_name), |ui| {
+                                                draw_sticker_group_divider(
+                                                    ui,
+                                                    group_name,
+                                                    group_elements.len(),
+                                                    &t,
+                                                );
+                                                ui.add_space(5.0);
+                                                draw_element_section(
+                                                    ui,
+                                                    &t,
+                                                    theme,
+                                                    auto_contrast,
+                                                    paper_color,
+                                                    group_elements,
+                                                    true,
+                                                    touch_mode,
+                                                    &sticker_folders,
+                                                    &mut place_id,
+                                                    &mut delete_id,
+                                                    &mut move_request,
+                                                );
+                                            });
+                                        }
+                                    } else {
                                         draw_element_section(
                                             ui,
                                             &t,
                                             theme,
                                             auto_contrast,
                                             paper_color,
-                                            &built_ins,
-                                            false,
-                                            &[],
+                                            &filtered_saved,
+                                            true,
+                                            touch_mode,
+                                            &sticker_folders,
                                             &mut place_id,
                                             &mut delete_id,
                                             &mut move_request,
                                         );
                                     }
-                                    crate::StickersTab::Saved => {
-                                        if user_saved.is_empty() {
-                                            egui::Frame::new()
-                                                .fill(t.field_bg)
-                                                .stroke(Stroke::new(1.0, t.border))
-                                                .corner_radius(CornerRadius::same(8))
-                                                .inner_margin(egui::Margin::same(12))
-                                                .show(ui, |ui| {
-                                                    ui.set_width(ui.available_width());
-                                                    ui.label(
-                                                        egui::RichText::new("No custom stickers yet.")
-                                                            .size(12.0)
-                                                            .strong()
-                                                            .color(t.text),
-                                                    );
-                                                    ui.add_space(3.0);
-                                                    ui.label(
-                                                        egui::RichText::new(
-                                                            "Import a PNG, JPG, or SVG above, or select page objects and choose Save as Sticker in the selection popup.",
-                                                        )
-                                                        .size(11.5)
-                                                        .color(t.text_muted),
-                                                    );
-                                                });
-                                        } else if filtered_saved.is_empty() {
-                                            ui.label(
-                                                egui::RichText::new("No stickers in this view.")
-                                                    .size(12.0)
-                                                    .color(t.text_muted),
-                                            );
-                                        } else {
-                                            draw_element_section(
-                                                ui,
-                                                &t,
-                                                theme,
-                                                auto_contrast,
-                                                paper_color,
-                                                &filtered_saved,
-                                                true,
-                                                &sticker_folders,
-                                                &mut place_id,
-                                                &mut delete_id,
-                                                &mut move_request,
-                                            );
-                                        }
-                                    }
-                                });
+                                }
+                            });
                         },
                     );
                 });
@@ -8001,9 +8138,6 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         ctx.request_repaint();
     }
 
-    if import_requested {
-        let _ = crate::trigger_import_sticker_dialog(app);
-    }
     if import_pack_requested {
         let _ = crate::trigger_import_sticker_pack_dialog(app);
     }
@@ -8037,7 +8171,11 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
     if let Some(id) = delete_id {
         let _ = app.session.execute("element.delete", &json!({ "id": id }));
     }
-    if close || pressed_outside_popover(&ctx, area_resp.response.rect, anchor) {
+    if close
+        || (!popup_open_before
+            && !egui::Popup::is_any_open(&ctx)
+            && pressed_outside_popover(&ctx, area_resp.response.rect, anchor))
+    {
         app.view.elements_popover_open = false;
     }
 }
@@ -8765,6 +8903,41 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     }
 }
 
+fn draw_sticker_group_divider(ui: &mut egui::Ui, label: &str, count: usize, t: &Tokens) {
+    let avail_w = ui.available_width().max(120.0);
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 20.0), Sense::hover());
+    if !ui.is_rect_visible(row_rect) {
+        return;
+    }
+    let p = ui.painter();
+    let label_color = crate::motion::lerp_color(t.text_muted, t.text, 0.2);
+    let count_color = t.text_muted.gamma_multiply(0.8);
+    let name_galley = p.layout_no_wrap(label.to_string(), FontId::proportional(11.5), label_color);
+    let count_galley = p.layout_no_wrap(
+        format!("({count})"),
+        FontId::proportional(10.5),
+        count_color,
+    );
+    let name_size = name_galley.size();
+    let count_size = count_galley.size();
+    let cy = row_rect.center().y;
+    let name_pos = egui::pos2(row_rect.left() + 2.0, cy - name_size.y * 0.5);
+    let count_pos = egui::pos2(name_pos.x + name_size.x + 5.0, cy - count_size.y * 0.5);
+    p.with_clip_rect(row_rect)
+        .galley(name_pos, name_galley, label_color);
+    p.with_clip_rect(row_rect)
+        .galley(count_pos, count_galley, count_color);
+
+    let line_start_x = count_pos.x + count_size.x + 8.0;
+    let line_end_x = row_rect.right() - 2.0;
+    if line_end_x > line_start_x + 8.0 {
+        p.line_segment(
+            [egui::pos2(line_start_x, cy), egui::pos2(line_end_x, cy)],
+            Stroke::new(1.0, t.border.gamma_multiply(0.75)),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_element_section(
     ui: &mut egui::Ui,
@@ -8774,6 +8947,7 @@ fn draw_element_section(
     paper_color: papercraft_doc::PaperColor,
     elements: &[SavedElement],
     allow_delete: bool,
+    touch_mode: bool,
     folders: &[String],
     place_id: &mut Option<String>,
     delete_id: &mut Option<String>,
@@ -8781,16 +8955,15 @@ fn draw_element_section(
 ) {
     let avail_w = ui.available_width().max(120.0);
     let cols = if avail_w >= 336.0 { 3_usize } else { 2_usize };
-    let gap = 8.0_f32;
+    let gap = 10.0_f32;
     let card_w = ((avail_w - gap * (cols - 1) as f32) / cols as f32)
         .floor()
-        .clamp(72.0, 180.0);
+        .clamp(80.0, 190.0);
     for chunk in elements.chunks(cols) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for el in chunk {
-                let preview_h = 64.0_f32;
-                let total_h = 96.0_f32;
+                let total_h = if allow_delete { 108.0_f32 } else { 102.0_f32 };
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(card_w, total_h), Sense::click());
                 let hov =
@@ -8799,75 +8972,102 @@ fn draw_element_section(
                 let border_c = crate::motion::lerp_color(t.border, t.accent, hov);
                 if ui.is_rect_visible(rect) {
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(8), fill);
+                    p.rect_filled(rect, CornerRadius::same(10), fill);
                     p.rect_stroke(
                         rect,
-                        CornerRadius::same(8),
+                        CornerRadius::same(10),
                         Stroke::new(1.0, border_c),
                         StrokeKind::Inside,
                     );
-                    let preview_rect = egui::Rect::from_min_size(
-                        rect.min + Vec2::new(6.0, 6.0),
-                        Vec2::new(card_w - 12.0, preview_h),
-                    );
                     let tray_fill = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
-                    p.rect_filled(preview_rect, CornerRadius::same(6), tray_fill);
-                    paint_element_preview(
-                        ui,
-                        preview_rect,
-                        el,
-                        t,
-                        theme,
-                        auto_contrast,
-                        paper_color,
-                    );
-                    let label_rect = egui::Rect::from_min_max(
-                        egui::pos2(rect.left() + 6.0, rect.top() + preview_h + 10.0),
-                        egui::pos2(rect.right() - 6.0, rect.bottom() - 4.0),
-                    );
-                    let galley =
-                        p.layout_no_wrap(el.name.clone(), FontId::proportional(11.0), t.text);
-                    p.with_clip_rect(label_rect).galley(
-                        egui::pos2(
-                            label_rect.left(),
-                            label_rect.center().y - galley.size().y * 0.5,
-                        ),
-                        galley,
-                        t.text,
-                    );
+                    if allow_delete {
+                        let preview_rect = egui::Rect::from_min_size(
+                            rect.min + Vec2::new(6.0, 6.0),
+                            Vec2::new(card_w - 12.0, total_h - 12.0),
+                        );
+                        p.rect_filled(preview_rect, CornerRadius::same(7), tray_fill);
+                        paint_element_preview(
+                            ui,
+                            preview_rect.shrink(3.0),
+                            el,
+                            t,
+                            theme,
+                            auto_contrast,
+                            paper_color,
+                        );
+                    } else {
+                        let preview_h = 68.0_f32;
+                        let preview_rect = egui::Rect::from_min_size(
+                            rect.min + Vec2::new(6.0, 6.0),
+                            Vec2::new(card_w - 12.0, preview_h),
+                        );
+                        p.rect_filled(preview_rect, CornerRadius::same(7), tray_fill);
+                        paint_element_preview(
+                            ui,
+                            preview_rect,
+                            el,
+                            t,
+                            theme,
+                            auto_contrast,
+                            paper_color,
+                        );
+                        let label_rect = egui::Rect::from_min_max(
+                            egui::pos2(rect.left() + 6.0, rect.top() + preview_h + 10.0),
+                            egui::pos2(rect.right() - 6.0, rect.bottom() - 4.0),
+                        );
+                        let galley =
+                            p.layout_no_wrap(el.name.clone(), FontId::proportional(11.0), t.text);
+                        let x = (label_rect.center().x - galley.size().x * 0.5)
+                            .max(label_rect.left());
+                        p.with_clip_rect(label_rect).galley(
+                            egui::pos2(x, label_rect.center().y - galley.size().y * 0.5),
+                            galley,
+                            t.text,
+                        );
+                    }
                 }
                 if allow_delete {
                     let del_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.right() - 13.0, rect.top() + 13.0),
-                        Vec2::splat(18.0),
+                        egui::pos2(rect.right() - 14.0, rect.top() + 14.0),
+                        Vec2::splat(22.0),
                     );
                     let del_resp = ui
                         .interact(del_rect, resp.id.with("del"), Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(format!("Delete saved sticker \"{}\"", el.name));
+                        .on_hover_text("Delete saved sticker");
                     let move_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.right() - 35.0, rect.top() + 13.0),
-                        Vec2::splat(18.0),
+                        egui::pos2(rect.right() - 40.0, rect.top() + 14.0),
+                        Vec2::splat(22.0),
                     );
                     let move_resp = ui
                         .interact(move_rect, resp.id.with("move_folder"), Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(format!("Move \"{}\" to another folder", el.name));
-                    if ui.is_rect_visible(del_rect) {
+                        .on_hover_text("Move sticker to another collection");
+                    let show_actions = touch_mode
+                        || resp.hovered()
+                        || del_resp.hovered()
+                        || move_resp.hovered()
+                        || egui::Popup::is_any_open(ui.ctx());
+                    if show_actions && ui.is_rect_visible(del_rect) {
                         let p = ui.painter();
-                        p.rect_filled(
+                        let btn_bg = t.panel_bg.gamma_multiply(0.94);
+                        p.rect(
                             del_rect,
-                            CornerRadius::same(5),
-                            t.panel_bg.gamma_multiply(0.92),
+                            CornerRadius::same(6),
+                            btn_bg,
+                            Stroke::new(1.0, t.border),
+                            StrokeKind::Inside,
                         );
-                        p.rect_filled(
+                        p.rect(
                             move_rect,
-                            CornerRadius::same(5),
-                            t.panel_bg.gamma_multiply(0.92),
+                            CornerRadius::same(6),
+                            btn_bg,
+                            Stroke::new(1.0, t.border),
+                            StrokeKind::Inside,
                         );
                         paint_icon(
                             p,
-                            egui::Rect::from_center_size(del_rect.center(), Vec2::splat(11.5)),
+                            egui::Rect::from_center_size(del_rect.center(), Vec2::splat(12.0)),
                             Icon::Trash,
                             if del_resp.hovered() {
                                 t.danger_fg
@@ -8877,7 +9077,7 @@ fn draw_element_section(
                         );
                         paint_icon(
                             p,
-                            egui::Rect::from_center_size(move_rect.center(), Vec2::splat(11.5)),
+                            egui::Rect::from_center_size(move_rect.center(), Vec2::splat(12.0)),
                             Icon::MoveToFolder,
                             if move_resp.hovered() {
                                 t.accent
@@ -8887,7 +9087,7 @@ fn draw_element_section(
                         );
                     }
                     egui::Popup::menu(&move_resp).show(|ui| {
-                        ui.set_min_width(160.0);
+                        ui.set_min_width(168.0);
                         if ui.button("Unfiled").clicked() {
                             *move_request = Some((el.id.clone(), None));
                             ui.close();
@@ -8904,7 +9104,7 @@ fn draw_element_section(
                     } else if !move_resp.clicked()
                         && resp
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!("Place \"{}\" onto current page", el.name))
+                            .on_hover_text("Click to place sticker onto current page")
                             .clicked()
                     {
                         *place_id = Some(el.id.clone());
@@ -8918,7 +9118,7 @@ fn draw_element_section(
                 }
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
 }
 
@@ -10473,12 +10673,53 @@ mod tests {
             )
             .0;
         }
-        app.view.element_name_draft = "Tray Shape".to_string();
+        let new_col_label = collect_text_boxes_inside(&modal_shapes, viewport)
+            .into_iter()
+            .find(|(txt, _)| txt == "New collection")
+            .map(|(_, r)| r.center())
+            .expect("expected New collection tile in SaveSticker modal");
+        let new_col_card = egui::pos2(new_col_label.x, new_col_label.y - 36.0);
+        for pressed in [true, false] {
+            time += 0.02;
+            step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.02,
+                vec![
+                    egui::Event::PointerMoved(new_col_card),
+                    egui::Event::PointerButton {
+                        pos: new_col_card,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(
+            app.view.save_sticker_step,
+            crate::SaveStickerStep::CreateCollection
+        );
+        for _ in 0..5 {
+            time += 0.05;
+            modal_shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.05,
+                Vec::new(),
+            )
+            .0;
+        }
+        app.view.sticker_collection_name_draft = "Tray Shapes".to_string();
         let confirm_pos = collect_text_boxes_inside(&modal_shapes, viewport)
             .into_iter()
-            .find(|(txt, _)| txt == "Save Sticker")
+            .find(|(txt, _)| txt == "Create collection")
             .map(|(_, r)| r.center())
-            .expect("expected Save Sticker CTA in modal");
+            .expect("expected Create collection CTA in modal");
         for pressed in [true, false] {
             time += 0.02;
             step_editor_frame(
@@ -10500,7 +10741,11 @@ mod tests {
         }
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.prefs.saved_elements.len(), 1);
-        assert_eq!(app.session.prefs.saved_elements[0].name, "Tray Shape");
+        assert!(app.session.prefs.saved_elements[0].name.is_empty());
+        assert_eq!(
+            app.session.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Tray Shapes")
+        );
 
         // Verify keyboard Delete still deletes the selected shape.
         time += 0.04;
