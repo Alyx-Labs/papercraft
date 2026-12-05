@@ -195,14 +195,14 @@ fn commit_create_collection_and_save(app: &mut PaperCraftApp) -> bool {
         }
         return false;
     }
-    let folder_name = match resolve_new_collection_name(app, &app.view.sticker_collection_name_draft)
-    {
-        Ok(name) => name,
-        Err(msg) => {
-            app.view.save_sticker_error = Some(msg);
-            return false;
-        }
-    };
+    let folder_name =
+        match resolve_new_collection_name(app, &app.view.sticker_collection_name_draft) {
+            Ok(name) => name,
+            Err(msg) => {
+                app.view.save_sticker_error = Some(msg);
+                return false;
+            }
+        };
     if let Err(err) = app
         .session
         .execute("element.folderCreate", &json!({ "path": folder_name }))
@@ -321,7 +321,9 @@ fn render_choose_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     let tile_w = ((grid_w - gap * (cols.saturating_sub(1) as f32)) / (cols as f32))
         .max(88.0)
         .floor_ui();
-    let tile_box_h = tile_w.clamp(78.0, if short_vp { 86.0 } else { 108.0 }).floor_ui();
+    let tile_box_h = tile_w
+        .clamp(78.0, if short_vp { 86.0 } else { 108.0 })
+        .floor_ui();
 
     let mut open_create_step = false;
     let mut picked_folder: Option<String> = None;
@@ -446,11 +448,8 @@ fn draw_new_collection_tile(ui: &mut egui::Ui, tile_w: f32, box_h: f32, t: &Toke
             );
             let circle_r = 18.0_f32;
             let circle_center = card_rect.center();
-            ui.painter().circle_stroke(
-                circle_center,
-                circle_r,
-                Stroke::new(1.5, t.accent),
-            );
+            ui.painter()
+                .circle_stroke(circle_center, circle_r, Stroke::new(1.5, t.accent));
             let plus_rect = Rect::from_center_size(circle_center, Vec2::splat(16.0));
             crate::icons::paint_icon(ui.painter(), plus_rect, Icon::Plus, t.accent);
 
@@ -592,7 +591,8 @@ fn render_create_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     );
     ui.add_space(6.0);
 
-    let edit_id = ui.make_persistent_id("papercraft_create_sticker_collection_name");
+    // Keep focus while the modal step transition swaps between animated and settled child UIs.
+    let edit_id = egui::Id::NULL.with("papercraft_create_sticker_collection_name");
     let edit_resp = ui.add_sized(
         [inner_w, 34.0],
         egui::TextEdit::singleline(&mut app.view.sticker_collection_name_draft)
@@ -810,6 +810,20 @@ mod tests {
         shapes
     }
 
+    fn run_modal_frames(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        count: usize,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
+        for _ in 0..count {
+            *time += 0.05;
+            shapes = run_modal_frame(ctx, app, *time, Vec::new());
+        }
+        shapes
+    }
+
     fn collect_text(shapes: &[egui::epaint::ClippedShape]) -> String {
         let mut buf = String::new();
         fn visit(s: &egui::Shape, out: &mut String) {
@@ -868,6 +882,21 @@ mod tests {
         shapes
     }
 
+    fn click_new_collection(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        shapes: &[egui::epaint::ClippedShape],
+    ) {
+        let label =
+            find_text_center(shapes, "New collection").expect("New collection tile should render");
+        click_point(ctx, app, time, egui::pos2(label.x, label.y - 36.0));
+        assert_eq!(
+            app.view.save_sticker_step,
+            SaveStickerStep::CreateCollection
+        );
+    }
+
     #[test]
     fn two_step_collection_flow_creates_collection_and_saves_nameless_stickers() {
         let mut app = PaperCraftApp::default();
@@ -882,36 +911,24 @@ mod tests {
 
         open_save_sticker(&mut app);
         assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
-        assert_eq!(app.view.save_sticker_step, SaveStickerStep::ChooseCollection);
+        assert_eq!(
+            app.view.save_sticker_step,
+            SaveStickerStep::ChooseCollection
+        );
         assert!(app.view.save_sticker_preview.is_some());
         assert_eq!(app.view.save_sticker_error, None);
 
         let ctx = egui::Context::default();
         let mut t = 0.0;
-        let mut shapes = Vec::new();
-        for _ in 0..5 {
-            t += 0.05;
-            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
+        let mut shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
         let text = collect_text(&shapes);
         assert!(text.contains("Add 1 element to..."), "got:\n{text}");
         assert!(text.contains("New collection"), "got:\n{text}");
 
         // Click "New collection" card (just above its label).
-        let new_col_label =
-            find_text_center(&shapes, "New collection").expect("New collection tile should render");
-        click_point(
-            &ctx,
-            &mut app,
-            &mut t,
-            egui::pos2(new_col_label.x, new_col_label.y - 36.0),
-        );
-        assert_eq!(app.view.save_sticker_step, SaveStickerStep::CreateCollection);
+        click_new_collection(&ctx, &mut app, &mut t, &shapes);
 
-        for _ in 0..5 {
-            t += 0.05;
-            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
+        shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
         let step2_text = collect_text(&shapes);
         assert!(
             step2_text.contains("Create new collection"),
@@ -921,24 +938,15 @@ mod tests {
         // Back button returns to Step 1.
         let back_pos = find_text_center(&shapes, "Back").expect("Back button should render");
         click_point(&ctx, &mut app, &mut t, back_pos);
-        assert_eq!(app.view.save_sticker_step, SaveStickerStep::ChooseCollection);
+        assert_eq!(
+            app.view.save_sticker_step,
+            SaveStickerStep::ChooseCollection
+        );
 
         // Re-enter Step 2 and create a named collection.
-        for _ in 0..5 {
-            t += 0.05;
-            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
-        let new_col_label = find_text_center(&shapes, "New collection").unwrap();
-        click_point(
-            &ctx,
-            &mut app,
-            &mut t,
-            egui::pos2(new_col_label.x, new_col_label.y - 36.0),
-        );
-        for _ in 0..5 {
-            t += 0.05;
-            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
+        shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
+        click_new_collection(&ctx, &mut app, &mut t, &shapes);
+        shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
 
         app.view.sticker_collection_name_draft = "Study Icons".to_string();
         let create_pos = find_text_center(&shapes, "Create collection")
@@ -960,10 +968,7 @@ mod tests {
 
         // Re-open modal and click existing "Study Icons" tile directly -> saves nameless sticker.
         open_save_sticker(&mut app);
-        for _ in 0..5 {
-            t += 0.05;
-            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
+        shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
         let existing_label =
             find_text_center(&shapes, "Study Icons").expect("Study Icons tile should render");
         click_point(
@@ -979,25 +984,33 @@ mod tests {
             app.session.prefs.saved_elements[1].folder_path.as_deref(),
             Some("Study Icons")
         );
+    }
 
-        // Blank name on Step 2 defaults cleanly to "Untitled collection" and Enter submits.
+    #[test]
+    fn blank_collection_name_keeps_focus_and_enter_creates_default_collection() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 100.0, "y1": 120.0, "x2": 240.0, "y2": 220.0 }),
+            )
+            .unwrap();
+        app.view.selected_object = Some(SelectedObject::Shape(0));
+        app.view.selected_objects = vec![SelectedObject::Shape(0)];
+
         open_save_sticker(&mut app);
-        for _ in 0..5 {
-            t += 0.05;
-            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
-        let new_col_label = find_text_center(&shapes, "New collection").unwrap();
-        click_point(
-            &ctx,
-            &mut app,
-            &mut t,
-            egui::pos2(new_col_label.x, new_col_label.y - 36.0),
-        );
-        for _ in 0..6 {
-            t += 0.05;
-            run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
+        click_new_collection(&ctx, &mut app, &mut t, &shapes);
+        let _ = run_modal_frames(&ctx, &mut app, &mut t, 6);
         assert!(app.view.sticker_collection_name_draft.is_empty());
+        assert_eq!(
+            app.view.save_sticker_step,
+            SaveStickerStep::CreateCollection
+        );
+        assert!(ctx.memory(|m| m.focused().is_some()));
+
         t += 0.05;
         run_modal_frame(
             &ctx,
@@ -1012,10 +1025,10 @@ mod tests {
             }],
         );
         assert_eq!(app.view.active_modal, None);
-        assert_eq!(app.session.prefs.saved_elements.len(), 3);
-        assert!(app.session.prefs.saved_elements[2].name.is_empty());
+        assert_eq!(app.session.prefs.saved_elements.len(), 1);
+        assert!(app.session.prefs.saved_elements[0].name.is_empty());
         assert_eq!(
-            app.session.prefs.saved_elements[2].folder_path.as_deref(),
+            app.session.prefs.saved_elements[0].folder_path.as_deref(),
             Some("Untitled collection")
         );
     }
@@ -1035,11 +1048,7 @@ mod tests {
         open_save_sticker(&mut app);
         let ctx = egui::Context::default();
         let mut t = 0.0;
-        let mut shapes = Vec::new();
-        for _ in 0..5 {
-            t += 0.05;
-            shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
+        let shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
         let cancel_pos = find_text_center(&shapes, "Cancel").expect("Cancel button should render");
         click_point(&ctx, &mut app, &mut t, cancel_pos);
         assert_eq!(app.view.active_modal, None);
@@ -1056,28 +1065,15 @@ mod tests {
         assert_eq!(app.view.active_modal, Some(ActiveModal::SaveSticker));
         assert!(app.view.save_sticker_error.is_some());
         assert!(!can_commit_save_sticker(&app));
-        let mut err_shapes = Vec::new();
-        for _ in 0..5 {
-            t += 0.05;
-            err_shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
+        let mut err_shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
         let err_text = collect_text(&err_shapes);
         assert!(
             err_text.contains("My Stickers library is full"),
             "got:\n{err_text}"
         );
 
-        let new_col_label = find_text_center(&err_shapes, "New collection").unwrap();
-        click_point(
-            &ctx,
-            &mut app,
-            &mut t,
-            egui::pos2(new_col_label.x, new_col_label.y - 36.0),
-        );
-        for _ in 0..5 {
-            t += 0.05;
-            err_shapes = run_modal_frame(&ctx, &mut app, t, Vec::new());
-        }
+        click_new_collection(&ctx, &mut app, &mut t, &err_shapes);
+        err_shapes = run_modal_frames(&ctx, &mut app, &mut t, 5);
         let create_pos = find_text_center(&err_shapes, "Create collection")
             .expect("Create collection button at limit");
         click_point(&ctx, &mut app, &mut t, create_pos);
