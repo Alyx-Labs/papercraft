@@ -13482,7 +13482,8 @@ mod tests {
         }
         run_editor_frame_with_hooks(&ctx, &mut app, 1.0, events).drop_without_applying_deltas();
         // Hold past line_delay_s to lock as a straight line.
-        run_editor_frame_with_hooks(&ctx, &mut app, 1.75, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.75, Vec::new())
+            .drop_without_applying_deltas();
         assert!(
             app.session
                 .live_stroke
@@ -13503,7 +13504,8 @@ mod tests {
         run_editor_frame_with_hooks(&ctx, &mut app, 1.85, adjust_events)
             .drop_without_applying_deltas();
         assert!(app.view.straighten_candidate_since_s.is_none());
-        run_editor_frame_with_hooks(&ctx, &mut app, 2.75, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.75, Vec::new())
+            .drop_without_applying_deltas();
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
@@ -13526,7 +13528,7 @@ mod tests {
             f64::from(adjusted_end.y),
         ));
         let chord = expected_start.distance(expected_end);
-        for sample in committed {
+        for sample in committed.iter() {
             let cross = ((sample.x - expected_start.x) * (expected_end.y - expected_start.y)
                 - (sample.y - expected_start.y) * (expected_end.x - expected_start.x))
                 .abs();
@@ -13897,17 +13899,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn elements_popover_renders_stamps_starter_and_saves_deletes_user_sticker() {
-        let ctx = egui::Context::default();
-        let mut app = setup_editor_app(&ctx);
-        app.view.elements_popover_open = true;
-        // Frame 0 initializes egui::Area state; frame 1 paints the popover layer.
-        let warmup = run_editor_frame_with_hooks(&ctx, &mut app, 0.20, Vec::new());
-        warmup.drop_without_applying_deltas();
-        let out = run_editor_frame_with_hooks(&ctx, &mut app, 0.25, Vec::new());
-        let mut rendered = String::new();
-        let mut my_tab_pos = None;
+    fn collect_popover_text_and_label(
+        shapes: &[egui::epaint::ClippedShape],
+        find_label: &str,
+    ) -> (String, Option<Pos2>) {
         fn visit(
             s: &egui::Shape,
             buf: &mut String,
@@ -13927,9 +13922,25 @@ mod tests {
                 _ => {}
             }
         }
-        for c in &out.shapes {
-            visit(&c.shape, &mut rendered, "My Stickers (0)", &mut my_tab_pos);
+
+        let mut rendered = String::new();
+        let mut found_pos = None;
+        for clipped in shapes {
+            visit(&clipped.shape, &mut rendered, find_label, &mut found_pos);
         }
+        (rendered, found_pos)
+    }
+
+    #[test]
+    fn elements_popover_renders_stamps_starter_and_saves_deletes_user_sticker() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.view.elements_popover_open = true;
+        // Frame 0 initializes egui::Area state; frame 1 paints the popover layer.
+        let warmup = run_editor_frame_with_hooks(&ctx, &mut app, 0.20, Vec::new());
+        warmup.drop_without_applying_deltas();
+        let out = run_editor_frame_with_hooks(&ctx, &mut app, 0.25, Vec::new());
+        let (rendered, my_tab_pos) = collect_popover_text_and_label(&out.shapes, "My Stickers (0)");
         out.drop_without_applying_deltas();
         let expected_presets = format!(
             "App Presets ({})",
@@ -13981,7 +13992,10 @@ mod tests {
 
         let targets = crate::toolbar::selected_targets_json(&app.view.selected_objects);
         app.session
-            .execute("element.folderCreate", &serde_json::json!({ "path": "Study Icons" }))
+            .execute(
+                "element.folderCreate",
+                &serde_json::json!({ "path": "Study Icons" }),
+            )
             .unwrap();
         let saved = app
             .session
@@ -14001,11 +14015,7 @@ mod tests {
         app.view.sticker_folder_filter = crate::StickerFolderFilter::All;
         app.view.elements_popover_open = true;
         let out2 = run_editor_frame_with_hooks(&ctx, &mut app, 0.35, Vec::new());
-        let mut rendered2 = String::new();
-        let mut header_pos = None;
-        for c in &out2.shapes {
-            visit(&c.shape, &mut rendered2, "Study Icons", &mut header_pos);
-        }
+        let (rendered2, header_pos) = collect_popover_text_and_label(&out2.shapes, "Study Icons");
         let study_header_pos =
             header_pos.expect("expected Study Icons group divider header in All stickers view");
         fn find_card_rect_below(s: &egui::Shape, min_y: f32) -> Option<Rect> {
@@ -14071,11 +14081,7 @@ mod tests {
         // With no custom stickers left, My Stickers tab renders the empty-state guidance.
         app.view.elements_popover_open = true;
         let out3 = run_editor_frame_with_hooks(&ctx, &mut app, 0.45, Vec::new());
-        let mut rendered3 = String::new();
-        let mut unused_pos = None;
-        for c in &out3.shapes {
-            visit(&c.shape, &mut rendered3, "", &mut unused_pos);
-        }
+        let (rendered3, _) = collect_popover_text_and_label(&out3.shapes, "");
         out3.drop_without_applying_deltas();
         assert!(
             rendered3.contains("No custom stickers yet."),

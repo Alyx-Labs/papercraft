@@ -6044,11 +6044,11 @@ mod tests {
             .execute(
                 "shape.insert",
                 &json!({
-                    "kind": "rectangle",
-                    "x0": 40.0,
-                    "y0": 40.0,
-                    "x1": 120.0,
-                    "y1": 120.0
+                    "kind": "Rectangle",
+                    "x1": 40.0,
+                    "y1": 40.0,
+                    "x2": 120.0,
+                    "y2": 120.0
                 }),
             )
             .unwrap();
