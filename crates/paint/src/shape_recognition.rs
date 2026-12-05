@@ -34,12 +34,19 @@ pub fn recognize_drawn_shape(
     let loop_w = loop_max.x - loop_min.x;
     let loop_h = loop_max.y - loop_min.y;
     let loop_diag = loop_w.hypot(loop_h);
+    let loop_len = polyline_length(loop_pts);
     let close_thresh = (loop_diag * 0.36).max(32.0);
+    // Require evident loop closure: path length must wrap meaningfully around its bounding diagonal
+    // and the endpoint gap must be a small fraction of the traced perimeter (prevents short open
+    // directional strokes from tripping the 32 pt floor).
     let is_closed = loop_diag.is_finite()
+        && loop_len.is_finite()
         && loop_diag >= 14.0
         && loop_w >= 14.0
         && loop_h >= 14.0
-        && closure_gap <= close_thresh;
+        && loop_len >= loop_diag * 1.60
+        && closure_gap <= close_thresh
+        && closure_gap <= loop_len * 0.30;
 
     let clean_color = color.sanitized();
     let clean_width = if width.is_finite() {
@@ -47,6 +54,16 @@ pub fn recognize_drawn_shape(
     } else {
         2.5
     };
+
+    // Prioritize interpreting predominantly directional continuous strokes (without clear curves,
+    // crisp corners, or evident closure) as a single straight line rather than warping them into
+    // accidental arrows or geometric shapes.
+    if !is_closed && is_directional_straight_line(&pts) {
+        if include_line {
+            return try_recognize_line(&pts, clean_color, clean_width);
+        }
+        return None;
+    }
 
     if !is_closed
         && let Some(arrow) = try_recognize_arrow(&pts, total_len, clean_color, clean_width)
@@ -63,7 +80,7 @@ pub fn recognize_drawn_shape(
 
     if include_line
         && !is_closed
-        && let Some(line) = try_recognize_line(&pts, total_len, clean_color, clean_width)
+        && let Some(line) = try_recognize_line(&pts, clean_color, clean_width)
     {
         return Some(line);
     }
@@ -105,21 +122,196 @@ pub fn straighten_drawn_polyline(samples: &[StrokeSample]) -> Option<Vec<StrokeS
     if !diag.is_finite() || diag <= 1e-3 {
         return None;
     }
+    let total_len = polyline_length(&pts);
+    let is_closed = total_len.is_finite()
+        && total_len >= diag * 1.50
+        && clean
+            .first()
+            .zip(clean.last())
+            .is_some_and(|(first, last)| {
+                first.point().distance(last.point()) <= (diag * 0.10).max(3.0)
+            });
+    if !is_closed
+        && is_directional_straight_line(&pts)
+        && let (Some(&first), Some(&last)) = (clean.first(), clean.last())
+    {
+        return Some(vec![first, last]);
+    }
     let epsilon = (diag * 0.035).clamp(1.5, 12.0);
-    let vertices: Vec<StrokeSample> = rdp_indices(&pts, epsilon)
+    let mut kept_indices = rdp_indices(&pts, epsilon);
+    if !is_closed {
+        kept_indices = prune_open_polyline_indices(&pts, kept_indices, diag);
+    }
+    let vertices: Vec<StrokeSample> = kept_indices
         .into_iter()
         .filter_map(|index| clean.get(index).copied())
         .collect();
-    let is_closed = clean
-        .first()
-        .zip(clean.last())
-        .is_some_and(|(first, last)| {
-            first.point().distance(last.point()) <= (diag * 0.10).max(3.0)
-        });
     if vertices.len() < 2 || (is_closed && vertices.len() < 3) {
         return None;
     }
     Some(vertices)
+}
+
+/// Returns `true` when an open stroke is predominantly directional and continuous—allowing minor
+/// hand wobble, gentle drift, or small oscillations—without sharp corners, distinct curves, or
+/// loop backtracking.
+fn is_directional_straight_line(pts: &[Point]) -> bool {
+    let (Some(&start), Some(&end)) = (pts.first(), pts.last()) else {
+        return false;
+    };
+    let chord = start.distance(end);
+    if !chord.is_finite() || chord <= 1e-3 {
+        return false;
+    }
+    let total_len = polyline_length(pts);
+    if !total_len.is_finite() || total_len > chord * 1.14 {
+        return false;
+    }
+
+    let ux = (end.x - start.x) / chord;
+    let uy = (end.y - start.y) / chord;
+    let mut backward_travel = 0.0_f64;
+    for win in pts.windows(2) {
+        let dt = (win[1].x - win[0].x) * ux + (win[1].y - win[0].y) * uy;
+        if dt < 0.0 {
+            backward_travel += -dt;
+        }
+    }
+    let mut min_proj = 0.0_f64;
+    let mut max_proj = chord;
+    let mut max_dev = 0.0_f64;
+    for &p in pts {
+        let proj = (p.x - start.x) * ux + (p.y - start.y) * uy;
+        min_proj = min_proj.min(proj);
+        max_proj = max_proj.max(proj);
+        max_dev = max_dev.max(distance_to_segment(p, start, end).0);
+    }
+    let back_limit = (chord * 0.06).clamp(3.0, 18.0);
+    let overshoot_limit = (chord * 0.06).max(3.0);
+    if backward_travel > back_limit
+        || min_proj < -overshoot_limit
+        || max_proj > chord + overshoot_limit
+    {
+        return false;
+    }
+
+    // Tier 1: Tight collinear corridor catches straight strokes with minor hand tremor.
+    let strict_dev = (chord * 0.065).clamp(2.5, 16.0).min(chord * 0.14);
+    if total_len <= chord * 1.10 && max_dev <= strict_dev {
+        return true;
+    }
+
+    // Tier 2: Slightly crooked, gently bowed, or oscillating continuous strokes without any
+    // crisp corner or pronounced curve deflection.
+    let soft_dev = (chord * 0.115).clamp(3.5, 28.0).min(chord * 0.16);
+    if max_dev > soft_dev {
+        return false;
+    }
+    let uniform = resample_open_polyline(pts, 32);
+    if uniform.len() < 16 {
+        return false;
+    }
+    let sum_sq: f64 = uniform
+        .iter()
+        .map(|&p| {
+            let d = distance_to_segment(p, start, end).0;
+            d * d
+        })
+        .sum();
+    let rms_dev = (sum_sq / uniform.len() as f64).sqrt();
+    let rms_limit = (chord * 0.068).clamp(2.2, 16.0).min(chord * 0.10);
+    if !rms_dev.is_finite() || rms_dev > rms_limit {
+        return false;
+    }
+
+    let n = uniform.len();
+    let mut max_turn_short = 0.0_f64;
+    for i in 3..n.saturating_sub(3) {
+        if let (Some(&prev), Some(&curr), Some(&next)) =
+            (uniform.get(i - 3), uniform.get(i), uniform.get(i + 3))
+        {
+            max_turn_short = max_turn_short.max(vertex_turn_angle_deg(prev, curr, next));
+        }
+    }
+    let mut max_turn_wide = 0.0_f64;
+    for i in 6..n.saturating_sub(6) {
+        if let (Some(&prev), Some(&curr), Some(&next)) =
+            (uniform.get(i - 6), uniform.get(i), uniform.get(i + 6))
+        {
+            max_turn_wide = max_turn_wide.max(vertex_turn_angle_deg(prev, curr, next));
+        }
+    }
+
+    let mut end_deflection = 0.0_f64;
+    if let (Some(&p0), Some(&p1), Some(&q0), Some(&q1)) = (
+        uniform.first(),
+        uniform.get(8),
+        uniform.get(n.saturating_sub(9)),
+        uniform.last(),
+    ) {
+        let h1x = p1.x - p0.x;
+        let h1y = p1.y - p0.y;
+        let h2x = q1.x - q0.x;
+        let h2y = q1.y - q0.y;
+        let l1 = h1x.hypot(h1y);
+        let l2 = h2x.hypot(h2y);
+        if l1 > 1e-6 && l2 > 1e-6 {
+            let dot = ((h1x * h2x + h1y * h2y) / (l1 * l2)).clamp(-1.0, 1.0);
+            end_deflection = dot.acos().to_degrees();
+        }
+    }
+
+    max_turn_short < 30.0 && max_turn_wide < 34.0 && end_deflection < 36.0
+}
+
+/// Drops shallow wobble vertices and tiny non-corner stubs on open polylines so only genuine
+/// intentional corners or distinct curves survive simplification.
+fn prune_open_polyline_indices(pts: &[Point], mut kept: Vec<usize>, diag: f64) -> Vec<usize> {
+    let min_seg = (diag * 0.045).clamp(4.0, 14.0);
+    let mut changed = true;
+    while changed && kept.len() >= 3 {
+        changed = false;
+        let mut best_pos: Option<usize> = None;
+        let mut best_turn = 180.0_f64;
+        for pos in 1..(kept.len() - 1) {
+            let (Some(&ia), Some(&ib), Some(&ic)) =
+                (kept.get(pos - 1), kept.get(pos), kept.get(pos + 1))
+            else {
+                continue;
+            };
+            let (Some(&a), Some(&b), Some(&c)) = (pts.get(ia), pts.get(ib), pts.get(ic)) else {
+                continue;
+            };
+            let turn = vertex_turn_angle_deg(a, b, c);
+            let seg_ab = a.distance(b);
+            let seg_bc = b.distance(c);
+            let is_weak = turn < 28.0;
+            let is_tiny_stub = seg_ab.min(seg_bc) < min_seg && turn < 45.0;
+            if !is_weak && !is_tiny_stub {
+                continue;
+            }
+            let ac = a.distance(c);
+            if ac <= 1e-3 {
+                continue;
+            }
+            let Some(sub_pts) = pts.get(ia..=ic) else {
+                continue;
+            };
+            let max_d = sub_pts
+                .iter()
+                .map(|&p| distance_to_segment(p, a, c).0)
+                .fold(0.0_f64, f64::max);
+            if max_d <= (ac * 0.13).max(14.0) && turn < best_turn {
+                best_turn = turn;
+                best_pos = Some(pos);
+            }
+        }
+        if let Some(pos) = best_pos {
+            kept.remove(pos);
+            changed = true;
+        }
+    }
+    kept
 }
 
 fn trim_closure_tails(pts: &[Point], diag: f64) -> (&[Point], f64) {
@@ -219,23 +411,10 @@ fn polyline_length(pts: &[Point]) -> f64 {
     pts.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
-fn try_recognize_line(
-    pts: &[Point],
-    total_len: f64,
-    color: Color,
-    width: f32,
-) -> Option<GeometricShape> {
+fn try_recognize_line(pts: &[Point], color: Color, width: f32) -> Option<GeometricShape> {
     let start = *pts.first()?;
     let end = *pts.last()?;
-    let chord = start.distance(end);
-    if chord < 20.0 || total_len > chord * 1.12 {
-        return None;
-    }
-    let max_dev = pts
-        .iter()
-        .map(|&p| distance_to_segment(p, start, end).0)
-        .fold(0.0_f64, f64::max);
-    if max_dev > (chord * 0.055).max(7.0) {
+    if start.distance(end) < 20.0 || !is_directional_straight_line(pts) {
         return None;
     }
     Some(
@@ -291,7 +470,7 @@ fn try_recognize_arrow(
     // Inspect barb stroke after tip: must move back along reverse shaft at an oblique angle.
     let tail = &pts[tip_idx..];
     let barb_len = polyline_length(tail);
-    if barb_len < (shaft_len * 0.12).max(10.0) || barb_len > shaft_len * 0.88 {
+    if barb_len < (shaft_len * 0.14).max(12.0) || barb_len > shaft_len * 0.88 {
         return None;
     }
 
@@ -312,8 +491,8 @@ fn try_recognize_arrow(
     }
 
     // Genuine arrow barbs flare outward laterally while stepping backward from the tip.
-    if max_perp < (shaft_len * 0.065).max(6.0)
-        || max_back < (shaft_len * 0.08).max(7.0)
+    if max_perp < (shaft_len * 0.08).max(7.0)
+        || max_back < (shaft_len * 0.09).max(8.0)
         || max_back > shaft_len * 0.58
     {
         return None;
@@ -1413,6 +1592,106 @@ mod tests {
             closed.first().map(|sample| sample.point()),
             closed.last().map(|sample| sample.point())
         );
+
+        // Gently bowed freehand straight line collapses cleanly to 2 endpoints without a spurious kink.
+        let bowed_line: Vec<StrokeSample> = (0..=20)
+            .map(|i| {
+                let t = i as f64 / 20.0;
+                sample(100.0 + 150.0 * t, 200.0 + (t * std::f64::consts::PI).sin() * 6.5)
+            })
+            .collect();
+        let straight = straighten_drawn_polyline(&bowed_line).unwrap();
+        assert_eq!(straight.len(), 2);
+
+        // An intentional crisp corner (~45 deg) still preserves its intermediate vertex.
+        let intentional_bend =
+            polyline_samples(&[(100.0, 200.0), (180.0, 200.0), (240.0, 260.0)], 8);
+        let bent = straighten_drawn_polyline(&intentional_bend).unwrap();
+        assert_eq!(bent.len(), 3);
+    }
+
+    #[test]
+    fn prioritizes_straight_line_for_crooked_or_oscillating_directional_strokes() {
+        // 1. Moderately bowed directional stroke (15 pt bow across 200 pt) straightens to 2 points
+        //    and is never misclassified as a closed shape or arrow.
+        let bowed: Vec<StrokeSample> = (0..=30)
+            .map(|i| {
+                let t = i as f64 / 30.0;
+                sample(100.0 + 200.0 * t, 200.0 + (t * std::f64::consts::PI).sin() * 15.0)
+            })
+            .collect();
+        assert!(recognize_drawn_shape(&bowed, Color::BLACK, 3.0, false).is_none());
+        let recognized_line = recognize_drawn_shape(&bowed, Color::BLACK, 3.0, true)
+            .expect("bowed directional line should recognize as Line when include_line is true");
+        assert_eq!(recognized_line.kind, ShapeKind::Line);
+        assert_eq!(straighten_drawn_polyline(&bowed).unwrap().len(), 2);
+
+        // 2. Continuous stroke with hand S-oscillation stays a single straight line.
+        let s_wave: Vec<StrokeSample> = (0..=40)
+            .map(|i| {
+                let t = i as f64 / 40.0;
+                sample(100.0 + 240.0 * t, 200.0 + (t * std::f64::consts::TAU).sin() * 11.0)
+            })
+            .collect();
+        assert!(recognize_drawn_shape(&s_wave, Color::BLACK, 3.0, false).is_none());
+        assert_eq!(
+            recognize_drawn_shape(&s_wave, Color::BLACK, 3.0, true)
+                .unwrap()
+                .kind,
+            ShapeKind::Line
+        );
+        assert_eq!(straighten_drawn_polyline(&s_wave).unwrap().len(), 2);
+
+        // 3. Slight gradual hand drift (~18 deg) across a line of text collapses to one line.
+        let mild_drift = polyline_samples(&[(100.0, 200.0), (175.0, 200.0), (245.0, 223.0)], 10);
+        assert!(recognize_drawn_shape(&mild_drift, Color::BLACK, 3.0, false).is_none());
+        assert_eq!(straighten_drawn_polyline(&mild_drift).unwrap().len(), 2);
+
+        // 4. Short crooked diagonal stroke (~28 pt) must never trigger false shape closure.
+        let short_diag: Vec<StrokeSample> = (0..=12)
+            .map(|i| {
+                let t = i as f64 / 12.0;
+                sample(
+                    100.0 + 20.0 * t,
+                    100.0 + 20.0 * t + (t * std::f64::consts::PI).sin() * 2.5,
+                )
+            })
+            .collect();
+        assert!(recognize_drawn_shape(&short_diag, Color::BLACK, 3.0, false).is_none());
+        assert_eq!(straighten_drawn_polyline(&short_diag).unwrap().len(), 2);
+
+        // 5. Straight line with minor release tremor still snaps to a single straight line.
+        let mut with_tremor: Vec<StrokeSample> = (0..=25)
+            .map(|i| {
+                let t = i as f64 / 25.0;
+                sample(100.0 + 200.0 * t, 200.0 + (t * std::f64::consts::PI).sin() * 4.0)
+            })
+            .collect();
+        with_tremor.push(sample(297.0, 203.0));
+        with_tremor.push(sample(296.0, 204.0));
+        assert!(recognize_drawn_shape(&with_tremor, Color::BLACK, 3.0, false).is_none());
+        assert_eq!(straighten_drawn_polyline(&with_tremor).unwrap().len(), 2);
+
+        // 6. Distinct curves (90 deg quarter arc) and sharp corners (wobbly L-shape) stay intact.
+        let quarter_arc: Vec<StrokeSample> = (0..=24)
+            .map(|i| {
+                let a = std::f64::consts::FRAC_PI_2 * (i as f64 / 24.0);
+                sample(200.0 + 100.0 * a.cos(), 200.0 + 100.0 * a.sin())
+            })
+            .collect();
+        assert!(recognize_drawn_shape(&quarter_arc, Color::BLACK, 3.0, true).is_none());
+        assert!(straighten_drawn_polyline(&quarter_arc).unwrap().len() >= 3);
+
+        let mut wobbly_l: Vec<StrokeSample> = (0..=20)
+            .map(|i| {
+                let t = i as f64 / 20.0;
+                sample(100.0 + 140.0 * t, 200.0 + (t * std::f64::consts::PI).sin() * 9.0)
+            })
+            .collect();
+        for i in 1..=15 {
+            wobbly_l.push(sample(240.0, 200.0 + 100.0 * (i as f64 / 15.0)));
+        }
+        assert_eq!(straighten_drawn_polyline(&wobbly_l).unwrap().len(), 3);
     }
 
     fn polyline_samples(verts: &[(f64, f64)], steps_per_edge: usize) -> Vec<StrokeSample> {

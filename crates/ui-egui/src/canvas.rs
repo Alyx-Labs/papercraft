@@ -2252,12 +2252,21 @@ fn update_stroke_sample(
     let sample = to_stroke_sample(app, pos, xf, force, (cursor.idx, cursor.total));
     app.stylus.clear_selection();
     cursor.idx += 1;
-    let movement_threshold = 2.0 / xf.scale.abs().max(0.01);
-    if let Some(reference) = app.view.straighten_reference_point
-        && reference.distance(sample.point()) >= movement_threshold
-    {
-        app.view.straighten_reference_point = Some(sample.point());
-        app.view.straighten_candidate_since_s = Some(now_s);
+    let draw_and_hold_settled = app.session.live_stroke.as_ref().is_some_and(|live| {
+        live.recognized_shape.is_some()
+            || live.straight_line_locked
+            || app.session.is_straight_line_active(live.pen.kind)
+    });
+    if draw_and_hold_settled {
+        app.view.straighten_candidate_since_s = None;
+    } else {
+        let movement_threshold = 2.0 / xf.scale.abs().max(0.01);
+        if let Some(reference) = app.view.straighten_reference_point
+            && reference.distance(sample.point()) >= movement_threshold
+        {
+            app.view.straighten_reference_point = Some(sample.point());
+            app.view.straighten_candidate_since_s = Some(now_s);
+        }
     }
     match app.session.active_tool {
         ToolKind::Pen(_) => app.session.update_live_stroke_deferred(sample),
@@ -3127,6 +3136,16 @@ fn evaluate_draw_and_hold(app: &mut PaperCraftApp, ui: &egui::Ui, now_s: f64) {
         || !now_s.is_finite()
         || app.session.live_stroke.is_none()
     {
+        return;
+    }
+    let already_settled = app.session.live_stroke.as_ref().is_some_and(|live| {
+        live.recognized_shape.is_some()
+            || live.straight_line_locked
+            || live.straight_line
+            || app.session.is_straight_line_active(live.pen.kind)
+    });
+    if already_settled {
+        app.view.straighten_candidate_since_s = None;
         return;
     }
     let Some(since_s) = app.view.straighten_candidate_since_s else {
@@ -13429,6 +13448,93 @@ mod tests {
                     .iter()
                     .any(|sample| (sample.x - x).abs() < 0.11 && (sample.y - y).abs() < 0.11),
                 "missing committed corner at ({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
+    fn draw_and_hold_straight_line_stays_straight_when_dragged_and_held_again() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let xf = page_affine(&app);
+        let to_screen = |x: f64, y: f64| {
+            let screen = xf.to_screen(Point::new(x, y));
+            pos2(screen.x as f32, screen.y as f32)
+        };
+
+        let start = to_screen(120.0, 260.0);
+        let adjusted_end = to_screen(270.0, 200.0);
+        let mut events = vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        for step in 1..=10 {
+            let t = f64::from(step) / 10.0;
+            events.push(egui::Event::PointerMoved(to_screen(
+                120.0 + 200.0 * t,
+                260.0,
+            )));
+        }
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.0, events).drop_without_applying_deltas();
+        // Hold past line_delay_s to lock as a straight line.
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.75, Vec::new()).drop_without_applying_deltas();
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .is_some_and(|live| live.straight_line && live.straight_line_locked)
+        );
+        assert!(app.view.straighten_candidate_since_s.is_none());
+
+        // Drag the locked straight line's endpoint back up-left and hold again past line_delay_s.
+        let mut adjust_events = Vec::new();
+        for step in 1..=8 {
+            let t = f64::from(step) / 8.0;
+            adjust_events.push(egui::Event::PointerMoved(to_screen(
+                320.0 - 50.0 * t,
+                260.0 - 60.0 * t,
+            )));
+        }
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.85, adjust_events)
+            .drop_without_applying_deltas();
+        assert!(app.view.straighten_candidate_since_s.is_none());
+        run_editor_frame_with_hooks(&ctx, &mut app, 2.75, Vec::new()).drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            2.80,
+            vec![egui::Event::PointerButton {
+                pos: adjusted_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+
+        assert!(app.session.doc.shapes.is_empty());
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        let committed = &app.session.doc.strokes[0].smoothed_points;
+        let expected_start = xf.to_page(Point::new(f64::from(start.x), f64::from(start.y)));
+        let expected_end = xf.to_page(Point::new(
+            f64::from(adjusted_end.x),
+            f64::from(adjusted_end.y),
+        ));
+        let chord = expected_start.distance(expected_end);
+        for sample in committed {
+            let cross = ((sample.x - expected_start.x) * (expected_end.y - expected_start.y)
+                - (sample.y - expected_start.y) * (expected_end.x - expected_start.x))
+                .abs();
+            assert!(
+                cross / chord < 0.5,
+                "straight line bent after second hold at ({}, {})",
+                sample.x,
+                sample.y
             );
         }
     }

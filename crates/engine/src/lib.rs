@@ -569,10 +569,18 @@ impl Session {
     /// polyline, preserving every significant intermediate corner until release.
     pub fn lock_live_stroke_straight(&mut self) -> bool {
         self.refresh_live_scribble_plan();
+        let is_straight_mode = self
+            .live_stroke
+            .as_ref()
+            .is_some_and(|live| self.is_straight_line_active(live.pen.kind));
         let Some(live) = self.live_stroke.as_mut() else {
             return false;
         };
-        if live.recognized_shape.is_some()
+        if is_straight_mode
+            || live.straight_line
+            || live.straight_line_locked
+            || live.straightened_points.is_some()
+            || live.recognized_shape.is_some()
             || live.scribble_erase_plan.is_some()
             || live.raw_points.len() < 2
         {
@@ -4520,6 +4528,79 @@ mod tests {
                 "missing straightened corner at ({x}, {y})"
             );
         }
+    }
+
+    #[test]
+    fn draw_and_hold_locked_straight_line_ignores_re_lock_during_endpoint_adjustment() {
+        let mut s = Session::default();
+        s.begin_live_stroke(StrokeSample::from_xy_pressure(100.0, 200.0, 0.7));
+        for step in 1..=10 {
+            s.update_live_stroke(StrokeSample::from_xy_pressure(
+                100.0 + f64::from(step) * 20.0,
+                200.0,
+                0.7,
+            ));
+        }
+
+        // First hold locks as a single 2-point straight line (not a frozen multi-corner polyline).
+        assert!(s.lock_live_stroke_straight());
+        assert!(
+            s.live_stroke
+                .as_ref()
+                .is_some_and(|live| live.straight_line_locked && live.straightened_points.is_none())
+        );
+
+        // Dragging back/up-left to adjust the endpoint must keep the line straight and ignore any second lock.
+        for step in 1..=8 {
+            let t = f64::from(step) / 8.0;
+            s.update_live_stroke(StrokeSample::from_xy_pressure(
+                300.0 - 40.0 * t,
+                200.0 - 60.0 * t,
+                0.7,
+            ));
+        }
+        assert!(!s.lock_live_stroke_straight());
+        assert!(
+            s.live_stroke
+                .as_ref()
+                .is_some_and(|live| live.straightened_points.is_none())
+        );
+
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Stroke(_))
+        ));
+        assert_eq!(s.doc.strokes.len(), 1);
+        let committed = &s.doc.strokes[0].smoothed_points;
+        let start = Point::new(100.0, 200.0);
+        let end = Point::new(260.0, 140.0);
+        let chord = start.distance(end);
+        for pt in committed {
+            let cross = ((pt.x - start.x) * (end.y - start.y)
+                - (pt.y - start.y) * (end.x - start.x))
+                .abs();
+            assert!(
+                cross / chord < 0.5,
+                "adjusted straight line deviated into a bend at ({}, {})",
+                pt.x,
+                pt.y
+            );
+        }
+
+        // Active Straight Highlighter mode must also never be re-converted into a bent polyline on hold.
+        let mut h = Session::default();
+        h.execute("tool.select", &serde_json::json!({ "tool": "Highlighter" }))
+            .unwrap();
+        h.highlighter_mode = HighlighterMode::Straight;
+        h.begin_live_stroke(StrokeSample::from_xy_pressure(100.0, 100.0, 0.8));
+        h.update_live_stroke(StrokeSample::from_xy_pressure(280.0, 100.0, 0.8));
+        h.update_live_stroke(StrokeSample::from_xy_pressure(280.0, 190.0, 0.8));
+        assert!(!h.lock_live_stroke_straight());
+        assert!(
+            h.live_stroke
+                .as_ref()
+                .is_some_and(|live| live.straight_line && live.straightened_points.is_none())
+        );
     }
 
     #[test]
