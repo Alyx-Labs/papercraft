@@ -98,9 +98,14 @@ fn install_panic_logger(library_dir: Option<PathBuf>) {
 
 use papercraft_engine::Session;
 #[cfg(target_os = "windows")]
+use papercraft_tablet::win_ink::{WinPointerKind, WinTouchClass, WinTouchPhase};
+#[cfg(target_os = "windows")]
 use papercraft_ui_egui::ClipboardImagePayload;
 #[cfg(target_os = "windows")]
-use papercraft_ui_egui::stylus::PenSample;
+use papercraft_ui_egui::stylus::{
+    PenSample, PlatformTouchClass, PlatformTouchTransition, PlatformTouchTransitionKind,
+    PointerDeviceKind,
+};
 #[cfg(target_os = "windows")]
 use papercraft_ui_egui::{FileDialogKind, PickedOpenFile};
 use papercraft_ui_egui::{PaperCraftApp, PlatformHooks};
@@ -165,6 +170,35 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
                 .collect()
         })),
         pen_pointer_id: Some(Box::new(papercraft_tablet::windows::pen_pointer_id)),
+        pen_in_proximity: Some(Box::new(papercraft_tablet::windows::pen_in_proximity)),
+        pen_in_contact: Some(Box::new(papercraft_tablet::windows::pen_in_contact)),
+        hover_pen_pointer_id: Some(Box::new(papercraft_tablet::windows::hover_pen_pointer_id)),
+        pointer_device_kind: Some(Box::new(
+            || match papercraft_tablet::windows::pointer_device_kind() {
+                WinPointerKind::Unknown => PointerDeviceKind::Unknown,
+                WinPointerKind::Mouse => PointerDeviceKind::Mouse,
+                WinPointerKind::Pen => PointerDeviceKind::Pen,
+                WinPointerKind::Touch => PointerDeviceKind::Touch,
+            },
+        )),
+        touch_transitions: Some(Box::new(|| {
+            papercraft_tablet::windows::drain_touch_transitions()
+                .into_iter()
+                .map(|tr| PlatformTouchTransition {
+                    pointer_id: tr.pointer_id,
+                    kind: match tr.phase {
+                        WinTouchPhase::Start => PlatformTouchTransitionKind::Start,
+                        WinTouchPhase::End => PlatformTouchTransitionKind::End,
+                        WinTouchPhase::Cancel => PlatformTouchTransitionKind::Cancel,
+                    },
+                    class: match tr.class {
+                        WinTouchClass::Pen => PlatformTouchClass::Pen,
+                        WinTouchClass::NonPen => PlatformTouchClass::NonPen,
+                    },
+                    pos_px: None,
+                })
+                .collect()
+        })),
         pen_end: Some(Box::new(papercraft_tablet::windows::pen_end)),
         barrel_down: Some(Box::new(papercraft_tablet::windows::is_barrel_button_down)),
         secondary_barrel_down: Some(Box::new(

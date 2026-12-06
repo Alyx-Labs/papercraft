@@ -173,7 +173,7 @@ fn draw_touch_and_palm_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
         ui.add(
             egui::Label::new(
                 RichText::new(
-                    "Finger and resting palm touches pan the canvas instead of leaving stray marks. Stylus and mouse input continue drawing normally, and toolbar controls remain tappable by touch.",
+                    "Finger and resting palm touches pan the canvas instead of leaving stray marks. Quick-tap the canvas with two fingers to undo or three fingers to redo. Stylus and mouse input continue drawing normally, and toolbar controls remain tappable by touch.",
                 )
                 .size(11.0)
                 .color(t.text_muted),

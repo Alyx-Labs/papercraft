@@ -592,6 +592,13 @@ pub struct ViewState {
     pub finger_pan_engaged: bool,
     pub active_touch_id: Option<egui::TouchId>,
     pub active_pointer_stroke: bool,
+    pub(crate) tap_gesture: canvas::CanvasTapGestureState,
+    pub(crate) multi_touch_camera: canvas::MultiTouchCameraState,
+    pub(crate) live_action_started_s: Option<f64>,
+    pub(crate) live_action_start_pos: Option<egui::Pos2>,
+    pub(crate) live_action_is_pen: bool,
+    pub(crate) pre_drag_selection: Option<Vec<SelectedObject>>,
+    pub(crate) pre_drag_laser_len: Option<usize>,
     pub straighten_reference_point: Option<papercraft_geom::Point>,
     pub straighten_candidate_since_s: Option<f64>,
     pub export_path_stem: String,
@@ -795,6 +802,13 @@ impl Default for ViewState {
             finger_pan_engaged: false,
             active_touch_id: None,
             active_pointer_stroke: false,
+            tap_gesture: canvas::CanvasTapGestureState::default(),
+            multi_touch_camera: canvas::MultiTouchCameraState::default(),
+            live_action_started_s: None,
+            live_action_start_pos: None,
+            live_action_is_pen: false,
+            pre_drag_selection: None,
+            pre_drag_laser_len: None,
             straighten_reference_point: None,
             straighten_candidate_since_s: None,
             export_path_stem: "exports/Quick_Notes".to_string(),
@@ -891,6 +905,7 @@ impl ViewState {
         self.selected_object = None;
         self.selected_objects.clear();
         self.selection_drag = None;
+        self.pre_drag_selection = None;
         self.last_selection_anchor = None;
         self.selection_popup.reset();
         self.active_snap_guides.clear();
@@ -901,6 +916,9 @@ impl ViewState {
         self.shape_drag_end = None;
         self.shape_drag_touch_id = None;
         self.shape_snap_targets = None;
+        self.live_action_started_s = None;
+        self.live_action_start_pos = None;
+        self.live_action_is_pen = false;
         self.active_snap_guides.clear();
     }
 }
@@ -1122,7 +1140,10 @@ pub enum WebStorageEvent {
 pub type TabletPollFn = Box<dyn FnMut() -> Vec<stylus::PenSample>>;
 pub type PenPointerIdFn = Box<dyn Fn() -> Option<u64>>;
 pub type PenInProximityFn = Box<dyn Fn() -> bool>;
+pub type PenInContactFn = Box<dyn Fn() -> bool>;
+pub type HoverPenPointerIdFn = Box<dyn Fn() -> Option<u64>>;
 pub type PointerDeviceKindFn = Box<dyn Fn() -> stylus::PointerDeviceKind>;
+pub type TouchTransitionsFn = Box<dyn FnMut() -> Vec<stylus::PlatformTouchTransition>>;
 pub type PenEndFn = Box<dyn Fn() -> Option<bool>>;
 pub type BarrelDownFn = Box<dyn Fn() -> bool>;
 pub type ButtonPressCountFn = Box<dyn FnMut() -> u32>;
@@ -1184,7 +1205,10 @@ pub struct PlatformHooks {
     pub tablet_poll: Option<TabletPollFn>,
     pub pen_pointer_id: Option<PenPointerIdFn>,
     pub pen_in_proximity: Option<PenInProximityFn>,
+    pub pen_in_contact: Option<PenInContactFn>,
+    pub hover_pen_pointer_id: Option<HoverPenPointerIdFn>,
     pub pointer_device_kind: Option<PointerDeviceKindFn>,
+    pub touch_transitions: Option<TouchTransitionsFn>,
     pub pen_end: Option<PenEndFn>,
     pub barrel_down: Option<BarrelDownFn>,
     pub secondary_barrel_down: Option<BarrelDownFn>,
@@ -3279,16 +3303,12 @@ impl PaperCraftApp {
             }
             KeyboardShortcutAction::Undo => {
                 if !editor_read_only {
-                    self.view.selection_drag = None;
-                    self.view.active_snap_guides.clear();
-                    let _ = self.session.execute("edit.undo", &json!({}));
+                    let _ = self.execute_history_step(false);
                 }
             }
             KeyboardShortcutAction::Redo => {
                 if !editor_read_only {
-                    self.view.selection_drag = None;
-                    self.view.active_snap_guides.clear();
-                    let _ = self.session.execute("edit.redo", &json!({}));
+                    let _ = self.execute_history_step(true);
                 }
             }
             KeyboardShortcutAction::RequestPaste => {
@@ -3974,9 +3994,19 @@ impl PaperCraftApp {
             changed = true;
         }
         if let Some(cmd) = outcome.execute_command {
-            self.view.selection_drag = None;
-            self.view.active_snap_guides.clear();
-            let _ = self.session.execute(cmd, &json!({}));
+            match cmd {
+                "edit.undo" => {
+                    let _ = self.execute_history_step(false);
+                }
+                "edit.redo" => {
+                    let _ = self.execute_history_step(true);
+                }
+                _ => {
+                    self.view.selection_drag = None;
+                    self.view.active_snap_guides.clear();
+                    let _ = self.session.execute(cmd, &json!({}));
+                }
+            }
             changed = true;
         }
         if changed {
@@ -4059,6 +4089,44 @@ impl PaperCraftApp {
         Ok(())
     }
 
+    /// Executes one undo or redo step on the active notebook, cancelling any uncommitted
+    /// live canvas interaction and reconciling selection, texture caches, and open tabs.
+    pub(crate) fn execute_history_step(&mut self, redo: bool) -> bool {
+        if self.session.is_read_only() {
+            return false;
+        }
+        let can_step = if redo {
+            self.session.history.can_redo()
+        } else {
+            self.session.history.can_undo()
+        };
+        if !can_step {
+            return false;
+        }
+        canvas::cancel_active_stroke(self);
+        self.view.clear_shape_drag();
+        self.view.selection_drag = None;
+        self.view.pre_drag_selection = None;
+        self.view.active_snap_guides.clear();
+        let prev_page = self.session.doc.active_page_index();
+        let prev_dims = (self.session.doc.width, self.session.doc.height);
+        let cmd = if redo { "edit.redo" } else { "edit.undo" };
+        let key = if redo { "redone" } else { "undone" };
+        let Ok(value) = self.session.execute(cmd, &json!({})) else {
+            return false;
+        };
+        let applied = value.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+        if applied {
+            self.image_textures.clear();
+            canvas::reconcile_selection_after_history(self, prev_page);
+            if self.session.doc.width != prev_dims.0 || self.session.doc.height != prev_dims.1 {
+                canvas::sync_ruler_dimensions_for_camera(self);
+            }
+            tab_strip::sync_open_tabs(self);
+        }
+        applied
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_external_url(&mut self, url: &str) {
         if let Some(clean) = sanitize_link_url(url)
@@ -4111,12 +4179,30 @@ impl eframe::App for PaperCraftApp {
             .pen_in_proximity
             .as_ref()
             .map_or(os_pen_id.is_some(), |f| f());
+        let pen_in_contact = self
+            .hooks
+            .pen_in_contact
+            .as_ref()
+            .map_or(os_pen_id.is_some(), |f| f());
+        let hover_pen_id = self.hooks.hover_pen_pointer_id.as_ref().and_then(|f| f());
         let pointer_kind = self
             .hooks
             .pointer_device_kind
             .as_ref()
             .map_or(stylus::PointerDeviceKind::Unknown, |f| f());
         self.stylus.set_pointer_device_kind(pointer_kind);
+        self.stylus.set_platform_contact_state(
+            pen_in_contact,
+            hover_pen_id,
+            self.hooks.pen_in_contact.is_some(),
+        );
+        if let Some(poll_transitions) = self.hooks.touch_transitions.as_mut() {
+            let transitions = poll_transitions();
+            if !transitions.is_empty() {
+                let ppp = effective_pixels_per_point(ctx, raw_input);
+                self.stylus.push_touch_transitions(&transitions, ppp);
+            }
+        }
         self.update_touch_ergonomics(&raw_input.events);
         self.stylus.sanitize_raw_input_with_proximity(
             raw_input,
@@ -5270,6 +5356,13 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.ruler_drag_anchor = None;
     app.view.ruler_stroke_edge = None;
     app.view.color_picker.close();
+    app.view.tap_gesture.reset_all();
+    app.view.multi_touch_camera = canvas::MultiTouchCameraState::default();
+    app.view.live_action_started_s = None;
+    app.view.live_action_start_pos = None;
+    app.view.live_action_is_pen = false;
+    app.view.pre_drag_selection = None;
+    app.view.pre_drag_laser_len = None;
     app.session.cancel_live_stroke();
     app.session.cancel_live_eraser();
     app.session.sync_active_notebook_slot();

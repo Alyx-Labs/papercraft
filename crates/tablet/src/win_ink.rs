@@ -25,6 +25,71 @@ pub const POINTER_FLAG_THIRDBUTTON: u32 = 0x0000_0040;
 pub const POINTER_FLAG_FOURTHBUTTON: u32 = 0x0000_0080;
 pub const POINTER_FLAG_CANCELED: u32 = 0x0004_0000;
 
+pub const POINTER_TYPE_TOUCH: u32 = 2;
+pub const POINTER_TYPE_PEN: u32 = 3;
+pub const POINTER_TYPE_MOUSE: u32 = 4;
+pub const POINTER_TYPE_TOUCHPAD: u32 = 5;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WinPointerKind {
+    #[default]
+    Unknown,
+    Mouse,
+    Pen,
+    Touch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinTouchClass {
+    Pen,
+    NonPen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinTouchPhase {
+    Start,
+    End,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinTouchTransition {
+    pub pointer_id: u64,
+    pub phase: WinTouchPhase,
+    pub class: WinTouchClass,
+}
+
+#[must_use]
+pub fn classify_win_pointer_transition(
+    message: u32,
+    pointer_type: u32,
+    pointer_id: u32,
+    pointer_flags: u32,
+) -> Option<WinTouchTransition> {
+    let class = match pointer_type {
+        POINTER_TYPE_PEN => WinTouchClass::Pen,
+        POINTER_TYPE_TOUCH => WinTouchClass::NonPen,
+        _ => return None,
+    };
+    let phase = match message {
+        WM_POINTERDOWN => WinTouchPhase::Start,
+        WM_POINTERUP => {
+            if (pointer_flags & POINTER_FLAG_CANCELED) != 0 {
+                WinTouchPhase::Cancel
+            } else {
+                WinTouchPhase::End
+            }
+        }
+        WM_POINTERCAPTURECHANGED | WM_POINTERLEAVE => WinTouchPhase::Cancel,
+        _ => return None,
+    };
+    Some(WinTouchTransition {
+        pointer_id: u64::from(pointer_id),
+        phase,
+        class,
+    })
+}
+
 pub const MI_WP_SIGNATURE: u32 = 0xFF51_5700;
 pub const MI_WP_SIGNATURE_MASK: u32 = 0xFFFF_FF00;
 pub const STALE_PEN_MOUSE_FALLBACK_MS: u32 = 90;
@@ -513,13 +578,14 @@ fn resolve_barrel_flags(packets: &[RawPenPacket], msg_flags: u32) -> (bool, bool
     }
 }
 
-/// Pure state machine tracking pen proximity, barrel buttons, and eraser end across `WM_POINTER*` messages.
+/// Pure state machine tracking pen proximity, contact, barrel buttons, and eraser end across `WM_POINTER*` messages.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PenState {
     pub barrel: bool,
     pub barrel_secondary: bool,
     pub end: Option<bool>,
     pub pen_id: Option<u32>,
+    pub in_contact: bool,
     pub contact_end: Option<bool>,
     pub latest: Option<Sample>,
 }
@@ -550,7 +616,17 @@ impl PenState {
                     }
                     return (self, Vec::new());
                 }
-                let eraser = packets.last().map(|p| is_eraser_end(p.pen_flags));
+                let last_pkt = packets.last();
+                let eraser = last_pkt.map(|p| is_eraser_end(p.pen_flags));
+                let last_canceled =
+                    last_pkt.is_some_and(|p| (p.pointer_flags & POINTER_FLAG_CANCELED) != 0);
+                let last_in_contact =
+                    last_pkt.is_some_and(|p| (p.pointer_flags & POINTER_FLAG_INCONTACT) != 0);
+                let in_contact = if message == WM_POINTERDOWN {
+                    !last_canceled
+                } else {
+                    last_in_contact && !last_canceled
+                };
                 let (barrel, barrel_secondary) = resolve_barrel_flags(&packets, msg_flags);
                 let contact_samples = extract_contact_samples(message, &packets, self.latest);
                 let latest = contact_samples.last().copied();
@@ -559,6 +635,7 @@ impl PenState {
                     barrel_secondary,
                     end: eraser.or(self.end),
                     pen_id: Some(pointer_id),
+                    in_contact,
                     contact_end: if message == WM_POINTERDOWN {
                         eraser.or(self.contact_end)
                     } else {
@@ -581,6 +658,7 @@ impl PenState {
                     Self {
                         barrel,
                         barrel_secondary,
+                        in_contact: false,
                         latest: None,
                         ..self
                     },
@@ -591,6 +669,7 @@ impl PenState {
                 Self {
                     barrel: false,
                     barrel_secondary: false,
+                    in_contact: false,
                     latest: None,
                     ..self
                 },
@@ -983,5 +1062,78 @@ mod tests {
         let long: Vec<u16> = "A".repeat(100).encode_utf16().collect();
         let sanitized_long = sanitize_pen_device_name(&long, true);
         assert_eq!(sanitized_long.chars().count(), 64);
+    }
+
+    #[test]
+    fn hover_vs_contact_state_and_touch_vs_pen_transitions_separate_cleanly() {
+        let st = PenState::default();
+
+        // Hover enter / update keeps pen_id active for proximity but in_contact == false.
+        let (st, hover_samples) = st.step(WM_POINTERENTER, 15, |id| {
+            vec![RawPenPacket {
+                pointer_id: id,
+                pointer_flags: 0,
+                pen_mask: PEN_MASK_PRESSURE,
+                pressure: 0,
+                ..Default::default()
+            }]
+        });
+        assert!(hover_samples.is_empty());
+        assert_eq!(st.pen_id, Some(15));
+        assert!(!st.in_contact);
+
+        // Pen down sets in_contact == true.
+        let (st, down_samples) = st.step(WM_POINTERDOWN, 15, |id| {
+            vec![RawPenPacket {
+                pointer_id: id,
+                pointer_flags: POINTER_FLAG_INCONTACT,
+                pen_mask: PEN_MASK_PRESSURE,
+                pressure: 512,
+                ..Default::default()
+            }]
+        });
+        assert_eq!(down_samples.len(), 1);
+        assert_eq!(st.pen_id, Some(15));
+        assert!(st.in_contact);
+
+        // Pen up clears in_contact while preserving pen_id until WM_POINTERLEAVE.
+        let (st, _) = st.step(WM_POINTERUP, 15, |_| Vec::new());
+        assert_eq!(st.pen_id, Some(15));
+        assert!(!st.in_contact);
+
+        // Pen leave clears both pen_id and in_contact.
+        let (st, _) = st.step(WM_POINTERLEAVE, 15, |_| Vec::new());
+        assert_eq!(st.pen_id, None);
+        assert!(!st.in_contact);
+
+        assert_eq!(
+            classify_win_pointer_transition(WM_POINTERDOWN, POINTER_TYPE_TOUCH, 42, 0),
+            Some(WinTouchTransition {
+                pointer_id: 42,
+                phase: WinTouchPhase::Start,
+                class: WinTouchClass::NonPen,
+            })
+        );
+        assert_eq!(
+            classify_win_pointer_transition(
+                WM_POINTERUP,
+                POINTER_TYPE_PEN,
+                15,
+                POINTER_FLAG_CANCELED,
+            ),
+            Some(WinTouchTransition {
+                pointer_id: 15,
+                phase: WinTouchPhase::Cancel,
+                class: WinTouchClass::Pen,
+            })
+        );
+        assert_eq!(
+            classify_win_pointer_transition(WM_POINTERUPDATE, POINTER_TYPE_TOUCH, 42, 0),
+            None
+        );
+        assert_eq!(
+            classify_win_pointer_transition(WM_POINTERDOWN, POINTER_TYPE_MOUSE, 1, 0),
+            None
+        );
     }
 }

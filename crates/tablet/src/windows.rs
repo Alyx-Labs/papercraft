@@ -12,9 +12,10 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::Sample;
 use crate::win_ink::{
-    PenState, RawPenPacket, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERENTER,
-    WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, dib_to_bmp_bytes,
-    is_pointer_promoted_mouse_extra_info, is_supported_image_extension,
+    POINTER_TYPE_MOUSE, POINTER_TYPE_PEN, POINTER_TYPE_TOUCH, PenState, RawPenPacket,
+    WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERENTER, WM_POINTERLEAVE, WM_POINTERUP,
+    WM_POINTERUPDATE, WinPointerKind, WinTouchTransition, classify_win_pointer_transition,
+    dib_to_bmp_bytes, is_pointer_promoted_mouse_extra_info, is_supported_image_extension,
     should_clear_stale_pen_on_mouse, trim_png_trailing_bytes,
 };
 
@@ -62,6 +63,8 @@ static SECONDARY_BARREL_PRESS_COUNT: AtomicU32 = AtomicU32::new(0);
 static DEVICES_DIRTY: AtomicBool = AtomicBool::new(true);
 static PASTE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static PEN_ID: AtomicU32 = AtomicU32::new(NO_PEN);
+static PEN_IN_CONTACT: AtomicBool = AtomicBool::new(false);
+static POINTER_KIND: AtomicU8 = AtomicU8::new(0);
 static PEN_END: AtomicU8 = AtomicU8::new(0);
 static CONTACT_END: AtomicU8 = AtomicU8::new(0);
 static LAST_PEN_TIME_MS: AtomicU32 = AtomicU32::new(0);
@@ -70,11 +73,31 @@ static HAS_PEN_TIME: AtomicBool = AtomicBool::new(false);
 static SAMPLE_STATE: Mutex<SharedSamples> = Mutex::new(SharedSamples {
     latest: None,
     queue: VecDeque::new(),
+    transitions: VecDeque::new(),
 });
 
 struct SharedSamples {
     latest: Option<Sample>,
     queue: VecDeque<Sample>,
+    transitions: VecDeque<WinTouchTransition>,
+}
+
+fn encode_pointer_kind(kind: WinPointerKind) -> u8 {
+    match kind {
+        WinPointerKind::Unknown => 0,
+        WinPointerKind::Mouse => 1,
+        WinPointerKind::Pen => 2,
+        WinPointerKind::Touch => 3,
+    }
+}
+
+fn decode_pointer_kind(v: u8) -> WinPointerKind {
+    match v {
+        1 => WinPointerKind::Mouse,
+        2 => WinPointerKind::Pen,
+        3 => WinPointerKind::Touch,
+        _ => WinPointerKind::Unknown,
+    }
 }
 
 fn encode_end(end: Option<bool>) -> u8 {
@@ -223,6 +246,7 @@ unsafe extern "system" {
         entries_count: *mut u32,
         pen_info: *mut POINTER_PEN_INFO,
     ) -> i32;
+    fn GetPointerType(pointer_id: u32, pointer_type: *mut u32) -> i32;
     fn GetPointerDevices(device_count: *mut u32, pointer_devices: *mut POINTER_DEVICE_INFO) -> i32;
     fn GetSystemMetrics(n_index: i32) -> i32;
     fn IsWindow(h_wnd: *mut std::ffi::c_void) -> i32;
@@ -1530,6 +1554,13 @@ fn clear_active_pen() {
     SECONDARY_BARREL_DOWN.store(false, Ordering::Relaxed);
     PASTE_REQUESTED.store(false, Ordering::Relaxed);
     PEN_ID.store(NO_PEN, Ordering::Relaxed);
+    PEN_IN_CONTACT.store(false, Ordering::Relaxed);
+    if decode_pointer_kind(POINTER_KIND.load(Ordering::Relaxed)) == WinPointerKind::Pen {
+        POINTER_KIND.store(
+            encode_pointer_kind(WinPointerKind::Unknown),
+            Ordering::Relaxed,
+        );
+    }
     PEN_END.store(0, Ordering::Relaxed);
     HAS_PEN_TIME.store(false, Ordering::Relaxed);
     let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1542,14 +1573,18 @@ fn is_vk_down(vk: i32) -> bool {
 }
 
 fn maybe_clear_stale_pen_on_mouse(msg_time_ms: u32) {
-    let pen_id = PEN_ID.load(Ordering::Relaxed);
-    if pen_id == NO_PEN {
-        return;
-    }
     // SAFETY: `GetMessageExtraInfo` reads thread-local metadata for the current queued message.
     let extra = unsafe { GetMessageExtraInfo() };
     let is_promoted = is_pointer_promoted_mouse_extra_info(extra);
     if is_promoted {
+        return;
+    }
+    let pen_id = PEN_ID.load(Ordering::Relaxed);
+    if pen_id == NO_PEN {
+        POINTER_KIND.store(
+            encode_pointer_kind(WinPointerKind::Mouse),
+            Ordering::Relaxed,
+        );
         return;
     }
     // SAFETY: `info` is stack-allocated and zero-initialized before querying `GetPointerPenInfo`.
@@ -1562,7 +1597,18 @@ fn maybe_clear_stale_pen_on_mouse(msg_time_ms: u32) {
         .then(|| msg_time_ms.wrapping_sub(LAST_PEN_TIME_MS.load(Ordering::Relaxed)));
     if should_clear_stale_pen_on_mouse(true, is_promoted, os_alive, elapsed) {
         clear_active_pen();
+        POINTER_KIND.store(
+            encode_pointer_kind(WinPointerKind::Mouse),
+            Ordering::Relaxed,
+        );
     }
+}
+
+fn push_transition_bounded(guard: &mut SharedSamples, transition: WinTouchTransition) {
+    if guard.transitions.len() >= MAX_QUEUED_SAMPLES {
+        guard.transitions.pop_front();
+    }
+    guard.transitions.push_back(transition);
 }
 
 fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms: Option<u32>) {
@@ -1577,6 +1623,53 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
     ) {
         return;
     }
+    let pointer_id = (w_param & 0xFFFF) as u32;
+    let mut pointer_type: u32 = 0;
+    // SAFETY: `pointer_type` is a valid aligned `u32` out-pointer for `GetPointerType`.
+    let type_ok = unsafe { GetPointerType(pointer_id, &mut pointer_type) != 0 };
+    let active_pen_id = PEN_ID.load(Ordering::Relaxed);
+    let effective_type = if type_ok {
+        pointer_type
+    } else if active_pen_id != NO_PEN
+        && active_pen_id == pointer_id
+        && matches!(
+            message,
+            WM_POINTERLEAVE | WM_POINTERUP | WM_POINTERCAPTURECHANGED
+        )
+    {
+        POINTER_TYPE_PEN
+    } else {
+        return;
+    };
+
+    if effective_type == POINTER_TYPE_TOUCH {
+        if active_pen_id == NO_PEN
+            && matches!(message, WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERENTER)
+        {
+            POINTER_KIND.store(
+                encode_pointer_kind(WinPointerKind::Touch),
+                Ordering::Relaxed,
+            );
+        }
+        if let Some(tr) =
+            classify_win_pointer_transition(message, POINTER_TYPE_TOUCH, pointer_id, 0)
+        {
+            let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            push_transition_bounded(&mut guard, tr);
+        }
+        return;
+    }
+
+    if effective_type != POINTER_TYPE_PEN {
+        if effective_type == POINTER_TYPE_MOUSE && active_pen_id == NO_PEN {
+            POINTER_KIND.store(
+                encode_pointer_kind(WinPointerKind::Mouse),
+                Ordering::Relaxed,
+            );
+        }
+        return;
+    }
+
     let prev = {
         let guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
         PenState {
@@ -1584,13 +1677,19 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
             barrel_secondary: SECONDARY_BARREL_DOWN.load(Ordering::Relaxed),
             end: decode_end(PEN_END.load(Ordering::Relaxed)),
             pen_id: Some(PEN_ID.load(Ordering::Relaxed)).filter(|&id| id != NO_PEN),
+            in_contact: PEN_IN_CONTACT.load(Ordering::Relaxed),
             contact_end: decode_end(CONTACT_END.load(Ordering::Relaxed)),
             latest: guard.latest,
         }
     };
+    let mut last_packet_flags = 0_u32;
     let (next, samples) = prev.step(message, w_param, |id| {
         if read_history {
-            read_pen_history(id)
+            let pkts = read_pen_history(id);
+            if let Some(last) = pkts.last() {
+                last_packet_flags = last.pointer_flags;
+            }
+            pkts
         } else {
             Vec::new()
         }
@@ -1605,6 +1704,15 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
     SECONDARY_BARREL_DOWN.store(next.barrel_secondary, Ordering::Relaxed);
     PEN_END.store(encode_end(next.end), Ordering::Relaxed);
     PEN_ID.store(next.pen_id.unwrap_or(NO_PEN), Ordering::Relaxed);
+    PEN_IN_CONTACT.store(next.in_contact, Ordering::Relaxed);
+    POINTER_KIND.store(
+        encode_pointer_kind(if next.pen_id.is_some() {
+            WinPointerKind::Pen
+        } else {
+            WinPointerKind::Unknown
+        }),
+        Ordering::Relaxed,
+    );
     CONTACT_END.store(encode_end(next.contact_end), Ordering::Relaxed);
     if next.pen_id.is_some() {
         if let Some(t) = msg_time_ms
@@ -1617,8 +1725,13 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
         HAS_PEN_TIME.store(false, Ordering::Relaxed);
     }
 
+    let pen_transition =
+        classify_win_pointer_transition(message, POINTER_TYPE_PEN, pointer_id, last_packet_flags);
     let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
     guard.latest = next.latest;
+    if let Some(tr) = pen_transition {
+        push_transition_bounded(&mut guard, tr);
+    }
     for s in samples {
         if guard.queue.len() >= MAX_QUEUED_SAMPLES {
             guard.queue.pop_front();
@@ -1730,6 +1843,7 @@ impl Drop for Monitor {
         CONTACT_END.store(0, Ordering::Relaxed);
         let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
         guard.queue.clear();
+        guard.transitions.clear();
     }
 }
 
@@ -1814,10 +1928,43 @@ pub fn take_paste_requested() -> bool {
     PASTE_REQUESTED.swap(false, Ordering::Relaxed)
 }
 
-/// Active Win32 pointer ID while a stylus is in digitizer proximity (`None` after `WM_POINTERLEAVE`).
+/// Active Win32 pointer ID while a stylus is in physical glass contact (`None` while hovering or after `WM_POINTERLEAVE`).
 pub fn pen_pointer_id() -> Option<u64> {
+    if !PEN_IN_CONTACT.load(Ordering::Relaxed) {
+        return None;
+    }
     let id = PEN_ID.load(Ordering::Relaxed);
     (id != NO_PEN).then_some(u64::from(id))
+}
+
+/// Active Win32 pointer ID while a stylus is hovering in digitizer proximity without glass contact.
+pub fn hover_pen_pointer_id() -> Option<u64> {
+    if PEN_IN_CONTACT.load(Ordering::Relaxed) {
+        return None;
+    }
+    let id = PEN_ID.load(Ordering::Relaxed);
+    (id != NO_PEN).then_some(u64::from(id))
+}
+
+pub fn pen_in_proximity() -> bool {
+    PEN_ID.load(Ordering::Relaxed) != NO_PEN
+}
+
+pub fn pen_in_contact() -> bool {
+    PEN_IN_CONTACT.load(Ordering::Relaxed) && PEN_ID.load(Ordering::Relaxed) != NO_PEN
+}
+
+pub fn pointer_device_kind() -> WinPointerKind {
+    decode_pointer_kind(POINTER_KIND.load(Ordering::Relaxed))
+}
+
+pub fn drain_touch_transitions() -> Vec<WinTouchTransition> {
+    SAMPLE_STATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .transitions
+        .drain(..)
+        .collect()
 }
 
 /// Cloaks or uncloaks a Win32 window via DWM (`DWMWA_CLOAK`) so hidden transitions never flash.

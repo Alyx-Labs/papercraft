@@ -19,8 +19,8 @@ use crate::android_ime::{
 };
 use crate::android_motion::{
     AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind,
-    AndroidStylusPointEvent, RawAndroidSample, is_compact_phone_width_dp,
-    parse_connected_devices_summary, sanitize_smallest_screen_width_dp,
+    AndroidStylusPointEvent, AndroidTouchTransition, RawAndroidSample, is_compact_phone_width_dp,
+    is_stylus_tool, parse_connected_devices_summary, sanitize_smallest_screen_width_dp,
 };
 
 const MAX_IMPORTED_FILE_BYTES: usize = 128 * 1024 * 1024;
@@ -36,6 +36,7 @@ struct AndroidPlatformState {
     pending_lifecycle_flush: bool,
     connected_devices: Vec<ConnectedPenDevice>,
     devices_dirty: bool,
+    last_pen_wall_time: Option<std::time::Instant>,
 }
 
 static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
@@ -75,27 +76,54 @@ extern "system" fn native_on_stylus_sample<'local>(
     pressure: jfloat,
     tilt_rad: jfloat,
     orientation_rad: jfloat,
+    distance: jfloat,
     pointer_id: jint,
     action: jint,
     tool_type: jint,
     button_state: jint,
+    flags: jint,
+    pointer_count: jint,
     event_time_ms: jlong,
 ) {
     unowned_env
         .with_env(|_env| -> jni::errors::Result<()> {
             let needs_repaint = state_lock().lock().ok().is_some_and(|mut guard| {
+                if is_stylus_tool(tool_type) {
+                    guard.last_pen_wall_time = Some(std::time::Instant::now());
+                }
                 guard.motion.push_raw_sample(RawAndroidSample {
                     x_px,
                     y_px,
                     pressure,
                     tilt_rad,
                     orientation_rad,
+                    distance,
                     pointer_id,
                     action,
                     tool_type,
                     button_state,
+                    flags,
+                    pointer_count,
                     event_time_ms,
                 })
+            });
+            if needs_repaint {
+                request_repaint();
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_input_reset<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            let needs_repaint = state_lock().lock().ok().is_some_and(|mut guard| {
+                guard.last_pen_wall_time = None;
+                guard.motion.reset_input_state()
             });
             if needs_repaint {
                 request_repaint();
@@ -381,12 +409,20 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
         let _ = ACTIVITY_REF.set(global_ref);
         let cls = env.get_object_class(activity_obj)?;
         let natives = [
-            // SAFETY: Method name, signature "(FFFFFIIIIJ)V", and `native_on_stylus_sample` ABI match MainActivity.kt.
+            // SAFETY: Method name, signature "(FFFFFFIIIIIIJ)V", and `native_on_stylus_sample` ABI match MainActivity.kt.
             unsafe {
                 NativeMethod::from_raw_parts(
                     jni_str!("nativeOnStylusSample"),
-                    jni_str!("(FFFFFIIIIJ)V"),
+                    jni_str!("(FFFFFFIIIIIIJ)V"),
                     native_on_stylus_sample as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "()V", and `native_on_input_reset` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnInputReset"),
+                    jni_str!("()V"),
+                    native_on_input_reset as *const () as *mut c_void,
                 )
             },
             // SAFETY: Method name, signature "(FFFFF)V", and `native_on_insets_changed` ABI match MainActivity.kt.
@@ -515,6 +551,13 @@ pub fn drain_point_events() -> Vec<AndroidStylusPointEvent> {
         .unwrap_or_default()
 }
 
+pub fn drain_touch_transitions() -> Vec<AndroidTouchTransition> {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.drain_touch_transitions())
+        .unwrap_or_default()
+}
+
 #[must_use]
 pub fn pen_pointer_id() -> Option<u64> {
     state_lock()
@@ -524,18 +567,36 @@ pub fn pen_pointer_id() -> Option<u64> {
 }
 
 #[must_use]
-pub fn pen_in_proximity() -> bool {
+pub fn pen_in_contact() -> bool {
     state_lock()
         .lock()
         .ok()
-        .is_some_and(|g| g.motion.pen_in_proximity())
+        .is_some_and(|g| g.motion.pen_in_contact())
+}
+
+fn expire_post_lift(guard: &mut AndroidPlatformState) {
+    let elapsed_ms = guard.last_pen_wall_time.map_or(i64::MAX, |t| {
+        t.elapsed().as_millis().min(i64::MAX as u128) as i64
+    });
+    guard.motion.expire_post_lift_if_elapsed(elapsed_ms);
+}
+
+#[must_use]
+pub fn pen_in_proximity() -> bool {
+    state_lock().lock().ok().is_some_and(|mut g| {
+        expire_post_lift(&mut g);
+        g.motion.pen_in_proximity()
+    })
 }
 
 #[must_use]
 pub fn pointer_device_kind() -> AndroidPointerKind {
     state_lock()
         .lock()
-        .map(|g| g.motion.pointer_device_kind())
+        .map(|mut g| {
+            expire_post_lift(&mut g);
+            g.motion.pointer_device_kind()
+        })
         .unwrap_or(AndroidPointerKind::Unknown)
 }
 

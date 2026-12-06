@@ -95,12 +95,17 @@ class MainActivity : GameActivity() {
         pressure: Float,
         tiltRad: Float,
         orientationRad: Float,
+        distance: Float,
         pointerId: Int,
         action: Int,
         toolType: Int,
         buttonState: Int,
+        flags: Int,
+        pointerCount: Int,
         eventTimeMs: Long,
     )
+
+    private external fun nativeOnInputReset()
 
     private external fun nativeOnInsetsChanged(
         top: Float,
@@ -204,6 +209,8 @@ class MainActivity : GameActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             requestMaxRefreshRate()
+        } else if (rustBridgeReady) {
+            safeNativeCall { nativeOnInputReset() }
         }
     }
 
@@ -228,7 +235,10 @@ class MainActivity : GameActivity() {
 
     override fun onPause() {
         if (rustBridgeReady) {
-            safeNativeCall { nativeOnLifecycleFlush() }
+            safeNativeCall {
+                nativeOnInputReset()
+                nativeOnLifecycleFlush()
+            }
         }
         super.onPause()
     }
@@ -799,30 +809,20 @@ class MainActivity : GameActivity() {
         }
     }
 
-    private fun forwardMotionEvent(ev: MotionEvent) {
-        val actionMasked = ev.actionMasked
-        val pointerIdx = when (actionMasked) {
-            // Contact transitions belong to the action pointer. Preferring a hovering stylus here
-            // can misattribute a finger down/up to the pen when both tool types share an event.
-            MotionEvent.ACTION_DOWN,
-            MotionEvent.ACTION_POINTER_DOWN,
-            MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
-            else -> findPreferredPointerIndex(ev)
-        }
+    private fun forwardPointerAtIndex(
+        ev: MotionEvent,
+        pointerIdx: Int,
+        actionMasked: Int,
+        originX: Float,
+        originY: Float,
+    ) {
         if (pointerIdx < 0 || pointerIdx >= ev.pointerCount) return
-
-        var originX = 0f
-        var originY = 0f
-        findViewById<View>(android.R.id.content)?.let { content ->
-            content.getLocationInWindow(contentOrigin)
-            originX = contentOrigin[0].toFloat()
-            originY = contentOrigin[1].toFloat()
-        }
 
         val toolType = ev.getToolType(pointerIdx)
         val pointerId = ev.getPointerId(pointerIdx)
         val buttonState = ev.buttonState
+        val flags = ev.flags
+        val pointerCount = ev.pointerCount
         val isStylus = isStylusToolType(toolType)
 
         if (isStylus && actionMasked == MotionEvent.ACTION_MOVE) {
@@ -835,10 +835,13 @@ class MainActivity : GameActivity() {
                         ev.getHistoricalPressure(pointerIdx, h),
                         ev.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIdx, h),
                         ev.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIdx, h),
+                        ev.getHistoricalAxisValue(MotionEvent.AXIS_DISTANCE, pointerIdx, h),
                         pointerId,
                         ACTION_HISTORICAL_MOVE,
                         toolType,
                         buttonState,
+                        flags,
+                        pointerCount,
                         ev.getHistoricalEventTime(h),
                     )
                 }
@@ -852,13 +855,45 @@ class MainActivity : GameActivity() {
                 ev.getPressure(pointerIdx),
                 ev.getAxisValue(MotionEvent.AXIS_TILT, pointerIdx),
                 ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIdx),
+                ev.getAxisValue(MotionEvent.AXIS_DISTANCE, pointerIdx),
                 pointerId,
                 actionMasked,
                 toolType,
                 buttonState,
+                flags,
+                pointerCount,
                 ev.eventTime,
             )
         }
+    }
+
+    private fun forwardMotionEvent(ev: MotionEvent) {
+        var originX = 0f
+        var originY = 0f
+        findViewById<View>(android.R.id.content)?.let { content ->
+            content.getLocationInWindow(contentOrigin)
+            originX = contentOrigin[0].toFloat()
+            originY = contentOrigin[1].toFloat()
+        }
+
+        val actionMasked = ev.actionMasked
+        if (actionMasked == MotionEvent.ACTION_CANCEL) {
+            for (idx in 0 until ev.pointerCount) {
+                forwardPointerAtIndex(ev, idx, actionMasked, originX, originY)
+            }
+            return
+        }
+
+        val pointerIdx = when (actionMasked) {
+            // Contact transitions belong to the action pointer. Preferring a hovering stylus here
+            // can misattribute a finger down/up to the pen when both tool types share an event.
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_POINTER_DOWN,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
+            else -> findPreferredPointerIndex(ev)
+        }
+        forwardPointerAtIndex(ev, pointerIdx, actionMasked, originX, originY)
     }
 
     private fun dispatchStylusDeviceInventory() {

@@ -1587,6 +1587,748 @@ fn apply_zoom_around_anchor(
 }
 
 const FINGER_PAN_DEADZONE_PX: f32 = 6.0;
+const MULTI_TOUCH_TAP_MAX_DURATION_S: f64 = 0.35;
+const MULTI_TOUCH_TAP_MAX_STAGGER_S: f64 = 0.18;
+const MULTI_TOUCH_TAP_MAX_MOVE_PX: f32 = 14.0;
+const MULTI_TOUCH_TAP_MAX_CENTROID_SHIFT_PX: f32 = 10.0;
+const MULTI_TOUCH_TAP_MAX_SPREAD_CHANGE_PX: f32 = 10.0;
+const MULTI_TOUCH_PAN_DEADZONE_PX: f32 = 6.0;
+const MULTI_TOUCH_PINCH_DEADZONE_PX: f32 = 8.0;
+const NEWBORN_TOUCH_CANCEL_WINDOW_S: f64 = 0.22;
+const NEWBORN_TOUCH_CANCEL_MOVE_PX: f32 = 18.0;
+const MAX_TAP_TRACKED_TOUCHES: usize = 16;
+
+/// High-level canvas history action recognized from a quick multi-finger tap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CanvasTapAction {
+    Undo,
+    Redo,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TrackedTapTouch {
+    id: egui::TouchId,
+    start_pos: Pos2,
+    current_pos: Pos2,
+    active: bool,
+    max_move_sq: f32,
+}
+
+/// Stateful recognizer for quick simultaneous multi-finger canvas taps (two-finger undo,
+/// three-finger redo) across staggered touchdown and lift frames.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct CanvasTapGestureState {
+    cluster_device: Option<egui::TouchDeviceId>,
+    touches: Vec<TrackedTapTouch>,
+    off_canvas_touches: Vec<egui::TouchId>,
+    peak_simultaneous: usize,
+    cluster_start_s: Option<f64>,
+    last_touch_start_s: Option<f64>,
+    disqualified: bool,
+    newborn_text_opened_by_touch: bool,
+}
+
+impl CanvasTapGestureState {
+    pub(crate) fn reset_all(&mut self) {
+        self.reset_cluster();
+    }
+
+    pub(crate) fn note_touch_opened_inline_text(&mut self) {
+        self.newborn_text_opened_by_touch = true;
+    }
+
+    pub(crate) fn disqualify_current_cluster(&mut self) {
+        self.disqualified = true;
+    }
+
+    fn reset_cluster(&mut self) {
+        self.cluster_device = None;
+        self.touches.clear();
+        self.off_canvas_touches.clear();
+        self.peak_simultaneous = 0;
+        self.cluster_start_s = None;
+        self.last_touch_start_s = None;
+        self.disqualified = false;
+        self.newborn_text_opened_by_touch = false;
+    }
+
+    fn is_idle(&self) -> bool {
+        self.active_canvas_touch_count() == 0 && self.off_canvas_touches.is_empty()
+    }
+
+    fn active_canvas_touch_count(&self) -> usize {
+        self.touches.iter().filter(|t| t.active).count()
+    }
+
+    fn first_active_or_recorded_pos(&self) -> Option<Pos2> {
+        self.touches
+            .iter()
+            .find(|t| t.active)
+            .or_else(|| self.touches.first())
+            .map(|t| t.current_pos)
+    }
+
+    fn avg_active_spread_px(&self) -> Option<f32> {
+        let mut count = 0usize;
+        let mut sum = Vec2::ZERO;
+        for t in self.touches.iter().filter(|t| t.active) {
+            if !t.current_pos.x.is_finite() || !t.current_pos.y.is_finite() {
+                return None;
+            }
+            sum += t.current_pos.to_vec2();
+            count += 1;
+        }
+        if count < 2 {
+            return None;
+        }
+        let n = count as f32;
+        let centroid = (sum / n).to_pos2();
+        let spread = self
+            .touches
+            .iter()
+            .filter(|t| t.active)
+            .map(|t| t.current_pos.distance(centroid))
+            .sum::<f32>()
+            / n;
+        spread.is_finite().then_some(spread)
+    }
+
+    fn avg_active_initial_spread_px(&self) -> Option<f32> {
+        let mut count = 0usize;
+        let mut sum = Vec2::ZERO;
+        for t in self.touches.iter().filter(|t| t.active) {
+            if !t.start_pos.x.is_finite() || !t.start_pos.y.is_finite() {
+                return None;
+            }
+            sum += t.start_pos.to_vec2();
+            count += 1;
+        }
+        if count < 2 {
+            return None;
+        }
+        let n = count as f32;
+        let centroid = (sum / n).to_pos2();
+        let spread = self
+            .touches
+            .iter()
+            .filter(|t| t.active)
+            .map(|t| t.start_pos.distance(centroid))
+            .sum::<f32>()
+            / n;
+        spread.is_finite().then_some(spread)
+    }
+
+    fn remove_pen_touch(&mut self, id: egui::TouchId) {
+        self.touches.retain(|t| t.id != id);
+        self.off_canvas_touches.retain(|tid| *tid != id);
+        self.disqualified = true;
+    }
+
+    fn remove_ignored_touch(&mut self, id: egui::TouchId) {
+        self.off_canvas_touches.retain(|tid| *tid != id);
+        if let Some(existing) = self.touches.iter_mut().find(|t| t.id == id) {
+            existing.active = false;
+        }
+        self.disqualified = true;
+        if self.is_idle() {
+            self.reset_cluster();
+        }
+    }
+
+    fn record_touch_start(
+        &mut self,
+        device_id: egui::TouchDeviceId,
+        id: egui::TouchId,
+        pos: Pos2,
+        now_s: f64,
+        on_canvas: bool,
+        disqualify_fresh_start: bool,
+    ) {
+        if self.touches.is_empty() && self.off_canvas_touches.is_empty() {
+            self.reset_cluster();
+            if disqualify_fresh_start {
+                self.disqualified = true;
+            }
+        }
+        if !on_canvas || !pos.x.is_finite() || !pos.y.is_finite() {
+            if !self.off_canvas_touches.contains(&id)
+                && self.off_canvas_touches.len() < MAX_TAP_TRACKED_TOUCHES
+            {
+                self.off_canvas_touches.push(id);
+            }
+            self.disqualified = true;
+            return;
+        }
+        match self.cluster_device {
+            None => self.cluster_device = Some(device_id),
+            Some(prev) if prev != device_id => {
+                self.disqualified = true;
+                return;
+            }
+            Some(_) => {}
+        }
+        if let Some(existing) = self.touches.iter_mut().find(|t| t.id == id) {
+            if !existing.active {
+                existing.active = true;
+                self.disqualified = true;
+            }
+            existing.current_pos = pos;
+            return;
+        }
+        if self.touches.len() >= MAX_TAP_TRACKED_TOUCHES {
+            self.disqualified = true;
+            return;
+        }
+        self.touches.push(TrackedTapTouch {
+            id,
+            start_pos: pos,
+            current_pos: pos,
+            active: true,
+            max_move_sq: 0.0,
+        });
+        if !now_s.is_finite() {
+            self.disqualified = true;
+        } else {
+            if self.cluster_start_s.is_none() {
+                self.cluster_start_s = Some(now_s);
+            }
+            self.last_touch_start_s = Some(now_s);
+        }
+        let active_now = self.active_canvas_touch_count();
+        self.peak_simultaneous = self.peak_simultaneous.max(active_now);
+        if self.peak_simultaneous >= 4 {
+            self.disqualified = true;
+        }
+    }
+
+    fn record_touch_move(&mut self, id: egui::TouchId, pos: Pos2) {
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            self.disqualified = true;
+            return;
+        }
+        let Some(entry) = self.touches.iter_mut().find(|t| t.id == id && t.active) else {
+            return;
+        };
+        entry.current_pos = pos;
+        let move_sq = entry.start_pos.distance_sq(pos);
+        if move_sq.is_finite() {
+            entry.max_move_sq = entry.max_move_sq.max(move_sq);
+        } else {
+            self.disqualified = true;
+        }
+        if entry.max_move_sq > MULTI_TOUCH_TAP_MAX_MOVE_PX * MULTI_TOUCH_TAP_MAX_MOVE_PX {
+            self.disqualified = true;
+            return;
+        }
+        let mut active_count = 0usize;
+        let mut sum_disp = Vec2::ZERO;
+        for t in self.touches.iter().filter(|t| t.active) {
+            sum_disp += t.current_pos - t.start_pos;
+            active_count += 1;
+        }
+        if active_count >= 2 {
+            let mean_disp = sum_disp / (active_count as f32);
+            if !mean_disp.x.is_finite()
+                || !mean_disp.y.is_finite()
+                || mean_disp.length_sq()
+                    > MULTI_TOUCH_TAP_MAX_CENTROID_SHIFT_PX * MULTI_TOUCH_TAP_MAX_CENTROID_SHIFT_PX
+            {
+                self.disqualified = true;
+            }
+        }
+    }
+
+    fn record_touch_end(
+        &mut self,
+        id: egui::TouchId,
+        pos: Pos2,
+        now_s: f64,
+    ) -> (bool, Option<CanvasTapAction>) {
+        if let Some(off_idx) = self.off_canvas_touches.iter().position(|tid| *tid == id) {
+            self.off_canvas_touches.remove(off_idx);
+            self.disqualified = true;
+        }
+        if let Some(entry) = self.touches.iter_mut().find(|t| t.id == id && t.active) {
+            if pos.x.is_finite() && pos.y.is_finite() {
+                entry.current_pos = pos;
+                let move_sq = entry.start_pos.distance_sq(pos);
+                if move_sq.is_finite() {
+                    entry.max_move_sq = entry.max_move_sq.max(move_sq);
+                } else {
+                    self.disqualified = true;
+                }
+            } else {
+                self.disqualified = true;
+            }
+            entry.active = false;
+        }
+        if !self.is_idle() {
+            return (false, None);
+        }
+        let was_newborn_text = self.newborn_text_opened_by_touch && self.peak_simultaneous >= 2;
+        let action = self.evaluate_cluster_tap(now_s);
+        self.reset_cluster();
+        (was_newborn_text, action)
+    }
+
+    fn record_touch_cancel(&mut self, id: egui::TouchId) {
+        self.disqualified = true;
+        self.off_canvas_touches.retain(|tid| *tid != id);
+        if let Some(entry) = self.touches.iter_mut().find(|t| t.id == id && t.active) {
+            entry.active = false;
+        }
+        if self.is_idle() {
+            self.reset_cluster();
+        }
+    }
+
+    fn evaluate_cluster_tap(&self, end_s: f64) -> Option<CanvasTapAction> {
+        if self.disqualified || !end_s.is_finite() {
+            return None;
+        }
+        let count = self.touches.len();
+        if self.peak_simultaneous != count || !matches!(count, 2 | 3) {
+            return None;
+        }
+        let start_s = self.cluster_start_s?;
+        let last_start_s = self.last_touch_start_s?;
+        if !start_s.is_finite() || !last_start_s.is_finite() {
+            return None;
+        }
+        let duration_s = end_s - start_s;
+        let stagger_s = last_start_s - start_s;
+        if !(0.0..=MULTI_TOUCH_TAP_MAX_DURATION_S).contains(&duration_s)
+            || !(0.0..=MULTI_TOUCH_TAP_MAX_STAGGER_S).contains(&stagger_s)
+        {
+            return None;
+        }
+        let max_move_sq = MULTI_TOUCH_TAP_MAX_MOVE_PX * MULTI_TOUCH_TAP_MAX_MOVE_PX;
+        if self.touches.iter().any(|t| {
+            !t.start_pos.x.is_finite()
+                || !t.start_pos.y.is_finite()
+                || !t.current_pos.x.is_finite()
+                || !t.current_pos.y.is_finite()
+                || t.max_move_sq > max_move_sq
+                || t.start_pos.distance_sq(t.current_pos) > max_move_sq
+        }) {
+            return None;
+        }
+        let n = count as f32;
+        let mut sum_start = Vec2::ZERO;
+        let mut sum_end = Vec2::ZERO;
+        let mut sum_disp = Vec2::ZERO;
+        for t in &self.touches {
+            sum_start += t.start_pos.to_vec2();
+            sum_end += t.current_pos.to_vec2();
+            sum_disp += t.current_pos - t.start_pos;
+        }
+        let mean_disp = sum_disp / n;
+        if !mean_disp.x.is_finite()
+            || !mean_disp.y.is_finite()
+            || mean_disp.length_sq()
+                > MULTI_TOUCH_TAP_MAX_CENTROID_SHIFT_PX * MULTI_TOUCH_TAP_MAX_CENTROID_SHIFT_PX
+        {
+            return None;
+        }
+        let start_centroid = (sum_start / n).to_pos2();
+        let end_centroid = (sum_end / n).to_pos2();
+        let start_spread = self
+            .touches
+            .iter()
+            .map(|t| t.start_pos.distance(start_centroid))
+            .sum::<f32>()
+            / n;
+        let end_spread = self
+            .touches
+            .iter()
+            .map(|t| t.current_pos.distance(end_centroid))
+            .sum::<f32>()
+            / n;
+        if !start_spread.is_finite()
+            || !end_spread.is_finite()
+            || (end_spread - start_spread).abs() > MULTI_TOUCH_TAP_MAX_SPREAD_CHANGE_PX
+        {
+            return None;
+        }
+        match count {
+            2 => Some(CanvasTapAction::Undo),
+            3 => Some(CanvasTapAction::Redo),
+            _ => None,
+        }
+    }
+}
+
+/// Deadzone state preventing micro finger wobble during two/three-finger taps from moving
+/// or zooming the canvas camera before an intentional pan or pinch begins.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MultiTouchCameraState {
+    pub(crate) engaged: bool,
+    pub(crate) baseline_touch_count: usize,
+    pub(crate) baseline_spread_px: Option<f32>,
+    pub(crate) cumulative_translation: Vec2,
+    pub(crate) cumulative_zoom: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CanvasTapGestureFrame {
+    action: Option<CanvasTapAction>,
+    suppress_single_finger_canvas_input: bool,
+    cancel_newborn_text_if_unedited: bool,
+    cluster_anchor_pos: Option<Pos2>,
+}
+
+fn note_live_action_origin(app: &mut PaperCraftApp, pos: Pos2, now_s: f64, is_pen: bool) {
+    app.view.live_action_started_s = now_s.is_finite().then_some(now_s);
+    app.view.live_action_start_pos = (pos.x.is_finite() && pos.y.is_finite()).then_some(pos);
+    app.view.live_action_is_pen = is_pen;
+}
+
+fn clear_live_action_origin(app: &mut PaperCraftApp) {
+    app.view.live_action_started_s = None;
+    app.view.live_action_start_pos = None;
+    app.view.live_action_is_pen = false;
+}
+
+fn selection_drag_mutated_doc(mode: &crate::SelectionDragMode) -> bool {
+    match mode {
+        crate::SelectionDragMode::Marquee { .. } | crate::SelectionDragMode::Lasso { .. } => false,
+        crate::SelectionDragMode::Move { record_history, .. }
+        | crate::SelectionDragMode::Resize { record_history, .. }
+        | crate::SelectionDragMode::ResizeTextWidth { record_history, .. }
+        | crate::SelectionDragMode::Rotate { record_history, .. } => !*record_history,
+    }
+}
+
+fn is_newborn_single_finger_action(
+    app: &PaperCraftApp,
+    now_s: f64,
+    touch_anchor_pos: Option<Pos2>,
+) -> bool {
+    if app.view.live_action_is_pen {
+        return false;
+    }
+    let time_ok = app.view.live_action_started_s.is_some_and(|started_s| {
+        now_s.is_finite()
+            && started_s.is_finite()
+            && now_s >= started_s
+            && (now_s - started_s) <= NEWBORN_TOUCH_CANCEL_WINDOW_S
+    });
+    if !time_ok {
+        return false;
+    }
+    match (app.view.live_action_start_pos, touch_anchor_pos) {
+        (Some(start), Some(cur))
+            if start.x.is_finite()
+                && start.y.is_finite()
+                && cur.x.is_finite()
+                && cur.y.is_finite() =>
+        {
+            start.distance_sq(cur) <= NEWBORN_TOUCH_CANCEL_MOVE_PX * NEWBORN_TOUCH_CANCEL_MOVE_PX
+        }
+        _ => true,
+    }
+}
+
+fn cancel_newborn_inline_text_edit(app: &mut PaperCraftApp, restore_selection: bool) {
+    app.view.text_editing = false;
+    app.view.text_edit_index = None;
+    app.view.text_draft.clear();
+    app.view.text_prev_draft.clear();
+    app.view.text_spans_draft.clear();
+    app.view.text_selection_bytes = None;
+    app.view.text_selection_needs_restore = false;
+    app.view.text_editor_page_size = None;
+    app.view.text_link_draft = None;
+    app.view.text_link_input.clear();
+    app.view.text_link_editor_open = false;
+    app.view.text_insert_error = None;
+    app.view.text_style_open = false;
+    app.view.tap_gesture.newborn_text_opened_by_touch = false;
+    clear_live_action_origin(app);
+    if restore_selection && let Some(previous) = app.view.pre_drag_selection.take() {
+        set_selection(app, previous);
+    } else {
+        app.view.pre_drag_selection = None;
+    }
+}
+
+fn cancel_or_finish_single_finger_before_multitouch(
+    app: &mut PaperCraftApp,
+    ui: &egui::Ui,
+    frame: &CanvasTapGestureFrame,
+) {
+    let now_s = ui.input(|i| i.time);
+    clear_finger_pan(app);
+    let is_newborn = is_newborn_single_finger_action(app, now_s, frame.cluster_anchor_pos);
+
+    if has_active_live(app) {
+        if is_newborn {
+            let prev_laser_len = app.view.pre_drag_laser_len.take();
+            cancel_active_stroke(app);
+            if app.session.active_tool == ToolKind::LaserPointer
+                && let Some(len) = prev_laser_len
+                && app.view.laser_points.len() > len
+            {
+                app.view.laser_points.truncate(len);
+            }
+        } else {
+            finish_active_stroke(app);
+        }
+    }
+
+    if app.view.shape_drag_start.is_some() {
+        app.view.clear_shape_drag();
+    }
+
+    if app.view.ruler_drag_mode.is_some() {
+        if is_newborn {
+            app.view.ruler_center = app.view.ruler_drag_origin_center;
+            app.view.ruler_angle = app.view.ruler_drag_origin_angle;
+            sync_ruler_dimensions_for_camera(app);
+        }
+        clear_ruler_drag(app);
+    }
+
+    if let Some(drag) = app.view.selection_drag.as_ref() {
+        if is_newborn && !selection_drag_mutated_doc(&drag.mode) {
+            let restore = app.view.pre_drag_selection.take();
+            app.view.selection_drag = None;
+            app.view.active_snap_guides.clear();
+            clear_live_action_origin(app);
+            if let Some(previous) = restore {
+                set_selection(app, previous);
+            }
+        } else {
+            let painter = ui.painter_at(app.view.last_canvas_rect.unwrap_or(Rect::NOTHING));
+            finish_selection_drag(app, &painter, page_affine(app));
+        }
+    }
+
+    if frame.cancel_newborn_text_if_unedited
+        && app.view.text_editing
+        && !app.view.text_link_editor_open
+        && app.view.text_draft == app.view.text_prev_draft
+    {
+        cancel_newborn_inline_text_edit(app, is_newborn);
+    }
+}
+
+fn process_canvas_tap_gesture_frame(
+    app: &mut PaperCraftApp,
+    ui: &egui::Ui,
+    resp: &egui::Response,
+) -> CanvasTapGestureFrame {
+    let (focused, any_touches, events, now_s) =
+        ui.input(|i| (i.focused, i.any_touches(), i.events.clone(), i.time));
+    let has_touch_events = events
+        .iter()
+        .any(|ev| matches!(ev, egui::Event::Touch { .. }));
+
+    if !focused {
+        app.view.tap_gesture.reset_all();
+        app.view.multi_touch_camera = MultiTouchCameraState::default();
+        return CanvasTapGestureFrame::default();
+    }
+
+    if !any_touches && !has_touch_events {
+        app.view.tap_gesture.reset_cluster();
+        app.view.multi_touch_camera = MultiTouchCameraState::default();
+        return CanvasTapGestureFrame::default();
+    }
+
+    if app.view.finger_pan_engaged
+        || app.view.multi_touch_camera.engaged
+        || app.view.pan_dragging
+        || app.stylus.is_pen_in_proximity()
+    {
+        app.view.tap_gesture.disqualify_current_cluster();
+    }
+
+    let mut saw_multi_touch = app.view.tap_gesture.peak_simultaneous >= 2;
+    let mut completed_action = None;
+    let mut cancel_newborn_text = false;
+    let mut cluster_anchor_pos = app.view.tap_gesture.first_active_or_recorded_pos();
+
+    for ev in &events {
+        let egui::Event::Touch {
+            device_id,
+            id,
+            phase,
+            pos,
+            force,
+        } = *ev
+        else {
+            continue;
+        };
+
+        if app.stylus.is_pen_touch(id, force) {
+            app.view.tap_gesture.remove_pen_touch(id);
+            continue;
+        }
+        if app.stylus.is_ignored_touch(id) {
+            app.view.tap_gesture.remove_ignored_touch(id);
+            continue;
+        }
+
+        match phase {
+            egui::TouchPhase::Start => {
+                let on_canvas = pos.x.is_finite()
+                    && pos.y.is_finite()
+                    && can_start_on_canvas(ui, resp, pos)
+                    && !crate::selection_popup::blocks_canvas_at(app, pos);
+                let disqualify_fresh = app.view.text_editing
+                    || app.view.text_link_editor_open
+                    || app.session.is_read_only()
+                    || app.stylus.is_pen_in_proximity()
+                    || app.view.finger_pan_engaged
+                    || app.view.multi_touch_camera.engaged
+                    || app.view.pan_dragging;
+                app.view.tap_gesture.record_touch_start(
+                    device_id,
+                    id,
+                    pos,
+                    now_s,
+                    on_canvas,
+                    disqualify_fresh,
+                );
+                if app.view.tap_gesture.peak_simultaneous >= 2 {
+                    saw_multi_touch = true;
+                    if cluster_anchor_pos.is_none() {
+                        cluster_anchor_pos = app.view.tap_gesture.first_active_or_recorded_pos();
+                    }
+                    if app.view.tap_gesture.newborn_text_opened_by_touch {
+                        cancel_newborn_text = true;
+                    }
+                }
+            }
+            egui::TouchPhase::Move => {
+                app.view.tap_gesture.record_touch_move(id, pos);
+            }
+            egui::TouchPhase::End => {
+                let was_multi = app.view.tap_gesture.peak_simultaneous >= 2;
+                saw_multi_touch |= was_multi;
+                if cluster_anchor_pos.is_none() {
+                    cluster_anchor_pos = app.view.tap_gesture.first_active_or_recorded_pos();
+                }
+                let (was_newborn_text, action) =
+                    app.view.tap_gesture.record_touch_end(id, pos, now_s);
+                cancel_newborn_text |= was_newborn_text;
+                if let Some(act) = action {
+                    completed_action = Some(act);
+                }
+            }
+            egui::TouchPhase::Cancel => {
+                saw_multi_touch |= app.view.tap_gesture.peak_simultaneous >= 2;
+                app.view.tap_gesture.record_touch_cancel(id);
+            }
+        }
+    }
+
+    if app.view.finger_pan_engaged
+        || app.view.multi_touch_camera.engaged
+        || app.view.pan_dragging
+        || app.stylus.is_pen_in_proximity()
+    {
+        app.view.tap_gesture.disqualify_current_cluster();
+        completed_action = None;
+    }
+
+    CanvasTapGestureFrame {
+        action: completed_action,
+        suppress_single_finger_canvas_input: saw_multi_touch
+            || app.view.tap_gesture.peak_simultaneous >= 2,
+        cancel_newborn_text_if_unedited: cancel_newborn_text
+            || (saw_multi_touch && app.view.tap_gesture.newborn_text_opened_by_touch),
+        cluster_anchor_pos,
+    }
+}
+
+fn update_multi_touch_camera_engagement(app: &mut PaperCraftApp, mt: &egui::MultiTouchInfo) {
+    let current_spread = app.view.tap_gesture.avg_active_spread_px();
+    if app.view.multi_touch_camera.baseline_touch_count != mt.num_touches {
+        let is_initial = app.view.multi_touch_camera.baseline_touch_count == 0;
+        app.view.multi_touch_camera.baseline_touch_count = mt.num_touches;
+        app.view.multi_touch_camera.baseline_spread_px = if is_initial {
+            app.view
+                .tap_gesture
+                .avg_active_initial_spread_px()
+                .or(current_spread)
+        } else {
+            current_spread
+        };
+        app.view.multi_touch_camera.cumulative_translation = Vec2::ZERO;
+        app.view.multi_touch_camera.cumulative_zoom = 1.0;
+    }
+    if mt.translation_delta.x.is_finite() && mt.translation_delta.y.is_finite() {
+        app.view.multi_touch_camera.cumulative_translation += mt.translation_delta;
+    }
+    if mt.zoom_delta.is_finite() && mt.zoom_delta > 0.0 {
+        let next = app.view.multi_touch_camera.cumulative_zoom.max(1e-4) * mt.zoom_delta;
+        if next.is_finite() && next > 0.0 {
+            app.view.multi_touch_camera.cumulative_zoom = next;
+        }
+    }
+    if !app.view.multi_touch_camera.engaged {
+        let pan_exceeded = app
+            .view
+            .multi_touch_camera
+            .cumulative_translation
+            .length_sq()
+            >= MULTI_TOUCH_PAN_DEADZONE_PX * MULTI_TOUCH_PAN_DEADZONE_PX;
+        let spread_exceeded = match (
+            app.view.multi_touch_camera.baseline_spread_px,
+            current_spread,
+        ) {
+            (Some(base), Some(cur)) => {
+                (cur - base).abs() >= MULTI_TOUCH_PINCH_DEADZONE_PX
+                    || (app.view.multi_touch_camera.cumulative_zoom - 1.0).abs() >= 0.08
+            }
+            _ => (app.view.multi_touch_camera.cumulative_zoom - 1.0).abs() >= 0.06,
+        };
+        if pan_exceeded || spread_exceeded {
+            app.view.multi_touch_camera.engaged = true;
+            app.view.tap_gesture.disqualify_current_cluster();
+        }
+    }
+}
+
+pub(crate) fn reconcile_selection_after_history(app: &mut PaperCraftApp, prev_page: usize) {
+    app.view.selection_drag = None;
+    app.view.pre_drag_selection = None;
+    app.view.active_snap_guides.clear();
+    clear_live_action_origin(app);
+    if app.view.text_editing
+        && app
+            .view
+            .text_edit_index
+            .is_some_and(|idx| idx >= app.session.doc.texts.len())
+    {
+        cancel_newborn_inline_text_edit(app, false);
+    }
+    if app.session.doc.active_page_index() != prev_page {
+        app.view.clear_selection();
+        return;
+    }
+    let valid: Vec<SelectedObject> = app
+        .view
+        .selected_objects
+        .iter()
+        .copied()
+        .filter(|obj| match obj {
+            SelectedObject::Stroke(id) => app.session.doc.strokes.iter().any(|s| s.id == *id),
+            SelectedObject::Shape(idx) => *idx < app.session.doc.shapes.len(),
+            SelectedObject::Text(idx) => *idx < app.session.doc.texts.len(),
+            SelectedObject::Image(idx) => *idx < app.session.doc.images.len(),
+        })
+        .collect();
+    if valid.is_empty() {
+        app.view.clear_selection();
+    } else {
+        set_selection(app, valid);
+        app.view.last_selection_anchor = None;
+        app.view.selection_popup.reset();
+    }
+}
 
 fn clear_finger_pan(app: &mut PaperCraftApp) {
     app.view.finger_pan_touch_id = None;
@@ -1700,7 +2442,12 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
     }
 }
 
-fn handle_pan_and_zoom(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Response) {
+fn handle_pan_and_zoom(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    suppress_single_finger: bool,
+) {
     let mut xf = page_affine(app);
     let space_held = !app.view.text_editing && ui.input(|i| i.key_down(egui::Key::Space));
     let stylus_pan_held = !app.view.text_editing && app.stylus.pan_held();
@@ -1740,24 +2487,32 @@ fn handle_pan_and_zoom(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::
 
     if let Some(mt) = multi_touch {
         clear_finger_pan(app);
-        let anchor_pt = Point::new(f64::from(mt.center_pos.x), f64::from(mt.center_pos.y));
-        let moved = mt.translation_delta.length_sq() > 1e-4;
-        let zoomed = (mt.zoom_delta - 1.0).abs() > 1e-4;
-        if (moved || zoomed) && (resp.hovered() || resp.rect.contains(mt.center_pos)) {
-            cancel_camera_glide(app);
-            if moved {
-                app.view.pan[0] += f64::from(mt.translation_delta.x);
-                app.view.pan[1] += f64::from(mt.translation_delta.y);
-                xf = page_affine(app);
-            }
-            if zoomed {
-                apply_zoom_around_anchor(app, &mut xf, anchor_pt, f64::from(mt.zoom_delta));
+        update_multi_touch_camera_engagement(app, &mt);
+        if app.view.multi_touch_camera.engaged {
+            let anchor_pt = Point::new(f64::from(mt.center_pos.x), f64::from(mt.center_pos.y));
+            let moved = mt.translation_delta.length_sq() > 1e-4;
+            let zoomed = (mt.zoom_delta - 1.0).abs() > 1e-4;
+            if (moved || zoomed) && (resp.hovered() || resp.rect.contains(mt.center_pos)) {
+                cancel_camera_glide(app);
+                if moved {
+                    app.view.pan[0] += f64::from(mt.translation_delta.x);
+                    app.view.pan[1] += f64::from(mt.translation_delta.y);
+                    xf = page_affine(app);
+                }
+                if zoomed {
+                    apply_zoom_around_anchor(app, &mut xf, anchor_pt, f64::from(mt.zoom_delta));
+                }
             }
         }
         return;
     }
 
-    handle_finger_pan(app, ui, resp);
+    app.view.multi_touch_camera = MultiTouchCameraState::default();
+    if suppress_single_finger {
+        clear_finger_pan(app);
+    } else {
+        handle_finger_pan(app, ui, resp);
+    }
 
     if resp.hovered() {
         let anchor = hover_pos.unwrap_or_else(|| resp.rect.center());
@@ -1908,9 +2663,11 @@ pub(crate) fn finish_active_stroke(app: &mut PaperCraftApp) {
     app.view.straighten_reference_point = None;
     app.view.straighten_candidate_since_s = None;
     app.view.ruler_stroke_edge = None;
+    app.view.pre_drag_laser_len = None;
+    clear_live_action_origin(app);
 }
 
-fn cancel_active_stroke(app: &mut PaperCraftApp) {
+pub(crate) fn cancel_active_stroke(app: &mut PaperCraftApp) {
     app.session.cancel_live_stroke();
     app.session.cancel_live_eraser();
     if app.session.active_tool == ToolKind::LaserPointer
@@ -1923,6 +2680,8 @@ fn cancel_active_stroke(app: &mut PaperCraftApp) {
     app.view.straighten_reference_point = None;
     app.view.straighten_candidate_since_s = None;
     app.view.ruler_stroke_edge = None;
+    app.view.pre_drag_laser_len = None;
+    clear_live_action_origin(app);
 }
 
 fn normalized_touch_fallback(force: Option<f32>) -> f32 {
@@ -2215,8 +2974,10 @@ fn begin_stroke_sample(
     force: Option<f32>,
     cursor: &mut SampleCursor,
     now_s: f64,
+    is_pen: bool,
 ) {
     cancel_camera_glide(app);
+    note_live_action_origin(app, pos, now_s, is_pen);
     app.view.ruler_stroke_edge = if matches!(app.session.active_tool, ToolKind::Pen(_)) {
         let point = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
         ruler_edge_for_point(app, point)
@@ -2235,7 +2996,12 @@ fn begin_stroke_sample(
     match app.session.active_tool {
         ToolKind::Pen(_) => app.session.begin_live_stroke(sample),
         ToolKind::Eraser => app.session.begin_live_eraser(sample.point()),
-        ToolKind::LaserPointer => push_laser_sample(app, sample.point(), now_s, true),
+        ToolKind::LaserPointer => {
+            if app.view.pre_drag_laser_len.is_none() {
+                app.view.pre_drag_laser_len = Some(app.view.laser_points.len());
+            }
+            push_laser_sample(app, sample.point(), now_s, true);
+        }
         ToolKind::Select => {}
     }
 }
@@ -2380,16 +3146,27 @@ fn scan_paired_touch_start<'a>(
     None
 }
 
+fn pointer_press_is_hover_phantom(app: &PaperCraftApp) -> bool {
+    app.stylus.is_pen_hovering_without_contact()
+        && app.stylus.pointer_device_kind() != crate::stylus::PointerDeviceKind::Mouse
+        && !app.stylus.has_synthetic_contact()
+}
+
 fn pointer_press_is_blocked_touch(
     app: &PaperCraftApp,
     events: &[egui::Event],
     press_idx: usize,
     press_pos: Pos2,
 ) -> bool {
+    if pointer_press_is_hover_phantom(app) {
+        return true;
+    }
     if !app.session.prefs.stylus_only_drawing {
         return false;
     }
-    if app.stylus.is_touch_pointer_blocked_for_drawing() {
+    if app.stylus.is_touch_pointer_blocked_for_drawing()
+        || app.stylus.has_emulated_non_pen_press_near(press_pos)
+    {
         return true;
     }
     let after = events
@@ -2713,7 +3490,8 @@ fn handle_touch_canvas_event(
                 }
                 app.view.active_touch_id = Some(id);
                 app.view.active_pointer_stroke = false;
-                begin_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s);
+                let is_pen = app.stylus.is_pen_touch(id, force);
+                begin_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s, is_pen);
             }
         }
         egui::TouchPhase::Move => {
@@ -2776,7 +3554,8 @@ fn handle_pointer_canvas_event(
                 }
                 app.view.active_pointer_stroke = true;
                 app.view.active_touch_id = None;
-                begin_stroke_sample(app, *pos, ctx.xf, None, cursor, ctx.now_s);
+                let is_pen = app.stylus.is_pen_in_proximity();
+                begin_stroke_sample(app, *pos, ctx.xf, None, cursor, ctx.now_s, is_pen);
             }
         }
         egui::Event::PointerMoved(pos) => {
@@ -2804,15 +3583,19 @@ fn handle_pointer_canvas_event(
 }
 
 fn primary_canvas_press(app: &PaperCraftApp, events: &[egui::Event]) -> Option<Pos2> {
-    let pointer_pos = events.iter().find_map(|event| match event {
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            ..
-        } => Some(*pos),
-        _ => None,
-    });
+    let pointer_pos = if pointer_press_is_hover_phantom(app) {
+        None
+    } else {
+        events.iter().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        })
+    };
     let touch_start = events
         .iter()
         .enumerate()
@@ -3003,7 +3786,27 @@ fn handle_text_canvas_press(
     }
 }
 
-fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Response) {
+fn primary_press_is_pen(app: &PaperCraftApp, events: &[egui::Event]) -> bool {
+    if app.stylus.is_pen_in_proximity() {
+        return true;
+    }
+    events.iter().any(|ev| match *ev {
+        egui::Event::Touch {
+            id,
+            phase: egui::TouchPhase::Start,
+            force,
+            ..
+        } => app.stylus.is_pen_touch(id, force),
+        _ => false,
+    })
+}
+
+fn handle_drawing_input(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    suppress_single_finger: bool,
+) {
     let (space_held, shift_held, focused, multi_touch_active, events, now_s) = ui.input(|i| {
         (
             i.key_down(egui::Key::Space),
@@ -3023,24 +3826,27 @@ fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui:
 
     let pan_space = !app.view.text_editing && space_held;
     let stylus_pan_held = !app.view.text_editing && app.stylus.pan_held();
+    let finger_multi_touch =
+        !app.view.live_action_is_pen && (multi_touch_active || suppress_single_finger);
     if !focused
         || pan_space
         || stylus_pan_held
         || app.view.pan_dragging
         || app.view.finger_pan_engaged
-        || multi_touch_active
+        || finger_multi_touch
     {
         clear_ruler_drag(app);
         if app.view.shape_insert_mode {
             app.view.clear_shape_drag();
         }
         if has_active_live(app) {
-            let newborn_pinch = multi_touch_active
-                && app
-                    .session
-                    .live_stroke
-                    .as_ref()
-                    .is_some_and(|s| s.raw_points.len() <= 5);
+            let newborn_pinch = finger_multi_touch
+                && (is_newborn_single_finger_action(app, now_s, None)
+                    || app
+                        .session
+                        .live_stroke
+                        .as_ref()
+                        .is_some_and(|s| s.raw_points.len() <= 5));
             if newborn_pinch {
                 cancel_active_stroke(app);
             } else {
@@ -3077,7 +3883,17 @@ fn handle_drawing_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui:
             finish_active_stroke(app);
         }
         if let Some(screen_pos) = primary_canvas_press(app, &events) {
+            let was_editing = app.view.text_editing;
+            let prev_selection = app.view.selected_objects.clone();
             handle_text_canvas_press(app, ui, resp, screen_pos);
+            if !was_editing && app.view.text_editing {
+                let is_pen = primary_press_is_pen(app, &events);
+                app.view.pre_drag_selection = Some(prev_selection);
+                note_live_action_origin(app, screen_pos, now_s, is_pen);
+                if !is_pen {
+                    app.view.tap_gesture.note_touch_opened_inline_text();
+                }
+            }
         }
         return;
     }
@@ -3233,16 +4049,17 @@ fn handle_shape_input(
                 if !app.stylus.is_ignored_touch(id)
                     && !is_non_pen_touch_for_drawing(app, id, force) =>
             {
+                let is_pen = app.stylus.is_pen_touch(id, force);
                 if force.is_some() || !touch_start_has_paired_pointer(events, idx) {
-                    Some((pos, Some(id)))
+                    Some((pos, Some(id), is_pen))
                 } else {
-                    pointer_start.map(|pointer| (pointer, None))
+                    pointer_start.map(|pointer| (pointer, None, is_pen))
                 }
             }
             Some(_) => None,
-            None => pointer_start.map(|pointer| (pointer, None)),
+            None => pointer_start.map(|pointer| (pointer, None, app.stylus.is_pen_in_proximity())),
         };
-        if let Some((screen_pos, touch_id)) = start
+        if let Some((screen_pos, touch_id, is_pen)) = start
             && can_start_on_canvas(ui, resp, screen_pos)
         {
             let xf = page_affine(app);
@@ -3282,6 +4099,7 @@ fn handle_shape_input(
                 app.view.shape_drag_start = Some(start);
                 app.view.shape_drag_end = Some(raw_start);
                 app.view.shape_drag_touch_id = touch_id;
+                note_live_action_origin(app, screen_pos, ui.input(|i| i.time), is_pen);
             }
         }
     }
@@ -3539,19 +4357,24 @@ fn clear_ruler_drag(app: &mut PaperCraftApp) {
     app.view.ruler_drag_mode = None;
     app.view.ruler_drag_touch_id = None;
     app.view.ruler_drag_anchor = None;
+    clear_live_action_origin(app);
 }
 
 fn start_ruler_drag(
     app: &mut PaperCraftApp,
     mode: crate::RulerDragMode,
     page_pos: Point,
+    screen_pos: Pos2,
     touch_id: Option<egui::TouchId>,
+    now_s: f64,
+    is_pen: bool,
 ) {
     app.view.ruler_drag_mode = Some(mode);
     app.view.ruler_drag_touch_id = touch_id;
     app.view.ruler_drag_anchor = Some([page_pos.x, page_pos.y]);
     app.view.ruler_drag_origin_center = app.view.ruler_center;
     app.view.ruler_drag_origin_angle = app.view.ruler_angle;
+    note_live_action_origin(app, screen_pos, now_s, is_pen);
 }
 
 fn update_ruler_drag(app: &mut PaperCraftApp, page_pos: Point) {
@@ -3626,23 +4449,24 @@ fn handle_ruler_input(
                 pos,
                 force,
                 ..
-            } => Some((idx, *id, *pos, force.is_some())),
+            } => Some((idx, *id, *pos, *force)),
             _ => None,
         });
 
     if app.view.ruler_drag_mode.is_none() {
         let start = match touch_start {
-            Some((idx, id, pos, has_force)) if !app.stylus.is_ignored_touch(id) => {
-                if has_force || !touch_start_has_paired_pointer(events, idx) {
-                    Some((pos, Some(id)))
+            Some((idx, id, pos, force)) if !app.stylus.is_ignored_touch(id) => {
+                let is_pen = app.stylus.is_pen_touch(id, force);
+                if force.is_some() || !touch_start_has_paired_pointer(events, idx) {
+                    Some((pos, Some(id), is_pen))
                 } else {
-                    pointer_start.map(|pointer| (pointer, None))
+                    pointer_start.map(|pointer| (pointer, None, is_pen))
                 }
             }
             Some(_) => None,
-            None => pointer_start.map(|pointer| (pointer, None)),
+            None => pointer_start.map(|pointer| (pointer, None, app.stylus.is_pen_in_proximity())),
         };
-        if let Some((screen_pos, touch_id)) = start
+        if let Some((screen_pos, touch_id, is_pen)) = start
             && can_start_on_canvas(ui, resp, screen_pos)
         {
             let xf = page_affine(app);
@@ -3651,8 +4475,17 @@ fn handle_ruler_input(
             let handle_screen = xf.to_screen(handle);
             let handle_dx = f64::from(screen_pos.x) - handle_screen.x;
             let handle_dy = f64::from(screen_pos.y) - handle_screen.y;
+            let now_s = ui.input(|i| i.time);
             if handle_dx.hypot(handle_dy) <= ruler_rotate_handle_hit_radius(app) {
-                start_ruler_drag(app, crate::RulerDragMode::Rotate, page_pos, touch_id);
+                start_ruler_drag(
+                    app,
+                    crate::RulerDragMode::Rotate,
+                    page_pos,
+                    screen_pos,
+                    touch_id,
+                    now_s,
+                    is_pen,
+                );
                 return true;
             }
             if ruler_edge_for_point(app, page_pos).is_some() {
@@ -3662,7 +4495,15 @@ fn handle_ruler_input(
             let (_, _, _, half_length, half_width) = ruler_geometry(app);
             let end_margin = 4.0 / f64::from(app.view.zoom.max(0.05));
             if along.abs() <= half_length + end_margin && across.abs() <= half_width {
-                start_ruler_drag(app, crate::RulerDragMode::Move, page_pos, touch_id);
+                start_ruler_drag(
+                    app,
+                    crate::RulerDragMode::Move,
+                    page_pos,
+                    screen_pos,
+                    touch_id,
+                    now_s,
+                    is_pen,
+                );
                 return true;
             }
         }
@@ -4943,6 +5784,7 @@ fn handle_selection_press(
     pos: Pos2,
     modifiers: egui::Modifiers,
     touch_id: Option<egui::TouchId>,
+    is_pen: bool,
 ) -> bool {
     if !can_start_on_canvas(ui, resp, pos) {
         return false;
@@ -4990,7 +5832,15 @@ fn handle_selection_press(
         start_editing_text_item(app, index, &item);
         return false;
     }
-    begin_selection_drag(app, &painter, pos, modifiers, touch_id);
+    begin_selection_drag(
+        app,
+        &painter,
+        pos,
+        modifiers,
+        touch_id,
+        ui.input(|i| i.time),
+        is_pen,
+    );
     true
 }
 
@@ -5019,7 +5869,8 @@ fn handle_selection_input(
             } => {
                 active_constrain = ui_constrain || modifiers.shift || modifiers.ctrl;
                 active_bypass_snap = ui_bypass_snap || modifiers.alt;
-                if pointer_press_superseded_by_following_touch(app, events, index, pos)
+                if pointer_press_is_hover_phantom(app)
+                    || pointer_press_superseded_by_following_touch(app, events, index, pos)
                     || (saw_touch_start
                         && app
                             .view
@@ -5029,7 +5880,15 @@ fn handle_selection_input(
                 {
                     continue;
                 }
-                if !handle_selection_press(app, ui, resp, pos, modifiers, None) {
+                if !handle_selection_press(
+                    app,
+                    ui,
+                    resp,
+                    pos,
+                    modifiers,
+                    None,
+                    app.stylus.is_pen_in_proximity(),
+                ) {
                     return;
                 }
             }
@@ -5098,8 +5957,17 @@ fn handle_selection_input(
                 ..
             } => {
                 saw_touch_start = true;
+                let is_pen = app.stylus.is_pen_touch(id, force);
                 if touch_start_claims_stroke(app, events, index, id, force)
-                    && !handle_selection_press(app, ui, resp, pos, egui::Modifiers::NONE, Some(id))
+                    && !handle_selection_press(
+                        app,
+                        ui,
+                        resp,
+                        pos,
+                        egui::Modifiers::NONE,
+                        Some(id),
+                        is_pen,
+                    )
                 {
                     return;
                 }
@@ -6174,13 +7042,29 @@ fn build_move_drag_mode(
     }
 }
 
+fn assign_selection_drag(
+    app: &mut PaperCraftApp,
+    prev_selection: Vec<SelectedObject>,
+    pos: Pos2,
+    now_s: f64,
+    is_pen: bool,
+    drag: crate::SelectionDragState,
+) {
+    app.view.pre_drag_selection = Some(prev_selection);
+    note_live_action_origin(app, pos, now_s, is_pen);
+    app.view.selection_drag = Some(drag);
+}
+
 fn begin_selection_drag(
     app: &mut PaperCraftApp,
     painter: &egui::Painter,
     pos: Pos2,
     modifiers: egui::Modifiers,
     touch_id: Option<egui::TouchId>,
+    now_s: f64,
+    is_pen: bool,
 ) {
+    let prev_selection = app.view.selected_objects.clone();
     let xf = page_affine(app);
     let bounds = selected_objects_bounds(app, painter, xf);
     if let Some(handle) = selection_handle_for_app(app, painter, xf, pos) {
@@ -6254,7 +7138,14 @@ fn begin_selection_drag(
                 }
             }
         };
-        app.view.selection_drag = Some(crate::SelectionDragState { mode, touch_id });
+        assign_selection_drag(
+            app,
+            prev_selection,
+            pos,
+            now_s,
+            is_pen,
+            crate::SelectionDragState { mode, touch_id },
+        );
         return;
     }
 
@@ -6280,20 +7171,32 @@ fn begin_selection_drag(
                     .contains_screen_pos(pos, SELECTION_FRAME_PAD)
             }) || bounds.is_some_and(|bounds| bounds.expand(SELECTION_FRAME_PAD).contains(pos)));
         if !modifiers.shift && (hit_selected || inside_move_frame) {
-            app.view.selection_drag = Some(crate::SelectionDragState {
-                mode: build_move_drag_mode(app, painter, xf, pos, modifiers),
-                touch_id,
-            });
+            let mode = build_move_drag_mode(app, painter, xf, pos, modifiers);
+            assign_selection_drag(
+                app,
+                prev_selection,
+                pos,
+                now_s,
+                is_pen,
+                crate::SelectionDragState { mode, touch_id },
+            );
             return;
         }
-        app.view.selection_drag = Some(crate::SelectionDragState {
-            mode: crate::SelectionDragMode::Lasso {
-                points: vec![[pos.x, pos.y]],
-                additive: modifiers.shift,
-                dragged: false,
+        assign_selection_drag(
+            app,
+            prev_selection,
+            pos,
+            now_s,
+            is_pen,
+            crate::SelectionDragState {
+                mode: crate::SelectionDragMode::Lasso {
+                    points: vec![[pos.x, pos.y]],
+                    additive: modifiers.shift,
+                    dragged: false,
+                },
+                touch_id,
             },
-            touch_id,
-        });
+        );
         return;
     }
 
@@ -6301,15 +7204,22 @@ fn begin_selection_drag(
         if modifiers.shift {
             if toggle_selection_object(app, object) {
                 app.view.selection_drag = None;
+                app.view.pre_drag_selection = None;
+                clear_live_action_origin(app);
                 return;
             }
         } else if !app.view.selected_objects.contains(&object) {
             set_selection(app, vec![object]);
         }
-        app.view.selection_drag = Some(crate::SelectionDragState {
-            mode: build_move_drag_mode(app, painter, xf, pos, modifiers),
-            touch_id,
-        });
+        let mode = build_move_drag_mode(app, painter, xf, pos, modifiers);
+        assign_selection_drag(
+            app,
+            prev_selection,
+            pos,
+            now_s,
+            is_pen,
+            crate::SelectionDragState { mode, touch_id },
+        );
         return;
     }
 
@@ -6319,24 +7229,36 @@ fn begin_selection_drag(
     }) || bounds
         .is_some_and(|bounds| bounds.expand(SELECTION_FRAME_PAD).contains(pos));
     if inside_selection {
-        app.view.selection_drag = Some(crate::SelectionDragState {
-            mode: build_move_drag_mode(app, painter, xf, pos, modifiers),
-            touch_id,
-        });
+        let mode = build_move_drag_mode(app, painter, xf, pos, modifiers);
+        assign_selection_drag(
+            app,
+            prev_selection,
+            pos,
+            now_s,
+            is_pen,
+            crate::SelectionDragState { mode, touch_id },
+        );
         return;
     }
 
     if !modifiers.shift {
         set_selection(app, Vec::new());
     }
-    app.view.selection_drag = Some(crate::SelectionDragState {
-        mode: crate::SelectionDragMode::Marquee {
-            start: [pos.x, pos.y],
-            current: [pos.x, pos.y],
-            additive: modifiers.shift,
+    assign_selection_drag(
+        app,
+        prev_selection,
+        pos,
+        now_s,
+        is_pen,
+        crate::SelectionDragState {
+            mode: crate::SelectionDragMode::Marquee {
+                start: [pos.x, pos.y],
+                current: [pos.x, pos.y],
+                additive: modifiers.shift,
+            },
+            touch_id,
         },
-        touch_id,
-    });
+    );
 }
 
 fn selection_targets(app: &PaperCraftApp) -> Vec<serde_json::Value> {
@@ -7200,6 +8122,8 @@ fn objects_intersecting_lasso(
 
 fn finish_selection_drag(app: &mut PaperCraftApp, painter: &egui::Painter, xf: Affine2) {
     app.view.active_snap_guides.clear();
+    app.view.pre_drag_selection = None;
+    clear_live_action_origin(app);
     let Some(drag) = app.view.selection_drag.take() else {
         return;
     };
@@ -7546,6 +8470,9 @@ fn commit_inline_text(app: &mut PaperCraftApp) {
         app.view.text_link_editor_open = false;
         app.view.text_editor_needs_focus = false;
         app.view.text_insert_error = None;
+        app.view.tap_gesture.newborn_text_opened_by_touch = false;
+        app.view.pre_drag_selection = None;
+        clear_live_action_origin(app);
         return;
     }
     let clean_spans = normalize_text_spans(&app.view.text_draft, &app.view.text_spans_draft);
@@ -7615,6 +8542,9 @@ fn commit_inline_text(app: &mut PaperCraftApp) {
             app.view.text_selection_needs_restore = false;
             app.view.text_editor_page_size = None;
             app.view.text_insert_error = None;
+            app.view.tap_gesture.newborn_text_opened_by_touch = false;
+            app.view.pre_drag_selection = None;
+            clear_live_action_origin(app);
         }
         Err(error) => app.view.text_insert_error = Some(error.to_string()),
     }
@@ -10880,10 +11810,37 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             let input_active =
                 app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
             if input_active {
-                handle_pan_and_zoom(app, ui, &resp);
+                let tap_frame = process_canvas_tap_gesture_frame(app, ui, &resp);
+                if tap_frame.suppress_single_finger_canvas_input {
+                    cancel_or_finish_single_finger_before_multitouch(app, ui, &tap_frame);
+                }
+                handle_pan_and_zoom(
+                    app,
+                    ui,
+                    &resp,
+                    tap_frame.suppress_single_finger_canvas_input,
+                );
                 sync_ruler_dimensions_for_live_canvas(app, avail);
-                handle_drawing_input(app, ui, &resp);
+                handle_drawing_input(
+                    app,
+                    ui,
+                    &resp,
+                    tap_frame.suppress_single_finger_canvas_input,
+                );
+                if let Some(action) = tap_frame.action
+                    && !app.session.is_read_only()
+                    && !app.view.text_editing
+                    && !app.view.text_link_editor_open
+                    && app.view.active_modal.is_none()
+                {
+                    let redo = matches!(action, CanvasTapAction::Redo);
+                    if app.execute_history_step(redo) {
+                        ui.ctx().request_repaint();
+                    }
+                }
             } else {
+                app.view.tap_gesture.reset_all();
+                app.view.multi_touch_camera = MultiTouchCameraState::default();
                 sync_ruler_dimensions_for_live_canvas(app, avail);
                 clear_finger_pan(app);
                 if has_active_live(app) {
@@ -19004,5 +19961,1507 @@ mod tests {
         )
         .drop_without_applying_deltas();
         assert_eq!(app.session.doc.strokes.len(), 2);
+    }
+
+    fn test_touch(id: u64, phase: egui::TouchPhase, pos: Pos2) -> egui::Event {
+        egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        }
+    }
+
+    fn run_multi_finger_tap(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        start_t: f64,
+        positions: &[Pos2],
+        base_id: u64,
+        stagger_s: f64,
+        hold_s: f64,
+    ) -> f64 {
+        let mut t = start_t;
+        if stagger_s <= 0.0 {
+            let start_events: Vec<_> = positions
+                .iter()
+                .enumerate()
+                .map(|(i, &pos)| test_touch(base_id + i as u64, egui::TouchPhase::Start, pos))
+                .collect();
+            run_editor_frame_with_hooks(ctx, app, t, start_events).drop_without_applying_deltas();
+        } else {
+            for (i, &pos) in positions.iter().enumerate() {
+                if i > 0 {
+                    t += stagger_s;
+                }
+                run_editor_frame_with_hooks(
+                    ctx,
+                    app,
+                    t,
+                    vec![test_touch(base_id + i as u64, egui::TouchPhase::Start, pos)],
+                )
+                .drop_without_applying_deltas();
+            }
+        }
+        t += hold_s.max(0.016);
+        let end_events: Vec<_> = positions
+            .iter()
+            .enumerate()
+            .map(|(i, &pos)| test_touch(base_id + i as u64, egui::TouchPhase::End, pos))
+            .collect();
+        run_editor_frame_with_hooks(ctx, app, t, end_events).drop_without_applying_deltas();
+        t + 0.016
+    }
+
+    #[test]
+    fn two_finger_tap_undoes_and_three_finger_tap_redoes_in_both_stylus_modes() {
+        for stylus_only in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = setup_editor_app(&ctx);
+            app.session.prefs.stylus_only_drawing = stylus_only;
+            app.view.motion.camera_glide = None;
+            app.view.motion.fit_glide_requested = false;
+            run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+                .drop_without_applying_deltas();
+
+            let s1 = app
+                .session
+                .commit_raw_stroke(
+                    PenSettings::fountain_pen(),
+                    vec![
+                        StrokeSample::from_xy_pressure(100.0, 140.0, 0.7),
+                        StrokeSample::from_xy_pressure(180.0, 140.0, 0.7),
+                    ],
+                )
+                .unwrap();
+            let s2 = app
+                .session
+                .commit_raw_stroke(
+                    PenSettings::fountain_pen(),
+                    vec![
+                        StrokeSample::from_xy_pressure(100.0, 200.0, 0.7),
+                        StrokeSample::from_xy_pressure(180.0, 200.0, 0.7),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(app.session.doc.strokes.len(), 2);
+
+            let zoom_before = app.view.zoom;
+            let pan_before = app.view.pan;
+
+            // Simultaneous two-finger tap undoes the second stroke without moving camera.
+            let mut t = run_multi_finger_tap(
+                &ctx,
+                &mut app,
+                0.10,
+                &[pos2(420.0, 320.0), pos2(490.0, 320.0)],
+                10,
+                0.0,
+                0.04,
+            );
+            assert_eq!(app.session.doc.strokes.len(), 1);
+            assert_eq!(app.session.doc.strokes[0].id, s1);
+            assert!(app.session.history.can_redo());
+            assert!((app.view.zoom - zoom_before).abs() < 1e-6);
+            assert!((app.view.pan[0] - pan_before[0]).abs() < 1e-6);
+            assert!((app.view.pan[1] - pan_before[1]).abs() < 1e-6);
+
+            // Staggered second two-finger tap undoes the first stroke as well.
+            t = run_multi_finger_tap(
+                &ctx,
+                &mut app,
+                t + 0.05,
+                &[pos2(430.0, 330.0), pos2(510.0, 335.0)],
+                20,
+                0.04,
+                0.04,
+            );
+            assert!(app.session.doc.strokes.is_empty());
+
+            // Tapping again with an empty undo stack is a safe no-op.
+            t = run_multi_finger_tap(
+                &ctx,
+                &mut app,
+                t + 0.05,
+                &[pos2(430.0, 330.0), pos2(510.0, 335.0)],
+                30,
+                0.0,
+                0.03,
+            );
+            assert!(app.session.doc.strokes.is_empty());
+
+            // Staggered three-finger tap (even with asymmetric third-finger placement) redoes cleanly.
+            t = run_multi_finger_tap(
+                &ctx,
+                &mut app,
+                t + 0.05,
+                &[pos2(380.0, 310.0), pos2(445.0, 310.0), pos2(540.0, 360.0)],
+                40,
+                0.035,
+                0.04,
+            );
+            assert_eq!(app.session.doc.strokes.len(), 1);
+            assert_eq!(app.session.doc.strokes[0].id, s1);
+            assert!((app.view.zoom - zoom_before).abs() < 1e-6);
+            assert!((app.view.pan[0] - pan_before[0]).abs() < 1e-6);
+            assert!((app.view.pan[1] - pan_before[1]).abs() < 1e-6);
+
+            // Second three-finger tap (same-frame down & up) redoes the remaining stroke.
+            run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                t + 0.05,
+                vec![
+                    test_touch(50, egui::TouchPhase::Start, pos2(400.0, 320.0)),
+                    test_touch(51, egui::TouchPhase::Start, pos2(460.0, 320.0)),
+                    test_touch(52, egui::TouchPhase::Start, pos2(520.0, 320.0)),
+                    test_touch(50, egui::TouchPhase::End, pos2(400.0, 320.0)),
+                    test_touch(51, egui::TouchPhase::End, pos2(460.0, 320.0)),
+                    test_touch(52, egui::TouchPhase::End, pos2(520.0, 320.0)),
+                ],
+            )
+            .drop_without_applying_deltas();
+            assert_eq!(app.session.doc.strokes.len(), 2);
+            assert_eq!(app.session.doc.strokes[1].id, s2);
+        }
+    }
+
+    #[test]
+    fn two_finger_tap_with_touch_drawing_cancels_pen_eraser_and_shape_marks() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        // Prepare two strokes: one positioned away from taps, one directly under the eraser test tap.
+        let s1 = app
+            .session
+            .commit_raw_stroke(
+                PenSettings::fountain_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(100.0, 120.0, 0.7),
+                    StrokeSample::from_xy_pressure(220.0, 120.0, 0.7),
+                ],
+            )
+            .unwrap();
+        let tap_page = page_affine(&app).to_page(Point::new(450.0, 320.0));
+        let s2 = app
+            .session
+            .commit_raw_stroke(
+                PenSettings::fountain_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(tap_page.x - 20.0, tap_page.y, 0.7),
+                    StrokeSample::from_xy_pressure(tap_page.x + 20.0, tap_page.y, 0.7),
+                ],
+            )
+            .unwrap();
+        let s3 = app
+            .session
+            .commit_raw_stroke(
+                PenSettings::fountain_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(120.0, 160.0, 0.7),
+                    StrokeSample::from_xy_pressure(220.0, 160.0, 0.7),
+                ],
+            )
+            .unwrap();
+        assert_eq!(app.session.doc.strokes.len(), 3);
+
+        // 1. Pen tool: staggered 2-finger tap must cancel finger-1 dot and undo s3.
+        let mut t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            0.10,
+            &[pos2(450.0, 320.0), pos2(510.0, 320.0)],
+            100,
+            0.03,
+            0.03,
+        );
+        assert!(app.session.live_stroke.is_none());
+        assert_eq!(
+            app.session
+                .doc
+                .strokes
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            vec![s1, s2]
+        );
+
+        // Redo s3 so we can test Eraser landing directly on s2 without erasing s2!
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(400.0, 260.0), pos2(460.0, 260.0), pos2(520.0, 260.0)],
+            110,
+            0.02,
+            0.03,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 3);
+
+        // 2. Eraser tool: finger 1 lands right on s2, finger 2 follows 30ms later -> s2 survives, s3 undone!
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "Eraser" }))
+            .unwrap();
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(450.0, 320.0), pos2(510.0, 320.0)],
+            120,
+            0.03,
+            0.03,
+        );
+        assert!(app.session.live_eraser.is_none());
+        assert_eq!(
+            app.session
+                .doc
+                .strokes
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            vec![s1, s2]
+        );
+        // Redo back to 3 strokes before remaining tool tests.
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(360.0, 220.0), pos2(420.0, 220.0), pos2(480.0, 220.0)],
+            130,
+            0.02,
+            0.03,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 3);
+
+        // 3. Shape insert mode: staggered 2-finger tap inserts no shape and undoes s3.
+        app.view.shape_insert_mode = true;
+        let _ = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(420.0, 280.0), pos2(490.0, 280.0)],
+            140,
+            0.03,
+            0.03,
+        );
+        app.view.shape_insert_mode = false;
+        assert!(app.session.doc.shapes.is_empty());
+        assert!(app.view.shape_drag_start.is_none());
+        assert_eq!(app.session.doc.strokes.len(), 2);
+        let _ = (s1, s2, s3);
+    }
+
+    #[test]
+    fn two_finger_tap_with_touch_drawing_cancels_select_text_ruler_and_post_gone() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        let s1 = app
+            .session
+            .commit_raw_stroke(
+                PenSettings::fountain_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(100.0, 120.0, 0.7),
+                    StrokeSample::from_xy_pressure(220.0, 120.0, 0.7),
+                ],
+            )
+            .unwrap();
+        let s2 = app
+            .session
+            .commit_raw_stroke(
+                PenSettings::fountain_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(120.0, 160.0, 0.7),
+                    StrokeSample::from_xy_pressure(220.0, 160.0, 0.7),
+                ],
+            )
+            .unwrap();
+        assert_eq!(app.session.doc.strokes.len(), 2);
+
+        // 4. Select tool: existing selection on s1 must be preserved when staggered 2-finger tap lands on empty canvas!
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "Select" }))
+            .unwrap();
+        set_selection(&mut app, vec![SelectedObject::Stroke(s1)]);
+        let mut t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            0.10,
+            &[pos2(600.0, 420.0), pos2(660.0, 420.0)],
+            150,
+            0.03,
+            0.03,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        assert_eq!(app.session.doc.strokes[0].id, s1);
+        assert_eq!(app.view.selected_objects, vec![SelectedObject::Stroke(s1)]);
+        assert!(app.view.selection_drag.is_none());
+
+        // Redo s2 (tapping open canvas away from `s1`'s selection popup) and test Text Insert mode.
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(540.0, 420.0), pos2(600.0, 420.0), pos2(660.0, 420.0)],
+            160,
+            0.02,
+            0.03,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 2);
+        assert_eq!(app.session.doc.strokes[1].id, s2);
+        app.view.text_insert_mode = true;
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(430.0, 350.0), pos2(500.0, 350.0)],
+            170,
+            0.03,
+            0.03,
+        );
+        app.view.text_insert_mode = false;
+        assert!(!app.view.text_editing);
+        assert!(app.session.doc.texts.is_empty());
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        // 5. Ruler active with drawing tool: staggered 3-finger tap starting directly on ruler center
+        // does not displace the ruler and redoes cleanly.
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        app.view.ruler_active = true;
+        app.view.ruler_center = [
+            f64::from(app.session.doc.width) * 0.5,
+            f64::from(app.session.doc.height) * 0.5,
+        ];
+        sync_ruler_dimensions_for_camera(&mut app);
+        let ruler_origin = app.view.ruler_center;
+        let ruler_screen_pt =
+            page_affine(&app).to_screen(Point::new(ruler_origin[0], ruler_origin[1]));
+        let rpos = pos2(ruler_screen_pt.x as f32, ruler_screen_pt.y as f32);
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[
+                rpos,
+                pos2(rpos.x + 60.0, rpos.y),
+                pos2(rpos.x + 120.0, rpos.y),
+            ],
+            180,
+            0.03,
+            0.03,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 2);
+        assert!((app.view.ruler_center[0] - ruler_origin[0]).abs() < 1e-4);
+        assert!((app.view.ruler_center[1] - ruler_origin[1]).abs() < 1e-4);
+        assert!(app.view.ruler_drag_mode.is_none());
+
+        // 6. Pen tool immediately after PointerGone (simultaneous start where egui `multi_touch()` is None): zero dots!
+        app.view.ruler_active = false;
+        let after_gone_t = t + 0.25;
+        run_editor_frame_with_hooks(&ctx, &mut app, after_gone_t, vec![egui::Event::PointerGone])
+            .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            after_gone_t + 0.02,
+            vec![
+                test_touch(190, egui::TouchPhase::Start, pos2(420.0, 320.0)),
+                test_touch(191, egui::TouchPhase::Start, pos2(480.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.live_stroke.is_none());
+        assert_eq!(app.session.doc.strokes.len(), 2);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            after_gone_t + 0.06,
+            vec![
+                test_touch(190, egui::TouchPhase::End, pos2(420.0, 320.0)),
+                test_touch(191, egui::TouchPhase::End, pos2(480.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+    }
+
+    #[test]
+    fn multi_finger_taps_never_conflict_with_pinch_pan_holds_bounces_or_off_canvas() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+        app.view.motion.camera_glide = None;
+        app.view.motion.fit_glide_requested = false;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        app.session
+            .commit_raw_stroke(
+                PenSettings::fountain_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(120.0, 160.0, 0.7),
+                    StrokeSample::from_xy_pressure(220.0, 160.0, 0.7),
+                ],
+            )
+            .unwrap();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        // 1. Small finger roll (3px pan, 4px spread) still undoes without wobbling camera pan or zoom.
+        let zoom_0 = app.view.zoom;
+        let pan_0 = app.view.pan;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.10,
+            vec![
+                test_touch(1, egui::TouchPhase::Start, pos2(400.0, 300.0)),
+                test_touch(2, egui::TouchPhase::Start, pos2(460.0, 300.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.13,
+            vec![
+                test_touch(1, egui::TouchPhase::Move, pos2(402.0, 301.0)),
+                test_touch(2, egui::TouchPhase::Move, pos2(464.0, 301.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.16,
+            vec![
+                test_touch(1, egui::TouchPhase::End, pos2(402.0, 301.0)),
+                test_touch(2, egui::TouchPhase::End, pos2(464.0, 301.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.strokes.is_empty());
+        assert!((app.view.zoom - zoom_0).abs() < 1e-6);
+        assert!((app.view.pan[0] - pan_0[0]).abs() < 1e-6);
+        assert!((app.view.pan[1] - pan_0[1]).abs() < 1e-6);
+
+        // Restore stroke with 3-finger tap.
+        let mut t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            0.25,
+            &[pos2(380.0, 300.0), pos2(440.0, 300.0), pos2(500.0, 300.0)],
+            10,
+            0.0,
+            0.03,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        // 2. Pinch-to-zoom zooms camera and never undoes on release. (The first Move initializes
+        // `egui::TouchState::previous` when `interact_pos` starts unset after touch end; the
+        // second Move produces the zoom delta.)
+        let zoom_before_pinch = app.view.zoom;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            vec![
+                egui::Event::PointerMoved(pos2(450.0, 320.0)),
+                test_touch(20, egui::TouchPhase::Start, pos2(410.0, 320.0)),
+                test_touch(21, egui::TouchPhase::Start, pos2(490.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.07,
+            vec![
+                test_touch(20, egui::TouchPhase::Move, pos2(405.0, 320.0)),
+                test_touch(21, egui::TouchPhase::Move, pos2(495.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.09,
+            vec![
+                test_touch(20, egui::TouchPhase::Move, pos2(385.0, 320.0)),
+                test_touch(21, egui::TouchPhase::Move, pos2(515.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.11,
+            vec![
+                test_touch(20, egui::TouchPhase::End, pos2(385.0, 320.0)),
+                test_touch(21, egui::TouchPhase::End, pos2(515.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.zoom > zoom_before_pinch);
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        t += 0.18;
+
+        // 2b. Two-finger pan (> 6px translation) pans camera and never undoes on release.
+        let pan_before_two = app.view.pan;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos2(450.0, 320.0)),
+                test_touch(22, egui::TouchPhase::Start, pos2(420.0, 320.0)),
+                test_touch(23, egui::TouchPhase::Start, pos2(480.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.04,
+            vec![
+                test_touch(22, egui::TouchPhase::Move, pos2(422.0, 320.0)),
+                test_touch(23, egui::TouchPhase::Move, pos2(482.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.06,
+            vec![
+                test_touch(22, egui::TouchPhase::Move, pos2(448.0, 320.0)),
+                test_touch(23, egui::TouchPhase::Move, pos2(508.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.08,
+            vec![
+                test_touch(22, egui::TouchPhase::End, pos2(448.0, 320.0)),
+                test_touch(23, egui::TouchPhase::End, pos2(508.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!((app.view.pan[0] - pan_before_two[0]).abs() > 10.0);
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        t += 0.14;
+
+        // 2c. One-finger pan (`stylus_only_drawing = true`) followed by second finger never undoes.
+        app.session.prefs.stylus_only_drawing = true;
+        let pan_before_one = app.view.pan;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![test_touch(24, egui::TouchPhase::Start, pos2(420.0, 320.0))],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.02,
+            vec![test_touch(24, egui::TouchPhase::Move, pos2(460.0, 320.0))],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.04,
+            vec![test_touch(25, egui::TouchPhase::Start, pos2(510.0, 320.0))],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.06,
+            vec![
+                test_touch(24, egui::TouchPhase::End, pos2(460.0, 320.0)),
+                test_touch(25, egui::TouchPhase::End, pos2(510.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!((app.view.pan[0] - pan_before_one[0]).abs() > 10.0);
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        app.session.prefs.stylus_only_drawing = false;
+        t += 0.10;
+
+        // 3. Long hold (> 350ms) never undoes.
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t,
+            &[pos2(420.0, 320.0), pos2(480.0, 320.0)],
+            30,
+            0.0,
+            0.42,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        // 4. Long stagger (> 180ms before second finger lands) finishes finger-1 stroke and never undoes.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            vec![test_touch(40, egui::TouchPhase::Start, pos2(420.0, 320.0))],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.15,
+            vec![test_touch(40, egui::TouchPhase::Move, pos2(465.0, 320.0))],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.30,
+            vec![test_touch(41, egui::TouchPhase::Start, pos2(540.0, 320.0))],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.33,
+            vec![
+                test_touch(40, egui::TouchPhase::End, pos2(465.0, 320.0)),
+                test_touch(41, egui::TouchPhase::End, pos2(540.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 2);
+        t += 0.40;
+
+        // 5. Sequential one-finger double tap never triggers 2-finger undo: in stylus-only mode
+        // strokes stay unchanged, and in touch-drawing mode both single-finger dots draw normally.
+        app.session.prefs.stylus_only_drawing = true;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                test_touch(50, egui::TouchPhase::Start, pos2(420.0, 320.0)),
+                test_touch(50, egui::TouchPhase::End, pos2(420.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            vec![
+                test_touch(51, egui::TouchPhase::Start, pos2(420.0, 320.0)),
+                test_touch(51, egui::TouchPhase::End, pos2(420.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 2);
+        app.session.prefs.stylus_only_drawing = false;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.12,
+            vec![
+                test_touch(52, egui::TouchPhase::Start, pos2(420.0, 320.0)),
+                test_touch(52, egui::TouchPhase::End, pos2(420.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.17,
+            vec![
+                test_touch(53, egui::TouchPhase::Start, pos2(420.0, 320.0)),
+                test_touch(53, egui::TouchPhase::End, pos2(420.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 4);
+        assert!(!app.session.history.can_redo());
+        t += 0.25;
+
+        // 6. Bouncy finger (Start 1, Start 2, End 1, Start 3, End 2, End 3) never triggers undo or redo.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                test_touch(60, egui::TouchPhase::Start, pos2(400.0, 320.0)),
+                test_touch(61, egui::TouchPhase::Start, pos2(460.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.02,
+            vec![
+                test_touch(60, egui::TouchPhase::End, pos2(400.0, 320.0)),
+                test_touch(62, egui::TouchPhase::Start, pos2(402.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.04,
+            vec![
+                test_touch(61, egui::TouchPhase::End, pos2(460.0, 320.0)),
+                test_touch(62, egui::TouchPhase::End, pos2(402.0, 320.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 4);
+        t += 0.10;
+
+        // 7. Four-finger tap never triggers undo or redo.
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t,
+            &[
+                pos2(360.0, 320.0),
+                pos2(420.0, 320.0),
+                pos2(480.0, 320.0),
+                pos2(540.0, 320.0),
+            ],
+            70,
+            0.0,
+            0.03,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 4);
+
+        // 8. Off-canvas touch on toolbar (y = 12) + canvas touch never triggers undo.
+        let _ = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t,
+            &[pos2(420.0, 12.0), pos2(460.0, 320.0)],
+            80,
+            0.0,
+            0.03,
+        );
+        assert_eq!(app.session.doc.strokes.len(), 4);
+    }
+
+    #[test]
+    fn multi_finger_taps_respect_palm_rejection_read_only_text_edit_and_selection_prune() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        // Insert a shape and select it so we can verify selection pruning + restoration.
+        let res = app
+            .session
+            .execute(
+                "shape.insert",
+                &serde_json::json!({
+                    "kind": "Rectangle",
+                    "x1": 120.0,
+                    "y1": 120.0,
+                    "x2": 240.0,
+                    "y2": 220.0
+                }),
+            )
+            .unwrap();
+        let shape_idx = res["shapeIndex"].as_u64().unwrap() as usize;
+        set_selection(&mut app, vec![SelectedObject::Shape(shape_idx)]);
+        assert_eq!(app.session.doc.shapes.len(), 1);
+
+        // 1. TouchPhase::Cancel cancels gesture cleanly (shape remains).
+        let mut t = 0.10;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                test_touch(1, egui::TouchPhase::Start, pos2(500.0, 400.0)),
+                test_touch(2, egui::TouchPhase::Start, pos2(560.0, 400.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        t += 0.03;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                test_touch(1, egui::TouchPhase::Cancel, pos2(500.0, 400.0)),
+                test_touch(2, egui::TouchPhase::End, pos2(560.0, 400.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 1);
+
+        // 2. Active pen proximity blocks 2-finger palm touches from undoing.
+        app.hooks.pen_in_proximity = Some(Box::new(|| true));
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(500.0, 400.0), pos2(560.0, 400.0)],
+            10,
+            0.0,
+            0.03,
+        );
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        app.hooks.pen_in_proximity = Some(Box::new(|| false));
+
+        // 3. Read-Only mode blocks 2-finger tap undo.
+        app.session
+            .execute(
+                "editor.setReadOnly",
+                &serde_json::json!({ "read_only": true }),
+            )
+            .unwrap();
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(500.0, 400.0), pos2(560.0, 400.0)],
+            20,
+            0.0,
+            0.03,
+        );
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        app.session
+            .execute(
+                "editor.setReadOnly",
+                &serde_json::json!({ "read_only": false }),
+            )
+            .unwrap();
+
+        // 4. Active inline text editor (already open before tap) blocks 2-finger tap undo.
+        app.view.text_editing = true;
+        app.view.text_draft = "Typing...".to_string();
+        app.view.text_prev_draft.clear();
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(500.0, 400.0), pos2(560.0, 400.0)],
+            30,
+            0.0,
+            0.03,
+        );
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert!(app.view.text_editing);
+        app.view.text_editing = false;
+        app.view.text_draft.clear();
+
+        // 5. Tapping directly inside the floating selection popup never triggers undo.
+        if let Some(popup_rect) = app.view.selection_popup.last_rect {
+            let p = popup_rect.center();
+            t = run_multi_finger_tap(
+                &ctx,
+                &mut app,
+                t + 0.05,
+                &[pos2(p.x - 10.0, p.y), pos2(p.x + 10.0, p.y)],
+                35,
+                0.0,
+                0.03,
+            );
+            assert_eq!(app.session.doc.shapes.len(), 1);
+        }
+
+        // 6. Real 2-finger tap undoes shape.insert and prunes the stale SelectedObject::Shape(0)!
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(540.0, 420.0), pos2(600.0, 420.0)],
+            40,
+            0.0,
+            0.03,
+        );
+        assert!(app.session.doc.shapes.is_empty());
+        assert!(app.view.selected_objects.is_empty());
+        assert!(app.view.selected_object.is_none());
+
+        // 7. 3-finger tap restores shape.insert cleanly.
+        t = run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(440.0, 420.0), pos2(500.0, 420.0), pos2(560.0, 420.0)],
+            50,
+            0.02,
+            0.03,
+        );
+        assert_eq!(app.session.doc.shapes.len(), 1);
+
+        // 8. Paired emulated PointerButton + staggered 2-finger tap leaves zero stray marks and undoes cleanly.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            vec![
+                egui::Event::PointerMoved(pos2(500.0, 420.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(500.0, 420.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                test_touch(60, egui::TouchPhase::Start, pos2(500.0, 420.0)),
+            ],
+        )
+        .drop_without_applying_deltas();
+        t += 0.08;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![test_touch(61, egui::TouchPhase::Start, pos2(560.0, 420.0))],
+        )
+        .drop_without_applying_deltas();
+        t += 0.03;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                test_touch(60, egui::TouchPhase::End, pos2(500.0, 420.0)),
+                test_touch(61, egui::TouchPhase::End, pos2(560.0, 420.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(560.0, 420.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.shapes.is_empty());
+        assert!(app.session.doc.strokes.is_empty());
+
+        // 9. Concurrent resting palm + pressure-bearing pen draws pen stroke without triggering 2-finger undo.
+        app.hooks.pen_pointer_id = None;
+        app.hooks.pen_in_proximity = None;
+        run_multi_finger_tap(
+            &ctx,
+            &mut app,
+            t + 0.05,
+            &[pos2(440.0, 420.0), pos2(500.0, 420.0), pos2(560.0, 420.0)],
+            70,
+            0.0,
+            0.03,
+        );
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        t += 0.14;
+        app.session.prefs.stylus_only_drawing = true;
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                test_touch(80, egui::TouchPhase::Start, pos2(350.0, 450.0)),
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(81),
+                    phase: egui::TouchPhase::Start,
+                    pos: pos2(520.0, 360.0),
+                    force: Some(0.5),
+                },
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(81),
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(580.0, 380.0),
+                    force: Some(0.6),
+                },
+                test_touch(80, egui::TouchPhase::End, pos2(350.0, 450.0)),
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(81),
+                    phase: egui::TouchPhase::End,
+                    pos: pos2(580.0, 380.0),
+                    force: Some(0.0),
+                },
+            ],
+        );
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        // 9b. With touch drawing enabled and OS/Web stylus proximity hooks, concurrent palm + pen
+        // cancels palm input and still neither draws a palm dot nor triggers 2-finger undo.
+        app.session.prefs.stylus_only_drawing = false;
+        app.hooks.pen_pointer_id = Some(Box::new(|| Some(82)));
+        app.hooks.pen_in_proximity = Some(Box::new(|| true));
+        t += 0.08;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            t,
+            vec![
+                test_touch(83, egui::TouchPhase::Start, pos2(350.0, 450.0)),
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(82),
+                    phase: egui::TouchPhase::Start,
+                    pos: pos2(520.0, 400.0),
+                    force: Some(0.5),
+                },
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(82),
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(580.0, 410.0),
+                    force: Some(0.6),
+                },
+                test_touch(83, egui::TouchPhase::End, pos2(350.0, 450.0)),
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(82),
+                    phase: egui::TouchPhase::End,
+                    pos: pos2(580.0, 410.0),
+                    force: Some(0.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert_eq!(app.session.doc.strokes.len(), 2);
+    }
+
+    #[test]
+    fn hover_phantom_never_draws_and_promotes_cleanly_to_pen_stroke() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+
+        let pen_id_slot = Arc::new(AtomicU64::new(u64::MAX));
+        let hover_id_slot = Arc::new(AtomicU64::new(5));
+        let pen_prox = Arc::new(AtomicBool::new(true));
+        let pen_contact = Arc::new(AtomicBool::new(false));
+        let transitions_q: Arc<Mutex<Vec<crate::stylus::PlatformTouchTransition>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let p_id = Arc::clone(&pen_id_slot);
+        let h_id = Arc::clone(&hover_id_slot);
+        let p_prox = Arc::clone(&pen_prox);
+        let p_contact = Arc::clone(&pen_contact);
+        let t_q = Arc::clone(&transitions_q);
+
+        app.hooks.pen_pointer_id = Some(Box::new(move || {
+            let v = p_id.load(Ordering::Relaxed);
+            (v != u64::MAX).then_some(v)
+        }));
+        app.hooks.hover_pen_pointer_id = Some(Box::new(move || {
+            let v = h_id.load(Ordering::Relaxed);
+            (v != u64::MAX).then_some(v)
+        }));
+        app.hooks.pen_in_proximity = Some(Box::new(move || p_prox.load(Ordering::Relaxed)));
+        app.hooks.pen_in_contact = Some(Box::new(move || p_contact.load(Ordering::Relaxed)));
+        app.hooks.pointer_device_kind = Some(Box::new(|| crate::stylus::PointerDeviceKind::Pen));
+        app.hooks.touch_transitions = Some(Box::new(move || {
+            t_q.lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default()
+        }));
+
+        let dev = egui::TouchDeviceId(1);
+        let id = egui::TouchId(5);
+        transitions_q
+            .lock()
+            .unwrap()
+            .push(crate::stylus::PlatformTouchTransition {
+                pointer_id: 5,
+                kind: crate::stylus::PlatformTouchTransitionKind::Start,
+                class: crate::stylus::PlatformTouchClass::HoverPhantom,
+                pos_px: Some([500.0, 340.0]),
+            });
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.016,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Start,
+                    pos: pos2(500.0, 340.0),
+                    force: Some(0.0),
+                },
+                egui::Event::PointerMoved(pos2(500.0, 340.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(500.0, 340.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(540.0, 360.0),
+                    force: Some(0.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.strokes.is_empty());
+
+        // Real glass contact on the same pointer ID promotes seamlessly and draws one stroke.
+        pen_id_slot.store(5, Ordering::Relaxed);
+        hover_id_slot.store(u64::MAX, Ordering::Relaxed);
+        pen_contact.store(true, Ordering::Relaxed);
+        transitions_q
+            .lock()
+            .unwrap()
+            .push(crate::stylus::PlatformTouchTransition {
+                pointer_id: 5,
+                kind: crate::stylus::PlatformTouchTransitionKind::Start,
+                class: crate::stylus::PlatformTouchClass::Pen,
+                pos_px: Some([550.0, 365.0]),
+            });
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(550.0, 365.0),
+                    force: Some(0.35),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(600.0, 390.0),
+                    force: Some(0.45),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::End,
+                    pos: pos2(600.0, 390.0),
+                    force: Some(0.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+    }
+
+    #[test]
+    fn finger_reusing_pen_pointer_id_in_stylus_only_mode_pans_instead_of_drawing() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = true;
+
+        let pen_id_slot = Arc::new(AtomicU64::new(0));
+        let pen_prox = Arc::new(AtomicBool::new(true));
+        let pen_contact = Arc::new(AtomicBool::new(true));
+        let transitions_q: Arc<Mutex<Vec<crate::stylus::PlatformTouchTransition>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let p_id = Arc::clone(&pen_id_slot);
+        let p_prox = Arc::clone(&pen_prox);
+        let p_contact = Arc::clone(&pen_contact);
+        let t_q = Arc::clone(&transitions_q);
+
+        app.hooks.pen_pointer_id = Some(Box::new(move || {
+            let v = p_id.load(Ordering::Relaxed);
+            (v != u64::MAX).then_some(v)
+        }));
+        app.hooks.pen_in_proximity = Some(Box::new(move || p_prox.load(Ordering::Relaxed)));
+        app.hooks.pen_in_contact = Some(Box::new(move || p_contact.load(Ordering::Relaxed)));
+        app.hooks.pointer_device_kind =
+            Some(Box::new(|| crate::stylus::PointerDeviceKind::Unknown));
+        app.hooks.touch_transitions = Some(Box::new(move || {
+            t_q.lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default()
+        }));
+
+        let dev = egui::TouchDeviceId(1);
+        let id = egui::TouchId(0);
+        transitions_q
+            .lock()
+            .unwrap()
+            .push(crate::stylus::PlatformTouchTransition {
+                pointer_id: 0,
+                kind: crate::stylus::PlatformTouchTransitionKind::Start,
+                class: crate::stylus::PlatformTouchClass::Pen,
+                pos_px: Some([480.0, 320.0]),
+            });
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.016,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Start,
+                    pos: pos2(480.0, 320.0),
+                    force: Some(0.5),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(540.0, 350.0),
+                    force: Some(0.5),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::End,
+                    pos: pos2(540.0, 350.0),
+                    force: Some(0.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        // Finger immediately reuses TouchId(0) with residual force; must pan instead of drawing.
+        pen_id_slot.store(u64::MAX, Ordering::Relaxed);
+        pen_prox.store(false, Ordering::Relaxed);
+        pen_contact.store(false, Ordering::Relaxed);
+        let pan_before = app.view.pan;
+        transitions_q
+            .lock()
+            .unwrap()
+            .push(crate::stylus::PlatformTouchTransition {
+                pointer_id: 0,
+                kind: crate::stylus::PlatformTouchTransitionKind::Start,
+                class: crate::stylus::PlatformTouchClass::NonPen,
+                pos_px: Some([480.0, 380.0]),
+            });
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.05,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Start,
+                    pos: pos2(480.0, 380.0),
+                    force: Some(0.45),
+                },
+                egui::Event::PointerMoved(pos2(480.0, 380.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(480.0, 380.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Move,
+                    pos: pos2(550.0, 420.0),
+                    force: Some(0.45),
+                },
+                egui::Event::PointerMoved(pos2(550.0, 420.0)),
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::End,
+                    pos: pos2(550.0, 420.0),
+                    force: Some(0.0),
+                },
+                egui::Event::PointerButton {
+                    pos: pos2(550.0, 420.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        assert_ne!(app.view.pan, pan_before);
+    }
+
+    #[test]
+    fn emulated_non_pen_press_is_blocked_with_unknown_device_kind_and_hover_blocks_stray_press() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = true;
+
+        let pen_id_slot = Arc::new(AtomicU64::new(u64::MAX));
+        let hover_id_slot = Arc::new(AtomicU64::new(u64::MAX));
+        let pen_prox = Arc::new(AtomicBool::new(false));
+        let pen_contact = Arc::new(AtomicBool::new(false));
+        let kind_flag = Arc::new(AtomicU8::new(0));
+        let transitions_q: Arc<Mutex<Vec<crate::stylus::PlatformTouchTransition>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let p_id = Arc::clone(&pen_id_slot);
+        let h_id = Arc::clone(&hover_id_slot);
+        let p_prox = Arc::clone(&pen_prox);
+        let p_contact = Arc::clone(&pen_contact);
+        let p_kind = Arc::clone(&kind_flag);
+        let t_q = Arc::clone(&transitions_q);
+
+        app.hooks.pen_pointer_id = Some(Box::new(move || {
+            let v = p_id.load(Ordering::Relaxed);
+            (v != u64::MAX).then_some(v)
+        }));
+        app.hooks.hover_pen_pointer_id = Some(Box::new(move || {
+            let v = h_id.load(Ordering::Relaxed);
+            (v != u64::MAX).then_some(v)
+        }));
+        app.hooks.pen_in_proximity = Some(Box::new(move || p_prox.load(Ordering::Relaxed)));
+        app.hooks.pen_in_contact = Some(Box::new(move || p_contact.load(Ordering::Relaxed)));
+        app.hooks.pointer_device_kind =
+            Some(Box::new(move || match p_kind.load(Ordering::Relaxed) {
+                1 => crate::stylus::PointerDeviceKind::Mouse,
+                2 => crate::stylus::PointerDeviceKind::Pen,
+                _ => crate::stylus::PointerDeviceKind::Unknown,
+            }));
+        app.hooks.touch_transitions = Some(Box::new(move || {
+            t_q.lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default()
+        }));
+
+        // Emulated non-pen press in stylus-only mode with PointerDeviceKind::Unknown must not draw.
+        let dev = egui::TouchDeviceId(1);
+        let finger = egui::TouchId(4);
+        transitions_q
+            .lock()
+            .unwrap()
+            .push(crate::stylus::PlatformTouchTransition {
+                pointer_id: 4,
+                kind: crate::stylus::PlatformTouchTransitionKind::Start,
+                class: crate::stylus::PlatformTouchClass::NonPen,
+                pos_px: Some([500.0, 340.0]),
+            });
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.016,
+            vec![
+                egui::Event::PointerMoved(pos2(500.0, 340.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(500.0, 340.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger,
+                    phase: egui::TouchPhase::Start,
+                    pos: pos2(500.0, 340.0),
+                    force: None,
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: finger,
+                    phase: egui::TouchPhase::End,
+                    pos: pos2(500.0, 340.0),
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: pos2(500.0, 340.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.strokes.is_empty());
+
+        // Stray Primary press while hovering without contact is blocked even when stylus_only_drawing = false.
+        app.session.prefs.stylus_only_drawing = false;
+        hover_id_slot.store(9, Ordering::Relaxed);
+        pen_prox.store(true, Ordering::Relaxed);
+        pen_contact.store(false, Ordering::Relaxed);
+        kind_flag.store(2, Ordering::Relaxed); // Pen
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(pos2(500.0, 340.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(500.0, 340.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(pos2(560.0, 370.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(560.0, 370.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.strokes.is_empty());
+
+        // Real mouse click still draws cleanly.
+        hover_id_slot.store(u64::MAX, Ordering::Relaxed);
+        pen_prox.store(false, Ordering::Relaxed);
+        kind_flag.store(1, Ordering::Relaxed); // Mouse
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.10,
+            vec![
+                egui::Event::PointerMoved(pos2(500.0, 340.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(500.0, 340.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(pos2(580.0, 380.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(580.0, 380.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
     }
 }

@@ -62,6 +62,31 @@ pub enum PlatformStylusPointEvent {
     HoverExit,
 }
 
+/// Per-contact input classification emitted by a platform backend ahead of windowing translation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformTouchClass {
+    Pen,
+    NonPen,
+    HoverPhantom,
+}
+
+/// Contact lifecycle phase emitted by a platform backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformTouchTransitionKind {
+    Start,
+    End,
+    Cancel,
+}
+
+/// Ordered touch contact transition queued synchronously by a platform backend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlatformTouchTransition {
+    pub pointer_id: u64,
+    pub kind: PlatformTouchTransitionKind,
+    pub class: PlatformTouchClass,
+    pub pos_px: Option<[f32; 2]>,
+}
+
 impl Default for PenSample {
     fn default() -> Self {
         Self {
@@ -308,10 +333,20 @@ pub struct Stylus {
     promoted_barrel_button: Option<egui::PointerButton>,
     synthetic_contact_active: bool,
     pen_in_proximity: bool,
+    pen_in_contact: bool,
+    platform_pen_contact_available: bool,
+    hover_pen_id: Option<u64>,
     active_pointer_kind: PointerDeviceKind,
     platform_pen_identity_available: bool,
     forwarded_non_pen_touches: Vec<(egui::TouchDeviceId, egui::TouchId, egui::Pos2)>,
     active_pen_touch_ids: Vec<egui::TouchId>,
+    ended_pen_touch_ids: Vec<egui::TouchId>,
+    active_non_pen_touch_ids: Vec<egui::TouchId>,
+    ended_non_pen_touch_ids: Vec<egui::TouchId>,
+    phantom_hover_touch_ids: Vec<egui::TouchId>,
+    ended_phantom_hover_touch_ids: Vec<egui::TouchId>,
+    pending_touch_starts: VecDeque<(egui::TouchId, PlatformTouchClass, Option<egui::Pos2>)>,
+    frame_emulated_non_pen_press_positions: Vec<egui::Pos2>,
     pub telemetry: StylusTelemetry,
     pub clock_ms: f64,
 }
@@ -319,6 +354,36 @@ pub struct Stylus {
 impl Stylus {
     pub fn set_pointer_device_kind(&mut self, kind: PointerDeviceKind) {
         self.active_pointer_kind = kind;
+    }
+
+    pub fn set_platform_contact_state(
+        &mut self,
+        pen_in_contact: bool,
+        hover_pen_id: Option<u64>,
+        has_contact_hook: bool,
+    ) {
+        self.pen_in_contact = pen_in_contact;
+        self.hover_pen_id = hover_pen_id;
+        self.platform_pen_contact_available = has_contact_hook;
+    }
+
+    pub fn push_touch_transitions(
+        &mut self,
+        transitions: &[PlatformTouchTransition],
+        pixels_per_point: f32,
+    ) {
+        let ppp = clean_pixels_per_point(pixels_per_point);
+        for tr in transitions {
+            if tr.kind != PlatformTouchTransitionKind::Start {
+                continue;
+            }
+            let id = egui::TouchId(tr.pointer_id);
+            let pos = tr.pos_px.and_then(|[x, y]| px_to_logical_pos(x, y, ppp));
+            if self.pending_touch_starts.len() >= 64 {
+                self.pending_touch_starts.pop_front();
+            }
+            self.pending_touch_starts.push_back((id, tr.class, pos));
+        }
     }
 
     #[must_use]
@@ -331,13 +396,61 @@ impl Stylus {
         self.pen_in_proximity || self.os_pen_id.is_some()
     }
 
+    fn is_live_pen_touch(&self, id: egui::TouchId) -> bool {
+        self.active_pen_touch_ids.contains(&id) && !self.ended_pen_touch_ids.contains(&id)
+    }
+
+    fn has_live_pen_touch(&self) -> bool {
+        self.active_pen_touch_ids
+            .iter()
+            .any(|id| !self.ended_pen_touch_ids.contains(id))
+    }
+
+    #[must_use]
+    pub fn is_pen_in_contact(&self) -> bool {
+        self.pen_in_contact
+            || self.os_pen_id.is_some()
+            || self.has_live_pen_touch()
+            || self.synthetic_contact_active
+    }
+
+    #[must_use]
+    pub fn is_pen_hovering_without_contact(&self) -> bool {
+        (self.platform_pen_contact_available || self.platform_pen_identity_available)
+            && self.is_pen_in_proximity()
+            && !self.is_pen_in_contact()
+    }
+
+    #[must_use]
+    pub fn has_synthetic_contact(&self) -> bool {
+        self.synthetic_contact_active
+    }
+
+    #[must_use]
+    pub fn is_non_pen_touch(&self, id: egui::TouchId) -> bool {
+        self.active_non_pen_touch_ids.contains(&id) || self.phantom_hover_touch_ids.contains(&id)
+    }
+
+    #[must_use]
+    pub fn has_emulated_non_pen_press_near(&self, pos: egui::Pos2) -> bool {
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return false;
+        }
+        const MATCH_RADIUS_SQ: f32 = 24.0 * 24.0;
+        self.frame_emulated_non_pen_press_positions.iter().any(|p| {
+            p.x.is_finite() && p.y.is_finite() && (*p - pos).length_sq() <= MATCH_RADIUS_SQ
+        })
+    }
+
     /// Force is a pen hint only on platforms without explicit pen contact IDs. `Pen` describes
     /// the latest device (including hover), so an explicit-ID platform must never promote an
     /// arbitrary pressure-bearing finger contact without a matching platform pen ID.
     #[must_use]
     pub fn is_pen_touch(&self, id: egui::TouchId, force: Option<f32>) -> bool {
+        if self.is_non_pen_touch(id) {
+            return false;
+        }
         self.os_pen_id == Some(id.0)
-            || self.last_pen_touch_id == Some(id)
             || self.active_pen_touch_ids.contains(&id)
             || (!self.platform_pen_identity_available
                 && self.os_pen_id.is_none()
@@ -420,14 +533,20 @@ impl Stylus {
                     }
                 }
                 let down = start || self.contacts.contains(&id);
-                if clean_force.is_some() {
+                let pen_eligible = self.is_pen_touch(id, force)
+                    || (!self.platform_pen_identity_available
+                        && self.active_pointer_kind != PointerDeviceKind::Touch
+                        && !self.is_non_pen_touch(id));
+                if clean_force.is_some() && pen_eligible {
                     self.touch_pen = true;
                 }
                 if !down {
                     // Hovering moves (!down) must not inject 0.0 contact samples or overwrite pressure.
                     return;
                 }
-                if let Some(raw_f) = clean_force {
+                if let Some(raw_f) = clean_force
+                    && pen_eligible
+                {
                     let p = if raw_f > 0.0 {
                         raw_f.max(MIN_CONTACT_PRESSURE)
                     } else {
@@ -442,7 +561,7 @@ impl Stylus {
                             ..Default::default()
                         });
                     }
-                } else if !hardware_from_feed {
+                } else if !hardware_from_feed && pen_eligible {
                     self.touch_force = None;
                 }
             }
@@ -851,7 +970,9 @@ impl Stylus {
     /// Secondary Barrel) into `Primary` presses while a hold tool (such as Eraser, Lasso,
     /// or Highlighter hold) is active. Pure mouse clicks remain untouched.
     pub fn remap_barrel_contact_events(&mut self, raw_input: &mut egui::RawInput) {
-        let can_promote = self.active_hold_tool.is_some() && !self.pan_override_active;
+        let can_promote = self.active_hold_tool.is_some()
+            && !self.pan_override_active
+            && !(self.platform_pen_contact_available && self.is_pen_hovering_without_contact());
         for ev in &mut raw_input.events {
             match ev {
                 egui::Event::PointerButton {
@@ -989,7 +1110,7 @@ impl Stylus {
         if batch.has_historical_moves {
             self.inject_historical_stylus_moves(raw_input, &mut batch.per_id);
         }
-        if self.active_pen_touch_ids.is_empty()
+        if !self.has_live_pen_touch()
             && let Some(hover) = batch.hover
         {
             match hover {
@@ -1014,7 +1135,7 @@ impl Stylus {
     ) {
         let mut last_pos_by_id: Vec<(egui::TouchId, egui::Pos2)> = Vec::new();
         if let Some((prev_id, prev_pos)) = self.last_injected_pen_pos
-            && self.active_pen_touch_ids.contains(&prev_id)
+            && self.is_live_pen_touch(prev_id)
         {
             last_pos_by_id.push((prev_id, prev_pos));
         }
@@ -1079,7 +1200,7 @@ impl Stylus {
             .last_pen_touch_device_id
             .unwrap_or(egui::TouchDeviceId(0));
         for (id, q) in per_id.iter_mut() {
-            if !ended_ids.contains(id) && self.active_pen_touch_ids.contains(id) {
+            if !ended_ids.contains(id) && self.is_live_pen_touch(*id) {
                 drain_remaining_moves(q, &mut out, &mut last_pos_by_id, (fallback_dev, *id, None));
             }
         }
@@ -1087,7 +1208,7 @@ impl Stylus {
         self.last_injected_pen_pos = last_pos_by_id
             .into_iter()
             .rev()
-            .find(|(id, _)| self.active_pen_touch_ids.contains(id));
+            .find(|(id, _)| self.is_live_pen_touch(*id));
         raw_input.events = out;
     }
 }
@@ -1413,17 +1534,69 @@ fn batch_has_touch_id(events: &[egui::Event], target: egui::TouchId) -> bool {
         .any(|ev| matches!(ev, egui::Event::Touch { id, .. } if *id == target))
 }
 
-fn pen_ended_or_cancelled_in_batch(events: &[egui::Event], target: egui::TouchId) -> bool {
-    events.iter().any(|ev| {
-        matches!(
-            ev,
-            egui::Event::Touch {
-                id,
-                phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
-                ..
-            } if *id == target
-        )
-    })
+fn push_bounded_touch_id(list: &mut Vec<egui::TouchId>, id: egui::TouchId) {
+    if !list.contains(&id) {
+        if list.len() >= MAX_IGNORED_TOUCHES {
+            list.remove(0);
+        }
+        list.push(id);
+    }
+}
+
+fn batch_has_multi_force_touches(events: &[egui::Event]) -> bool {
+    let mut first: Option<egui::TouchId> = None;
+    for ev in events {
+        if let egui::Event::Touch {
+            id, force: Some(f), ..
+        } = *ev
+            && f.is_finite()
+            && f > 0.0
+        {
+            match first {
+                None => first = Some(id),
+                Some(prev) if prev != id => return true,
+                Some(_) => {}
+            }
+        }
+    }
+    false
+}
+
+fn find_pending_touch_start_index(
+    pending: &VecDeque<(egui::TouchId, PlatformTouchClass, Option<egui::Pos2>)>,
+    id: egui::TouchId,
+    pos: egui::Pos2,
+) -> Option<usize> {
+    const MATCH_RADIUS_SQ: f32 = 24.0 * 24.0;
+    let mut best_idx = None;
+    let mut best_dist_sq = f32::INFINITY;
+    for (idx, (tid, _, opt_pos)) in pending.iter().enumerate() {
+        if *tid != id {
+            continue;
+        }
+        match opt_pos {
+            Some(p) if p.x.is_finite() && p.y.is_finite() => {
+                let d2 = (*p - pos).length_sq();
+                if d2 <= MATCH_RADIUS_SQ && d2 < best_dist_sq {
+                    best_dist_sq = d2;
+                    best_idx = Some(idx);
+                }
+            }
+            _ if best_idx.is_none() => {
+                best_idx = Some(idx);
+            }
+            _ => {}
+        }
+    }
+    best_idx
+}
+
+#[derive(Clone, Copy)]
+struct SanitizeFrameFlags {
+    os_pen_id: Option<u64>,
+    has_pen_hook: bool,
+    multi_force_touches_in_batch: bool,
+    pen_active_now: bool,
 }
 
 impl Stylus {
@@ -1457,11 +1630,15 @@ impl Stylus {
         pen_in_proximity: bool,
         has_pen_hook: bool,
     ) {
-        self.prune_ended_ignored_touches();
+        self.prune_ended_touches();
+        self.frame_emulated_non_pen_press_positions.clear();
         let prev_os_pen_id = self.os_pen_id;
         let prev_pen_proximity = self.pen_in_proximity;
         self.platform_pen_identity_available = has_pen_hook;
         self.os_pen_id = os_pen_id;
+        if os_pen_id.is_none() && self.active_pen_touch_ids.is_empty() && !self.pen_in_contact {
+            self.last_pen_touch_id = None;
+        }
         self.pen_in_proximity = pen_in_proximity || os_pen_id.is_some();
         if self.pen_in_proximity {
             self.hardware_seen_in_session = true;
@@ -1469,9 +1646,14 @@ impl Stylus {
 
         let now_s = raw_input.time.filter(|t| t.is_finite() && *t >= 0.0);
         let explicit_mouse = batch_has_explicit_mouse_action(&raw_input.events);
-        let pen_touch_id = self.resolve_pen_touch_id(&raw_input.events, os_pen_id, has_pen_hook);
-        let batch_has_pen =
-            pen_touch_id.is_some_and(|pid| batch_has_touch_id(&raw_input.events, pid));
+        let multi_force_touches_in_batch = batch_has_multi_force_touches(&raw_input.events);
+        let batch_pen_touch_id = self.find_batch_pen_touch_id(
+            &raw_input.events,
+            os_pen_id,
+            has_pen_hook,
+            multi_force_touches_in_batch,
+        );
+        let batch_has_pen = batch_pen_touch_id.is_some();
 
         if os_pen_id.is_none() && explicit_mouse {
             self.last_pen_activity_s = None;
@@ -1493,24 +1675,25 @@ impl Stylus {
                 (Some(now), Some(last)) if now >= last && (now - last) <= POST_PEN_MOUSE_GRACE_S
             );
         let suppress_mouse_moves = os_pen_id.is_some() || batch_has_pen || within_grace;
-        let pen_active_now = self.pen_in_proximity || pen_touch_id.is_some();
+        let pen_active_now = self.pen_in_proximity || self.has_live_pen_touch() || batch_has_pen;
+        let flags = SanitizeFrameFlags {
+            os_pen_id,
+            has_pen_hook,
+            multi_force_touches_in_batch,
+            pen_active_now,
+        };
 
         let old = std::mem::take(&mut raw_input.events);
         let mut out = Vec::with_capacity(old.len().saturating_add(4));
         if pen_active_now && !self.forwarded_non_pen_touches.is_empty() {
-            self.cancel_forwarded_non_pen_touches(pen_touch_id, &mut out);
+            let keep_pen = batch_pen_touch_id.or_else(|| os_pen_id.map(egui::TouchId));
+            self.cancel_forwarded_non_pen_touches(keep_pen, &mut out);
         }
         let mut i = 0;
         while i < old.len() {
             if let Some(touch_idx) = touch_prefix_index(&old, i) {
                 let paired = &old[i..touch_idx];
-                self.emit_sanitized_touch(
-                    &old[touch_idx],
-                    paired,
-                    pen_touch_id,
-                    pen_active_now,
-                    &mut out,
-                );
+                self.emit_sanitized_touch(&old[touch_idx], paired, flags, &mut out);
                 i = touch_idx + 1;
                 continue;
             }
@@ -1518,13 +1701,7 @@ impl Stylus {
                 egui::Event::Touch { phase, pos, .. } => {
                     let tail_len = touch_tail_count(&old, i, *pos, *phase);
                     let tail = &old[i + 1..i + 1 + tail_len];
-                    self.emit_sanitized_touch(
-                        &old[i],
-                        tail,
-                        pen_touch_id,
-                        pen_active_now,
-                        &mut out,
-                    );
+                    self.emit_sanitized_touch(&old[i], tail, flags, &mut out);
                     i += 1 + tail_len;
                 }
                 egui::Event::PointerMoved(_) => {
@@ -1565,21 +1742,151 @@ impl Stylus {
             out.push(egui::Event::PointerGone);
         }
 
-        if os_pen_id.is_none()
-            && pen_touch_id.is_some_and(|pid| pen_ended_or_cancelled_in_batch(&out, pid))
-        {
+        if has_pen_hook && os_pen_id.is_none() && !self.pen_in_contact && !self.pen_in_proximity {
+            self.active_pen_touch_ids
+                .retain(|id| batch_has_touch_id(&out, *id));
+            if self.hover_pen_id.is_none() {
+                self.phantom_hover_touch_ids
+                    .retain(|id| batch_has_touch_id(&out, *id));
+            }
+        }
+        if os_pen_id.is_none() && !self.has_live_pen_touch() && !self.pen_in_contact {
             self.last_pen_touch_id = None;
         }
-        self.prune_ended_pen_touches(&out);
         raw_input.events = out;
+    }
+
+    fn take_pending_touch_start(
+        &mut self,
+        id: egui::TouchId,
+        pos: egui::Pos2,
+    ) -> Option<PlatformTouchClass> {
+        let idx = find_pending_touch_start_index(&self.pending_touch_starts, id, pos)?;
+        let (_, class, _) = self.pending_touch_starts.remove(idx)?;
+        let mut scan = 0usize;
+        self.pending_touch_starts.retain(|(tid, _, _)| {
+            let keep = scan >= idx || *tid != id;
+            scan += 1;
+            keep
+        });
+        Some(class)
+    }
+
+    fn take_pending_touch_start_for_class(
+        &mut self,
+        id: egui::TouchId,
+        target_class: PlatformTouchClass,
+    ) -> bool {
+        let Some(idx) = self
+            .pending_touch_starts
+            .iter()
+            .position(|(tid, class, _)| *tid == id && *class == target_class)
+        else {
+            return false;
+        };
+        let _ = self.pending_touch_starts.remove(idx);
+        let mut scan = 0usize;
+        self.pending_touch_starts.retain(|(tid, _, _)| {
+            let keep = scan >= idx || *tid != id;
+            scan += 1;
+            keep
+        });
+        true
+    }
+
+    fn find_batch_pen_touch_id(
+        &self,
+        events: &[egui::Event],
+        os_pen_id: Option<u64>,
+        has_pen_hook: bool,
+        multi_force_touches_in_batch: bool,
+    ) -> Option<egui::TouchId> {
+        let mut non_pen_started_in_batch: Vec<egui::TouchId> = Vec::new();
+        for ev in events {
+            let egui::Event::Touch {
+                id,
+                phase,
+                pos,
+                force,
+                ..
+            } = *ev
+            else {
+                continue;
+            };
+            let is_pen = match phase {
+                egui::TouchPhase::Start => {
+                    let cls = find_pending_touch_start_index(&self.pending_touch_starts, id, pos)
+                        .and_then(|idx| self.pending_touch_starts.get(idx).map(|(_, c, _)| *c));
+                    let started_pen = match cls {
+                        Some(PlatformTouchClass::Pen) => true,
+                        Some(PlatformTouchClass::NonPen | PlatformTouchClass::HoverPhantom) => {
+                            false
+                        }
+                        None => {
+                            os_pen_id == Some(id.0)
+                                || (!has_pen_hook
+                                    && self.active_pointer_kind != PointerDeviceKind::Touch
+                                    && !multi_force_touches_in_batch
+                                    && force.is_some_and(|f| f.is_finite() && f > 0.0))
+                        }
+                    };
+                    if !started_pen {
+                        push_bounded_touch_id(&mut non_pen_started_in_batch, id);
+                    } else {
+                        non_pen_started_in_batch.retain(|x| *x != id);
+                    }
+                    started_pen
+                }
+                egui::TouchPhase::Move => {
+                    if non_pen_started_in_batch.contains(&id) {
+                        false
+                    } else if self.phantom_hover_touch_ids.contains(&id) {
+                        self.pending_touch_starts
+                            .iter()
+                            .any(|(tid, c, _)| *tid == id && *c == PlatformTouchClass::Pen)
+                            || os_pen_id == Some(id.0)
+                    } else if self.active_non_pen_touch_ids.contains(&id) {
+                        false
+                    } else {
+                        os_pen_id == Some(id.0)
+                            || self.active_pen_touch_ids.contains(&id)
+                            || (!has_pen_hook
+                                && self.active_pointer_kind != PointerDeviceKind::Touch
+                                && !self.is_ignored_touch(id)
+                                && !multi_force_touches_in_batch
+                                && force.is_some_and(|f| f.is_finite() && f > 0.0))
+                    }
+                }
+                egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                    if non_pen_started_in_batch.contains(&id)
+                        || self.phantom_hover_touch_ids.contains(&id)
+                        || self.active_non_pen_touch_ids.contains(&id)
+                    {
+                        false
+                    } else {
+                        self.active_pen_touch_ids.contains(&id)
+                            || os_pen_id == Some(id.0)
+                            || (self.last_pen_touch_id == Some(id)
+                                && !self.is_ignored_touch(id)
+                                && !self
+                                    .forwarded_non_pen_touches
+                                    .iter()
+                                    .any(|(_, tid, _)| *tid == id))
+                    }
+                }
+            };
+            if is_pen {
+                return Some(id);
+            }
+        }
+        None
     }
 
     fn emit_sanitized_touch(
         &mut self,
         touch_ev: &egui::Event,
         paired: &[egui::Event],
-        pen_touch_id: Option<egui::TouchId>,
-        pen_active_now: bool,
+        flags: SanitizeFrameFlags,
         out: &mut Vec<egui::Event>,
     ) {
         let egui::Event::Touch {
@@ -1587,19 +1894,263 @@ impl Stylus {
             id,
             phase,
             pos,
-            ..
+            force,
         } = *touch_ev
         else {
             return;
         };
-        if Some(id) == pen_touch_id {
-            self.track_active_pen_touch(id, phase);
-            out.push(touch_ev.clone());
-            self.process_pen_touch(paired, (id, phase, pos), out);
-            return;
+        let fallback_pen_by_force = !flags.has_pen_hook
+            && self.active_pointer_kind != PointerDeviceKind::Touch
+            && !flags.multi_force_touches_in_batch
+            && force.is_some_and(|f| f.is_finite() && f > 0.0);
+
+        match phase {
+            egui::TouchPhase::Start => {
+                let class = match self.take_pending_touch_start(id, pos) {
+                    Some(c) => c,
+                    None if self.hover_pen_id == Some(id.0) && flags.os_pen_id != Some(id.0) => {
+                        PlatformTouchClass::HoverPhantom
+                    }
+                    None if flags.os_pen_id == Some(id.0) || fallback_pen_by_force => {
+                        PlatformTouchClass::Pen
+                    }
+                    None => PlatformTouchClass::NonPen,
+                };
+                match class {
+                    PlatformTouchClass::HoverPhantom => {
+                        self.emit_phantom_hover_touch(id, phase, pos, out);
+                    }
+                    PlatformTouchClass::Pen => {
+                        self.emit_pen_touch(touch_ev, paired, (id, phase, pos), out);
+                    }
+                    PlatformTouchClass::NonPen => {
+                        self.emit_non_pen_touch(
+                            touch_ev,
+                            paired,
+                            (device_id, id, phase, pos),
+                            flags.pen_active_now,
+                            out,
+                        );
+                    }
+                }
+            }
+            egui::TouchPhase::Move => {
+                if self.phantom_hover_touch_ids.contains(&id) {
+                    let promoted = self
+                        .take_pending_touch_start_for_class(id, PlatformTouchClass::Pen)
+                        || flags.os_pen_id == Some(id.0);
+                    if promoted {
+                        let promoted_touch = egui::Event::Touch {
+                            device_id,
+                            id,
+                            phase: egui::TouchPhase::Start,
+                            pos,
+                            force,
+                        };
+                        self.emit_pen_touch(
+                            &promoted_touch,
+                            paired,
+                            (id, egui::TouchPhase::Start, pos),
+                            out,
+                        );
+                        let has_primary_down = paired.iter().any(|ev| {
+                            matches!(
+                                ev,
+                                egui::Event::PointerButton {
+                                    button: egui::PointerButton::Primary,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
+                        });
+                        if !has_primary_down && self.emulated_primary_down_by_touch != Some(id) {
+                            out.push(egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                            self.track_emulated_primary(id, true);
+                        }
+                    } else {
+                        self.emit_phantom_hover_touch(id, phase, pos, out);
+                    }
+                    return;
+                }
+                if self.active_non_pen_touch_ids.contains(&id) {
+                    self.emit_non_pen_touch(
+                        touch_ev,
+                        paired,
+                        (device_id, id, phase, pos),
+                        flags.pen_active_now,
+                        out,
+                    );
+                    return;
+                }
+                if flags.os_pen_id == Some(id.0)
+                    || self.active_pen_touch_ids.contains(&id)
+                    || (!self.is_ignored_touch(id) && fallback_pen_by_force)
+                {
+                    self.emit_pen_touch(touch_ev, paired, (id, phase, pos), out);
+                    return;
+                }
+                match self.take_pending_touch_start(id, pos) {
+                    Some(PlatformTouchClass::HoverPhantom) => {
+                        self.emit_phantom_hover_touch(id, phase, pos, out);
+                    }
+                    Some(PlatformTouchClass::Pen) => {
+                        self.emit_pen_touch(touch_ev, paired, (id, phase, pos), out);
+                    }
+                    Some(PlatformTouchClass::NonPen) | None => {
+                        self.emit_non_pen_touch(
+                            touch_ev,
+                            paired,
+                            (device_id, id, phase, pos),
+                            flags.pen_active_now,
+                            out,
+                        );
+                    }
+                }
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                if self.phantom_hover_touch_ids.contains(&id) {
+                    self.emit_phantom_hover_touch(id, phase, pos, out);
+                } else if self.active_non_pen_touch_ids.contains(&id) {
+                    self.emit_non_pen_touch(
+                        touch_ev,
+                        paired,
+                        (device_id, id, phase, pos),
+                        flags.pen_active_now,
+                        out,
+                    );
+                } else if self.active_pen_touch_ids.contains(&id)
+                    || flags.os_pen_id == Some(id.0)
+                    || (self.last_pen_touch_id == Some(id)
+                        && !self.is_ignored_touch(id)
+                        && !self
+                            .forwarded_non_pen_touches
+                            .iter()
+                            .any(|(_, tid, _)| *tid == id))
+                {
+                    self.emit_pen_touch(touch_ev, paired, (id, phase, pos), out);
+                } else {
+                    self.emit_non_pen_touch(
+                        touch_ev,
+                        paired,
+                        (device_id, id, phase, pos),
+                        flags.pen_active_now,
+                        out,
+                    );
+                }
+            }
         }
-        if !pen_active_now && phase == egui::TouchPhase::Start {
+    }
+
+    fn emit_phantom_hover_touch(
+        &mut self,
+        id: egui::TouchId,
+        phase: egui::TouchPhase,
+        pos: egui::Pos2,
+        out: &mut Vec<egui::Event>,
+    ) {
+        self.last_pen_pos = Some(pos);
+        match phase {
+            egui::TouchPhase::Start | egui::TouchPhase::Move => {
+                self.ended_phantom_hover_touch_ids.retain(|x| *x != id);
+                push_bounded_touch_id(&mut self.phantom_hover_touch_ids, id);
+                self.active_pen_touch_ids.retain(|x| *x != id);
+                self.ended_pen_touch_ids.retain(|x| *x != id);
+                if self.emulated_primary_down_by_touch == Some(id) {
+                    out.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    self.emulated_primary_down_by_touch = None;
+                }
+                if pos.x.is_finite() && pos.y.is_finite() {
+                    out.push(egui::Event::PointerMoved(pos));
+                }
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                push_bounded_touch_id(&mut self.ended_phantom_hover_touch_ids, id);
+                if self.emulated_primary_down_by_touch == Some(id) {
+                    out.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    self.emulated_primary_down_by_touch = None;
+                }
+                if self.pen_in_proximity {
+                    if pos.x.is_finite() && pos.y.is_finite() {
+                        out.push(egui::Event::PointerMoved(pos));
+                    }
+                } else if phase == egui::TouchPhase::Cancel {
+                    out.push(egui::Event::PointerGone);
+                }
+            }
+        }
+    }
+
+    fn emit_pen_touch(
+        &mut self,
+        touch_ev: &egui::Event,
+        paired: &[egui::Event],
+        touch: (egui::TouchId, egui::TouchPhase, egui::Pos2),
+        out: &mut Vec<egui::Event>,
+    ) {
+        let (id, phase, pos) = touch;
+        if phase == egui::TouchPhase::Start {
+            self.active_non_pen_touch_ids.retain(|x| *x != id);
+            self.ended_non_pen_touch_ids.retain(|x| *x != id);
             self.ignored_touch_ids.retain(|x| *x != id);
+            self.ended_ignored_touch_ids.retain(|x| *x != id);
+            self.phantom_hover_touch_ids.retain(|x| *x != id);
+            self.ended_phantom_hover_touch_ids.retain(|x| *x != id);
+        }
+        self.track_active_pen_touch(id, phase);
+        out.push(touch_ev.clone());
+        self.process_pen_touch(paired, (id, phase, pos), out);
+    }
+
+    fn emit_non_pen_touch(
+        &mut self,
+        touch_ev: &egui::Event,
+        paired: &[egui::Event],
+        meta: (
+            egui::TouchDeviceId,
+            egui::TouchId,
+            egui::TouchPhase,
+            egui::Pos2,
+        ),
+        pen_active_now: bool,
+        out: &mut Vec<egui::Event>,
+    ) {
+        let (device_id, id, phase, pos) = meta;
+        match phase {
+            egui::TouchPhase::Start => {
+                self.ended_non_pen_touch_ids.retain(|x| *x != id);
+                push_bounded_touch_id(&mut self.active_non_pen_touch_ids, id);
+                self.active_pen_touch_ids.retain(|x| *x != id);
+                self.ended_pen_touch_ids.retain(|x| *x != id);
+                self.phantom_hover_touch_ids.retain(|x| *x != id);
+                self.ended_phantom_hover_touch_ids.retain(|x| *x != id);
+                if !pen_active_now {
+                    self.ignored_touch_ids.retain(|x| *x != id);
+                }
+            }
+            egui::TouchPhase::Move => {
+                self.ended_non_pen_touch_ids.retain(|x| *x != id);
+                push_bounded_touch_id(&mut self.active_non_pen_touch_ids, id);
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                if self.active_non_pen_touch_ids.contains(&id) {
+                    push_bounded_touch_id(&mut self.ended_non_pen_touch_ids, id);
+                }
+            }
         }
         if pen_active_now || self.is_ignored_touch(id) {
             if let Some((stale_dev, _, stale_pos)) = self.take_forwarded_non_pen_touch(id) {
@@ -1615,35 +2166,20 @@ impl Stylus {
         } else {
             self.track_forwarded_non_pen_touch(device_id, id, phase, pos);
             out.push(touch_ev.clone());
-            self.forward_touch_tail(paired, id, out);
+            self.forward_touch_tail(paired, (id, phase, pos), out);
         }
     }
 
     fn track_active_pen_touch(&mut self, id: egui::TouchId, phase: egui::TouchPhase) {
         match phase {
             egui::TouchPhase::Start | egui::TouchPhase::Move => {
-                if !self.active_pen_touch_ids.contains(&id) {
-                    if self.active_pen_touch_ids.len() >= MAX_IGNORED_TOUCHES {
-                        self.active_pen_touch_ids.remove(0);
-                    }
-                    self.active_pen_touch_ids.push(id);
-                }
+                self.ended_pen_touch_ids.retain(|x| *x != id);
+                push_bounded_touch_id(&mut self.active_pen_touch_ids, id);
             }
             egui::TouchPhase::End | egui::TouchPhase::Cancel => {
-                self.active_pen_touch_ids.retain(|x| *x != id);
-            }
-        }
-    }
-
-    fn prune_ended_pen_touches(&mut self, events: &[egui::Event]) {
-        for ev in events {
-            if let egui::Event::Touch {
-                id,
-                phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
-                ..
-            } = ev
-            {
-                self.active_pen_touch_ids.retain(|x| *x != *id);
+                if self.active_pen_touch_ids.contains(&id) {
+                    push_bounded_touch_id(&mut self.ended_pen_touch_ids, id);
+                }
             }
         }
     }
@@ -1718,9 +2254,18 @@ impl Stylus {
         }
     }
 
-    fn prune_ended_ignored_touches(&mut self) {
+    fn prune_ended_touches(&mut self) {
         for ended in self.ended_ignored_touch_ids.drain(..) {
             self.ignored_touch_ids.retain(|id| *id != ended);
+        }
+        for ended in self.ended_pen_touch_ids.drain(..) {
+            self.active_pen_touch_ids.retain(|id| *id != ended);
+        }
+        for ended in self.ended_non_pen_touch_ids.drain(..) {
+            self.active_non_pen_touch_ids.retain(|id| *id != ended);
+        }
+        for ended in self.ended_phantom_hover_touch_ids.drain(..) {
+            self.phantom_hover_touch_ids.retain(|id| *id != ended);
         }
     }
 
@@ -1738,31 +2283,6 @@ impl Stylus {
         }
     }
 
-    fn resolve_pen_touch_id(
-        &self,
-        events: &[egui::Event],
-        os_pen_id: Option<u64>,
-        has_pen_hook: bool,
-    ) -> Option<egui::TouchId> {
-        if let Some(id) = os_pen_id {
-            return Some(egui::TouchId(id));
-        }
-        if let Some(prev) = self.last_pen_touch_id
-            && batch_has_touch_id(events, prev)
-        {
-            return Some(prev);
-        }
-        if !has_pen_hook {
-            return events.iter().find_map(|ev| match ev {
-                egui::Event::Touch {
-                    id, force: Some(f), ..
-                } if f.is_finite() && *f > 0.0 => Some(*id),
-                _ => None,
-            });
-        }
-        None
-    }
-
     fn process_pen_touch(
         &mut self,
         tail: &[egui::Event],
@@ -1776,6 +2296,7 @@ impl Stylus {
 
         let mut saw_moved = false;
         let mut saw_gone = false;
+        let mut saw_primary_release = false;
         for ev in tail {
             match ev {
                 egui::Event::PointerMoved(_) => {
@@ -1791,6 +2312,9 @@ impl Stylus {
                         out.push(egui::Event::PointerMoved(pos));
                         saw_moved = true;
                     }
+                    if !*pressed {
+                        saw_primary_release = true;
+                    }
                     self.track_emulated_primary(id, *pressed);
                     out.push(ev.clone());
                 }
@@ -1802,6 +2326,19 @@ impl Stylus {
                 }
                 _ => out.push(ev.clone()),
             }
+        }
+
+        if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
+            && !saw_primary_release
+            && self.emulated_primary_down_by_touch == Some(id)
+        {
+            out.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            self.emulated_primary_down_by_touch = None;
         }
 
         let ensure_hover_pos = (matches!(phase, egui::TouchPhase::Start | egui::TouchPhase::Move)
@@ -1846,19 +2383,41 @@ impl Stylus {
     fn forward_touch_tail(
         &mut self,
         tail: &[egui::Event],
-        id: egui::TouchId,
+        touch: (egui::TouchId, egui::TouchPhase, egui::Pos2),
         out: &mut Vec<egui::Event>,
     ) {
+        let (id, phase, pos) = touch;
+        let mut saw_primary_release = false;
         for ev in tail {
             if let egui::Event::PointerButton {
+                pos: btn_pos,
                 button: egui::PointerButton::Primary,
                 pressed,
                 ..
             } = ev
             {
+                if *pressed {
+                    if btn_pos.x.is_finite() && btn_pos.y.is_finite() {
+                        self.frame_emulated_non_pen_press_positions.push(*btn_pos);
+                    }
+                } else {
+                    saw_primary_release = true;
+                }
                 self.track_emulated_primary(id, *pressed);
             }
             out.push(ev.clone());
+        }
+        if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
+            && !saw_primary_release
+            && self.emulated_primary_down_by_touch == Some(id)
+        {
+            out.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            self.emulated_primary_down_by_touch = None;
         }
     }
 
@@ -3248,5 +3807,409 @@ mod tests {
             raw_up.events.last(),
             Some(egui::Event::PointerGone)
         ));
+    }
+
+    #[test]
+    fn pointer_id_reuse_between_pen_and_finger_never_promotes_finger() {
+        let mut stylus = Stylus::default();
+        let dev = egui::TouchDeviceId(1);
+        let reused_id = egui::TouchId(0);
+
+        // Frame 1: pen tap starts and ends on pointer ID 0.
+        stylus.set_platform_contact_state(false, None, true);
+        stylus.push_touch_transitions(
+            &[
+                PlatformTouchTransition {
+                    pointer_id: 0,
+                    kind: PlatformTouchTransitionKind::Start,
+                    class: PlatformTouchClass::Pen,
+                    pos_px: Some([200.0, 200.0]),
+                },
+                PlatformTouchTransition {
+                    pointer_id: 0,
+                    kind: PlatformTouchTransitionKind::End,
+                    class: PlatformTouchClass::Pen,
+                    pos_px: Some([200.0, 200.0]),
+                },
+            ],
+            2.0,
+        );
+        let mut raw_pen = egui::RawInput {
+            time: Some(1.0),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: reused_id,
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(100.0, 100.0),
+                    force: Some(0.4),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: reused_id,
+                    phase: egui::TouchPhase::End,
+                    pos: egui::pos2(100.0, 100.0),
+                    force: Some(0.0),
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_pen, None, false, true);
+        assert!(stylus.is_pen_touch(reused_id, Some(0.4)));
+        assert!(!stylus.is_pen_in_contact());
+
+        // Frame 2: finger reuses pointer ID 0 with NonPen transition and residual force.
+        stylus.set_platform_contact_state(false, None, true);
+        stylus.push_touch_transitions(
+            &[PlatformTouchTransition {
+                pointer_id: 0,
+                kind: PlatformTouchTransitionKind::Start,
+                class: PlatformTouchClass::NonPen,
+                pos_px: Some([600.0, 600.0]),
+            }],
+            2.0,
+        );
+        let mut raw_finger = egui::RawInput {
+            time: Some(1.05),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: reused_id,
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(300.0, 300.0),
+                    force: Some(0.5),
+                },
+                egui::Event::PointerButton {
+                    pos: egui::pos2(300.0, 300.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_finger, None, false, true);
+        assert!(!stylus.is_pen_touch(reused_id, Some(0.5)));
+        assert!(stylus.is_non_pen_touch(reused_id));
+        assert!(stylus.has_emulated_non_pen_press_near(egui::pos2(300.0, 300.0)));
+        // Finger pressure must not poison Stylus hardware sample telemetry.
+        stylus.update(&raw_finger.events, 1050.0);
+        assert_eq!(stylus.sample(), None);
+    }
+
+    #[test]
+    fn hover_phantom_strips_bogus_touch_and_promotes_seamlessly_on_glass_contact() {
+        let mut stylus = Stylus::default();
+        let dev = egui::TouchDeviceId(2);
+        let id = egui::TouchId(5);
+        let p0 = egui::pos2(120.0, 160.0);
+        let p1 = egui::pos2(124.0, 164.0);
+
+        // Frame 1: phantom hover arrives as Touch(Start) + paired Primary press.
+        stylus.set_platform_contact_state(false, Some(5), true);
+        stylus.push_touch_transitions(
+            &[PlatformTouchTransition {
+                pointer_id: 5,
+                kind: PlatformTouchTransitionKind::Start,
+                class: PlatformTouchClass::HoverPhantom,
+                pos_px: Some([120.0, 160.0]),
+            }],
+            1.0,
+        );
+        let mut raw_phantom = egui::RawInput {
+            time: Some(2.0),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Start,
+                    pos: p0,
+                    force: Some(0.0),
+                },
+                egui::Event::PointerMoved(p0),
+                egui::Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_phantom, None, true, true);
+        assert!(stylus.is_pen_hovering_without_contact());
+        assert!(!stylus.is_pen_in_contact());
+        assert!(!stylus.is_pen_touch(id, Some(0.0)));
+        assert!(!raw_phantom.events.iter().any(|ev| matches!(
+            ev,
+            egui::Event::Touch { .. } | egui::Event::PointerButton { .. }
+        )));
+        assert!(
+            raw_phantom
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::PointerMoved(p) if *p == p0))
+        );
+
+        // Frame 2: physical contact begins on the same pointer ID -> Move promotes into Touch(Start).
+        stylus.set_platform_contact_state(true, None, true);
+        stylus.push_touch_transitions(
+            &[PlatformTouchTransition {
+                pointer_id: 5,
+                kind: PlatformTouchTransitionKind::Start,
+                class: PlatformTouchClass::Pen,
+                pos_px: Some([124.0, 164.0]),
+            }],
+            1.0,
+        );
+        let mut raw_promote = egui::RawInput {
+            time: Some(2.016),
+            events: vec![egui::Event::Touch {
+                device_id: dev,
+                id,
+                phase: egui::TouchPhase::Move,
+                pos: p1,
+                force: Some(0.25),
+            }],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_promote, Some(5), true, true);
+        assert!(stylus.is_pen_in_contact());
+        assert!(!stylus.is_pen_hovering_without_contact());
+        assert!(stylus.is_pen_touch(id, Some(0.25)));
+        assert!(raw_promote.events.iter().any(|ev| matches!(
+            ev,
+            egui::Event::Touch {
+                id: tid,
+                phase: egui::TouchPhase::Start,
+                pos,
+                ..
+            } if *tid == id && *pos == p1
+        )));
+    }
+
+    #[test]
+    fn touch_cancel_while_hovering_releases_emulated_primary_button() {
+        let mut stylus = Stylus::default();
+        let dev = egui::TouchDeviceId(1);
+        let pen = egui::TouchId(11);
+        let p0 = egui::pos2(200.0, 200.0);
+
+        stylus.set_platform_contact_state(true, None, true);
+        let mut raw_down = egui::RawInput {
+            time: Some(1.0),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: pen,
+                    phase: egui::TouchPhase::Start,
+                    pos: p0,
+                    force: Some(0.3),
+                },
+                egui::Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_down, Some(11), true, true);
+
+        // Cancel arrives with PointerGone (no PointerButton release) while pen remains hovering.
+        stylus.set_platform_contact_state(false, Some(11), true);
+        let mut raw_cancel = egui::RawInput {
+            time: Some(1.02),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: pen,
+                    phase: egui::TouchPhase::Cancel,
+                    pos: p0,
+                    force: None,
+                },
+                egui::Event::PointerGone,
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_cancel, None, true, true);
+        assert!(raw_cancel.events.iter().any(|ev| matches!(
+            ev,
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            }
+        )));
+        assert!(
+            !raw_cancel
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::PointerGone))
+        );
+    }
+
+    #[test]
+    fn multi_force_guard_blocks_two_fingers_without_blocking_palm_plus_pen() {
+        let mut stylus = Stylus::default();
+        let dev = egui::TouchDeviceId(0);
+
+        // Two distinct force-bearing touches without pen-ID hook must not promote either to pen.
+        let mut raw_two_fingers = egui::RawInput {
+            time: Some(1.0),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(100.0, 100.0),
+                    force: Some(0.5),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(200.0, 200.0),
+                    force: Some(0.6),
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_two_fingers, None, false, false);
+        assert!(!stylus.is_pen_touch(egui::TouchId(1), Some(0.5)));
+        assert!(!stylus.is_pen_touch(egui::TouchId(2), Some(0.6)));
+
+        // One non-force palm + one force-bearing pen still detects the pen cleanly.
+        let mut raw_palm_pen = egui::RawInput {
+            time: Some(2.0),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(3),
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(100.0, 100.0),
+                    force: None,
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(4),
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(250.0, 250.0),
+                    force: Some(0.5),
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_palm_pen, None, false, false);
+        assert!(!stylus.is_pen_touch(egui::TouchId(3), None));
+        assert!(stylus.is_pen_touch(egui::TouchId(4), Some(0.5)));
+    }
+
+    #[test]
+    fn single_frame_finger_reusing_pen_id_after_os_pen_end_forwards_all_finger_events() {
+        let mut stylus = Stylus::default();
+        let dev = egui::TouchDeviceId(1);
+        let id = egui::TouchId(0);
+
+        // Frame 1: pen tap ends while os_pen_id is still Some(0) during that frame's hook.
+        stylus.set_platform_contact_state(true, None, true);
+        stylus.push_touch_transitions(
+            &[
+                PlatformTouchTransition {
+                    pointer_id: 0,
+                    kind: PlatformTouchTransitionKind::Start,
+                    class: PlatformTouchClass::Pen,
+                    pos_px: Some([100.0, 100.0]),
+                },
+                PlatformTouchTransition {
+                    pointer_id: 0,
+                    kind: PlatformTouchTransitionKind::End,
+                    class: PlatformTouchClass::Pen,
+                    pos_px: Some([100.0, 100.0]),
+                },
+            ],
+            1.0,
+        );
+        let mut raw_pen = egui::RawInput {
+            time: Some(1.0),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(100.0, 100.0),
+                    force: Some(0.4),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::End,
+                    pos: egui::pos2(100.0, 100.0),
+                    force: Some(0.0),
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_pen, Some(0), true, true);
+        assert!(stylus.is_pen_touch(id, Some(0.4)));
+
+        // Frame 2: finger reuses ID 0 with Start+Move+End in one batch and NonPen transition.
+        stylus.set_platform_contact_state(false, None, true);
+        stylus.push_touch_transitions(
+            &[PlatformTouchTransition {
+                pointer_id: 0,
+                kind: PlatformTouchTransitionKind::Start,
+                class: PlatformTouchClass::NonPen,
+                pos_px: Some([200.0, 200.0]),
+            }],
+            1.0,
+        );
+        let mut raw_finger = egui::RawInput {
+            time: Some(1.05),
+            events: vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Start,
+                    pos: egui::pos2(200.0, 200.0),
+                    force: Some(0.45),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::Move,
+                    pos: egui::pos2(260.0, 240.0),
+                    force: Some(0.45),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id,
+                    phase: egui::TouchPhase::End,
+                    pos: egui::pos2(260.0, 240.0),
+                    force: Some(0.0),
+                },
+            ],
+            ..Default::default()
+        };
+        stylus.sanitize_raw_input_with_proximity(&mut raw_finger, None, false, true);
+        assert!(!stylus.is_ignored_touch(id));
+        assert!(!stylus.is_pen_touch(id, Some(0.45)));
+        let touch_phases: Vec<egui::TouchPhase> = raw_finger
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::Touch { phase, .. } => Some(*phase),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            touch_phases,
+            vec![
+                egui::TouchPhase::Start,
+                egui::TouchPhase::Move,
+                egui::TouchPhase::End,
+            ]
+        );
     }
 }

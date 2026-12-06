@@ -36,10 +36,19 @@ impl Device {
         valuators: impl IntoIterator<Item = (u16, String, f64, f64)>,
     ) -> Self {
         let lower = name.to_ascii_lowercase();
-        let is_pad = lower.contains("pad");
+        let is_explicit_stylus =
+            lower.contains("stylus") || lower.contains("pen") || lower.contains("eraser");
+        let is_non_pen_touch = !is_explicit_stylus
+            && (lower.contains("finger")
+                || lower.contains("touchscreen")
+                || lower.contains("touch screen")
+                || lower.contains("touchpad")
+                || lower.contains("trackpad")
+                || lower.contains("multitouch"));
+        let is_pad = lower.contains("pad") && !is_explicit_stylus;
         let eraser = lower.contains("eraser");
         let mut axes = HashMap::new();
-        if !is_pad {
+        if !is_pad && !is_non_pen_touch {
             for (num, label, min, max) in valuators {
                 if num > 256 || !min.is_finite() || !max.is_finite() || (max - min).abs() <= 1e-9 {
                     continue;
@@ -67,7 +76,7 @@ impl Device {
     }
 
     pub fn is_tablet(&self) -> bool {
-        self.axes.contains_key(&2) || self.axes.values().any(|a| a.kind == AxisKind::Pressure)
+        self.axes.values().any(|a| a.kind == AxisKind::Pressure)
     }
 }
 
@@ -166,5 +175,39 @@ mod tests {
 
         assert_eq!(st.handle(12, [(0, 5.0)]), Update::Set(None));
         assert_eq!(st.handle(999, [(2, 1.0)]), Update::Keep);
+    }
+
+    #[test]
+    fn finger_and_touchscreen_devices_with_pressure_are_rejected() {
+        let mut st = State::default();
+        let finger = Device::new(
+            20,
+            "Wacom HID 524F Finger",
+            [(2, "Abs Pressure".into(), 0.0, 255.0)],
+        );
+        let touchscreen = Device::new(
+            21,
+            "ELAN Touchscreen",
+            [(2, "Abs Pressure".into(), 0.0, 255.0)],
+        );
+        let touchpad = Device::new(
+            22,
+            "SynPS/2 Synaptics TouchPad",
+            [(2, "Abs Pressure".into(), 0.0, 255.0)],
+        );
+        let pen = Device::new(
+            23,
+            "Wacom HID 524F Pen stylus",
+            [(2, "Abs Pressure".into(), 0.0, 4095.0)],
+        );
+        st.set_devices([finger, touchscreen, touchpad, pen]);
+
+        assert_eq!(st.handle(20, [(2, 128.0)]), Update::Set(None));
+        assert_eq!(st.handle(21, [(2, 128.0)]), Update::Set(None));
+        assert_eq!(st.handle(22, [(2, 128.0)]), Update::Set(None));
+        assert!(matches!(
+            st.handle(23, [(2, 2048.0)]),
+            Update::Set(Some(s)) if (s.pressure - 0.5).abs() < 1e-3
+        ));
     }
 }

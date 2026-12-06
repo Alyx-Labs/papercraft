@@ -18,6 +18,7 @@ mod web_pdf_worker;
 mod web_storage;
 #[cfg(target_arch = "wasm32")]
 mod web_stylus;
+mod web_stylus_core;
 #[cfg(target_arch = "wasm32")]
 mod web_sync;
 
@@ -74,7 +75,9 @@ mod web {
                     let stylus_poll = stylus.clone();
                     let stylus_pointer_id = stylus.clone();
                     let stylus_proximity = stylus.clone();
+                    let stylus_contact = stylus.clone();
                     let stylus_device_kind = stylus.clone();
+                    let stylus_transitions = stylus.clone();
                     let stylus_end = stylus.clone();
                     let stylus_barrel = stylus.clone();
                     let stylus_secondary_barrel = stylus.clone();
@@ -108,8 +111,12 @@ mod web {
                         pen_in_proximity: Some(Box::new(move || {
                             stylus_proximity.pen_in_proximity()
                         })),
+                        pen_in_contact: Some(Box::new(move || stylus_contact.pen_in_contact())),
                         pointer_device_kind: Some(Box::new(move || {
                             stylus_device_kind.pointer_device_kind()
+                        })),
+                        touch_transitions: Some(Box::new(move || {
+                            stylus_transitions.drain_touch_transitions()
                         })),
                         pen_end: Some(Box::new(move || stylus_end.pen_end())),
                         barrel_down: Some(Box::new(move || stylus_barrel.barrel_down())),

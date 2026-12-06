@@ -17,8 +17,12 @@ use papercraft_tablet::Sample;
 use papercraft_tablet::android_ime::AndroidTextEditEvent;
 use papercraft_tablet::android_motion::{
     AndroidFileEvent, AndroidInsets, AndroidPointerKind, AndroidStylusPointEvent,
+    AndroidTouchClass, AndroidTouchPhase, AndroidTouchTransition,
 };
-use papercraft_ui_egui::stylus::{PenSample, PlatformStylusPointEvent, PointerDeviceKind};
+use papercraft_ui_egui::stylus::{
+    PenSample, PlatformStylusPointEvent, PlatformTouchClass, PlatformTouchTransition,
+    PlatformTouchTransitionKind, PointerDeviceKind,
+};
 use papercraft_ui_egui::{
     AsyncFileEvent, FileDialogKind, PickedOpenFile, PlatformTextEditEvent, SafeAreaInsets,
 };
@@ -188,6 +192,27 @@ pub fn map_stylus_point_event(ev: AndroidStylusPointEvent) -> PlatformStylusPoin
 }
 
 #[must_use]
+pub fn map_touch_transition(tr: AndroidTouchTransition) -> PlatformTouchTransition {
+    PlatformTouchTransition {
+        pointer_id: tr.pointer_id,
+        kind: match tr.phase {
+            AndroidTouchPhase::Start => PlatformTouchTransitionKind::Start,
+            AndroidTouchPhase::End => PlatformTouchTransitionKind::End,
+            AndroidTouchPhase::Cancel => PlatformTouchTransitionKind::Cancel,
+        },
+        class: match tr.class {
+            AndroidTouchClass::Pen => PlatformTouchClass::Pen,
+            AndroidTouchClass::NonPen => PlatformTouchClass::NonPen,
+            AndroidTouchClass::HoverPhantom => PlatformTouchClass::HoverPhantom,
+        },
+        pos_px: match (tr.x_px, tr.y_px) {
+            (Some(x), Some(y)) => Some([x, y]),
+            _ => None,
+        },
+    }
+}
+
+#[must_use]
 pub fn map_text_edit_event(ev: AndroidTextEditEvent) -> PlatformTextEditEvent {
     match ev {
         AndroidTextEditEvent::InsertText(text) => PlatformTextEditEvent::InsertText(text),
@@ -232,7 +257,7 @@ mod android_entry {
     use super::{
         android_storage_dir, append_diagnostic_log, is_compact_phone_dp, is_safe_external_url,
         map_android_insets, map_file_event, map_pointer_kind, map_stylus_point_event,
-        map_tablet_sample, map_text_edit_event, mime_type_for_save_kind,
+        map_tablet_sample, map_text_edit_event, map_touch_transition, mime_type_for_save_kind,
         mime_types_for_dialog_kind, sanitize_android_filename,
     };
 
@@ -262,8 +287,15 @@ mod android_entry {
             })),
             pen_pointer_id: Some(Box::new(papercraft_tablet::android::pen_pointer_id)),
             pen_in_proximity: Some(Box::new(papercraft_tablet::android::pen_in_proximity)),
+            pen_in_contact: Some(Box::new(papercraft_tablet::android::pen_in_contact)),
             pointer_device_kind: Some(Box::new(|| {
                 map_pointer_kind(papercraft_tablet::android::pointer_device_kind())
+            })),
+            touch_transitions: Some(Box::new(|| {
+                papercraft_tablet::android::drain_touch_transitions()
+                    .into_iter()
+                    .map(map_touch_transition)
+                    .collect()
             })),
             pen_end: Some(Box::new(papercraft_tablet::android::pen_end)),
             barrel_down: Some(Box::new(papercraft_tablet::android::is_barrel_button_down)),
@@ -561,5 +593,54 @@ mod tests {
         assert!(!is_compact_phone_dp(600));
         assert!(!is_compact_phone_dp(768));
         assert!(!is_compact_phone_dp(1200));
+    }
+
+    #[test]
+    fn touch_transition_conversion_preserves_every_class_and_phase() {
+        assert_eq!(
+            map_touch_transition(AndroidTouchTransition {
+                pointer_id: 7,
+                phase: AndroidTouchPhase::Start,
+                class: AndroidTouchClass::Pen,
+                x_px: Some(120.5),
+                y_px: Some(240.25),
+            }),
+            PlatformTouchTransition {
+                pointer_id: 7,
+                kind: PlatformTouchTransitionKind::Start,
+                class: PlatformTouchClass::Pen,
+                pos_px: Some([120.5, 240.25]),
+            }
+        );
+        assert_eq!(
+            map_touch_transition(AndroidTouchTransition {
+                pointer_id: 8,
+                phase: AndroidTouchPhase::End,
+                class: AndroidTouchClass::NonPen,
+                x_px: None,
+                y_px: Some(10.0),
+            }),
+            PlatformTouchTransition {
+                pointer_id: 8,
+                kind: PlatformTouchTransitionKind::End,
+                class: PlatformTouchClass::NonPen,
+                pos_px: None,
+            }
+        );
+        assert_eq!(
+            map_touch_transition(AndroidTouchTransition {
+                pointer_id: 9,
+                phase: AndroidTouchPhase::Cancel,
+                class: AndroidTouchClass::HoverPhantom,
+                x_px: Some(50.0),
+                y_px: Some(60.0),
+            }),
+            PlatformTouchTransition {
+                pointer_id: 9,
+                kind: PlatformTouchTransitionKind::Cancel,
+                class: PlatformTouchClass::HoverPhantom,
+                pos_px: Some([50.0, 60.0]),
+            }
+        );
     }
 }

@@ -5086,11 +5086,11 @@ fn draw_undo_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         .on_hover_text(if read_only {
             "Undo is disabled in Read-Only mode"
         } else {
-            "Undo last edit (Ctrl+Z)"
+            "Undo last edit (Ctrl+Z or two-finger tap)"
         })
         .clicked()
     {
-        let _ = app.session.execute("edit.undo", &json!({}));
+        let _ = app.execute_history_step(false);
     }
 }
 
@@ -5101,11 +5101,11 @@ fn draw_redo_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         .on_hover_text(if read_only {
             "Redo is disabled in Read-Only mode"
         } else {
-            "Redo undone edit (Ctrl+Y or Ctrl+Shift+Z)"
+            "Redo undone edit (Ctrl+Y, Ctrl+Shift+Z, or three-finger tap)"
         })
         .clicked()
     {
-        let _ = app.session.execute("edit.redo", &json!({}));
+        let _ = app.execute_history_step(true);
     }
 }
 

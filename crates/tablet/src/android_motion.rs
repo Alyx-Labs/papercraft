@@ -21,6 +21,13 @@ pub const ACTION_POINTER_UP: i32 = 6;
 pub const ACTION_HOVER_MOVE: i32 = 7;
 pub const ACTION_HOVER_ENTER: i32 = 9;
 pub const ACTION_HOVER_EXIT: i32 = 10;
+pub const ACTION_BUTTON_PRESS: i32 = 11;
+pub const ACTION_BUTTON_RELEASE: i32 = 12;
+
+pub const MOTION_FLAG_CANCELED: i32 = 0x20;
+pub const POST_LIFT_PROXIMITY_GRACE_MS: i64 = 150;
+pub const STALE_HOVER_PROXIMITY_MS: i64 = 500;
+pub const HOVER_PHANTOM_MAX_PRESSURE: f32 = 0.005;
 
 pub const BUTTON_STYLUS_PRIMARY: i32 = 32;
 pub const BUTTON_STYLUS_SECONDARY: i32 = 64;
@@ -52,6 +59,32 @@ pub enum AndroidPointerKind {
     Mouse,
     Pen,
     Touch,
+}
+
+/// Classification of an Android touch contact transition captured before `GameActivity` dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AndroidTouchClass {
+    Pen,
+    NonPen,
+    HoverPhantom,
+}
+
+/// Lifecycle phase of a captured Android touch contact transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AndroidTouchPhase {
+    Start,
+    End,
+    Cancel,
+}
+
+/// Ordered per-contact transition captured synchronously from `MainActivity.dispatchTouchEvent`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AndroidTouchTransition {
+    pub pointer_id: u64,
+    pub phase: AndroidTouchPhase,
+    pub class: AndroidTouchClass,
+    pub x_px: Option<f32>,
+    pub y_px: Option<f32>,
 }
 
 /// Safe-area insets (system bars, cutouts, and IME) in logical pixels (dp).
@@ -118,11 +151,34 @@ pub struct RawAndroidSample {
     pub pressure: f32,
     pub tilt_rad: f32,
     pub orientation_rad: f32,
+    pub distance: f32,
     pub pointer_id: i32,
     pub action: i32,
     pub tool_type: i32,
     pub button_state: i32,
+    pub flags: i32,
+    pub pointer_count: i32,
     pub event_time_ms: i64,
+}
+
+impl Default for RawAndroidSample {
+    fn default() -> Self {
+        Self {
+            x_px: 0.0,
+            y_px: 0.0,
+            pressure: 0.0,
+            tilt_rad: 0.0,
+            orientation_rad: 0.0,
+            distance: 0.0,
+            pointer_id: 0,
+            action: 0,
+            tool_type: 0,
+            button_state: 0,
+            flags: 0,
+            pointer_count: 1,
+            event_time_ms: 0,
+        }
+    }
 }
 
 /// Converts Android spherical `(AXIS_TILT, AXIS_ORIENTATION)` in radians into W3C `(tilt_x, tilt_y)` degrees.
@@ -189,13 +245,28 @@ pub fn parse_connected_devices_summary(summary: &str) -> Vec<ConnectedPenDevice>
     out
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PenProximityState {
+    #[default]
+    None,
+    Contact,
+    Hovering {
+        last_event_ms: i64,
+    },
+    PostLift {
+        lifted_at_ms: i64,
+    },
+}
+
 /// Pure-Rust stylus state accumulator shared by JNI callbacks and unit tests.
 #[derive(Debug, Default)]
 pub struct AndroidMotionState {
     samples: VecDeque<Sample>,
     point_events: VecDeque<AndroidStylusPointEvent>,
+    touch_transitions: VecDeque<AndroidTouchTransition>,
     pen_pointer_id: Option<u64>,
-    pen_in_proximity: bool,
+    phantom_pen_pointer_id: Option<u64>,
+    proximity: PenProximityState,
     pen_end_eraser: Option<bool>,
     barrel_down: bool,
     secondary_barrel_down: bool,
@@ -206,6 +277,13 @@ pub struct AndroidMotionState {
 }
 
 impl AndroidMotionState {
+    fn push_touch_transition(&mut self, ev: AndroidTouchTransition) {
+        if self.touch_transitions.len() >= MAX_SAMPLE_QUEUE {
+            self.touch_transitions.pop_front();
+        }
+        self.touch_transitions.push_back(ev);
+    }
+
     fn push_point_event(&mut self, ev: AndroidStylusPointEvent) {
         if matches!(ev, AndroidStylusPointEvent::HoverMove { .. })
             && matches!(
@@ -233,13 +311,277 @@ impl AndroidMotionState {
         });
     }
 
-    fn record_point_event(&mut self, raw: &RawAndroidSample, pointer_id: Option<u64>) {
+    fn clear_proximity_and_buttons(&mut self) {
+        self.proximity = PenProximityState::None;
+        self.pen_pointer_id = None;
+        self.phantom_pen_pointer_id = None;
+        self.barrel_down = false;
+        self.secondary_barrel_down = false;
+        if self.pointer_kind == AndroidPointerKind::Pen {
+            self.pointer_kind = AndroidPointerKind::Unknown;
+        }
+    }
+
+    fn maybe_expire_proximity(&mut self, event_time_ms: i64, multi_finger: bool) {
+        let should_expire = match self.proximity {
+            PenProximityState::None | PenProximityState::Contact => false,
+            PenProximityState::PostLift { lifted_at_ms } => {
+                multi_finger
+                    || event_time_ms < lifted_at_ms
+                    || event_time_ms.saturating_sub(lifted_at_ms) > POST_LIFT_PROXIMITY_GRACE_MS
+            }
+            PenProximityState::Hovering { last_event_ms } => {
+                event_time_ms < last_event_ms
+                    || event_time_ms.saturating_sub(last_event_ms) > STALE_HOVER_PROXIMITY_MS
+            }
+        };
+        if should_expire {
+            self.clear_proximity_and_buttons();
+        }
+    }
+
+    /// Expires post-lift proximity when wall-clock time has passed `POST_LIFT_PROXIMITY_GRACE_MS`.
+    pub fn expire_post_lift_if_elapsed(&mut self, elapsed_ms: i64) {
+        if matches!(self.proximity, PenProximityState::PostLift { .. })
+            && !(0..=POST_LIFT_PROXIMITY_GRACE_MS).contains(&elapsed_ms)
+        {
+            self.clear_proximity_and_buttons();
+        }
+    }
+
+    /// Resets transient proximity, contact, and barrel button state (for pause or focus loss).
+    pub fn reset_input_state(&mut self) -> bool {
+        let was_active = self.pen_in_proximity()
+            || self.pen_pointer_id.is_some()
+            || self.phantom_pen_pointer_id.is_some()
+            || self.barrel_down
+            || self.secondary_barrel_down;
+        if self.pen_in_proximity() {
+            self.push_point_event(AndroidStylusPointEvent::HoverExit);
+        }
+        self.clear_proximity_and_buttons();
+        self.pointer_kind = AndroidPointerKind::Unknown;
+        was_active
+    }
+
+    fn handle_non_pen_sample(&mut self, raw: &RawAndroidSample, kind: AndroidPointerKind) {
+        self.maybe_expire_proximity(raw.event_time_ms, raw.pointer_count >= 2);
+        if !self.pen_in_proximity() && self.pen_pointer_id.is_none() {
+            self.pointer_kind = kind;
+        }
+        let Some(pid) = (raw.pointer_id >= 0).then_some(raw.pointer_id as u64) else {
+            return;
+        };
+        let phase = match raw.action {
+            ACTION_DOWN | ACTION_POINTER_DOWN => Some(AndroidTouchPhase::Start),
+            ACTION_UP | ACTION_POINTER_UP => Some(if (raw.flags & MOTION_FLAG_CANCELED) != 0 {
+                AndroidTouchPhase::Cancel
+            } else {
+                AndroidTouchPhase::End
+            }),
+            ACTION_CANCEL => Some(AndroidTouchPhase::Cancel),
+            _ => None,
+        };
+        if let Some(phase) = phase {
+            self.push_touch_transition(AndroidTouchTransition {
+                pointer_id: pid,
+                phase,
+                class: AndroidTouchClass::NonPen,
+                x_px: raw.x_px.is_finite().then_some(raw.x_px),
+                y_px: raw.y_px.is_finite().then_some(raw.y_px),
+            });
+        }
+    }
+
+    fn update_pen_buttons(&mut self, button_state: i32) -> bool {
+        let primary_down = (button_state & BUTTON_STYLUS_PRIMARY) != 0;
+        let secondary_down = (button_state & BUTTON_STYLUS_SECONDARY) != 0;
+        let changed =
+            primary_down != self.barrel_down || secondary_down != self.secondary_barrel_down;
+        if primary_down && !self.barrel_down {
+            self.barrel_press_count = self.barrel_press_count.saturating_add(1);
+        }
+        if secondary_down && !self.secondary_barrel_down {
+            self.secondary_barrel_press_count = self.secondary_barrel_press_count.saturating_add(1);
+        }
+        self.barrel_down = primary_down;
+        self.secondary_barrel_down = secondary_down;
+        changed
+    }
+
+    fn emit_pen_transition(
+        &mut self,
+        pointer_id: Option<u64>,
+        phase: AndroidTouchPhase,
+        class: AndroidTouchClass,
+        raw: &RawAndroidSample,
+    ) {
+        if let Some(pid) = pointer_id {
+            self.push_touch_transition(AndroidTouchTransition {
+                pointer_id: pid,
+                phase,
+                class,
+                x_px: raw.x_px.is_finite().then_some(raw.x_px),
+                y_px: raw.y_px.is_finite().then_some(raw.y_px),
+            });
+        }
+    }
+
+    fn handle_pen_down(
+        &mut self,
+        raw: &RawAndroidSample,
+        pointer_id: Option<u64>,
+        is_hover_phantom: bool,
+    ) -> bool {
+        if is_hover_phantom {
+            self.pen_pointer_id = None;
+            self.phantom_pen_pointer_id = pointer_id;
+            self.proximity = PenProximityState::Hovering {
+                last_event_ms: raw.event_time_ms,
+            };
+            self.emit_pen_transition(
+                pointer_id,
+                AndroidTouchPhase::Start,
+                AndroidTouchClass::HoverPhantom,
+                raw,
+            );
+            return true;
+        }
+        self.phantom_pen_pointer_id = None;
+        self.pen_pointer_id = pointer_id;
+        self.proximity = PenProximityState::Contact;
+        self.emit_pen_transition(
+            pointer_id,
+            AndroidTouchPhase::Start,
+            AndroidTouchClass::Pen,
+            raw,
+        );
+        false
+    }
+
+    fn handle_pen_up(&mut self, raw: &RawAndroidSample, pointer_id: Option<u64>) {
+        let phase = if raw.action == ACTION_POINTER_UP && (raw.flags & MOTION_FLAG_CANCELED) != 0 {
+            AndroidTouchPhase::Cancel
+        } else {
+            AndroidTouchPhase::End
+        };
+        if self.phantom_pen_pointer_id.is_some() && self.phantom_pen_pointer_id == pointer_id {
+            self.phantom_pen_pointer_id = None;
+            self.proximity = PenProximityState::Hovering {
+                last_event_ms: raw.event_time_ms,
+            };
+            self.emit_pen_transition(pointer_id, phase, AndroidTouchClass::HoverPhantom, raw);
+            return;
+        }
+        if self.pen_pointer_id == pointer_id || pointer_id.is_none() {
+            self.pen_pointer_id = None;
+        }
+        if self.pen_pointer_id.is_none() {
+            self.proximity = PenProximityState::PostLift {
+                lifted_at_ms: raw.event_time_ms,
+            };
+        }
+        self.emit_pen_transition(pointer_id, phase, AndroidTouchClass::Pen, raw);
+    }
+
+    fn handle_pen_move(
+        &mut self,
+        raw: &RawAndroidSample,
+        pointer_id: Option<u64>,
+        is_hover_phantom: bool,
+    ) -> bool {
+        if self.phantom_pen_pointer_id.is_none() || self.phantom_pen_pointer_id != pointer_id {
+            return false;
+        }
+        if is_hover_phantom {
+            self.proximity = PenProximityState::Hovering {
+                last_event_ms: raw.event_time_ms,
+            };
+            return true;
+        }
+        self.phantom_pen_pointer_id = None;
+        self.pen_pointer_id = pointer_id;
+        self.proximity = PenProximityState::Contact;
+        self.emit_pen_transition(
+            pointer_id,
+            AndroidTouchPhase::Start,
+            AndroidTouchClass::Pen,
+            raw,
+        );
+        false
+    }
+
+    fn apply_pen_action(&mut self, raw: &RawAndroidSample, pointer_id: Option<u64>) -> bool {
+        let is_hover_phantom = raw.distance.is_finite()
+            && raw.distance > 0.0
+            && (!raw.pressure.is_finite() || raw.pressure <= HOVER_PHANTOM_MAX_PRESSURE);
+
+        match raw.action {
+            ACTION_HOVER_EXIT => {
+                self.clear_proximity_and_buttons();
+                false
+            }
+            ACTION_CANCEL => {
+                let class = if pointer_id.is_some() && self.phantom_pen_pointer_id == pointer_id {
+                    AndroidTouchClass::HoverPhantom
+                } else {
+                    AndroidTouchClass::Pen
+                };
+                self.emit_pen_transition(pointer_id, AndroidTouchPhase::Cancel, class, raw);
+                self.clear_proximity_and_buttons();
+                false
+            }
+            ACTION_HOVER_ENTER | ACTION_HOVER_MOVE => {
+                self.pen_pointer_id = None;
+                self.phantom_pen_pointer_id = None;
+                self.proximity = PenProximityState::Hovering {
+                    last_event_ms: raw.event_time_ms,
+                };
+                false
+            }
+            ACTION_BUTTON_PRESS | ACTION_BUTTON_RELEASE => {
+                if self.pen_pointer_id.is_none() {
+                    self.proximity = PenProximityState::Hovering {
+                        last_event_ms: raw.event_time_ms,
+                    };
+                }
+                false
+            }
+            ACTION_DOWN | ACTION_POINTER_DOWN => {
+                self.handle_pen_down(raw, pointer_id, is_hover_phantom)
+            }
+            ACTION_UP | ACTION_POINTER_UP => {
+                self.handle_pen_up(raw, pointer_id);
+                false
+            }
+            ACTION_MOVE | ACTION_HISTORICAL_MOVE => {
+                self.handle_pen_move(raw, pointer_id, is_hover_phantom)
+            }
+            _ => false,
+        }
+    }
+
+    fn record_point_event(
+        &mut self,
+        raw: &RawAndroidSample,
+        pointer_id: Option<u64>,
+        emit_phantom_hover: bool,
+    ) {
         let clean_pressure = if raw.pressure.is_finite() {
             raw.pressure.clamp(0.0, 1.0)
         } else {
             0.0
         };
         let valid_xy = raw.x_px.is_finite() && raw.y_px.is_finite();
+        if emit_phantom_hover {
+            if valid_xy {
+                self.push_point_event(AndroidStylusPointEvent::HoverMove {
+                    x_px: raw.x_px,
+                    y_px: raw.y_px,
+                });
+            }
+            return;
+        }
         match raw.action {
             ACTION_HISTORICAL_MOVE => {
                 self.clear_trailing_hover_events();
@@ -289,68 +631,30 @@ impl AndroidMotionState {
             raw.action,
             ACTION_HOVER_MOVE | ACTION_HOVER_ENTER | ACTION_HOVER_EXIT
         );
+        let is_button_action = matches!(raw.action, ACTION_BUTTON_PRESS | ACTION_BUTTON_RELEASE);
 
         if !pen_tool {
-            // Preserve an active/hovering stylus stream so concurrent palms cannot steal its kind.
-            if !self.pen_in_proximity && self.pen_pointer_id.is_none() {
-                self.pointer_kind = kind;
-            }
+            self.handle_non_pen_sample(&raw, kind);
             return false;
         }
 
         self.pointer_kind = AndroidPointerKind::Pen;
         let pointer_id = (raw.pointer_id >= 0).then_some(raw.pointer_id as u64);
         let eraser = raw.tool_type == TOOL_TYPE_ERASER;
-        let primary_down = (raw.button_state & BUTTON_STYLUS_PRIMARY) != 0;
-        let secondary_down = (raw.button_state & BUTTON_STYLUS_SECONDARY) != 0;
-        let prev_barrel = self.barrel_down;
-        let prev_secondary = self.secondary_barrel_down;
-
-        if primary_down && !self.barrel_down {
-            self.barrel_press_count = self.barrel_press_count.saturating_add(1);
-        }
-        if secondary_down && !self.secondary_barrel_down {
-            self.secondary_barrel_press_count = self.secondary_barrel_press_count.saturating_add(1);
-        }
-
-        self.barrel_down = primary_down;
-        self.secondary_barrel_down = secondary_down;
+        let buttons_changed = self.update_pen_buttons(raw.button_state);
         self.pen_end_eraser = Some(eraser);
 
-        if raw.action == ACTION_HOVER_EXIT || raw.action == ACTION_CANCEL {
-            self.pen_in_proximity = false;
-            self.pen_pointer_id = None;
-            self.pointer_kind = AndroidPointerKind::Unknown;
-            self.barrel_down = false;
-            self.secondary_barrel_down = false;
-        } else {
-            self.pen_in_proximity = true;
-            match raw.action {
-                // Hover proves digitizer proximity, never glass contact. In particular, do not let
-                // a same-ID finger inherited from the windowing backend become a stylus contact.
-                ACTION_HOVER_ENTER | ACTION_HOVER_MOVE => self.pen_pointer_id = None,
-                ACTION_DOWN | ACTION_POINTER_DOWN => self.pen_pointer_id = pointer_id,
-                ACTION_UP | ACTION_POINTER_UP => {
-                    // Keep proximity after lift; the following hover stream still owns the reticle.
-                    self.pen_pointer_id = None;
-                }
-                ACTION_MOVE | ACTION_HISTORICAL_MOVE
-                    if self.pen_pointer_id.is_none()
-                        && raw.pressure.is_finite()
-                        && raw.pressure > 0.0 =>
-                {
-                    // Recover if the original DOWN was missed, but never acquire contact from a
-                    // zero-pressure stylus included in a finger-driven ACTION_MOVE batch.
-                    self.pen_pointer_id = pointer_id;
-                }
-                _ => {}
-            }
-        }
+        let emit_phantom_hover = self.apply_pen_action(&raw, pointer_id);
+        let in_contact = self.pen_pointer_id.is_some();
 
-        // Only actual contact may contribute sub-frame drawing points. Hover remains a separate
-        // pointer-only stream and cannot inject historical touches or move commits.
-        let contact_pointer_id = if is_hover { None } else { self.pen_pointer_id };
-        self.record_point_event(&raw, contact_pointer_id);
+        // Only actual contact may contribute sub-frame drawing points. Hover and button actions
+        // remain a separate pointer-only stream and cannot inject historical touches or move commits.
+        let contact_pointer_id = if is_hover || is_button_action {
+            None
+        } else {
+            self.pen_pointer_id
+        };
+        self.record_point_event(&raw, contact_pointer_id, emit_phantom_hover);
 
         let (tilt_x, tilt_y) = tilt_orientation_to_xy_deg(raw.tilt_rad, raw.orientation_rad);
         let sample = Sample {
@@ -362,13 +666,17 @@ impl AndroidMotionState {
                 .y_px
                 .is_finite()
                 .then_some(raw.y_px.round().clamp(i32::MIN as f32, i32::MAX as f32) as i32),
-            pressure: if is_hover { 0.0 } else { raw.pressure },
+            pressure: if is_hover || is_button_action || !in_contact {
+                0.0
+            } else {
+                raw.pressure
+            },
             tilt_x,
             tilt_y,
             rotation: 0.0,
             eraser,
-            barrel: primary_down,
-            barrel_secondary: secondary_down,
+            barrel: self.barrel_down,
+            barrel_secondary: self.secondary_barrel_down,
             time_ms: (raw.event_time_ms >= 0).then_some(raw.event_time_ms as f64),
         }
         .sanitized();
@@ -378,7 +686,7 @@ impl AndroidMotionState {
         }
         self.samples.push_back(sample);
 
-        is_hover || self.barrel_down != prev_barrel || self.secondary_barrel_down != prev_secondary
+        is_hover || emit_phantom_hover || buttons_changed
     }
 
     pub fn drain_samples(&mut self) -> Vec<Sample> {
@@ -389,6 +697,10 @@ impl AndroidMotionState {
         self.point_events.drain(..).collect()
     }
 
+    pub fn drain_touch_transitions(&mut self) -> Vec<AndroidTouchTransition> {
+        self.touch_transitions.drain(..).collect()
+    }
+
     #[must_use]
     pub fn pen_pointer_id(&self) -> Option<u64> {
         self.pen_pointer_id
@@ -396,7 +708,12 @@ impl AndroidMotionState {
 
     #[must_use]
     pub fn pen_in_proximity(&self) -> bool {
-        self.pen_in_proximity
+        self.proximity != PenProximityState::None
+    }
+
+    #[must_use]
+    pub fn pen_in_contact(&self) -> bool {
+        self.pen_pointer_id.is_some()
     }
 
     #[must_use]
@@ -481,6 +798,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 100,
+            ..RawAndroidSample::default()
         });
         assert!(state.pen_in_proximity());
         assert_eq!(state.pen_pointer_id(), None);
@@ -499,12 +817,13 @@ mod tests {
             tool_type: TOOL_TYPE_FINGER,
             button_state: 0,
             event_time_ms: 105,
+            ..RawAndroidSample::default()
         });
         assert!(state.pen_in_proximity());
         assert_eq!(state.pen_pointer_id(), None);
         assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Pen);
 
-        // Eraser end with barrel buttons triggers rising-edge press counts.
+        // Eraser end touching down with barrel buttons triggers rising-edge press counts.
         state.push_raw_sample(RawAndroidSample {
             x_px: 130.0,
             y_px: 250.0,
@@ -512,10 +831,12 @@ mod tests {
             tilt_rad: 0.0,
             orientation_rad: 0.0,
             pointer_id: 7,
-            action: ACTION_MOVE,
+            action: ACTION_POINTER_DOWN,
             tool_type: TOOL_TYPE_ERASER,
             button_state: BUTTON_STYLUS_PRIMARY | BUTTON_STYLUS_SECONDARY,
+            pointer_count: 2,
             event_time_ms: 112,
+            ..RawAndroidSample::default()
         });
         assert_eq!(state.pen_end(), Some(true));
         assert!(state.barrel_down());
@@ -536,6 +857,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 120,
+            ..RawAndroidSample::default()
         });
         assert!(!state.pen_in_proximity());
         assert_eq!(state.pen_pointer_id(), None);
@@ -562,6 +884,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 100,
+            ..RawAndroidSample::default()
         };
 
         state.push_raw_sample(raw(ACTION_HOVER_ENTER, 0.0));
@@ -621,6 +944,7 @@ mod tests {
                 tool_type: TOOL_TYPE_STYLUS,
                 button_state: 0,
                 event_time_ms: i as i64,
+                ..RawAndroidSample::default()
             });
         }
         assert_eq!(state.drain_samples().len(), MAX_SAMPLE_QUEUE);
@@ -648,6 +972,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 10,
+            ..RawAndroidSample::default()
         }));
         assert!(state.push_raw_sample(RawAndroidSample {
             x_px: 120.0,
@@ -660,6 +985,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 14,
+            ..RawAndroidSample::default()
         }));
         assert_eq!(
             state.drain_point_events(),
@@ -681,6 +1007,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 18,
+            ..RawAndroidSample::default()
         }));
         assert!(!state.push_raw_sample(RawAndroidSample {
             x_px: 150.0,
@@ -693,6 +1020,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 20,
+            ..RawAndroidSample::default()
         }));
 
         // Historical sub-frame moves followed by the final ACTION_MOVE emit ordered geometry.
@@ -707,6 +1035,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 22,
+            ..RawAndroidSample::default()
         }));
         assert!(!state.push_raw_sample(RawAndroidSample {
             x_px: 160.0,
@@ -719,6 +1048,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 24,
+            ..RawAndroidSample::default()
         }));
         assert_eq!(
             state.drain_point_events(),
@@ -746,6 +1076,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 28,
+            ..RawAndroidSample::default()
         }));
         assert!(state.push_raw_sample(RawAndroidSample {
             x_px: f32::NAN,
@@ -758,6 +1089,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 30,
+            ..RawAndroidSample::default()
         }));
         assert!(state.push_raw_sample(RawAndroidSample {
             x_px: 170.0,
@@ -770,6 +1102,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 32,
+            ..RawAndroidSample::default()
         }));
         assert!(state.push_raw_sample(RawAndroidSample {
             x_px: 170.0,
@@ -782,6 +1115,7 @@ mod tests {
             tool_type: TOOL_TYPE_STYLUS,
             button_state: 0,
             event_time_ms: 36,
+            ..RawAndroidSample::default()
         }));
         assert_eq!(
             state.drain_point_events(),
@@ -798,6 +1132,16 @@ mod tests {
     #[test]
     fn point_events_queue_stays_bounded() {
         let mut state = AndroidMotionState::default();
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 0.0,
+            y_px: 10.0,
+            pressure: 0.5,
+            pointer_id: 3,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 0,
+            ..RawAndroidSample::default()
+        });
         for i in 0..(MAX_SAMPLE_QUEUE + 40) {
             state.push_raw_sample(RawAndroidSample {
                 x_px: i as f32,
@@ -809,7 +1153,8 @@ mod tests {
                 action: ACTION_HISTORICAL_MOVE,
                 tool_type: TOOL_TYPE_STYLUS,
                 button_state: 0,
-                event_time_ms: i as i64,
+                event_time_ms: (i + 1) as i64,
+                ..RawAndroidSample::default()
             });
         }
         assert_eq!(state.drain_point_events().len(), MAX_SAMPLE_QUEUE);
@@ -854,6 +1199,285 @@ mod tests {
                     bytes: b"PCFT".to_vec(),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn post_lift_and_stale_hover_proximity_expire_cleanly() {
+        let mut state = AndroidMotionState::default();
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 100.0,
+            pressure: 0.5,
+            pointer_id: 0,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 1000,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_proximity());
+        assert!(state.pen_in_contact());
+
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 100.0,
+            pressure: 0.0,
+            pointer_id: 0,
+            action: ACTION_UP,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 1010,
+            ..RawAndroidSample::default()
+        });
+        assert!(!state.pen_in_contact());
+        assert!(state.pen_in_proximity());
+
+        // Single finger within POST_LIFT_PROXIMITY_GRACE_MS keeps brief post-lift proximity.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 200.0,
+            y_px: 200.0,
+            pointer_id: 0,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_FINGER,
+            pointer_count: 1,
+            event_time_ms: 1050,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_proximity());
+
+        // Second finger arriving (multi-finger zoom) expires post-lift proximity immediately.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 300.0,
+            y_px: 200.0,
+            pointer_id: 1,
+            action: ACTION_POINTER_DOWN,
+            tool_type: TOOL_TYPE_FINGER,
+            pointer_count: 2,
+            event_time_ms: 1060,
+            ..RawAndroidSample::default()
+        });
+        assert!(!state.pen_in_proximity());
+        assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Touch);
+
+        // Post-lift also expires on wall-clock / timestamp timeout.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 100.0,
+            pressure: 0.4,
+            pointer_id: 0,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 2000,
+            ..RawAndroidSample::default()
+        });
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 100.0,
+            pressure: 0.0,
+            pointer_id: 0,
+            action: ACTION_UP,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 2010,
+            ..RawAndroidSample::default()
+        });
+        state.expire_post_lift_if_elapsed(POST_LIFT_PROXIMITY_GRACE_MS + 1);
+        assert!(!state.pen_in_proximity());
+        assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Unknown);
+
+        // Stale hover expires after STALE_HOVER_PROXIMITY_MS when finger touches.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 120.0,
+            y_px: 120.0,
+            distance: 5.0,
+            pointer_id: 0,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 3000,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_proximity());
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 400.0,
+            y_px: 400.0,
+            pointer_id: 0,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_FINGER,
+            pointer_count: 1,
+            event_time_ms: 3000 + STALE_HOVER_PROXIMITY_MS + 10,
+            ..RawAndroidSample::default()
+        });
+        assert!(!state.pen_in_proximity());
+        assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Touch);
+    }
+
+    #[test]
+    fn hover_phantom_down_stays_hover_until_real_contact_and_zero_pressure_on_glass_draws() {
+        let mut state = AndroidMotionState::default();
+
+        // Phantom ACTION_DOWN while hovering above glass (`distance > 0`, `pressure <= 0.005`)
+        // must NOT claim pen_pointer_id or emit non-zero pressure, and emits HoverPhantom + HoverMove.
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 150.0,
+            y_px: 260.0,
+            pressure: 0.002,
+            distance: 3.5,
+            pointer_id: 4,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 100,
+            ..RawAndroidSample::default()
+        }));
+        assert!(!state.pen_in_contact());
+        assert_eq!(state.pen_pointer_id(), None);
+        assert!(state.pen_in_proximity());
+        assert_eq!(
+            state.drain_touch_transitions(),
+            vec![AndroidTouchTransition {
+                pointer_id: 4,
+                phase: AndroidTouchPhase::Start,
+                class: AndroidTouchClass::HoverPhantom,
+                x_px: Some(150.0),
+                y_px: Some(260.0),
+            }]
+        );
+        assert_eq!(
+            state.drain_point_events(),
+            vec![AndroidStylusPointEvent::HoverMove {
+                x_px: 150.0,
+                y_px: 260.0,
+            }]
+        );
+
+        // Once distance drops to 0.0 / pressure rises above threshold, it seamlessly promotes to contact.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 155.0,
+            y_px: 265.0,
+            pressure: 0.15,
+            distance: 0.0,
+            pointer_id: 4,
+            action: ACTION_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 108,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_contact());
+        assert_eq!(state.pen_pointer_id(), Some(4));
+        assert_eq!(
+            state.drain_touch_transitions(),
+            vec![AndroidTouchTransition {
+                pointer_id: 4,
+                phase: AndroidTouchPhase::Start,
+                class: AndroidTouchClass::Pen,
+                x_px: Some(155.0),
+                y_px: Some(265.0),
+            }]
+        );
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 155.0,
+            y_px: 265.0,
+            pressure: 0.0,
+            distance: 0.0,
+            pointer_id: 4,
+            action: ACTION_UP,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 120,
+            ..RawAndroidSample::default()
+        });
+        let _ = state.drain_touch_transitions();
+
+        // Zero-pressure pen WITHOUT hover distance (`distance == 0.0`) still acquires contact on DOWN.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 180.0,
+            y_px: 280.0,
+            pressure: 0.0,
+            distance: 0.0,
+            pointer_id: 4,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 140,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_contact());
+        assert_eq!(state.pen_pointer_id(), Some(4));
+        assert_eq!(
+            state.drain_touch_transitions(),
+            vec![AndroidTouchTransition {
+                pointer_id: 4,
+                phase: AndroidTouchPhase::Start,
+                class: AndroidTouchClass::Pen,
+                x_px: Some(180.0),
+                y_px: Some(280.0),
+            }]
+        );
+    }
+
+    #[test]
+    fn mixed_batch_residual_move_button_actions_cancel_flag_and_reset_work_safely() {
+        let mut state = AndroidMotionState::default();
+
+        // Residual pressure on ACTION_MOVE without ACTION_DOWN must NEVER acquire contact.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 100.0,
+            pressure: 0.08,
+            pointer_id: 9,
+            action: ACTION_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 10,
+            ..RawAndroidSample::default()
+        });
+        assert_eq!(state.pen_pointer_id(), None);
+        assert!(!state.pen_in_contact());
+        let samples = state.drain_samples();
+        assert_eq!(samples[0].pressure, 0.0);
+
+        // Hovering button press/release updates barrel state without acquiring contact or pressure.
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 105.0,
+            y_px: 105.0,
+            pressure: 0.25,
+            distance: 4.0,
+            pointer_id: 9,
+            action: ACTION_BUTTON_PRESS,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 20,
+            ..RawAndroidSample::default()
+        }));
+        assert!(!state.pen_in_contact());
+        assert!(state.pen_in_proximity());
+        assert!(state.barrel_down());
+        assert_eq!(state.drain_samples()[0].pressure, 0.0);
+
+        // Non-pen ACTION_POINTER_UP with MOTION_FLAG_CANCELED emits Cancel transition.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 300.0,
+            y_px: 300.0,
+            pointer_id: 2,
+            action: ACTION_POINTER_UP,
+            tool_type: TOOL_TYPE_FINGER,
+            flags: MOTION_FLAG_CANCELED,
+            event_time_ms: 30,
+            ..RawAndroidSample::default()
+        });
+        assert_eq!(
+            state.drain_touch_transitions(),
+            vec![AndroidTouchTransition {
+                pointer_id: 2,
+                phase: AndroidTouchPhase::Cancel,
+                class: AndroidTouchClass::NonPen,
+                x_px: Some(300.0),
+                y_px: Some(300.0),
+            }]
+        );
+
+        // reset_input_state clears proximity, buttons, and emits HoverExit.
+        assert!(state.reset_input_state());
+        assert!(!state.pen_in_proximity());
+        assert!(!state.barrel_down());
+        assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Unknown);
+        assert_eq!(
+            state.drain_point_events().last(),
+            Some(&AndroidStylusPointEvent::HoverExit)
         );
     }
 }
