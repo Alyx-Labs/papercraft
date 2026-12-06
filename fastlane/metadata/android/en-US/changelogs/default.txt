@@ -1,0 +1,1 @@
+- General stability improvements, handwriting performance refinements, and bug fixes.

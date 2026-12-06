@@ -111,18 +111,26 @@ fn run_android_check() -> Result<(), String> {
     )
 }
 
-fn run_android_apk() -> Result<(), String> {
+fn build_android_native_libs() -> Result<(), String> {
     let jni_dir = android_jnilibs_dir()?;
-    let gradle_dir = android_gradle_dir()?;
     let jni_arg = jni_dir.display().to_string();
-    println!("==> Building arm64-v8a native library into {jni_arg}");
-    let ndk_status = Command::new("cargo")
+    let abis_env = std::env::var("PAPERCRAFT_ANDROID_ABIS").unwrap_or_default();
+    let mut cmd = Command::new("cargo");
+    cmd.args(["ndk", "-P", "26"]);
+    let mut added_abi = false;
+    for raw_abi in abis_env.split(',') {
+        let abi = raw_abi.trim();
+        if !abi.is_empty() {
+            cmd.args(["-t", abi]);
+            added_abi = true;
+        }
+    }
+    if !added_abi {
+        cmd.args(["-t", "arm64-v8a"]);
+    }
+    println!("==> Building Android native library into {jni_arg}");
+    let ndk_status = cmd
         .args([
-            "ndk",
-            "-P",
-            "26",
-            "-t",
-            "arm64-v8a",
             "-o",
             &jni_arg,
             "build",
@@ -135,27 +143,41 @@ fn run_android_apk() -> Result<(), String> {
     if !ndk_status.success() {
         return Err(format!("`cargo ndk` exited with status {ndk_status}"));
     }
+    Ok(())
+}
 
+fn run_android_gradle(task: &str) -> Result<(), String> {
+    let gradle_dir = android_gradle_dir()?;
     let gradle_bin = if cfg!(windows) {
         "gradle.bat"
     } else {
         "gradle"
     };
     println!(
-        "==> Running `{gradle_bin} assembleRelease` in {}",
+        "==> Running `{gradle_bin} {task}` in {}",
         gradle_dir.display()
     );
     let gradle_status = Command::new(gradle_bin)
         .current_dir(&gradle_dir)
-        .args(["--no-daemon", "assembleRelease"])
+        .args(["--no-daemon", task])
         .status()
         .map_err(|err| format!("failed to start `{gradle_bin}`: {err}"))?;
     if !gradle_status.success() {
         return Err(format!(
-            "`{gradle_bin} assembleRelease` exited with status {gradle_status}"
+            "`{gradle_bin} {task}` exited with status {gradle_status}"
         ));
     }
     Ok(())
+}
+
+fn run_android_apk() -> Result<(), String> {
+    build_android_native_libs()?;
+    run_android_gradle("assembleRelease")
+}
+
+fn run_android_aab() -> Result<(), String> {
+    build_android_native_libs()?;
+    run_android_gradle("bundleRelease")
 }
 
 fn run_trunk(subcommand: &str, default_args: &[&str], extra_args: &[String]) -> Result<(), String> {
@@ -277,15 +299,22 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("android-aab") => match run_android_aab() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        },
         Some(other) => {
             eprintln!(
-                "unknown xtask command `{other}` (expected: layers, branding, ci, web, web-build, update-dev-server, android-check, or android-apk)"
+                "unknown xtask command `{other}` (expected: layers, branding, ci, web, web-build, update-dev-server, android-check, android-apk, or android-aab)"
             );
             ExitCode::FAILURE
         }
         None => {
             eprintln!(
-                "usage: cargo xtask <layers|branding|ci|web|web-build|update-dev-server|android-check|android-apk>"
+                "usage: cargo xtask <layers|branding|ci|web|web-build|update-dev-server|android-check|android-apk|android-aab>"
             );
             ExitCode::FAILURE
         }

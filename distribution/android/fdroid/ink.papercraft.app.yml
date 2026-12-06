@@ -1,0 +1,64 @@
+# F-Droid Metadata Recipe Template for PaperCraft (`ink.papercraft.app`)
+#
+# Submission steps:
+# 1. Publish a signed GitHub Release tag (e.g. v0.9.6) with a deterministic Rust toolchain
+#    (set repository variable ANDROID_RUST_TOOLCHAIN, e.g. 1.95.0, before tagging for reproducible builds).
+# 2. Extract your signing certificate SHA-256 fingerprint using:
+#      apksigner verify --print-certs papercraft-0.9.6-android-arm64-v8a.apk
+# 3. Fork https://gitlab.com/fdroid/fdroiddata and copy this file to:
+#      metadata/ink.papercraft.app.yml
+# 4. Replace every REPLACE_WITH_* placeholder below and verify locally with `fdroid build ink.papercraft.app`.
+# 5. Note for F-Droid reviewers regarding branding:
+#    Source code is MIT OR Apache-2.0. Brand assets under apps/papercraft/assets/branding/ are governed by
+#    LICENSE-brand.txt, which explicitly grants permission for unmodified official PaperCraft builds.
+#
+# Name, Summary, Description, icon.png, featureGraphic.png, screenshots, and changelogs
+# are automatically loaded from `fastlane/metadata/android/` in the repository.
+
+Categories:
+  - Writing
+  - Graphics
+License: MIT OR Apache-2.0
+AuthorName: Alyx Labs
+AuthorEmail: REPLACE_WITH_CONTACT_EMAIL
+WebSite: https://papercraft.ink
+SourceCode: https://github.com/Alyx-Labs/papercraft
+IssueTracker: https://github.com/Alyx-Labs/papercraft/issues
+Changelog: https://github.com/Alyx-Labs/papercraft/releases
+
+RepoType: git
+Repo: https://github.com/Alyx-Labs/papercraft.git
+
+Binaries: https://github.com/Alyx-Labs/papercraft/releases/download/v%v/papercraft-%v-android-arm64-v8a.apk
+AllowedAPKSigningKeys: REPLACE_WITH_64_CHAR_LOWERCASE_SHA256_CERT_FINGERPRINT
+
+Builds:
+  - versionName: 0.9.6
+    versionCode: 90699
+    commit: v0.9.6
+    subdir: apps/papercraft-android/android/app
+    gradle:
+      - yes
+    output: build/outputs/apk/release/app-release-unsigned.apk
+    ndk: 27.2.12479018
+    prebuild:
+      - export RUSTUP_HOME="$PWD/../../../../.rustup"
+      - export CARGO_HOME="$PWD/../../../../.cargo-fdroid"
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain REPLACE_WITH_PINNED_RUST_VERSION --profile minimal
+      - . "$CARGO_HOME/env"
+      - rustup target add aarch64-linux-android
+      - cargo install --locked cargo-ndk
+    build:
+      - export RUSTUP_HOME="$PWD/../../../../.rustup"
+      - export CARGO_HOME="$PWD/../../../../.cargo-fdroid"
+      - . "$CARGO_HOME/env"
+      - export ANDROID_NDK_HOME="$$NDK$$"
+      - export RUSTFLAGS="--remap-path-prefix=$(cd ../../../.. && pwd)=/build/papercraft --remap-path-prefix=$CARGO_HOME=/cargo"
+      - cargo ndk -P 26 -t arm64-v8a -o src/main/jniLibs build --release --package papercraft-android
+
+AutoUpdateMode: Version v%v
+UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
+UpdateCheckData: apps/papercraft-android/android/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
+
+CurrentVersion: 0.9.6
+CurrentVersionCode: 90699

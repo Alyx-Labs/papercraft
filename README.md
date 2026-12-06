@@ -452,6 +452,7 @@ Join the community on **[Discord](https://discord.com/invite/ChmSuyG5tB)** to as
 - [Self-hosted account and sync guide](docs/self-hosted-sync-server.md) — set up, run, and configure sync via the Server Tray App (`papercraft-server`) or headless CLI (`papercraft-server-cli`).
 - [Web & GitHub Pages deployment](docs/GITHUB_PAGES.md) — build and deploy the WebAssembly browser version.
 - [Installers & packaging architecture](docs/INSTALLERS_AND_PACKAGING.md) — options, OS folder layout, and auto-update design for future native installers.
+- [Android release & store distribution](distribution/android/README.md) — GitHub Releases, F-Droid, IzzyOnDroid, Obtainium, Google Play, and Galaxy Store setup.
 - [Iconography](docs/ICONOGRAPHY.md) — local icon assets, licensing, and update rules.
 - [Feature roadmap](docs/FEATURE_ROADMAP.md) — planned and implemented features checklist.
 - [Workspace instructions](AGENTS.md) — architecture layers, supported scope, and development rules.

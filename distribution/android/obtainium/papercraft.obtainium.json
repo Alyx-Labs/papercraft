@@ -1,0 +1,16 @@
+{
+  "apps": [
+    {
+      "id": "ink.papercraft.app",
+      "url": "https://github.com/Alyx-Labs/papercraft",
+      "author": "Alyx Labs",
+      "name": "PaperCraft",
+      "preferredApkIndex": 0,
+      "overrideSource": "GitHub",
+      "categories": [
+        "Notes"
+      ],
+      "additionalSettings": "{\"includePrereleases\":false,\"fallbackToOlderReleases\":true,\"filterReleaseTitlesByRegEx\":\"\",\"filterReleaseNotesByRegEx\":\"\",\"verifyLatestTag\":false,\"sortMethodChoice\":\"date\",\"useLatestAssetDateAsReleaseDate\":false,\"releaseTitleAsVersion\":false,\"trackOnly\":false,\"versionExtractionRegEx\":\"\",\"matchGroupToUse\":\"\",\"versionDetection\":true,\"releaseDateAsVersion\":false,\"useVersionCodeAsOSVersion\":false,\"apkFilterRegEx\":\"^papercraft-[0-9]+\\\\.[0-9]+\\\\.[0-9]+-android-arm64-v8a\\\\.apk$\",\"invertAPKFilter\":false,\"autoApkFilterByArch\":true,\"appName\":\"PaperCraft\",\"appAuthor\":\"Alyx Labs\",\"exemptFromBackgroundUpdates\":false,\"skipUpdateNotifications\":false,\"about\":\"Local-first handwriting notebook and PDF studio built in pure Rust.\",\"refreshBeforeDownload\":false}"
+    }
+  ]
+}

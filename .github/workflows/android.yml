@@ -46,14 +46,42 @@ jobs:
         with:
           gradle-version: 8.11.1
 
+      - name: Validate Android release script & store metadata
+        shell: bash
+        run: |
+          python3 -B .github/scripts/test_android_release.py -v
+          python3 -B .github/scripts/android_release.py validate-metadata
+
       - name: Check Android crate with Clippy
         run: |
           cargo ndk -P 26 -t arm64-v8a check --package papercraft-android --all-targets
           cargo ndk -P 26 -t arm64-v8a clippy --package papercraft-android --all-targets --no-deps -- -D warnings
 
       - name: Build arm64-v8a native library
+        shell: bash
+        env:
+          RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/build/papercraft --remap-path-prefix=${{ runner.temp }}=/tmp
         run: |
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTFLAGS="${RUSTFLAGS} --remap-path-prefix=${cargo_home}=/cargo"
           cargo ndk -P 26 -t arm64-v8a -o apps/papercraft-android/android/app/src/main/jniLibs build --release --package papercraft-android
+
+      - name: Verify 16 KB ELF page-size alignment (arm64-v8a)
+        shell: bash
+        run: |
+          set -euo pipefail
+          so_path="apps/papercraft-android/android/app/src/main/jniLibs/arm64-v8a/libpapercraft_android.so"
+          readelf_bin="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          load_lines="$("${readelf_bin}" -l "${so_path}" | grep -E '^[[:space:]]*LOAD' || true)"
+          echo "${load_lines}"
+          if [ -z "${load_lines}" ]; then
+            echo "No LOAD program headers found in ${so_path}" >&2
+            exit 1
+          fi
+          if echo "${load_lines}" | grep -qvE '0x4000[[:space:]]*$'; then
+            echo "Expected 16 KB (0x4000) alignment on all LOAD segments of ${so_path}" >&2
+            exit 1
+          fi
 
       - name: Decode optional release keystore
         if: ${{ github.event_name != 'pull_request' }}
@@ -73,9 +101,10 @@ jobs:
           PAPERCRAFT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           PAPERCRAFT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           PAPERCRAFT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PAPERCRAFT_ANDROID_ALLOW_DEBUG_SIGNING: "true"
         run: gradle --no-daemon assembleRelease
 
-      - name: Prepare APK artifact
+      - name: Prepare & verify APK artifact
         shell: bash
         run: |
           set -euo pipefail
@@ -89,6 +118,8 @@ jobs:
             ls -la "${apk_dir}" >&2 || true
             exit 1
           fi
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose "papercraft-android-arm64-v8a.apk"
+          python3 -B .github/scripts/android_release.py inspect-apk "papercraft-android-arm64-v8a.apk" --abi arm64-v8a --require-v2
           ls -lh "papercraft-android-arm64-v8a.apk"
 
       - uses: actions/upload-artifact@v4

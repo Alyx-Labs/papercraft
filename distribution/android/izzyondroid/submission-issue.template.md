@@ -1,0 +1,25 @@
+# IzzyOnDroid Inclusion Request Template
+
+Submit a new issue at: https://gitlab.com/IzzyOnDroid/repo/-/issues
+
+---
+
+## Application Details
+
+- **App Name:** PaperCraft
+- **Application ID:** `ink.papercraft.app`
+- **Source Repository:** https://github.com/Alyx-Labs/papercraft
+- **Release Feed / Binary URL:** https://github.com/Alyx-Labs/papercraft/releases/download/v%v/papercraft-%v-android-arm64-v8a.apk
+- **First Signed Release Tag:** `REPLACE_WITH_TAG` (e.g., `v0.9.6`)
+- **Signing Certificate SHA-256:** `REPLACE_WITH_64_CHAR_LOWERCASE_SHA256_CERT_FINGERPRINT`
+- **License:** `MIT OR Apache-2.0` (source code); official PaperCraft brand assets are permitted for unmodified official builds per `apps/papercraft/assets/branding/LICENSE-brand.txt`
+- **Categories:** Writing, Graphics
+
+## Pre-Submission Checklist
+
+- [ ] Signed release APK published on GitHub Releases (never overwritten/replaced after upload)
+- [ ] `fastlane/metadata/android/en-US/` committed and included in the tagged release (`title.txt`, `short_description.txt`, `full_description.txt`, `images/icon.png`, `images/featureGraphic.png`, and at least 2 screenshots)
+- [ ] No proprietary Google Play dependencies (`dependenciesInfo.includeInApk = false`, verified with `android_release.py inspect-apk`)
+- [ ] No trackers, ads, analytics, or non-free binary blobs
+- [ ] No in-app APK self-updater (updates are distributed cleanly via GitHub Releases / store repositories)
+- [ ] Reproducible build option documented in [`distribution/android/fdroid/ink.papercraft.app.yml`](https://github.com/Alyx-Labs/papercraft/blob/main/distribution/android/fdroid/ink.papercraft.app.yml)

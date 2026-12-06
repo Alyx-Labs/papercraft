@@ -39,3 +39,15 @@ apps/papercraft-android/android/build/
 apps/papercraft-android/android/app/build/
 apps/papercraft-android/android/local.properties
 apps/papercraft-android/android/app/src/main/jniLibs/
+
+# Android signing keys, store credentials & transient Fastlane outputs
+apps/papercraft-android/android/signing.properties
+*.keystore
+*.jks
+*.p12
+*.pepk
+distribution/android/**/service-account*.json
+distribution/android/**/*.pem
+distribution/android/**/*.key
+fastlane/report.xml
+fastlane/test_output/

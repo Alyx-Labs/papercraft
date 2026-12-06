@@ -1,0 +1,1 @@
+Local-first handwriting notebook and PDF studio built in pure Rust.

@@ -1,0 +1,54 @@
+default_platform(:android)
+
+platform :android do
+  desc "Upload a signed Android App Bundle (.aab) to Google Play Console"
+  lane :play_upload do |options|
+    aab_path = options[:aab] || ENV["ANDROID_AAB_PATH"] || "apps/papercraft-android/android/app/build/outputs/bundle/release/app-release.aab"
+    mapping_path = options[:mapping] || ENV["ANDROID_MAPPING_PATH"] || "apps/papercraft-android/android/app/build/outputs/mapping/release/mapping.txt"
+    track = options[:track] || ENV["GOOGLE_PLAY_TRACK"] || "internal"
+    release_status = options[:release_status] || ENV["GOOGLE_PLAY_RELEASE_STATUS"] || "draft"
+
+    upload_args = {
+      package_name: "ink.papercraft.app",
+      aab: aab_path,
+      track: track,
+      release_status: release_status,
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true
+    }
+    upload_args[:mapping] = mapping_path if File.exist?(mapping_path)
+    upload_to_play_store(**upload_args)
+  end
+
+  desc "Sync store descriptions, graphics, and changelogs from fastlane/metadata/android to Google Play"
+  lane :play_metadata do |options|
+    track = options[:track] || ENV["GOOGLE_PLAY_TRACK"] || "internal"
+    upload_to_play_store(
+      package_name: "ink.papercraft.app",
+      track: track,
+      metadata_path: "./fastlane/metadata/android",
+      skip_upload_apk: true,
+      skip_upload_aab: true
+    )
+  end
+
+  desc "Upload a signed release APK to Samsung Galaxy Store via the Content Publish API"
+  lane :galaxy_upload do |options|
+    service_account_id = options[:service_account_id] || ENV.fetch("GALAXY_STORE_SERVICE_ACCOUNT_ID")
+    service_account_key = options[:service_account_key] || ENV.fetch("GALAXY_STORE_SERVICE_ACCOUNT_KEY_PATH")
+    content_id = options[:content_id] || ENV.fetch("GALAXY_STORE_CONTENT_ID")
+    apk_path = options[:apk] || ENV.fetch("ANDROID_APK_PATH")
+
+    # PaperCraft is pure Rust and does not depend on Google Mobile Services (gms: "N").
+    # The binary upload updates the draft/binary entry in Seller Portal; submit for review
+    # in Seller Portal or enable submit handling in your Galaxy Store release configuration.
+    galaxy_store_upload_apk(
+      service_account_id: service_account_id,
+      service_account_key: service_account_key,
+      content_id: content_id,
+      apk_path: apk_path,
+      gms: "N"
+    )
+  end
+end

@@ -1,0 +1,17 @@
+{
+  "packageName": "ink.papercraft.app",
+  "defaultTrack": "internal",
+  "defaultReleaseStatus": "draft",
+  "inAppUpdatePriority": 0,
+  "releaseFiles": [
+    "apps/papercraft-android/android/app/build/outputs/bundle/release/app-release.aab"
+  ],
+  "mappingFile": "apps/papercraft-android/android/app/build/outputs/mapping/release/mapping.txt",
+  "debugSymbols": "apps/papercraft-android/android/app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip",
+  "whatsNewDirectory": "whatsnew",
+  "notes": [
+    "Google Play requires the first AAB upload to be completed manually in Play Console.",
+    "Configure Play App Signing before automating releases via ANDROID_PLAY_UPLOAD_KEYSTORE_BASE64 (or ANDROID_KEYSTORE_BASE64) and GOOGLE_PLAY_SERVICE_ACCOUNT_JSON.",
+    "Upload a 32-bit RGBA 512x512 icon.png and 1024x500 featureGraphic.png in Play Console or fastlane/metadata/android/en-US/images/."
+  ]
+}

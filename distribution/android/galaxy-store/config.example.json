@@ -1,0 +1,20 @@
+{
+  "contentId": "REPLACE_WITH_12_DIGIT_CONTENT_ID",
+  "packageName": "ink.papercraft.app",
+  "gms": "N",
+  "binaryFormat": "APK",
+  "apkFilter": "papercraft-*-android-arm64-v8a.apk",
+  "requiredSecrets": [
+    "GALAXY_STORE_SERVICE_ACCOUNT_ID",
+    "GALAXY_STORE_SERVICE_ACCOUNT_KEY"
+  ],
+  "requiredVariables": [
+    "GALAXY_STORE_CONTENT_ID",
+    "ENABLE_GALAXY_STORE_PUBLISH"
+  ],
+  "notes": [
+    "Register the app manually in Samsung Galaxy Store Seller Portal first to obtain the 12-digit Content ID.",
+    "Generate a Service Account under Seller Portal API settings and store its ID and PEM private key in GitHub Secrets.",
+    "Samsung Galaxy Store accepts signed release APKs directly using your Developer Release Keystore."
+  ]
+}

@@ -1,0 +1,6 @@
+# Copy to `apps/papercraft-android/android/signing.properties` (Git-ignored) for local signed release builds.
+# Environment variables (PAPERCRAFT_ANDROID_KEYSTORE_*) override values in this file when set.
+storeFile=../../../papercraft-release.keystore
+storePassword=REPLACE_WITH_KEYSTORE_PASSWORD
+keyAlias=papercraft
+keyPassword=REPLACE_WITH_KEY_PASSWORD

@@ -1,0 +1,2 @@
+# Copy to `fastlane/Pluginfile` if using Samsung Galaxy Store uploads locally.
+gem "fastlane-plugin-galaxy_store"

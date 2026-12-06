@@ -1,0 +1,2 @@
+- Initial Android distribution setup with reproducible build hardening, APK verification, and store metadata support.
+- Pressure, tilt, barrel-button, and unbuffered stylus input across native Android tablets and phones.
