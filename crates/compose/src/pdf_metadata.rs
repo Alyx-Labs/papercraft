@@ -939,25 +939,15 @@ fn assign_outline_ids_and_counts(
     visible
 }
 
-fn strip_pdf_ext(name: &str) -> &str {
-    let trimmed = name.trim();
-    if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".pdf") {
-        &trimmed[..trimmed.len() - 4]
-    } else {
-        trimmed
-    }
-}
-
 fn pdf_display_title_bytes(doc: &Document, pdf_idx: usize, pdf: &Pdf) -> Vec<u8> {
     if let Some(raw_title) = pdf.metadata().title.as_deref()
         && let Some(decoded) = decode_pdf_text_bytes(raw_title)
     {
         return encode_pdf_text_string(&decoded);
     }
-    let name = doc
-        .pdf_documents
-        .get(pdf_idx)
-        .map_or("Document", |src| strip_pdf_ext(&src.name));
+    let name = doc.pdf_documents.get(pdf_idx).map_or("Document", |src| {
+        papercraft_doc::strip_pdf_extension(&src.name)
+    });
     let clean = if name.trim().is_empty() {
         "Document"
     } else {

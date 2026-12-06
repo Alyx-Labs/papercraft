@@ -51,3 +51,26 @@ distribution/android/**/*.pem
 distribution/android/**/*.key
 fastlane/report.xml
 fastlane/test_output/
+
+# Local self-hosted server & portable runtime state
+/papercraft-server-data/
+/server-data/
+server_control_config.json
+/library/
+
+# Python bytecode caches
+__pycache__/
+*.pyc
+*.pyo
+
+# Extra Web & Android build/store transient outputs and secrets
+apps/papercraft-web/dist/
+*.apk
+*.aab
+*.pem
+*.key
+distribution/android/google-play/config.json
+distribution/android/galaxy-store/config.json
+fastlane/Gemfile
+fastlane/Gemfile.lock
+whatsnew/

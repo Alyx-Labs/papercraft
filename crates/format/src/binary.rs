@@ -11,7 +11,8 @@ use papercraft_doc::{
     NotebookCover, NotebookPage, PageImage, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind,
     PenSettings, Point, PressureCurve, QuantizedSample, ShapeKind, ShapeLineStyle, SmoothingConfig,
     StabilizerMode, StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan,
-    sanitize_folder_path, sanitize_notebook_id, sanitize_notebook_tags, sanitize_template_id,
+    sanitize_folder_path, sanitize_notebook_id, sanitize_notebook_tags, sanitize_notebook_title,
+    sanitize_template_id,
 };
 
 use crate::FormatError;
@@ -238,7 +239,11 @@ fn write_zigzag(out: &mut Vec<u8>, val: i64) {
 
 fn write_str(out: &mut Vec<u8>, s: &str) {
     let bytes = s.as_bytes();
-    let capped = &bytes[..bytes.len().min(MAX_STRING_BYTES)];
+    let mut end = bytes.len().min(MAX_STRING_BYTES);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let capped = &bytes[..end];
     write_varint(out, capped.len() as u64);
     out.extend_from_slice(capped);
 }
@@ -497,7 +502,12 @@ fn read_shape_item(r: &mut Reader<'_>) -> Result<GeometricShape, FormatError> {
     .sanitized())
 }
 
-fn write_page_image(out: &mut Vec<u8>, image: &PageImage) {
+fn write_page_image(out: &mut Vec<u8>, image: &PageImage) -> Result<(), FormatError> {
+    if image.png_bytes.len() > MAX_IMAGE_PNG_BYTES {
+        return Err(FormatError::PayloadTooLarge {
+            limit_bytes: MAX_IMAGE_PNG_BYTES,
+        });
+    }
     let clean = image.sanitized();
     write_f64(out, clean.x);
     write_f64(out, clean.y);
@@ -509,6 +519,7 @@ fn write_page_image(out: &mut Vec<u8>, image: &PageImage) {
     let byte_len = clean.png_bytes.len().min(MAX_IMAGE_PNG_BYTES);
     write_varint(out, byte_len as u64);
     out.extend_from_slice(&clean.png_bytes[..byte_len]);
+    Ok(())
 }
 
 fn read_page_image(r: &mut Reader<'_>) -> Result<Arc<PageImage>, FormatError> {
@@ -538,7 +549,11 @@ fn read_page_image(r: &mut Reader<'_>) -> Result<Arc<PageImage>, FormatError> {
     ))
 }
 
-fn write_page_extensions(out: &mut Vec<u8>, doc: &Document, pages: &ResolvedPagesRef<'_>) {
+fn write_page_extensions(
+    out: &mut Vec<u8>,
+    doc: &Document,
+    pages: &ResolvedPagesRef<'_>,
+) -> Result<(), FormatError> {
     let has_objects = pages
         .iter()
         .any(|p| !p.texts.is_empty() || !p.shapes.is_empty() || !p.images.is_empty());
@@ -564,7 +579,7 @@ fn write_page_extensions(out: &mut Vec<u8>, doc: &Document, pages: &ResolvedPage
             let image_count = page.images.len().min(MAX_PAGE_IMAGES);
             write_varint(out, image_count as u64);
             for image in page.images.iter().take(image_count) {
-                write_page_image(out, image);
+                write_page_image(out, image)?;
             }
         }
         if has_custom_text_widths {
@@ -590,10 +605,11 @@ fn write_page_extensions(out: &mut Vec<u8>, doc: &Document, pages: &ResolvedPage
     }
     write_pdf_backdrops_extension(out, &doc.pdf_documents, pages);
     write_library_meta_extension(out, doc);
-    write_page_extras_extension(out, &doc.image_templates, pages);
+    write_page_extras_extension(out, &doc.image_templates, pages)?;
     write_document_identity_extension(out, doc);
     write_element_z_order_extension(out, pages);
     write_element_groups_extension(out, pages);
+    Ok(())
 }
 
 fn write_z_order_entries<T>(out: &mut Vec<u8>, items: &[T], z_fn: impl Fn(&T) -> u64) {
@@ -630,22 +646,40 @@ fn read_z_order_entries<T: Clone>(
     Ok(())
 }
 
+struct CappedPageSlices<'a> {
+    strokes: &'a [Arc<InkStroke>],
+    texts: &'a [Arc<TextItem>],
+    shapes: &'a [Arc<GeometricShape>],
+    images: &'a [Arc<PageImage>],
+}
+
+fn capped_page_slices(page: &NotebookPage) -> CappedPageSlices<'_> {
+    CappedPageSlices {
+        strokes: &page.strokes[..page.strokes.len().min(MAX_STROKES_PER_PAGE)],
+        texts: &page.texts[..page.texts.len().min(MAX_PAGE_TEXT_ITEMS)],
+        shapes: &page.shapes[..page.shapes.len().min(MAX_PAGE_SHAPES)],
+        images: &page.images[..page.images.len().min(MAX_PAGE_IMAGES)],
+    }
+}
+
 fn write_element_z_order_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
     let has_z = pages.iter().any(|p| {
-        p.strokes.iter().any(|s| s.z_order > 0)
-            || p.texts.iter().any(|t| t.z_order > 0)
-            || p.shapes.iter().any(|s| s.z_order > 0)
-            || p.images.iter().any(|im| im.z_order > 0)
+        let s = capped_page_slices(p);
+        s.strokes.iter().any(|item| item.z_order > 0)
+            || s.texts.iter().any(|item| item.z_order > 0)
+            || s.shapes.iter().any(|item| item.z_order > 0)
+            || s.images.iter().any(|item| item.z_order > 0)
     });
     if !has_z {
         return;
     }
     out.push(EXT_TAG_ELEMENT_Z_ORDER);
     for page in pages.iter() {
-        write_z_order_entries(out, &page.strokes, |s| s.z_order);
-        write_z_order_entries(out, &page.texts, |t| t.z_order);
-        write_z_order_entries(out, &page.shapes, |s| s.z_order);
-        write_z_order_entries(out, &page.images, |im| im.z_order);
+        let s = capped_page_slices(page);
+        write_z_order_entries(out, s.strokes, |item| item.z_order);
+        write_z_order_entries(out, s.texts, |item| item.z_order);
+        write_z_order_entries(out, s.shapes, |item| item.z_order);
+        write_z_order_entries(out, s.images, |item| item.z_order);
     }
 }
 
@@ -672,20 +706,22 @@ fn read_element_z_order_extension(
 
 fn write_element_groups_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
     let has_groups = pages.iter().any(|p| {
-        p.strokes.iter().any(|s| s.group_id > 0)
-            || p.texts.iter().any(|t| t.group_id > 0)
-            || p.shapes.iter().any(|s| s.group_id > 0)
-            || p.images.iter().any(|im| im.group_id > 0)
+        let s = capped_page_slices(p);
+        s.strokes.iter().any(|item| item.group_id > 0)
+            || s.texts.iter().any(|item| item.group_id > 0)
+            || s.shapes.iter().any(|item| item.group_id > 0)
+            || s.images.iter().any(|item| item.group_id > 0)
     });
     if !has_groups {
         return;
     }
     out.push(EXT_TAG_ELEMENT_GROUPS);
     for page in pages.iter() {
-        write_z_order_entries(out, &page.strokes, |s| s.group_id);
-        write_z_order_entries(out, &page.texts, |t| t.group_id);
-        write_z_order_entries(out, &page.shapes, |s| s.group_id);
-        write_z_order_entries(out, &page.images, |im| im.group_id);
+        let s = capped_page_slices(page);
+        write_z_order_entries(out, s.strokes, |item| item.group_id);
+        write_z_order_entries(out, s.texts, |item| item.group_id);
+        write_z_order_entries(out, s.shapes, |item| item.group_id);
+        write_z_order_entries(out, s.images, |item| item.group_id);
     }
 }
 
@@ -786,7 +822,7 @@ fn write_page_extras_extension(
     out: &mut Vec<u8>,
     image_templates: &[EmbeddedImageTemplate],
     pages: &ResolvedPagesRef<'_>,
-) {
+) -> Result<(), FormatError> {
     let has_extras = !image_templates.is_empty()
         || pages.iter().any(|p| {
             p.bookmarked
@@ -795,15 +831,32 @@ fn write_page_extras_extension(
                 || p.custom_template_id.is_some()
         });
     if !has_extras {
-        return;
+        return Ok(());
     }
-    out.push(EXT_TAG_PAGE_EXTRAS_AND_TEMPLATES);
     let tpl_count = image_templates.len().min(MAX_DOCUMENT_IMAGE_TEMPLATES);
-    write_varint(out, tpl_count as u64);
+    let mut prepared_templates = Vec::with_capacity(tpl_count);
+    let mut total_bytes = 0usize;
     for tpl in image_templates.iter().take(tpl_count) {
+        if tpl.png_bytes.len() > MAX_CUSTOM_TEMPLATE_IMAGE_BYTES {
+            return Err(FormatError::PayloadTooLarge {
+                limit_bytes: MAX_CUSTOM_TEMPLATE_IMAGE_BYTES,
+            });
+        }
         let clean = tpl.sanitized();
-        write_str(out, &clean.name);
         let len = clean.png_bytes.len().min(MAX_CUSTOM_TEMPLATE_IMAGE_BYTES);
+        total_bytes = total_bytes
+            .checked_add(len)
+            .filter(|&tot| tot <= MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES)
+            .ok_or(FormatError::PayloadTooLarge {
+                limit_bytes: MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES,
+            })?;
+        prepared_templates.push((clean, len));
+    }
+
+    out.push(EXT_TAG_PAGE_EXTRAS_AND_TEMPLATES);
+    write_varint(out, tpl_count as u64);
+    for (clean, len) in prepared_templates {
+        write_str(out, &clean.name);
         write_varint(out, len as u64);
         out.extend_from_slice(&clean.png_bytes[..len]);
     }
@@ -827,6 +880,7 @@ fn write_page_extras_extension(
             write_str(out, &id);
         }
     }
+    Ok(())
 }
 
 fn read_page_extras_extension(
@@ -1139,13 +1193,13 @@ fn read_page_extensions(
 
 fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
     let any_shape_extras = pages.iter().any(|p| {
-        p.shapes.iter().any(|s| {
+        p.shapes.iter().take(MAX_PAGE_SHAPES).any(|s| {
             let s = s.sanitized();
             s.fill_color.is_some() || s.line_style != ShapeLineStyle::Solid || !s.points.is_empty()
         })
     });
     let any_rich_text = pages.iter().any(|p| {
-        p.texts.iter().any(|t| {
+        p.texts.iter().take(MAX_PAGE_TEXT_ITEMS).any(|t| {
             let t = t.sanitized();
             t.alignment != TextAlignment::Left || !t.spans.is_empty()
         })
@@ -1872,6 +1926,13 @@ const FAST_UNCOMPRESSED_THRESHOLD_BYTES: usize = 512 * 1024;
 
 fn encode_binary_v2_raw(doc: &Document) -> Result<Vec<u8>, FormatError> {
     let pages = ResolvedPagesRef::new(doc);
+    for page in pages.iter() {
+        if page.strokes.len() > MAX_STROKES_PER_PAGE {
+            return Err(FormatError::PayloadTooLarge {
+                limit_bytes: MAX_STROKES_PER_PAGE,
+            });
+        }
+    }
     let (palette, page_pen_indices) = collect_pen_palette(&pages)?;
 
     let mut raw = Vec::with_capacity(4096);
@@ -1902,7 +1963,7 @@ fn encode_binary_v2_raw(doc: &Document) -> Result<Vec<u8>, FormatError> {
             write_stroke_samples(&mut raw, &stroke.smoothed_points);
         }
     }
-    write_page_extensions(&mut raw, doc, &pages);
+    write_page_extensions(&mut raw, doc, &pages)?;
     Ok(raw)
 }
 
@@ -2064,7 +2125,7 @@ pub fn decode_binary_v2(bytes: &[u8]) -> Result<Document, FormatError> {
     let first = &pages[0];
     let mut doc = Document::new(first.width, first.height);
     doc.id = ext.id;
-    doc.title = title;
+    doc.title = sanitize_notebook_title(&title);
     doc.cover = cover;
     doc.folder_path = ext.folder_path;
     doc.favorite = ext.favorite;
@@ -2079,4 +2140,120 @@ pub fn decode_binary_v2(bytes: &[u8]) -> Result<Document, FormatError> {
     doc.current_page = current_page;
     doc.load_active_from_pages();
     Ok(doc)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_str_snaps_truncation_to_utf8_char_boundary() {
+        // 3-byte UTF-8 char '本' repeated 21_846 times = 65_538 bytes (> MAX_STRING_BYTES = 65_535).
+        // Notice 65_535 IS divisible by 3! So add a 1-byte 'a' prefix so byte 65_535 falls INSIDE '本'.
+        let mut long = String::from("a");
+        long.push_str(&"本".repeat(21_846));
+        assert!(long.len() > MAX_STRING_BYTES);
+        assert!(!long.is_char_boundary(MAX_STRING_BYTES));
+
+        let mut doc = Document::default();
+        doc.pages[0].texts.push(Arc::new(TextItem {
+            text: long,
+            ..TextItem::default()
+        }));
+        doc.load_active_from_pages();
+
+        let encoded = encode_binary_v2(&doc).unwrap();
+        let decoded = decode_binary_v2(&encoded).unwrap();
+        assert!(decoded.pages[0].texts[0].text.starts_with("a本"));
+    }
+
+    #[test]
+    fn z_order_and_group_extensions_stay_symmetric_when_page_items_exceed_cap() {
+        let mut doc = Document::default();
+        for _ in 0..=MAX_PAGE_TEXT_ITEMS {
+            doc.pages[0].texts.push(Arc::new(TextItem::default()));
+        }
+        // Item past MAX_PAGE_TEXT_ITEMS carries non-zero z_order and group_id.
+        doc.pages[0].texts[MAX_PAGE_TEXT_ITEMS] = Arc::new(TextItem {
+            z_order: 7,
+            group_id: 9,
+            ..TextItem::default()
+        });
+        doc.load_active_from_pages();
+
+        let encoded = encode_binary_v2(&doc).unwrap();
+        let decoded = decode_binary_v2(&encoded).unwrap();
+        assert_eq!(decoded.pages[0].texts.len(), MAX_PAGE_TEXT_ITEMS);
+    }
+
+    #[test]
+    fn encode_rejects_oversized_images_templates_and_strokes() {
+        let mut doc_img = Document::default();
+        doc_img.pages[0].images.push(Arc::new(PageImage {
+            png_bytes: Arc::new(vec![0u8; MAX_IMAGE_PNG_BYTES + 1]),
+            ..PageImage::default()
+        }));
+        doc_img.load_active_from_pages();
+        assert!(matches!(
+            encode_binary_v2(&doc_img),
+            Err(FormatError::PayloadTooLarge {
+                limit_bytes: MAX_IMAGE_PNG_BYTES
+            })
+        ));
+
+        let mut doc_tpl = Document::default();
+        doc_tpl.image_templates.push(EmbeddedImageTemplate {
+            name: "Huge".to_string(),
+            png_bytes: Arc::new(vec![1u8; MAX_CUSTOM_TEMPLATE_IMAGE_BYTES + 1]),
+        });
+        assert!(matches!(
+            encode_binary_v2(&doc_tpl),
+            Err(FormatError::PayloadTooLarge {
+                limit_bytes: MAX_CUSTOM_TEMPLATE_IMAGE_BYTES
+            })
+        ));
+
+        let mut doc_total_tpl = Document::default();
+        for i in 0..9 {
+            doc_total_tpl.image_templates.push(EmbeddedImageTemplate {
+                name: format!("Tpl {i}"),
+                png_bytes: Arc::new(vec![2u8; MAX_CUSTOM_TEMPLATE_IMAGE_BYTES]),
+            });
+        }
+        assert!(matches!(
+            encode_binary_v2(&doc_total_tpl),
+            Err(FormatError::PayloadTooLarge {
+                limit_bytes: MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES
+            })
+        ));
+
+        let mut doc_strokes = Document::default();
+        let sample = StrokeSample::from_xy_pressure(10.0, 20.0, 0.5);
+        let stroke = Arc::new(InkStroke::new(
+            StrokeId(1),
+            PenSettings::fountain_pen(),
+            vec![sample],
+            vec![sample],
+        ));
+        doc_strokes.pages[0].strokes = vec![stroke; MAX_STROKES_PER_PAGE + 1];
+        doc_strokes.load_active_from_pages();
+        assert!(matches!(
+            encode_binary_v2(&doc_strokes),
+            Err(FormatError::PayloadTooLarge {
+                limit_bytes: MAX_STROKES_PER_PAGE
+            })
+        ));
+    }
+
+    #[test]
+    fn decode_binary_v2_sanitizes_control_chars_and_blank_titles() {
+        let doc = Document {
+            title: "  \x00Hidden\x07Title\t ".to_string(),
+            ..Document::default()
+        };
+        let encoded = encode_binary_v2(&doc).unwrap();
+        let decoded = decode_binary_v2(&encoded).unwrap();
+        assert_eq!(decoded.title, "HiddenTitle");
+    }
 }

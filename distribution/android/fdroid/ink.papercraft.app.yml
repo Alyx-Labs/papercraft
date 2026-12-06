@@ -42,19 +42,20 @@ Builds:
     output: build/outputs/apk/release/app-release-unsigned.apk
     ndk: 27.2.12479018
     prebuild:
-      - export RUSTUP_HOME="$PWD/../../../../.rustup"
-      - export CARGO_HOME="$PWD/../../../../.cargo-fdroid"
+      - export RUSTUP_HOME="$HOME/.rustup"
+      - export CARGO_HOME="$HOME/.cargo-fdroid"
       - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain REPLACE_WITH_PINNED_RUST_VERSION --profile minimal
       - . "$CARGO_HOME/env"
       - rustup target add aarch64-linux-android
-      - cargo install --locked cargo-ndk
+      - cargo install --locked cargo-ndk --version 4.1.2
+      - cargo fetch --locked --manifest-path "$PWD/../../../../Cargo.toml" --target aarch64-linux-android
     build:
-      - export RUSTUP_HOME="$PWD/../../../../.rustup"
-      - export CARGO_HOME="$PWD/../../../../.cargo-fdroid"
+      - export RUSTUP_HOME="$HOME/.rustup"
+      - export CARGO_HOME="$HOME/.cargo-fdroid"
       - . "$CARGO_HOME/env"
       - export ANDROID_NDK_HOME="$$NDK$$"
       - export RUSTFLAGS="--remap-path-prefix=$(cd ../../../.. && pwd)=/build/papercraft --remap-path-prefix=$CARGO_HOME=/cargo"
-      - cargo ndk -P 26 -t arm64-v8a -o src/main/jniLibs build --release --package papercraft-android
+      - cargo ndk -P 26 -t arm64-v8a -o src/main/jniLibs build --release --offline --locked --package papercraft-android
 
 AutoUpdateMode: Version v%v
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$

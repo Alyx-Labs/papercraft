@@ -24,6 +24,25 @@ pub fn pick_folder_async(
     rx
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn build_macos_folder_picker_args(prompt: &str, initial_dir: Option<&Path>) -> Vec<String> {
+    match initial_dir {
+        Some(dir) => vec![
+            "-e".to_string(),
+            "on run argv\n  return POSIX path of (choose folder with prompt (item 1 of argv) default location POSIX file (item 2 of argv))\nend run".to_string(),
+            "--".to_string(),
+            prompt.to_string(),
+            dir.to_string_lossy().into_owned(),
+        ],
+        None => vec![
+            "-e".to_string(),
+            "on run argv\n  return POSIX path of (choose folder with prompt (item 1 of argv))\nend run".to_string(),
+            "--".to_string(),
+            prompt.to_string(),
+        ],
+    }
+}
+
 fn pick_folder_blocking(initial_dir: Option<&Path>) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -31,19 +50,12 @@ fn pick_folder_blocking(initial_dir: Option<&Path>) -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        let script = match initial_dir.filter(|p| p.exists()) {
-            Some(dir) => {
-                let escaped = dir.display().to_string().replace('"', "");
-                format!(
-                    "POSIX path of (choose folder with prompt \"Choose PaperCraft Server Data Folder\" default location POSIX file \"{escaped}\")"
-                )
-            }
-            None => {
-                "POSIX path of (choose folder with prompt \"Choose PaperCraft Server Data Folder\")"
-                    .to_string()
-            }
-        };
-        run_stdout_path("osascript", &["-e", &script])
+        let args = build_macos_folder_picker_args(
+            "Choose PaperCraft Server Data Folder",
+            initial_dir.filter(|p| p.exists()),
+        );
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_stdout_path("osascript", &arg_refs)
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
@@ -194,4 +206,28 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
             .map_err(|err| format!("Could not open web browser: {err}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_folder_picker_uses_on_run_argv_without_interpolating_paths() {
+        let evil_dir = Path::new("/tmp/bad\" & (do shell script \"id\") & \"\\");
+        let args =
+            build_macos_folder_picker_args("Choose PaperCraft Server Data Folder", Some(evil_dir));
+        assert_eq!(args[0], "-e");
+        assert!(args[1].contains("on run argv"));
+        assert!(!args[1].contains("do shell script"));
+        assert!(!args[1].contains("tmp/bad"));
+        assert_eq!(args[2], "--");
+        assert_eq!(args[3], "Choose PaperCraft Server Data Folder");
+        assert_eq!(args[4], evil_dir.to_string_lossy());
+
+        let none_args = build_macos_folder_picker_args("Choose Folder", None);
+        assert_eq!(none_args.len(), 4);
+        assert_eq!(none_args[2], "--");
+        assert_eq!(none_args[3], "Choose Folder");
+    }
 }

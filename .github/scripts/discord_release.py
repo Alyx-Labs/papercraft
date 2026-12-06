@@ -878,6 +878,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Verified release notes for PaperCraft {tag}.")
             return 0
 
+        if release.get("draft"):
+            print(f"Skipping Discord announcement for draft release {tag}.")
+            return 0
+        if release.get("prerelease"):
+            print(f"Skipping Discord announcement for prerelease {tag}.")
+            return 0
+
         release_url = release.get("html_url")
         if not isinstance(release_url, str) or not release_url.startswith(
             "https://github.com/"

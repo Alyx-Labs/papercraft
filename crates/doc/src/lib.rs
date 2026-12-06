@@ -4708,6 +4708,19 @@ pub fn sanitize_notebook_title(raw: &str) -> String {
     }
 }
 
+/// Trims surrounding whitespace and strips a trailing ASCII case-insensitive `.pdf` suffix
+/// without slicing inside a multi-byte UTF-8 character.
+#[must_use]
+pub fn strip_pdf_extension(name: &str) -> &str {
+    let trimmed = name.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".pdf") {
+        trimmed.get(..bytes.len() - 4).unwrap_or(trimmed)
+    } else {
+        trimmed
+    }
+}
+
 /// Normalizes a nested library folder path (forward-slash delimited, no traversal segments).
 #[must_use]
 pub fn sanitize_folder_path(raw: &str) -> String {
@@ -10502,5 +10515,20 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize pinned config");
         assert!(decoded.dock_presets_pinned);
         assert!(decoded.sanitized().dock_presets_pinned);
+    }
+
+    #[test]
+    fn strip_pdf_extension_handles_ascii_and_multibyte_boundaries_without_panicking() {
+        assert_eq!(strip_pdf_extension("notes.pdf"), "notes");
+        assert_eq!(strip_pdf_extension("NOTES.PDF"), "NOTES");
+        assert_eq!(strip_pdf_extension("  report.PdF  "), "report");
+        assert_eq!(strip_pdf_extension(".pdf"), "");
+        assert_eq!(strip_pdf_extension(""), "");
+        assert_eq!(strip_pdf_extension("a"), "a");
+        // Byte offsets `len - 4` sit inside multi-byte UTF-8 characters (`ç`, `本`, `😀`).
+        assert_eq!(strip_pdf_extension("anotação"), "anotação");
+        assert_eq!(strip_pdf_extension("日本語"), "日本語");
+        assert_eq!(strip_pdf_extension("a😀b"), "a😀b");
+        assert_eq!(strip_pdf_extension("anotação.PDF"), "anotação");
     }
 }

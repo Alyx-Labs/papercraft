@@ -44,6 +44,15 @@ pub fn looks_like_package_bytes(bytes: &[u8]) -> bool {
         && (&bytes[..4] == PACKAGE_MAGIC || &bytes[..4] == LEGACY_PACKAGE_MAGIC)
 }
 
+fn check_package_raw_size(raw_len: usize) -> Result<(), FormatError> {
+    if raw_len > MAX_DECOMPRESSED_BYTES_CAP {
+        return Err(FormatError::PayloadTooLarge {
+            limit_bytes: MAX_DECOMPRESSED_BYTES_CAP,
+        });
+    }
+    Ok(())
+}
+
 /// Serializes an entire workspace (active notebooks, trash entries, and studio config)
 /// into compressed `.pcraftpkg` v1 binary format.
 pub fn save_package_bytes(pkg: &WorkspacePackage) -> Result<Vec<u8>, FormatError> {
@@ -77,6 +86,7 @@ pub fn save_package_bytes(pkg: &WorkspacePackage) -> Result<Vec<u8>, FormatError
     for doc in &pkg.notebooks {
         let doc_bytes = binary::encode_binary_v2(doc)?;
         write_len_bytes(&mut raw, &doc_bytes, MAX_PACKAGE_ITEM_BYTES)?;
+        check_package_raw_size(raw.len())?;
     }
 
     write_u32(&mut raw, pkg.trashed_notebooks.len())?;
@@ -84,7 +94,9 @@ pub fn save_package_bytes(pkg: &WorkspacePackage) -> Result<Vec<u8>, FormatError
         raw.extend_from_slice(&entry.deleted_at_ms.to_le_bytes());
         let doc_bytes = binary::encode_binary_v2(&entry.document)?;
         write_len_bytes(&mut raw, &doc_bytes, MAX_PACKAGE_ITEM_BYTES)?;
+        check_package_raw_size(raw.len())?;
     }
+    check_package_raw_size(raw.len())?;
 
     let mut out = Vec::with_capacity(PACKAGE_HEADER_LEN + raw.len() / 2);
     out.extend_from_slice(PACKAGE_MAGIC);
@@ -326,6 +338,17 @@ mod tests {
         assert!(matches!(
             load_package_bytes(b"NCPK\x99\x00\x00\x00"),
             Err(FormatError::UnsupportedVersion(0x99))
+        ));
+    }
+
+    #[test]
+    fn package_raw_size_guard_matches_decoder_cap() {
+        assert!(check_package_raw_size(MAX_DECOMPRESSED_BYTES_CAP).is_ok());
+        assert!(matches!(
+            check_package_raw_size(MAX_DECOMPRESSED_BYTES_CAP + 1),
+            Err(FormatError::PayloadTooLarge {
+                limit_bytes: MAX_DECOMPRESSED_BYTES_CAP
+            })
         ));
     }
 }

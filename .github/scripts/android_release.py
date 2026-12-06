@@ -59,6 +59,7 @@ PRERELEASE_RE = re.compile(
 )
 VERSION_LINE_RE = re.compile(r'^\s*version\s*=\s*"([^"]+)"')
 SEMVER_PART_RE = re.compile(r"^\d+$")
+SEMVER_IDENT_RE = re.compile(r"^[0-9A-Za-z-]+$")
 
 
 def _load_discord_release() -> Any | None:
@@ -90,11 +91,22 @@ def read_workspace_version(cargo_toml: Path) -> str:
     raise ValueError(f"Could not find [workspace.package] version in {cargo_toml}")
 
 
+def _validate_single_line_version(version: str) -> str:
+    if not version or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in version):
+        raise ValueError(f"Version contains invalid whitespace or control characters: {version!r}")
+    return version
+
+
+def _validate_semver_segments(raw: str, label: str) -> None:
+    if not raw or any(not SEMVER_IDENT_RE.fullmatch(seg) for seg in raw.split(".")):
+        raise ValueError(f"Invalid SemVer {label} metadata: {raw!r}")
+
+
 def normalize_version(version_or_tag: str) -> str:
     clean = version_or_tag.strip()
     if clean.startswith(("v", "V")):
         clean = clean[1:]
-    return clean
+    return _validate_single_line_version(clean)
 
 
 def is_prerelease(version_or_tag: str) -> bool:
@@ -104,10 +116,15 @@ def is_prerelease(version_or_tag: str) -> bool:
 
 def version_code_from_semver(version_or_tag: str) -> int:
     """Convert SemVer (`major.minor.patch[-pre]`) into a monotonic Android versionCode."""
-    clean = normalize_version(version_or_tag).split("+", 1)[0]
+    normalized = normalize_version(version_or_tag)
+    if "+" in normalized:
+        clean, build_meta = normalized.split("+", 1)
+        _validate_semver_segments(build_meta, "build")
+    else:
+        clean = normalized
     if "-" in clean:
         core, prerelease = clean.split("-", 1)
-        prerelease = prerelease.strip()
+        _validate_semver_segments(prerelease, "prerelease")
     else:
         core, prerelease = clean, ""
 
@@ -774,6 +791,8 @@ def _cmd_version_info(args: argparse.Namespace) -> int:
     if args.format == "json":
         print(json.dumps(payload, indent=2))
     elif args.format == "github-output":
+        if "\n" in version or "\r" in version:
+            raise ValueError(f"Refusing to write multiline version to GITHUB_OUTPUT: {version!r}")
         out_path = os.environ.get("GITHUB_OUTPUT")
         lines = [
             f"version={version}\n",

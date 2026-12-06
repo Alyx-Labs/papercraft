@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -55,7 +55,8 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL -o appimagetool.AppImage \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool.AppImage" | sha256sum -c -
           chmod +x appimagetool.AppImage
 
           build_appimage() {
@@ -313,6 +314,8 @@ jobs:
       - name: Resolve Android build version & ABIs
         id: android_meta
         shell: bash
+        env:
+          ANDROID_ABIS: ${{ vars.ANDROID_ABIS || 'arm64-v8a' }}
         run: |
           set -euo pipefail
           raw_ref="${GITHUB_REF_NAME}"
@@ -321,8 +324,11 @@ jobs:
           else
             python3 -B .github/scripts/android_release.py version-info --format github-output
           fi
-          abis="${{ vars.ANDROID_ABIS || 'arm64-v8a' }}"
-          echo "abis=${abis}" >> "$GITHUB_OUTPUT"
+          if [[ ! "${ANDROID_ABIS}" =~ ^[a-zA-Z0-9_,[:space:]-]+$ ]] || [[ "${ANDROID_ABIS}" == *$'\n'* ]] || [[ "${ANDROID_ABIS}" == *$'\r'* ]]; then
+            echo "Invalid ANDROID_ABIS value." >&2
+            exit 1
+          fi
+          echo "abis=${ANDROID_ABIS}" >> "$GITHUB_OUTPUT"
       - name: Validate Android store metadata
         shell: bash
         run: python3 -B .github/scripts/android_release.py validate-metadata
@@ -715,11 +721,11 @@ jobs:
             echo "The release action did not return a valid release ID." >&2
             exit 1
           fi
-          python3 .github/scripts/discord_release.py --ensure-notes-only --release-id "$RELEASE_ID"
+          python3 -B .github/scripts/discord_release.py --ensure-notes-only --release-id "$RELEASE_ID"
       # GITHUB_TOKEN publications do not emit another release workflow event.
-      # Dispatch the announcer explicitly so tag-driven releases are covered too.
+      # Dispatch the announcer explicitly so stable tag-driven releases are covered too.
       - name: Queue Discord release announcement
-        if: github.ref_name != 'v0.9.1'
+        if: github.ref_name != 'v0.9.1' && !contains(github.ref_name, '-')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -731,3 +737,20 @@ jobs:
             exit 1
           fi
           gh workflow run discord-release.yml -f "release_id=$RELEASE_ID"
+      - name: Queue Android Store publishing (stable tags only)
+        if: ${{ !contains(github.ref_name, '-') && (vars.ENABLE_GOOGLE_PLAY_PUBLISH == 'true' || vars.ENABLE_GALAXY_STORE_PUBLISH == 'true') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENABLE_PLAY: ${{ vars.ENABLE_GOOGLE_PLAY_PUBLISH || 'false' }}
+          ENABLE_GALAXY: ${{ vars.ENABLE_GALAXY_STORE_PUBLISH || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "${ENABLE_PLAY}" = "true" ] && [ "${ENABLE_GALAXY}" = "true" ]; then
+            target="all"
+          elif [ "${ENABLE_PLAY}" = "true" ]; then
+            target="google-play"
+          else
+            target="galaxy-store"
+          fi
+          gh workflow run android-store-publish.yml -f "tag=${GITHUB_REF_NAME}" -f "target=${target}"

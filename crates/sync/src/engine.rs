@@ -49,7 +49,7 @@ pub struct SyncCycleDriver {
     sent_initial_meta: bool,
     retry_queue: Vec<String>,
     retry_round: u8,
-    current_cursor: u64,
+    last_pulled_cursor: u64,
     had_push_requests: bool,
     pre_pull_user: Option<UserProfile>,
     pre_pull_folders: Vec<RemoteFolderRecord>,
@@ -106,7 +106,7 @@ impl SyncCycleDriver {
             sent_initial_meta: false,
             retry_queue: Vec::new(),
             retry_round: 0,
-            current_cursor: batch.client_cursor,
+            last_pulled_cursor: batch.client_cursor,
             had_push_requests: false,
             pre_pull_user: None,
             pre_pull_folders: Vec::new(),
@@ -120,7 +120,7 @@ impl SyncCycleDriver {
     /// Cursor to pass to `GET /api/v1/sync/pull?since=...` after pre-pull/pushes.
     #[must_use]
     pub fn pull_since_cursor(&self) -> u64 {
-        self.current_cursor
+        self.last_pulled_cursor
     }
 
     /// Returns `true` when at least one `SyncPushRequest` was produced and processed.
@@ -161,7 +161,7 @@ impl SyncCycleDriver {
     /// Reconciles an initial pull response against dirty local snapshots BEFORE pushing,
     /// automatically fast-forwarding identical records and 3-way merging diverged edits.
     pub fn apply_pre_pull(&mut self, pull_resp: SyncPullResponse, batch: &SyncBatch) {
-        self.current_cursor = self.current_cursor.max(pull_resp.server_cursor);
+        self.last_pulled_cursor = self.last_pulled_cursor.max(pull_resp.server_cursor);
         self.pre_pull_user = Some(pull_resp.user.clone());
         self.pre_pull_folders = pull_resp.folders;
         self.pre_pull_prefs = pull_resp.studio_prefs.clone();
@@ -306,7 +306,7 @@ impl SyncCycleDriver {
     pub fn next_push_request(&self, batch: &SyncBatch) -> Option<SyncPushRequest> {
         if self.prefs_only_pending {
             return Some(SyncPushRequest {
-                client_cursor: self.current_cursor,
+                client_cursor: self.last_pulled_cursor,
                 device_name: batch.device_name.clone(),
                 changes: Vec::new(),
                 folders: batch.folder_changes.clone(),
@@ -327,7 +327,7 @@ impl SyncCycleDriver {
             Vec::new()
         };
         Some(SyncPushRequest {
-            client_cursor: self.current_cursor,
+            client_cursor: self.last_pulled_cursor,
             device_name: batch.device_name.clone(),
             changes: self.changes[range].to_vec(),
             folders: folders_for_chunk,
@@ -340,7 +340,6 @@ impl SyncCycleDriver {
     /// seamless retry before advancing to the next chunk.
     pub fn record_push_chunk_response(&mut self, resp: SyncPushResponse, batch: &SyncBatch) {
         self.had_push_requests = true;
-        self.current_cursor = self.current_cursor.max(resp.server_cursor);
         let include_meta = self.prefs_only_pending || (!self.sent_initial_meta && self.cursor == 0);
         if include_meta {
             self.sent_initial_meta = true;
@@ -459,7 +458,7 @@ impl SyncCycleDriver {
             must_change_password: false,
         });
         let pull_resp = SyncPullResponse {
-            server_cursor: self.current_cursor,
+            server_cursor: self.last_pulled_cursor,
             user,
             notebooks: Vec::new(),
             folders: std::mem::take(&mut self.pre_pull_folders),
@@ -1235,5 +1234,138 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn pull_since_cursor_ignores_push_response_cursor_so_concurrent_remote_updates_are_pulled() {
+        let mut doc_a = Document::new(1200, 1600);
+        doc_a.id = "nb-a".to_string();
+        let sa = doc_a.alloc_stroke_id();
+        doc_a
+            .strokes
+            .push(make_stroke(sa.0, 10.0, 10.0, 40.0, 40.0));
+        doc_a.sync_active_to_pages();
+
+        let batch = SyncBatch {
+            client_cursor: 5,
+            device_name: "DevA".to_string(),
+            local_docs: vec![LocalNotebookSnapshot {
+                notebook_id: "nb-a".to_string(),
+                base_version: 1,
+                cloud_dirty: true,
+                content_hash: String::new(),
+                doc: doc_a.clone(),
+                merge_base: DocumentMergeBase::default(),
+            }],
+            tombstones: Vec::new(),
+            folder_changes: Vec::new(),
+            prefs_push: None,
+            force_overwrite: false,
+        };
+
+        let user = UserProfile {
+            user_id: "u1".to_string(),
+            email: Some("a@b.com".to_string()),
+            username: "alice".to_string(),
+            display_name: "Alice".to_string(),
+            created_at_ms: 1,
+            must_change_password: false,
+        };
+
+        let mut driver = SyncCycleDriver::new(&batch);
+        driver.apply_pre_pull(
+            SyncPullResponse {
+                server_cursor: 5,
+                user: user.clone(),
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: None,
+            },
+            &batch,
+        );
+        assert_eq!(driver.pull_since_cursor(), 5);
+
+        let push_req = driver.next_push_request(&batch).unwrap();
+        let pushed_doc = push_req.changes[0].document.as_ref().unwrap();
+
+        // Another client pushed cursor 6 before DevA's push landed at cursor 7.
+        driver.record_push_chunk_response(
+            SyncPushResponse {
+                server_cursor: 7,
+                accepted: vec![AcceptedNotebookSync {
+                    notebook_id: "nb-a".to_string(),
+                    new_version: 2,
+                    cursor: 7,
+                    deleted: false,
+                    content_hash: canonical_document_hash(pushed_doc),
+                    body_hash: canonical_document_body_hash(pushed_doc),
+                    meta_hash: canonical_document_meta_hash(pushed_doc),
+                }],
+                conflicts: Vec::new(),
+                accepted_folders: Vec::new(),
+                folder_conflicts: Vec::new(),
+                prefs_version: 0,
+                prefs_conflict: None,
+            },
+            &batch,
+        );
+        assert_eq!(
+            driver.pull_since_cursor(),
+            5,
+            "push cursor must not advance pull_since_cursor past concurrent remote commits"
+        );
+
+        let mut doc_b = Document::new(1200, 1600);
+        doc_b.id = "nb-b".to_string();
+        let sb = doc_b.alloc_stroke_id();
+        doc_b
+            .strokes
+            .push(make_stroke(sb.0, 80.0, 80.0, 120.0, 120.0));
+        doc_b.sync_active_to_pages();
+
+        let outcome = driver.finish(
+            SyncPullResponse {
+                server_cursor: 7,
+                user,
+                notebooks: vec![
+                    remote_record_for(&doc_b, 1, 6),
+                    remote_record_for(pushed_doc, 2, 7),
+                ],
+                folders: Vec::new(),
+                studio_prefs: None,
+            },
+            None,
+        );
+        assert_eq!(outcome.new_cursor, 7);
+        assert_eq!(outcome.downloaded_updates.len(), 1);
+        assert_eq!(outcome.downloaded_updates[0].notebook_id, "nb-b");
+
+        // `force_overwrite = true` (no pre-pull) must likewise retain `client_cursor`.
+        let mut force_batch = batch;
+        force_batch.force_overwrite = true;
+        let mut force_driver = SyncCycleDriver::new(&force_batch);
+        let force_req = force_driver.next_push_request(&force_batch).unwrap();
+        let force_doc = force_req.changes[0].document.as_ref().unwrap();
+        force_driver.record_push_chunk_response(
+            SyncPushResponse {
+                server_cursor: 8,
+                accepted: vec![AcceptedNotebookSync {
+                    notebook_id: "nb-a".to_string(),
+                    new_version: 3,
+                    cursor: 8,
+                    deleted: false,
+                    content_hash: canonical_document_hash(force_doc),
+                    body_hash: canonical_document_body_hash(force_doc),
+                    meta_hash: canonical_document_meta_hash(force_doc),
+                }],
+                conflicts: Vec::new(),
+                accepted_folders: Vec::new(),
+                folder_conflicts: Vec::new(),
+                prefs_version: 0,
+                prefs_conflict: None,
+            },
+            &force_batch,
+        );
+        assert_eq!(force_driver.pull_since_cursor(), 5);
     }
 }

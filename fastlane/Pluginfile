@@ -1,0 +1,2 @@
+# Autoloaded by Fastlane to register `galaxy_store_upload_apk`.
+gem "fastlane-plugin-galaxystore"

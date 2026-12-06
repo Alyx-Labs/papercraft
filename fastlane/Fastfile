@@ -36,7 +36,7 @@ platform :android do
   desc "Upload a signed release APK to Samsung Galaxy Store via the Content Publish API"
   lane :galaxy_upload do |options|
     service_account_id = options[:service_account_id] || ENV.fetch("GALAXY_STORE_SERVICE_ACCOUNT_ID")
-    service_account_key = options[:service_account_key] || ENV.fetch("GALAXY_STORE_SERVICE_ACCOUNT_KEY_PATH")
+    access_token = options[:access_token] || ENV.fetch("GALAXY_STORE_ACCESS_TOKEN")
     content_id = options[:content_id] || ENV.fetch("GALAXY_STORE_CONTENT_ID")
     apk_path = options[:apk] || ENV.fetch("ANDROID_APK_PATH")
 
@@ -45,7 +45,7 @@ platform :android do
     # in Seller Portal or enable submit handling in your Galaxy Store release configuration.
     galaxy_store_upload_apk(
       service_account_id: service_account_id,
-      service_account_key: service_account_key,
+      access_token: access_token,
       content_id: content_id,
       apk_path: apk_path,
       gms: "N"

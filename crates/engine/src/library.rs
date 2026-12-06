@@ -675,6 +675,15 @@ impl Session {
             .is_some_and(|existing| existing == path)
         {
             self.library.mark_dirty(slot_idx, self.notebooks.len());
+            return;
+        }
+        if let Some(found_idx) = self
+            .library
+            .slot_files
+            .iter()
+            .position(|existing| existing.as_deref() == Some(path))
+        {
+            self.library.mark_dirty(found_idx, self.notebooks.len());
         }
     }
 
@@ -1476,6 +1485,41 @@ mod tests {
             reopened.doc.paper_template,
             papercraft_doc::PaperTemplate::Dotted
         );
+    }
+
+    #[test]
+    fn mark_slot_dirty_if_matching_recovers_after_earlier_slot_deletion() {
+        let dir = temp_lib_dir("mark_slot_dirty_shifted");
+        let mut session = Session::open_library(dir.0.clone());
+        session
+            .execute("notebook.create", &json!({ "title": "First" }))
+            .unwrap();
+        session
+            .execute("notebook.create", &json!({ "title": "Second" }))
+            .unwrap();
+        assert_eq!(session.notebooks.len(), 2);
+        session.save_library().unwrap();
+        session
+            .execute("notebook.select", &json!({ "index": 1 }))
+            .unwrap();
+        session
+            .execute("page.setTemplate", &json!({ "template": "Grid" }))
+            .unwrap();
+        let shifted_snaps = session.take_dirty_notebook_snapshots().unwrap();
+        assert_eq!(shifted_snaps.len(), 1);
+        let (orig_idx, orig_path, _) = shifted_snaps[0].clone();
+        assert_eq!(orig_idx, 1);
+
+        // Deleting slot 0 shifts slot 1 down to index 0 while the async save is in flight.
+        session
+            .execute("notebook.delete", &json!({ "index": 0 }))
+            .unwrap();
+        assert_eq!(session.notebooks.len(), 1);
+        session.mark_slot_dirty_if_matching(orig_idx, &orig_path);
+        let recovered = session.take_dirty_notebook_snapshots().unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].0, 0);
+        assert_eq!(recovered[0].1, orig_path);
     }
 
     #[test]

@@ -21,7 +21,9 @@ concurrency:
 jobs:
   announce:
     name: Announce Published Release
-    if: github.event.release.tag_name != 'v0.9.1'
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.release.tag_name != 'v0.9.1' && !github.event.release.prerelease && !github.event.release.draft)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,4 +37,4 @@ jobs:
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/discord_release.py
+        run: python3 -B .github/scripts/discord_release.py

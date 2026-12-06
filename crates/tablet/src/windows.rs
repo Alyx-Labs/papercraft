@@ -783,8 +783,7 @@ fn configure_folder_dialog(dialog: &ComObject, title: &str, initial_dir: Option<
     true
 }
 
-fn read_co_task_mem_path(raw_str: *mut u16) -> Option<PathBuf> {
-    let _free_guard = CoTaskMemWideGuard(raw_str);
+fn read_co_task_mem_path(raw_str: *const u16) -> Option<PathBuf> {
     if raw_str.is_null() {
         return None;
     }
@@ -807,6 +806,26 @@ fn read_co_task_mem_path(raw_str: *mut u16) -> Option<PathBuf> {
     (!chosen.trim().is_empty()).then(|| PathBuf::from(chosen))
 }
 
+fn resolve_co_task_mem_path_with<F: FnOnce(*mut u16)>(
+    hr: i32,
+    raw_str: *mut u16,
+    free: F,
+) -> Option<PathBuf> {
+    struct FreeGuard<F: FnOnce(*mut u16)>(*mut u16, Option<F>);
+    impl<F: FnOnce(*mut u16)> Drop for FreeGuard<F> {
+        fn drop(&mut self) {
+            if let Some(free_fn) = self.1.take() {
+                free_fn(self.0);
+            }
+        }
+    }
+    let _free_guard = FreeGuard(raw_str, Some(free));
+    if hr < 0 {
+        return None;
+    }
+    read_co_task_mem_path(raw_str)
+}
+
 fn read_shell_item_path(item: &ComObject) -> Option<PathBuf> {
     let mut raw_str: *mut u16 = std::ptr::null_mut();
     // SAFETY: `item` is an `IShellItem`; `GetDisplayName` is at slot 5 and writes a `CoTaskMemAlloc` UTF-16 string.
@@ -818,11 +837,9 @@ fn read_shell_item_path(item: &ComObject) -> Option<PathBuf> {
         ) -> i32 = std::mem::transmute(item.vtable_slot(VTBL_ISHELL_ITEM_GET_DISPLAY_NAME));
         get_display_name(item.ptr, SIGDN_FILESYSPATH, &mut raw_str)
     };
-    if hr < 0 {
-        let _free_guard = CoTaskMemWideGuard(raw_str);
-        return None;
-    }
-    read_co_task_mem_path(raw_str)
+    resolve_co_task_mem_path_with(hr, raw_str, |ptr| {
+        let _free_guard = CoTaskMemWideGuard(ptr);
+    })
 }
 
 /// Parameters for creating or refreshing a Windows `.lnk` desktop shortcut.
@@ -843,12 +860,10 @@ pub fn desktop_dir() -> Option<PathBuf> {
     // SAFETY: `FOLDERID_DESKTOP` is a valid `KNOWNFOLDERID` and `raw_str` receives a `CoTaskMemAlloc` path.
     let hr =
         unsafe { SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, std::ptr::null_mut(), &mut raw_str) };
-    if hr >= 0
-        && let Some(path) = read_co_task_mem_path(raw_str)
-    {
+    if let Some(path) = resolve_co_task_mem_path_with(hr, raw_str, |ptr| {
+        let _free_guard = CoTaskMemWideGuard(ptr);
+    }) {
         return Some(path);
-    } else {
-        let _free_guard = CoTaskMemWideGuard(raw_str);
     }
 
     std::env::var_os("USERPROFILE")
@@ -2138,5 +2153,57 @@ mod tests {
     fn set_window_cloaked_rejects_null_and_invalid_handles() {
         assert!(!set_window_cloaked(0, true));
         assert!(!set_window_cloaked(-1, false));
+    }
+
+    #[test]
+    fn resolve_co_task_mem_path_frees_exactly_once_across_all_outcomes() {
+        let mut empty: [u16; 1] = [0];
+        let mut whitespace: [u16; 4] = [' ' as u16, '\t' as u16, '\n' as u16, 0];
+        let mut valid: Vec<u16> = "C:\\Users\\Alice\\Desktop\0".encode_utf16().collect();
+
+        // Failing HRESULT with non-null buffer still frees once and returns None.
+        let mut frees = 0usize;
+        let out = resolve_co_task_mem_path_with(-1, valid.as_mut_ptr(), |ptr| {
+            assert_eq!(ptr, valid.as_mut_ptr());
+            frees += 1;
+        });
+        assert_eq!(out, None);
+        assert_eq!(frees, 1);
+
+        // Null pointer with S_OK returns None and calls guard once.
+        let mut null_frees = 0usize;
+        let out = resolve_co_task_mem_path_with(0, std::ptr::null_mut(), |ptr| {
+            assert!(ptr.is_null());
+            null_frees += 1;
+        });
+        assert_eq!(out, None);
+        assert_eq!(null_frees, 1);
+
+        // Empty UTF-16 string returns None and frees ONLY once (no double free).
+        let mut empty_frees = 0usize;
+        let out = resolve_co_task_mem_path_with(0, empty.as_mut_ptr(), |ptr| {
+            assert_eq!(ptr, empty.as_mut_ptr());
+            empty_frees += 1;
+        });
+        assert_eq!(out, None);
+        assert_eq!(empty_frees, 1);
+
+        // Whitespace-only UTF-16 string returns None and frees ONLY once (no double free).
+        let mut ws_frees = 0usize;
+        let out = resolve_co_task_mem_path_with(0, whitespace.as_mut_ptr(), |ptr| {
+            assert_eq!(ptr, whitespace.as_mut_ptr());
+            ws_frees += 1;
+        });
+        assert_eq!(out, None);
+        assert_eq!(ws_frees, 1);
+
+        // Valid UTF-16 string returns Some(PathBuf) and frees once.
+        let mut ok_frees = 0usize;
+        let out = resolve_co_task_mem_path_with(0, valid.as_mut_ptr(), |ptr| {
+            assert_eq!(ptr, valid.as_mut_ptr());
+            ok_frees += 1;
+        });
+        assert_eq!(out, Some(PathBuf::from(r"C:\Users\Alice\Desktop")));
+        assert_eq!(ok_frees, 1);
     }
 }

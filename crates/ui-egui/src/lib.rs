@@ -1285,14 +1285,20 @@ impl BackgroundAutosave {
         }
     }
 
-    fn enqueue(&mut self, jobs: Vec<AutosaveJob>) {
+    fn enqueue(&mut self, jobs: Vec<AutosaveJob>) -> Result<(), Vec<AutosaveJob>> {
         if jobs.is_empty() {
-            return;
+            return Ok(());
         }
-        if let Some(tx) = &self.tx
-            && tx.send(jobs).is_err()
-        {
-            self.tx = None;
+        if let Some(tx) = &self.tx {
+            match tx.send(jobs) {
+                Ok(()) => Ok(()),
+                Err(mpsc::SendError(unsent)) => {
+                    self.tx = None;
+                    Err(unsent)
+                }
+            }
+        } else {
+            Err(jobs)
         }
     }
 
@@ -1320,7 +1326,9 @@ impl BackgroundAutosave {
         Err(Vec::new())
     }
 
-    fn enqueue(&mut self, _jobs: Vec<AutosaveJob>) {}
+    fn enqueue(&mut self, _jobs: Vec<AutosaveJob>) -> Result<(), Vec<AutosaveJob>> {
+        Err(_jobs)
+    }
 
     fn requeue_failures(&self, _session: &mut Session) {}
 
@@ -3514,7 +3522,10 @@ impl PaperCraftApp {
                     self.autosave = Some(worker);
                 }
                 if let Some(worker) = &mut self.autosave {
-                    worker.enqueue(jobs);
+                    if let Err(unsent) = worker.enqueue(jobs) {
+                        self.autosave = None;
+                        write_jobs_sync(&mut self.session, unsent);
+                    }
                 } else {
                     write_jobs_sync(&mut self.session, jobs);
                 }
@@ -9975,5 +9986,36 @@ mod tests {
             app.view.pdf_import_error.as_deref(),
             Some("Error: Unsupported file \"archive.zip\".")
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn background_autosave_enqueue_returns_unsent_jobs_when_worker_channel_closes() {
+        let (tx, rx) = mpsc::channel::<Vec<AutosaveJob>>();
+        let (_failed_tx, failed_rx) = mpsc::channel::<(usize, PathBuf)>();
+        drop(rx);
+
+        let mut worker = BackgroundAutosave {
+            tx: Some(tx),
+            failed_rx,
+            handle: None,
+        };
+        let path = PathBuf::from("unsent-note.pcraft");
+        let doc = Arc::new(Document::default());
+        let jobs = vec![(0_usize, path.clone(), Arc::clone(&doc))];
+
+        let returned = worker
+            .enqueue(jobs)
+            .expect_err("closed autosave receiver must return unsent jobs");
+        assert!(worker.tx.is_none());
+        assert_eq!(returned.len(), 1);
+        assert_eq!(returned[0].0, 0);
+        assert_eq!(returned[0].1, path);
+
+        // Subsequent enqueue with `tx == None` also returns jobs rather than dropping them.
+        let again = worker
+            .enqueue(returned)
+            .expect_err("disconnected autosave worker must continue returning jobs");
+        assert_eq!(again.len(), 1);
     }
 }

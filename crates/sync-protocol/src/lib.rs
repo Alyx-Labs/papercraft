@@ -853,6 +853,7 @@ fn hash_page_into<H: HashSink + ?Sized>(
         }
     }
     hash_page_groups_into(hasher, page);
+    hash_page_images_into(hasher, page);
 }
 
 fn hash_pdf_documents_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
@@ -891,20 +892,20 @@ fn hash_doc_folder_tags_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Documen
     }
 }
 
-fn hash_page_images_into(hasher: &mut Sha256, page: &NotebookPage) {
+fn hash_page_images_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
     if !page.images.is_empty() {
-        Digest::update(hasher, [0xD7]);
-        Digest::update(hasher, (page.images.len() as u64).to_le_bytes());
+        hasher.update(&[0xD7]);
+        hasher.update(&(page.images.len() as u64).to_le_bytes());
         for img in &page.images {
             let clean = img.sanitized();
-            Digest::update(hasher, clean.x.to_bits().to_le_bytes());
-            Digest::update(hasher, clean.y.to_bits().to_le_bytes());
-            Digest::update(hasher, clean.width.to_bits().to_le_bytes());
-            Digest::update(hasher, clean.height.to_bits().to_le_bytes());
-            Digest::update(hasher, clean.angle_degrees.to_bits().to_le_bytes());
-            Digest::update(hasher, clean.pixel_width.to_le_bytes());
-            Digest::update(hasher, clean.pixel_height.to_le_bytes());
-            Digest::update(hasher, clean.z_order.to_le_bytes());
+            hasher.update(&clean.x.to_bits().to_le_bytes());
+            hasher.update(&clean.y.to_bits().to_le_bytes());
+            hasher.update(&clean.width.to_bits().to_le_bytes());
+            hasher.update(&clean.height.to_bits().to_le_bytes());
+            hasher.update(&clean.angle_degrees.to_bits().to_le_bytes());
+            hasher.update(&clean.pixel_width.to_le_bytes());
+            hasher.update(&clean.pixel_height.to_le_bytes());
+            hasher.update(&clean.z_order.to_le_bytes());
             hash_len_bytes(hasher, &clean.png_bytes);
         }
     }
@@ -972,8 +973,6 @@ pub fn canonical_document_all_hashes(doc: &Document) -> DocumentCanonicalHashes 
 
     hash_document_meta_after_title_cover(&mut meta_hasher, doc);
 
-    let active_idx = u64::try_from(doc.active_page_index()).unwrap_or(0);
-    Digest::update(&mut doc_hasher, active_idx.to_le_bytes());
     let next_stroke_id = doc.next_stroke_id.to_le_bytes();
     Digest::update(&mut doc_hasher, next_stroke_id);
     Digest::update(&mut body_hasher, next_stroke_id);
@@ -993,7 +992,6 @@ pub fn canonical_document_all_hashes(doc: &Document) -> DocumentCanonicalHashes 
                 let mut multi = MultiHasher([&mut body_hasher, &mut doc_hasher, &mut page_hasher]);
                 hash_page_into(&mut multi, page, &mut pen_cache);
             }
-            hash_page_images_into(&mut page_hasher, page);
             page_hashes.push(bytes_to_hex(&page_hasher.finalize()));
         });
     }
@@ -1055,8 +1053,6 @@ pub fn canonical_document_hash(doc: &Document) -> String {
     if let Ok(cover_bytes) = serde_json::to_vec(&doc.cover) {
         hash_len_bytes(&mut hasher, &cover_bytes);
     }
-    let active_idx = u64::try_from(doc.active_page_index()).unwrap_or(0);
-    Digest::update(&mut hasher, active_idx.to_le_bytes());
     Digest::update(&mut hasher, doc.next_stroke_id.to_le_bytes());
 
     let page_count = doc.page_count();
@@ -1080,7 +1076,6 @@ pub fn canonical_page_hash(page: &NotebookPage) -> String {
     Digest::update(&mut hasher, b"papercraft-page-canonical-v1");
     let mut pen_cache = PenHashCache::default();
     hash_page_into(&mut hasher, page, &mut pen_cache);
-    hash_page_images_into(&mut hasher, page);
     bytes_to_hex(&hasher.finalize())
 }
 
@@ -1095,7 +1090,6 @@ pub fn canonical_document_page_hashes(doc: &Document) -> Vec<String> {
             let mut hasher = Sha256::new();
             Digest::update(&mut hasher, b"papercraft-page-canonical-v1");
             hash_page_into(&mut hasher, page, &mut pen_cache);
-            hash_page_images_into(&mut hasher, page);
             out.push(bytes_to_hex(&hasher.finalize()));
         });
     }
@@ -1427,5 +1421,113 @@ mod tests {
         assert_eq!(all.body_hash, canonical_document_body_hash(&doc));
         assert_eq!(all.meta_hash, canonical_document_meta_hash(&doc));
         assert_eq!(all.page_hashes, canonical_document_page_hashes(&doc));
+    }
+
+    #[test]
+    fn canonical_document_hash_ignores_active_page_navigation() {
+        use papercraft_doc::{PaperColor, PaperTemplate};
+
+        let mut doc = Document::new(1200, 1600);
+        doc.add_page(Some(PaperTemplate::Grid), Some(PaperColor::WarmCream));
+        assert!(doc.select_page(0));
+        let h_page0 = canonical_document_hash(&doc);
+        let all_page0 = canonical_document_all_hashes(&doc);
+
+        assert!(doc.select_page(1));
+        let h_page1 = canonical_document_hash(&doc);
+        let all_page1 = canonical_document_all_hashes(&doc);
+
+        assert_eq!(h_page0, h_page1);
+        assert_eq!(all_page0.content_hash, h_page0);
+        assert_eq!(all_page1.content_hash, h_page1);
+    }
+
+    #[test]
+    fn canonical_document_and_body_hashes_detect_all_page_image_mutations() {
+        use papercraft_doc::PageImage;
+        use std::sync::Arc;
+
+        let mut doc = Document::new(1200, 1600);
+        let base_doc_hash = canonical_document_hash(&doc);
+        let base_body_hash = canonical_document_body_hash(&doc);
+        let base_page_hash = canonical_page_hash(&doc.pages[0]);
+
+        // Add image with default z_order = 0 and group_id = 0.
+        let mut with_image = doc.clone();
+        with_image.images.push(Arc::new(PageImage {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 80.0,
+            angle_degrees: 0.0,
+            pixel_width: 4,
+            pixel_height: 4,
+            png_bytes: Arc::new(vec![137, 80, 78, 71, 1]),
+            z_order: 0,
+            group_id: 0,
+        }));
+        with_image.sync_active_to_pages();
+        let added_doc_hash = canonical_document_hash(&with_image);
+        let added_body_hash = canonical_document_body_hash(&with_image);
+        let added_page_hash = canonical_page_hash(&with_image.pages[0]);
+        let added_all = canonical_document_all_hashes(&with_image);
+        assert_ne!(added_doc_hash, base_doc_hash);
+        assert_ne!(added_body_hash, base_body_hash);
+        assert_ne!(added_page_hash, base_page_hash);
+        assert_eq!(added_all.content_hash, added_doc_hash);
+        assert_eq!(added_all.body_hash, added_body_hash);
+        assert_eq!(added_all.page_hashes, vec![added_page_hash.clone()]);
+
+        // Move image.
+        let mut moved = with_image.clone();
+        moved.images[0] = Arc::new(PageImage {
+            x: 42.0,
+            ..(*moved.images[0]).clone()
+        });
+        moved.sync_active_to_pages();
+        assert_ne!(canonical_document_hash(&moved), added_doc_hash);
+        assert_ne!(canonical_document_body_hash(&moved), added_body_hash);
+
+        // Resize image.
+        let mut resized = with_image.clone();
+        resized.images[0] = Arc::new(PageImage {
+            width: 240.0,
+            height: 160.0,
+            ..(*resized.images[0]).clone()
+        });
+        resized.sync_active_to_pages();
+        assert_ne!(canonical_document_hash(&resized), added_doc_hash);
+        assert_ne!(canonical_document_body_hash(&resized), added_body_hash);
+
+        // Rotate image.
+        let mut rotated = with_image.clone();
+        rotated.images[0] = Arc::new(PageImage {
+            angle_degrees: 35.0,
+            ..(*rotated.images[0]).clone()
+        });
+        rotated.sync_active_to_pages();
+        assert_ne!(canonical_document_hash(&rotated), added_doc_hash);
+        assert_ne!(canonical_document_body_hash(&rotated), added_body_hash);
+
+        // Replace image payload bytes.
+        let mut replaced = with_image.clone();
+        replaced.images[0] = Arc::new(PageImage {
+            png_bytes: Arc::new(vec![137, 80, 78, 71, 9]),
+            ..(*replaced.images[0]).clone()
+        });
+        replaced.sync_active_to_pages();
+        assert_ne!(canonical_document_hash(&replaced), added_doc_hash);
+        assert_ne!(canonical_document_body_hash(&replaced), added_body_hash);
+
+        // Delete image returns hashes back to baseline.
+        let mut deleted = with_image;
+        deleted.images.clear();
+        deleted.sync_active_to_pages();
+        assert_eq!(canonical_document_hash(&deleted), base_doc_hash);
+        assert_eq!(canonical_document_body_hash(&deleted), base_body_hash);
+        assert_eq!(canonical_page_hash(&deleted.pages[0]), base_page_hash);
+
+        doc.sync_active_to_pages();
+        assert_eq!(canonical_document_hash(&doc), base_doc_hash);
     }
 }

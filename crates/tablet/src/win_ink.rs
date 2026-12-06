@@ -142,6 +142,11 @@ fn read_i32_le(bytes: &[u8], offset: usize) -> Option<i32> {
     Some(i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
+fn read_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
 /// Trims trailing Win32 `GlobalAlloc` heap slack past the PNG `IEND` chunk, if present.
 pub fn trim_png_trailing_bytes(bytes: Vec<u8>) -> Vec<u8> {
     const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -150,7 +155,7 @@ pub fn trim_png_trailing_bytes(bytes: Vec<u8>) -> Vec<u8> {
     }
     let mut pos = 8_usize;
     while pos + 12 <= bytes.len() {
-        let Some(len) = read_u32_le(&bytes, pos).map(|v| v as usize) else {
+        let Some(len) = read_u32_be(&bytes, pos).map(|v| v as usize) else {
             break;
         };
         let Some(tag) = bytes.get(pos + 4..pos + 8) else {
@@ -260,7 +265,10 @@ fn compute_dib_mask_bytes(
         return (0, None);
     }
     let header_usize = header_size as usize;
-    if (dib.len() as u64) < (header_usize as u64) + 12 + expected_pixels {
+    let required_bytes = (header_usize as u64)
+        .saturating_add(12)
+        .saturating_add(expected_pixels);
+    if (dib.len() as u64) < required_bytes {
         return (0, None);
     }
     let Some(tail) = dib.get(header_usize..header_usize + 12) else {
@@ -961,17 +969,50 @@ mod tests {
             b"\x89PNG\r\n\x1a\nABCD"
         );
 
-        // PNG trimming stops cleanly at IEND and drops trailing heap padding.
-        let png_with_pad = [
-            &b"\x89PNG\r\n\x1a\n"[..],
-            &0_u32.to_be_bytes(),
-            b"IEND",
-            &[0xAE, 0x42, 0x60, 0x82],
-            &[0, 0, 0, 0],
-        ]
-        .concat();
+        // PNG trimming parses big-endian chunk lengths (including non-zero IHDR/IDAT) and drops heap slack.
+        let mut png_with_pad = Vec::from(&b"\x89PNG\r\n\x1a\n"[..]);
+        // 13-byte IHDR chunk (big-endian length 13 = [0, 0, 0, 13])
+        png_with_pad.extend_from_slice(&13_u32.to_be_bytes());
+        png_with_pad.extend_from_slice(b"IHDR");
+        png_with_pad.extend_from_slice(&[0_u8; 13]);
+        png_with_pad.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        // 5-byte IDAT chunk
+        png_with_pad.extend_from_slice(&5_u32.to_be_bytes());
+        png_with_pad.extend_from_slice(b"IDAT");
+        png_with_pad.extend_from_slice(&[1, 2, 3, 4, 5]);
+        png_with_pad.extend_from_slice(&[0x55, 0x66, 0x77, 0x88]);
+        // 0-byte IEND chunk + 4 bytes of trailing GlobalAlloc slack
+        png_with_pad.extend_from_slice(&0_u32.to_be_bytes());
+        png_with_pad.extend_from_slice(b"IEND");
+        png_with_pad.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
+        png_with_pad.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
         let trimmed = trim_png_trailing_bytes(png_with_pad.clone());
         assert_eq!(trimmed.len(), png_with_pad.len() - 4);
+        assert_eq!(trimmed.as_slice(), &png_with_pad[..png_with_pad.len() - 4]);
+
+        // Hostile BI_BITFIELDS DIB whose pixel calculation saturates to u64::MAX must not panic or wrap.
+        let mut hostile_dib = vec![0_u8; 72];
+        hostile_dib[0..4].copy_from_slice(&52_u32.to_le_bytes()); // header_size = 52
+        hostile_dib[4..8].copy_from_slice(&i32::MAX.to_le_bytes()); // width = i32::MAX
+        hostile_dib[8..12].copy_from_slice(&i32::MAX.to_le_bytes()); // height = i32::MAX
+        hostile_dib[12..14].copy_from_slice(&1_u16.to_le_bytes()); // planes = 1
+        hostile_dib[14..16].copy_from_slice(&u16::MAX.to_le_bytes()); // bit_count = 65535
+        hostile_dib[16..20].copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+        hostile_dib[52..64].copy_from_slice(&masks);
+        assert_eq!(
+            expected_dib_pixel_bytes(i32::MAX, i32::MAX, u16::MAX),
+            u64::MAX
+        );
+        assert_eq!(
+            compute_dib_mask_bytes(&hostile_dib, 52, BI_BITFIELDS, u64::MAX),
+            (0, None)
+        );
+        let wrapped = dib_to_bmp_bytes(&hostile_dib).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(wrapped[10..14].try_into().unwrap()),
+            14 + 52
+        );
+        assert_eq!(&wrapped[14 + 40..14 + 52], &[0_u8; 12]);
     }
 
     #[test]

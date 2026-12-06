@@ -1803,8 +1803,10 @@ impl Session {
         if let Some(ref root) = self.sync.desktop_root {
             let src_dir = profile_library_dir(root, source_profile_id);
             let dst_dir = account_library_dir(root, &auth.user.user_id);
-            if src_dir.exists() {
-                migrate_local_profile_dir_to_cloud_account(&src_dir, &dst_dir);
+            if src_dir.exists()
+                && let Err(err) = migrate_local_profile_dir_to_cloud_account(&src_dir, &dst_dir)
+            {
+                log::warn!("Profile migration left source directory intact: {err}");
             }
         }
         if self.sync.web_cache_enabled
@@ -2897,11 +2899,10 @@ impl Session {
                 let prev_hash = canonical_document_hash(&self.notebooks[idx]);
                 if !still_dirty {
                     let mut installed = rebased_doc.clone();
-                    installed.current_page = self.notebooks[idx]
+                    let keep_page = self.notebooks[idx]
                         .current_page
                         .min(installed.page_count().saturating_sub(1));
-                    installed.sync_active_to_pages();
-                    installed.load_active_from_pages();
+                    installed.select_page(keep_page);
                     self.install_remote_doc_at_slot(idx, installed, prev_hash != acc.content_hash);
                     updated_any = true;
                 } else {
@@ -3404,22 +3405,16 @@ impl Session {
         copy_doc.load_active_from_pages();
 
         if self.notebooks.len() >= MAX_NOTEBOOKS {
-            let slot_idx = self.notebooks.len().saturating_sub(1);
-            self.notebooks[slot_idx] = Arc::new(copy_doc);
-            self.library.mark_dirty(slot_idx, self.notebooks.len());
-            self.ensure_sync_vec_lens(self.notebooks.len());
-            self.sync.slot_ids[slot_idx] = copy_id.clone();
-            self.sync.slot_dirty_hash[slot_idx] = true;
-            self.sync.slot_edit_gen[slot_idx] = self.sync.slot_edit_gen[slot_idx].wrapping_add(1);
-            self.sync.slot_placeholder_blank[slot_idx] = false;
-        } else {
-            self.notebooks.push(Arc::new(copy_doc));
-            self.library.push_slot(None, true, self.notebooks.len());
-            self.sync.slot_ids.push(copy_id.clone());
-            self.sync.slot_dirty_hash.push(true);
-            self.sync.slot_edit_gen.push(1);
-            self.sync.slot_placeholder_blank.push(false);
+            log::warn!(
+                "Notebook library exceeded MAX_NOTEBOOKS ({MAX_NOTEBOOKS}) to preserve conflict copy `{copy_title}`."
+            );
         }
+        self.notebooks.push(Arc::new(copy_doc));
+        self.library.push_slot(None, true, self.notebooks.len());
+        self.sync.slot_ids.push(copy_id.clone());
+        self.sync.slot_dirty_hash.push(true);
+        self.sync.slot_edit_gen.push(1);
+        self.sync.slot_placeholder_blank.push(false);
         self.sync.manifest.mark_notebook_dirty(&copy_id, "");
         self.sync.last_dirty_at_ms = Some(now);
         copy_title
@@ -3618,41 +3613,107 @@ pub(crate) fn cloud_account_cache_key(server_url: &str, user_id: &str) -> String
     format!("{norm}|{}", sanitize_account_dir_segment(user_id))
 }
 
-fn copy_dir_recursive_merge(src: &Path, dst: &Path) {
-    let _ = fs::create_dir_all(dst);
-    let Ok(entries) = fs::read_dir(src) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let src_path = entry.path();
-        let Some(name) = src_path.file_name() else {
-            continue;
+const MAX_PROFILE_MIGRATION_DEPTH: usize = 16;
+
+fn allocate_non_colliding_migration_path(dst_dir: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
+    let direct = dst_dir.join(file_name);
+    if !direct.exists() {
+        return direct;
+    }
+    let name_path = Path::new(file_name);
+    let stem = name_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("item");
+    let ext = name_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+    for n in 1..=9_999_u32 {
+        let candidate_name = match ext {
+            Some(ext) => format!("{stem}_migrated_{n}.{ext}"),
+            None => format!("{stem}_migrated_{n}"),
         };
-        if name == papercraft_sync::SYNC_MANIFEST_FILE {
-            continue;
-        }
-        let dst_path = dst.join(name);
-        if src_path.is_dir() {
-            copy_dir_recursive_merge(&src_path, &dst_path);
-        } else if src_path.is_file() {
-            let _ = fs::copy(&src_path, &dst_path);
+        let candidate = dst_dir.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
         }
     }
+    let fallback_name = match ext {
+        Some(ext) => format!("{stem}_migrated_{}.{ext}", Uuid::new_v4()),
+        None => format!("{stem}_migrated_{}", Uuid::new_v4()),
+    };
+    dst_dir.join(fallback_name)
 }
 
-fn migrate_local_profile_dir_to_cloud_account(src_dir: &Path, dst_dir: &Path) {
-    if let Some(parent) = dst_dir.parent() {
-        let _ = fs::create_dir_all(parent);
+fn copy_dir_recursive_merge(src: &Path, dst: &Path, depth: usize) -> std::io::Result<()> {
+    if depth > MAX_PROFILE_MIGRATION_DEPTH {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "profile migration exceeded max directory depth ({MAX_PROFILE_MIGRATION_DEPTH}) at `{}`",
+                src.display()
+            ),
+        ));
+    }
+    fs::create_dir_all(dst)?;
+    for entry_res in fs::read_dir(src)? {
+        let entry = entry_res?;
+        let file_name = entry.file_name();
+        if file_name == papercraft_sync::SYNC_MANIFEST_FILE {
+            continue;
+        }
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            log::warn!(
+                "Skipping symlink `{}` during profile migration.",
+                entry.path().display()
+            );
+            continue;
+        }
+        let src_path = entry.path();
+        if file_type.is_dir() {
+            copy_dir_recursive_merge(&src_path, &dst.join(&file_name), depth + 1)?;
+        } else if file_type.is_file() {
+            let dst_path = allocate_non_colliding_migration_path(dst, &file_name);
+            fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_local_profile_dir_to_cloud_account(
+    src_dir: &Path,
+    dst_dir: &Path,
+) -> std::io::Result<()> {
+    if src_dir == dst_dir {
+        return Ok(());
+    }
+    if fs::symlink_metadata(src_dir)?.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to migrate symlinked profile directory `{}`",
+                src_dir.display()
+            ),
+        ));
+    }
+    if let Some(parent) = dst_dir.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
     if !dst_dir.exists() && fs::rename(src_dir, dst_dir).is_ok() {
         let stale_manifest = dst_dir.join(papercraft_sync::SYNC_MANIFEST_FILE);
         if stale_manifest.exists() {
             let _ = fs::remove_file(stale_manifest);
         }
-        return;
+        return Ok(());
     }
-    copy_dir_recursive_merge(src_dir, dst_dir);
-    let _ = fs::remove_dir_all(src_dir);
+    copy_dir_recursive_merge(src_dir, dst_dir, 0)?;
+    fs::remove_dir_all(src_dir)?;
+    Ok(())
 }
 
 fn format_conflict_copy_title(original_title: &str, existing: &[Arc<Document>]) -> String {
@@ -3976,7 +4037,10 @@ fn slot_file_name(opt_path: &Option<PathBuf>) -> Option<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use super::Session;
+    use super::{
+        MAX_NOTEBOOKS, MAX_PROFILE_MIGRATION_DEPTH, Session,
+        migrate_local_profile_dir_to_cloud_account,
+    };
     use papercraft_doc::{Document, NotebookCover, PenSettings, StrokeSample, UiTheme};
     use papercraft_sync::{
         ActiveAccountSession, EntitySyncStatus, FIRST_NOTEBOOK_DATA_NOTICE_REVISION,
@@ -3988,6 +4052,8 @@ mod tests {
         canonical_document_hash, canonical_document_meta_hash,
     };
     use serde_json::json;
+    use std::collections::HashMap;
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -6346,5 +6412,252 @@ mod tests {
             .unwrap();
 
         assert_eq!(session.doc.strokes.len(), 2);
+    }
+
+    #[test]
+    fn ack_rebased_upload_preserves_viewed_page_without_overwriting_from_page_zero() {
+        let dir = temp_dir("ack_rebased_page_keep");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let acct = fake_account("user-keep-page", "keep@example.com", "keeper");
+
+        let mut local = Document::new(1200, 1600);
+        local.id = "nb-rebased-page".to_string();
+        let s0 = local.alloc_stroke_id();
+        local.strokes.push(Arc::new(papercraft_doc::InkStroke::new(
+            s0,
+            papercraft_doc::PenSettings::fountain_pen(),
+            vec![
+                papercraft_doc::StrokeSample::from_xy_pressure(10.0, 10.0, 0.5),
+                papercraft_doc::StrokeSample::from_xy_pressure(30.0, 30.0, 0.5),
+            ],
+            vec![
+                papercraft_doc::StrokeSample::from_xy_pressure(10.0, 10.0, 0.5),
+                papercraft_doc::StrokeSample::from_xy_pressure(30.0, 30.0, 0.5),
+            ],
+        )));
+        local.sync_active_to_pages();
+        local.add_page(None, None);
+        let s1 = local.alloc_stroke_id();
+        local.strokes.push(Arc::new(papercraft_doc::InkStroke::new(
+            s1,
+            papercraft_doc::PenSettings::fountain_pen(),
+            vec![
+                papercraft_doc::StrokeSample::from_xy_pressure(210.0, 210.0, 0.5),
+                papercraft_doc::StrokeSample::from_xy_pressure(250.0, 250.0, 0.5),
+            ],
+            vec![
+                papercraft_doc::StrokeSample::from_xy_pressure(210.0, 210.0, 0.5),
+                papercraft_doc::StrokeSample::from_xy_pressure(250.0, 250.0, 0.5),
+            ],
+        )));
+        local.sync_active_to_pages();
+        assert!(local.select_page(1));
+
+        // Rebased doc is currently on page 0 while local slot is viewing page 1.
+        let mut rebased = local.clone();
+        assert!(rebased.select_page(0));
+        let rebased_hash = canonical_document_hash(&rebased);
+        let rebased_pages = papercraft_sync_protocol::canonical_document_page_hashes(&rebased);
+
+        let pull = SyncPullResponse {
+            server_cursor: 1,
+            user: acct.user.clone(),
+            notebooks: vec![papercraft_sync_protocol::RemoteNotebookRecord {
+                notebook_id: local.id.clone(),
+                version: 1,
+                cursor: 1,
+                deleted: false,
+                updated_at_ms: 1000,
+                deleted_at_ms: None,
+                title: local.title.clone(),
+                content_hash: canonical_document_hash(&local),
+                body_hash: canonical_document_body_hash(&local),
+                meta_hash: canonical_document_meta_hash(&local),
+                meta_updated_at_ms: 1000,
+                document: Some(local.clone()),
+            }],
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        session.enter_online_server_session(acct.clone(), pull);
+        session.notebooks[0] = Arc::new(local);
+        session.doc = Arc::clone(&session.notebooks[0]);
+        session.sync_reconcile_slots();
+        session.sync.slot_dirty_hash[0] = false;
+        let expected_gen = session.sync.slot_edit_gen[0];
+        session
+            .sync
+            .in_flight_slot_gens
+            .insert("nb-rebased-page".to_string(), expected_gen);
+
+        let mut rebased_docs = HashMap::new();
+        rebased_docs.insert("nb-rebased-page".to_string(), rebased.clone());
+        let mut accepted_page_hashes = HashMap::new();
+        accepted_page_hashes.insert("nb-rebased-page".to_string(), rebased_pages);
+
+        session
+            .apply_sync_outcome(SyncCycleOutcome {
+                new_cursor: 4,
+                refreshed_session: None,
+                server_user: acct.user,
+                accepted_uploads: vec![papercraft_sync_protocol::AcceptedNotebookSync {
+                    notebook_id: "nb-rebased-page".to_string(),
+                    new_version: 2,
+                    cursor: 4,
+                    deleted: false,
+                    content_hash: rebased_hash,
+                    body_hash: canonical_document_body_hash(&rebased),
+                    meta_hash: canonical_document_meta_hash(&rebased),
+                }],
+                accepted_page_hashes,
+                accepted_page_elements: Default::default(),
+                rebased_docs,
+                rebased_ancestors: Default::default(),
+                accepted_folders: Vec::new(),
+                cleared_tombstones: Vec::new(),
+                downloaded_updates: Vec::new(),
+                conflict_updates: Vec::new(),
+                downloaded_folders: Vec::new(),
+                updated_prefs: None,
+                ack_prefs: None,
+                pushed_count: 1,
+                pulled_count: 0,
+                synced_at_ms: 2100,
+            })
+            .unwrap();
+
+        assert_eq!(session.doc.current_page, 1);
+        assert_eq!(session.doc.pages[0].strokes.len(), 1);
+        assert_eq!(session.doc.pages[0].strokes[0].id, s0);
+        assert_eq!(session.doc.pages[1].strokes.len(), 1);
+        assert_eq!(session.doc.pages[1].strokes[0].id, s1);
+        assert_eq!(session.doc.strokes[0].id, s1);
+    }
+
+    #[test]
+    fn profile_migration_preserves_collisions_and_keeps_source_on_error_or_deep_nesting() {
+        let dir = temp_dir("profile_migration_safety");
+
+        // 1. Collision merge preserves destination file and renames source collision safely.
+        let src_ok = dir.0.join("src_ok");
+        let dst_ok = dir.0.join("dst_ok");
+        fs::create_dir_all(&src_ok).unwrap();
+        fs::create_dir_all(&dst_ok).unwrap();
+        fs::write(dst_ok.join("nb_0001.pcraft"), b"dst-content").unwrap();
+        fs::write(src_ok.join("nb_0001.pcraft"), b"src-content").unwrap();
+        fs::write(src_ok.join("studio_prefs.json"), b"{}").unwrap();
+        fs::write(src_ok.join(papercraft_sync::SYNC_MANIFEST_FILE), b"{}").unwrap();
+
+        migrate_local_profile_dir_to_cloud_account(&src_ok, &dst_ok).unwrap();
+        assert!(!src_ok.exists());
+        assert_eq!(
+            fs::read(dst_ok.join("nb_0001.pcraft")).unwrap(),
+            b"dst-content"
+        );
+        assert_eq!(
+            fs::read(dst_ok.join("nb_0001_migrated_1.pcraft")).unwrap(),
+            b"src-content"
+        );
+        assert!(dst_ok.join("studio_prefs.json").is_file());
+        assert!(!dst_ok.join(papercraft_sync::SYNC_MANIFEST_FILE).exists());
+
+        // 2. Destination collision with a regular file causes copy error -> source must stay intact.
+        let src_err = dir.0.join("src_err");
+        let dst_blocked = dir.0.join("dst_blocked");
+        fs::create_dir_all(&src_err).unwrap();
+        fs::write(src_err.join("precious.pcraft"), b"keep-me").unwrap();
+        fs::write(&dst_blocked, b"not-a-directory").unwrap();
+        assert!(migrate_local_profile_dir_to_cloud_account(&src_err, &dst_blocked).is_err());
+        assert_eq!(
+            fs::read(src_err.join("precious.pcraft")).unwrap(),
+            b"keep-me"
+        );
+
+        // 3. Exceeding MAX_PROFILE_MIGRATION_DEPTH fails cleanly and leaves source intact.
+        let src_deep = dir.0.join("src_deep");
+        let dst_deep = dir.0.join("dst_deep");
+        fs::create_dir_all(&dst_deep).unwrap();
+        let mut cursor = src_deep.clone();
+        for level in 0..=(MAX_PROFILE_MIGRATION_DEPTH + 1) {
+            cursor = cursor.join(format!("d{level}"));
+        }
+        fs::create_dir_all(&cursor).unwrap();
+        fs::write(src_deep.join("root_note.pcraft"), b"safe").unwrap();
+        assert!(migrate_local_profile_dir_to_cloud_account(&src_deep, &dst_deep).is_err());
+        assert_eq!(
+            fs::read(src_deep.join("root_note.pcraft")).unwrap(),
+            b"safe"
+        );
+
+        // 4. Symlinked directory inside source is skipped rather than causing infinite recursion.
+        let src_sym = dir.0.join("src_sym");
+        let dst_sym = dir.0.join("dst_sym");
+        fs::create_dir_all(&src_sym).unwrap();
+        fs::create_dir_all(&dst_sym).unwrap();
+        fs::write(src_sym.join("real.pcraft"), b"real").unwrap();
+        let sym_link_created = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&src_sym, src_sym.join("loop")).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(&src_sym, src_sym.join("loop")).is_ok()
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                false
+            }
+        };
+        if sym_link_created {
+            migrate_local_profile_dir_to_cloud_account(&src_sym, &dst_sym).unwrap();
+            assert_eq!(fs::read(dst_sym.join("real.pcraft")).unwrap(), b"real");
+            assert!(!dst_sym.join("loop").exists());
+        }
+    }
+
+    #[test]
+    fn append_conflict_copy_at_max_notebooks_preserves_last_slot() {
+        let mut session = Session::default();
+        while session.notebooks.len() < MAX_NOTEBOOKS {
+            let idx = session.notebooks.len();
+            let doc = Document {
+                id: format!("slot-{idx}"),
+                title: format!("Notebook {idx}"),
+                ..Document::default()
+            };
+            session.notebooks.push(Arc::new(doc));
+        }
+        session.sync_reconcile_slots();
+        let last_before_id = session.notebooks[MAX_NOTEBOOKS - 1].id.clone();
+        let last_before_title = session.notebooks[MAX_NOTEBOOKS - 1].title.clone();
+
+        let mut conflict = Document {
+            id: "conflict-src".to_string(),
+            title: "Important Notes".to_string(),
+            ..Document::default()
+        };
+        conflict
+            .strokes
+            .push(Arc::new(papercraft_doc::InkStroke::new(
+                papercraft_doc::StrokeId(1),
+                papercraft_doc::PenSettings::fountain_pen(),
+                vec![papercraft_doc::StrokeSample::from_xy_pressure(
+                    10.0, 10.0, 0.5,
+                )],
+                vec![papercraft_doc::StrokeSample::from_xy_pressure(
+                    10.0, 10.0, 0.5,
+                )],
+            )));
+        conflict.sync_active_to_pages();
+
+        let copy_title = session.append_conflict_copy_notebook(conflict);
+        assert_eq!(session.notebooks.len(), MAX_NOTEBOOKS + 1);
+        assert_eq!(session.notebooks[MAX_NOTEBOOKS - 1].id, last_before_id);
+        assert_eq!(
+            session.notebooks[MAX_NOTEBOOKS - 1].title,
+            last_before_title
+        );
+        assert_eq!(session.notebooks[MAX_NOTEBOOKS].title, copy_title);
     }
 }

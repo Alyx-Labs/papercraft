@@ -3003,16 +3003,7 @@ fn write_export_bytes(
     let raw =
         path_opt.ok_or_else(|| invalid(id, "provide output `path` or set `in_memory: true`"))?;
     let path = sanitize_io_path(id, raw)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = std::fs::create_dir_all(parent)
-    {
-        return Err(invalid(
-            id,
-            format!("failed to prepare export folder: {err}"),
-        ));
-    }
-    if let Err(err) = std::fs::write(&path, bytes) {
+    if let Err(err) = papercraft_sync::write_bytes_atomic(&path, bytes) {
         return Err(invalid(id, format!("failed to write export file: {err}")));
     }
     Ok(path.to_string_lossy().into_owned())
@@ -4578,13 +4569,14 @@ fn cmd_notebook_load(
             ));
         }
     };
-    Ok(insert_loaded_document(
+    insert_loaded_document(
+        id,
         session,
         doc,
         p.source_name.as_deref(),
         p.replace_active == Some(true),
         true,
-    ))
+    )
 }
 
 fn decode_notebook_bytes(id: &str, raw: &[u8]) -> Result<papercraft_doc::Document, EngineError> {
@@ -4592,12 +4584,21 @@ fn decode_notebook_bytes(id: &str, raw: &[u8]) -> Result<papercraft_doc::Documen
 }
 
 fn insert_loaded_document(
+    id: &str,
     session: &mut Session,
     mut doc: papercraft_doc::Document,
     source_name: Option<&str>,
     replace_active: bool,
     persist_now: bool,
-) -> Value {
+) -> Result<Value, EngineError> {
+    if !replace_active && session.notebooks.len() >= MAX_NOTEBOOKS {
+        return Err(invalid(
+            id,
+            format!(
+                "notebook library reached the maximum of {MAX_NOTEBOOKS} notebooks; delete a notebook or replace the active one"
+            ),
+        ));
+    }
     let clean_existing_id = papercraft_doc::sanitize_notebook_id(&doc.id);
     if clean_existing_id.is_empty()
         || (!replace_active
@@ -4631,8 +4632,7 @@ fn insert_loaded_document(
     let page_count = doc.page_count();
     let arc_doc = Arc::new(doc);
 
-    if (replace_active && !session.notebooks.is_empty()) || session.notebooks.len() >= MAX_NOTEBOOKS
-    {
+    if replace_active && !session.notebooks.is_empty() {
         session.notebooks[session.active_notebook] = Arc::clone(&arc_doc);
         session
             .library
@@ -4660,11 +4660,11 @@ fn insert_loaded_document(
         Some(name) => format!("Opened \"{title}\" from `{name}` ({page_count} pages)."),
         None => format!("Opened \"{title}\" ({page_count} pages)."),
     });
-    json!({
+    Ok(json!({
         "notebookIndex": session.active_notebook,
         "title": title,
         "pageCount": page_count
-    })
+    }))
 }
 
 /// Validated and parsed PDF import payload ready to commit into a [`Session`] without further I/O.
@@ -4779,15 +4779,6 @@ fn prepare_pdf_import_from_params(
     ))
 }
 
-fn strip_pdf_extension(name: &str) -> &str {
-    let trimmed = name.trim();
-    if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".pdf") {
-        &trimmed[..trimmed.len() - 4]
-    } else {
-        trimmed
-    }
-}
-
 fn resolve_imported_pdf_title(
     explicit: Option<&str>,
     metadata_title: Option<&str>,
@@ -4800,7 +4791,7 @@ fn resolve_imported_pdf_title(
         return sanitize_notebook_title(t);
     }
     if let Some(src) = source_name
-        .map(strip_pdf_extension)
+        .map(papercraft_doc::strip_pdf_extension)
         .filter(|s| !s.is_empty())
     {
         return sanitize_notebook_title(src);
@@ -4863,7 +4854,8 @@ fn commit_pdf_as_notebook(
     doc.current_page = 0;
     doc.load_active_from_pages();
 
-    let mut out = insert_loaded_document(session, doc, source_ref, replace_active, persist_now);
+    let mut out =
+        insert_loaded_document(id, session, doc, source_ref, replace_active, persist_now)?;
     let page_count = session.doc.page_count();
     session.last_export_status = Some(format!(
         "Imported PDF \"{}\" ({page_count} {}).",
@@ -5123,13 +5115,14 @@ impl Session {
         replace_active: bool,
     ) -> Result<Value, EngineError> {
         let doc = decode_notebook_bytes("notebook.load", bytes)?;
-        Ok(insert_loaded_document(
+        insert_loaded_document(
+            "notebook.load",
             self,
             doc,
             source_name,
             replace_active,
             true,
-        ))
+        )
     }
 
     /// Exports custom stickers and their folder metadata without including notebooks or preferences.
@@ -5230,6 +5223,7 @@ impl Session {
 
         let mut imported_notebooks = 0usize;
         let mut updated_notebooks = 0usize;
+        let mut skipped_notebooks = 0usize;
         let mut imported_trashed = 0usize;
 
         for mut doc in pkg.notebooks {
@@ -5242,13 +5236,21 @@ impl Session {
             doc.title = sanitize_notebook_title(&doc.title);
             doc.sync_active_to_pages();
             doc.load_active_from_pages();
-            if insert_or_update_packaged_notebook(self, doc) {
-                updated_notebooks = updated_notebooks.saturating_add(1);
-            } else {
-                imported_notebooks = imported_notebooks.saturating_add(1);
+            match insert_or_update_packaged_notebook(self, doc) {
+                PackageNotebookOutcome::Updated => {
+                    updated_notebooks = updated_notebooks.saturating_add(1);
+                }
+                PackageNotebookOutcome::Inserted => {
+                    imported_notebooks = imported_notebooks.saturating_add(1);
+                }
+                PackageNotebookOutcome::SkippedCapacity
+                | PackageNotebookOutcome::SkippedReadOnly => {
+                    skipped_notebooks = skipped_notebooks.saturating_add(1);
+                }
             }
         }
 
+        let now = papercraft_sync_protocol::now_unix_ms().max(0);
         for mut entry in pkg.trashed_notebooks {
             let clean_id = papercraft_doc::sanitize_notebook_id(&entry.document.id);
             entry.document.id = if clean_id.is_empty() {
@@ -5256,6 +5258,8 @@ impl Session {
             } else {
                 clean_id
             };
+            entry.document.title = sanitize_notebook_title(&entry.document.title);
+            entry.deleted_at_ms = entry.deleted_at_ms.clamp(0, now);
             let already_exists = self.notebooks.iter().any(|d| d.id == entry.document.id)
                 || self
                     .trashed_notebooks
@@ -5286,12 +5290,19 @@ impl Session {
         self.save_current_web_bundle();
         self.bump_revision();
 
-        self.last_export_status = Some(format!(
-            "Imported complete package ({imported_notebooks} new, {updated_notebooks} updated, {imported_trashed} trashed).",
-        ));
+        self.last_export_status = Some(if skipped_notebooks > 0 {
+            format!(
+                "Imported complete package ({imported_notebooks} new, {updated_notebooks} updated, {imported_trashed} trashed, {skipped_notebooks} skipped).",
+            )
+        } else {
+            format!(
+                "Imported complete package ({imported_notebooks} new, {updated_notebooks} updated, {imported_trashed} trashed).",
+            )
+        });
         Ok(PackageImportSummary {
             imported_notebooks,
             updated_notebooks,
+            skipped_notebooks,
             imported_trashed,
             source_name: pkg.source_name,
         })
@@ -5303,6 +5314,7 @@ impl Session {
 pub struct PackageImportSummary {
     pub imported_notebooks: usize,
     pub updated_notebooks: usize,
+    pub skipped_notebooks: usize,
     pub imported_trashed: usize,
     pub source_name: String,
 }
@@ -5350,16 +5362,26 @@ impl PdfExportJob {
     }
 }
 
+enum PackageNotebookOutcome {
+    Updated,
+    Inserted,
+    SkippedCapacity,
+    SkippedReadOnly,
+}
+
 fn insert_or_update_packaged_notebook(
     session: &mut Session,
     doc: papercraft_doc::Document,
-) -> bool {
+) -> PackageNotebookOutcome {
     let id = doc.id.clone();
     if let Some(idx) = session.find_slot_by_id(&id) {
+        if session.is_notebook_read_only(idx) {
+            return PackageNotebookOutcome::SkippedReadOnly;
+        }
         session.notebooks[idx] = Arc::new(doc);
         session.library.mark_dirty(idx, session.notebooks.len());
         session.sync_mark_slot_dirty(idx);
-        return true;
+        return PackageNotebookOutcome::Updated;
     }
     if let Some(p_idx) = session.sync.slot_placeholder_blank.iter().position(|&b| b) {
         session.notebooks[p_idx] = Arc::new(doc);
@@ -5372,7 +5394,7 @@ fn insert_or_update_packaged_notebook(
         }
         session.sync.slot_placeholder_blank[p_idx] = false;
         session.active_notebook = p_idx;
-        return false;
+        return PackageNotebookOutcome::Inserted;
     }
     if session.notebooks.len() < MAX_NOTEBOOKS {
         session.notebooks.push(Arc::new(doc));
@@ -5382,8 +5404,9 @@ fn insert_or_update_packaged_notebook(
         session.sync.slot_dirty_hash.push(true);
         session.sync.slot_placeholder_blank.push(false);
         session.active_notebook = count.saturating_sub(1);
+        return PackageNotebookOutcome::Inserted;
     }
-    false
+    PackageNotebookOutcome::SkippedCapacity
 }
 
 fn build_notebook_subset_snapshot(
@@ -6955,6 +6978,7 @@ fn cmd_package_import(
     Ok(json!({
         "importedNotebooks": summary.imported_notebooks,
         "updatedNotebooks": summary.updated_notebooks,
+        "skippedNotebooks": summary.skipped_notebooks,
         "importedTrashed": summary.imported_trashed,
         "sourceName": summary.source_name,
     }))
@@ -8576,5 +8600,154 @@ mod tests {
             saved_el.strokes[0].smoothed_points
         );
         assert_eq!(session.prefs.saved_elements.len(), 1);
+    }
+
+    #[test]
+    fn load_notebook_bytes_rejects_overflow_at_max_notebooks_unless_replace_active() {
+        let mut session = Session::default();
+        while session.notebooks.len() < MAX_NOTEBOOKS {
+            let idx = session.notebooks.len();
+            let doc = Document {
+                id: format!("nb-full-{idx}"),
+                title: format!("Existing {idx}"),
+                ..Document::default()
+            };
+            session.notebooks.push(Arc::new(doc));
+        }
+        session.active_notebook = 0;
+        session.doc = Arc::clone(&session.notebooks[0]);
+        let initial_title = session.doc.title.clone();
+        session.sync_reconcile_slots();
+
+        let incoming = Document {
+            id: "incoming-new".to_string(),
+            title: "Incoming Notebook".to_string(),
+            ..Document::default()
+        };
+        let bytes = papercraft_format::save_document_bytes(&incoming).unwrap();
+
+        let err = session
+            .load_notebook_bytes(&bytes, Some("incoming.pcraft"), false)
+            .expect_err("must reject adding beyond MAX_NOTEBOOKS when replace_active is false");
+        assert!(err.to_string().contains(&MAX_NOTEBOOKS.to_string()));
+        assert_eq!(session.notebooks.len(), MAX_NOTEBOOKS);
+        assert_eq!(session.doc.title, initial_title);
+
+        let ok = session
+            .load_notebook_bytes(&bytes, Some("incoming.pcraft"), true)
+            .unwrap();
+        assert_eq!(ok["title"], "Incoming Notebook");
+        assert_eq!(session.notebooks.len(), MAX_NOTEBOOKS);
+        assert_eq!(session.doc.title, "Incoming Notebook");
+    }
+
+    #[test]
+    fn write_export_bytes_replaces_existing_file_atomically_without_temp_residue() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_export_atomic_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out_path = dir.join("nested").join("backup.pcraft");
+
+        write_export_bytes(
+            "export.pcraft",
+            Some(out_path.to_str().unwrap()),
+            b"first-v1",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&out_path).unwrap(), b"first-v1");
+
+        write_export_bytes(
+            "export.pcraft",
+            Some(out_path.to_str().unwrap()),
+            b"second-v2",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&out_path).unwrap(), b"second-v2");
+
+        let entries: Vec<_> = std::fs::read_dir(out_path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["backup.pcraft".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_package_bytes_tracks_skipped_readonly_and_capacity_and_sanitizes_trash() {
+        use papercraft_format::{PackagedTrashEntry, WorkspacePackage, save_package_bytes};
+
+        let mut session = Session::default();
+        let ro_doc = Document {
+            id: "ro-existing".to_string(),
+            title: "Locked Local".to_string(),
+            ..Document::default()
+        };
+        session.notebooks[0] = Arc::new(ro_doc);
+        session.doc = Arc::clone(&session.notebooks[0]);
+        session
+            .execute("editor.setReadOnly", &json!({ "readOnly": true }))
+            .unwrap();
+
+        while session.notebooks.len() < MAX_NOTEBOOKS {
+            let idx = session.notebooks.len();
+            let doc = Document {
+                id: format!("slot-{idx}"),
+                title: format!("Slot {idx}"),
+                ..Document::default()
+            };
+            session.notebooks.push(Arc::new(doc));
+        }
+        session.sync_reconcile_slots();
+
+        let pkg_ro_override = Document {
+            id: "ro-existing".to_string(),
+            title: "Should Not Overwrite".to_string(),
+            ..Document::default()
+        };
+
+        let pkg_overflow = Document {
+            id: "overflow-nb".to_string(),
+            title: "Overflow Book".to_string(),
+            ..Document::default()
+        };
+
+        let trashed_doc = Document {
+            id: "trash-clean".to_string(),
+            title: "  \x00Weird\x07Trash  ".to_string(),
+            ..Document::default()
+        };
+
+        let pkg_bytes = save_package_bytes(&WorkspacePackage {
+            exported_at_ms: 1_700_000_000_000,
+            source_name: "Tester".to_string(),
+            prefs: UserStudioConfig::default(),
+            notebooks: vec![pkg_ro_override, pkg_overflow],
+            trashed_notebooks: vec![PackagedTrashEntry {
+                deleted_at_ms: i64::MAX,
+                document: trashed_doc,
+            }],
+        })
+        .unwrap();
+
+        let now_before = papercraft_sync_protocol::now_unix_ms().max(0);
+        let summary = session.import_package_bytes(&pkg_bytes).unwrap();
+        let now_after = papercraft_sync_protocol::now_unix_ms().max(now_before);
+
+        assert_eq!(summary.imported_notebooks, 0);
+        assert_eq!(summary.updated_notebooks, 0);
+        assert_eq!(summary.skipped_notebooks, 2);
+        assert_eq!(summary.imported_trashed, 1);
+        assert_eq!(session.notebooks[0].title, "Locked Local");
+        assert_eq!(session.notebooks.len(), MAX_NOTEBOOKS);
+        assert_eq!(session.trashed_notebooks.len(), 1);
+        assert_eq!(session.trashed_notebooks[0].doc.title, "WeirdTrash");
+        assert!(session.trashed_notebooks[0].deleted_at_ms <= now_after);
+        assert!(session.trashed_notebooks[0].deleted_at_ms >= 0);
     }
 }

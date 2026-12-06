@@ -330,6 +330,39 @@ class AndroidReleaseTests(unittest.TestCase):
             self.assertFalse(manifest_unsigned["signed"])
             self.assertFalse(manifest_unsigned["apks"]["arm64-v8a"]["signed"])
 
+    def test_version_validation_blocks_github_output_injection_and_accepts_valid_build_metadata(self):
+        import os
+        from unittest.mock import patch
+
+        self.assertEqual(module.version_code_from_semver("0.9.6+build.1"), 90699)
+        self.assertEqual(module.version_code_from_semver("0.9.6-rc.1+sha.abc123"), 90681)
+
+        bad_inputs = (
+            "0.9.6+1\nabis=evil",
+            "0.9.6-rc.1\r\nfoo=bar",
+            "0.9.6-dev bad",
+            "0.9.6+",
+            "0.9.6-",
+            "0.9.6+build..1",
+            "0.9.6-rc..1",
+        )
+        for bad in bad_inputs:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    module.version_code_from_semver(bad)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gh_out = Path(tmp) / "github_output.txt"
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(gh_out)}):
+                rc = module.main(["version-info", "--tag", "v0.9.6+build.7", "--format", "github-output"])
+                self.assertEqual(rc, 0)
+                text = gh_out.read_text(encoding="utf-8")
+                self.assertIn("version=0.9.6+build.7\n", text)
+                self.assertIn("version_code=90699\n", text)
+
+                with self.assertRaises(ValueError):
+                    module.main(["version-info", "--tag", "v0.9.6+1\nabis=evil", "--format", "github-output"])
+
 
 if __name__ == "__main__":
     unittest.main()

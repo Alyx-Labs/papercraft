@@ -104,7 +104,7 @@ jobs:
     if: >-
       ${{
         (github.event_name == 'workflow_dispatch' && (inputs.target == 'google-play' || inputs.target == 'all'))
-        || (github.event_name == 'release' && vars.ENABLE_GOOGLE_PLAY_PUBLISH == 'true')
+        || (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft && vars.ENABLE_GOOGLE_PLAY_PUBLISH == 'true')
       }}
     runs-on: ubuntu-latest
     steps:
@@ -188,11 +188,15 @@ jobs:
         shell: bash
         env:
           TARGET_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          ANDROID_ABIS: ${{ vars.ANDROID_ABIS || 'arm64-v8a' }}
         run: |
           set -euo pipefail
           python3 -B .github/scripts/android_release.py version-info --tag "${TARGET_TAG}" --format github-output
-          abis="${{ vars.ANDROID_ABIS || 'arm64-v8a' }}"
-          echo "abis=${abis}" >> "$GITHUB_OUTPUT"
+          if [[ ! "${ANDROID_ABIS}" =~ ^[a-zA-Z0-9_,[:space:]-]+$ ]] || [[ "${ANDROID_ABIS}" == *$'\n'* ]] || [[ "${ANDROID_ABIS}" == *$'\r'* ]]; then
+            echo "Invalid ANDROID_ABIS value." >&2
+            exit 1
+          fi
+          echo "abis=${ANDROID_ABIS}" >> "$GITHUB_OUTPUT"
 
       - name: Build Android native libraries
         shell: bash
@@ -229,10 +233,13 @@ jobs:
             fi
           done
 
-      - name: Decode Google Play upload keystore
-        id: decode_play_ks
+      - name: Decode Google Play upload keystore & build signed .aab
         shell: bash
         env:
+          PAPERCRAFT_VERSION_NAME: ${{ steps.android_meta.outputs.version }}
+          PAPERCRAFT_VERSION_CODE: ${{ steps.android_meta.outputs.version_code }}
+          PAPERCRAFT_ANDROID_ABIS: ${{ steps.android_meta.outputs.abis }}
+          PAPERCRAFT_ANDROID_BUNDLE_SYMBOLS: "true"
           UPLOAD_KS: ${{ secrets.ANDROID_PLAY_UPLOAD_KEYSTORE_BASE64 }}
           UPLOAD_PASS: ${{ secrets.ANDROID_PLAY_UPLOAD_KEYSTORE_PASSWORD }}
           UPLOAD_ALIAS: ${{ secrets.ANDROID_PLAY_UPLOAD_KEY_ALIAS }}
@@ -243,31 +250,24 @@ jobs:
           MAIN_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          ks_path="${RUNNER_TEMP}/play-upload.keystore"
+          trap 'rm -f "${ks_path}"' EXIT
+          umask 077
           if [ -n "${UPLOAD_KS}" ]; then
-            echo "${UPLOAD_KS}" | base64 --decode > "${RUNNER_TEMP}/play-upload.keystore"
-            echo "PAPERCRAFT_ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/play-upload.keystore" >> "$GITHUB_ENV"
-            echo "ks_pass=${UPLOAD_PASS}" >> "$GITHUB_OUTPUT"
-            echo "ks_alias=${UPLOAD_ALIAS}" >> "$GITHUB_OUTPUT"
-            echo "ks_key_pass=${UPLOAD_KEY_PASS}" >> "$GITHUB_OUTPUT"
+            echo "${UPLOAD_KS}" | base64 --decode > "${ks_path}"
+            export PAPERCRAFT_ANDROID_KEYSTORE_PASSWORD="${UPLOAD_PASS}"
+            export PAPERCRAFT_ANDROID_KEY_ALIAS="${UPLOAD_ALIAS}"
+            export PAPERCRAFT_ANDROID_KEY_PASSWORD="${UPLOAD_KEY_PASS}"
           else
-            echo "${MAIN_KS}" | base64 --decode > "${RUNNER_TEMP}/play-upload.keystore"
-            echo "PAPERCRAFT_ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/play-upload.keystore" >> "$GITHUB_ENV"
-            echo "ks_pass=${MAIN_PASS}" >> "$GITHUB_OUTPUT"
-            echo "ks_alias=${MAIN_ALIAS}" >> "$GITHUB_OUTPUT"
-            echo "ks_key_pass=${MAIN_KEY_PASS}" >> "$GITHUB_OUTPUT"
+            echo "${MAIN_KS}" | base64 --decode > "${ks_path}"
+            export PAPERCRAFT_ANDROID_KEYSTORE_PASSWORD="${MAIN_PASS}"
+            export PAPERCRAFT_ANDROID_KEY_ALIAS="${MAIN_ALIAS}"
+            export PAPERCRAFT_ANDROID_KEY_PASSWORD="${MAIN_KEY_PASS}"
           fi
-
-      - name: Build signed Android App Bundle (.aab)
-        working-directory: apps/papercraft-android/android
-        env:
-          PAPERCRAFT_VERSION_NAME: ${{ steps.android_meta.outputs.version }}
-          PAPERCRAFT_VERSION_CODE: ${{ steps.android_meta.outputs.version_code }}
-          PAPERCRAFT_ANDROID_ABIS: ${{ steps.android_meta.outputs.abis }}
-          PAPERCRAFT_ANDROID_BUNDLE_SYMBOLS: "true"
-          PAPERCRAFT_ANDROID_KEYSTORE_PASSWORD: ${{ steps.decode_play_ks.outputs.ks_pass }}
-          PAPERCRAFT_ANDROID_KEY_ALIAS: ${{ steps.decode_play_ks.outputs.ks_alias }}
-          PAPERCRAFT_ANDROID_KEY_PASSWORD: ${{ steps.decode_play_ks.outputs.ks_key_pass }}
-        run: gradle --no-daemon bundleRelease
+          chmod 600 "${ks_path}"
+          export PAPERCRAFT_ANDROID_KEYSTORE_PATH="${ks_path}"
+          cd apps/papercraft-android/android
+          gradle --no-daemon bundleRelease
 
       - name: Prepare What's New & symbol paths
         id: bundle_info
@@ -310,7 +310,7 @@ jobs:
     if: >-
       ${{
         (github.event_name == 'workflow_dispatch' && (inputs.target == 'galaxy-store' || inputs.target == 'all'))
-        || (github.event_name == 'release' && vars.ENABLE_GALAXY_STORE_PUBLISH == 'true')
+        || (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft && vars.ENABLE_GALAXY_STORE_PUBLISH == 'true')
       }}
     runs-on: ubuntu-latest
     steps:
@@ -318,12 +318,12 @@ jobs:
         shell: bash
         env:
           SA_ID: ${{ secrets.GALAXY_STORE_SERVICE_ACCOUNT_ID }}
-          SA_KEY: ${{ secrets.GALAXY_STORE_SERVICE_ACCOUNT_KEY }}
+          ACCESS_TOKEN: ${{ secrets.GALAXY_STORE_ACCESS_TOKEN }}
           CONTENT_ID: ${{ vars.GALAXY_STORE_CONTENT_ID }}
         run: |
           set -euo pipefail
-          if [ -z "${SA_ID}" ] || [ -z "${SA_KEY}" ] || [ -z "${CONTENT_ID}" ]; then
-            echo "Missing Galaxy Store credentials: configure GALAXY_STORE_SERVICE_ACCOUNT_ID, GALAXY_STORE_SERVICE_ACCOUNT_KEY secrets and GALAXY_STORE_CONTENT_ID variable." >&2
+          if [ -z "${SA_ID}" ] || [ -z "${ACCESS_TOKEN}" ] || [ -z "${CONTENT_ID}" ]; then
+            echo "Missing Galaxy Store credentials: configure GALAXY_STORE_SERVICE_ACCOUNT_ID, GALAXY_STORE_ACCESS_TOKEN secrets and GALAXY_STORE_CONTENT_ID variable." >&2
             exit 1
           fi
 
@@ -368,22 +368,18 @@ jobs:
 
       - name: Install Fastlane & Galaxy Store plugin
         run: |
-          gem install fastlane --no-document
-          gem install fastlane-plugin-galaxy_store --no-document
+          gem install fastlane -v '~> 2.226' --no-document
+          gem install fastlane-plugin-galaxystore --no-document
 
       - name: Upload APK to Samsung Galaxy Store
         shell: bash
         env:
           GALAXY_STORE_SERVICE_ACCOUNT_ID: ${{ secrets.GALAXY_STORE_SERVICE_ACCOUNT_ID }}
-          GALAXY_STORE_SERVICE_ACCOUNT_KEY: ${{ secrets.GALAXY_STORE_SERVICE_ACCOUNT_KEY }}
+          GALAXY_STORE_ACCESS_TOKEN: ${{ secrets.GALAXY_STORE_ACCESS_TOKEN }}
           GALAXY_STORE_CONTENT_ID: ${{ vars.GALAXY_STORE_CONTENT_ID }}
           ANDROID_APK_PATH: ${{ steps.download_apk.outputs.apk_path }}
           GALAXY_SUBMIT_INTENT: ${{ inputs.galaxy_submit || false }}
         run: |
           set -euo pipefail
-          key_file="${RUNNER_TEMP}/galaxy-service-account.pem"
-          printf '%s\n' "${GALAXY_STORE_SERVICE_ACCOUNT_KEY}" > "${key_file}"
-          chmod 600 "${key_file}"
-          export GALAXY_STORE_SERVICE_ACCOUNT_KEY_PATH="${key_file}"
           echo "Uploading ${ANDROID_APK_PATH} to Galaxy Store Content ID ${GALAXY_STORE_CONTENT_ID} (galaxy_submit=${GALAXY_SUBMIT_INTENT})"
           fastlane galaxy_upload

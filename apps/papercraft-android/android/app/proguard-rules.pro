@@ -4,6 +4,7 @@
 
 -keep class ink.papercraft.app.MainActivity {
     public void onRustBridgeReady();
+    public int getSmallestScreenWidthDp();
     public void openDocumentPicker(java.lang.String, java.lang.String);
     public void openImagePicker();
     public void saveDocumentBytes(java.lang.String, java.lang.String, byte[]);

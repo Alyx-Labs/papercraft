@@ -936,11 +936,10 @@ pub fn merge_documents_three_way(
     if local_hash == remote_hash {
         let mut reconciled = remote.clone();
         reconcile_timestamps_into(&mut reconciled, local, remote);
-        reconciled.current_page = local
+        let keep_page = local
             .current_page
             .min(reconciled.page_count().saturating_sub(1));
-        reconciled.sync_active_to_pages();
-        reconciled.load_active_from_pages();
+        reconciled.select_page(keep_page);
         return MergeDecision::FastForward(reconciled);
     }
 
@@ -948,11 +947,10 @@ pub fn merge_documents_three_way(
         let mut merged = remote.clone();
         apply_lww_metadata(&mut merged, local, remote);
         reconcile_timestamps_into(&mut merged, local, remote);
-        merged.current_page = local
+        let keep_page = local
             .current_page
             .min(merged.page_count().saturating_sub(1));
-        merged.sync_active_to_pages();
-        merged.load_active_from_pages();
+        merged.select_page(keep_page);
         return MergeDecision::Merged {
             doc: merged,
             kind: MergeKind::MetadataOnly,
@@ -1444,6 +1442,58 @@ mod tests {
                 assert_eq!(doc.pages[0].strokes.len(), 4);
             }
             other => panic!("expected ElementLevel merge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fast_forward_and_metadata_only_merges_preserve_viewed_page_contents() {
+        let mut base = Document::new(1200, 1600);
+        base.id = "nb-keep-page".to_string();
+        base.title = "Original Title".to_string();
+        base.meta_updated_at_ms = 1000;
+        let s0 = base.alloc_stroke_id();
+        base.strokes.push(make_stroke(s0.0, 10.0, 10.0, 40.0, 40.0));
+        base.sync_active_to_pages();
+        base.add_page(None, None);
+        let s1 = base.alloc_stroke_id();
+        base.strokes
+            .push(make_stroke(s1.0, 200.0, 200.0, 260.0, 260.0));
+        base.sync_active_to_pages();
+        assert!(base.select_page(0));
+        let merge_base = base_from_doc(&base);
+
+        // Identical body + metadata, different active page (FastForward).
+        let mut local_ff = base.clone();
+        assert!(local_ff.select_page(1));
+        let remote_ff = base.clone();
+        match merge_documents_three_way(&local_ff, &remote_ff, &merge_base) {
+            MergeDecision::FastForward(doc) => {
+                assert_eq!(doc.current_page, 1);
+                assert_eq!(doc.pages[0].strokes.len(), 1);
+                assert_eq!(doc.pages[0].strokes[0].id, s0);
+                assert_eq!(doc.pages[1].strokes.len(), 1);
+                assert_eq!(doc.pages[1].strokes[0].id, s1);
+                assert_eq!(doc.strokes[0].id, s1);
+            }
+            other => panic!("expected FastForward merge, got {other:?}"),
+        }
+
+        // Metadata-only divergence with remote on page 0 and local on page 1 (MetadataOnly).
+        let mut remote_meta = base;
+        remote_meta.title = "Renamed Title".to_string();
+        remote_meta.meta_updated_at_ms = 2000;
+        match merge_documents_three_way(&local_ff, &remote_meta, &merge_base) {
+            MergeDecision::Merged { doc, kind } => {
+                assert_eq!(kind, MergeKind::MetadataOnly);
+                assert_eq!(doc.title, "Renamed Title");
+                assert_eq!(doc.current_page, 1);
+                assert_eq!(doc.pages[0].strokes.len(), 1);
+                assert_eq!(doc.pages[0].strokes[0].id, s0);
+                assert_eq!(doc.pages[1].strokes.len(), 1);
+                assert_eq!(doc.pages[1].strokes[0].id, s1);
+                assert_eq!(doc.strokes[0].id, s1);
+            }
+            other => panic!("expected MetadataOnly merge, got {other:?}"),
         }
     }
 }

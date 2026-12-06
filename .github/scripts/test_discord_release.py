@@ -567,6 +567,80 @@ class DiscordReleaseTests(unittest.TestCase):
         self.assertIn("**Improvements**", message)
         self.assertIn("Refresh community and web demo links", message)
 
+    def test_main_skips_discord_for_draft_and_prerelease_while_allowing_ensure_notes_only(self):
+        base_env = {
+            "GH_TOKEN": "github-token",
+            "DISCORD_BOT_TOKEN": "discord-token",
+            "GITHUB_REPOSITORY": "Alyx-Labs/papercraft",
+            "PATH": os.environ.get("PATH", ""),
+        }
+        for win_var in ("SYSTEMROOT", "SystemRoot", "COMSPEC", "ComSpec"):
+            if win_var in os.environ:
+                base_env[win_var] = os.environ[win_var]
+
+        for flag in ("draft", "prerelease"):
+            with self.subTest(flag=flag):
+                release = {
+                    "id": 99,
+                    "tag_name": "v0.9.7-rc.1" if flag == "prerelease" else "v0.9.7",
+                    "html_url": "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.9.7-rc.1",
+                    "body": "## Features\n- Added safety check\n",
+                    "draft": flag == "draft",
+                    "prerelease": flag == "prerelease",
+                }
+                with (
+                    patch.dict(os.environ, base_env, clear=True),
+                    patch.object(module, "github_request", return_value=release),
+                    patch.object(
+                        module,
+                        "api_request",
+                        side_effect=AssertionError("Should not post draft/prerelease to Discord"),
+                    ),
+                    patch.object(sys, "stdout", new_callable=io.StringIO) as stdout_buf,
+                ):
+                    rc = module.main(["--release-id", "99"])
+                self.assertEqual(rc, 0)
+                self.assertIn("Skipping Discord announcement", stdout_buf.getvalue())
+
+        # --ensure-notes-only must still run cleanly on a prerelease without posting to Discord.
+        with tempfile.TemporaryDirectory() as directory:
+            repo_dir = Path(directory)
+            self._init_sample_repo(repo_dir)
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "tag", "v0.8.3-rc.1", "v0.8.3"],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            pre_release = {
+                "id": 100,
+                "tag_name": "v0.8.3-rc.1",
+                "html_url": "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.8.3-rc.1",
+                "body": "**Full Changelog**: https://github.com/Alyx-Labs/papercraft/compare/v0.8.2...v0.8.3-rc.1",
+                "draft": False,
+                "prerelease": True,
+            }
+            calls = []
+
+            def fake_github(**kwargs):
+                calls.append(kwargs)
+                return pre_release if kwargs["method"] == "GET" else {}
+
+            with (
+                patch.dict(os.environ, base_env, clear=True),
+                patch.object(module, "DEFAULT_REPO_DIR", repo_dir),
+                patch.object(module, "github_request", side_effect=fake_github),
+                patch.object(
+                    module,
+                    "api_request",
+                    side_effect=AssertionError("Should not call Discord API"),
+                ),
+                patch.object(sys, "stdout", new_callable=io.StringIO),
+            ):
+                rc = module.main(["--ensure-notes-only", "--release-id", "100"])
+            self.assertEqual(rc, 0)
+            self.assertEqual([c["method"] for c in calls], ["GET", "PATCH"])
+
 
 if __name__ == "__main__":
     unittest.main()

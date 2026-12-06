@@ -140,6 +140,32 @@ fn pipe_to_command(program: &str, args: &[&str], text: &str) -> bool {
     child.wait().is_ok_and(|s| s.success())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn build_macos_save_dialog_args(
+    filter_label: &str,
+    default_name: &str,
+    initial_dir: Option<&Path>,
+) -> Vec<String> {
+    let prompt = format!("Save {filter_label}");
+    match initial_dir {
+        Some(dir) => vec![
+            "-e".to_string(),
+            "on run argv\n  return POSIX path of (choose file name with prompt (item 1 of argv) default location POSIX file (item 3 of argv) default name (item 2 of argv))\nend run".to_string(),
+            "--".to_string(),
+            prompt,
+            default_name.to_string(),
+            dir.to_string_lossy().into_owned(),
+        ],
+        None => vec![
+            "-e".to_string(),
+            "on run argv\n  return POSIX path of (choose file name with prompt (item 1 of argv) default name (item 2 of argv))\nend run".to_string(),
+            "--".to_string(),
+            prompt,
+            default_name.to_string(),
+        ],
+    }
+}
+
 fn pick_save_path_unix(
     kind: FileDialogKind,
     default_name: &str,
@@ -147,21 +173,9 @@ fn pick_save_path_unix(
 ) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let escaped_name = default_name.replace('"', "");
-        let script = match initial_dir {
-            Some(dir) => format!(
-                "POSIX path of (choose file name with prompt \"Save {}\" default location POSIX file \"{}\" default name \"{}\")",
-                kind.filter_label(),
-                dir.display(),
-                escaped_name
-            ),
-            None => format!(
-                "POSIX path of (choose file name with prompt \"Save {}\" default name \"{}\")",
-                kind.filter_label(),
-                escaped_name
-            ),
-        };
-        run_unix_dialog_output("osascript", &["-e", &script])
+        let args = build_macos_save_dialog_args(kind.filter_label(), default_name, initial_dir);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_unix_dialog_output("osascript", &arg_refs)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -514,5 +528,27 @@ mod tests {
         assert_eq!(parse_osascript_hex_data("«data PNGf895»", 1024), None);
         assert_eq!(parse_osascript_hex_data("«data PNGfZZZZ»", 1024), None);
         assert_eq!(parse_osascript_hex_data("«data PNGf89504E47»", 2), None);
+    }
+
+    #[test]
+    fn macos_save_dialog_uses_on_run_argv_without_interpolating_untrusted_paths() {
+        let evil_dir = Path::new("/tmp/x\" & (do shell script \"id\") & \"\\");
+        let evil_name = "notes\"\\\n--evil.pcraft";
+        let args = build_macos_save_dialog_args("PaperCraft Notebook", evil_name, Some(evil_dir));
+
+        assert_eq!(args[0], "-e");
+        assert!(args[1].contains("on run argv"));
+        assert!(!args[1].contains("do shell script"));
+        assert!(!args[1].contains(evil_name));
+        assert!(!args[1].contains("tmp/x"));
+        assert_eq!(args[2], "--");
+        assert_eq!(args[3], "Save PaperCraft Notebook");
+        assert_eq!(args[4], evil_name);
+        assert_eq!(args[5], evil_dir.to_string_lossy());
+
+        let no_dir_args = build_macos_save_dialog_args("PDF", "-leading-dash.pdf", None);
+        assert_eq!(no_dir_args.len(), 5);
+        assert_eq!(no_dir_args[2], "--");
+        assert_eq!(no_dir_args[4], "-leading-dash.pdf");
     }
 }

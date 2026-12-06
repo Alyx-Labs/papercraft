@@ -1878,6 +1878,29 @@ fn incremental_append_hl_layer(
     draw_isolated_highlighter_slices(ctx.encoder, res, &target, ctx.tex_size, &[slice]);
 }
 
+fn pan_shift_strip(delta: i32, extent: u32) -> (u32, u32) {
+    if delta > 0 {
+        (0, delta.unsigned_abs().min(extent))
+    } else if delta < 0 {
+        let mag = delta.unsigned_abs().min(extent);
+        (extent - mag, mag)
+    } else {
+        (0, 0)
+    }
+}
+
+fn classify_pan_shift(pan_delta: [f32; 2], tex_size: [u32; 2]) -> Option<[i32; 2]> {
+    if !pan_delta[0].is_finite() || !pan_delta[1].is_finite() {
+        return None;
+    }
+    let ix = pan_delta[0].round() as i32;
+    let iy = pan_delta[1].round() as i32;
+    if ix.unsigned_abs() >= tex_size[0] || iy.unsigned_abs() >= tex_size[1] {
+        return None;
+    }
+    Some([ix, iy])
+}
+
 fn pan_shift_blit_only(
     ctx: &mut RenderPassLayerCtx<'_>,
     res: &GpuInkResources,
@@ -1890,9 +1913,9 @@ fn pan_shift_blit_only(
     let ix = delta_px[0];
     let iy = delta_px[1];
     let dst_x0 = ix.clamp(0, w) as u32;
-    let dst_x1 = (w + ix).clamp(0, w) as u32;
+    let dst_x1 = w.saturating_add(ix).clamp(0, w) as u32;
     let dst_y0 = iy.clamp(0, h) as u32;
-    let dst_y1 = (h + iy).clamp(0, h) as u32;
+    let dst_y1 = h.saturating_add(iy).clamp(0, h) as u32;
 
     write_uniform_f32(
         ctx.queue,
@@ -1951,18 +1974,12 @@ fn pan_shift_hl_layer(
     delta_px: [i32; 2],
 ) {
     let (dst_y0, dst_y1) = pan_shift_blit_only(ctx, res, src_bg, dst_view, delta_px);
-    let w = ctx.tex_size[0] as i32;
-    let h = ctx.tex_size[1] as i32;
     let ix = delta_px[0];
     let iy = delta_px[1];
 
     let mut slices = Vec::new();
     if iy != 0 {
-        let (sy, sh) = if iy > 0 {
-            (0_u32, iy.min(h) as u32)
-        } else {
-            ((h + iy).max(0) as u32, (-iy).min(h) as u32)
-        };
+        let (sy, sh) = pan_shift_strip(iy, ctx.tex_size[1]);
         if sh > 0 {
             slices.extend(collect_hl_slices_in_scissor(
                 res,
@@ -1973,11 +1990,7 @@ fn pan_shift_hl_layer(
         }
     }
     if ix != 0 && dst_y1 > dst_y0 {
-        let (sx, sw) = if ix > 0 {
-            (0_u32, ix.min(w) as u32)
-        } else {
-            ((w + ix).max(0) as u32, (-ix).min(w) as u32)
-        };
+        let (sx, sw) = pan_shift_strip(ix, ctx.tex_size[0]);
         if sw > 0 {
             slices.extend(collect_hl_slices_in_scissor(
                 res,
@@ -2096,9 +2109,9 @@ fn pan_shift_layer(
     let iy = delta_px[1];
 
     let dst_x0 = ix.clamp(0, w) as u32;
-    let dst_x1 = (w + ix).clamp(0, w) as u32;
+    let dst_x1 = w.saturating_add(ix).clamp(0, w) as u32;
     let dst_y0 = iy.clamp(0, h) as u32;
-    let dst_y1 = (h + iy).clamp(0, h) as u32;
+    let dst_y1 = h.saturating_add(iy).clamp(0, h) as u32;
 
     write_uniform_f32(
         ctx.queue,
@@ -2148,11 +2161,7 @@ fn pan_shift_layer(
 
     let pad_px = (ctx.feather_page * ctx.scale_px).max(4.0) + 4.0;
     if iy != 0 {
-        let (sy, sh) = if iy > 0 {
-            (0_u32, iy.min(h) as u32)
-        } else {
-            ((h + iy).max(0) as u32, (-iy).min(h) as u32)
-        };
+        let (sy, sh) = pan_shift_strip(iy, ctx.tex_size[1]);
         if sh > 0 {
             pass.set_scissor_rect(0, sy, ctx.tex_size[0], sh);
             let strip_rect = page_rect_for_screen_box(
@@ -2168,11 +2177,7 @@ fn pan_shift_layer(
         }
     }
     if ix != 0 && dst_y1 > dst_y0 {
-        let (sx, sw) = if ix > 0 {
-            (0_u32, ix.min(w) as u32)
-        } else {
-            ((w + ix).max(0) as u32, (-ix).min(w) as u32)
-        };
+        let (sx, sw) = pan_shift_strip(ix, ctx.tex_size[0]);
         if sw > 0 {
             pass.set_scissor_rect(sx, dst_y0, sw, dst_y1 - dst_y0);
             let strip_rect = page_rect_for_screen_box(
@@ -2283,11 +2288,9 @@ fn decide_layer_action<'a>(
     }
 
     if !small_pan {
-        let ix = pan_delta[0].round() as i32;
-        let iy = pan_delta[1].round() as i32;
-        if ix.abs() >= fm.tex_size[0] as i32 || iy.abs() >= fm.tex_size[1] as i32 {
+        let Some([ix, iy]) = classify_pan_shift(pan_delta, fm.tex_size) else {
             return LayerAction::FullRebake;
-        }
+        };
         if ix != 0 || iy != 0 {
             return LayerAction::PanShift([ix, iy]);
         }
@@ -3320,5 +3323,28 @@ mod tests {
         assert_eq!(appended.delta_index_offset, chunk_12.index_bytes.len());
         assert!(appended.delta_vertex_offset.is_multiple_of(4));
         assert!(appended.delta_index_offset.is_multiple_of(4));
+    }
+
+    #[test]
+    fn classify_pan_shift_and_strip_handle_non_finite_and_extreme_deltas() {
+        let tex = [1920, 1080];
+        assert_eq!(classify_pan_shift([f32::NEG_INFINITY, 0.0], tex), None);
+        assert_eq!(classify_pan_shift([0.0, f32::INFINITY], tex), None);
+        assert_eq!(classify_pan_shift([f32::NAN, 4.0], tex), None);
+        assert_eq!(classify_pan_shift([-1e20, 0.0], tex), None);
+        assert_eq!(classify_pan_shift([1e20, 0.0], tex), None);
+        assert_eq!(classify_pan_shift([-2.15e9, 0.0], tex), None);
+        assert_eq!(classify_pan_shift([1920.0, 0.0], tex), None);
+        assert_eq!(classify_pan_shift([0.0, -1080.0], tex), None);
+        assert_eq!(classify_pan_shift([0.0, 0.0], tex), Some([0, 0]));
+        assert_eq!(classify_pan_shift([12.4, -8.6], tex), Some([12, -9]));
+
+        for delta in [i32::MIN, i32::MAX, -1080, -10, 0, 10, 1080] {
+            let (start, len) = pan_shift_strip(delta, 1080);
+            assert!(start.checked_add(len).is_some_and(|end| end <= 1080));
+        }
+        assert_eq!(pan_shift_strip(10, 1080), (0, 10));
+        assert_eq!(pan_shift_strip(-10, 1080), (1070, 10));
+        assert_eq!(pan_shift_strip(i32::MIN, 1080), (0, 1080));
     }
 }
