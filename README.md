@@ -38,7 +38,7 @@
   <a href="#file-formats">File formats</a> ·
   <a href="#under-the-hood">Under the hood</a> ·
   <a href="#get-started">Get started</a> ·
-  <a href="#contributing--ai-assisted-development">Contributing</a> ·
+  <a href="#contributing">Contributing</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#security">Security</a>
 </p>
@@ -57,7 +57,7 @@
 > PaperCraft is currently in an **initial alpha** phase focused on validating the core concept, handwriting feel, and local-first architecture together with the community. Development is intentionally **unhurried and focused on staying extremely lightweight**—prioritizing responsiveness, stability, and clean pure-Rust foundations over feature bloat.
 >
 > - **Future mobile ports:** Because the drawing, document, format, and sync engine (`L0–L5`) is strictly decoupled from the UI shell (`L6`), the long-term goal after validating the desktop/web alpha is to bring lightweight native ports to **Android, iOS, and tablets** without rewriting the core.
-> - **AI-assisted contributions are strongly encouraged:** Community contributors are warmly encouraged to use AI coding assistants to explore, fix bugs, and build improvements—provided every change **strictly follows [`AGENTS.md`](AGENTS.md)** and passes `cargo xtask ci` so the app stays fast and crash-free.
+> - **Feedback & Issues (no Pull Requests yet):** At the moment, all development is being handled personally while the project evolves—if you spot a bug or have an idea, please open an **[Issue](https://github.com/Alyx-Labs/papercraft/issues)** instead of a Pull Request.
 > - **Alpha data tip:** While the format and sync engine mature, keep periodic backups of your `library/` folder or export important notebooks as `.pcraft` / `.pcraftpkg`.
 
 ## Project status & vision (Initial Alpha)
@@ -324,7 +324,7 @@ Install the Rust toolchain (**1.95+**, via [rustup](https://rustup.rs/)), clone 
   ```
 - **Permanent folder & Desktop shortcut:** Before your first everyday launch, move the portable executable (`.exe` / `.AppImage` / `.app`) to the permanent folder where you want to keep it—your `library/` folder and in-place updates stay right beside it, and **Create Desktop shortcut automatically** (**Settings -> System -> App Updates**) keeps an OS Desktop launcher pointed there and refreshes it automatically after every update.
 - **Linux optional helpers:** Install `zenity` or `kdialog` for native file open/save dialogs, and `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11) for clipboard text/image paste.
-- **macOS note:** Release binaries are built in CI for `aarch64-apple-darwin`, but macOS has not yet been tested on real Mac hardware—if you run PaperCraft on macOS, please share test feedback or issues!
+- **macOS note:** Release binaries are built in CI for `aarch64-apple-darwin`, but macOS has not yet been tested on real Mac hardware—if you run PaperCraft on macOS, please share test feedback or open an [Issue](https://github.com/Alyx-Labs/papercraft/issues)!
 
 ### 2. Web (`papercraft-web`, WebAssembly)
 
@@ -419,7 +419,7 @@ Both the Desktop app and the Web dev server (`http://127.0.0.1:8080`) connect to
 
 See the [Self-hosted account and sync guide](docs/self-hosted-sync-server.md) for settings mapping, environment variables, Windows Firewall setup, backup steps, and admin commands.
 
-### 4. Verification & contributor checks
+### 4. Verification checks
 
 ```bash
 # Full workspace CI suite (architecture layers, formatting, clippy, and tests)
@@ -435,24 +435,15 @@ cargo clippy --target wasm32-unknown-unknown -p papercraft-web --all-targets --n
 
 See the [Command Reference](docs/COMMANDS.md) for CLI automation (`papercraft-cli`), branding regeneration (`cargo xtask branding`), and all output paths.
 
-## Contributing & AI-assisted development
+## Contributing
 
-Community participation is at the heart of this initial alpha—bug reports, usability feedback, documentation improvements, and pull requests are all welcome.
+At the moment, all development is being handled personally to avoid bottlenecks while the project evolves. Please **do not open Pull Requests** yet.
+
+If you spot a bug or have an idea, open an **[Issue](https://github.com/Alyx-Labs/papercraft/issues)** so it can be tracked and prioritized.
 
 <a href="https://discord.com/invite/ChmSuyG5tB"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/discord-join%20the%20community-5865f2?style=flat-square&logo=discord&logoColor=white"></a>
 
-Join the community on **[Discord](https://discord.com/invite/ChmSuyG5tB)** to ask questions, share handwriting feedback, report issues, and follow development.
-
-> [!IMPORTANT]
-> **AI coding assistants are highly recommended—with strict adherence to [`AGENTS.md`](AGENTS.md).**
->
-> PaperCraft actively embraces AI-assisted workflows so contributors can prototype, fix issues, and refine features efficiently while keeping the project lightweight. To protect the stability and architecture of the app, **every contributor and AI assistant must strictly follow the rules in [`AGENTS.md`](AGENTS.md)** before opening a pull request:
->
-> 1. **Respect architecture layer boundaries (`L0 -> L6`):** No UI crates below `L6`, no reverse dependencies—verified by `cargo xtask layers`.
-> 2. **Never introduce crash paths or unsafe code:** Zero `unwrap()`, `expect()`, `panic!()`, `todo!()`, `unimplemented!()`, or `unreachable!()` in non-test code, and `#![forbid(unsafe_code)]` everywhere outside localized OS hooks in `papercraft-tablet`.
-> 3. **Sanitize hostile inputs & route mutations through commands:** Guard `NaN`/`Infinity`, avoid unbounded allocations, and dispatch user-visible mutations through `papercraft-engine` commands.
-> 4. **Keep the app lightweight, 100% English in UI, and free of third-party app names:** Avoid unnecessary dependencies, keep Lucide icons vendored through `crates/ui-egui/src/icons.rs`, and follow the existing UI/theme conventions.
-> 5. **Verify every change before submitting:** Run the full workspace check suite (`cargo xtask ci`) plus the WebAssembly checks (`cargo check`/`clippy --target wasm32-unknown-unknown -p papercraft-web --all-targets`) and review AI-generated diffs carefully so nothing breaks the app.
+Join the community on **[Discord](https://discord.com/invite/ChmSuyG5tB)** to ask questions, share handwriting feedback, discuss ideas, and follow development.
 
 ## Documentation
 
@@ -463,7 +454,7 @@ Join the community on **[Discord](https://discord.com/invite/ChmSuyG5tB)** to as
 - [Installers & packaging architecture](docs/INSTALLERS_AND_PACKAGING.md) — options, OS folder layout, and auto-update design for future native installers.
 - [Iconography](docs/ICONOGRAPHY.md) — local icon assets, licensing, and update rules.
 - [Feature roadmap](docs/FEATURE_ROADMAP.md) — planned and implemented features checklist.
-- [Workspace instructions](AGENTS.md) — mandatory architecture layers, supported scope, and coding rules for contributors and AI assistants.
+- [Workspace instructions](AGENTS.md) — architecture layers, supported scope, and development rules.
 
 ## Security
 

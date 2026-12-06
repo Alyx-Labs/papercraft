@@ -8,7 +8,7 @@ Tracking checklist of planned features to expand **PaperCraft** across handwriti
 > - **Concept validation & community feedback:** This initial alpha exists to validate the core handwriting experience, local-first + self-hosted tray-server workflow, and architecture together with early users.
 > - **Extremely lightweight, no rush:** Features are prioritized deliberately so PaperCraft stays fast, minimal, and low-footprint rather than growing bloated.
 > - **Future mobile ports (Android, iOS & tablets):** Once the core desktop/web experience stabilizes, the goal is to port thin native shells onto Android and iOS reusing the exact same `L0–L5` pure-Rust engine.
-> - **AI-assisted contributions welcome:** Contributors are strongly encouraged to use AI coding assistants when tackling items from this roadmap—as long as all changes **strictly follow [`AGENTS.md`](../AGENTS.md)** and pass `cargo xtask ci` before submission.
+> - **Contributing & feedback:** At the moment, all development is being handled personally to avoid bottlenecks while the project evolves—please **do not open Pull Requests** yet. If you spot a bug or have an idea from this roadmap, open an **[Issue](https://github.com/Alyx-Labs/papercraft/issues)** so it can be tracked and prioritized.
 
 > Legend: `[x]` Implemented · `[~]` Partially implemented · `[ ]` Pending
 >
