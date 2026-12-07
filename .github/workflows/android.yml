@@ -40,7 +40,7 @@ jobs:
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-ndk
+          tool: cargo-ndk@4.1.2
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -54,8 +54,8 @@ jobs:
 
       - name: Check Android crate with Clippy
         run: |
-          cargo ndk -P 26 -t arm64-v8a check --package papercraft-android --all-targets
-          cargo ndk -P 26 -t arm64-v8a clippy --package papercraft-android --all-targets --no-deps -- -D warnings
+          cargo ndk -P 26 -t arm64-v8a check --locked --package papercraft-android --all-targets
+          cargo ndk -P 26 -t arm64-v8a clippy --locked --package papercraft-android --all-targets --no-deps -- -D warnings
 
       - name: Build arm64-v8a native library
         shell: bash
@@ -64,7 +64,7 @@ jobs:
         run: |
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           export RUSTFLAGS="${RUSTFLAGS} --remap-path-prefix=${cargo_home}=/cargo"
-          cargo ndk -P 26 -t arm64-v8a -o apps/papercraft-android/android/app/src/main/jniLibs build --release --package papercraft-android
+          cargo ndk -P 26 -t arm64-v8a -o apps/papercraft-android/android/app/src/main/jniLibs build --release --locked --package papercraft-android
 
       - name: Verify 16 KB ELF page-size alignment (arm64-v8a)
         shell: bash
@@ -83,24 +83,9 @@ jobs:
             exit 1
           fi
 
-      - name: Decode optional release keystore
-        if: ${{ github.event_name != 'pull_request' }}
-        shell: bash
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          if [ -n "${KEYSTORE_B64}" ]; then
-            echo "${KEYSTORE_B64}" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
-            echo "PAPERCRAFT_ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
-          fi
-
-      - name: Build Android Release APK
+      - name: Build Android Release APK (ephemeral debug signing for CI builds)
         working-directory: apps/papercraft-android/android
         env:
-          PAPERCRAFT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          PAPERCRAFT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          PAPERCRAFT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           PAPERCRAFT_ANDROID_ALLOW_DEBUG_SIGNING: "true"
         run: gradle --no-daemon assembleRelease
 
