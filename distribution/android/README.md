@@ -2,6 +2,8 @@
 
 PaperCraft (`applicationId`: **`ink.papercraft.app`**, `minSdk`: `26`, `targetSdk`: `35`) is structured so every tagged GitHub Release powers open-source Android channels out of the box and can opt into Google Play Store and Samsung Galaxy Store without altering existing Desktop, Web, or Sync Server workflows.
 
+> For the complete channel overview (`dev`, `main`, tags, lifecycle stages, and pre-release checklists), see [Release & Store Distribution Guide](../../docs/RELEASING.md).
+
 ---
 
 ## 1. Distribution Channels Overview

@@ -451,6 +451,7 @@ Join the community on **[Discord](https://discord.com/invite/ChmSuyG5tB)** to as
 - [Command Reference](docs/COMMANDS.md) — separated guide for dev mode, Windows `.exe` builds (Desktop & Server Tray App), Web builds, and server commands.
 - [Self-hosted account and sync guide](docs/self-hosted-sync-server.md) — set up, run, and configure sync via the Server Tray App (`papercraft-server`) or headless CLI (`papercraft-server-cli`).
 - [Web & GitHub Pages deployment](docs/GITHUB_PAGES.md) — build and deploy the WebAssembly browser version.
+- [Release & store distribution guide](docs/RELEASING.md) — release channels, clean SemVer tags, lifecycle stages (`Alpha`/`Beta`/`Stable`), F-Droid/store onboarding, and release checklists.
 - [Installers & packaging architecture](docs/INSTALLERS_AND_PACKAGING.md) — options, OS folder layout, and auto-update design for future native installers.
 - [Android release & store distribution](distribution/android/README.md) — GitHub Releases, F-Droid, IzzyOnDroid, Obtainium, Google Play, and Galaxy Store setup.
 - [Iconography](docs/ICONOGRAPHY.md) — local icon assets, licensing, and update rules.
