@@ -6,7 +6,7 @@ Method: github-release
 Repo: https://github.com/Alyx-Labs/papercraft
 ApkPattern: ^papercraft-.*-android-arm64-v8a\.apk$
 FastlanePath: fastlane/metadata/android
-AllowedAPKSigningKeys: REPLACE_WITH_64_CHAR_LOWERCASE_SHA256_CERT_FINGERPRINT
+AllowedAPKSigningKeys: 2c9efb07b26179fb14a6e94a25bac8238a05d2e5f49b5482f5e3ee239989bfdd
 AntiFeatures: []
 Categories:
   - Writing

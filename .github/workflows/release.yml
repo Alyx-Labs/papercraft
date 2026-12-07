@@ -307,7 +307,7 @@ jobs:
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-ndk
+          tool: cargo-ndk@4.1.2
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
@@ -354,7 +354,7 @@ jobs:
               *) echo "Unsupported Android ABI: ${abi}" >&2; exit 1 ;;
             esac
             rustup target add "${rust_target}"
-            cargo ndk -P 26 -t "${abi}" -o apps/papercraft-android/android/app/src/main/jniLibs build --release --package papercraft-android
+            cargo ndk -P 26 -t "${abi}" -o apps/papercraft-android/android/app/src/main/jniLibs build --release --locked --package papercraft-android
 
             if [ "${abi}" = "arm64-v8a" ] || [ "${abi}" = "x86_64" ]; then
               so_path="apps/papercraft-android/android/app/src/main/jniLibs/${abi}/libpapercraft_android.so"
@@ -382,7 +382,9 @@ jobs:
               echo "ANDROID_KEYSTORE_BASE64 is set, but ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, or ANDROID_KEY_PASSWORD is missing." >&2
               exit 1
             fi
+            umask 077
             echo "${KEYSTORE_B64}" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            chmod 600 "${RUNNER_TEMP}/release.keystore"
             echo "PAPERCRAFT_ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
@@ -415,6 +417,10 @@ jobs:
           PAPERCRAFT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           PAPERCRAFT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon bundleRelease
+      - name: Clean up Android release keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/release.keystore"
       - name: Verify & stage Android release artifacts
         shell: bash
         env:

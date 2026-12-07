@@ -10,8 +10,8 @@ Submit a new issue at: https://gitlab.com/IzzyOnDroid/repo/-/issues
 - **Application ID:** `ink.papercraft.app`
 - **Source Repository:** https://github.com/Alyx-Labs/papercraft
 - **Release Feed / Binary URL:** https://github.com/Alyx-Labs/papercraft/releases/download/v%v/papercraft-%v-android-arm64-v8a.apk
-- **First Signed Release Tag:** `REPLACE_WITH_TAG` (e.g., `v0.9.6`)
-- **Signing Certificate SHA-256:** `REPLACE_WITH_64_CHAR_LOWERCASE_SHA256_CERT_FINGERPRINT`
+- **First Signed Release Tag:** `REPLACE_WITH_TAG` (e.g., `v0.10.0`)
+- **Signing Certificate SHA-256:** `2c9efb07b26179fb14a6e94a25bac8238a05d2e5f49b5482f5e3ee239989bfdd`
 - **License:** `MIT OR Apache-2.0` (source code); official PaperCraft brand assets are permitted for unmodified official builds per `apps/papercraft/assets/branding/LICENSE-brand.txt`
 - **Categories:** Writing, Graphics
 

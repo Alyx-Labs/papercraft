@@ -30,7 +30,7 @@ RepoType: git
 Repo: https://github.com/Alyx-Labs/papercraft.git
 
 Binaries: https://github.com/Alyx-Labs/papercraft/releases/download/v%v/papercraft-%v-android-arm64-v8a.apk
-AllowedAPKSigningKeys: REPLACE_WITH_64_CHAR_LOWERCASE_SHA256_CERT_FINGERPRINT
+AllowedAPKSigningKeys: 2c9efb07b26179fb14a6e94a25bac8238a05d2e5f49b5482f5e3ee239989bfdd
 
 Builds:
   - versionName: 0.9.6
@@ -44,7 +44,7 @@ Builds:
     prebuild:
       - export RUSTUP_HOME="$HOME/.rustup"
       - export CARGO_HOME="$HOME/.cargo-fdroid"
-      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain REPLACE_WITH_PINNED_RUST_VERSION --profile minimal
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal
       - . "$CARGO_HOME/env"
       - rustup target add aarch64-linux-android
       - cargo install --locked cargo-ndk --version 4.1.2

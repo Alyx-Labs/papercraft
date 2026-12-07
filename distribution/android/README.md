@@ -30,6 +30,10 @@ PaperCraft (`applicationId`: **`ink.papercraft.app`**, `minSdk`: `26`, `targetSd
    - **Option A (Upload Key — Recommended):** Enroll in Google Play App Signing and use a separate upload keystore in `ANDROID_PLAY_UPLOAD_KEYSTORE_BASE64` (falls back to `ANDROID_KEYSTORE_BASE64` if omitted). Google re-signs Play Store deliveries with its own Play App Signing key, so Play Store APKs and GitHub/F-Droid APKs will naturally have different signing certificates.
    - **Option B (Same Key everywhere):** Export and upload your existing key via Google Play PEPK tool during Play Console setup so direct GitHub/F-Droid and Play Store builds share one signature.
 
+> [!NOTE]
+> **Upgrade transition from `<= 0.9.6`:**
+> Releases `v0.9.6` and earlier were built before the persistent release keystore was configured and were signed with ephemeral debug certificates. Users updating from `<= 0.9.6` to the first release signed with the permanent release keystore (`v0.10.0+`) must export a `.pcraftpkg` backup and uninstall the old build once; all subsequent updates across GitHub Releases, Obtainium, IzzyOnDroid, and F-Droid reproducible builds will install cleanly in place without data loss.
+
 ### Generate a Release Keystore (`keytool`)
 Run once in a secure local folder (never commit `.keystore` / `.jks` files to Git):
 
@@ -94,7 +98,7 @@ Configure these in **GitHub Repository -> Settings -> Secrets and variables -> A
 | `ENABLE_GALAXY_STORE_PUBLISH` | Variable | Set `'true'` to auto-run Samsung Galaxy Store upload when a GitHub Release is published |
 | `GALAXY_STORE_CONTENT_ID` | Variable | 12-digit App Content ID from Samsung Seller Portal |
 | `GALAXY_STORE_SERVICE_ACCOUNT_ID` | Secret | Samsung Content Publish API Service Account ID |
-| `GALAXY_STORE_SERVICE_ACCOUNT_KEY` | Secret | PEM private key contents for Samsung Content Publish API |
+| `GALAXY_STORE_ACCESS_TOKEN` | Secret | Access token for Samsung Content Publish API (`fastlane-plugin-galaxystore`) |
 
 ---
 
