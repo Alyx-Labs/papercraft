@@ -317,6 +317,7 @@ mod tests {
             pixel_width: 640,
             pixel_height: 480,
             png_bytes: Arc::new(fake_png.clone()),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         };

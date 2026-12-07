@@ -907,6 +907,10 @@ fn hash_page_images_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPa
             hasher.update(&clean.pixel_height.to_le_bytes());
             hasher.update(&clean.z_order.to_le_bytes());
             hash_len_bytes(hasher, &clean.png_bytes);
+            if !clean.svg_bytes.is_empty() {
+                hasher.update(&[0x53]);
+                hash_len_bytes(hasher, &clean.svg_bytes);
+            }
         }
     }
 }
@@ -1339,6 +1343,7 @@ mod tests {
                 pixel_width: 4,
                 pixel_height: 4,
                 png_bytes: std::sync::Arc::new(vec![137, 80, 78, 71]),
+                svg_bytes: std::sync::Arc::new(Vec::new()),
                 z_order: 1,
                 group_id: 0,
             }));
@@ -1463,6 +1468,7 @@ mod tests {
             pixel_width: 4,
             pixel_height: 4,
             png_bytes: Arc::new(vec![137, 80, 78, 71, 1]),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         }));
@@ -1529,5 +1535,54 @@ mod tests {
 
         doc.sync_active_to_pages();
         assert_eq!(canonical_document_hash(&doc), base_doc_hash);
+    }
+
+    #[test]
+    fn canonical_hashes_detect_svg_bytes_mutations_distinct_from_png() {
+        use std::sync::Arc;
+
+        use papercraft_doc::PageImage;
+
+        let svg_a = br"<svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>".to_vec();
+        let svg_b = br"<svg viewBox='0 0 10 10'><circle cx='5' cy='5' r='4'/></svg>".to_vec();
+
+        let mut doc_a = Document::new(800, 1000);
+        doc_a.images.push(Arc::new(PageImage {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 100.0,
+            svg_bytes: Arc::new(svg_a.clone()),
+            ..PageImage::default()
+        }));
+        doc_a.sync_active_to_pages();
+
+        let mut doc_b = doc_a.clone();
+        doc_b.images[0] = Arc::new(PageImage {
+            svg_bytes: Arc::new(svg_b),
+            ..(*doc_b.images[0]).clone()
+        });
+        doc_b.sync_active_to_pages();
+
+        let mut doc_png = doc_a.clone();
+        doc_png.images[0] = Arc::new(PageImage {
+            png_bytes: Arc::new(svg_a),
+            svg_bytes: Arc::new(Vec::new()),
+            ..(*doc_png.images[0]).clone()
+        });
+        doc_png.sync_active_to_pages();
+
+        assert_ne!(
+            canonical_document_hash(&doc_a),
+            canonical_document_hash(&doc_b)
+        );
+        assert_ne!(
+            canonical_document_body_hash(&doc_a),
+            canonical_document_body_hash(&doc_b)
+        );
+        assert_ne!(
+            canonical_document_hash(&doc_a),
+            canonical_document_hash(&doc_png)
+        );
     }
 }

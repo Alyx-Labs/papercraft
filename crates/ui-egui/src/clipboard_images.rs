@@ -6,29 +6,101 @@ use papercraft_doc::base64_decode_bytes_with_limit;
 
 use crate::{MAX_EXTERNAL_IMAGE_BYTES, PaperCraftApp, is_supported_image_path};
 
-fn svg_bytes_from_text(text: &str) -> Option<&[u8]> {
-    let start = text.find("<svg")?;
-    let after_open = text.get(start + 4..)?;
-    let valid_root = after_open
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_whitespace() || matches!(ch, '>' | '/'));
-    if !valid_root {
+fn find_svg_tag_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                i = (i + 1).min(bytes.len());
+            }
+            b'>' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn find_bytes_slice(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    if needle.is_empty() || start >= haystack.len() {
         return None;
     }
-    if let Some(close) = after_open.find("</svg>") {
-        let end = start
-            .checked_add(4)?
-            .checked_add(close)?
-            .checked_add("</svg>".len())?;
-        return text.get(start..end).map(str::as_bytes);
+    haystack[start..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|pos| start + pos)
+}
+
+fn svg_bytes_from_text(text: &str) -> Option<&[u8]> {
+    let mut search_from = 0usize;
+    while let Some(rel) = text[search_from..].find("<svg") {
+        let start = search_from + rel;
+        let after_open = text.get(start + 4..)?;
+        let valid_root = after_open
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_whitespace() || matches!(ch, '>' | '/'));
+        if !valid_root {
+            search_from = start + 4;
+            continue;
+        }
+        let bytes = text.as_bytes();
+        let open_end = find_svg_tag_end(bytes, start + 4);
+        if open_end >= 2 && bytes[open_end - 2] == b'/' {
+            return text.get(start..open_end).map(str::as_bytes);
+        }
+        let mut depth = 1usize;
+        let mut i = open_end;
+        while i < bytes.len() {
+            if bytes[i] != b'<' {
+                i += 1;
+                continue;
+            }
+            if bytes[i..].starts_with(b"<!--") {
+                i = find_bytes_slice(bytes, b"-->", i + 4).map_or(bytes.len(), |p| p + 3);
+                continue;
+            }
+            if bytes[i..].starts_with(b"<![CDATA[") {
+                i = find_bytes_slice(bytes, b"]]>", i + 9).map_or(bytes.len(), |p| p + 3);
+                continue;
+            }
+            if bytes[i..].starts_with(b"<?") {
+                i = find_bytes_slice(bytes, b"?>", i + 2).map_or(bytes.len(), |p| p + 2);
+                continue;
+            }
+            if bytes.get(i + 1) == Some(&b'/') {
+                let close_end = find_svg_tag_end(bytes, i + 2);
+                if bytes.get(i + 2..i + 5) == Some(b"svg")
+                    && bytes[i + 5..close_end - 1]
+                        .iter()
+                        .all(|b| b.is_ascii_whitespace())
+                {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return text.get(start..close_end).map(str::as_bytes);
+                    }
+                }
+                i = close_end;
+                continue;
+            }
+            let tag_end = find_svg_tag_end(bytes, i + 1);
+            let self_closing = tag_end >= 2 && bytes[tag_end - 2] == b'/';
+            if !self_closing
+                && bytes.get(i + 1..i + 4) == Some(b"svg")
+                && bytes
+                    .get(i + 4)
+                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
+            {
+                depth += 1;
+            }
+            i = tag_end;
+        }
+        return None;
     }
-    let self_close = after_open.find("/>")?;
-    let end = start
-        .checked_add(4)?
-        .checked_add(self_close)?
-        .checked_add(2)?;
-    text.get(start..end).map(str::as_bytes)
+    None
 }
 
 fn percent_decode_bytes(input: &str) -> Option<Vec<u8>> {
@@ -174,6 +246,14 @@ mod tests {
         assert_eq!(
             svg_bytes_from_text("<svg viewBox=\"0 0 1 1\"/>"),
             Some(b"<svg viewBox=\"0 0 1 1\"/>".as_slice())
+        );
+        let nested = b"<svg viewBox=\"0 0 8 8\"><svg x=\"1\" y=\"1\" viewBox=\"0 0 2 2\"><rect width=\"2\" height=\"2\"/></svg></svg>";
+        assert_eq!(
+            svg_bytes_from_text(&format!(
+                "prefix {} suffix",
+                std::str::from_utf8(nested).unwrap()
+            )),
+            Some(nested.as_slice())
         );
         assert!(svg_bytes_from_text("Discuss <svgroot> markup").is_none());
         assert!(svg_bytes_from_text("plain text").is_none());

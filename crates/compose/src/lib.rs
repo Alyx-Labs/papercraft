@@ -14,6 +14,7 @@ pub mod export;
 pub mod pdf;
 mod pdf_metadata;
 mod pdf_passthrough;
+pub mod svg;
 
 pub use export::{
     PdfExportSession, PdfExportStep, export_notebook_pdf, export_notebook_pdf_pages,
@@ -23,6 +24,10 @@ pub use pdf::{
     PdfDocumentSummary, PdfError, PdfPageMetrics, PdfPageRenderer, RenderedPdfPage,
     clear_pdf_cache, inspect_pdf, pdf_pt_to_page_size, render_pdf_batch_exact_rgba,
     render_pdf_page_exact_rgba, render_pdf_page_png, render_pdf_page_rgba, with_pdf_renderer,
+};
+pub use svg::{
+    SvgDocumentInfo, looks_like_svg_bytes, normalize_and_validate_svg,
+    render_svg_to_rgba_premultiplied, render_svg_to_rgba_unmultiplied,
 };
 
 use papercraft_color::BlendMode;
@@ -702,8 +707,61 @@ fn render_structured_paper_geometry(
     }
 }
 
+fn draw_page_image_svg(surface: &mut Surface, clean: &PageImage) {
+    let bounds = clean.bounds();
+    let sw = surface.width() as i32;
+    let sh = surface.height() as i32;
+    let min_x = (bounds.x.floor() as i32).max(0);
+    let max_x = (bounds.right().ceil() as i32).min(sw.saturating_sub(1));
+    let min_y = (bounds.y.floor() as i32).max(0);
+    let max_y = (bounds.bottom().ceil() as i32).min(sh.saturating_sub(1));
+    if min_x > max_x || min_y > max_y {
+        return;
+    }
+    let out_w = (max_x - min_x + 1) as u32;
+    let out_h = (max_y - min_y + 1) as u32;
+    let Some(rgba) = svg::render_svg_transformed_unmultiplied(
+        &clean.svg_bytes,
+        [clean.x, clean.y, clean.width, clean.height],
+        clean.angle_degrees,
+        [min_x, min_y],
+        out_w,
+        out_h,
+    ) else {
+        return;
+    };
+    let stride = out_w as usize;
+    for ry in 0..out_h {
+        let py = min_y + ry as i32;
+        for rx in 0..out_w {
+            let offset = (ry as usize * stride + rx as usize) * 4;
+            let Some(p) = rgba.get(offset..offset + 4) else {
+                continue;
+            };
+            if p[3] == 0 {
+                continue;
+            }
+            surface.blend_pixel(
+                min_x + rx as i32,
+                py,
+                [
+                    f32::from(p[0]) / 255.0,
+                    f32::from(p[1]) / 255.0,
+                    f32::from(p[2]) / 255.0,
+                    f32::from(p[3]) / 255.0,
+                ],
+                BlendMode::Normal,
+            );
+        }
+    }
+}
+
 fn draw_page_image(surface: &mut Surface, item: &PageImage) {
     let clean = item.sanitized();
+    if clean.is_svg() {
+        draw_page_image_svg(surface, &clean);
+        return;
+    }
     if clean.png_bytes.is_empty() {
         return;
     }
@@ -861,6 +919,7 @@ pub fn render_document(
             pixel_width: surface.width(),
             pixel_height: surface.height(),
             png_bytes: std::sync::Arc::clone(&tpl.png_bytes),
+            svg_bytes: std::sync::Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         };
@@ -1096,6 +1155,7 @@ mod tests {
             pixel_width: 2,
             pixel_height: 2,
             png_bytes: Arc::new(png_bytes),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         }));

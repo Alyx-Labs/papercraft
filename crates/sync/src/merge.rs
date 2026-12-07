@@ -180,6 +180,10 @@ fn canonical_image_element_hash(img: &PageImage) -> String {
         Digest::update(&mut hasher, clean.group_id.to_le_bytes());
     }
     hash_len_slice(&mut hasher, &clean.png_bytes);
+    if !clean.svg_bytes.is_empty() {
+        Digest::update(&mut hasher, b"svg");
+        hash_len_slice(&mut hasher, &clean.svg_bytes);
+    }
     short_digest(hasher)
 }
 

@@ -726,7 +726,7 @@ fn estimate_page_json_bytes(page: &NotebookPage) -> usize {
         total = total.saturating_add(128usize.saturating_add(shape.points.len() * 24));
     }
     for img in &page.images {
-        total = total.saturating_add(160usize.saturating_add((img.png_bytes.len() * 4) / 3));
+        total = total.saturating_add(160usize.saturating_add((img.payload_byte_len() * 4) / 3));
     }
     total
 }

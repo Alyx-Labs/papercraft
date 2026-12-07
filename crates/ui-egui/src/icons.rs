@@ -338,6 +338,22 @@ impl ButtonStyle {
         }
     }
 
+    const fn compact_pill() -> Self {
+        Self {
+            max_width: None,
+            height: 28.0,
+            min_width: 28.0,
+            corner_radius: 14,
+            icon_dim: 14.0,
+            font_size: 11.8,
+            pad_left: 9.0,
+            gap: 5.0,
+            pad_right: 10.0,
+            on_header: false,
+            borderless_at_rest: false,
+        }
+    }
+
     const fn tray_compact() -> Self {
         Self {
             max_width: None,
@@ -593,6 +609,26 @@ pub fn compact_icon_button(
         selected,
         enabled,
         &ButtonStyle::compact(),
+        t,
+    )
+}
+
+/// Compact pill-shaped tactile button (`28.0` px tall, full capsule radius) used in dense toolbars.
+pub fn compact_pill_icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: Option<&str>,
+    selected: bool,
+    enabled: bool,
+    t: &Tokens,
+) -> Response {
+    draw_styled_icon_button(
+        ui,
+        icon,
+        label,
+        selected,
+        enabled,
+        &ButtonStyle::compact_pill(),
         t,
     )
 }

@@ -6,13 +6,13 @@ use papercraft_color::Color;
 use papercraft_doc::{
     BufferAveraging, BufferPreprocessor, Document, EmbeddedImageTemplate, EmbeddedPdf,
     GeometricShape, InkStroke, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES,
-    MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_IMAGE_PNG_BYTES, MAX_PAGE_IMAGES, MAX_PAGE_SHAPES,
-    MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES, MAX_TAGS_PER_NOTEBOOK, MAX_TEXT_SPANS,
-    NotebookCover, NotebookPage, PageImage, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind,
-    PenSettings, Point, PressureCurve, QuantizedSample, ShapeKind, ShapeLineStyle, SmoothingConfig,
-    StabilizerMode, StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan,
-    sanitize_folder_path, sanitize_notebook_id, sanitize_notebook_tags, sanitize_notebook_title,
-    sanitize_template_id,
+    MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_PAGE_IMAGES,
+    MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES, MAX_TAGS_PER_NOTEBOOK,
+    MAX_TEXT_SPANS, NotebookCover, NotebookPage, PageImage, PaperColor, PaperTemplate,
+    PdfPageBackdrop, PenKind, PenSettings, Point, PressureCurve, QuantizedSample, ShapeKind,
+    ShapeLineStyle, SmoothingConfig, StabilizerMode, StrokeId, StrokeSample, TextAlignment,
+    TextFont, TextItem, TextSpan, sanitize_folder_path, sanitize_notebook_id,
+    sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
 };
 
 use crate::FormatError;
@@ -258,6 +258,7 @@ const EXT_TAG_SHAPES_AND_RICH_TEXT: u8 = 7;
 const EXT_TAG_DOCUMENT_IDENTITY: u8 = 8;
 const EXT_TAG_ELEMENT_Z_ORDER: u8 = 9;
 const EXT_TAG_ELEMENT_GROUPS: u8 = 10;
+const EXT_TAG_IMAGE_SVGS: u8 = 11;
 
 fn write_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -508,6 +509,11 @@ fn write_page_image(out: &mut Vec<u8>, image: &PageImage) -> Result<(), FormatEr
             limit_bytes: MAX_IMAGE_PNG_BYTES,
         });
     }
+    if image.svg_bytes.len() > MAX_IMAGE_SVG_BYTES {
+        return Err(FormatError::PayloadTooLarge {
+            limit_bytes: MAX_IMAGE_SVG_BYTES,
+        });
+    }
     let clean = image.sanitized();
     write_f64(out, clean.x);
     write_f64(out, clean.y);
@@ -542,6 +548,7 @@ fn read_page_image(r: &mut Reader<'_>) -> Result<Arc<PageImage>, FormatError> {
             pixel_width,
             pixel_height,
             png_bytes: Arc::new(png_bytes),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         }
@@ -602,6 +609,7 @@ fn write_page_extensions(
         }
         write_text_links_extension(out, pages);
         write_shapes_and_rich_text_extension(out, pages);
+        write_image_svgs_extension(out, pages);
     }
     write_pdf_backdrops_extension(out, &doc.pdf_documents, pages);
     write_library_meta_extension(out, doc);
@@ -1123,6 +1131,59 @@ fn read_text_widths_extension(
     Ok(())
 }
 
+fn write_image_svgs_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
+    let has_svgs = pages.iter().any(|p| {
+        p.images
+            .iter()
+            .take(MAX_PAGE_IMAGES)
+            .any(|im| !im.svg_bytes.is_empty())
+    });
+    if !has_svgs {
+        return;
+    }
+    out.push(EXT_TAG_IMAGE_SVGS);
+    for page in pages.iter() {
+        let entries: Vec<(usize, Arc<Vec<u8>>)> = page
+            .images
+            .iter()
+            .take(MAX_PAGE_IMAGES)
+            .enumerate()
+            .filter_map(|(idx, im)| {
+                let clean = im.sanitized();
+                (!clean.svg_bytes.is_empty()).then_some((idx, clean.svg_bytes))
+            })
+            .collect();
+        write_varint(out, entries.len() as u64);
+        for (idx, svg) in entries {
+            write_varint(out, idx as u64);
+            let len = svg.len().min(MAX_IMAGE_SVG_BYTES);
+            write_varint(out, len as u64);
+            out.extend_from_slice(&svg[..len]);
+        }
+    }
+}
+
+fn read_image_svgs_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+) -> Result<(), FormatError> {
+    for page in pages.iter_mut() {
+        let count = r.read_varint_usize(page.images.len(), "image svg")?;
+        let max_idx = page.images.len().saturating_sub(1);
+        for _ in 0..count {
+            let idx = r.read_varint_usize(max_idx, "image svg index")?;
+            let svg_len = r.read_varint_usize(MAX_IMAGE_SVG_BYTES, "image svg bytes")?;
+            let svg_bytes = r.read_bytes(svg_len)?.to_vec();
+            if let Some(slot) = page.images.get_mut(idx) {
+                let mut updated = slot.as_ref().clone();
+                updated.svg_bytes = Arc::new(svg_bytes);
+                *slot = Arc::new(updated.sanitized());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_page_extensions(
     r: &mut Reader<'_>,
     pages: &mut [NotebookPage],
@@ -1138,6 +1199,7 @@ fn read_page_extensions(
     let mut seen_identity = false;
     let mut seen_element_z_order = false;
     let mut seen_element_groups = false;
+    let mut seen_image_svgs = false;
     while r.has_remaining() {
         let tag = r.read_u8()?;
         match tag {
@@ -1180,6 +1242,10 @@ fn read_page_extensions(
             EXT_TAG_ELEMENT_GROUPS if !seen_element_groups => {
                 seen_element_groups = true;
                 read_element_groups_extension(r, pages)?;
+            }
+            EXT_TAG_IMAGE_SVGS if seen_objects && !seen_image_svgs => {
+                seen_image_svgs = true;
+                read_image_svgs_extension(r, pages)?;
             }
             _ => {
                 return Err(FormatError::BinaryCorrupt(format!(
@@ -2255,5 +2321,49 @@ mod tests {
         let encoded = encode_binary_v2(&doc).unwrap();
         let decoded = decode_binary_v2(&encoded).unwrap();
         assert_eq!(decoded.title, "HiddenTitle");
+    }
+
+    #[test]
+    fn svg_images_roundtrip_v1_json_and_v2_binary_and_enforce_size_limit() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><defs><linearGradient id="g"><stop offset="0%" stop-color="#f00"/></linearGradient></defs><path fill="url(#g)" d="M0 0 H32 V16 Z"/></svg>"##;
+        let mut doc = Document::default();
+        doc.pages[0].images.push(Arc::new(PageImage {
+            x: 24.0,
+            y: 36.0,
+            width: 128.0,
+            height: 64.0,
+            svg_bytes: Arc::new(svg.to_vec()),
+            ..PageImage::default()
+        }));
+        doc.load_active_from_pages();
+
+        let encoded = encode_binary_v2(&doc).expect("v2 binary encodes SVG extension");
+        let decoded = decode_binary_v2(&encoded).expect("v2 binary decodes SVG extension");
+        assert_eq!(decoded.pages[0].images.len(), 1);
+        assert_eq!(decoded.pages[0].images[0].svg_bytes.as_slice(), svg);
+        assert!(decoded.pages[0].images[0].png_bytes.is_empty());
+
+        let json_str = crate::save_document(&doc).expect("v1 JSON serializes SVG image");
+        let json_decoded = crate::load_document(&json_str).expect("v1 JSON deserializes SVG image");
+        assert_eq!(json_decoded.pages[0].images.len(), 1);
+        assert_eq!(json_decoded.pages[0].images[0].svg_bytes.as_slice(), svg);
+        assert!(json_decoded.pages[0].images[0].png_bytes.is_empty());
+
+        let mut huge_doc = Document::default();
+        huge_doc.pages[0].images.push(Arc::new(PageImage {
+            x: 10.0,
+            y: 10.0,
+            width: 40.0,
+            height: 40.0,
+            svg_bytes: Arc::new(vec![b'a'; papercraft_doc::MAX_IMAGE_SVG_BYTES + 1]),
+            ..PageImage::default()
+        }));
+        huge_doc.load_active_from_pages();
+        assert!(matches!(
+            encode_binary_v2(&huge_doc),
+            Err(FormatError::PayloadTooLarge {
+                limit_bytes: papercraft_doc::MAX_IMAGE_SVG_BYTES
+            })
+        ));
     }
 }

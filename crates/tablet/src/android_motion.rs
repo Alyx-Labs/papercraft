@@ -10,6 +10,7 @@ pub const TOOL_TYPE_FINGER: i32 = 1;
 pub const TOOL_TYPE_STYLUS: i32 = 2;
 pub const TOOL_TYPE_MOUSE: i32 = 3;
 pub const TOOL_TYPE_ERASER: i32 = 4;
+pub const TOOL_TYPE_PALM: i32 = 5;
 
 pub const ACTION_HISTORICAL_MOVE: i32 = -2;
 pub const ACTION_DOWN: i32 = 0;
@@ -333,6 +334,9 @@ impl AndroidMotionState {
             PenProximityState::Hovering { last_event_ms } => {
                 event_time_ms < last_event_ms
                     || event_time_ms.saturating_sub(last_event_ms) > STALE_HOVER_PROXIMITY_MS
+                    || (multi_finger
+                        && event_time_ms.saturating_sub(last_event_ms)
+                            > POST_LIFT_PROXIMITY_GRACE_MS)
             }
         };
         if should_expire {
@@ -374,11 +378,13 @@ impl AndroidMotionState {
         };
         let phase = match raw.action {
             ACTION_DOWN | ACTION_POINTER_DOWN => Some(AndroidTouchPhase::Start),
-            ACTION_UP | ACTION_POINTER_UP => Some(if (raw.flags & MOTION_FLAG_CANCELED) != 0 {
-                AndroidTouchPhase::Cancel
-            } else {
-                AndroidTouchPhase::End
-            }),
+            ACTION_UP | ACTION_POINTER_UP => Some(
+                if (raw.flags & MOTION_FLAG_CANCELED) != 0 || raw.tool_type == TOOL_TYPE_PALM {
+                    AndroidTouchPhase::Cancel
+                } else {
+                    AndroidTouchPhase::End
+                },
+            ),
             ACTION_CANCEL => Some(AndroidTouchPhase::Cancel),
             _ => None,
         };
@@ -1478,6 +1484,112 @@ mod tests {
         assert_eq!(
             state.drain_point_events().last(),
             Some(&AndroidStylusPointEvent::HoverExit)
+        );
+    }
+
+    #[test]
+    fn hover_proximity_expires_faster_on_multitouch_and_palm_lift_emits_cancel() {
+        let mut state = AndroidMotionState::default();
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 120.0,
+            y_px: 120.0,
+            distance: 4.0,
+            pointer_id: 1,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 1000,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_proximity());
+
+        // Single finger keeps hover alive below STALE_HOVER_PROXIMITY_MS (500ms).
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 300.0,
+            y_px: 300.0,
+            pointer_id: 2,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_FINGER,
+            pointer_count: 1,
+            event_time_ms: 1200,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_proximity());
+
+        // Multi-finger within POST_LIFT_PROXIMITY_GRACE_MS (150ms) preserves active hover.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 120.0,
+            y_px: 120.0,
+            distance: 4.0,
+            pointer_id: 1,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 2000,
+            ..RawAndroidSample::default()
+        });
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 350.0,
+            y_px: 300.0,
+            pointer_id: 3,
+            action: ACTION_POINTER_DOWN,
+            tool_type: TOOL_TYPE_FINGER,
+            pointer_count: 2,
+            event_time_ms: 2000 + POST_LIFT_PROXIMITY_GRACE_MS,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_proximity());
+
+        // Multi-finger past POST_LIFT_PROXIMITY_GRACE_MS expires stale hover immediately.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 360.0,
+            y_px: 300.0,
+            pointer_id: 3,
+            action: ACTION_POINTER_DOWN,
+            tool_type: TOOL_TYPE_FINGER,
+            pointer_count: 2,
+            event_time_ms: 2000 + POST_LIFT_PROXIMITY_GRACE_MS + 1,
+            ..RawAndroidSample::default()
+        });
+        assert!(!state.pen_in_proximity());
+        assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Touch);
+
+        // TOOL_TYPE_PALM on ACTION_UP / ACTION_POINTER_UP maps to AndroidTouchPhase::Cancel.
+        let _ = state.drain_touch_transitions();
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 400.0,
+            y_px: 400.0,
+            pointer_id: 8,
+            action: ACTION_UP,
+            tool_type: TOOL_TYPE_PALM,
+            event_time_ms: 2500,
+            ..RawAndroidSample::default()
+        });
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 410.0,
+            y_px: 410.0,
+            pointer_id: 9,
+            action: ACTION_POINTER_UP,
+            tool_type: TOOL_TYPE_PALM,
+            event_time_ms: 2505,
+            ..RawAndroidSample::default()
+        });
+        assert_eq!(
+            state.drain_touch_transitions(),
+            vec![
+                AndroidTouchTransition {
+                    pointer_id: 8,
+                    phase: AndroidTouchPhase::Cancel,
+                    class: AndroidTouchClass::NonPen,
+                    x_px: Some(400.0),
+                    y_px: Some(400.0),
+                },
+                AndroidTouchTransition {
+                    pointer_id: 9,
+                    phase: AndroidTouchPhase::Cancel,
+                    class: AndroidTouchClass::NonPen,
+                    x_px: Some(410.0),
+                    y_px: Some(410.0),
+                },
+            ]
         );
     }
 }

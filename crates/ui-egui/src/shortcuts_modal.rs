@@ -106,6 +106,18 @@ const EDITING_SHORTCUTS: &[ShortcutEntry] = &[
         tool: None,
     },
     ShortcutEntry {
+        icon: Icon::Undo,
+        label: "Touch Undo",
+        keys: &["2-Finger Tap"],
+        tool: None,
+    },
+    ShortcutEntry {
+        icon: Icon::Redo,
+        label: "Touch Redo",
+        keys: &["3-Finger Tap"],
+        tool: None,
+    },
+    ShortcutEntry {
         icon: Icon::Duplicate,
         label: "Copy",
         keys: &[CMD_KEY, "C"],

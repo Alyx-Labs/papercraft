@@ -1666,8 +1666,9 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
                 Ordering::Relaxed,
             );
         }
+        let msg_flags = ((w_param >> 16) & 0xFFFF) as u32;
         if let Some(tr) =
-            classify_win_pointer_transition(message, POINTER_TYPE_TOUCH, pointer_id, 0)
+            classify_win_pointer_transition(message, POINTER_TYPE_TOUCH, pointer_id, msg_flags)
         {
             let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             push_transition_bounded(&mut guard, tr);
@@ -1740,8 +1741,13 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
         HAS_PEN_TIME.store(false, Ordering::Relaxed);
     }
 
-    let pen_transition =
-        classify_win_pointer_transition(message, POINTER_TYPE_PEN, pointer_id, last_packet_flags);
+    let msg_flags = ((w_param >> 16) & 0xFFFF) as u32;
+    let pen_transition = classify_win_pointer_transition(
+        message,
+        POINTER_TYPE_PEN,
+        pointer_id,
+        last_packet_flags | msg_flags,
+    );
     let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
     guard.latest = next.latest;
     if let Some(tr) = pen_transition {

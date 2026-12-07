@@ -23,7 +23,7 @@ pub const POINTER_FLAG_FIRSTBUTTON: u32 = 0x0000_0010;
 pub const POINTER_FLAG_SECONDBUTTON: u32 = 0x0000_0020;
 pub const POINTER_FLAG_THIRDBUTTON: u32 = 0x0000_0040;
 pub const POINTER_FLAG_FOURTHBUTTON: u32 = 0x0000_0080;
-pub const POINTER_FLAG_CANCELED: u32 = 0x0004_0000;
+pub const POINTER_FLAG_CANCELED: u32 = 0x0000_8000;
 
 pub const POINTER_TYPE_TOUCH: u32 = 2;
 pub const POINTER_TYPE_PEN: u32 = 3;
@@ -80,7 +80,9 @@ pub fn classify_win_pointer_transition(
                 WinTouchPhase::End
             }
         }
-        WM_POINTERCAPTURECHANGED | WM_POINTERLEAVE => WinTouchPhase::Cancel,
+        WM_POINTERCAPTURECHANGED => WinTouchPhase::Cancel,
+        WM_POINTERLEAVE if (pointer_flags & POINTER_FLAG_CANCELED) != 0 => WinTouchPhase::Cancel,
+        WM_POINTERLEAVE => return None,
         _ => return None,
     };
     Some(WinTouchTransition {
@@ -1166,6 +1168,40 @@ mod tests {
                 pointer_id: 15,
                 phase: WinTouchPhase::Cancel,
                 class: WinTouchClass::Pen,
+            })
+        );
+        assert_eq!(POINTER_FLAG_CANCELED, 0x0000_8000);
+        assert_eq!(
+            classify_win_pointer_transition(WM_POINTERUP, POINTER_TYPE_TOUCH, 42, 0x0004_0000),
+            Some(WinTouchTransition {
+                pointer_id: 42,
+                phase: WinTouchPhase::End,
+                class: WinTouchClass::NonPen,
+            })
+        );
+        assert_eq!(
+            classify_win_pointer_transition(WM_POINTERLEAVE, POINTER_TYPE_TOUCH, 42, 0),
+            None
+        );
+        assert_eq!(
+            classify_win_pointer_transition(
+                WM_POINTERLEAVE,
+                POINTER_TYPE_TOUCH,
+                42,
+                POINTER_FLAG_CANCELED,
+            ),
+            Some(WinTouchTransition {
+                pointer_id: 42,
+                phase: WinTouchPhase::Cancel,
+                class: WinTouchClass::NonPen,
+            })
+        );
+        assert_eq!(
+            classify_win_pointer_transition(WM_POINTERCAPTURECHANGED, POINTER_TYPE_TOUCH, 42, 0),
+            Some(WinTouchTransition {
+                pointer_id: 42,
+                phase: WinTouchPhase::Cancel,
+                class: WinTouchClass::NonPen,
             })
         );
         assert_eq!(

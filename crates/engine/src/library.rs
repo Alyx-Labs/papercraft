@@ -1196,6 +1196,33 @@ mod tests {
     }
 
     #[test]
+    fn show_sticker_names_persists_across_reopen() {
+        let guard = temp_lib_dir("show_sticker_names");
+        let dir = guard.0.clone();
+
+        {
+            let mut session = Session::open_library(dir.clone());
+            assert!(session.prefs.show_sticker_names);
+            let res = session
+                .execute("element.setViewPrefs", &json!({ "show_names": false }))
+                .unwrap();
+            assert_eq!(res["show_names"], false);
+            assert!(!session.prefs.show_sticker_names);
+        }
+
+        let mut reopened = Session::open_library(dir.clone());
+        assert!(!reopened.prefs.show_sticker_names);
+        let res = reopened
+            .execute("element.setViewPrefs", &json!({ "show_names": true }))
+            .unwrap();
+        assert_eq!(res["show_names"], true);
+        assert!(reopened.prefs.show_sticker_names);
+
+        let reopened_again = Session::open_library(dir);
+        assert!(reopened_again.prefs.show_sticker_names);
+    }
+
+    #[test]
     fn toolbar_position_transient_default_does_not_mark_customized_while_explicit_top_does() {
         let guard = temp_lib_dir("toolbar_position_customized");
         let dir = guard.0.clone();

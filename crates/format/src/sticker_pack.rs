@@ -4,7 +4,8 @@ use std::io::{Read, Write};
 
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use papercraft_doc::{
-    MAX_SAVED_ELEMENTS, SavedElement, sanitize_library_folders, sanitize_saved_elements,
+    MAX_SAVED_ELEMENTS, SavedElement, normalize_sticker_folders_and_elements,
+    sanitize_saved_elements,
 };
 
 use crate::FormatError;
@@ -33,7 +34,7 @@ pub fn looks_like_sticker_pack_bytes(bytes: &[u8]) -> bool {
 
 /// Serializes user stickers and their folder metadata into a compressed package.
 pub fn save_sticker_pack_bytes(pack: &StickerPack) -> Result<Vec<u8>, FormatError> {
-    let elements = sanitize_saved_elements(&pack.elements);
+    let mut elements = sanitize_saved_elements(&pack.elements);
     if elements.is_empty() {
         return Err(FormatError::InvalidFormat(
             "sticker pack must contain at least one valid sticker".to_string(),
@@ -51,7 +52,7 @@ pub fn save_sticker_pack_bytes(pack: &StickerPack) -> Result<Vec<u8>, FormatErro
         .filter(|ch| !ch.is_control())
         .take(64)
         .collect();
-    let folders = sanitize_library_folders(&pack.folders);
+    let folders = normalize_sticker_folders_and_elements(&pack.folders, &mut elements);
     let payload_json = serde_json::to_vec(&(&elements, &folders))?;
     let mut raw = Vec::with_capacity(payload_json.len().saturating_add(280));
     raw.extend_from_slice(&pack.exported_at_ms.max(0).to_le_bytes());
@@ -107,17 +108,18 @@ pub fn load_sticker_pack_bytes(bytes: &[u8]) -> Result<StickerPack, FormatError>
             "unexpected trailing bytes in sticker pack".to_string(),
         ));
     }
-    let elements = sanitize_saved_elements(&raw_elements);
+    let mut elements = sanitize_saved_elements(&raw_elements);
     if elements.is_empty() {
         return Err(FormatError::InvalidFormat(
             "sticker pack contains no valid stickers".to_string(),
         ));
     }
+    let folders = normalize_sticker_folders_and_elements(&raw_folders, &mut elements);
     Ok(StickerPack {
         exported_at_ms,
         source_name,
         elements,
-        folders: sanitize_library_folders(&raw_folders),
+        folders,
     })
 }
 
@@ -267,5 +269,21 @@ mod tests {
         let mut bytes = save_sticker_pack_bytes(&sample_pack()).unwrap();
         bytes.push(0);
         assert!(load_sticker_pack_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn sticker_pack_reconstructs_missing_folder_entries_and_aligns_casing() {
+        let mut pack = sample_pack();
+        pack.folders = vec!["shared/icons".to_string()];
+        let bytes = save_sticker_pack_bytes(&pack).unwrap();
+        let decoded = load_sticker_pack_bytes(&bytes).unwrap();
+        assert_eq!(
+            decoded.folders,
+            vec!["shared".to_string(), "shared/icons".to_string()]
+        );
+        assert_eq!(
+            decoded.elements[0].folder_path.as_deref(),
+            Some("shared/icons")
+        );
     }
 }

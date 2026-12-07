@@ -1692,8 +1692,14 @@ fn seed_blob_cache_from_delta(
         }
         for el in &meta.prefs.saved_elements {
             for im in &el.images {
-                let h = hash_cache.hash_arc(&im.png_bytes);
-                remember_blob_in_cache(blob_cache, h, &im.png_bytes);
+                if !im.png_bytes.is_empty() {
+                    let h = hash_cache.hash_arc(&im.png_bytes);
+                    remember_blob_in_cache(blob_cache, h, &im.png_bytes);
+                }
+                if !im.svg_bytes.is_empty() {
+                    let h = hash_cache.hash_arc(&im.svg_bytes);
+                    remember_blob_in_cache(blob_cache, h, &im.svg_bytes);
+                }
             }
         }
     }
@@ -1712,8 +1718,14 @@ fn seed_blob_cache_from_delta(
         }
         for page in &doc.pages {
             for im in &page.images {
-                let h = hash_cache.hash_arc(&im.png_bytes);
-                remember_blob_in_cache(blob_cache, h, &im.png_bytes);
+                if !im.png_bytes.is_empty() {
+                    let h = hash_cache.hash_arc(&im.png_bytes);
+                    remember_blob_in_cache(blob_cache, h, &im.png_bytes);
+                }
+                if !im.svg_bytes.is_empty() {
+                    let h = hash_cache.hash_arc(&im.svg_bytes);
+                    remember_blob_in_cache(blob_cache, h, &im.svg_bytes);
+                }
             }
         }
     }

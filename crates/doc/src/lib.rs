@@ -1899,6 +1899,8 @@ pub const MAX_PAGE_SHAPES: usize = 512;
 pub const MAX_PAGE_IMAGES: usize = 128;
 /// Maximum PNG payload size for a single placed page image (16 MiB).
 pub const MAX_IMAGE_PNG_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum SVG markup payload size for a single placed page SVG item (16 MiB).
+pub const MAX_IMAGE_SVG_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum combined PNG payload size for all images on a single page (64 MiB).
 pub const MAX_PAGE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum stored pixel dimension (width or height) for a placed page image.
@@ -2038,6 +2040,10 @@ where
     Ok(Arc::new(decoded))
 }
 
+fn arc_bytes_is_empty(bytes: &Arc<Vec<u8>>) -> bool {
+    bytes.is_empty()
+}
+
 mod arc_base64_bytes {
     use super::{MAX_IMAGE_PNG_BYTES, deserialize_arc_base64, serialize_arc_base64};
     use serde::{Deserializer, Serializer};
@@ -2058,6 +2064,30 @@ mod arc_base64_bytes {
             deserializer,
             MAX_IMAGE_PNG_BYTES,
             "image PNG payload exceeds maximum limit",
+        )
+    }
+}
+
+mod arc_svg_base64_bytes {
+    use super::{MAX_IMAGE_SVG_BYTES, deserialize_arc_base64, serialize_arc_base64};
+    use serde::{Deserializer, Serializer};
+    use std::sync::Arc;
+
+    pub fn serialize<S>(bytes: &Arc<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serialize_arc_base64(bytes, serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Arc<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_arc_base64(
+            deserializer,
+            MAX_IMAGE_SVG_BYTES,
+            "image SVG payload exceeds maximum limit",
         )
     }
 }
@@ -2145,7 +2175,7 @@ pub struct PdfPageBackdrop {
     pub page_index: usize,
 }
 
-/// A positioned, resizable, rotatable raster image stored on a notebook page.
+/// A positioned, resizable, rotatable image or vector SVG item stored on a notebook page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PageImage {
@@ -2157,8 +2187,20 @@ pub struct PageImage {
     pub angle_degrees: f64,
     pub pixel_width: u32,
     pub pixel_height: u32,
-    #[serde(with = "arc_base64_bytes")]
+    #[serde(
+        default,
+        skip_serializing_if = "arc_bytes_is_empty",
+        with = "arc_base64_bytes"
+    )]
     pub png_bytes: Arc<Vec<u8>>,
+    /// Original UTF-8 SVG vector markup bytes when imported or pasted as SVG.
+    /// When non-empty, rendering and SVG/PDF export use this SVG structure directly.
+    #[serde(
+        default,
+        skip_serializing_if = "arc_bytes_is_empty",
+        with = "arc_svg_base64_bytes"
+    )]
+    pub svg_bytes: Arc<Vec<u8>>,
     /// Monotonic per-page creation draw order (`0` indicates legacy default layer order).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub z_order: u64,
@@ -2178,6 +2220,7 @@ impl Default for PageImage {
             pixel_width: 1,
             pixel_height: 1,
             png_bytes: Arc::new(Vec::new()),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         }
@@ -2185,7 +2228,25 @@ impl Default for PageImage {
 }
 
 impl PageImage {
-    /// Clamps coordinates, dimensions, rotation, and PNG payload bounds.
+    /// Returns `true` when this item carries preserved vector SVG markup.
+    #[must_use]
+    pub fn is_svg(&self) -> bool {
+        !self.svg_bytes.is_empty()
+    }
+
+    /// Returns `true` when this item carries either raster PNG bytes or SVG vector markup.
+    #[must_use]
+    pub fn has_payload(&self) -> bool {
+        !self.png_bytes.is_empty() || !self.svg_bytes.is_empty()
+    }
+
+    /// Returns the combined stored payload byte length (`png_bytes + svg_bytes`).
+    #[must_use]
+    pub fn payload_byte_len(&self) -> usize {
+        self.png_bytes.len().saturating_add(self.svg_bytes.len())
+    }
+
+    /// Clamps coordinates, dimensions, rotation, and image/SVG payload bounds.
     pub fn sanitized(&self) -> Self {
         let clean_pos = |value: f64| {
             if value.is_finite() {
@@ -2217,6 +2278,11 @@ impl PageImage {
                 Arc::new(Vec::new())
             } else {
                 Arc::clone(&self.png_bytes)
+            },
+            svg_bytes: if self.svg_bytes.len() > MAX_IMAGE_SVG_BYTES {
+                Arc::new(Vec::new())
+            } else {
+                Arc::clone(&self.svg_bytes)
             },
             z_order: self.z_order,
             group_id: self.group_id,
@@ -5887,10 +5953,10 @@ fn sanitize_image_items(items: &mut Vec<Arc<PageImage>>) {
     let mut total_bytes = 0_usize;
     for item in items.iter().take(MAX_PAGE_IMAGES) {
         let clean = item.as_ref().sanitized();
-        if clean.png_bytes.is_empty() {
+        if !clean.has_payload() {
             continue;
         }
-        let next_total = total_bytes.saturating_add(clean.png_bytes.len());
+        let next_total = total_bytes.saturating_add(clean.payload_byte_len());
         if next_total > MAX_PAGE_IMAGE_BYTES {
             break;
         }
@@ -7912,6 +7978,7 @@ fn builtin_image_sticker(id: &str, name: &str, size: f64, png_bytes: &[u8]) -> S
             pixel_width,
             pixel_height,
             png_bytes: Arc::new(png_bytes.to_vec()),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         }],
@@ -7945,7 +8012,7 @@ impl SavedElement {
             .iter()
             .take(MAX_ELEMENT_IMAGES)
             .map(PageImage::sanitized)
-            .filter(|im| !im.png_bytes.is_empty())
+            .filter(PageImage::has_payload)
             .collect();
         if strokes.is_empty() && shapes.is_empty() && texts.is_empty() && images.is_empty() {
             return None;
@@ -8152,6 +8219,10 @@ fn default_snap_to_grid() -> bool {
 }
 
 fn default_snap_to_alignment_guides() -> bool {
+    true
+}
+
+fn default_show_sticker_names() -> bool {
     true
 }
 
@@ -8411,6 +8482,9 @@ pub struct UserStudioConfig {
     /// Explicit user-created sticker folders, including folders that are currently empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sticker_folders: Vec<String>,
+    /// Whether sticker labels are visible below sticker previews in the library popover.
+    #[serde(default = "default_show_sticker_names")]
+    pub show_sticker_names: bool,
     #[serde(default)]
     pub stylus_buttons: StylusButtonConfig,
     #[serde(default = "default_stylus_only_drawing")]
@@ -8460,6 +8534,7 @@ impl Default for UserStudioConfig {
             style_favorites: Vec::new(),
             saved_elements: Vec::new(),
             sticker_folders: Vec::new(),
+            show_sticker_names: default_show_sticker_names(),
             stylus_buttons: StylusButtonConfig::default(),
             stylus_only_drawing: default_stylus_only_drawing(),
             draw_and_hold_enabled: default_draw_and_hold_enabled(),
@@ -8894,14 +8969,9 @@ impl UserStudioConfig {
         }
 
         let style_favorites = sanitize_style_favorites(&self.style_favorites);
-        let saved_elements = sanitize_saved_elements(&self.saved_elements);
-        let mut raw_sticker_folders = self.sticker_folders.clone();
-        raw_sticker_folders.extend(
-            saved_elements
-                .iter()
-                .filter_map(|element| element.folder_path.clone()),
-        );
-        let sticker_folders = sanitize_library_folders(&raw_sticker_folders);
+        let mut saved_elements = sanitize_saved_elements(&self.saved_elements);
+        let sticker_folders =
+            normalize_sticker_folders_and_elements(&self.sticker_folders, &mut saved_elements);
 
         Self {
             theme: self.theme,
@@ -8930,6 +9000,7 @@ impl UserStudioConfig {
             style_favorites,
             saved_elements,
             sticker_folders,
+            show_sticker_names: self.show_sticker_names,
             stylus_buttons: self.stylus_buttons.sanitized(),
             stylus_only_drawing: self.stylus_only_drawing,
             draw_and_hold_enabled: self.draw_and_hold_enabled,
@@ -8998,6 +9069,34 @@ pub fn sanitize_saved_elements(raw: &[SavedElement]) -> Vec<SavedElement> {
         out.push(clean);
     }
     out
+}
+
+/// Ensures every sticker's `folder_path` is tracked in the returned sanitized folder list and
+/// aligns each sticker's `folder_path` casing to match the canonical folder entry.
+#[must_use]
+pub fn normalize_sticker_folders_and_elements(
+    raw_folders: &[String],
+    elements: &mut [SavedElement],
+) -> Vec<String> {
+    let mut combined = raw_folders.to_vec();
+    combined.extend(elements.iter().filter_map(|el| el.folder_path.clone()));
+    let folders = sanitize_library_folders(&combined);
+    for el in elements.iter_mut() {
+        let Some(ref raw_path) = el.folder_path else {
+            continue;
+        };
+        let clean = sanitize_folder_path(raw_path);
+        if clean.is_empty() {
+            el.folder_path = None;
+            continue;
+        }
+        el.folder_path = folders
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(&clean))
+            .cloned()
+            .or(Some(clean));
+    }
+    folders
 }
 
 #[cfg(test)]
@@ -9477,6 +9576,7 @@ mod tests {
             pixel_width: 0,
             pixel_height: 99999,
             png_bytes: Arc::new(vec![137, 80, 78, 71, 13, 10, 26, 10]),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         };
@@ -9498,6 +9598,7 @@ mod tests {
             pixel_width: 4,
             pixel_height: 2,
             png_bytes: Arc::new(vec![1, 2, 3, 4, 5]),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         };
@@ -10650,5 +10751,24 @@ mod tests {
         assert_eq!(strip_pdf_extension("日本語"), "日本語");
         assert_eq!(strip_pdf_extension("a😀b"), "a😀b");
         assert_eq!(strip_pdf_extension("anotação.PDF"), "anotação");
+    }
+
+    #[test]
+    fn show_sticker_names_defaults_true_and_roundtrips() {
+        let def = UserStudioConfig::default();
+        assert!(def.show_sticker_names);
+
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert!(legacy.show_sticker_names);
+
+        let hidden = UserStudioConfig {
+            show_sticker_names: false,
+            ..UserStudioConfig::default()
+        };
+        let encoded = serde_json::to_string(&hidden).expect("serialize hidden names config");
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&encoded).expect("deserialize hidden names config");
+        assert!(!decoded.show_sticker_names);
+        assert!(!decoded.sanitized().show_sticker_names);
     }
 }

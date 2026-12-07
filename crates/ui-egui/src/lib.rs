@@ -670,6 +670,13 @@ pub struct ViewState {
     pub shape_snap_targets: Option<snap::AlignmentTargets>,
     pub stickers_tab: StickersTab,
     pub sticker_folder_filter: StickerFolderFilter,
+    pub sticker_search: String,
+    pub sticker_rename_id: Option<String>,
+    pub sticker_rename_draft: String,
+    pub sticker_rename_focus_pending: bool,
+    pub sticker_folder_rename_target: Option<String>,
+    pub sticker_folder_rename_draft: String,
+    pub sticker_folder_rename_focus_pending: bool,
     pub pending_sticker_pack_import: bool,
     pub sticker_import_error: Option<String>,
     pub modal_open_seq: u64,
@@ -882,6 +889,13 @@ impl Default for ViewState {
             shape_snap_targets: None,
             stickers_tab: StickersTab::Starter,
             sticker_folder_filter: StickerFolderFilter::All,
+            sticker_search: String::new(),
+            sticker_rename_id: None,
+            sticker_rename_draft: String::new(),
+            sticker_rename_focus_pending: false,
+            sticker_folder_rename_target: None,
+            sticker_folder_rename_draft: String::new(),
+            sticker_folder_rename_focus_pending: false,
             pending_sticker_pack_import: false,
             sticker_import_error: None,
             modal_open_seq: 0,
@@ -923,6 +937,15 @@ impl ViewState {
         self.last_selection_anchor = None;
         self.selection_popup.reset();
         self.active_snap_guides.clear();
+    }
+
+    pub(crate) fn clear_sticker_renames(&mut self) {
+        self.sticker_rename_id = None;
+        self.sticker_rename_draft.clear();
+        self.sticker_rename_focus_pending = false;
+        self.sticker_folder_rename_target = None;
+        self.sticker_folder_rename_draft.clear();
+        self.sticker_folder_rename_focus_pending = false;
     }
 
     pub fn clear_shape_drag(&mut self) {
@@ -974,27 +997,13 @@ impl StickerFolderFilter {
         }
     }
 
-    pub(crate) fn target_folder(&self) -> Option<&str> {
+    pub(crate) fn compact_label(&self) -> &str {
         match self {
-            Self::Folder(path) => Some(path.as_str()),
-            Self::All | Self::Unfiled => None,
-        }
-    }
-
-    pub(crate) fn label(&self) -> &str {
-        match self {
-            Self::All => "All stickers",
+            Self::All => "All",
             Self::Unfiled => "Unfiled",
             Self::Folder(path) => path.as_str(),
         }
     }
-}
-
-pub(crate) fn current_sticker_folder(app: &PaperCraftApp) -> Option<String> {
-    app.view
-        .sticker_folder_filter
-        .target_folder()
-        .map(str::to_string)
 }
 
 /// File format selected in native Desktop or browser Open/Save dialogs.
@@ -1507,7 +1516,7 @@ pub struct PaperCraftApp {
     pub view: ViewState,
     pub hooks: PlatformHooks,
     pub mesh_cache: HashMap<StrokeId, (Arc<InkStroke>, f32, RibbonMesh)>,
-    pub(crate) image_textures: HashMap<usize, (Arc<Vec<u8>>, egui::TextureHandle)>,
+    pub(crate) image_textures: HashMap<usize, canvas::CachedPageImageTexture>,
     pub(crate) canvas_cache: canvas::CanvasRenderCache,
     autosave: Option<BackgroundAutosave>,
     pub(crate) sync_worker: sync_worker::BackgroundSyncWorker,
@@ -4766,17 +4775,31 @@ pub(crate) fn finish_sticker_pack_import_from_picked(
             return false;
         }
     };
-    let folder_path = current_sticker_folder(app);
-    match app.session.execute(
-        "element.importPack",
-        &json!({ "bytes": bytes, "folder_path": folder_path }),
-    ) {
+    let count_before = app.session.prefs.saved_elements.len();
+    match app
+        .session
+        .execute("element.importPack", &json!({ "bytes": bytes }))
+    {
         Ok(result) => {
             let imported = result["imported"].as_u64().unwrap_or(0);
             app.view.pending_sticker_pack_import = false;
             app.view.sticker_import_error = None;
             app.view.stickers_tab = StickersTab::Saved;
             app.view.elements_popover_open = true;
+            if app.view.sticker_folder_filter != StickerFolderFilter::All {
+                let imported_slice = app
+                    .session
+                    .prefs
+                    .saved_elements
+                    .get(count_before..)
+                    .unwrap_or(&[]);
+                if imported_slice
+                    .iter()
+                    .any(|el| !app.view.sticker_folder_filter.matches(el))
+                {
+                    app.view.sticker_folder_filter = StickerFolderFilter::All;
+                }
+            }
             app.session.last_export_status =
                 Some(format!("Imported {imported} stickers into My Stickers."));
             true
@@ -4814,17 +4837,47 @@ pub(crate) fn trigger_import_sticker_pack_dialog(app: &mut PaperCraftApp) -> boo
     }
 }
 
+fn sticker_pack_export_scope(filter: &StickerFolderFilter) -> (String, Option<String>, bool) {
+    match filter {
+        StickerFolderFilter::All => ("My_Stickers.pcraftstickers".to_string(), None, false),
+        StickerFolderFilter::Unfiled => ("Unfiled_Stickers.pcraftstickers".to_string(), None, true),
+        StickerFolderFilter::Folder(path) => (
+            inspector::title_to_default_filename(path, "pcraftstickers"),
+            Some(path.clone()),
+            false,
+        ),
+    }
+}
+
 pub(crate) fn trigger_export_sticker_pack_dialog(app: &mut PaperCraftApp) -> bool {
-    let default_name = "My_Stickers.pcraftstickers".to_string();
+    let (default_name, folder_path, unfiled_only) =
+        sticker_pack_export_scope(&app.view.sticker_folder_filter);
+    let build_params = |path: Option<String>, in_memory: bool| {
+        let mut obj = serde_json::Map::new();
+        if let Some(p) = path {
+            obj.insert("path".to_string(), json!(p));
+        }
+        if in_memory {
+            obj.insert("in_memory".to_string(), json!(true));
+        }
+        if let Some(ref folder) = folder_path {
+            obj.insert("folder_path".to_string(), json!(folder));
+        }
+        if unfiled_only {
+            obj.insert("unfiled_only".to_string(), json!(true));
+        }
+        serde_json::Value::Object(obj)
+    };
     if let Some(pick_save) = app.hooks.pick_save_path.as_mut() {
         let Some(path) = pick_save(FileDialogKind::StickerPack, &default_name) else {
             return false;
         };
-        return match app.session.execute(
-            "element.exportPack",
-            &json!({ "path": path.to_string_lossy() }),
-        ) {
-            Ok(_) => true,
+        let params = build_params(Some(path.to_string_lossy().into_owned()), false);
+        return match app.session.execute("element.exportPack", &params) {
+            Ok(_) => {
+                app.view.sticker_import_error = None;
+                true
+            }
             Err(err) => {
                 app.view.sticker_import_error = Some(err.to_string());
                 false
@@ -4832,13 +4885,12 @@ pub(crate) fn trigger_export_sticker_pack_dialog(app: &mut PaperCraftApp) -> boo
         };
     }
     if let Some(save_bytes) = app.hooks.save_bytes_dialog.as_mut() {
-        return match app
-            .session
-            .execute("element.exportPack", &json!({ "in_memory": true }))
-        {
+        let params = build_params(None, true);
+        return match app.session.execute("element.exportPack", &params) {
             Ok(result) => match serde_json::from_value::<Vec<u8>>(result["data"].clone()) {
                 Ok(bytes) => {
                     save_bytes(FileDialogKind::StickerPack, &default_name, bytes);
+                    app.view.sticker_import_error = None;
                     true
                 }
                 Err(err) => {
@@ -4852,12 +4904,16 @@ pub(crate) fn trigger_export_sticker_pack_dialog(app: &mut PaperCraftApp) -> boo
             }
         };
     }
-    let path = inspector::export_target_with_ext("exports/My_Stickers", "pcraftstickers");
-    match app
-        .session
-        .execute("element.exportPack", &json!({ "path": path }))
-    {
-        Ok(_) => true,
+    let stem = default_name
+        .strip_suffix(".pcraftstickers")
+        .unwrap_or("My_Stickers");
+    let path = inspector::export_target_with_ext(&format!("exports/{stem}"), "pcraftstickers");
+    let params = build_params(Some(path), false);
+    match app.session.execute("element.exportPack", &params) {
+        Ok(_) => {
+            app.view.sticker_import_error = None;
+            true
+        }
         Err(err) => {
             app.view.sticker_import_error = Some(err.to_string());
             false
@@ -5158,6 +5214,23 @@ pub(crate) fn select_stamped_result(app: &mut PaperCraftApp, res: &serde_json::V
     }
 }
 
+fn selected_single_svg_copy_payload(app: &PaperCraftApp) -> Option<String> {
+    let objects = active_selection_list(app);
+    if objects.len() != 1 {
+        return None;
+    }
+    let SelectedObject::Image(index) = objects[0] else {
+        return None;
+    };
+    let image = app.session.doc.images.get(index)?;
+    if !image.is_svg() {
+        return None;
+    }
+    std::str::from_utf8(&image.svg_bytes)
+        .ok()
+        .map(ToString::to_string)
+}
+
 pub(crate) fn copy_selection(
     app: &mut PaperCraftApp,
     ctx: Option<&egui::Context>,
@@ -5169,15 +5242,18 @@ pub(crate) fn copy_selection(
         return false;
     }
     let text_payload = selected_text_copy_payload(app);
+    let os_clipboard_payload = text_payload
+        .clone()
+        .or_else(|| selected_single_svg_copy_payload(app));
     match app
         .session
         .execute("selection.copy", &json!({ "targets": targets, "cut": cut }))
     {
         Ok(_) => {
-            app.view.last_copied_plain_text = text_payload.clone();
+            app.view.last_copied_plain_text = os_clipboard_payload.clone();
             // Writing an empty text payload replaces stale platform image formats, ensuring a
             // subsequent paste uses the newer in-app selection instead of an older OS image.
-            let os_text = text_payload.unwrap_or_default();
+            let os_text = os_clipboard_payload.unwrap_or_default();
             if let Some(set_cb) = app.hooks.set_clipboard_text.as_mut() {
                 set_cb(&os_text);
             }
@@ -6215,6 +6291,97 @@ mod tests {
     }
 
     #[test]
+    fn sticker_export_respects_filter_and_import_preserves_collections_even_when_filtered() {
+        let mut src = PaperCraftApp::default();
+        src.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 20.0, "y1": 20.0, "x2": 100.0, "y2": 80.0 }),
+            )
+            .unwrap();
+        src.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Ellipse", "x1": 120.0, "y1": 20.0, "x2": 180.0, "y2": 80.0 }),
+            )
+            .unwrap();
+        src.session
+            .execute(
+                "element.save",
+                &json!({ "targets": [{ "kind": "shape", "index": 0 }], "folder_path": "Icons", "name": "Box" }),
+            )
+            .unwrap();
+        src.session
+            .execute(
+                "element.save",
+                &json!({ "targets": [{ "kind": "shape", "index": 1 }], "name": "Dot" }),
+            )
+            .unwrap();
+
+        type CapturedBytes = std::rc::Rc<std::cell::RefCell<Vec<(String, Vec<u8>)>>>;
+        let captured: CapturedBytes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let cap_clone = std::rc::Rc::clone(&captured);
+        src.hooks.save_bytes_dialog = Some(Box::new(move |_kind, name, bytes| {
+            cap_clone.borrow_mut().push((name.to_string(), bytes));
+        }));
+
+        // Exporting with "All" filter preserves both "Icons" and Unfiled.
+        src.view.sticker_folder_filter = StickerFolderFilter::All;
+        assert!(trigger_export_sticker_pack_dialog(&mut src));
+        // Exporting while filtered to "Icons" exports only the "Icons" collection.
+        src.view.sticker_folder_filter = StickerFolderFilter::Folder("Icons".to_string());
+        assert!(trigger_export_sticker_pack_dialog(&mut src));
+
+        let exports = captured.borrow();
+        assert_eq!(exports[0].0, "My_Stickers.pcraftstickers");
+        assert_eq!(exports[1].0, "Icons.pcraftstickers");
+        let full_bytes = exports[0].1.clone();
+        let scoped_bytes = exports[1].1.clone();
+        drop(exports);
+
+        let mut scoped_dst = PaperCraftApp::default();
+        assert!(finish_sticker_pack_import_from_picked(
+            &mut scoped_dst,
+            PickedOpenFile::Bytes {
+                name: "Icons.pcraftstickers".to_string(),
+                bytes: scoped_bytes,
+            }
+        ));
+        assert_eq!(scoped_dst.session.prefs.saved_elements.len(), 1);
+        assert_eq!(
+            scoped_dst.session.prefs.saved_elements[0]
+                .folder_path
+                .as_deref(),
+            Some("Icons")
+        );
+        assert_eq!(
+            scoped_dst.session.prefs.sticker_folders,
+            vec!["Icons".to_string()]
+        );
+
+        // Importing the full pack into an app currently filtered to "Existing" preserves "Icons" & Unfiled.
+        let mut dst = PaperCraftApp::default();
+        dst.session
+            .execute("element.folderCreate", &json!({ "path": "Existing" }))
+            .unwrap();
+        dst.view.sticker_folder_filter = StickerFolderFilter::Folder("Existing".to_string());
+        assert!(finish_sticker_pack_import_from_picked(
+            &mut dst,
+            PickedOpenFile::Bytes {
+                name: "My_Stickers.pcraftstickers".to_string(),
+                bytes: full_bytes,
+            }
+        ));
+        assert_eq!(dst.view.sticker_folder_filter, StickerFolderFilter::All);
+        assert_eq!(dst.session.prefs.saved_elements.len(), 2);
+        assert_eq!(
+            dst.session.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Icons")
+        );
+        assert_eq!(dst.session.prefs.saved_elements[1].folder_path, None);
+    }
+
+    #[test]
     fn opening_notebook_from_home_and_returning_preserves_state() {
         let mut app = PaperCraftApp::default();
         assert_eq!(app.view.screen, AppScreen::Home);
@@ -6900,6 +7067,80 @@ mod tests {
         assert_eq!(app.session.doc.images.len(), 3);
         assert_eq!(app.session.doc.texts.len(), 1);
         assert_eq!(app.session.doc.texts[0].text, "Plain pasted note");
+    }
+
+    #[test]
+    fn clipboard_svg_preserves_vector_bytes_across_paste_copy_and_zoomed_canvas_render() {
+        let copied_slot = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let set_slot = std::sync::Arc::clone(&copied_slot);
+        let get_slot = std::sync::Arc::clone(&copied_slot);
+
+        let hooks = PlatformHooks {
+            clipboard_text: Some(Box::new(move || {
+                let s = get_slot.lock().ok()?.clone();
+                (!s.is_empty()).then_some(s)
+            })),
+            set_clipboard_text: Some(Box::new(move |text| {
+                if let Ok(mut guard) = set_slot.lock() {
+                    *guard = text.to_string();
+                }
+            })),
+            ..PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        open_notebook_in_editor(&mut app, 0);
+
+        let complex_svg = concat!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 60 30\">",
+            "<defs><linearGradient id=\"g0\"><stop offset=\"0%\" stop-color=\"#e76f51\"/>",
+            "<stop offset=\"100%\" stop-color=\"#264653\"/></linearGradient></defs>",
+            "<rect width=\"60\" height=\"30\" fill=\"url(#g0)\"/>",
+            "<svg x=\"10\" y=\"5\" width=\"20\" height=\"20\" viewBox=\"0 0 10 10\">",
+            "<circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"#e9c46a\"/></svg></svg>",
+        );
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste(complex_svg.to_string())],
+        ));
+        assert_eq!(app.session.doc.images.len(), 1);
+
+        let ctx = egui::Context::default();
+        app.view.selected_object = Some(SelectedObject::Image(0));
+        app.view.selected_objects = vec![SelectedObject::Image(0)];
+        assert!(copy_selection(&mut app, Some(&ctx), false));
+        assert_eq!(copied_slot.lock().unwrap().as_str(), complex_svg);
+
+        // Paste via OS clipboard hook (external SVG wins and preserves vector markup),
+        // then clear OS clipboard and paste via internal clipboard.
+        assert!(trigger_paste_on_page(&mut app, &[]));
+        assert_eq!(app.session.doc.images.len(), 2);
+
+        copied_slot.lock().unwrap().clear();
+        assert!(trigger_paste_on_page(&mut app, &[]));
+        assert_eq!(app.session.doc.images.len(), 3);
+        for img in &app.session.doc.images {
+            assert_eq!(img.svg_bytes.as_slice(), complex_svg.as_bytes());
+            assert!(img.png_bytes.is_empty());
+        }
+
+        for (step, zoom) in [1.0f32, 16.0f32].into_iter().enumerate() {
+            app.view.zoom = zoom;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(0.05 + step as f64 * 0.05),
+                predicted_dt: 0.016,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        assert!(app.image_textures.contains_key(&0));
     }
 
     #[test]

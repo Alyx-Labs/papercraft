@@ -3561,6 +3561,7 @@ pub(crate) fn merge_studio_prefs(
         target.toolbar_position = incoming.toolbar_position;
         target.toolbar_position_customized = incoming_explicit_toolbar;
         target.dock_presets_pinned = incoming.dock_presets_pinned;
+        target.show_sticker_names = incoming.show_sticker_names;
         target.pen_sizes = incoming.pen_sizes;
         target.pen_smoothings = incoming.pen_smoothings;
         target.ink_palette = incoming.ink_palette;
@@ -5274,10 +5275,12 @@ mod tests {
         let mut pinned_target = papercraft_doc::UserStudioConfig::default();
         let pinned_incoming = papercraft_doc::UserStudioConfig {
             dock_presets_pinned: true,
+            show_sticker_names: false,
             ..Default::default()
         };
         super::merge_studio_prefs(&mut pinned_target, pinned_incoming, true);
         assert!(pinned_target.dock_presets_pinned);
+        assert!(!pinned_target.show_sticker_names);
     }
 
     #[test]

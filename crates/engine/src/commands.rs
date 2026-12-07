@@ -8,8 +8,9 @@ use image::ImageDecoder;
 use papercraft_color::Color;
 use papercraft_compose::{
     PdfDocumentSummary, PdfError, PdfExportSession, PdfExportStep, PdfPageRenderer,
-    RenderedPdfPage, export_notebook_pdf, export_notebook_pdf_pages, inspect_pdf, render_document,
-    render_document_svg, render_pdf_page_rgba, with_pdf_renderer,
+    RenderedPdfPage, export_notebook_pdf, export_notebook_pdf_pages, inspect_pdf,
+    looks_like_svg_bytes, normalize_and_validate_svg, render_document, render_document_svg,
+    render_pdf_page_rgba, render_svg_to_rgba_unmultiplied, with_pdf_renderer,
 };
 use papercraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
@@ -17,20 +18,21 @@ use papercraft_doc::{
     DEFAULT_TEXT_LINE_SPACING, Document, EmbeddedPdf, EraserMode, GeometricShape, HighlighterMode,
     InkStroke, LibrarySortBy, LibraryViewMode, MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES,
     MAX_CUSTOM_TEMPLATE_PDF_BYTES, MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN,
-    MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PNG_BYTES,
-    MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS, MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES,
-    MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS,
-    MAX_PALETTE_PRESETS, MAX_POLYGON_VERTICES, MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES,
-    MAX_TEXT_CHARS, NotebookCover, NotebookPage, NotebookPreset, PageImage, PageOrientation,
-    PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor, PaperTemplate,
-    PdfPageBackdrop, PenKind, PenPreset, PenSettings, PressureCurve, PressureCurvePreset,
-    SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode,
-    StrokeId, StrokeSample, StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment,
-    TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme, UserStudioConfig,
-    base64_decode_bytes_unbounded, base64_decode_bytes_with_limit, folder_path_suffix,
-    sanitize_folder_path, sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag,
-    sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name,
-    sanitize_preset_description, sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
+    MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM,
+    MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS,
+    MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS,
+    MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS, MAX_PALETTE_PRESETS, MAX_POLYGON_VERTICES,
+    MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, NotebookCover, NotebookPage,
+    NotebookPreset, PageImage, PageOrientation, PageResolutionPreset, PageSelectionClipboard,
+    PaletteTarget, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenPreset, PenSettings,
+    PressureCurve, PressureCurvePreset, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig,
+    StabilizationPreset, StabilizerMode, StrokeId, StrokeSample, StyleFavorite, StylusButtonAction,
+    StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme,
+    UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
+    folder_path_suffix, normalize_sticker_folders_and_elements, sanitize_folder_path,
+    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
+    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
+    sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -468,9 +470,19 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Remove a user-saved sticker or element from the library",
     },
     CommandSpec {
+        id: "element.rename",
+        label: "Rename Saved Element",
+        description: "Update the display name of a user-saved sticker or element",
+    },
+    CommandSpec {
         id: "element.folderCreate",
         label: "Create Sticker Folder",
         description: "Create an empty folder in the custom sticker library",
+    },
+    CommandSpec {
+        id: "element.folderRename",
+        label: "Rename Sticker Folder",
+        description: "Rename a collection folder in the custom sticker library",
     },
     CommandSpec {
         id: "element.folderDelete",
@@ -481,6 +493,11 @@ const COMMANDS: &[CommandSpec] = &[
         id: "element.setFolder",
         label: "Move Sticker to Folder",
         description: "Move a saved sticker to a folder or back to Unfiled",
+    },
+    CommandSpec {
+        id: "element.setViewPrefs",
+        label: "Set Sticker View Preferences",
+        description: "Show or hide sticker names in the Stickers & Elements library",
     },
     CommandSpec {
         id: "element.exportPack",
@@ -1251,6 +1268,16 @@ struct SaveOrExportParams {
     in_memory: Option<bool>,
 }
 
+#[derive(Default, Deserialize)]
+struct ExportStickerPackParams {
+    path: Option<String>,
+    in_memory: Option<bool>,
+    #[serde(default)]
+    folder_path: Option<String>,
+    #[serde(default)]
+    unfiled_only: Option<bool>,
+}
+
 /// Target placement when importing a PDF file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1420,9 +1447,12 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "element.save" => cmd_element_save(session, id, params),
         "element.place" => cmd_element_place(session, id, params),
         "element.delete" => cmd_element_delete(session, id, params),
+        "element.rename" => cmd_element_rename(session, id, params),
         "element.folderCreate" => cmd_element_folder_create(session, id, params),
+        "element.folderRename" => cmd_element_folder_rename(session, id, params),
         "element.folderDelete" => cmd_element_folder_delete(session, id, params),
         "element.setFolder" => cmd_element_set_folder(session, id, params),
+        "element.setViewPrefs" => cmd_element_set_view_prefs(session, id, params),
         "element.exportPack" => cmd_element_export_pack(session, id, params),
         "element.importPack" => cmd_element_import_pack(session, id, params),
         "styleFavorite.save" => cmd_style_favorite_save(session, id, params),
@@ -1470,9 +1500,12 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id.starts_with("preset.")
                 || id == "element.save"
                 || id == "element.delete"
+                || id == "element.rename"
                 || id == "element.folderCreate"
+                || id == "element.folderRename"
                 || id == "element.folderDelete"
                 || id == "element.setFolder"
+                || id == "element.setViewPrefs"
                 || id == "element.importPack"
                 || id == "styleFavorite.save"
                 || id == "styleFavorite.delete"
@@ -1506,6 +1539,9 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "library.setViewPrefs"
                     | "library.folder.setColor"
                     | "library.tag.setColor"
+                    | "element.rename"
+                    | "element.folderRename"
+                    | "element.setViewPrefs"
                     | "styleFavorite.apply"
                     | "preset.save"
                     | "preset.applyCustom"
@@ -1968,44 +2004,13 @@ fn looks_like_tga_header(raw_bytes: &[u8]) -> bool {
         && raw_bytes.len() > 18 + id_len
 }
 
-fn looks_like_svg_bytes(raw_bytes: &[u8]) -> bool {
-    if raw_bytes.starts_with(&[0x1f, 0x8b]) {
-        return true;
-    }
-    let head = &raw_bytes[..raw_bytes.len().min(4096)];
-    std::str::from_utf8(head).is_ok_and(|text| text.contains("<svg"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn shared_svg_font_database() -> Arc<resvg::usvg::fontdb::Database> {
-    static FONTS: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> =
-        std::sync::OnceLock::new();
-    Arc::clone(FONTS.get_or_init(|| {
-        let mut fonts = resvg::usvg::fontdb::Database::new();
-        fonts.load_system_fonts();
-        Arc::new(fonts)
-    }))
-}
-
 fn decode_svg_image(id: &str, raw_bytes: &[u8]) -> Result<image::DynamicImage, EngineError> {
     const MAX_SVG_RENDER_DIM: f64 = 2048.0;
     const MIN_SVG_RENDER_LONG_SIDE: f64 = 512.0;
 
-    let mut options = resvg::usvg::Options::default();
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        options.fontdb = shared_svg_font_database();
-    }
-    let tree = resvg::usvg::Tree::from_data(raw_bytes, &options)
-        .map_err(|err| invalid(id, format!("unsupported or corrupted SVG: {err}")))?;
-    let source_size = tree.size();
-    let source_w = f64::from(source_size.width());
-    let source_h = f64::from(source_size.height());
-    if !source_w.is_finite() || !source_h.is_finite() || source_w <= 0.0 || source_h <= 0.0 {
-        return Err(invalid(id, "SVG dimensions must be finite and non-zero"));
-    }
-    let long_side = source_w.max(source_h);
+    let info = normalize_and_validate_svg(raw_bytes, MAX_IMAGE_SVG_BYTES)
+        .map_err(|err| invalid(id, err))?;
+    let long_side = info.intrinsic_width.max(info.intrinsic_height);
     let scale = if long_side < MIN_SVG_RENDER_LONG_SIDE {
         MIN_SVG_RENDER_LONG_SIDE / long_side
     } else if long_side > MAX_SVG_RENDER_DIM {
@@ -2013,32 +2018,14 @@ fn decode_svg_image(id: &str, raw_bytes: &[u8]) -> Result<image::DynamicImage, E
     } else {
         1.0
     };
-    let width = (source_w * scale).round().clamp(1.0, MAX_SVG_RENDER_DIM) as u32;
-    let height = (source_h * scale).round().clamp(1.0, MAX_SVG_RENDER_DIM) as u32;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| invalid(id, "SVG dimensions exceed the supported render budget"))?;
-    resvg::render(
-        &tree,
-        resvg::usvg::Transform::from_scale(
-            (f64::from(width) / source_w) as f32,
-            (f64::from(height) / source_h) as f32,
-        ),
-        &mut pixmap.as_mut(),
-    );
-    let mut rgba = pixmap.take();
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        let alpha = u32::from(pixel[3]);
-        if alpha == 0 {
-            pixel[0] = 0;
-            pixel[1] = 0;
-            pixel[2] = 0;
-        } else if alpha < 255 {
-            for channel in &mut pixel[..3] {
-                let value = (u32::from(*channel) * 255 + alpha / 2) / alpha;
-                *channel = value.min(255) as u8;
-            }
-        }
-    }
+    let width = (info.intrinsic_width * scale)
+        .round()
+        .clamp(1.0, MAX_SVG_RENDER_DIM) as u32;
+    let height = (info.intrinsic_height * scale)
+        .round()
+        .clamp(1.0, MAX_SVG_RENDER_DIM) as u32;
+    let rgba = render_svg_to_rgba_unmultiplied(&info.svg_bytes, width, height, None)
+        .ok_or_else(|| invalid(id, "failed to render SVG pixels"))?;
     let image = image::RgbaImage::from_raw(width, height, rgba)
         .ok_or_else(|| invalid(id, "failed to materialize rendered SVG pixels"))?;
     Ok(image::DynamicImage::ImageRgba8(image))
@@ -2160,10 +2147,11 @@ fn extract_image_raw_bytes(id: &str, p: &InsertImageParams) -> Result<Vec<u8>, E
     extract_image_raw_parts(id, p.bytes.as_ref(), p.base64_bytes.as_ref())
 }
 
-fn resolve_image_placement(
+fn resolve_image_placement_f64(
     doc: &Document,
-    px_w: u32,
-    px_h: u32,
+    nat_w: f64,
+    nat_h: f64,
+    min_long_side: f64,
     p: &InsertImageParams,
     id: &str,
 ) -> Result<(f64, f64, f64, f64), EngineError> {
@@ -2182,8 +2170,8 @@ fn resolve_image_placement(
     }
     let page_w = f64::from(doc.width.max(64));
     let page_h = f64::from(doc.height.max(64));
-    let nat_w = f64::from(px_w.max(1));
-    let nat_h = f64::from(px_h.max(1));
+    let nat_w = nat_w.max(1.0);
+    let nat_h = nat_h.max(1.0);
     let (width, height) = match (p.width, p.height) {
         (Some(w), Some(h)) => (w.clamp(8.0, 8192.0), h.clamp(8.0, 8192.0)),
         (Some(w), None) => {
@@ -2200,7 +2188,12 @@ fn resolve_image_placement(
             let max_w = (page_w * 0.6).max(64.0);
             let max_h = (page_h * 0.6).max(64.0);
             let mut scale = (max_w / nat_w).min(max_h / nat_h).min(1.0);
-            if nat_w < 24.0 && nat_h < 24.0 {
+            let long_side = nat_w.max(nat_h);
+            if long_side < min_long_side {
+                scale = (min_long_side / long_side)
+                    .min(max_w / nat_w)
+                    .min(max_h / nat_h);
+            } else if nat_w < 24.0 && nat_h < 24.0 {
                 scale = (24.0 / nat_w)
                     .min(24.0 / nat_h)
                     .min(max_w / nat_w)
@@ -2232,30 +2225,89 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         return Err(invalid(id, "active page image limit reached"));
     }
     let raw_bytes = extract_image_raw_bytes(id, &p)?;
-    let (px_w, px_h, png_bytes) = decode_and_normalize_image(id, &raw_bytes)?;
+    if raw_bytes.is_empty() {
+        return Err(invalid(id, "image payload must not be empty"));
+    }
+    if raw_bytes.len() > MAX_RAW_IMAGE_BYTES {
+        return Err(invalid(id, "raw image payload exceeds 64 MiB limit"));
+    }
     let used_bytes: usize = session
         .doc
         .images
         .iter()
-        .map(|img| img.png_bytes.len())
+        .map(|img| img.payload_byte_len())
         .sum();
-    if used_bytes.saturating_add(png_bytes.len()) > MAX_PAGE_IMAGE_BYTES {
-        return Err(invalid(id, "active page total image payload limit reached"));
-    }
-    let (x, y, width, height) = resolve_image_placement(&session.doc, px_w, px_h, &p, id)?;
-    let mut image = PageImage {
-        x,
-        y,
-        width,
-        height,
-        angle_degrees: p.angle_degrees.unwrap_or(0.0),
-        pixel_width: px_w,
-        pixel_height: px_h,
-        png_bytes: Arc::new(png_bytes),
-        z_order: 0,
-        group_id: 0,
-    }
-    .sanitized();
+
+    let (is_svg, mut image) = if looks_like_svg_bytes(&raw_bytes) {
+        let info = normalize_and_validate_svg(&raw_bytes, MAX_IMAGE_SVG_BYTES)
+            .map_err(|err| invalid(id, err))?;
+        if used_bytes.saturating_add(info.svg_bytes.len()) > MAX_PAGE_IMAGE_BYTES {
+            return Err(invalid(id, "active page total image payload limit reached"));
+        }
+        let (x, y, width, height) = resolve_image_placement_f64(
+            &session.doc,
+            info.intrinsic_width,
+            info.intrinsic_height,
+            128.0,
+            &p,
+            id,
+        )?;
+        let px_w = info
+            .intrinsic_width
+            .round()
+            .clamp(1.0, f64::from(MAX_IMAGE_PIXEL_DIM)) as u32;
+        let px_h = info
+            .intrinsic_height
+            .round()
+            .clamp(1.0, f64::from(MAX_IMAGE_PIXEL_DIM)) as u32;
+        (
+            true,
+            PageImage {
+                x,
+                y,
+                width,
+                height,
+                angle_degrees: p.angle_degrees.unwrap_or(0.0),
+                pixel_width: px_w,
+                pixel_height: px_h,
+                png_bytes: Arc::new(Vec::new()),
+                svg_bytes: Arc::new(info.svg_bytes),
+                z_order: 0,
+                group_id: 0,
+            }
+            .sanitized(),
+        )
+    } else {
+        let (px_w, px_h, png_bytes) = decode_and_normalize_image(id, &raw_bytes)?;
+        if used_bytes.saturating_add(png_bytes.len()) > MAX_PAGE_IMAGE_BYTES {
+            return Err(invalid(id, "active page total image payload limit reached"));
+        }
+        let (x, y, width, height) = resolve_image_placement_f64(
+            &session.doc,
+            f64::from(px_w.max(1)),
+            f64::from(px_h.max(1)),
+            0.0,
+            &p,
+            id,
+        )?;
+        (
+            false,
+            PageImage {
+                x,
+                y,
+                width,
+                height,
+                angle_degrees: p.angle_degrees.unwrap_or(0.0),
+                pixel_width: px_w,
+                pixel_height: px_h,
+                png_bytes: Arc::new(png_bytes),
+                svg_bytes: Arc::new(Vec::new()),
+                z_order: 0,
+                group_id: 0,
+            }
+            .sanitized(),
+        )
+    };
 
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
@@ -2268,7 +2320,11 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
     session.doc = Arc::new(next);
     session.mark_active_dirty();
     session.bump_revision();
-    Ok(json!({ "imageIndex": image_index, "imageCount": image_count }))
+    Ok(json!({
+        "imageIndex": image_index,
+        "imageCount": image_count,
+        "isSvg": is_svg,
+    }))
 }
 
 fn cmd_image_update(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
@@ -5127,12 +5183,87 @@ impl Session {
 
     /// Exports custom stickers and their folder metadata without including notebooks or preferences.
     pub fn export_sticker_pack_bytes(&mut self) -> Result<Vec<u8>, EngineError> {
-        if self.prefs.saved_elements.is_empty() {
+        self.export_sticker_pack_bytes_for_filter(None, false)
+    }
+
+    /// Exports custom stickers scoped to a collection (`folder_path`), unfiled stickers
+    /// (`unfiled_only`), or the entire custom sticker library (`None`, `false`).
+    pub fn export_sticker_pack_bytes_for_filter(
+        &mut self,
+        folder_path: Option<&str>,
+        unfiled_only: bool,
+    ) -> Result<Vec<u8>, EngineError> {
+        self.export_sticker_pack_with_count(folder_path, unfiled_only)
+            .map(|(bytes, _)| bytes)
+    }
+
+    fn export_sticker_pack_with_count(
+        &mut self,
+        folder_path: Option<&str>,
+        unfiled_only: bool,
+    ) -> Result<(Vec<u8>, usize), EngineError> {
+        let clean_folder = sanitize_optional_sticker_folder(folder_path);
+        if unfiled_only && clean_folder.is_some() {
             return Err(invalid(
                 "element.exportPack",
-                "there are no custom stickers to export",
+                "cannot specify both `folder_path` and `unfiled_only`",
             ));
         }
+        let (mut elements, raw_folders): (Vec<SavedElement>, Vec<String>) = if unfiled_only {
+            let items: Vec<SavedElement> = self
+                .prefs
+                .saved_elements
+                .iter()
+                .filter(|el| el.folder_path.is_none())
+                .cloned()
+                .collect();
+            if items.is_empty() {
+                return Err(invalid(
+                    "element.exportPack",
+                    "there are no unfiled stickers to export",
+                ));
+            }
+            (items, Vec::new())
+        } else if let Some(target) = clean_folder {
+            let items: Vec<SavedElement> = self
+                .prefs
+                .saved_elements
+                .iter()
+                .filter(|el| {
+                    el.folder_path
+                        .as_deref()
+                        .is_some_and(|p| folder_path_suffix(p, &target).is_some())
+                })
+                .cloned()
+                .collect();
+            if items.is_empty() {
+                return Err(invalid(
+                    "element.exportPack",
+                    format!("collection `{target}` has no stickers to export"),
+                ));
+            }
+            let folders: Vec<String> = self
+                .prefs
+                .sticker_folders
+                .iter()
+                .filter(|f| folder_path_suffix(f, &target).is_some())
+                .cloned()
+                .collect();
+            (items, folders)
+        } else {
+            if self.prefs.saved_elements.is_empty() {
+                return Err(invalid(
+                    "element.exportPack",
+                    "there are no custom stickers to export",
+                ));
+            }
+            (
+                self.prefs.saved_elements.clone(),
+                self.prefs.sticker_folders.clone(),
+            )
+        };
+        let folders = normalize_sticker_folders_and_elements(&raw_folders, &mut elements);
+        let count = elements.len();
         let source_name = self.active_local_profile().map_or_else(
             || "Personal".to_string(),
             |profile| profile.nickname.clone(),
@@ -5140,15 +5271,16 @@ impl Session {
         let pack = StickerPack {
             exported_at_ms: papercraft_sync_protocol::now_unix_ms(),
             source_name,
-            elements: self.prefs.saved_elements.clone(),
-            folders: self.prefs.sticker_folders.clone(),
+            elements,
+            folders,
         };
-        save_sticker_pack_bytes(&pack).map_err(|err| {
+        let bytes = save_sticker_pack_bytes(&pack).map_err(|err| {
             invalid(
                 "element.exportPack",
                 format!("sticker pack export failed: {err}"),
             )
-        })
+        })?;
+        Ok((bytes, count))
     }
 
     /// Exports all active notebooks, trashed notebooks, folders, templates, and preferences
@@ -7633,11 +7765,15 @@ fn stamp_clipboard_onto_doc(
     if next.images.len().saturating_add(bundle.images.len()) > MAX_PAGE_IMAGES {
         return Err(invalid(id, "active page image limit reached"));
     }
-    let existing_image_bytes: usize = next.images.iter().map(|image| image.png_bytes.len()).sum();
+    let existing_image_bytes: usize = next
+        .images
+        .iter()
+        .map(|image| image.payload_byte_len())
+        .sum();
     let added_image_bytes: usize = bundle
         .images
         .iter()
-        .map(|image| image.png_bytes.len())
+        .map(|image| image.payload_byte_len())
         .sum();
     if existing_image_bytes.saturating_add(added_image_bytes) > MAX_PAGE_IMAGE_BYTES {
         return Err(invalid(id, "active page total image payload limit reached"));
@@ -8078,12 +8214,11 @@ fn store_saved_element(
         return Err(invalid(id, "saved elements limit reached"));
     }
     let mut next_prefs = session.prefs.clone();
-    if let Some(folder) = clean_el.folder_path.clone() {
-        let mut folders = next_prefs.sticker_folders.clone();
-        folders.push(folder);
-        next_prefs.sticker_folders = sanitize_library_folders(&folders);
-    }
     next_prefs.saved_elements.push(clean_el);
+    next_prefs.sticker_folders = normalize_sticker_folders_and_elements(
+        &next_prefs.sticker_folders,
+        &mut next_prefs.saved_elements,
+    );
     validate_studio_prefs_storage(&next_prefs, id)?;
     session.prefs = next_prefs;
     let _ = session.save_prefs();
@@ -8214,6 +8349,61 @@ fn cmd_element_delete(
     }))
 }
 
+#[derive(Deserialize)]
+struct RenameElementParams {
+    id: String,
+    name: String,
+}
+
+fn cmd_element_rename(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: RenameElementParams = parse_params(id, params)?;
+    let req_id = sanitize_preset_id(&p.id);
+    if SavedElement::built_ins().iter().any(|b| b.id == req_id) {
+        return Err(invalid(id, "built-in starter elements cannot be renamed"));
+    }
+    let clean_name: String = p
+        .name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_ELEMENT_NAME_LEN)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let Some(existing) = session.prefs.saved_elements.iter().find(|e| e.id == req_id) else {
+        return Err(invalid(id, format!("unknown saved element `{}`", p.id)));
+    };
+    if existing.name == clean_name {
+        return Ok(json!({
+            "id": req_id,
+            "name": clean_name,
+            "changed": false,
+        }));
+    }
+    let mut next_prefs = session.prefs.clone();
+    if let Some(target) = next_prefs
+        .saved_elements
+        .iter_mut()
+        .find(|e| e.id == req_id)
+    {
+        target.name = clean_name.clone();
+        target.updated_at_ms = papercraft_sync_protocol::now_unix_ms();
+    }
+    validate_studio_prefs_storage(&next_prefs, id)?;
+    session.prefs = next_prefs;
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "id": req_id,
+        "name": clean_name,
+        "changed": true,
+    }))
+}
+
 fn sanitize_optional_sticker_folder(raw: Option<&str>) -> Option<String> {
     raw.map(sanitize_folder_path)
         .filter(|path| !path.is_empty())
@@ -8222,6 +8412,17 @@ fn sanitize_optional_sticker_folder(raw: Option<&str>) -> Option<String> {
 #[derive(Deserialize)]
 struct StickerFolderPathParams {
     path: String,
+}
+
+#[derive(Deserialize)]
+struct RenameStickerFolderParams {
+    old_path: String,
+    new_path: String,
+}
+
+#[derive(Deserialize)]
+struct SetElementViewPrefsParams {
+    show_names: bool,
 }
 
 fn cmd_element_folder_create(
@@ -8250,6 +8451,93 @@ fn cmd_element_folder_create(
     Ok(json!({ "path": clean, "created": true }))
 }
 
+fn cmd_element_folder_rename(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: RenameStickerFolderParams = parse_params(id, params)?;
+    let old_clean = sanitize_folder_path(&p.old_path);
+    let new_clean = sanitize_folder_path(&p.new_path);
+    if old_clean.is_empty() || new_clean.is_empty() {
+        return Err(invalid(id, "old_path and new_path must not be empty"));
+    }
+    let folder_existed = session
+        .prefs
+        .sticker_folders
+        .iter()
+        .any(|folder| folder_path_suffix(folder, &old_clean).is_some())
+        || session.prefs.saved_elements.iter().any(|el| {
+            el.folder_path
+                .as_deref()
+                .is_some_and(|folder| folder_path_suffix(folder, &old_clean).is_some())
+        });
+    if !folder_existed {
+        return Err(invalid(id, format!("unknown sticker folder `{old_clean}`")));
+    }
+    if old_clean == new_clean {
+        return Ok(json!({
+            "oldPath": old_clean,
+            "newPath": new_clean,
+            "updatedStickers": 0,
+            "folders": session.prefs.sticker_folders,
+            "changed": false,
+        }));
+    }
+    let collides = session.prefs.sticker_folders.iter().any(|folder| {
+        folder.eq_ignore_ascii_case(&new_clean) && folder_path_suffix(folder, &old_clean).is_none()
+    });
+    if collides {
+        return Err(invalid(
+            id,
+            format!("a sticker folder named `{new_clean}` already exists"),
+        ));
+    }
+
+    let rewrite = |candidate: &str| -> Option<String> {
+        let suffix = folder_path_suffix(candidate, &old_clean)?;
+        Some(if suffix.is_empty() {
+            new_clean.clone()
+        } else {
+            format!("{new_clean}/{suffix}")
+        })
+    };
+
+    let mut next_prefs = session.prefs.clone();
+    let mut updated_folders = Vec::with_capacity(next_prefs.sticker_folders.len() + 1);
+    for folder in &next_prefs.sticker_folders {
+        updated_folders.push(rewrite(folder).unwrap_or_else(|| folder.clone()));
+    }
+    updated_folders.push(new_clean.clone());
+    let now = papercraft_sync_protocol::now_unix_ms();
+    let mut updated_stickers = 0usize;
+    for el in &mut next_prefs.saved_elements {
+        if let Some(ref cur) = el.folder_path
+            && let Some(replaced) = rewrite(cur)
+        {
+            let clean_replaced = sanitize_folder_path(&replaced);
+            if !clean_replaced.is_empty() {
+                el.folder_path = Some(clean_replaced);
+                el.updated_at_ms = now;
+                updated_stickers += 1;
+            }
+        }
+    }
+    next_prefs.sticker_folders =
+        normalize_sticker_folders_and_elements(&updated_folders, &mut next_prefs.saved_elements);
+    validate_studio_prefs_storage(&next_prefs, id)?;
+    session.prefs = next_prefs;
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "oldPath": old_clean,
+        "newPath": new_clean,
+        "updatedStickers": updated_stickers,
+        "folders": session.prefs.sticker_folders,
+        "changed": true,
+    }))
+}
+
 fn cmd_element_folder_delete(
     session: &mut Session,
     id: &str,
@@ -8264,14 +8552,14 @@ fn cmd_element_folder_delete(
         .prefs
         .sticker_folders
         .iter()
-        .any(|folder| folder.eq_ignore_ascii_case(&clean));
+        .any(|folder| folder_path_suffix(folder, &clean).is_some());
     let now = papercraft_sync_protocol::now_unix_ms();
     let mut moved = 0usize;
     for element in &mut session.prefs.saved_elements {
         if element
             .folder_path
             .as_deref()
-            .is_some_and(|folder| folder.eq_ignore_ascii_case(&clean))
+            .is_some_and(|folder| folder_path_suffix(folder, &clean).is_some())
         {
             element.folder_path = None;
             element.updated_at_ms = now;
@@ -8284,7 +8572,7 @@ fn cmd_element_folder_delete(
     session
         .prefs
         .sticker_folders
-        .retain(|folder| !folder.eq_ignore_ascii_case(&clean));
+        .retain(|folder| folder_path_suffix(folder, &clean).is_none());
     let _ = session.save_prefs();
     session.bump_revision();
     Ok(json!({ "path": clean, "moved_to_unfiled": moved }))
@@ -8319,14 +8607,34 @@ fn cmd_element_set_folder(
     }
     element.folder_path = folder_path.clone();
     element.updated_at_ms = now;
-    if let Some(folder) = folder_path.clone() {
-        let mut folders = session.prefs.sticker_folders.clone();
-        folders.push(folder);
-        session.prefs.sticker_folders = sanitize_library_folders(&folders);
-    }
+    session.prefs.sticker_folders = normalize_sticker_folders_and_elements(
+        &session.prefs.sticker_folders,
+        &mut session.prefs.saved_elements,
+    );
     let _ = session.save_prefs();
     session.bump_revision();
-    Ok(json!({ "id": req_id, "folder_path": folder_path, "changed": true }))
+    let canonical_folder = session
+        .prefs
+        .saved_elements
+        .iter()
+        .find(|element| element.id == req_id)
+        .and_then(|element| element.folder_path.clone());
+    Ok(json!({ "id": req_id, "folder_path": canonical_folder, "changed": true }))
+}
+
+fn cmd_element_set_view_prefs(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetElementViewPrefsParams = parse_params(id, params)?;
+    session.prefs.show_sticker_names = p.show_names;
+    session.prefs = session.prefs.sanitized();
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "show_names": session.prefs.show_sticker_names,
+    }))
 }
 
 fn cmd_element_export_pack(
@@ -8334,9 +8642,11 @@ fn cmd_element_export_pack(
     id: &str,
     params: &Value,
 ) -> Result<Value, EngineError> {
-    let p: SaveOrExportParams = parse_optional_params(id, params)?;
-    let count = session.prefs.saved_elements.len();
-    let bytes = session.export_sticker_pack_bytes()?;
+    let p: ExportStickerPackParams = parse_optional_params(id, params)?;
+    let (bytes, count) = session.export_sticker_pack_with_count(
+        p.folder_path.as_deref(),
+        p.unfiled_only.unwrap_or(false),
+    )?;
     if p.in_memory == Some(true) {
         return Ok(json!({ "data": bytes, "count": count }));
     }
@@ -8393,7 +8703,9 @@ fn cmd_element_import_pack(
         .iter()
         .map(|element| element.id.clone())
         .collect();
-    next_prefs.sticker_folders.extend(pack.folders);
+    if target_folder.is_none() {
+        next_prefs.sticker_folders.extend(pack.folders);
+    }
     for mut element in pack.elements {
         let id_refs: Vec<&str> = used_ids.iter().map(String::as_str).collect();
         let new_id = allocate_unique_id(&id_refs, None, "el");
@@ -8404,12 +8716,12 @@ fn cmd_element_import_pack(
         element.folder_path = target_folder
             .clone()
             .or_else(|| sanitize_optional_sticker_folder(element.folder_path.as_deref()));
-        if let Some(folder) = element.folder_path.clone() {
-            next_prefs.sticker_folders.push(folder);
-        }
         next_prefs.saved_elements.push(element);
     }
-    next_prefs.sticker_folders = sanitize_library_folders(&next_prefs.sticker_folders);
+    next_prefs.sticker_folders = normalize_sticker_folders_and_elements(
+        &next_prefs.sticker_folders,
+        &mut next_prefs.saved_elements,
+    );
     validate_studio_prefs_storage(&next_prefs, id)?;
     session.prefs = next_prefs;
     let _ = session.save_prefs();

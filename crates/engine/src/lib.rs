@@ -22,7 +22,8 @@ pub use commands::{
 pub use library::{TrashedNotebook, default_library_dir};
 pub use papercraft_compose::{
     PdfDocumentSummary, PdfError, PdfExportStep, PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF,
-    ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage,
+    ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage, SvgDocumentInfo,
+    looks_like_svg_bytes, normalize_and_validate_svg, render_svg_to_rgba_premultiplied,
 };
 pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
 
@@ -1981,6 +1982,98 @@ mod tests {
         assert!(extreme.x.abs() <= 1e6 && extreme.y.abs() <= 1e6);
     }
 
+    fn assert_page_image_is_svg(image: &papercraft_doc::PageImage, expected_svg: &[u8]) {
+        assert_eq!(image.svg_bytes.as_slice(), expected_svg);
+        assert!(image.png_bytes.is_empty());
+    }
+
+    #[test]
+    fn image_insert_svg_and_prolog_preserve_structure_and_export() {
+        let mut s = Session::default();
+        let raw_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><defs><linearGradient id="svgG"><stop offset="0%" stop-color="#e63946"/><stop offset="100%" stop-color="#1d3557"/></linearGradient></defs><g id="grp"><path id="arc" fill="url(#svgG)" d="M0 0 H100 V50 Z"/></g></svg>"##;
+
+        let res = s
+            .execute(
+                "image.insert",
+                &serde_json::json!({ "bytes": raw_svg.as_slice() }),
+            )
+            .expect("raw SVG image.insert succeeds");
+        assert_eq!(res["imageIndex"], 0);
+        assert_eq!(s.doc.images.len(), 1);
+        assert_page_image_is_svg(&s.doc.images[0], raw_svg);
+        assert!((s.doc.images[0].width / s.doc.images[0].height - 2.0).abs() < 1e-3);
+
+        // XML prolog + BOM SVG validates without PNG rasterization and strips only the BOM.
+        let mut prolog_svg = b"\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n".to_vec();
+        prolog_svg.extend_from_slice(raw_svg);
+        s.execute("image.insert", &serde_json::json!({ "bytes": prolog_svg }))
+            .expect("XML prolog SVG image.insert succeeds");
+        assert_eq!(s.doc.images.len(), 2);
+        assert_page_image_is_svg(&s.doc.images[1], &prolog_svg[3..]);
+
+        // Exported SVG preserves defs/gradient/path structure without base64 PNG fallback.
+        let exported = s
+            .execute("export.svg", &serde_json::json!({ "in_memory": true }))
+            .unwrap();
+        let exported_svg = exported["svg"].as_str().unwrap();
+        assert!(!exported_svg.contains("data:image/png;base64,"));
+        assert!(exported_svg.contains("<linearGradient"));
+        assert!(exported_svg.contains("<path"));
+        assert!(exported_svg.contains("pc-svg-0-svgG"));
+        assert!(exported_svg.contains("pc-svg-1-svgG"));
+    }
+
+    #[test]
+    fn svg_image_survives_clipboard_saved_elements_and_undo() {
+        let mut s = Session::default();
+        let raw_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><defs><linearGradient id="svgG"><stop offset="0%" stop-color="#e63946"/><stop offset="100%" stop-color="#1d3557"/></linearGradient></defs><g id="grp"><path id="arc" fill="url(#svgG)" d="M0 0 H100 V50 Z"/></g></svg>"##;
+        s.execute(
+            "image.insert",
+            &serde_json::json!({ "bytes": raw_svg.as_slice() }),
+        )
+        .unwrap();
+
+        let targets = [serde_json::json!({ "kind": "image", "index": 0 })];
+        s.execute("selection.copy", &serde_json::json!({ "targets": targets }))
+            .unwrap();
+        s.execute("selection.paste", &serde_json::json!({}))
+            .unwrap();
+        s.execute(
+            "selection.duplicate",
+            &serde_json::json!({ "targets": targets }),
+        )
+        .unwrap();
+        assert_eq!(s.doc.images.len(), 3);
+        for img in &s.doc.images {
+            assert_page_image_is_svg(img, raw_svg);
+        }
+
+        // Saving and placing as a custom sticker/element preserves svg_bytes on another page.
+        let saved_el = s
+            .execute(
+                "element.save",
+                &serde_json::json!({ "name": "VectorBadge", "targets": targets }),
+            )
+            .unwrap();
+        let el_id = saved_el["element"]["id"].as_str().unwrap().to_string();
+        assert_page_image_is_svg(&s.prefs.saved_elements[0].images[0], raw_svg);
+
+        s.execute("page.add", &serde_json::json!({})).unwrap();
+        s.execute(
+            "element.place",
+            &serde_json::json!({ "id": el_id, "x": 200.0, "y": 240.0 }),
+        )
+        .unwrap();
+        assert_eq!(s.doc.images.len(), 1);
+        assert_page_image_is_svg(&s.doc.images[0], raw_svg);
+
+        s.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert!(s.doc.images.is_empty());
+        s.execute("edit.redo", &serde_json::json!({})).unwrap();
+        assert_eq!(s.doc.images.len(), 1);
+        assert_page_image_is_svg(&s.doc.images[0], raw_svg);
+    }
+
     #[test]
     fn text_box_max_width_persists_through_updates_scaling_and_undo() {
         let mut s = Session::default();
@@ -2868,6 +2961,155 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn sticker_and_collection_rename_commands_update_state_and_reject_invalid() {
+        let mut s = Session::default();
+        s.execute(
+            "shape.insert",
+            &json!({ "kind": "Rectangle", "x1": 20.0, "y1": 20.0, "x2": 100.0, "y2": 80.0 }),
+        )
+        .unwrap();
+        let s1 = s
+            .execute(
+                "element.save",
+                &json!({ "targets": [{ "kind": "shape", "index": 0 }], "folder_path": "Alpha" }),
+            )
+            .unwrap();
+        let id1 = s1["element"]["id"].as_str().unwrap().to_string();
+        s.execute("element.folderCreate", &json!({ "path": "Beta" }))
+            .unwrap();
+
+        let renamed = s
+            .execute(
+                "element.rename",
+                &json!({ "id": id1, "name": "  Blue Box  " }),
+            )
+            .unwrap();
+        assert_eq!(renamed["name"], "Blue Box");
+        assert_eq!(s.prefs.saved_elements[0].name, "Blue Box");
+        assert!(
+            s.execute(
+                "element.rename",
+                &json!({ "id": "builtin_reminder", "name": "Other" })
+            )
+            .is_err()
+        );
+
+        assert!(
+            s.execute(
+                "element.folderRename",
+                &json!({ "old_path": "Alpha", "new_path": "beta" })
+            )
+            .is_err()
+        );
+        let folder_renamed = s
+            .execute(
+                "element.folderRename",
+                &json!({ "old_path": "Alpha", "new_path": "Alpha Renamed" }),
+            )
+            .unwrap();
+        assert_eq!(folder_renamed["newPath"], "Alpha Renamed");
+        assert_eq!(folder_renamed["updatedStickers"], 1);
+        assert_eq!(
+            s.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Alpha Renamed")
+        );
+        assert!(
+            s.prefs
+                .sticker_folders
+                .contains(&"Alpha Renamed".to_string())
+        );
+        assert!(!s.prefs.sticker_folders.contains(&"Alpha".to_string()));
+
+        s.execute(
+            "element.folderRename",
+            &json!({ "old_path": "Beta", "new_path": "Gamma" }),
+        )
+        .unwrap();
+        assert!(s.prefs.sticker_folders.contains(&"Gamma".to_string()));
+    }
+
+    #[test]
+    fn filtered_and_full_sticker_export_preserve_collection_structure() {
+        let mut s = Session::default();
+        s.execute(
+            "shape.insert",
+            &json!({ "kind": "Rectangle", "x1": 20.0, "y1": 20.0, "x2": 100.0, "y2": 80.0 }),
+        )
+        .unwrap();
+        s.execute(
+            "shape.insert",
+            &json!({ "kind": "Ellipse", "x1": 120.0, "y1": 20.0, "x2": 180.0, "y2": 80.0 }),
+        )
+        .unwrap();
+        let s1 = s
+            .execute(
+                "element.save",
+                &json!({ "targets": [{ "kind": "shape", "index": 0 }], "folder_path": "Work" }),
+            )
+            .unwrap();
+        let id1 = s1["element"]["id"].as_str().unwrap().to_string();
+        s.execute("element.rename", &json!({ "id": id1, "name": "Blue Box" }))
+            .unwrap();
+        let s2 = s
+            .execute(
+                "element.save",
+                &json!({ "targets": [{ "kind": "shape", "index": 1 }] }),
+            )
+            .unwrap();
+        let id2 = s2["element"]["id"].as_str().unwrap().to_string();
+        s.execute("element.folderCreate", &json!({ "path": "Empty" }))
+            .unwrap();
+
+        let col_export = s
+            .execute(
+                "element.exportPack",
+                &json!({ "in_memory": true, "folder_path": "Work" }),
+            )
+            .unwrap();
+        assert_eq!(col_export["count"], 1);
+        let col_bytes: Vec<u8> = serde_json::from_value(col_export["data"].clone()).unwrap();
+        let col_pack = papercraft_format::load_sticker_pack_bytes(&col_bytes).unwrap();
+        assert_eq!(col_pack.elements.len(), 1);
+        assert_eq!(col_pack.elements[0].name, "Blue Box");
+        assert_eq!(col_pack.elements[0].folder_path.as_deref(), Some("Work"));
+        assert_eq!(col_pack.folders, vec!["Work".to_string()]);
+
+        let unfiled_export = s
+            .execute(
+                "element.exportPack",
+                &json!({ "in_memory": true, "unfiled_only": true }),
+            )
+            .unwrap();
+        assert_eq!(unfiled_export["count"], 1);
+        let unfiled_bytes: Vec<u8> =
+            serde_json::from_value(unfiled_export["data"].clone()).unwrap();
+        let unfiled_pack = papercraft_format::load_sticker_pack_bytes(&unfiled_bytes).unwrap();
+        assert_eq!(unfiled_pack.elements.len(), 1);
+        assert_eq!(unfiled_pack.elements[0].folder_path, None);
+        assert!(unfiled_pack.folders.is_empty());
+
+        let all_export = s
+            .execute("element.exportPack", &json!({ "in_memory": true }))
+            .unwrap();
+        assert_eq!(all_export["count"], 2);
+        let all_bytes: Vec<u8> = serde_json::from_value(all_export["data"].clone()).unwrap();
+        let mut target = Session::default();
+        target
+            .execute("element.importPack", &json!({ "bytes": all_bytes }))
+            .unwrap();
+        assert_eq!(target.prefs.saved_elements.len(), 2);
+        assert_eq!(target.prefs.saved_elements[0].name, "Blue Box");
+        assert_eq!(
+            target.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Work")
+        );
+        assert_eq!(target.prefs.saved_elements[1].folder_path, None);
+        assert!(target.prefs.sticker_folders.contains(&"Work".to_string()));
+        assert!(target.prefs.sticker_folders.contains(&"Empty".to_string()));
+        assert_eq!(s.prefs.saved_elements[1].id, id2);
     }
 
     #[test]

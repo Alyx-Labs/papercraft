@@ -10,8 +10,8 @@ use wasm_bindgen::closure::Closure;
 
 use super::web_files::SharedEguiCtx;
 use super::web_stylus_core::{
-    WebPointerEventInput, WebPointerPhase, WebPointerSampleInput, WebStylusCore,
-    WebTouchContactInput, WebTouchPhase,
+    WebPointerDispatch, WebPointerEventInput, WebPointerPhase, WebPointerSampleInput,
+    WebStylusCore, WebTouchContactInput, WebTouchPhase,
 };
 
 fn passive_capture_options() -> web_sys::AddEventListenerOptions {
@@ -21,6 +21,24 @@ fn passive_capture_options() -> web_sys::AddEventListenerOptions {
     opts
 }
 
+fn active_capture_options() -> web_sys::AddEventListenerOptions {
+    let opts = web_sys::AddEventListenerOptions::new();
+    opts.set_capture(true);
+    opts.set_passive(false);
+    opts
+}
+
+fn browser_supports_touch_events() -> bool {
+    web_sys::window().is_some_and(|w| {
+        js_sys::Reflect::has(w.as_ref(), &wasm_bindgen::JsValue::from_str("ontouchstart"))
+            .unwrap_or(false)
+    })
+}
+
+fn window_dpr() -> f64 {
+    web_sys::window().map_or(1.0, |w| w.device_pixel_ratio())
+}
+
 /// Shared handle to browser `PointerEvent` and `TouchEvent` stylus state consumed by `PlatformHooks`.
 #[derive(Clone, Default)]
 pub struct WebStylusHandle {
@@ -28,9 +46,13 @@ pub struct WebStylusHandle {
 }
 
 impl WebStylusHandle {
-    /// Installs capture-phase `pointer*`/`touch*`, `blur`, and `contextmenu` DOM listeners.
+    /// Installs capture-phase `pointer*`/`touch*`, `gesture*`, `blur`, and `contextmenu` DOM listeners.
     pub fn install(canvas: &web_sys::HtmlCanvasElement, ctx_slot: SharedEguiCtx) -> Self {
-        let handle = Self::default();
+        let handle = Self {
+            state: Arc::new(Mutex::new(WebStylusCore::new(
+                browser_supports_touch_events(),
+            ))),
+        };
         for (name, phase) in [
             ("pointerenter", WebPointerPhase::Enter),
             ("pointerdown", WebPointerPhase::Down),
@@ -44,11 +66,10 @@ impl WebStylusHandle {
         for (name, phase) in [
             ("touchstart", WebTouchPhase::Start),
             ("touchmove", WebTouchPhase::Move),
-            ("touchend", WebTouchPhase::End),
-            ("touchcancel", WebTouchPhase::Cancel),
         ] {
             handle.attach_touch_listener(canvas, name, phase, &ctx_slot);
         }
+        attach_safari_gesture_guard(canvas);
         handle.attach_contextmenu_listener(canvas);
 
         if let Some(window) = web_sys::window() {
@@ -176,7 +197,14 @@ impl WebStylusHandle {
         let ctx_ref = Arc::clone(ctx_slot);
         let cb = Closure::<dyn FnMut(web_sys::PointerEvent)>::wrap(Box::new(
             move |ev: web_sys::PointerEvent| {
-                if handle_pointer_dom_event(&state, &canvas_ref, &ev, phase) {
+                if phase == WebPointerPhase::Down && ev.pointer_type() == "touch" {
+                    ensure_canvas_focus_on_touch(&canvas_ref);
+                }
+                let dispatch = handle_pointer_dom_event(&state, &canvas_ref, &ev, phase);
+                if dispatch.stop_propagation {
+                    ev.stop_propagation();
+                }
+                if dispatch.needs_repaint {
                     request_repaint(&ctx_ref);
                 }
             },
@@ -197,9 +225,13 @@ impl WebStylusHandle {
         ctx_slot: &SharedEguiCtx,
     ) {
         let state = Arc::clone(&self.state);
+        let canvas_ref = canvas.clone();
         let ctx_ref = Arc::clone(ctx_slot);
         let cb = Closure::<dyn FnMut(web_sys::TouchEvent)>::wrap(Box::new(
             move |ev: web_sys::TouchEvent| {
+                if phase == WebTouchPhase::Start {
+                    ensure_canvas_focus_on_touch(&canvas_ref);
+                }
                 if handle_touch_dom_event(&state, &ev, phase) {
                     request_repaint(&ctx_ref);
                 }
@@ -226,7 +258,11 @@ impl WebStylusHandle {
         let ctx_ref = Arc::clone(ctx_slot);
         let cb = Closure::<dyn FnMut(web_sys::PointerEvent)>::wrap(Box::new(
             move |ev: web_sys::PointerEvent| {
-                if handle_window_release_dom_event(&state, &canvas_ref, &ev, phase) {
+                let dispatch = handle_window_release_dom_event(&state, &canvas_ref, &ev, phase);
+                if dispatch.stop_propagation {
+                    ev.stop_propagation();
+                }
+                if dispatch.needs_repaint {
                     request_repaint(&ctx_ref);
                 }
             },
@@ -308,6 +344,50 @@ impl WebStylusHandle {
         let _ = canvas.add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref());
         cb.forget();
     }
+}
+
+fn attach_safari_gesture_guard(canvas: &web_sys::HtmlCanvasElement) {
+    let opts = active_capture_options();
+    for event_name in ["gesturestart", "gesturechange"] {
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::wrap(Box::new(move |ev: web_sys::Event| {
+            if ev.cancelable() {
+                ev.prevent_default();
+            }
+        }));
+        let _ = canvas.add_event_listener_with_callback_and_add_event_listener_options(
+            event_name,
+            cb.as_ref().unchecked_ref(),
+            &opts,
+        );
+        cb.forget();
+    }
+}
+
+fn is_editable_active_element(el: &web_sys::Element) -> bool {
+    let tag = el.tag_name();
+    if tag.eq_ignore_ascii_case("INPUT")
+        || tag.eq_ignore_ascii_case("TEXTAREA")
+        || tag.eq_ignore_ascii_case("SELECT")
+    {
+        return true;
+    }
+    el.dyn_ref::<web_sys::HtmlElement>()
+        .is_some_and(|html_el| html_el.is_content_editable())
+}
+
+fn ensure_canvas_focus_on_touch(canvas: &web_sys::HtmlCanvasElement) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    if let Some(active) = doc.active_element() {
+        let canvas_el: &web_sys::Element = canvas.as_ref();
+        if active == *canvas_el || is_editable_active_element(&active) {
+            return;
+        }
+    }
+    let opts = web_sys::FocusOptions::new();
+    opts.set_prevent_scroll(true);
+    let _ = canvas.focus_with_options(&opts);
 }
 
 fn request_repaint(ctx_slot: &SharedEguiCtx) {
@@ -439,7 +519,7 @@ fn handle_pointer_dom_event(
     canvas: &web_sys::HtmlCanvasElement,
     ev: &web_sys::PointerEvent,
     phase: WebPointerPhase,
-) -> bool {
+) -> WebPointerDispatch {
     let pointer_type = ev.pointer_type();
     let inside_canvas = if pointer_type == "pen" && phase == WebPointerPhase::Leave {
         pointer_event_is_inside_canvas(canvas, ev)
@@ -452,16 +532,20 @@ fn handle_pointer_dom_event(
         Vec::new()
     };
     let mut g = state.lock().unwrap_or_else(PoisonError::into_inner);
-    if pointer_type == "pen"
+    let needs_origin =
+        pointer_type == "pen" || (pointer_type == "touch" && !g.touch_events_supported());
+    if needs_origin
         && (matches!(phase, WebPointerPhase::Enter | WebPointerPhase::Down)
             || !g.has_cached_canvas_origin())
     {
         let rect = canvas.get_bounding_client_rect();
         g.set_canvas_origin(rect.left(), rect.top());
+        g.set_device_pixel_ratio(window_dpr());
     }
     let input = WebPointerEventInput {
         pointer_type: &pointer_type,
         pointer_id: ev.pointer_id(),
+        is_primary: ev.is_primary(),
         phase,
         client_x: f64::from(ev.client_x()),
         client_y: f64::from(ev.client_y()),
@@ -470,7 +554,7 @@ fn handle_pointer_dom_event(
         sample: sample_from_pointer_event(ev),
         coalesced,
     };
-    g.handle_pointer_event(&input)
+    g.handle_pointer_event_with_dispatch(&input)
 }
 
 fn handle_window_release_dom_event(
@@ -478,16 +562,20 @@ fn handle_window_release_dom_event(
     canvas: &web_sys::HtmlCanvasElement,
     ev: &web_sys::PointerEvent,
     phase: WebPointerPhase,
-) -> bool {
+) -> WebPointerDispatch {
     let pointer_type = ev.pointer_type();
     let mut g = state.lock().unwrap_or_else(PoisonError::into_inner);
-    if pointer_type == "pen" && !g.has_cached_canvas_origin() {
+    let needs_origin =
+        pointer_type == "pen" || (pointer_type == "touch" && !g.touch_events_supported());
+    if needs_origin && !g.has_cached_canvas_origin() {
         let rect = canvas.get_bounding_client_rect();
         g.set_canvas_origin(rect.left(), rect.top());
+        g.set_device_pixel_ratio(window_dpr());
     }
     let input = WebPointerEventInput {
         pointer_type: &pointer_type,
         pointer_id: ev.pointer_id(),
+        is_primary: ev.is_primary(),
         phase,
         client_x: f64::from(ev.client_x()),
         client_y: f64::from(ev.client_y()),
@@ -496,5 +584,5 @@ fn handle_window_release_dom_event(
         sample: sample_from_pointer_event(ev),
         coalesced: Vec::new(),
     };
-    g.handle_window_release(&input)
+    g.handle_window_release_with_dispatch(&input)
 }

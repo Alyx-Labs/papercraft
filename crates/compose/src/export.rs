@@ -1,6 +1,7 @@
 //! Pure-Rust vector SVG and multi-page PDF 1.4 export built from page ruling geometry
 //! and evaluated calligraphy/ink stroke outlines.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::io::Write as _;
 use std::sync::Arc;
@@ -1156,16 +1157,67 @@ fn append_svg_shape_indices(
     let _ = writeln!(out, "  </g>");
 }
 
+const RESERVED_PAGE_SVG_IDS: &[&str] = &[
+    "paper-template",
+    "paper-dots",
+    "paper-grid",
+    "paper-lines",
+    "page-clip",
+    "page-content",
+    "page-images",
+    "ink-highlighters",
+    "ink-strokes",
+    "page-text",
+    "geometric-shapes",
+    "pdf-backdrop",
+    "custom-template-backdrop",
+];
+
+fn compute_svg_id_collisions(images: &[Arc<PageImage>], indices: &[usize]) -> Vec<HashSet<String>> {
+    let mut per_item_ids: Vec<HashSet<String>> = Vec::with_capacity(indices.len());
+    let mut id_counts: HashMap<String, usize> = HashMap::new();
+    for &id in RESERVED_PAGE_SVG_IDS {
+        id_counts.insert(id.to_string(), 1);
+    }
+    for &idx in indices {
+        let mut ids = HashSet::new();
+        if let Some(img) = images.get(idx)
+            && img.is_svg()
+            && let Ok(text) = std::str::from_utf8(&img.svg_bytes)
+        {
+            crate::svg::collect_svg_ids(text, &mut ids);
+            for id in &ids {
+                *id_counts.entry(id.clone()).or_insert(0) += 1;
+            }
+        }
+        per_item_ids.push(ids);
+    }
+    per_item_ids
+        .into_iter()
+        .map(|ids| {
+            ids.into_iter()
+                .filter(|id| id_counts.get(id).copied().unwrap_or(0) > 1)
+                .collect()
+        })
+        .collect()
+}
+
 fn append_svg_image_indices(out: &mut String, images: &[Arc<PageImage>], indices: &[usize]) {
     if indices.is_empty() {
         return;
     }
+    let collisions = compute_svg_id_collisions(images, indices);
     let _ = writeln!(out, "  <g id=\"page-images\">");
-    for &idx in indices {
+    for (slot_pos, &idx) in indices.iter().enumerate() {
         let Some(img) = images.get(idx) else {
             continue;
         };
         let clean = img.sanitized();
+        if clean.is_svg() {
+            let colliding = collisions.get(slot_pos).cloned().unwrap_or_default();
+            let _ = crate::svg::append_embedded_svg_item(out, &clean, &colliding, idx);
+            continue;
+        }
         if clean.png_bytes.is_empty() {
             continue;
         }
@@ -1812,6 +1864,38 @@ pub(crate) struct PdfImageEntry {
     pub(crate) page_image: PageImage,
 }
 
+fn decode_pdf_page_image_rgba(clean: &PageImage) -> Option<(u32, u32, Vec<u8>)> {
+    if clean.is_svg() {
+        let tree = crate::svg::parse_svg_tree(&clean.svg_bytes)?;
+        if crate::svg::tree_is_pdf_vector_compatible(&tree) {
+            return None;
+        }
+        let target_long = (clean.width.max(clean.height) * 4.0).clamp(512.0, 2400.0);
+        let aspect = (clean.width / clean.height.max(1.0)).clamp(0.02, 50.0);
+        let (rw, rh) = if clean.width >= clean.height {
+            (
+                target_long.round() as u32,
+                (target_long / aspect).round().clamp(1.0, 2400.0) as u32,
+            )
+        } else {
+            (
+                (target_long * aspect).round().clamp(1.0, 2400.0) as u32,
+                target_long.round() as u32,
+            )
+        };
+        let rgba = crate::svg::render_svg_to_rgba_unmultiplied(&clean.svg_bytes, rw, rh, None)?;
+        return Some((rw, rh, rgba));
+    }
+    if clean.png_bytes.is_empty() {
+        return None;
+    }
+    let decoded = image::load_from_memory(&clean.png_bytes).ok()?;
+    let rgba = decoded.to_rgba8();
+    let w = rgba.width();
+    let h = rgba.height();
+    (w > 0 && h > 0).then(|| (w, h, rgba.into_raw()))
+}
+
 pub(crate) fn prepare_pdf_page_images(
     page: &NotebookPage,
     next_obj_id: &mut usize,
@@ -1819,19 +1903,9 @@ pub(crate) fn prepare_pdf_page_images(
     let mut entries = Vec::new();
     for (idx, image) in page.images.iter().enumerate() {
         let clean = image.sanitized();
-        if clean.png_bytes.is_empty() {
-            continue;
-        }
-        let Ok(decoded) = image::load_from_memory(&clean.png_bytes) else {
+        let Some((w, h, raw)) = decode_pdf_page_image_rgba(&clean) else {
             continue;
         };
-        let rgba = decoded.to_rgba8();
-        let w = rgba.width();
-        let h = rgba.height();
-        if w == 0 || h == 0 {
-            continue;
-        }
-        let raw = rgba.as_raw();
         let pixel_count = (w as usize).saturating_mul(h as usize);
         let mut rgb_bytes = Vec::with_capacity(pixel_count.saturating_mul(3));
         let mut has_transparency = false;
@@ -1982,6 +2056,7 @@ fn build_pdf_backdrop_entry(
             pixel_width: rendered.width,
             pixel_height: rendered.height,
             png_bytes: Arc::new(Vec::new()),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         },
@@ -2069,6 +2144,7 @@ fn decode_single_custom_image_backdrop(
             pixel_width: out_w,
             pixel_height: out_h,
             png_bytes: Arc::new(Vec::new()),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         },
@@ -2090,6 +2166,12 @@ pub(crate) fn append_pdf_overlay_body(
         match step {
             papercraft_doc::PagePaintStep::Images(indices) => {
                 for idx in indices {
+                    if let Some(img) = page.images.get(idx)
+                        && img.is_svg()
+                        && crate::svg::try_append_svg_pdf_vectors(&mut out, img, &mut states)
+                    {
+                        continue;
+                    }
                     let target_name = format!("Im{idx}");
                     if let Some(entry) = images.iter().find(|e| e.xobj_name == target_name) {
                         append_pdf_image_entry(&mut out, entry);
@@ -2969,6 +3051,7 @@ mod tests {
             pixel_width: 2,
             pixel_height: 2,
             png_bytes: Arc::new(png_bytes),
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 0,
             group_id: 0,
         }));
@@ -4386,5 +4469,67 @@ mod tests {
         let parsed = hayro::hayro_syntax::Pdf::new(Arc::new(bytes))
             .expect("mixed incremental export must parse cleanly");
         assert_eq!(parsed.pages().len(), 3);
+    }
+
+    #[test]
+    fn svg_and_pdf_export_preserve_svg_image_structure_and_scope_colliding_ids() {
+        let gradient_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><defs><linearGradient id="g"><stop offset="0%" stop-color="#ff0000"/><stop offset="100%" stop-color="#0000ff"/></linearGradient></defs><path id="ribbon" fill="url(#g)" d="M0 0 H40 V20 H0 Z"/></svg>"##;
+        let mut doc = Document::new(400, 400);
+        doc.images.push(Arc::new(PageImage {
+            x: 20.0,
+            y: 30.0,
+            width: 120.0,
+            height: 60.0,
+            svg_bytes: Arc::new(gradient_svg.to_vec()),
+            ..PageImage::default()
+        }));
+        doc.images.push(Arc::new(PageImage {
+            x: 200.0,
+            y: 30.0,
+            width: 120.0,
+            height: 60.0,
+            angle_degrees: 15.0,
+            svg_bytes: Arc::new(gradient_svg.to_vec()),
+            ..PageImage::default()
+        }));
+
+        let exported_svg = render_document_svg(&doc);
+        assert!(!exported_svg.contains("data:image/png;base64,"));
+        assert!(exported_svg.contains("<linearGradient"));
+        assert!(exported_svg.contains("pc-svg-0-g"));
+        assert!(exported_svg.contains("pc-svg-1-g"));
+        assert!(exported_svg.contains("rotate(15"));
+        assert!(crate::svg::parse_svg_tree(exported_svg.as_bytes()).is_some());
+
+        let surface = crate::render_document(&doc, None);
+        assert!((25..60).any(|x| (40..80).any(|y| {
+            let px = surface.pixel(x, y);
+            px[0] > 0.7 && px[2] < 0.3 && px[3] > 0.9
+        })));
+
+        let pdf_with_gradient = export_notebook_pdf(&doc);
+        let grad_text = String::from_utf8_lossy(&pdf_with_gradient);
+        assert!(grad_text.contains("/Subtype /Image"));
+        let grad_parsed = hayro::hayro_syntax::Pdf::new(Arc::new(pdf_with_gradient))
+            .expect("gradient SVG PDF must parse");
+        assert_eq!(grad_parsed.pages().len(), 1);
+
+        // Pure vector SVGs (without gradients/masks/filters/images) emit native PDF vector paths.
+        let vector_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><path fill="#264653" d="M2 2 L38 2 L20 18 Z"/></svg>"##;
+        let mut vec_doc = Document::new(400, 400);
+        vec_doc.images.push(Arc::new(PageImage {
+            x: 40.0,
+            y: 50.0,
+            width: 120.0,
+            height: 60.0,
+            svg_bytes: Arc::new(vector_svg.to_vec()),
+            ..PageImage::default()
+        }));
+        let vec_pdf = export_notebook_pdf(&vec_doc);
+        let vec_text = String::from_utf8_lossy(&vec_pdf);
+        assert!(!vec_text.contains("/Subtype /Image"));
+        let vec_parsed = hayro::hayro_syntax::Pdf::new(Arc::new(vec_pdf))
+            .expect("pure-vector SVG PDF must parse");
+        assert_eq!(vec_parsed.pages().len(), 1);
     }
 }

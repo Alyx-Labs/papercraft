@@ -17,6 +17,8 @@ const MIN_WEB_CONTACT_PRESSURE: f32 = 0.02;
 const CONTEXTMENU_SUPPRESS_GRACE_MS: f64 = 750.0;
 const STALE_PEN_HOVER_TIMEOUT_MS: f64 = 1500.0;
 const PEN_LEAVE_HOVER_GRACE_MS: f64 = 120.0;
+const POST_LIFT_PEN_GRACE_MS: f64 = 150.0;
+const MULTI_TOUCH_PEN_HOVER_STALE_MS: f64 = 180.0;
 const PEN_TOUCH_MATCH_RADIUS_PX: f64 = 28.0;
 const PEN_TOUCH_MATCH_WINDOW_MS: f64 = 120.0;
 
@@ -53,6 +55,7 @@ pub(crate) struct WebPointerSampleInput {
 pub(crate) struct WebPointerEventInput<'a> {
     pub pointer_type: &'a str,
     pub pointer_id: i32,
+    pub is_primary: bool,
     pub phase: WebPointerPhase,
     pub client_x: f64,
     pub client_y: f64,
@@ -60,6 +63,12 @@ pub(crate) struct WebPointerEventInput<'a> {
     pub modifiers: egui::Modifiers,
     pub sample: WebPointerSampleInput,
     pub coalesced: Vec<WebPointerSampleInput>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WebPointerDispatch {
+    pub needs_repaint: bool,
+    pub stop_propagation: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,7 +79,6 @@ pub(crate) struct WebTouchContactInput<'a> {
     pub client_y: f64,
 }
 
-#[derive(Default)]
 pub(crate) struct WebStylusCore {
     samples: Vec<PenSample>,
     contact_events: Vec<PenContactEvent>,
@@ -79,6 +87,7 @@ pub(crate) struct WebStylusCore {
     pen_down: bool,
     pen_hover_left: bool,
     pen_hover_left_ms: Option<f64>,
+    pen_post_lift: bool,
     active_pen_pointer_id: Option<i32>,
     active_pen_touch_id: Option<u64>,
     active_non_pen_touch_ids: Vec<u64>,
@@ -87,7 +96,11 @@ pub(crate) struct WebStylusCore {
     last_pen_contact_client_pos: Option<(f64, f64)>,
     last_pen_contact_ms: Option<f64>,
     cached_canvas_origin: Option<(f64, f64)>,
+    device_pixel_ratio: f64,
+    touch_events_supported: bool,
     active_touch_pointer_ids: Vec<i32>,
+    multi_touch_pointer_session: bool,
+    last_multi_touch_time_ms: Option<f64>,
     pointer_device_kind: PointerDeviceKind,
     pen_end_eraser: Option<bool>,
     barrel_down: bool,
@@ -98,7 +111,58 @@ pub(crate) struct WebStylusCore {
     last_pen_barrel_time_ms: Option<f64>,
 }
 
+impl Default for WebStylusCore {
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
 impl WebStylusCore {
+    #[must_use]
+    pub fn new(touch_events_supported: bool) -> Self {
+        Self {
+            samples: Vec::new(),
+            contact_events: Vec::new(),
+            touch_transitions: Vec::new(),
+            pen_active: false,
+            pen_down: false,
+            pen_hover_left: false,
+            pen_hover_left_ms: None,
+            pen_post_lift: false,
+            active_pen_pointer_id: None,
+            active_pen_touch_id: None,
+            active_non_pen_touch_ids: Vec::new(),
+            last_pen_client_pos: None,
+            last_pen_event_ms: None,
+            last_pen_contact_client_pos: None,
+            last_pen_contact_ms: None,
+            cached_canvas_origin: None,
+            device_pixel_ratio: 1.0,
+            touch_events_supported,
+            active_touch_pointer_ids: Vec::new(),
+            multi_touch_pointer_session: false,
+            last_multi_touch_time_ms: None,
+            pointer_device_kind: PointerDeviceKind::Unknown,
+            pen_end_eraser: None,
+            barrel_down: false,
+            secondary_barrel_down: false,
+            barrel_press_count: 0,
+            secondary_barrel_press_count: 0,
+            tracked_contact_pointer_id: None,
+            last_pen_barrel_time_ms: None,
+        }
+    }
+
+    #[must_use]
+    pub fn touch_events_supported(&self) -> bool {
+        self.touch_events_supported
+    }
+
+    pub fn set_device_pixel_ratio(&mut self, dpr: f64) {
+        if dpr.is_finite() && dpr > 0.0 {
+            self.device_pixel_ratio = dpr.clamp(0.25, 16.0);
+        }
+    }
     pub fn drain_samples(&mut self) -> Vec<PenSample> {
         std::mem::take(&mut self.samples)
     }
@@ -173,23 +237,30 @@ impl WebStylusCore {
         let _ = self.clear_pen_state();
         self.active_touch_pointer_ids.clear();
         self.active_non_pen_touch_ids.clear();
+        self.multi_touch_pointer_session = false;
         self.pointer_device_kind = PointerDeviceKind::Unknown;
         self.cached_canvas_origin = None;
     }
 
     #[must_use]
     pub fn should_suppress_contextmenu(&self, now_ms: f64) -> bool {
-        let recent_barrel = self.last_pen_barrel_time_ms.is_some_and(|t| {
-            now_ms.is_finite()
-                && t.is_finite()
-                && now_ms >= t
-                && (now_ms - t) <= CONTEXTMENU_SUPPRESS_GRACE_MS
-        });
+        let recent_within_grace = |ts: Option<f64>| {
+            ts.is_some_and(|t| {
+                now_ms.is_finite()
+                    && t.is_finite()
+                    && now_ms >= t
+                    && (now_ms - t) <= CONTEXTMENU_SUPPRESS_GRACE_MS
+            })
+        };
         self.pen_active
             || self.barrel_down
             || self.secondary_barrel_down
             || self.pen_end_eraser == Some(true)
-            || recent_barrel
+            || recent_within_grace(self.last_pen_barrel_time_ms)
+            || self.multi_touch_pointer_session
+            || self.active_touch_pointer_ids.len() >= 2
+            || self.active_non_pen_touch_ids.len() >= 2
+            || recent_within_grace(self.last_multi_touch_time_ms)
     }
 
     pub fn handle_touch_batch(
@@ -199,20 +270,52 @@ impl WebStylusCore {
         phase: WebTouchPhase,
         now_ms: f64,
     ) -> bool {
+        if !self.touch_events_supported {
+            self.touch_events_supported = true;
+            self.touch_transitions
+                .retain(|t| t.class != PlatformTouchClass::SyntheticTouch);
+        }
+        if active_touch_count >= 2 {
+            self.multi_touch_pointer_session = true;
+            if now_ms.is_finite() {
+                self.last_multi_touch_time_ms = Some(now_ms);
+            }
+        }
         let multi_touch_active =
             active_touch_count >= 2 || self.active_touch_pointer_ids.len() >= 2;
         let mut needs_repaint = false;
         for touch in changed {
             needs_repaint |= self.apply_touch_contact(*touch, phase, now_ms, multi_touch_active);
         }
+        if matches!(phase, WebTouchPhase::End | WebTouchPhase::Cancel) && active_touch_count == 0 {
+            self.active_non_pen_touch_ids.clear();
+            if self.active_touch_pointer_ids.is_empty() {
+                self.multi_touch_pointer_session = false;
+            }
+        }
         needs_repaint
     }
 
+    #[cfg(test)]
     pub fn handle_pointer_event(&mut self, ev: &WebPointerEventInput<'_>) -> bool {
+        self.handle_pointer_event_with_dispatch(ev).needs_repaint
+    }
+
+    pub fn handle_pointer_event_with_dispatch(
+        &mut self,
+        ev: &WebPointerEventInput<'_>,
+    ) -> WebPointerDispatch {
         let now_ms = ev.sample.time_ms;
         if ev.pointer_type != "pen" {
             return self.handle_non_pen_pointer(ev, now_ms);
         }
+        WebPointerDispatch {
+            needs_repaint: self.handle_pen_pointer_event(ev, now_ms),
+            stop_propagation: false,
+        }
+    }
+
+    fn handle_pen_pointer_event(&mut self, ev: &WebPointerEventInput<'_>, now_ms: f64) -> bool {
 
         // A browser can emit pointerleave immediately after pointerup when the pen leaves
         // digitizer range, even though its last position is still inside the canvas. Preserve
@@ -291,15 +394,21 @@ impl WebStylusCore {
         match ev.phase {
             WebPointerPhase::Down => {
                 self.pen_down = in_contact;
+                self.pen_post_lift = false;
             }
             WebPointerPhase::Up => {
                 self.pen_down = false;
+                self.pen_post_lift = true;
                 self.active_pen_touch_id = None;
             }
             WebPointerPhase::Move => {
                 self.pen_down = in_contact;
+                self.pen_post_lift = false;
             }
-            WebPointerPhase::Enter | WebPointerPhase::Cancel | WebPointerPhase::Leave => {}
+            WebPointerPhase::Enter => {
+                self.pen_post_lift = false;
+            }
+            WebPointerPhase::Cancel | WebPointerPhase::Leave => {}
         }
         if self.pen_down {
             if ev.client_x.is_finite() && ev.client_y.is_finite() {
@@ -341,15 +450,28 @@ impl WebStylusCore {
             || prev_eraser != Some(eraser)
     }
 
+    #[cfg(test)]
     pub fn handle_window_release(&mut self, ev: &WebPointerEventInput<'_>) -> bool {
+        self.handle_window_release_with_dispatch(ev).needs_repaint
+    }
+
+    pub fn handle_window_release_with_dispatch(
+        &mut self,
+        ev: &WebPointerEventInput<'_>,
+    ) -> WebPointerDispatch {
         if ev.pointer_type == "touch" {
-            track_touch_pointer(&mut self.active_touch_pointer_ids, ev.pointer_id, ev.phase);
-            return false;
+            return self.process_touch_pointer_window_release(ev);
         }
         if ev.pointer_type != "pen" {
-            return false;
+            return WebPointerDispatch::default();
         }
+        WebPointerDispatch {
+            needs_repaint: self.handle_pen_window_release(ev),
+            stop_propagation: false,
+        }
+    }
 
+    fn handle_pen_window_release(&mut self, ev: &WebPointerEventInput<'_>) -> bool {
         let pointer_id = ev.pointer_id;
         if ev.phase == WebPointerPhase::Cancel {
             let had_tracked = self.tracked_contact_pointer_id == Some(pointer_id);
@@ -370,7 +492,11 @@ impl WebStylusCore {
         }
 
         self.pen_down = false;
+        self.pen_post_lift = true;
         self.active_pen_touch_id = None;
+        if ev.sample.time_ms.is_finite() {
+            self.last_pen_event_ms = Some(ev.sample.time_ms);
+        }
         let had_contact = self.tracked_contact_pointer_id == Some(pointer_id);
         let had_buttons =
             self.barrel_down || self.secondary_barrel_down || self.pen_end_eraser == Some(true);
@@ -420,6 +546,7 @@ impl WebStylusCore {
         let changed = self.pen_active
             || self.pen_down
             || self.pen_hover_left
+            || self.pen_post_lift
             || self.active_pen_pointer_id.is_some()
             || self.active_pen_touch_id.is_some()
             || self.barrel_down
@@ -429,6 +556,7 @@ impl WebStylusCore {
         self.pen_down = false;
         self.pen_hover_left = false;
         self.pen_hover_left_ms = None;
+        self.pen_post_lift = false;
         self.active_pen_pointer_id = None;
         self.active_pen_touch_id = None;
         self.last_pen_client_pos = None;
@@ -442,7 +570,12 @@ impl WebStylusCore {
         changed
     }
 
-    fn expire_stale_pen_hover(&mut self, now_ms: f64, clear_left_hover: bool) -> bool {
+    fn expire_stale_pen_hover(
+        &mut self,
+        now_ms: f64,
+        clear_left_hover: bool,
+        multi_touch: bool,
+    ) -> bool {
         if self.pen_down || self.active_pen_touch_id.is_some() {
             return false;
         }
@@ -461,11 +594,26 @@ impl WebStylusCore {
                 return self.clear_pen_state();
             }
         }
+        if self.pen_post_lift {
+            let post_lift_expired = multi_touch
+                || self.last_pen_event_ms.is_none_or(|t| {
+                    !now_ms.is_finite()
+                        || !t.is_finite()
+                        || now_ms < t
+                        || (now_ms - t) > POST_LIFT_PEN_GRACE_MS
+                });
+            if post_lift_expired {
+                return self.clear_pen_state();
+            }
+            return false;
+        }
+        let timeout_ms = if multi_touch {
+            MULTI_TOUCH_PEN_HOVER_STALE_MS
+        } else {
+            STALE_PEN_HOVER_TIMEOUT_MS
+        };
         let stale = self.last_pen_event_ms.is_none_or(|t| {
-            !now_ms.is_finite()
-                || !t.is_finite()
-                || now_ms < t
-                || (now_ms - t) > STALE_PEN_HOVER_TIMEOUT_MS
+            !now_ms.is_finite() || !t.is_finite() || now_ms < t || (now_ms - t) > timeout_ms
         });
         if stale { self.clear_pen_state() } else { false }
     }
@@ -516,6 +664,12 @@ impl WebStylusCore {
                 if self.active_pen_touch_id == Some(tid) {
                     self.active_pen_touch_id = None;
                     self.pen_down = false;
+                    if phase == WebTouchPhase::End {
+                        self.pen_post_lift = true;
+                        if now_ms.is_finite() {
+                            self.last_pen_event_ms = Some(now_ms);
+                        }
+                    }
                     self.push_touch_transition(PlatformTouchTransition {
                         pointer_id: tid,
                         kind,
@@ -550,6 +704,7 @@ impl WebStylusCore {
                     self.pen_down = true;
                     self.pen_hover_left = false;
                     self.pen_hover_left_ms = None;
+                    self.pen_post_lift = false;
                     self.pointer_device_kind = PointerDeviceKind::Pen;
                     if touch.client_x.is_finite() && touch.client_y.is_finite() {
                         let pos = (touch.client_x, touch.client_y);
@@ -575,7 +730,8 @@ impl WebStylusCore {
                         class: PlatformTouchClass::NonPen,
                         pos_px: None,
                     });
-                    let expired = self.expire_stale_pen_hover(now_ms, true);
+                    let is_multi = multi_touch_active || self.active_non_pen_touch_ids.len() >= 2;
+                    let expired = self.expire_stale_pen_hover(now_ms, true, is_multi);
                     if !self.pen_down && self.active_pen_touch_id.is_none() {
                         self.pointer_device_kind = PointerDeviceKind::Touch;
                     }
@@ -599,6 +755,7 @@ impl WebStylusCore {
                     self.pen_down = true;
                     self.pen_hover_left = false;
                     self.pen_hover_left_ms = None;
+                    self.pen_post_lift = false;
                     self.pointer_device_kind = PointerDeviceKind::Pen;
                     if touch.client_x.is_finite() && touch.client_y.is_finite() {
                         let pos = (touch.client_x, touch.client_y);
@@ -612,7 +769,8 @@ impl WebStylusCore {
                     changed
                 } else {
                     self.track_non_pen_touch_id(tid);
-                    let expired = self.expire_stale_pen_hover(now_ms, multi_touch_active);
+                    let is_multi = multi_touch_active || self.active_non_pen_touch_ids.len() >= 2;
+                    let expired = self.expire_stale_pen_hover(now_ms, multi_touch_active, is_multi);
                     if !self.pen_down && self.active_pen_touch_id.is_none() {
                         self.pointer_device_kind = PointerDeviceKind::Touch;
                     }
@@ -638,30 +796,167 @@ impl WebStylusCore {
         self.touch_transitions.push(transition);
     }
 
-    fn handle_non_pen_pointer(&mut self, ev: &WebPointerEventInput<'_>, now_ms: f64) -> bool {
+    fn push_synthetic_touch(
+        &mut self,
+        pointer_id: i32,
+        kind: PlatformTouchTransitionKind,
+        client_x: f64,
+        client_y: f64,
+    ) -> bool {
+        let pos = self.canvas_local_pos(client_x, client_y);
+        let dpr = self.device_pixel_ratio as f32;
+        let x_px = pos.x * dpr;
+        let y_px = pos.y * dpr;
+        if !x_px.is_finite() || !y_px.is_finite() {
+            return false;
+        }
+        self.push_touch_transition(PlatformTouchTransition {
+            pointer_id: egui::TouchId::from(pointer_id).0,
+            kind,
+            class: PlatformTouchClass::SyntheticTouch,
+            pos_px: Some([x_px, y_px]),
+        });
+        true
+    }
+
+    fn emit_synthetic_touch_for_pointer(
+        &mut self,
+        ev: &WebPointerEventInput<'_>,
+        was_tracked: bool,
+    ) -> bool {
+        let kind = match ev.phase {
+            WebPointerPhase::Down => Some(PlatformTouchTransitionKind::Start),
+            WebPointerPhase::Move if was_tracked => Some(PlatformTouchTransitionKind::Move),
+            WebPointerPhase::Up | WebPointerPhase::Cancel | WebPointerPhase::Leave
+                if was_tracked =>
+            {
+                Some(if ev.phase == WebPointerPhase::Up {
+                    PlatformTouchTransitionKind::End
+                } else {
+                    PlatformTouchTransitionKind::Cancel
+                })
+            }
+            _ => None,
+        };
+        kind.is_some_and(|k| self.push_synthetic_touch(ev.pointer_id, k, ev.client_x, ev.client_y))
+    }
+
+    fn process_touch_pointer_event(
+        &mut self,
+        ev: &WebPointerEventInput<'_>,
+        now_ms: f64,
+    ) -> WebPointerDispatch {
+        let was_multi_session = self.multi_touch_pointer_session;
+        let was_tracked = self.active_touch_pointer_ids.contains(&ev.pointer_id);
+        if ev.phase == WebPointerPhase::Down
+            && ev.is_primary
+            && self.active_touch_pointer_ids.is_empty()
+            && self.active_non_pen_touch_ids.is_empty()
+        {
+            self.multi_touch_pointer_session = false;
+        }
+        track_touch_pointer(&mut self.active_touch_pointer_ids, ev.pointer_id, ev.phase);
+        if matches!(ev.phase, WebPointerPhase::Down | WebPointerPhase::Move)
+            && (!ev.is_primary
+                || self.active_touch_pointer_ids.len() >= 2
+                || self.active_non_pen_touch_ids.len() >= 2)
+        {
+            self.multi_touch_pointer_session = true;
+            if now_ms.is_finite() {
+                self.last_multi_touch_time_ms = Some(now_ms);
+            }
+        }
+        let mut needs_repaint = if !self.touch_events_supported {
+            self.emit_synthetic_touch_for_pointer(ev, was_tracked)
+        } else {
+            false
+        };
+        let multi_touch =
+            self.active_touch_pointer_ids.len() >= 2 || self.active_non_pen_touch_ids.len() >= 2;
+        let clear_left_hover = ev.phase == WebPointerPhase::Down || multi_touch;
+        if matches!(
+            ev.phase,
+            WebPointerPhase::Enter | WebPointerPhase::Down | WebPointerPhase::Move
+        ) {
+            needs_repaint |= self.expire_stale_pen_hover(now_ms, clear_left_hover, multi_touch);
+        }
+        if !self.pen_down && self.active_pen_touch_id.is_none() {
+            self.pointer_device_kind = PointerDeviceKind::Touch;
+        }
+        let stop_propagation = match ev.phase {
+            WebPointerPhase::Down => {
+                !ev.is_primary || was_multi_session || self.multi_touch_pointer_session
+            }
+            WebPointerPhase::Up | WebPointerPhase::Cancel => {
+                !ev.is_primary
+                    || was_multi_session
+                    || self.multi_touch_pointer_session
+                    || !self.active_touch_pointer_ids.is_empty()
+            }
+            WebPointerPhase::Enter | WebPointerPhase::Move | WebPointerPhase::Leave => false,
+        };
+        if matches!(ev.phase, WebPointerPhase::Up | WebPointerPhase::Cancel) {
+            if was_multi_session && now_ms.is_finite() {
+                self.last_multi_touch_time_ms = Some(now_ms);
+            }
+            if self.active_touch_pointer_ids.is_empty() && self.active_non_pen_touch_ids.is_empty()
+            {
+                self.multi_touch_pointer_session = false;
+            }
+        }
+        WebPointerDispatch {
+            needs_repaint,
+            stop_propagation,
+        }
+    }
+
+    fn process_touch_pointer_window_release(
+        &mut self,
+        ev: &WebPointerEventInput<'_>,
+    ) -> WebPointerDispatch {
+        let now_ms = ev.sample.time_ms;
+        let was_multi_session = self.multi_touch_pointer_session;
+        let was_tracked = self.active_touch_pointer_ids.contains(&ev.pointer_id);
+        let needs_repaint = if !self.touch_events_supported {
+            self.emit_synthetic_touch_for_pointer(ev, was_tracked)
+        } else {
+            false
+        };
+        track_touch_pointer(&mut self.active_touch_pointer_ids, ev.pointer_id, ev.phase);
+        let stop_propagation = !ev.is_primary
+            || was_multi_session
+            || self.multi_touch_pointer_session
+            || !self.active_touch_pointer_ids.is_empty();
+        if was_multi_session && now_ms.is_finite() {
+            self.last_multi_touch_time_ms = Some(now_ms);
+        }
+        if self.active_touch_pointer_ids.is_empty() && self.active_non_pen_touch_ids.is_empty() {
+            self.multi_touch_pointer_session = false;
+        }
+        WebPointerDispatch {
+            needs_repaint,
+            stop_propagation,
+        }
+    }
+
+    fn handle_non_pen_pointer(
+        &mut self,
+        ev: &WebPointerEventInput<'_>,
+        now_ms: f64,
+    ) -> WebPointerDispatch {
         if ev.pointer_type == "mouse" {
             self.active_touch_pointer_ids.clear();
+            self.multi_touch_pointer_session = false;
             self.pointer_device_kind = PointerDeviceKind::Mouse;
-            return self.clear_pen_state();
+            return WebPointerDispatch {
+                needs_repaint: self.clear_pen_state(),
+                stop_propagation: false,
+            };
         }
         if ev.pointer_type == "touch" {
-            track_touch_pointer(&mut self.active_touch_pointer_ids, ev.pointer_id, ev.phase);
-            let clear_left_hover =
-                ev.phase == WebPointerPhase::Down || self.active_touch_pointer_ids.len() >= 2;
-            let expired = if matches!(
-                ev.phase,
-                WebPointerPhase::Enter | WebPointerPhase::Down | WebPointerPhase::Move
-            ) {
-                self.expire_stale_pen_hover(now_ms, clear_left_hover)
-            } else {
-                false
-            };
-            if !self.pen_down && self.active_pen_touch_id.is_none() {
-                self.pointer_device_kind = PointerDeviceKind::Touch;
-            }
-            return expired;
+            return self.process_touch_pointer_event(ev, now_ms);
         }
-        false
+        WebPointerDispatch::default()
     }
 
     fn push_sample_from_input(
@@ -829,6 +1124,7 @@ mod tests {
         WebPointerEventInput {
             pointer_type: "pen",
             pointer_id: 7,
+            is_primary: true,
             phase,
             client_x,
             client_y,
@@ -1083,5 +1379,397 @@ mod tests {
         );
         assert!(!core.pen_in_proximity());
         assert_eq!(core.pointer_device_kind(), PointerDeviceKind::Touch);
+    }
+
+    fn touch_pointer(
+        pointer_id: i32,
+        is_primary: bool,
+        phase: WebPointerPhase,
+        client_x: f64,
+        client_y: f64,
+        time_ms: f64,
+    ) -> WebPointerEventInput<'static> {
+        WebPointerEventInput {
+            pointer_type: "touch",
+            pointer_id,
+            is_primary,
+            phase,
+            client_x,
+            client_y,
+            inside_canvas: true,
+            modifiers: egui::Modifiers::NONE,
+            sample: WebPointerSampleInput {
+                button: if phase == WebPointerPhase::Move { -1 } else { 0 },
+                buttons: if matches!(phase, WebPointerPhase::Up | WebPointerPhase::Cancel) {
+                    0
+                } else {
+                    1
+                },
+                pressure: 0.0,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                twist: 0.0,
+                time_ms,
+            },
+            coalesced: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn post_lift_pen_proximity_expires_quickly_on_single_and_immediately_on_multitouch() {
+        let mut core = WebStylusCore::default();
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Down,
+            200.0,
+            200.0,
+            0,
+            1,
+            0.5,
+            100.0,
+        ));
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Up,
+            200.0,
+            200.0,
+            0,
+            0,
+            0.0,
+            110.0,
+        ));
+        assert!(core.pen_in_proximity());
+        assert!(!core.pen_in_contact());
+
+        // Single finger at +40ms keeps brief post-lift palm protection.
+        core.handle_touch_batch(
+            &[WebTouchContactInput {
+                identifier: 1,
+                touch_type: Some("direct"),
+                client_x: 320.0,
+                client_y: 300.0,
+            }],
+            1,
+            WebTouchPhase::Start,
+            150.0,
+        );
+        assert!(core.pen_in_proximity());
+
+        // Second finger arriving immediately expires post-lift proximity.
+        core.handle_touch_batch(
+            &[WebTouchContactInput {
+                identifier: 2,
+                touch_type: Some("direct"),
+                client_x: 380.0,
+                client_y: 300.0,
+            }],
+            2,
+            WebTouchPhase::Start,
+            155.0,
+        );
+        assert!(!core.pen_in_proximity());
+
+        // Single finger beyond 150ms post-lift window also expires proximity.
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Down,
+            200.0,
+            200.0,
+            0,
+            1,
+            0.5,
+            300.0,
+        ));
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Up,
+            200.0,
+            200.0,
+            0,
+            0,
+            0.0,
+            310.0,
+        ));
+        core.handle_touch_batch(
+            &[WebTouchContactInput {
+                identifier: 3,
+                touch_type: Some("direct"),
+                client_x: 320.0,
+                client_y: 300.0,
+            }],
+            1,
+            WebTouchPhase::Start,
+            470.0,
+        );
+        assert!(!core.pen_in_proximity());
+    }
+
+    #[test]
+    fn stale_hover_without_leave_uses_shorter_timeout_for_multitouch() {
+        let mut core = WebStylusCore::default();
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Move,
+            150.0,
+            150.0,
+            -1,
+            0,
+            0.0,
+            100.0,
+        ));
+        assert!(core.pen_in_proximity());
+
+        // Single-finger idle keeps 1500ms hover timeout (still active at +300ms).
+        core.handle_touch_batch(
+            &[WebTouchContactInput {
+                identifier: 1,
+                touch_type: Some("direct"),
+                client_x: 400.0,
+                client_y: 300.0,
+            }],
+            1,
+            WebTouchPhase::Start,
+            400.0,
+        );
+        assert!(core.pen_in_proximity());
+
+        // Two-finger tap at +100ms stays protected against accidental active hover palm.
+        let mut core2 = WebStylusCore::default();
+        core2.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Move,
+            150.0,
+            150.0,
+            -1,
+            0,
+            0.0,
+            100.0,
+        ));
+        core2.handle_touch_batch(
+            &[
+                WebTouchContactInput {
+                    identifier: 1,
+                    touch_type: Some("direct"),
+                    client_x: 400.0,
+                    client_y: 300.0,
+                },
+                WebTouchContactInput {
+                    identifier: 2,
+                    touch_type: Some("direct"),
+                    client_x: 460.0,
+                    client_y: 300.0,
+                },
+            ],
+            2,
+            WebTouchPhase::Start,
+            200.0,
+        );
+        assert!(core2.pen_in_proximity());
+
+        // After 180ms without hover events, two-finger touch expires stale hover cleanly.
+        core2.handle_touch_batch(
+            &[
+                WebTouchContactInput {
+                    identifier: 1,
+                    touch_type: Some("direct"),
+                    client_x: 400.0,
+                    client_y: 300.0,
+                },
+                WebTouchContactInput {
+                    identifier: 2,
+                    touch_type: Some("direct"),
+                    client_x: 460.0,
+                    client_y: 300.0,
+                },
+            ],
+            2,
+            WebTouchPhase::Move,
+            290.0,
+        );
+        assert!(!core2.pen_in_proximity());
+    }
+
+    #[test]
+    fn multitouch_pointer_propagation_and_contextmenu_suppression_behave_accurately() {
+        let mut core = WebStylusCore::default();
+
+        // Single primary finger click does not suppress propagation (preserves user activation).
+        let d1 = core.handle_pointer_event_with_dispatch(&touch_pointer(
+            10,
+            true,
+            WebPointerPhase::Down,
+            100.0,
+            100.0,
+            100.0,
+        ));
+        assert!(!d1.stop_propagation);
+        let u1 = core.handle_window_release_with_dispatch(&touch_pointer(
+            10,
+            true,
+            WebPointerPhase::Up,
+            100.0,
+            100.0,
+            140.0,
+        ));
+        assert!(!u1.stop_propagation);
+        assert!(!core.should_suppress_contextmenu(150.0));
+
+        // Two-finger session: Finger 2 (is_primary=false) and BOTH releases stop propagation
+        // even if Finger 2 lifts before Finger 1!
+        let f1_down = core.handle_pointer_event_with_dispatch(&touch_pointer(
+            20,
+            true,
+            WebPointerPhase::Down,
+            200.0,
+            200.0,
+            500.0,
+        ));
+        assert!(!f1_down.stop_propagation);
+        let f2_down = core.handle_pointer_event_with_dispatch(&touch_pointer(
+            21,
+            false,
+            WebPointerPhase::Down,
+            260.0,
+            200.0,
+            510.0,
+        ));
+        assert!(f2_down.stop_propagation);
+        assert!(core.should_suppress_contextmenu(520.0));
+
+        // Finger 2 lifts first.
+        let f2_up = core.handle_window_release_with_dispatch(&touch_pointer(
+            21,
+            false,
+            WebPointerPhase::Up,
+            260.0,
+            200.0,
+            540.0,
+        ));
+        assert!(f2_up.stop_propagation);
+        // Finger 1 (is_primary=true) lifts second: MUST still stop propagation!
+        let f1_up = core.handle_window_release_with_dispatch(&touch_pointer(
+            20,
+            true,
+            WebPointerPhase::Up,
+            200.0,
+            200.0,
+            550.0,
+        ));
+        assert!(f1_up.stop_propagation);
+
+        // Context menu stays suppressed within 750ms grace and clears afterwards.
+        assert!(core.should_suppress_contextmenu(900.0));
+        assert!(!core.should_suppress_contextmenu(1350.0));
+
+        // Next single-finger click works cleanly again with stop_propagation=false.
+        let next_down = core.handle_pointer_event_with_dispatch(&touch_pointer(
+            30,
+            true,
+            WebPointerPhase::Down,
+            120.0,
+            120.0,
+            1400.0,
+        ));
+        assert!(!next_down.stop_propagation);
+        let next_up = core.handle_window_release_with_dispatch(&touch_pointer(
+            30,
+            true,
+            WebPointerPhase::Up,
+            120.0,
+            120.0,
+            1430.0,
+        ));
+        assert!(!next_up.stop_propagation);
+    }
+
+    #[test]
+    fn pointer_only_touch_fallback_emits_scaled_synthetic_touches_and_yields_to_native() {
+        let mut core = WebStylusCore::new(false);
+        assert!(!core.touch_events_supported());
+        core.set_canvas_origin(10.0, 20.0);
+        core.set_device_pixel_ratio(2.0);
+
+        let d1 = core.handle_pointer_event_with_dispatch(&touch_pointer(
+            5,
+            true,
+            WebPointerPhase::Down,
+            110.0,
+            120.0,
+            100.0,
+        ));
+        assert!(d1.needs_repaint);
+        let m1 = core.handle_pointer_event_with_dispatch(&touch_pointer(
+            5,
+            true,
+            WebPointerPhase::Move,
+            115.0,
+            125.0,
+            110.0,
+        ));
+        assert!(m1.needs_repaint);
+        // Window release emits End once; subsequent canvas capture release does not duplicate.
+        let win_up = core.handle_window_release_with_dispatch(&touch_pointer(
+            5,
+            true,
+            WebPointerPhase::Up,
+            115.0,
+            125.0,
+            120.0,
+        ));
+        assert!(win_up.needs_repaint);
+        let canvas_up = core.handle_pointer_event_with_dispatch(&touch_pointer(
+            5,
+            true,
+            WebPointerPhase::Up,
+            115.0,
+            125.0,
+            120.0,
+        ));
+        assert!(!canvas_up.needs_repaint);
+
+        let transitions = core.drain_touch_transitions();
+        assert_eq!(
+            transitions,
+            vec![
+                PlatformTouchTransition {
+                    pointer_id: egui::TouchId::from(5_i32).0,
+                    kind: PlatformTouchTransitionKind::Start,
+                    class: PlatformTouchClass::SyntheticTouch,
+                    pos_px: Some([200.0, 200.0]),
+                },
+                PlatformTouchTransition {
+                    pointer_id: egui::TouchId::from(5_i32).0,
+                    kind: PlatformTouchTransitionKind::Move,
+                    class: PlatformTouchClass::SyntheticTouch,
+                    pos_px: Some([210.0, 210.0]),
+                },
+                PlatformTouchTransition {
+                    pointer_id: egui::TouchId::from(5_i32).0,
+                    kind: PlatformTouchTransitionKind::End,
+                    class: PlatformTouchClass::SyntheticTouch,
+                    pos_px: Some([210.0, 210.0]),
+                },
+            ]
+        );
+
+        // If native TouchEvent later arrives, queued SyntheticTouch transitions are discarded
+        // and touch_events_supported switches to true.
+        core.handle_pointer_event_with_dispatch(&touch_pointer(
+            6,
+            true,
+            WebPointerPhase::Down,
+            110.0,
+            120.0,
+            200.0,
+        ));
+        core.handle_touch_batch(
+            &[WebTouchContactInput {
+                identifier: 6,
+                touch_type: Some("direct"),
+                client_x: 110.0,
+                client_y: 120.0,
+            }],
+            1,
+            WebTouchPhase::Start,
+            201.0,
+        );
+        assert!(core.touch_events_supported());
+        let drained = core.drain_touch_transitions();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].class, PlatformTouchClass::NonPen);
     }
 }

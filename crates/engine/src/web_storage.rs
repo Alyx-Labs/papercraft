@@ -112,11 +112,17 @@ struct DetachedNamedBlob {
     hash: String,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct DetachedPageImageBlob {
     page_idx: usize,
     image_idx: usize,
     hash: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    is_svg: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -156,6 +162,8 @@ struct DetachedElementImageBlob {
     element_idx: usize,
     image_idx: usize,
     hash: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    is_svg: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -600,12 +608,20 @@ fn index_existing_attachment_arcs(
                 let h = cache.hash_arc(&img.png_bytes);
                 map.entry(h).or_insert_with(|| Arc::clone(&img.png_bytes));
             }
+            if !img.svg_bytes.is_empty() {
+                let h = cache.hash_arc(&img.svg_bytes);
+                map.entry(h).or_insert_with(|| Arc::clone(&img.svg_bytes));
+            }
         }
     }
     for img in &existing.images {
         if !img.png_bytes.is_empty() {
             let h = cache.hash_arc(&img.png_bytes);
             map.entry(h).or_insert_with(|| Arc::clone(&img.png_bytes));
+        }
+        if !img.svg_bytes.is_empty() {
+            let h = cache.hash_arc(&img.svg_bytes);
+            map.entry(h).or_insert_with(|| Arc::clone(&img.svg_bytes));
         }
     }
     map
@@ -657,6 +673,17 @@ pub fn reuse_unchanged_attachment_arcs(
                     }
                 }
             }
+            if !img_arc.svg_bytes.is_empty() {
+                let h = cache.hash_arc(&img_arc.svg_bytes);
+                if let Some(shared) = existing_arcs.get(&h)
+                    && !Arc::ptr_eq(&img_arc.svg_bytes, shared)
+                {
+                    Arc::make_mut(img_arc).svg_bytes = Arc::clone(shared);
+                    if page_idx == active_idx {
+                        active_page_images_changed = true;
+                    }
+                }
+            }
         }
     }
     for img_arc in &mut incoming.images {
@@ -666,6 +693,14 @@ pub fn reuse_unchanged_attachment_arcs(
                 && !Arc::ptr_eq(&img_arc.png_bytes, shared)
             {
                 Arc::make_mut(img_arc).png_bytes = Arc::clone(shared);
+            }
+        }
+        if !img_arc.svg_bytes.is_empty() {
+            let h = cache.hash_arc(&img_arc.svg_bytes);
+            if let Some(shared) = existing_arcs.get(&h)
+                && !Arc::ptr_eq(&img_arc.svg_bytes, shared)
+            {
+                Arc::make_mut(img_arc).svg_bytes = Arc::clone(shared);
             }
         }
     }
@@ -1074,22 +1109,38 @@ pub fn encode_detached_notebook(
 
     for (page_idx, page) in stripped.pages.iter_mut().enumerate() {
         for (image_idx, img_arc) in page.images.iter_mut().enumerate() {
-            if img_arc.png_bytes.is_empty() {
-                continue;
+            if !img_arc.png_bytes.is_empty() {
+                let hash = record_blob(
+                    &img_arc.png_bytes,
+                    cache,
+                    known_blobs,
+                    &mut emitted_hashes,
+                    &mut out_blobs,
+                );
+                table.page_image_blobs.push(DetachedPageImageBlob {
+                    page_idx,
+                    image_idx,
+                    hash,
+                    is_svg: false,
+                });
+                Arc::make_mut(img_arc).png_bytes = Arc::new(Vec::new());
             }
-            let hash = record_blob(
-                &img_arc.png_bytes,
-                cache,
-                known_blobs,
-                &mut emitted_hashes,
-                &mut out_blobs,
-            );
-            table.page_image_blobs.push(DetachedPageImageBlob {
-                page_idx,
-                image_idx,
-                hash,
-            });
-            Arc::make_mut(img_arc).png_bytes = Arc::new(Vec::new());
+            if !img_arc.svg_bytes.is_empty() {
+                let hash = record_blob(
+                    &img_arc.svg_bytes,
+                    cache,
+                    known_blobs,
+                    &mut emitted_hashes,
+                    &mut out_blobs,
+                );
+                table.page_image_blobs.push(DetachedPageImageBlob {
+                    page_idx,
+                    image_idx,
+                    hash,
+                    is_svg: true,
+                });
+                Arc::make_mut(img_arc).svg_bytes = Arc::new(Vec::new());
+            }
         }
     }
 
@@ -1199,11 +1250,16 @@ pub fn decode_detached_notebook(
             && let Some(img_arc) = page.images.get_mut(entry.image_idx)
             && let Some(bytes) = blobs.get(&entry.hash)
         {
-            Arc::make_mut(img_arc).png_bytes = Arc::clone(bytes);
+            let img_mut = Arc::make_mut(img_arc);
+            if entry.is_svg {
+                img_mut.svg_bytes = Arc::clone(bytes);
+            } else {
+                img_mut.png_bytes = Arc::clone(bytes);
+            }
         }
     }
     for page in &mut doc.pages {
-        page.images.retain(|im| !im.png_bytes.is_empty());
+        page.images.retain(|im| im.has_payload());
     }
     doc.load_active_from_pages();
     Ok(doc)
@@ -1271,26 +1327,46 @@ fn build_detached_workspace_record(
     let mut saved_element_image_blobs = Vec::new();
     for (element_idx, el) in stripped_prefs.saved_elements.iter_mut().enumerate() {
         for (image_idx, im) in el.images.iter_mut().enumerate() {
-            if im.png_bytes.is_empty() {
-                continue;
+            if !im.png_bytes.is_empty() {
+                let hash = if emit_missing_blobs {
+                    record_blob(
+                        &im.png_bytes,
+                        cache,
+                        known_blobs,
+                        &mut emitted_hashes,
+                        &mut out_blobs,
+                    )
+                } else {
+                    cache.hash_arc(&im.png_bytes)
+                };
+                saved_element_image_blobs.push(DetachedElementImageBlob {
+                    element_idx,
+                    image_idx,
+                    hash,
+                    is_svg: false,
+                });
+                im.png_bytes = Arc::new(Vec::new());
             }
-            let hash = if emit_missing_blobs {
-                record_blob(
-                    &im.png_bytes,
-                    cache,
-                    known_blobs,
-                    &mut emitted_hashes,
-                    &mut out_blobs,
-                )
-            } else {
-                cache.hash_arc(&im.png_bytes)
-            };
-            saved_element_image_blobs.push(DetachedElementImageBlob {
-                element_idx,
-                image_idx,
-                hash,
-            });
-            im.png_bytes = Arc::new(Vec::new());
+            if !im.svg_bytes.is_empty() {
+                let hash = if emit_missing_blobs {
+                    record_blob(
+                        &im.svg_bytes,
+                        cache,
+                        known_blobs,
+                        &mut emitted_hashes,
+                        &mut out_blobs,
+                    )
+                } else {
+                    cache.hash_arc(&im.svg_bytes)
+                };
+                saved_element_image_blobs.push(DetachedElementImageBlob {
+                    element_idx,
+                    image_idx,
+                    hash,
+                    is_svg: true,
+                });
+                im.svg_bytes = Arc::new(Vec::new());
+            }
         }
     }
 
@@ -1384,11 +1460,15 @@ pub fn decode_detached_workspace(
             && let Some(im) = el.images.get_mut(entry.image_idx)
             && let Some(bytes) = blobs.get(&entry.hash)
         {
-            im.png_bytes = Arc::clone(bytes);
+            if entry.is_svg {
+                im.svg_bytes = Arc::clone(bytes);
+            } else {
+                im.png_bytes = Arc::clone(bytes);
+            }
         }
     }
     for el in &mut record.prefs.saved_elements {
-        el.images.retain(|im| !im.png_bytes.is_empty());
+        el.images.retain(papercraft_doc::PageImage::has_payload);
     }
 
     let trash_entries = record
@@ -2988,6 +3068,7 @@ mod tests {
             pixel_width: 400,
             pixel_height: 300,
             png_bytes: page_img,
+            svg_bytes: Arc::new(Vec::new()),
             z_order: 5,
             group_id: 0,
         }));
@@ -4417,5 +4498,71 @@ mod tests {
         assert_eq!(d1.notebook_edit_gens.get(&key).copied(), Some(2));
         assert_eq!(d1.notebook_base_revs.get(&key).copied(), Some(2));
         assert_eq!(d1.notebook_bases.get(&key), Some(&expected_base2));
+    }
+
+    #[test]
+    fn detached_notebook_and_workspace_roundtrip_preserves_svg_images_and_elements() {
+        let mut session = Session::open_web_storage(None);
+        session
+            .complete_first_access_nickname("SvgWebUser")
+            .unwrap();
+
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 18"><defs><linearGradient id="wg"><stop offset="0%" stop-color="#f00"/></linearGradient></defs><path fill="url(#wg)" d="M0 0 H36 V18 Z"/></svg>"##;
+        session
+            .execute("image.insert", &json!({ "bytes": svg.as_slice() }))
+            .unwrap();
+        session
+            .execute(
+                "element.save",
+                &json!({
+                    "name": "WebSvgSticker",
+                    "targets": [{ "kind": "image", "index": 0 }]
+                }),
+            )
+            .unwrap();
+
+        let mut cache = BlobHashCache::default();
+        let mut meta_global = None;
+        let mut workspaces = HashMap::new();
+        let mut notebooks = HashMap::new();
+        let mut trash = HashMap::new();
+        let mut blobs = HashMap::new();
+
+        let delta = session.take_web_storage_delta(false);
+        persist_delta_into_fake_idb(
+            delta,
+            &mut cache,
+            &mut meta_global,
+            &mut workspaces,
+            &mut notebooks,
+            &mut trash,
+            &mut blobs,
+        );
+        assert!(blobs.values().any(|b| b.as_slice() == svg));
+        assert!(workspaces.values().all(|ws| ws.contains("\"is_svg\":true")));
+
+        let loaded = load_state_from_fake_idb(
+            &meta_global.unwrap(),
+            &workspaces,
+            &notebooks,
+            &trash,
+            &blobs,
+        );
+        let reopened = Session::open_web_storage(Some(loaded));
+        assert_eq!(reopened.doc.images.len(), 1);
+        assert_eq!(reopened.doc.images[0].svg_bytes.as_slice(), svg);
+        assert!(reopened.doc.images[0].png_bytes.is_empty());
+        assert_eq!(reopened.prefs.saved_elements.len(), 1);
+        assert_eq!(
+            reopened.prefs.saved_elements[0].images[0]
+                .svg_bytes
+                .as_slice(),
+            svg
+        );
+        assert!(
+            reopened.prefs.saved_elements[0].images[0]
+                .png_bytes
+                .is_empty()
+        );
     }
 }
