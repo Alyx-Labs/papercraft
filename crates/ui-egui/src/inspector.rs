@@ -1205,7 +1205,7 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new(papercraft_doc::format_alpha_version(&current_ver))
+                        RichText::new(papercraft_doc::format_release_version(&current_ver))
                             .size(11.5)
                             .strong()
                             .monospace()
@@ -1635,7 +1635,7 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     "Version",
                     &version,
                     true,
-                    Some(crate::ALPHA_STATUS_TOOLTIP),
+                    Some(crate::display_version_tooltip()),
                     t,
                 );
                 draw_system_info_row(ui, "Platform", &platform, false, None, t);
@@ -2539,7 +2539,7 @@ mod tests {
         assert!(sys_texts.contains("System Info"));
         assert!(sys_texts.contains("Version"));
         assert!(sys_texts.contains(&crate::display_version_label()));
-        assert!(sys_texts.contains("-alpha"));
+        assert!(sys_texts.contains(env!("CARGO_PKG_VERSION")));
         assert!(sys_texts.contains("Platform"));
         assert!(sys_texts.contains("Renderer"));
         assert!(sys_texts.contains("Workspace"));

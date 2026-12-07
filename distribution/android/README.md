@@ -108,13 +108,15 @@ Configure these in **GitHub Repository -> Settings -> Secrets and variables -> A
    `[workspace.package] version` (e.g. `0.9.6`) drives Gradle `versionName` and deterministic `versionCode`:
    $$\text{versionCode} = \text{major} \times 1\,000\,000 + \text{minor} \times 10\,000 + \text{patch} \times 100 + \text{preOffset}$$
    where `alpha[.N]` -> `1..39`, `beta[.N]` -> `40..79`, `rc[.N]` -> `80..98`, stable -> `99` (so `0.9.6-rc.1` = `90681`, `0.9.6` = `90699`).
-2. **Sync `version.properties` & changelog before tagging:**
+2. **Keep public Git tags clean (`vX.Y.Z` without hyphens):**
+   Always tag public releases cleanly (`v0.9.6`, `v0.10.0`, `v1.0.0`) because F-Droid, IzzyOnDroid, Obtainium, Discord, and auto-updaters ignore hyphenated pre-release tags (`-alpha`, `-beta`, `-rc.1`). User-facing stage labels are derived automatically from the version number (`< 0.10.0` = Alpha, `0.10.x–0.99.x` = Beta, `>= 1.0.0` = Stable).
+3. **Sync `version.properties` & changelog before tagging:**
    ```bash
    python .github/scripts/android_release.py sync-version
    python .github/scripts/android_release.py generate-changelog --tag v0.9.6 --fastlane-out
    python .github/scripts/android_release.py validate-metadata
    ```
-3. **Never replace published APK assets on GitHub Releases:**
+4. **Never replace published APK assets on GitHub Releases:**
    Obtainium, IzzyOnDroid, and F-Droid pin release hashes and signing keys. If a published tag needs a fix, always bump the version (`Cargo.toml` + `version.properties`) and cut a new tag.
 
 ---

@@ -15,7 +15,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         .updater
         .config()
         .map_or_else(crate::display_version_label, |c| {
-            papercraft_doc::format_alpha_version(&c.current_version.to_string())
+            papercraft_doc::format_release_version(&c.current_version.to_string())
         });
     let is_custom_feed = app.updater.config().is_some_and(|c| c.is_custom_feed);
 
@@ -63,7 +63,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         UpdateStatus::Available(update) => {
             draw_release_header_card(
                 ui,
-                &papercraft_doc::format_alpha_version(&update.current_version.to_string()),
+                &papercraft_doc::format_release_version(&update.current_version.to_string()),
                 &format!("v{}", update.version),
                 update.asset.size_bytes,
                 update.is_custom_feed || is_custom_feed,
@@ -87,7 +87,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         } => {
             draw_release_header_card(
                 ui,
-                &papercraft_doc::format_alpha_version(&update.current_version.to_string()),
+                &papercraft_doc::format_release_version(&update.current_version.to_string()),
                 &format!("v{}", update.version),
                 update.asset.size_bytes,
                 update.is_custom_feed || is_custom_feed,
@@ -103,7 +103,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         UpdateStatus::ReadyToInstall { update, .. } => {
             draw_release_header_card(
                 ui,
-                &papercraft_doc::format_alpha_version(&update.current_version.to_string()),
+                &papercraft_doc::format_release_version(&update.current_version.to_string()),
                 &format!("v{}", update.version),
                 update.asset.size_bytes,
                 update.is_custom_feed || is_custom_feed,

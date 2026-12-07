@@ -194,7 +194,7 @@ fn run_serve(args: ServeArgs) -> Result<(), String> {
 
         println!(
             "PaperCraft Server {}",
-            papercraft_doc::format_alpha_version(env!("CARGO_PKG_VERSION"))
+            papercraft_doc::format_release_version(env!("CARGO_PKG_VERSION"))
         );
         println!("  Server ID    : {}", meta.server_id);
         println!("  Data Dir     : {}", config.data_dir.display());

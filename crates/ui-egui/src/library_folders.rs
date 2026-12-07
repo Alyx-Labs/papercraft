@@ -1682,7 +1682,7 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> bool {
         ui.make_persistent_id("papercraft_home_sidebar_version_info"),
         Sense::hover(),
     )
-    .on_hover_text(crate::ALPHA_STATUS_TOOLTIP);
+    .on_hover_text(crate::display_version_tooltip());
 
     let icon_dim = 12.5_f32;
     let icon_gap = 5.0_f32;
@@ -2836,7 +2836,7 @@ mod tests {
         let expected_version = crate::display_version_label();
         assert_eq!(
             expected_version,
-            concat!("v", env!("CARGO_PKG_VERSION"), "-alpha")
+            papercraft_doc::format_release_version(env!("CARGO_PKG_VERSION"))
         );
 
         let mut sidebar_rect = Rect::NOTHING;

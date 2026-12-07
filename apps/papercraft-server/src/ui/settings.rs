@@ -409,7 +409,7 @@ fn render_updates_panel(
             ui.label(
                 egui::RichText::new(format!(
                     "Installed version: {} · {}",
-                    papercraft_doc::format_alpha_version(&current_ver),
+                    papercraft_doc::format_release_version(&current_ver),
                     papercraft_updater::PUBLISHER_NAME
                 ))
                 .size(12.0)

@@ -66,12 +66,26 @@ pub(crate) const WEBSITE_URL: &str = "https://papercraft.ink/";
 /// Public source repository URL displayed in Profile download links.
 pub(crate) const GITHUB_REPO_URL: &str = "https://github.com/Alyx-Labs/papercraft";
 /// Plain-English explanation shown when hovering over the version label.
-pub(crate) const ALPHA_STATUS_TOOLTIP: &str =
-    "PaperCraft is still an unstable alpha build — expect rough edges and breaking changes.";
+pub(crate) fn version_status_tooltip(raw_version: &str) -> &'static str {
+    match papercraft_doc::release_stage(raw_version) {
+        papercraft_doc::ReleaseStage::Alpha => {
+            "PaperCraft is still an alpha build — expect rough edges and breaking changes."
+        }
+        papercraft_doc::ReleaseStage::Beta => {
+            "PaperCraft is in beta — core features are in place while stability and polish continue ahead of 1.0."
+        }
+        papercraft_doc::ReleaseStage::Stable => "Stable release of PaperCraft.",
+    }
+}
 
-/// Formats the user-visible application version (e.g. `"v0.5.1-alpha"`).
+/// Plain-English status tooltip for the compiled workspace version.
+pub(crate) fn display_version_tooltip() -> &'static str {
+    version_status_tooltip(env!("CARGO_PKG_VERSION"))
+}
+
+/// Formats the user-visible application version (e.g. `"v0.9.6-alpha"`, `"v0.10.0-beta"`, `"v1.0.0"`).
 pub(crate) fn display_version_label() -> String {
-    papercraft_doc::format_alpha_version(env!("CARGO_PKG_VERSION"))
+    papercraft_doc::format_release_version(env!("CARGO_PKG_VERSION"))
 }
 
 /// Top-level workspace screen mode.
@@ -10017,5 +10031,16 @@ mod tests {
             .enqueue(returned)
             .expect_err("disconnected autosave worker must continue returning jobs");
         assert_eq!(again.len(), 1);
+    }
+
+    #[test]
+    fn version_status_tooltip_matches_release_stage() {
+        assert!(version_status_tooltip("0.9.6").contains("alpha"));
+        assert!(version_status_tooltip("0.10.0").contains("beta"));
+        assert!(version_status_tooltip("1.0.0").contains("Stable"));
+        assert_eq!(
+            display_version_tooltip(),
+            version_status_tooltip(env!("CARGO_PKG_VERSION"))
+        );
     }
 }

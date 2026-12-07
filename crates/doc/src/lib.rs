@@ -263,18 +263,108 @@ fn is_valid_host_and_tld(candidate: &str) -> bool {
     valid_labels && tld_ok
 }
 
-/// Formats a version string (e.g. `"0.5.1"` or `"0.5.2-alpha"`) as `"v0.5.1-alpha"`,
-/// preserving any existing prerelease tag without duplicating `-alpha`.
-pub fn format_alpha_version(raw: &str) -> String {
+/// Development lifecycle stage derived from a SemVer version or tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseStage {
+    Alpha,
+    Beta,
+    Stable,
+}
+
+fn parse_semver_major_minor(core: &str) -> Option<(u64, u64)> {
+    let mut parts = core.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor: u64 = parts.next()?.parse().ok()?;
+    let _patch: u64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor))
+}
+
+fn matches_stage_token(lower_pre: &str, keyword: &str) -> bool {
+    lower_pre.split(['.', '-']).any(|seg| {
+        let Some(rest) = seg.strip_prefix(keyword) else {
+            return false;
+        };
+        rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn explicit_prerelease_stage(pre: &str) -> Option<ReleaseStage> {
+    let lower = pre.trim().to_ascii_lowercase();
+    if matches_stage_token(&lower, "alpha") {
+        Some(ReleaseStage::Alpha)
+    } else if matches_stage_token(&lower, "beta") {
+        Some(ReleaseStage::Beta)
+    } else {
+        None
+    }
+}
+
+/// Resolves the [`ReleaseStage`] from a version or tag string (`<0.10.0` = Alpha,
+/// `0.10.x..0.99.x` = Beta, `>=1.0.0` without prerelease = Stable).
+#[must_use]
+pub fn release_stage(raw: &str) -> ReleaseStage {
     let clean = raw.trim().trim_start_matches(['v', 'V']);
-    if clean.is_empty() {
+    if clean.is_empty() || clean.len() > 128 {
+        return ReleaseStage::Alpha;
+    }
+    let before_build = clean.split_once('+').map_or(clean, |(before, _)| before);
+    let (core, pre) = match before_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (before_build, None),
+    };
+    if let Some(stage) = pre.and_then(explicit_prerelease_stage) {
+        return stage;
+    }
+    let Some((major, minor)) = parse_semver_major_minor(core) else {
+        return ReleaseStage::Alpha;
+    };
+    if major >= 1 {
+        if pre.is_some() {
+            ReleaseStage::Beta
+        } else {
+            ReleaseStage::Stable
+        }
+    } else if minor >= 10 {
+        ReleaseStage::Beta
+    } else {
+        ReleaseStage::Alpha
+    }
+}
+
+/// Formats a user-visible version label (`<0.10.0` -> `vX.Y.Z-alpha`,
+/// `0.10.x..0.99.x` -> `vX.Y.Z-beta`, `>=1.0.0` -> `vX.Y.Z`), preserving explicit
+/// prerelease suffixes verbatim when present.
+#[must_use]
+pub fn format_release_version(raw: &str) -> String {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    if clean.is_empty() || clean.len() > 128 {
         return "v0.0.0-alpha".to_string();
     }
-    if clean.contains('-') {
-        format!("v{clean}")
-    } else {
-        format!("v{clean}-alpha")
+    let (before_build, build_suffix) = match clean.split_once('+') {
+        Some((before, build)) => (before, Some(build)),
+        None => (clean, None),
+    };
+    if before_build.contains('-') {
+        return format!("v{clean}");
     }
+    let stage_suffix = match release_stage(clean) {
+        ReleaseStage::Alpha => "-alpha",
+        ReleaseStage::Beta => "-beta",
+        ReleaseStage::Stable => "",
+    };
+    match build_suffix {
+        Some(build) => format!("v{before_build}{stage_suffix}+{build}"),
+        None => format!("v{before_build}{stage_suffix}"),
+    }
+}
+
+/// Compatibility wrapper for [`format_release_version`].
+#[must_use]
+pub fn format_alpha_version(raw: &str) -> String {
+    format_release_version(raw)
 }
 
 /// Validates and normalizes an external link URL (`http://`, `https://`, `mailto:`, `www.`, or bare domain).
@@ -10388,6 +10478,36 @@ mod tests {
         assert_eq!(format_alpha_version("0.5.2-alpha"), "v0.5.2-alpha");
         assert_eq!(format_alpha_version("V0.6.0-rc.1"), "v0.6.0-rc.1");
         assert_eq!(format_alpha_version(""), "v0.0.0-alpha");
+    }
+
+    #[test]
+    fn release_stage_and_format_cover_alpha_beta_stable_and_prereleases() {
+        assert_eq!(release_stage("0.9.6"), ReleaseStage::Alpha);
+        assert_eq!(format_release_version("0.9.6"), "v0.9.6-alpha");
+
+        assert_eq!(release_stage("0.10.0"), ReleaseStage::Beta);
+        assert_eq!(format_release_version("v0.10.0"), "v0.10.0-beta");
+        assert_eq!(release_stage("0.99.4"), ReleaseStage::Beta);
+        assert_eq!(format_release_version("0.99.4"), "v0.99.4-beta");
+
+        assert_eq!(release_stage("1.0.0"), ReleaseStage::Stable);
+        assert_eq!(format_release_version("1.0.0"), "v1.0.0");
+        assert_eq!(release_stage("v2.1.3"), ReleaseStage::Stable);
+        assert_eq!(format_release_version("V2.1.3"), "v2.1.3");
+
+        assert_eq!(release_stage("0.10.0-rc.1"), ReleaseStage::Beta);
+        assert_eq!(format_release_version("0.10.0-rc.1"), "v0.10.0-rc.1");
+        assert_eq!(release_stage("1.0.0-rc.1"), ReleaseStage::Beta);
+        assert_eq!(format_release_version("1.0.0-rc.1"), "v1.0.0-rc.1");
+        assert_eq!(release_stage("0.10.0-alpha.1"), ReleaseStage::Alpha);
+        assert_eq!(format_release_version("0.10.0-alpha.1"), "v0.10.0-alpha.1");
+        assert_eq!(release_stage("0.9.6-beta.1"), ReleaseStage::Beta);
+        assert_eq!(format_release_version("0.9.6-beta.1"), "v0.9.6-beta.1");
+        assert_eq!(
+            format_release_version("0.10.0+build.5"),
+            "v0.10.0-beta+build.5"
+        );
+        assert_eq!(release_stage("not-a-semver"), ReleaseStage::Alpha);
     }
 
     #[test]

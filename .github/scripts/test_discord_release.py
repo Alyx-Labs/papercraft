@@ -641,6 +641,35 @@ class DiscordReleaseTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual([c["method"] for c in calls], ["GET", "PATCH"])
 
+    def test_clean_tags_derive_alpha_beta_and_stable_stages(self):
+        cases = (
+            ("v0.9.6", "Alpha", "**PaperCraft v0.9.6 Alpha**", "this alpha release."),
+            ("v0.10.0", "Beta", "**PaperCraft v0.10.0 Beta**", "this beta release."),
+            ("v0.99.4-rc.1", "Beta", "**PaperCraft v0.99.4-rc.1 Beta**", "this beta release."),
+            ("v1.0.0", "", "**PaperCraft v1.0.0**", "about this release."),
+            ("v1.0.0-rc.1", "Beta", "**PaperCraft v1.0.0-rc.1 Beta**", "this beta release."),
+            ("v0.10.0-alpha.1", "Alpha", "**PaperCraft v0.10.0-alpha.1 Alpha**", "this alpha release."),
+        )
+        for tag, expected_stage, expected_header, expected_fallback_tail in cases:
+            with self.subTest(tag=tag):
+                self.assertEqual(module.release_stage_label(tag), expected_stage)
+                msg = module.build_announcement(
+                    tag,
+                    f"https://github.com/Alyx-Labs/papercraft/releases/tag/{tag}",
+                    "**Features**\n• Add tablet improvements",
+                )
+                self.assertTrue(msg.startswith(expected_header + "\n\n"))
+                fallback = module.render_announcement(
+                    tag,
+                    f"https://github.com/Alyx-Labs/papercraft/releases/tag/{tag}",
+                    {"Improvements": [module._fallback_release_summary(tag)]},
+                )
+                self.assertIn(expected_fallback_tail, fallback)
+        # v1.0.0 stable minor/major release (patch == 0) permits Discord link embeds.
+        self.assertNotIn(
+            "flags", module.build_discord_payload("v1.0.0", "**PaperCraft v1.0.0**")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

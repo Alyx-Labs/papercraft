@@ -446,7 +446,7 @@ fn render_sidebar_footer(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
     );
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.label(
-        egui::RichText::new(papercraft_doc::format_alpha_version(&current_ver))
+        egui::RichText::new(papercraft_doc::format_release_version(&current_ver))
             .size(11.0)
             .color(t.text_muted),
     );
