@@ -1,0 +1,9 @@
+Features:
+- Place, paste, copy, and render vector SVG graphics on pages, preserving native vector paths in SVG and compatible PDF exports.
+- Quick multi-finger touch gestures on the canvas: two-finger tap to undo and three-finger tap to redo.
+
+Improvements:
+- Upgraded stylus palm rejection and touch-transition handling across Web, Windows Ink, and Android.
+
+Bug Fixes:
+- Prevented stray touches and accidental strokes during staggered multi-finger gestures or inline text creation.

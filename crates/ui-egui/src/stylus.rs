@@ -1828,8 +1828,12 @@ impl Stylus {
                 if self.pending_touch_starts.len() >= 64 {
                     self.pending_touch_starts.pop_front();
                 }
-                self.pending_touch_starts
-                    .push_back((seq, id, PlatformTouchClass::NonPen, Some(pos)));
+                self.pending_touch_starts.push_back((
+                    seq,
+                    id,
+                    PlatformTouchClass::NonPen,
+                    Some(pos),
+                ));
             }
             raw_input.events.push(egui::Event::Touch {
                 device_id: egui::TouchDeviceId(0),
@@ -1943,13 +1947,14 @@ impl Stylus {
         if self.suppressed_proximity_touches.len() >= MAX_IGNORED_TOUCHES {
             self.suppressed_proximity_touches.remove(0);
         }
-        self.suppressed_proximity_touches.push(SuppressedProximityTouch {
-            device_id,
-            id,
-            start_pos: pos,
-            current_pos: pos,
-            start_time_s: now_s,
-        });
+        self.suppressed_proximity_touches
+            .push(SuppressedProximityTouch {
+                device_id,
+                id,
+                start_pos: pos,
+                current_pos: pos,
+                start_time_s: now_s,
+            });
     }
 
     fn take_pending_touch_start(
@@ -2031,11 +2036,7 @@ impl Stylus {
             let is_pen = match phase {
                 egui::TouchPhase::Start => {
                     let cls = find_pending_touch_start_index(&self.pending_touch_starts, id, pos)
-                        .and_then(|idx| {
-                            self.pending_touch_starts
-                                .get(idx)
-                                .map(|(_, _, c, _)| *c)
-                        });
+                        .and_then(|idx| self.pending_touch_starts.get(idx).map(|(_, _, c, _)| *c));
                     let started_pen = match cls {
                         Some(PlatformTouchClass::Pen) => true,
                         Some(
@@ -2397,7 +2398,9 @@ impl Stylus {
         if flags.pen_active_now || self.is_ignored_touch(id) {
             match phase {
                 egui::TouchPhase::Start
-                    if flags.pen_active_now && !self.is_pen_in_contact() && !flags.batch_has_pen =>
+                    if flags.pen_active_now
+                        && !self.is_pen_in_contact()
+                        && !flags.batch_has_pen =>
                 {
                     self.record_suppressed_proximity_touch(device_id, id, pos, flags.now_s);
                 }

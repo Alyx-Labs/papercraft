@@ -2252,8 +2252,10 @@ fn process_canvas_tap_gesture_frame(
                 if cluster_anchor_pos.is_none() {
                     cluster_anchor_pos = app.view.tap_gesture.first_active_or_recorded_pos();
                 }
-                let (was_newborn_text, action) =
-                    app.view.tap_gesture.record_touch_end(id, pos, now_s, slop_scale);
+                let (was_newborn_text, action) = app
+                    .view
+                    .tap_gesture
+                    .record_touch_end(id, pos, now_s, slop_scale);
                 cancel_newborn_text |= was_newborn_text;
                 if let Some(act) = action {
                     completed_action = Some(act);

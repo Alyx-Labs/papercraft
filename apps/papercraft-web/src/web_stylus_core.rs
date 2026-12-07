@@ -316,7 +316,6 @@ impl WebStylusCore {
     }
 
     fn handle_pen_pointer_event(&mut self, ev: &WebPointerEventInput<'_>, now_ms: f64) -> bool {
-
         // A browser can emit pointerleave immediately after pointerup when the pen leaves
         // digitizer range, even though its last position is still inside the canvas. Preserve
         // hover in that case so compatibility mouseleave/PointerGone cannot erase the reticle,
@@ -1399,7 +1398,11 @@ mod tests {
             inside_canvas: true,
             modifiers: egui::Modifiers::NONE,
             sample: WebPointerSampleInput {
-                button: if phase == WebPointerPhase::Move { -1 } else { 0 },
+                button: if phase == WebPointerPhase::Move {
+                    -1
+                } else {
+                    0
+                },
                 buttons: if matches!(phase, WebPointerPhase::Up | WebPointerPhase::Cancel) {
                     0
                 } else {
