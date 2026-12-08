@@ -6,9 +6,7 @@ use std::time::Duration;
 
 use papercraft_sync::{ActiveAccountSession, DocumentMergeBase, SyncBatch, SyncCycleOutcome};
 #[cfg(not(target_arch = "wasm32"))]
-use papercraft_sync::{
-    SyncCycleDriver, SyncError, SyncHttpClient, run_sync_cycle_with_recovery,
-};
+use papercraft_sync::{SyncCycleDriver, SyncError, SyncHttpClient, run_sync_cycle_with_recovery};
 use papercraft_sync_protocol::{
     ChangeEmailRequest, ChangePasswordRequest, CompletePasswordResetRequest, LocalDiscoveryReport,
     LoginRequest, RegisterRequest, ServerInfoResponse, SyncPullResponse, UpdateProfileRequest,
@@ -1136,14 +1134,10 @@ fn maybe_apply_pending_sync_outcome(
         app.flush_web_storage(true);
     }
     crate::tab_strip::sync_open_tabs(app);
-    if app.session.prefs.theme != prev_theme
-        || app.session.prefs.infinite_theme != prev_infinite
-    {
+    if app.session.prefs.theme != prev_theme || app.session.prefs.infinite_theme != prev_infinite {
         crate::theme::apply_prefs_visuals(ctx, &app.session.prefs);
     }
-    if app.session.doc.title != prev_active_title
-        || app.session.doc.cover != prev_active_cover
-    {
+    if app.session.doc.title != prev_active_title || app.session.doc.cover != prev_active_cover {
         app.view.notebook_title_draft = app.session.doc.title.clone();
         app.view.notebook_cover_draft = app.session.doc.cover;
     }
@@ -1181,14 +1175,15 @@ fn maybe_schedule_auto_sync(
     };
     let should_startup_sync = !app.sync_worker.startup_sync_queued;
     let now_wall_ms = now_unix_ms();
-    let last_dirty_ready = app
-        .session
-        .last_dirty_at_ms()
-        .is_some_and(|dirty_wall_ms| now_wall_ms.saturating_sub(dirty_wall_ms) >= debounce_ms as i64);
+    let last_dirty_ready = app.session.last_dirty_at_ms().is_some_and(|dirty_wall_ms| {
+        now_wall_ms.saturating_sub(dirty_wall_ms) >= debounce_ms as i64
+    });
     let first_dirty_ready = app
         .session
         .first_dirty_at_ms()
-        .is_some_and(|first_wall_ms| now_wall_ms.saturating_sub(first_wall_ms) >= max_wait_ms as i64);
+        .is_some_and(|first_wall_ms| {
+            now_wall_ms.saturating_sub(first_wall_ms) >= max_wait_ms as i64
+        });
     let has_dirty_ready =
         (last_dirty_ready || first_dirty_ready) && elapsed_since_last >= dirty_gate_ms;
     let has_recent_local_edit = app.session.last_dirty_at_ms().is_some_and(|dirty_wall_ms| {
@@ -1212,8 +1207,7 @@ fn maybe_schedule_auto_sync(
         app.sync_worker.startup_sync_queued = true;
         app.sync_worker.pending_focus_sync = false;
         trigger_manual_sync(app, ctx);
-    } else if app.session.last_dirty_at_ms().is_some()
-        || app.sync_worker.pending_remote_change_pull
+    } else if app.session.last_dirty_at_ms().is_some() || app.sync_worker.pending_remote_change_pull
     {
         ctx.request_repaint_after(Duration::from_millis(250));
     } else if app.web_tab_visible {
@@ -3339,7 +3333,9 @@ mod tests {
         );
 
         handle_web_sync_trigger(&mut app, &ctx, crate::WebSyncTriggerReason::NetworkOnline);
-        app.view.account.clear_offline_after_sync("http://127.0.0.1:8787");
+        app.view
+            .account
+            .clear_offline_after_sync("http://127.0.0.1:8787");
         app.sync_worker.watch_in_flight = true;
         apply_worker_event(
             &mut app,
