@@ -98,6 +98,33 @@ pub fn sanitize_android_filename(name: &str, ext: &str) -> String {
     }
 }
 
+/// Sanitizes document titles passed to Android `PrintManager` print jobs.
+#[must_use]
+pub fn sanitize_android_print_job_name(title: &str) -> String {
+    let mut out = String::new();
+    let mut last_was_space = false;
+    for ch in title.chars() {
+        if out.chars().count() >= 128 {
+            break;
+        }
+        if ch.is_control() || ch.is_whitespace() {
+            if !out.is_empty() && !last_was_space {
+                out.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            out.push(ch);
+            last_was_space = false;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        "PaperCraft Notebook".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Validates external URLs before dispatching an Android `ACTION_VIEW` browser Intent.
 #[must_use]
 pub fn is_safe_external_url(url: &str) -> bool {
@@ -248,17 +275,19 @@ pub fn append_diagnostic_log(storage_dir: Option<&Path>, tag: &str, detail: &str
 #[cfg(target_os = "android")]
 mod android_entry {
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use papercraft_engine::Session;
     use papercraft_ui_egui::stylus::ConnectedStylusInfo;
-    use papercraft_ui_egui::{PaperCraftApp, PlatformHooks};
+    use papercraft_ui_egui::{PaperCraftApp, PlatformHooks, PrintDestinationKind, PrintPdfPayload};
     use winit::platform::android::activity::AndroidApp;
 
     use super::{
         android_storage_dir, append_diagnostic_log, is_compact_phone_dp, is_safe_external_url,
         map_android_insets, map_file_event, map_pointer_kind, map_stylus_point_event,
         map_tablet_sample, map_text_edit_event, map_touch_transition, mime_type_for_save_kind,
-        mime_types_for_dialog_kind, sanitize_android_filename,
+        mime_types_for_dialog_kind, sanitize_android_filename, sanitize_android_print_job_name,
     };
 
     fn install_panic_logger(storage_dir: Option<PathBuf>) {
@@ -384,6 +413,31 @@ mod android_entry {
                     papercraft_tablet::android::open_external_url(trimmed);
                 }
             })),
+            print_destination: PrintDestinationKind::AndroidPrintService,
+            print_pdf: Some(Arc::new(
+                |payload: PrintPdfPayload,
+                 cancel_flag: Arc<AtomicBool>,
+                 pages_done: Arc<AtomicUsize>,
+                 repaint: Arc<dyn Fn() + Send + Sync>| {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        return Err("Print cancelled.".to_string());
+                    }
+                    let job_name = sanitize_android_print_job_name(&payload.job_title);
+                    let page_count = payload.page_count.max(1);
+                    papercraft_tablet::android::print_pdf_bytes(
+                        &job_name,
+                        &payload.pdf_bytes,
+                        page_count.min(u32::MAX as usize) as u32,
+                        payload.default_landscape,
+                    )?;
+                    pages_done.store(page_count, Ordering::Relaxed);
+                    repaint();
+                    let noun = if page_count == 1 { "page" } else { "pages" };
+                    Ok(format!(
+                        "Opened Android Print Service for {page_count} {noun}."
+                    ))
+                },
+            )),
             enable_auto_update_check: false,
             ..PlatformHooks::default()
         }
@@ -458,6 +512,20 @@ mod tests {
             "Lecture.pcraftpkg"
         );
         assert_eq!(sanitize_android_filename("   ", "png"), "Quick_Notes.png");
+        assert_eq!(
+            sanitize_android_print_job_name("  \n\tBio\x07 Notes  "),
+            "Bio Notes"
+        );
+        assert_eq!(
+            sanitize_android_print_job_name("   \t\n "),
+            "PaperCraft Notebook"
+        );
+        assert_eq!(
+            sanitize_android_print_job_name(&"x".repeat(200))
+                .chars()
+                .count(),
+            128
+        );
     }
 
     #[test]

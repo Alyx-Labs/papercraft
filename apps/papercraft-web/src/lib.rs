@@ -15,6 +15,8 @@ mod web_locks;
 #[cfg(target_arch = "wasm32")]
 mod web_pdf_worker;
 #[cfg(target_arch = "wasm32")]
+mod web_print;
+#[cfg(target_arch = "wasm32")]
 mod web_storage;
 #[cfg(target_arch = "wasm32")]
 mod web_stylus;
@@ -27,11 +29,11 @@ mod web {
     use std::sync::{Arc, Mutex};
 
     use papercraft_engine::Session;
-    use papercraft_ui_egui::{AsyncFileEvent, PaperCraftApp, PlatformHooks};
+    use papercraft_ui_egui::{AsyncFileEvent, PaperCraftApp, PlatformHooks, PrintDestinationKind};
     use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen::{JsCast, JsValue};
 
-    use super::{web_files, web_pdf_worker, web_storage, web_stylus, web_sync};
+    use super::{web_files, web_pdf_worker, web_print, web_storage, web_stylus, web_sync};
 
     /// Starts the PaperCraft web application on the specified HTML canvas and removes
     /// the loading overlay once initialization completes.
@@ -94,11 +96,14 @@ mod web {
                     let drop_ctx = Arc::clone(&ctx_slot);
                     let image_events = Arc::clone(&file_events);
                     let image_ctx = Arc::clone(&ctx_slot);
+                    let print_events = Arc::clone(&file_events);
+                    let print_ctx = Arc::clone(&ctx_slot);
                     let poll_events = Arc::clone(&file_events);
                     web_files::install_clipboard_image_paste_listener(
                         Arc::clone(&file_events),
                         Arc::clone(&ctx_slot),
                     );
+                    web_print::install_print_shortcut_guard();
 
                     let flush_ctrl = storage_ctrl.clone();
                     let poll_ctrl = storage_ctrl.clone();
@@ -190,6 +195,15 @@ mod web {
                         .map(|bridge| bridge.into_hooks()),
                         web_sync_dispatch: Some(Box::new(move |cmd, evt_tx, ctx| {
                             web_sync::dispatch_sync_command(cmd, evt_tx, ctx, sync_ctrl.clone());
+                        })),
+                        print_destination: PrintDestinationKind::BrowserPrintDialog,
+                        print_web_pages: Some(Box::new(move |title, pages| {
+                            web_print::trigger_print_pages(
+                                title,
+                                pages,
+                                Arc::clone(&print_events),
+                                Arc::clone(&print_ctx),
+                            )
                         })),
                         ..PlatformHooks::default()
                     };

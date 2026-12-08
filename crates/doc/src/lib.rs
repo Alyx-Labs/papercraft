@@ -1634,6 +1634,9 @@ pub struct GeometricShape {
     /// Vertices in page coordinates for `ShapeKind::Polygon` prior to `angle_degrees` rotation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<Point>,
+    /// When `true` on `ShapeKind::Polygon`, keeps start/end endpoints unjoined and rounds only interior corners.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open: bool,
     /// Monotonic per-page creation draw order (`0` indicates legacy default layer order).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub z_order: u64,
@@ -1657,6 +1660,7 @@ impl Default for GeometricShape {
             fill_color: None,
             line_style: ShapeLineStyle::Solid,
             points: Vec::new(),
+            open: false,
             z_order: 0,
             group_id: 0,
         }
@@ -1684,7 +1688,10 @@ impl GeometricShape {
         } else {
             Vec::new()
         };
-        let (x1, y1, x2, y2) = if self.kind == ShapeKind::Polygon && points.len() >= 3 {
+        let open = self.kind == ShapeKind::Polygon && self.open && points.len() >= 2;
+        let (x1, y1, x2, y2) = if self.kind == ShapeKind::Polygon
+            && (points.len() >= 3 || (open && points.len() >= 2))
+        {
             let mut min_x = f64::INFINITY;
             let mut min_y = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
@@ -1729,6 +1736,7 @@ impl GeometricShape {
             fill_color: self.fill_color.map(|c| c.sanitized()).filter(|c| c.a > 0.0),
             line_style: self.line_style,
             points,
+            open,
             z_order: self.z_order,
             group_id: self.group_id,
         }
@@ -1764,7 +1772,7 @@ impl GeometricShape {
         let mut segments = match shape.kind {
             ShapeKind::Line => vec![(vec![start, end], false)],
             ShapeKind::Rectangle => vec![(
-                round_polygon(
+                round_polyline_corners(
                     vec![
                         Point::new(left, top),
                         Point::new(right, top),
@@ -1772,6 +1780,7 @@ impl GeometricShape {
                         Point::new(left, bottom),
                     ],
                     shape.curve,
+                    true,
                 ),
                 true,
             )],
@@ -1795,13 +1804,14 @@ impl GeometricShape {
                 vec![(points, true)]
             }
             ShapeKind::Triangle => vec![(
-                round_polygon(
+                round_polyline_corners(
                     vec![
                         Point::new((left + right) * 0.5, top),
                         Point::new(right, bottom),
                         Point::new(left, bottom),
                     ],
                     shape.curve,
+                    true,
                 ),
                 true,
             )],
@@ -1830,7 +1840,8 @@ impl GeometricShape {
                 ]
             }
             ShapeKind::Polygon => {
-                let raw_pts = if shape.points.len() >= 3 {
+                let raw_pts = if shape.points.len() >= 3 || (shape.open && shape.points.len() >= 2)
+                {
                     shape.points.clone()
                 } else {
                     let cx = (left + right) * 0.5;
@@ -1845,7 +1856,8 @@ impl GeometricShape {
                         })
                         .collect()
                 };
-                vec![(round_polygon(raw_pts, shape.curve), true)]
+                let closed = !shape.open;
+                vec![(round_polyline_corners(raw_pts, shape.curve, closed), closed)]
             }
         };
 
@@ -1868,23 +1880,38 @@ impl GeometricShape {
     }
 
     pub fn is_closed(&self) -> bool {
-        matches!(
-            self.kind,
-            ShapeKind::Rectangle | ShapeKind::Ellipse | ShapeKind::Triangle | ShapeKind::Polygon
-        )
+        match self.kind {
+            ShapeKind::Rectangle | ShapeKind::Ellipse | ShapeKind::Triangle => true,
+            ShapeKind::Polygon => !self.open,
+            ShapeKind::Line | ShapeKind::Arrow => false,
+        }
     }
 }
 
-fn round_polygon(points: Vec<Point>, radius: f64) -> Vec<Point> {
+fn round_polyline_corners(points: Vec<Point>, radius: f64, closed: bool) -> Vec<Point> {
     if points.len() < 3 || !radius.is_finite() || radius <= 0.0 {
         return points;
     }
+    let n = points.len();
     let max_samples = ((radius.min(256.0) * 0.5).ceil() as usize).clamp(8, 20);
-    let mut rounded = Vec::with_capacity(points.len() * (max_samples + 1));
-    for idx in 0..points.len() {
-        let previous = points[(idx + points.len() - 1) % points.len()];
+    let mut rounded = Vec::with_capacity(n * (max_samples + 1));
+    let push_unique = |out: &mut Vec<Point>, pt: Point| {
+        if out
+            .last()
+            .is_none_or(|prev: &Point| (prev.x - pt.x).hypot(prev.y - pt.y) > 2e-3)
+        {
+            out.push(pt);
+        }
+    };
+    if !closed {
+        push_unique(&mut rounded, points[0]);
+    }
+    let start_idx = usize::from(!closed);
+    let end_idx = if closed { n } else { n - 1 };
+    for idx in start_idx..end_idx {
+        let previous = points[(idx + n - 1) % n];
         let corner = points[idx];
-        let next = points[(idx + 1) % points.len()];
+        let next = points[(idx + 1) % n];
         let to_previous = Point::new(previous.x - corner.x, previous.y - corner.y);
         let to_next = Point::new(next.x - corner.x, next.y - corner.y);
         let previous_length = to_previous.x.hypot(to_previous.y);
@@ -1894,12 +1921,7 @@ fn round_polygon(points: Vec<Point>, radius: f64) -> Vec<Point> {
         }
         let corner_radius = radius.min(previous_length * 0.5).min(next_length * 0.5);
         if corner_radius <= 1e-2 {
-            if rounded
-                .last()
-                .is_none_or(|prev: &Point| (prev.x - corner.x).hypot(prev.y - corner.y) > 2e-3)
-            {
-                rounded.push(corner);
-            }
+            push_unique(&mut rounded, corner);
             continue;
         }
         let samples = ((corner_radius * 0.5).ceil() as usize).clamp(8, 20);
@@ -1918,15 +1940,12 @@ fn round_polygon(points: Vec<Point>, radius: f64) -> Vec<Point> {
                 inverse * inverse * entry.x + 2.0 * inverse * t * corner.x + t * t * exit.x,
                 inverse * inverse * entry.y + 2.0 * inverse * t * corner.y + t * t * exit.y,
             );
-            if rounded
-                .last()
-                .is_none_or(|prev: &Point| (prev.x - pt.x).hypot(prev.y - pt.y) > 2e-3)
-            {
-                rounded.push(pt);
-            }
+            push_unique(&mut rounded, pt);
         }
     }
-    if rounded.len() >= 3
+    if !closed {
+        push_unique(&mut rounded, points[n - 1]);
+    } else if rounded.len() >= 3
         && rounded
             .first()
             .zip(rounded.last())
@@ -1934,7 +1953,12 @@ fn round_polygon(points: Vec<Point>, radius: f64) -> Vec<Point> {
     {
         rounded.pop();
     }
-    if rounded.len() < 3 { points } else { rounded }
+    let min_len = if closed { 3 } else { 2 };
+    if rounded.len() < min_len {
+        points
+    } else {
+        rounded
+    }
 }
 
 /// Maximum number of geometric shapes accepted on one page.
@@ -8267,6 +8291,10 @@ fn default_snap_to_alignment_guides() -> bool {
     true
 }
 
+fn default_lock_proportions_on_resize() -> bool {
+    false
+}
+
 fn default_show_sticker_names() -> bool {
     true
 }
@@ -8544,6 +8572,8 @@ pub struct UserStudioConfig {
     pub snap_to_grid: bool,
     #[serde(default = "default_snap_to_alignment_guides")]
     pub snap_to_alignment_guides: bool,
+    #[serde(default = "default_lock_proportions_on_resize")]
+    pub lock_proportions_on_resize: bool,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
     #[serde(default = "default_auto_create_desktop_shortcut")]
@@ -8587,6 +8617,7 @@ impl Default for UserStudioConfig {
             scribble_to_erase_enabled: default_scribble_to_erase_enabled(),
             snap_to_grid: default_snap_to_grid(),
             snap_to_alignment_guides: default_snap_to_alignment_guides(),
+            lock_proportions_on_resize: default_lock_proportions_on_resize(),
             auto_check_updates: default_auto_check_updates(),
             auto_create_desktop_shortcut: default_auto_create_desktop_shortcut(),
         }
@@ -9055,6 +9086,7 @@ impl UserStudioConfig {
             scribble_to_erase_enabled: self.scribble_to_erase_enabled,
             snap_to_grid: self.snap_to_grid,
             snap_to_alignment_guides: self.snap_to_alignment_guides,
+            lock_proportions_on_resize: self.lock_proportions_on_resize,
             auto_check_updates: self.auto_check_updates,
             auto_create_desktop_shortcut: self.auto_create_desktop_shortcut,
         }
@@ -10245,6 +10277,54 @@ mod tests {
     }
 
     #[test]
+    fn open_polygon_keeps_endpoints_unclosed_and_rounds_only_interior_corners() {
+        let open_poly = GeometricShape {
+            kind: ShapeKind::Polygon,
+            open: true,
+            curve: GeometricShape::DEFAULT_SOFT_CORNER_CURVE,
+            points: vec![
+                Point::new(100.0, 260.0),
+                Point::new(120.0, 100.0),
+                Point::new(260.0, 60.0),
+                Point::new(260.0, 240.0),
+            ],
+            ..GeometricShape::default()
+        }
+        .sanitized();
+        assert!(!open_poly.is_closed());
+        assert!(open_poly.open);
+
+        let segs = open_poly.path_segments();
+        assert_eq!(segs.len(), 1);
+        let (pts, closed) = &segs[0];
+        assert!(!closed);
+        assert!(pts.len() > 4);
+        assert!(pts.first().unwrap().distance(open_poly.points[0]) < 1e-6);
+        assert!(pts.last().unwrap().distance(open_poly.points[3]) < 1e-6);
+        for pair in pts.windows(2) {
+            assert!(pair[0].distance(pair[1]) > 1e-3);
+        }
+
+        let sharp = GeometricShape {
+            curve: 0.0,
+            ..open_poly.clone()
+        }
+        .sanitized();
+        let (sharp_pts, sharp_closed) = &sharp.path_segments()[0];
+        assert!(!sharp_closed);
+        assert_eq!(sharp_pts, &open_poly.points);
+
+        let converted = GeometricShape {
+            kind: ShapeKind::Rectangle,
+            ..open_poly
+        }
+        .sanitized();
+        assert!(!converted.open);
+        assert!(converted.is_closed());
+        assert!(converted.points.is_empty());
+    }
+
+    #[test]
     fn rich_text_spans_lists_checkboxes_and_wrapping_work_cleanly() {
         let mut item = TextItem {
             text: "Title line\n[ ] First task".to_string(),
@@ -10687,12 +10767,14 @@ mod tests {
         assert_eq!(legacy.draw_and_hold_delay_ms, 350);
         assert!(legacy.snap_to_grid);
         assert!(legacy.snap_to_alignment_guides);
+        assert!(!legacy.lock_proportions_on_resize);
 
         let custom = UserStudioConfig {
             draw_and_hold_enabled: false,
             draw_and_hold_delay_ms: 1450,
             snap_to_grid: false,
             snap_to_alignment_guides: false,
+            lock_proportions_on_resize: true,
             ..UserStudioConfig::default()
         };
         let encoded = serde_json::to_string(&custom).expect("serialize studio config");
@@ -10702,8 +10784,10 @@ mod tests {
         assert_eq!(decoded.draw_and_hold_delay_ms, 1450);
         assert!(!decoded.snap_to_grid);
         assert!(!decoded.snap_to_alignment_guides);
+        assert!(decoded.lock_proportions_on_resize);
         assert!(!decoded.sanitized().snap_to_grid);
         assert!(!decoded.sanitized().snap_to_alignment_guides);
+        assert!(decoded.sanitized().lock_proportions_on_resize);
 
         let low_clamped = UserStudioConfig {
             draw_and_hold_delay_ms: 25,

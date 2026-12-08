@@ -345,8 +345,11 @@ pub struct Stylus {
     ended_pen_touch_ids: Vec<egui::TouchId>,
     active_non_pen_touch_ids: Vec<egui::TouchId>,
     ended_non_pen_touch_ids: Vec<egui::TouchId>,
+    active_non_pen_contacts: Vec<NonPenContactTrack>,
     phantom_hover_touch_ids: Vec<egui::TouchId>,
     ended_phantom_hover_touch_ids: Vec<egui::TouchId>,
+    next_contact_seq: u64,
+    frame_start_contact_seq: u64,
     next_transition_seq: u64,
     pending_touch_starts: VecDeque<(u64, egui::TouchId, PlatformTouchClass, Option<egui::Pos2>)>,
     pending_touch_releases: VecDeque<(u64, egui::TouchId, PlatformTouchTransitionKind)>,
@@ -412,6 +415,16 @@ impl Stylus {
                         self.pending_touch_releases.pop_front();
                     }
                     self.pending_touch_releases.push_back((seq, id, tr.kind));
+                    if tr.kind == PlatformTouchTransitionKind::Cancel
+                        && tr.class == PlatformTouchClass::NonPen
+                        && let Some(contact) = self
+                            .active_non_pen_contacts
+                            .iter_mut()
+                            .find(|c| c.id == id && !c.ended)
+                    {
+                        contact.ended = true;
+                        contact.canceled_by_platform = true;
+                    }
                 }
                 PlatformTouchTransitionKind::Move => {}
             }
@@ -1465,6 +1478,15 @@ struct SuppressedProximityTouch {
     start_time_s: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct NonPenContactTrack {
+    id: egui::TouchId,
+    pos: egui::Pos2,
+    start_seq: u64,
+    ended: bool,
+    canceled_by_platform: bool,
+}
+
 fn pointer_pos_matches_touch(pointer_pos: egui::Pos2, touch_pos: egui::Pos2) -> bool {
     pointer_pos.x.is_finite()
         && pointer_pos.y.is_finite()
@@ -1663,6 +1685,34 @@ impl Stylus {
         self.ignored_touch_ids.contains(&id)
     }
 
+    /// Monotonic contact sequence watermark captured at the start of the current frame.
+    #[must_use]
+    pub fn frame_start_contact_seq(&self) -> u64 {
+        self.frame_start_contact_seq
+    }
+
+    /// Monotonic contact sequence watermark after all touches seen so far in this frame.
+    #[must_use]
+    pub fn current_contact_seq(&self) -> u64 {
+        self.next_contact_seq
+    }
+
+    /// True when a non-pen touch (distinct from `primary_touch_id` and not OS-canceled)
+    /// landed at or after `armed_since_seq` and remains physically down right now.
+    #[must_use]
+    pub fn has_secondary_modifier_touch(
+        &self,
+        primary_touch_id: Option<egui::TouchId>,
+        armed_since_seq: u64,
+    ) -> bool {
+        self.active_non_pen_contacts.iter().any(|c| {
+            !c.ended
+                && !c.canceled_by_platform
+                && Some(c.id) != primary_touch_id
+                && c.start_seq >= armed_since_seq
+        })
+    }
+
     /// Isolates stylus pointer updates from resting palm touches, premature hover-end `PointerGone`,
     /// and spurious OS mouse-promotion `PointerMoved` events before `egui` processes `raw_input`.
     pub fn sanitize_raw_input(
@@ -1688,6 +1738,7 @@ impl Stylus {
         has_pen_hook: bool,
     ) {
         self.prune_ended_touches();
+        self.frame_start_contact_seq = self.next_contact_seq;
         self.inject_synthetic_touches(raw_input);
         self.frame_emulated_non_pen_press_positions.clear();
         let prev_os_pen_id = self.os_pen_id;
@@ -2498,6 +2549,8 @@ impl Stylus {
         let (device_id, id, phase, pos) = meta;
         match phase {
             egui::TouchPhase::Start => {
+                let stale_ignored_palm =
+                    flags.pen_active_now && self.ignored_touch_ids.contains(&id);
                 self.ended_non_pen_touch_ids.retain(|x| *x != id);
                 push_bounded_touch_id(&mut self.active_non_pen_touch_ids, id);
                 self.active_pen_touch_ids.retain(|x| *x != id);
@@ -2507,14 +2560,58 @@ impl Stylus {
                 if !flags.pen_active_now {
                     self.ignored_touch_ids.retain(|x| *x != id);
                 }
+                if !stale_ignored_palm {
+                    if let Some(existing) = self
+                        .active_non_pen_contacts
+                        .iter_mut()
+                        .find(|c| c.id == id && !c.ended)
+                    {
+                        if pos.x.is_finite() && pos.y.is_finite() {
+                            existing.pos = pos;
+                        }
+                    } else if pos.x.is_finite() && pos.y.is_finite() {
+                        self.active_non_pen_contacts.retain(|c| c.id != id);
+                        if self.active_non_pen_contacts.len() >= MAX_IGNORED_TOUCHES {
+                            self.active_non_pen_contacts.remove(0);
+                        }
+                        let start_seq = self.next_contact_seq;
+                        self.next_contact_seq = self.next_contact_seq.wrapping_add(1);
+                        self.active_non_pen_contacts.push(NonPenContactTrack {
+                            id,
+                            pos,
+                            start_seq,
+                            ended: false,
+                            canceled_by_platform: false,
+                        });
+                    }
+                }
             }
             egui::TouchPhase::Move => {
                 self.ended_non_pen_touch_ids.retain(|x| *x != id);
                 push_bounded_touch_id(&mut self.active_non_pen_touch_ids, id);
+                if pos.x.is_finite()
+                    && pos.y.is_finite()
+                    && let Some(contact) = self
+                        .active_non_pen_contacts
+                        .iter_mut()
+                        .find(|c| c.id == id && !c.ended)
+                {
+                    contact.pos = pos;
+                }
             }
             egui::TouchPhase::End | egui::TouchPhase::Cancel => {
                 if self.active_non_pen_touch_ids.contains(&id) {
                     push_bounded_touch_id(&mut self.ended_non_pen_touch_ids, id);
+                }
+                if let Some(contact) = self
+                    .active_non_pen_contacts
+                    .iter_mut()
+                    .find(|c| c.id == id && !c.ended)
+                {
+                    contact.ended = true;
+                    if phase == egui::TouchPhase::Cancel {
+                        contact.canceled_by_platform = true;
+                    }
                 }
             }
         }
@@ -2630,6 +2727,13 @@ impl Stylus {
                 force: None,
             });
             self.record_ignored_touch(stale_id, egui::TouchPhase::Start);
+            if let Some(contact) = self
+                .active_non_pen_contacts
+                .iter_mut()
+                .find(|c| c.id == stale_id)
+            {
+                contact.canceled_by_platform = true;
+            }
             if self.emulated_primary_down_by_touch == Some(stale_id) {
                 out.push(egui::Event::PointerButton {
                     pos: self.last_pen_pos.unwrap_or(stale_pos),
@@ -2652,6 +2756,7 @@ impl Stylus {
         for ended in self.ended_non_pen_touch_ids.drain(..) {
             self.active_non_pen_touch_ids.retain(|id| *id != ended);
         }
+        self.active_non_pen_contacts.retain(|c| !c.ended);
         for ended in self.ended_phantom_hover_touch_ids.drain(..) {
             self.phantom_hover_touch_ids.retain(|id| *id != ended);
         }

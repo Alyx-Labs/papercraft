@@ -23,7 +23,8 @@ pub use library::{TrashedNotebook, default_library_dir};
 pub use papercraft_compose::{
     PdfDocumentSummary, PdfError, PdfExportStep, PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF,
     ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage, SvgDocumentInfo,
-    looks_like_svg_bytes, normalize_and_validate_svg, render_svg_to_rgba_premultiplied,
+    looks_like_svg_bytes, normalize_and_validate_svg, render_pdf_page_png,
+    render_svg_to_rgba_premultiplied, with_pdf_renderer,
 };
 pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
 
@@ -43,9 +44,9 @@ use papercraft_paint::spline::{
 };
 use papercraft_paint::stabilizer::StrokeStabilizer;
 use papercraft_paint::{
-    ScribbleErasePlan, evaluate_scribble_erase, evaluate_spine, finalize_smoothed_samples,
-    recognize_drawn_shape, simplify_committed_spine, smooth_stroke_samples,
-    straighten_drawn_polyline,
+    ScribbleErasePlan, build_open_polygon_shape, evaluate_scribble_erase, evaluate_spine,
+    finalize_smoothed_samples, recognize_drawn_shape, simplify_committed_spine,
+    smooth_stroke_samples, straighten_drawn_polyline_with_closure,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -147,6 +148,22 @@ impl LiveStroke {
     pub fn string_tether(&self) -> Option<(Point, Point)> {
         self.stabilizer.string_tether()
     }
+
+    /// True when the live preview represents a single adjustable straight line (not a polygon or shape).
+    #[must_use]
+    pub fn is_single_straight_line(&self) -> bool {
+        self.recognized_shape.is_none()
+            && self.straightened_points.is_none()
+            && (self.straight_line || self.straight_line_locked)
+    }
+
+    /// True when Draw & Hold has locked a single two-point straight line.
+    #[must_use]
+    pub fn is_locked_single_straight_line(&self) -> bool {
+        self.recognized_shape.is_none()
+            && self.straightened_points.is_none()
+            && self.straight_line_locked
+    }
 }
 
 /// In-progress eraser drag.
@@ -182,6 +199,7 @@ pub struct Session {
     pub eraser_highlighter_only: bool,
     pub highlighter_mode: HighlighterMode,
     pub straight_line_hold: bool,
+    pub straight_line_angle_snap: bool,
     pub zoom: f32,
     pub live_stroke: Option<LiveStroke>,
     pub live_eraser: Option<LiveEraser>,
@@ -225,6 +243,7 @@ impl Session {
             eraser_highlighter_only: false,
             highlighter_mode: HighlighterMode::Freehand,
             straight_line_hold: false,
+            straight_line_angle_snap: false,
             zoom: 1.0,
             live_stroke: None,
             live_eraser: None,
@@ -377,6 +396,21 @@ impl Session {
             || (kind == PenKind::Highlighter && self.highlighter_mode == HighlighterMode::Straight)
     }
 
+    /// Enables or disables 45-degree angle snapping on straight-line live previews.
+    pub fn set_straight_line_angle_snap(&mut self, snap: bool) {
+        if self.straight_line_angle_snap == snap {
+            return;
+        }
+        self.straight_line_angle_snap = snap;
+        if let Some(live) = self.live_stroke.as_mut()
+            && live.straightened_points.is_none()
+            && live.recognized_shape.is_none()
+            && (live.straight_line || live.straight_line_locked)
+        {
+            live.preview_dirty = true;
+        }
+    }
+
     pub fn begin_live_stroke(&mut self, sample: StrokeSample) {
         self.cancel_live_stroke();
         self.cancel_live_eraser();
@@ -470,8 +504,11 @@ impl Session {
             return;
         }
         if live.straight_line
-            && let Some(endpoints) =
-                build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
+            && let Some(endpoints) = build_straight_line_endpoints(
+                &live.raw_points,
+                live.locked_line_dynamics,
+                self.straight_line_angle_snap,
+            )
         {
             live.frozen_stabilized_count = 0;
             live.frozen_preview.clear();
@@ -488,6 +525,7 @@ impl Session {
         let straight = self.live_stroke.as_ref().is_some_and(|live| {
             live.straight_line_locked || self.is_straight_line_active(live.pen.kind)
         });
+        let snap_angle = self.straight_line_angle_snap;
         let Some(live) = self.live_stroke.as_mut() else {
             return;
         };
@@ -502,8 +540,11 @@ impl Session {
         if straight {
             live.scribble_erase_plan = None;
             if refresh_now
-                && let Some(endpoints) =
-                    build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
+                && let Some(endpoints) = build_straight_line_endpoints(
+                    &live.raw_points,
+                    live.locked_line_dynamics,
+                    snap_angle,
+                )
             {
                 live.frozen_stabilized_count = 0;
                 live.frozen_preview.clear();
@@ -537,26 +578,17 @@ impl Session {
         if live.straight_line || live.straight_line_locked || live.recognized_shape.is_some() {
             return false;
         }
-        let mut pts = live.stabilized_points.clone();
-        let mut stab = live.stabilizer.clone();
-        stab.finish(&mut pts);
-        let caught_up = if pts.len() >= 6 {
-            finalize_smoothed_samples(&pts, &live.pen.smoothing)
-        } else {
-            live.raw_points.clone()
-        };
-        let width_samples = if caught_up.len() >= 6 {
-            &caught_up
-        } else {
-            &live.raw_points
-        };
+        let (shape_color, shape_width) = recognized_shape_style(live);
         let geom_samples = if live.raw_points.len() >= 6 {
             &live.raw_points
         } else {
-            width_samples
+            &live.stabilized_points
         };
-        let shape_color = effective_recognized_shape_color(&live.pen);
-        let shape_width = effective_recognized_shape_width(&live.pen, width_samples);
+        let geom_samples = if geom_samples.len() >= 6 {
+            geom_samples
+        } else {
+            &live.raw_points
+        };
         if let Some(shape) = recognize_drawn_shape(geom_samples, shape_color, shape_width, false) {
             live.recognized_shape = Some(shape);
             live.scribble_erase_plan = None;
@@ -566,10 +598,11 @@ impl Session {
         }
     }
 
-    /// Converts the current live stroke to a straight line or a simplified straight-segment
-    /// polyline, preserving every significant intermediate corner until release.
+    /// Converts the current live stroke to a straight line, an open multi-corner [`GeometricShape`],
+    /// or a closed irregular straight-segment polyline until release.
     pub fn lock_live_stroke_straight(&mut self) -> bool {
         self.refresh_live_scribble_plan();
+        let snap_angle = self.straight_line_angle_snap;
         let is_straight_mode = self
             .live_stroke
             .as_ref()
@@ -587,12 +620,31 @@ impl Session {
         {
             return false;
         }
-        let Some(mut vertices) = straighten_drawn_polyline(&live.raw_points) else {
+        let Some((mut vertices, is_closed)) =
+            straighten_drawn_polyline_with_closure(&live.raw_points)
+        else {
             return false;
         };
+        if !is_closed && vertices.len() >= 3 {
+            let corners: Vec<Point> = vertices.iter().map(|s| s.point()).collect();
+            let (shape_color, shape_width) = recognized_shape_style(live);
+            if let Some(open_shape) = build_open_polygon_shape(&corners, shape_color, shape_width) {
+                live.recognized_shape = Some(open_shape);
+                live.scribble_erase_plan = None;
+                live.straight_line = false;
+                live.straight_line_locked = false;
+                live.straightened_points = None;
+                live.frozen_stabilized_count = 0;
+                live.frozen_preview.clear();
+                live.preview_generation = live.preview_generation.wrapping_add(1);
+                live.preview_dirty = false;
+                return true;
+            }
+        }
         let dynamics = extract_straight_line_dynamics(&live.raw_points);
         let preview = if vertices.len() == 2 {
-            let Some(endpoints) = build_straight_line_endpoints(&live.raw_points, Some(dynamics))
+            let Some(endpoints) =
+                build_straight_line_endpoints(&live.raw_points, Some(dynamics), snap_angle)
             else {
                 return false;
             };
@@ -782,8 +834,11 @@ impl Session {
         let densified = if let Some(vertices) = live.straightened_points.as_ref() {
             densify_linear(vertices, 4.0)
         } else if straight
-            && let Some(endpoints) =
-                build_straight_line_endpoints(&live.raw_points, live.locked_line_dynamics)
+            && let Some(endpoints) = build_straight_line_endpoints(
+                &live.raw_points,
+                live.locked_line_dynamics,
+                self.straight_line_angle_snap,
+            )
         {
             resample_centripetal_catmull_rom(&endpoints, 0.0, 4.0)
         } else {
@@ -794,6 +849,7 @@ impl Session {
             finalize_smoothed_samples(&live.stabilized_points, &live.pen.smoothing)
         };
         let smoothed = simplify_committed_spine(&densified, &live.pen);
+        self.straight_line_angle_snap = false;
 
         self.commit_stroke(live.pen, live.raw_points, smoothed)
             .map(FinishedLiveDraw::Stroke)
@@ -801,6 +857,7 @@ impl Session {
 
     pub fn cancel_live_stroke(&mut self) {
         self.live_stroke = None;
+        self.straight_line_angle_snap = false;
     }
 
     pub fn commit_stroke(
@@ -841,7 +898,8 @@ impl Session {
         raw_points: Vec<StrokeSample>,
     ) -> Option<StrokeId> {
         let densified = if self.is_straight_line_active(pen.kind)
-            && let Some(endpoints) = build_straight_line_endpoints(&raw_points, None)
+            && let Some(endpoints) =
+                build_straight_line_endpoints(&raw_points, None, self.straight_line_angle_snap)
         {
             resample_centripetal_catmull_rom(&endpoints, 0.0, 4.0)
         } else {
@@ -1229,9 +1287,34 @@ fn extract_straight_line_dynamics(raw_points: &[StrokeSample]) -> StraightLineDy
     }
 }
 
+/// Snaps `end` around `start` to exact 45-degree increments (horizontal, diagonal, vertical).
+fn snap_straight_line_endpoint(start: Point, end: Point) -> Point {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let len = dx.hypot(dy);
+    if !len.is_finite() || len <= f64::EPSILON {
+        return end;
+    }
+    let step = std::f64::consts::FRAC_PI_4;
+    let diag = len * std::f64::consts::FRAC_1_SQRT_2;
+    let snapped_idx = (dy.atan2(dx) / step).round() as i32;
+    let (nx, ny) = match snapped_idx.rem_euclid(8) {
+        0 => (len, 0.0),
+        1 => (diag, diag),
+        2 => (0.0, len),
+        3 => (-diag, diag),
+        4 => (-len, 0.0),
+        5 => (-diag, -diag),
+        6 => (0.0, -len),
+        _ => (diag, -diag),
+    };
+    Point::new(start.x + nx, start.y + ny)
+}
+
 fn build_straight_line_endpoints(
     raw_points: &[StrokeSample],
     locked: Option<StraightLineDynamics>,
+    snap_angle: bool,
 ) -> Option<[StrokeSample; 2]> {
     if raw_points.len() < 2 {
         return None;
@@ -1241,6 +1324,11 @@ fn build_straight_line_endpoints(
     let dyn_vals = locked.unwrap_or_else(|| extract_straight_line_dynamics(raw_points));
     let mut start = first;
     let mut end = last;
+    if snap_angle {
+        let snapped = snap_straight_line_endpoint(start.point(), end.point());
+        end.x = snapped.x;
+        end.y = snapped.y;
+    }
     start.pressure = dyn_vals.pressure;
     end.pressure = dyn_vals.pressure;
     start.tilt_x = dyn_vals.tilt_x;
@@ -1256,6 +1344,26 @@ fn build_straight_line_endpoints(
         end.time_ms = last.time_ms.max(first.time_ms);
     }
     Some([start.sanitized(), end.sanitized()])
+}
+
+pub(crate) fn recognized_shape_style(live: &LiveStroke) -> (Color, f32) {
+    let mut pts = live.stabilized_points.clone();
+    let mut stab = live.stabilizer.clone();
+    stab.finish(&mut pts);
+    let caught_up = if pts.len() >= 6 {
+        finalize_smoothed_samples(&pts, &live.pen.smoothing)
+    } else {
+        live.raw_points.clone()
+    };
+    let width_samples = if caught_up.len() >= 6 {
+        &caught_up
+    } else {
+        &live.raw_points
+    };
+    (
+        effective_recognized_shape_color(&live.pen),
+        effective_recognized_shape_width(&live.pen, width_samples),
+    )
 }
 
 pub(crate) fn effective_recognized_shape_width(pen: &PenSettings, samples: &[StrokeSample]) -> f32 {
@@ -4720,7 +4828,7 @@ mod tests {
     }
 
     #[test]
-    fn draw_and_hold_irregular_polyline_preserves_corners_and_commits_stroke() {
+    fn draw_and_hold_open_polyline_commits_adjustable_open_polygon_with_default_curve() {
         let mut s = Session::default();
         let vertices = [
             (100.0, 100.0),
@@ -4748,28 +4856,43 @@ mod tests {
         }
 
         assert!(s.lock_live_stroke_straight());
-        assert_eq!(
+        assert!(
             s.live_stroke
                 .as_ref()
-                .and_then(|live| live.straightened_points.as_ref())
-                .map(Vec::len),
-            Some(vertices.len())
+                .and_then(|live| live.recognized_shape.as_ref())
+                .is_some_and(|shape| {
+                    shape.kind == papercraft_doc::ShapeKind::Polygon
+                        && shape.open
+                        && !shape.is_closed()
+                        && (shape.curve - GeometricShape::DEFAULT_SOFT_CORNER_CURVE).abs() < 1e-6
+                        && shape.points.len() == vertices.len()
+                })
         );
         assert!(matches!(
             s.finish_live_stroke_with_shape(),
-            Some(FinishedLiveDraw::Stroke(_))
+            Some(FinishedLiveDraw::Shape { .. })
         ));
-        assert!(s.doc.shapes.is_empty());
-        assert_eq!(s.doc.strokes.len(), 1);
-        let committed = &s.doc.strokes[0].smoothed_points;
-        for &(x, y) in &vertices {
-            assert!(
-                committed
-                    .iter()
-                    .any(|sample| (sample.x - x).abs() < 0.11 && (sample.y - y).abs() < 0.11),
-                "missing straightened corner at ({x}, {y})"
-            );
+        assert!(s.doc.strokes.is_empty());
+        assert_eq!(s.doc.shapes.len(), 1);
+        let shape = &s.doc.shapes[0];
+        assert!(shape.open);
+        assert!(!shape.is_closed());
+        assert_eq!(shape.curve, GeometricShape::DEFAULT_SOFT_CORNER_CURVE);
+        for (pt, &(x, y)) in shape.points.iter().zip(vertices.iter()) {
+            assert!((pt.x - x).abs() < 0.11 && (pt.y - y).abs() < 0.11);
         }
+
+        // Open shape keeps its open endpoints while allowing corner curve and angle adjustment.
+        s.execute(
+            "shape.update",
+            &serde_json::json!({ "index": 0, "curve": 0.0, "angle_degrees": 15.0 }),
+        )
+        .unwrap();
+        assert!(s.doc.shapes[0].open);
+        assert!(!s.doc.shapes[0].is_closed());
+        assert_eq!(s.doc.shapes[0].curve, 0.0);
+        assert_eq!(s.doc.shapes[0].angle_degrees, 15.0);
+        assert_eq!(s.doc.shapes[0].path_segments()[0].0.len(), vertices.len());
     }
 
     #[test]
@@ -5002,5 +5125,93 @@ mod tests {
             Some(FinishedLiveDraw::Stroke(_))
         ));
         assert_eq!(s.doc.strokes.len(), 2);
+    }
+
+    #[test]
+    fn straight_line_angle_snap_and_lock_proportions_command_behave_cleanly() {
+        let mut s = Session::default();
+        s.begin_live_stroke(StrokeSample::from_xy_pressure(100.0, 200.0, 0.7));
+        s.update_live_stroke(StrokeSample::from_xy_pressure(240.0, 224.0, 0.7));
+        assert!(s.lock_live_stroke_straight());
+
+        // Enabling angle snap mid-hold marks preview dirty and snaps ~10 deg line to exact horizontal.
+        s.set_straight_line_angle_snap(true);
+        s.refresh_live_stroke_preview();
+        let h = s
+            .live_stroke
+            .as_ref()
+            .unwrap()
+            .smoothed_preview
+            .last()
+            .unwrap()
+            .point();
+        assert!((h.y - 200.0).abs() < 1e-6);
+
+        // Moving to ~45 deg and ~90 deg tracks cleanly, and toggling off restores raw angle.
+        s.update_live_stroke(StrokeSample::from_xy_pressure(210.0, 300.0, 0.7));
+        let d = s
+            .live_stroke
+            .as_ref()
+            .unwrap()
+            .smoothed_preview
+            .last()
+            .unwrap()
+            .point();
+        assert!(((d.x - 100.0) - (d.y - 200.0)).abs() < 1e-5);
+
+        s.update_live_stroke(StrokeSample::from_xy_pressure(112.0, 340.0, 0.7));
+        let v = s
+            .live_stroke
+            .as_ref()
+            .unwrap()
+            .smoothed_preview
+            .last()
+            .unwrap()
+            .point();
+        assert!((v.x - 100.0).abs() < 1e-6);
+
+        s.set_straight_line_angle_snap(false);
+        s.refresh_live_stroke_preview();
+        let raw_v = s
+            .live_stroke
+            .as_ref()
+            .unwrap()
+            .smoothed_preview
+            .last()
+            .unwrap()
+            .point();
+        assert!((raw_v.x - 112.0).abs() < 1e-5);
+
+        // Committing while angle snap is re-enabled writes aligned endpoints.
+        s.set_straight_line_angle_snap(true);
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Stroke(_))
+        ));
+        let committed = &s.doc.strokes[0].smoothed_points;
+        assert!(committed.iter().all(|pt| (pt.x - 100.0).abs() < 1e-3));
+
+        // selection.setLockProportions command validates, updates, and resets cleanly.
+        assert!(!s.prefs.lock_proportions_on_resize);
+        assert!(
+            s.execute("selection.setLockProportions", &serde_json::json!({}))
+                .is_err()
+        );
+        let on = s
+            .execute(
+                "selection.setLockProportions",
+                &serde_json::json!({ "locked": true }),
+            )
+            .unwrap();
+        assert_eq!(on["lock_proportions_on_resize"], true);
+        assert!(s.prefs.lock_proportions_on_resize);
+        let rst = s
+            .execute(
+                "selection.setLockProportions",
+                &serde_json::json!({ "reset": true }),
+            )
+            .unwrap();
+        assert_eq!(rst["lock_proportions_on_resize"], false);
+        assert!(!s.prefs.lock_proportions_on_resize);
     }
 }

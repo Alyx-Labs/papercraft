@@ -9,6 +9,13 @@ import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Display
@@ -27,6 +34,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.androidgamesdk.GameActivity
 import com.google.androidgamesdk.gametextinput.State
 import java.io.ByteArrayOutputStream
+import java.io.FileOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -358,6 +366,52 @@ class MainActivity : GameActivity() {
                 if (rustBridgeReady) {
                     safeNativeCall {
                         nativeOnFileResult(false, "Error: Failed to start export (${t.message ?: "unknown"})")
+                    }
+                }
+            }
+        }
+    }
+
+    fun printPdfBytes(
+        jobName: String,
+        pdfBytes: ByteArray,
+        pageCount: Int,
+        defaultLandscape: Boolean,
+    ) {
+        val safeName = jobName.ifBlank { "PaperCraft Notebook" }
+        val safePages = pageCount.coerceAtLeast(1)
+        runOnUiThread {
+            try {
+                val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                if (printManager == null) {
+                    if (rustBridgeReady) {
+                        safeNativeCall {
+                            nativeOnFileResult(false, "Error: Android Print Service is unavailable on this device.")
+                        }
+                    }
+                    return@runOnUiThread
+                }
+                val attrs = PrintAttributes.Builder()
+                    .setMediaSize(
+                        if (defaultLandscape) {
+                            PrintAttributes.MediaSize.UNKNOWN_LANDSCAPE
+                        } else {
+                            PrintAttributes.MediaSize.UNKNOWN_PORTRAIT
+                        },
+                    )
+                    .build()
+                printManager.print(
+                    safeName,
+                    PdfBytesPrintDocumentAdapter(safeName, pdfBytes, safePages),
+                    attrs,
+                )
+            } catch (t: Throwable) {
+                if (rustBridgeReady) {
+                    safeNativeCall {
+                        nativeOnFileResult(
+                            false,
+                            "Error: Failed to start print (${t.message ?: "unknown"})",
+                        )
                     }
                 }
             }
@@ -923,6 +977,61 @@ class MainActivity : GameActivity() {
             }
         }
         safeNativeCall { nativeOnStylusDevicesChanged(lines.toString()) }
+    }
+
+    private class PdfBytesPrintDocumentAdapter(
+        private val docName: String,
+        private val pdfBytes: ByteArray,
+        private val pageCount: Int,
+    ) : PrintDocumentAdapter() {
+        override fun onLayout(
+            oldAttributes: PrintAttributes?,
+            newAttributes: PrintAttributes,
+            cancellationSignal: CancellationSignal?,
+            callback: LayoutResultCallback,
+            extras: Bundle?,
+        ) {
+            if (cancellationSignal?.isCanceled == true) {
+                callback.onLayoutCancelled()
+                return
+            }
+            val info = PrintDocumentInfo.Builder("$docName.pdf")
+                .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                .setPageCount(pageCount)
+                .build()
+            callback.onLayoutFinished(info, true)
+        }
+
+        override fun onWrite(
+            pages: Array<out PageRange>,
+            destination: ParcelFileDescriptor,
+            cancellationSignal: CancellationSignal?,
+            callback: WriteResultCallback,
+        ) {
+            if (cancellationSignal?.isCanceled == true) {
+                callback.onWriteCancelled()
+                return
+            }
+            try {
+                FileOutputStream(destination.fileDescriptor).use { out ->
+                    var offset = 0
+                    val chunkSize = 16 * 1024
+                    while (offset < pdfBytes.size) {
+                        if (cancellationSignal?.isCanceled == true) {
+                            callback.onWriteCancelled()
+                            return
+                        }
+                        val len = min(chunkSize, pdfBytes.size - offset)
+                        out.write(pdfBytes, offset, len)
+                        offset += len
+                    }
+                    out.flush()
+                }
+                callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+            } catch (t: Throwable) {
+                callback.onWriteFailed(t.message ?: "Failed writing print PDF stream")
+            }
+        }
     }
 
     private inline fun safeNativeCall(block: () -> Unit) {

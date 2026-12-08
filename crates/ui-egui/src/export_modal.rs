@@ -95,7 +95,7 @@ pub(crate) fn open_for_pages(app: &mut PaperCraftApp, pages: Vec<usize>) {
     };
 }
 
-fn sanitize_export_pages(raw: &[usize], page_count: usize) -> Vec<usize> {
+pub(crate) fn sanitize_export_pages(raw: &[usize], page_count: usize) -> Vec<usize> {
     let mut out = Vec::with_capacity(raw.len().min(page_count));
     for &idx in raw {
         if idx < page_count && !out.contains(&idx) {
@@ -940,7 +940,7 @@ fn format_scope_label(
     }
 }
 
-fn draw_scope_pill(
+pub(crate) fn draw_scope_pill(
     ui: &mut egui::Ui,
     label: &str,
     selected: bool,
@@ -1058,7 +1058,7 @@ fn draw_page_scope_pills(
         });
 }
 
-fn draw_options_divider(ui: &mut egui::Ui, t: &Tokens) {
+pub(crate) fn draw_options_divider(ui: &mut egui::Ui, t: &Tokens) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
     ui.painter()
@@ -1590,7 +1590,7 @@ fn draw_archive_format_grid(
     }
 }
 
-fn draw_feedback_banner(ui: &mut egui::Ui, is_error: bool, message: &str, t: &Tokens) {
+pub(crate) fn draw_feedback_banner(ui: &mut egui::Ui, is_error: bool, message: &str, t: &Tokens) {
     let (fill, border, fg, icon) = if is_error {
         (t.danger_bg, t.danger_border, t.danger_fg, Icon::AlertCircle)
     } else {

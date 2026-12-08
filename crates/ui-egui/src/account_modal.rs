@@ -4235,6 +4235,49 @@ fn draw_truncated_block_title(ui: &mut egui::Ui, title: &str, max_w: f32, t: &To
     });
 }
 
+fn ensure_light_card_contrast(candidate: Color32, fallback: Color32, t: &Tokens) -> Color32 {
+    let has_contrast = |bg: Color32| {
+        crate::theme::wcag_contrast(t.text, bg) >= 7.0
+            && crate::theme::wcag_contrast(t.text_muted, bg) >= 4.5
+            && crate::theme::wcag_contrast(t.accent, bg) >= 4.5
+    };
+    if has_contrast(candidate) {
+        return candidate;
+    }
+    for pct in [0.66, 0.33] {
+        let step = crate::motion::lerp_color(fallback, candidate, pct);
+        if has_contrast(step) {
+            return step;
+        }
+    }
+    fallback
+}
+
+/// Returns `(fill, border)` for account cards using a subtle, slightly darker
+/// translucent-looking tint of the active theme's primary color.
+pub(crate) fn account_card_surface(active: bool, t: &Tokens) -> (Color32, Color32) {
+    let fill = if t.is_dark {
+        if active {
+            crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.85)
+        } else {
+            crate::motion::lerp_color(t.canvas_bg, t.accent_soft, 0.48)
+        }
+    } else if active {
+        let candidate = crate::motion::lerp_color(t.accent_soft, t.accent, 0.06);
+        ensure_light_card_contrast(candidate, t.accent_soft, t)
+    } else {
+        let soft_base = crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.88);
+        let candidate = crate::motion::lerp_color(soft_base, t.accent, 0.03);
+        ensure_light_card_contrast(candidate, soft_base, t)
+    };
+    let border = if active {
+        t.accent.gamma_multiply(if t.is_dark { 0.55 } else { 0.65 })
+    } else {
+        t.accent.gamma_multiply(if t.is_dark { 0.28 } else { 0.32 })
+    };
+    (fill, border)
+}
+
 fn draw_account_block_frame(
     ui: &mut egui::Ui,
     id_salt: impl egui::AsIdSalt,
@@ -4244,26 +4287,22 @@ fn draw_account_block_frame(
     body: impl FnOnce(&mut egui::Ui),
 ) {
     let block_id = ui.make_persistent_id(id_salt);
+    let (active_fill, _) = account_card_surface(true, t);
+    let (inactive_fill, inactive_border) = account_card_surface(false, t);
     let base_fill = if danger {
         t.danger_bg
     } else if active {
-        t.accent_soft
+        active_fill
     } else {
-        t.toolbar_bg
+        inactive_fill
     };
-    let hover_fill = if danger {
-        t.danger_bg
-    } else if active {
-        t.accent_soft
-    } else {
-        t.field_bg
-    };
+    let hover_fill = if danger { t.danger_bg } else { active_fill };
     let base_stroke = if danger {
         t.danger_border
     } else if active {
         t.accent
     } else {
-        t.border
+        inactive_border
     };
     let hover_stroke = if danger { t.danger_border } else { t.accent };
 
@@ -9314,5 +9353,127 @@ mod tests {
             unreachable_text.contains("Unreachable"),
             "{unreachable_text}"
         );
+    }
+
+    #[test]
+    fn account_card_surface_uses_subtle_theme_primary_tint_with_contrast_in_light_dark_and_infinite()
+     {
+        use papercraft_doc::{InfiniteThemeConfig, UiTheme};
+
+        for theme in [UiTheme::Light, UiTheme::Dark] {
+            let t = crate::theme::Tokens::for_theme(theme);
+            let (active_fill, active_border) = super::account_card_surface(true, &t);
+            let (inactive_fill, inactive_border) = super::account_card_surface(false, &t);
+
+            assert_ne!(active_fill, t.panel_bg);
+            assert_ne!(inactive_fill, t.panel_bg);
+            assert_ne!(inactive_fill, t.toolbar_bg);
+            assert_ne!(active_fill, inactive_fill);
+            assert!(
+                inactive_fill.b() > inactive_fill.r() && active_fill.b() > active_fill.r(),
+                "{theme:?} account cards must inherit primary blue hue instead of neutral gray/black/white: inactive={inactive_fill:?}, active={active_fill:?}"
+            );
+            assert!(
+                inactive_border.a() < 255 && active_border.a() < 255,
+                "account card borders should remain softly translucent"
+            );
+            if !t.is_dark {
+                assert!(
+                    u16::from(inactive_fill.r())
+                        + u16::from(inactive_fill.g())
+                        + u16::from(inactive_fill.b())
+                        < u16::from(t.toolbar_bg.r())
+                            + u16::from(t.toolbar_bg.g())
+                            + u16::from(t.toolbar_bg.b()),
+                    "light inactive account card should be slightly darker than neutral toolbar_bg"
+                );
+                assert!(
+                    u16::from(active_fill.r())
+                        + u16::from(active_fill.g())
+                        + u16::from(active_fill.b())
+                        < u16::from(inactive_fill.r())
+                            + u16::from(inactive_fill.g())
+                            + u16::from(inactive_fill.b()),
+                    "light active account card should sit one subtle step deeper than inactive card"
+                );
+            }
+
+            for hue_step in 0..=24 {
+                let hue = hue_step as f32 * 15.0;
+                for sat in [0.0_f32, 50.0, 100.0, 150.0, 200.0, 250.0] {
+                    let cfg = InfiniteThemeConfig {
+                        enabled: true,
+                        hue_degrees: hue,
+                        saturation_percent: sat,
+                    };
+                    let it = crate::theme::Tokens::for_theme_with_infinite(theme, cfg);
+                    for active in [false, true] {
+                        let (fill, _) = super::account_card_surface(active, &it);
+                        assert!(
+                            crate::theme::wcag_contrast(it.text, fill) >= 7.0,
+                            "{theme:?} hue={hue} sat={sat} active={active}: text contrast too low"
+                        );
+                        assert!(
+                            crate::theme::wcag_contrast(it.text_muted, fill) >= 4.45,
+                            "{theme:?} hue={hue} sat={sat} active={active}: muted text contrast too low"
+                        );
+                        assert!(
+                            crate::theme::wcag_contrast(it.accent, fill) >= 4.45,
+                            "{theme:?} hue={hue} sat={sat} active={active}: accent contrast too low"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn profile_drawer_renders_tinted_active_and_inactive_account_cards_in_light_and_dark() {
+        fn has_rect_fill(shapes: &[ClippedShape], target: egui::Color32) -> bool {
+            fn visit(shape: &Shape, target: egui::Color32) -> bool {
+                match shape {
+                    Shape::Rect(r) => r.fill == target,
+                    Shape::Vec(items) => items.iter().any(|item| visit(item, target)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|c| visit(&c.shape, target))
+        }
+
+        let ctx = egui::Context::default();
+        let mut session = papercraft_engine::Session::open_web_cache(None);
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &serde_json::json!({ "nickname": "test" }),
+            )
+            .unwrap();
+        let _ = session
+            .execute(
+                "profile.create",
+                &serde_json::json!({ "nickname": "alyx", "switch_now": false }),
+            )
+            .unwrap();
+        let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
+        app.view.active_modal = None;
+        crate::open_profile_drawer(&mut app);
+
+        for (step_offset, theme_name) in [(0.0, "Dark"), (1.0, "Light")] {
+            let _ = app
+                .session
+                .execute("theme.set", &serde_json::json!({ "theme": theme_name }));
+            let t = crate::theme::Tokens::for_theme(app.session.prefs.theme);
+            let (expected_active, _) = super::account_card_surface(true, &t);
+            let (expected_inactive, _) = super::account_card_surface(false, &t);
+            let (_, shapes) = render_profile_frames(&ctx, &mut app, step_offset, 10);
+            assert!(
+                has_rect_fill(&shapes, expected_active),
+                "{theme_name} drawer should paint active account card fill {expected_active:?}"
+            );
+            assert!(
+                has_rect_fill(&shapes, expected_inactive),
+                "{theme_name} drawer should paint inactive account card fill {expected_inactive:?}"
+            );
+        }
     }
 }

@@ -555,6 +555,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Enable or disable automatic snapping to the paper grid and smart alignment guides",
     },
     CommandSpec {
+        id: "selection.setLockProportions",
+        label: "Set Resize Proportion Lock",
+        description: "Enable or disable maintaining aspect ratio when dragging selection corner resize handles",
+    },
+    CommandSpec {
         id: "updates.setAutoCheck",
         label: "Toggle Automatic Update Checks",
         description: "Enable or disable checking for official PaperCraft releases automatically on startup",
@@ -735,6 +740,8 @@ struct InsertShapeParams {
     line_style: Option<ShapeLineStyle>,
     #[serde(default)]
     points: Option<Vec<Point>>,
+    #[serde(default)]
+    open: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -751,6 +758,8 @@ struct UpdateShapeParams {
     clear_fill: Option<bool>,
     #[serde(default)]
     line_style: Option<ShapeLineStyle>,
+    #[serde(default)]
+    open: Option<bool>,
     #[serde(default)]
     record_history: Option<bool>,
 }
@@ -1383,6 +1392,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "selection.group" => cmd_group_selection(session, id, params),
         "selection.ungroup" => cmd_ungroup_selection(session, id, params),
         "selection.delete" => cmd_delete_selection(session, id, params),
+        "selection.setLockProportions" => cmd_selection_set_lock_proportions(session, id, params),
         "stroke.erase" => cmd_stroke_erase(session, id, params),
         "stroke.recognizeShape" => cmd_stroke_recognize_shape(session, id, params),
         "stroke.scribbleErase" => cmd_stroke_scribble_erase(session, id, params),
@@ -1518,6 +1528,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "pen.setDrawAndHold"
                 || id == "pen.setScribbleToErase"
                 || id == "canvas.setSnapSettings"
+                || id == "selection.setLockProportions"
                 || id == "updates.setAutoCheck"
                 || id == "updates.setDesktopShortcut"
                 || id.starts_with("library.")
@@ -1537,6 +1548,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "pen.setDrawAndHold"
                     | "pen.setScribbleToErase"
                     | "canvas.setSnapSettings"
+                    | "selection.setLockProportions"
                     | "updates.setAutoCheck"
                     | "updates.setDesktopShortcut"
                     | "library.setViewPrefs"
@@ -1893,6 +1905,7 @@ fn cmd_shape_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         fill_color: p.fill_color,
         line_style: p.line_style.unwrap_or_default(),
         points,
+        open: p.open.unwrap_or(false),
         z_order: 0,
         group_id: 0,
     }
@@ -1956,6 +1969,9 @@ fn cmd_shape_update(session: &mut Session, id: &str, params: &Value) -> Result<V
     }
     if let Some(line_style) = p.line_style {
         shape.line_style = line_style;
+    }
+    if let Some(open) = p.open {
+        shape.open = open;
     }
     shape = shape.sanitized();
 
@@ -6964,6 +6980,38 @@ fn cmd_canvas_set_snap_settings(
     Ok(json!({
         "snap_to_grid": session.prefs.snap_to_grid,
         "snap_to_alignment_guides": session.prefs.snap_to_alignment_guides,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetLockProportionsParams {
+    locked: Option<bool>,
+    #[serde(default)]
+    reset: bool,
+}
+
+fn cmd_selection_set_lock_proportions(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetLockProportionsParams = parse_params(id, params)?;
+    if !p.reset && p.locked.is_none() {
+        return Err(invalid(
+            id,
+            "requires at least one of `locked` or `reset: true`",
+        ));
+    }
+    if p.reset {
+        session.prefs.lock_proportions_on_resize = false;
+    }
+    if let Some(locked) = p.locked {
+        session.prefs.lock_proportions_on_resize = locked;
+    }
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "lock_proportions_on_resize": session.prefs.lock_proportions_on_resize,
     }))
 }
 

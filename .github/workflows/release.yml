@@ -5,6 +5,17 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Git tag to build and publish (e.g. v0.10.0)
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: Git tag to build and publish (e.g. v0.10.0)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,8 +24,56 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  resolve:
+    name: Resolve Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Validate release tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GITHUB_REF_VALUE: ${{ github.ref }}
+          GITHUB_REF_NAME_VALUE: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG}" ]; then
+            tag="${INPUT_TAG}"
+          elif [[ "${GITHUB_REF_VALUE}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME_VALUE}"
+          else
+            echo "Provide a valid tag input (vX.Y.Z) or trigger by pushing a v* tag." >&2
+            exit 1
+          fi
+
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: ${tag}" >&2
+            exit 1
+          fi
+
+          if ! git fetch --depth=1 origin "+refs/tags/${tag}:refs/tags/${tag}" >/dev/null 2>&1; then
+            echo "Tag ${tag} does not exist on origin. Push the tag or run Cut Verified Release first." >&2
+            exit 1
+          fi
+
+          if [[ "${tag}" == *-* ]]; then
+            is_pre="true"
+          else
+            is_pre="false"
+          fi
+
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${is_pre}" >> "$GITHUB_OUTPUT"
+
   desktop:
     name: Build Desktop (${{ matrix.target }})
+    needs: [resolve]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -36,6 +95,8 @@ jobs:
             server_tar_artifact: papercraft-server-macos-arm64.tar.gz
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -131,9 +192,11 @@ jobs:
       - name: Package artifacts (macOS .dmg)
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          RAW_VER="${GITHUB_REF_NAME#v}"
+          RAW_VER="${RELEASE_TAG#v}"
           CORE_VER="${RAW_VER%%-*}"
           if [[ "${CORE_VER}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             APP_VER="${CORE_VER}"
@@ -249,9 +312,12 @@ jobs:
 
   web:
     name: Build WebAssembly Bundle
+    needs: [resolve]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -277,9 +343,12 @@ jobs:
 
   android:
     name: Build Android Release
+    needs: [resolve]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -315,10 +384,11 @@ jobs:
         id: android_meta
         shell: bash
         env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
           ANDROID_ABIS: ${{ vars.ANDROID_ABIS || 'arm64-v8a' }}
         run: |
           set -euo pipefail
-          raw_ref="${GITHUB_REF_NAME}"
+          raw_ref="${RELEASE_TAG}"
           if [[ "${raw_ref}" == v* || "${raw_ref}" == V* ]]; then
             python3 -B .github/scripts/android_release.py version-info --tag "${raw_ref}" --format github-output
           else
@@ -513,8 +583,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [desktop, web, android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [resolve, desktop, web, android]
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -522,7 +591,68 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
           fetch-depth: 0
+          fetch-tags: true
+      - name: Inspect release tag signature
+        id: tag_sig
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          obj_type="$(git cat-file -t "refs/tags/${RELEASE_TAG}")"
+          already_signed="false"
+          if [ "${obj_type}" = "tag" ]; then
+            tag_body="$(git cat-file -p "refs/tags/${RELEASE_TAG}")"
+            if echo "${tag_body}" | grep -qE '^-----BEGIN (SSH|PGP) SIGNATURE-----$'; then
+              already_signed="true"
+            fi
+          fi
+          echo "obj_type=${obj_type}" >> "$GITHUB_OUTPUT"
+          echo "already_signed=${already_signed}" >> "$GITHUB_OUTPUT"
+      - name: Setup optional CI Git signing
+        id: git_signing
+        if: steps.tag_sig.outputs.already_signed != 'true' && vars.AUTO_SIGN_UNSIGNED_RELEASE_TAGS != 'false'
+        uses: ./.github/actions/setup-git-signing
+        with:
+          ssh-signing-key: ${{ secrets.SSH_SIGNING_KEY }}
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          git-user-name: ${{ vars.SIGNING_GIT_NAME }}
+          git-user-email: ${{ vars.SIGNING_GIT_EMAIL || secrets.SIGNING_GIT_EMAIL }}
+      - name: Sign unsigned release tag
+        id: sign_tag
+        if: steps.tag_sig.outputs.already_signed != 'true' && steps.git_signing.outputs.configured == 'true' && vars.AUTO_SIGN_UNSIGNED_RELEASE_TAGS != 'false'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          target_sha="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+          git tag -s -f "${RELEASE_TAG}" -m "PaperCraft ${RELEASE_TAG}" "${target_sha}"
+          git verify-tag "${RELEASE_TAG}"
+          git push origin "refs/tags/${RELEASE_TAG}" --force
+          echo "signed_now=true" >> "$GITHUB_OUTPUT"
+      - name: Enforce optional signed tag policy
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          ALREADY_SIGNED: ${{ steps.tag_sig.outputs.already_signed }}
+          SIGNED_NOW: ${{ steps.sign_tag.outputs.signed_now || 'false' }}
+          REQUIRE_SIGNED: ${{ vars.REQUIRE_SIGNED_RELEASE_TAGS || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "${ALREADY_SIGNED}" != "true" ] && [ "${SIGNED_NOW}" != "true" ]; then
+            if [ "${REQUIRE_SIGNED}" = "true" ]; then
+              echo "REQUIRE_SIGNED_RELEASE_TAGS=true, but tag ${RELEASE_TAG} is unsigned and no CI signing key is configured." >&2
+              exit 1
+            fi
+            echo "::notice::Tag ${RELEASE_TAG} is unsigned. Add SSH_SIGNING_KEY (plus SIGNING_GIT_EMAIL) or GPG_PRIVATE_KEY to repository secrets, or push signed tags via 'git tag -s', to show the Verified badge on the tag object itself."
+          fi
+      - name: Clean up CI Git signing
+        if: always()
+        uses: ./.github/actions/cleanup-git-signing
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -552,6 +682,7 @@ jobs:
         shell: python3 {0}
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           import datetime
           import importlib.util
@@ -575,7 +706,7 @@ jobs:
                   digest, fname = parts[0].strip(), parts[1].strip().lstrip("*")
                   sums[fname] = digest
 
-          tag = os.environ["GITHUB_REF_NAME"]
+          tag = os.environ["RELEASE_TAG"]
           version = tag[1:] if tag.startswith(("v", "V")) else tag
           repo = os.environ["GITHUB_REPOSITORY"]
           release_url = f"https://github.com/{repo}/releases/tag/{tag}"
@@ -656,12 +787,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           notes_file="${RUNNER_TEMP}/android-release-notes.txt"
-          gh release view "${GITHUB_REF_NAME}" --json body --jq '.body // ""' > "${notes_file}" || true
+          gh release view "${RELEASE_TAG}" --json body --jq '.body // ""' > "${notes_file}" || true
           python3 -B .github/scripts/android_release.py generate-manifest \
-            --tag "${GITHUB_REF_NAME}" \
+            --tag "${RELEASE_TAG}" \
             --assets-dir release-assets \
             --repo "${GITHUB_REPOSITORY}" \
             --sums-file release-assets/SHA256SUMS.txt \
@@ -673,7 +805,7 @@ jobs:
         shell: python3 {0}
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           import importlib.util
           import os
@@ -712,10 +844,38 @@ jobs:
       - id: publish_release
         uses: softprops/action-gh-release@v2
         with:
-          name: PaperCraft ${{ github.ref_name }}
+          tag_name: ${{ needs.resolve.outputs.tag }}
+          name: PaperCraft ${{ needs.resolve.outputs.tag }}
           files: release-assets/*
           generate_release_notes: ${{ steps.release_notes.outputs.generate }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ needs.resolve.outputs.is_prerelease == 'true' }}
+      - name: Summarize GitHub signature verification status
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_URL: ${{ steps.publish_release.outputs.url }}
+        run: |
+          set -euo pipefail
+          target_sha="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}" 2>/dev/null || true)"
+          commit_ver="unknown"
+          tag_ver="lightweight / unsigned"
+          if [ -n "${target_sha}" ]; then
+            commit_ver="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${target_sha}" --jq '"\(.commit.verification.verified) (\(.commit.verification.reason))"' 2>/dev/null || echo "unknown")"
+          fi
+          ref_type="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.type // ""' 2>/dev/null || true)"
+          ref_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.sha // ""' 2>/dev/null || true)"
+          if [ "${ref_type}" = "tag" ] && [ -n "${ref_sha}" ]; then
+            tag_ver="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${ref_sha}" --jq '"\(.verification.verified) (\(.verification.reason))"' 2>/dev/null || echo "unknown")"
+          fi
+          {
+            echo "### Release Verification Summary (${RELEASE_TAG})"
+            echo ""
+            echo "- **Release:** ${RELEASE_URL:-https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}}"
+            echo "- **Commit (${target_sha:0:7}):** \`${commit_ver}\`"
+            echo "- **Tag object (${ref_type:-unknown}):** \`${tag_ver}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
       - name: Ensure release notes fallback from git history
         shell: bash
         env:
@@ -731,7 +891,7 @@ jobs:
       # GITHUB_TOKEN publications do not emit another release workflow event.
       # Dispatch the announcer explicitly so stable tag-driven releases are covered too.
       - name: Queue Discord release announcement
-        if: github.ref_name != 'v0.9.1' && !contains(github.ref_name, '-')
+        if: needs.resolve.outputs.tag != 'v0.9.1' && needs.resolve.outputs.is_prerelease != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -744,10 +904,11 @@ jobs:
           fi
           gh workflow run discord-release.yml -f "release_id=$RELEASE_ID"
       - name: Queue Android Store publishing (stable tags only)
-        if: ${{ !contains(github.ref_name, '-') && (vars.ENABLE_GOOGLE_PLAY_PUBLISH == 'true' || vars.ENABLE_GALAXY_STORE_PUBLISH == 'true') }}
+        if: ${{ needs.resolve.outputs.is_prerelease != 'true' && (vars.ENABLE_GOOGLE_PLAY_PUBLISH == 'true' || vars.ENABLE_GALAXY_STORE_PUBLISH == 'true') }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
           ENABLE_PLAY: ${{ vars.ENABLE_GOOGLE_PLAY_PUBLISH || 'false' }}
           ENABLE_GALAXY: ${{ vars.ENABLE_GALAXY_STORE_PUBLISH || 'false' }}
         run: |
@@ -759,4 +920,4 @@ jobs:
           else
             target="galaxy-store"
           fi
-          gh workflow run android-store-publish.yml -f "tag=${GITHUB_REF_NAME}" -f "target=${target}"
+          gh workflow run android-store-publish.yml -f "tag=${RELEASE_TAG}" -f "target=${target}"

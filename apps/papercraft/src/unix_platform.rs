@@ -1,13 +1,17 @@
 //! Safe Linux and macOS platform hooks for native file dialogs, clipboard text/image
 //! transfer, external URLs, and connected pen digitizer detection.
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use papercraft_tablet::ClipboardImage;
-use papercraft_ui_egui::{ClipboardImagePayload, FileDialogKind, PickedOpenFile, PlatformHooks};
+use papercraft_ui_egui::{
+    ClipboardImagePayload, FileDialogKind, PickedOpenFile, PlatformHooks, PrintDestinationKind,
+    PrintPdfPayload,
+};
 
 use crate::{cached_dir, is_safe_external_url, remember_parent_dir};
 
@@ -88,11 +92,239 @@ pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
             )
             .map(|outcome| outcome.status_message())
         })),
+        default_printer_name: Some(Arc::new(default_printer_name_unix)),
+        print_destination: PrintDestinationKind::DirectDefaultPrinter,
+        print_pdf: Some(Arc::new(print_pdf_unix)),
         enable_auto_update_check: true,
         ..PlatformHooks::default()
     };
 
     (None, hooks)
+}
+
+fn sanitize_print_job_title(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_was_space = false;
+    for ch in raw.chars() {
+        if out.chars().count() >= 128 {
+            break;
+        }
+        if ch.is_control() || ch.is_whitespace() {
+            if !out.is_empty() && !last_was_space {
+                out.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            out.push(ch);
+            last_was_space = false;
+        }
+    }
+    let mut trimmed = out.trim().to_string();
+    if trimmed.starts_with('-') {
+        trimmed.replace_range(..1, "_");
+    }
+    if trimmed.is_empty() {
+        "PaperCraft Notebook".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn parse_lpstat_default_printer(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("system default destination:") {
+            let offset = trimmed.len().saturating_sub(rest.len());
+            let name = trimmed.get(offset..)?.trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_lp_request_printer(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let idx = lower.find("request id is ")?;
+    let after = trimmed.get(idx + "request id is ".len()..)?.trim();
+    let token = after.split_whitespace().next()?.trim();
+    let (printer, job_id) = token.rsplit_once('-')?;
+    if printer.is_empty() || job_id.is_empty() || !job_id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(printer.to_string())
+}
+
+fn classify_cups_error(stderr: &str) -> String {
+    let trimmed = stderr.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("no default destination") || lower.contains("no destinations added") {
+        "No default printer is configured. Set a default printer in your system settings and try again."
+            .to_string()
+    } else if lower.contains("scheduler is not running") || lower.contains("connection refused") {
+        "The system print service (CUPS) is not running. Start CUPS and try again.".to_string()
+    } else if trimmed.is_empty() {
+        "Print failed with an unknown CUPS error.".to_string()
+    } else {
+        format!("Print failed: {trimmed}")
+    }
+}
+
+fn default_printer_name_unix() -> Option<String> {
+    for var in ["LPDEST", "PRINTER"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let candidates = ["/usr/bin/lpstat", "lpstat"];
+    #[cfg(not(target_os = "macos"))]
+    let candidates = ["lpstat", "/usr/bin/lpstat"];
+
+    for bin in candidates {
+        let Ok(out) = Command::new(bin)
+            .arg("-d")
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some(name) = parse_lpstat_default_printer(&stdout) {
+                return Some(name);
+            }
+        }
+        return None;
+    }
+    None
+}
+
+enum PipeRunOutcome {
+    Ok(String),
+    NotFound,
+    Failed(String),
+}
+
+fn run_print_command_with_pdf(program: &str, args: &[&str], pdf_bytes: &[u8]) -> PipeRunOutcome {
+    let spawned = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(err) if err.kind() == ErrorKind::NotFound => return PipeRunOutcome::NotFound,
+        Err(err) => return PipeRunOutcome::Failed(format!("Failed to launch `{program}`: {err}")),
+    };
+
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(err) = stdin.write_all(pdf_bytes)
+    {
+        let _ = child.wait();
+        return PipeRunOutcome::Failed(format!("Failed sending PDF to `{program}`: {err}"));
+    }
+
+    match child.wait_with_output() {
+        Ok(out) if out.status.success() => {
+            PipeRunOutcome::Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            PipeRunOutcome::Failed(classify_cups_error(&stderr))
+        }
+        Err(err) => PipeRunOutcome::Failed(format!("Failed waiting for `{program}`: {err}")),
+    }
+}
+
+fn try_pipe_pdf_candidates(
+    bins: &[&str],
+    args: &[&str],
+    pdf_bytes: &[u8],
+    cancel_flag: &AtomicBool,
+) -> Result<PipeRunOutcome, String> {
+    let mut last_outcome = PipeRunOutcome::NotFound;
+    for bin in bins {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err("Print cancelled.".to_string());
+        }
+        last_outcome = run_print_command_with_pdf(bin, args, pdf_bytes);
+        if !matches!(last_outcome, PipeRunOutcome::NotFound) {
+            break;
+        }
+    }
+    Ok(last_outcome)
+}
+
+fn print_pdf_unix(
+    payload: PrintPdfPayload,
+    cancel_flag: Arc<AtomicBool>,
+    pages_done: Arc<AtomicUsize>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+) -> Result<String, String> {
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Print cancelled.".to_string());
+    }
+    if payload.pdf_bytes.is_empty() {
+        return Err("No printable PDF content was generated.".to_string());
+    }
+
+    let title = sanitize_print_job_title(&payload.job_title);
+    let page_count = payload.page_count.max(1);
+    let detected_default = default_printer_name_unix();
+
+    #[cfg(target_os = "macos")]
+    let lp_bins = ["/usr/bin/lp", "lp"];
+    #[cfg(not(target_os = "macos"))]
+    let lp_bins = ["lp", "/usr/bin/lp"];
+
+    let mut last_outcome = try_pipe_pdf_candidates(
+        &lp_bins,
+        &["-t", &title, "-o", "fit-to-page"],
+        &payload.pdf_bytes,
+        &cancel_flag,
+    )?;
+
+    if matches!(last_outcome, PipeRunOutcome::NotFound) {
+        #[cfg(target_os = "macos")]
+        let lpr_bins = ["/usr/bin/lpr", "lpr"];
+        #[cfg(not(target_os = "macos"))]
+        let lpr_bins = ["lpr", "/usr/bin/lpr"];
+        last_outcome = try_pipe_pdf_candidates(
+            &lpr_bins,
+            &["-T", &title, "-o", "fit-to-page"],
+            &payload.pdf_bytes,
+            &cancel_flag,
+        )?;
+    }
+
+    match last_outcome {
+        PipeRunOutcome::Ok(stdout) => {
+            pages_done.store(page_count, Ordering::Relaxed);
+            repaint();
+            let printer = parse_lp_request_printer(&stdout)
+                .or(detected_default)
+                .unwrap_or_else(|| "default printer".to_string());
+            let noun = if page_count == 1 { "page" } else { "pages" };
+            Ok(format!("Sent {page_count} {noun} to \"{printer}\"."))
+        }
+        PipeRunOutcome::NotFound => {
+            Err("No system print service found (install CUPS / lp to print directly).".to_string())
+        }
+        PipeRunOutcome::Failed(err) => Err(err),
+    }
 }
 
 fn to_ui_clipboard_image(img: ClipboardImage) -> ClipboardImagePayload {
@@ -550,5 +782,33 @@ mod tests {
         assert_eq!(no_dir_args.len(), 5);
         assert_eq!(no_dir_args[2], "--");
         assert_eq!(no_dir_args[4], "-leading-dash.pdf");
+    }
+
+    #[test]
+    fn unix_cups_print_helpers_parse_printers_titles_and_errors() {
+        assert_eq!(sanitize_print_job_title("-evil\n\tTitle"), "_evil Title");
+        assert_eq!(sanitize_print_job_title("  \x00 "), "PaperCraft Notebook");
+
+        assert_eq!(
+            parse_lpstat_default_printer("system default destination: HP_LaserJet_M404\n"),
+            Some("HP_LaserJet_M404".to_string())
+        );
+        assert_eq!(
+            parse_lpstat_default_printer("no system default destination"),
+            None
+        );
+
+        assert_eq!(
+            parse_lp_request_printer("request id is Canon_TS8300-42 (1 file(s))\n"),
+            Some("Canon_TS8300".to_string())
+        );
+        assert_eq!(parse_lp_request_printer("request id is badtoken"), None);
+
+        assert!(
+            classify_cups_error("lp: Error - No default destination.")
+                .contains("No default printer")
+        );
+        assert!(classify_cups_error("lp: Error - scheduler is not running.").contains("CUPS"));
+        assert!(classify_cups_error("lp: Permission denied").contains("Permission denied"));
     }
 }

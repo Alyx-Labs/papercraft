@@ -538,22 +538,16 @@ fn draw_active_account_summary_card(
         );
         app.view.account.pending_forget_server_key.as_ref() == Some(&key)
     });
+    let (active_fill, active_border) = crate::account_modal::account_card_surface(true, t);
     let hero_fill = if is_confirming_forget {
         t.danger_bg
     } else {
-        crate::motion::lerp_color(
-            t.field_bg,
-            t.accent_soft,
-            if t.is_dark { 0.42 } else { 0.55 },
-        )
+        active_fill
     };
     let hero_stroke = if is_confirming_forget {
         Stroke::new(1.25, t.danger_border)
     } else {
-        Stroke::new(
-            1.25,
-            t.accent.gamma_multiply(if t.is_dark { 0.55 } else { 0.65 }),
-        )
+        Stroke::new(1.25, active_border)
     };
 
     egui::Frame::new()

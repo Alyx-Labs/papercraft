@@ -91,6 +91,13 @@ pub fn recognize_drawn_shape(
 /// Simplifies a freehand path into vertices that can be connected by straight segments.
 /// The original samples at those vertices are retained so pen dynamics survive the conversion.
 pub fn straighten_drawn_polyline(samples: &[StrokeSample]) -> Option<Vec<StrokeSample>> {
+    straighten_drawn_polyline_with_closure(samples).map(|(vertices, _)| vertices)
+}
+
+/// Simplifies a freehand path into vertices and reports whether the path closed on itself.
+pub fn straighten_drawn_polyline_with_closure(
+    samples: &[StrokeSample],
+) -> Option<(Vec<StrokeSample>, bool)> {
     let finite: Vec<StrokeSample> = samples
         .iter()
         .filter(|sample| sample.x.is_finite() && sample.y.is_finite())
@@ -135,7 +142,7 @@ pub fn straighten_drawn_polyline(samples: &[StrokeSample]) -> Option<Vec<StrokeS
         && is_directional_straight_line(&pts)
         && let (Some(&first), Some(&last)) = (clean.first(), clean.last())
     {
-        return Some(vec![first, last]);
+        return Some((vec![first, last], false));
     }
     let epsilon = (diag * 0.035).clamp(1.5, 12.0);
     let mut kept_indices = rdp_indices(&pts, epsilon);
@@ -149,7 +156,66 @@ pub fn straighten_drawn_polyline(samples: &[StrokeSample]) -> Option<Vec<StrokeS
     if vertices.len() < 2 || (is_closed && vertices.len() < 3) {
         return None;
     }
-    Some(vertices)
+    Some((vertices, is_closed))
+}
+
+/// Evaluates an open multi-segment stroke and builds an open [`ShapeKind::Polygon`] shape
+/// with subtle default corner rounding (`curve` ~ `6.0`) when it has 3 or more vertices.
+pub fn recognize_open_polyline_shape(
+    samples: &[StrokeSample],
+    color: Color,
+    width: f32,
+) -> Option<GeometricShape> {
+    let (vertices, is_closed) = straighten_drawn_polyline_with_closure(samples)?;
+    if is_closed || vertices.len() < 3 {
+        return None;
+    }
+    let corners: Vec<Point> = vertices.iter().map(|s| s.point()).collect();
+    build_open_polygon_shape(&corners, color, width)
+}
+
+/// Builds an open [`ShapeKind::Polygon`] shape from simplified vertices, applying the same
+/// subtle default corner rounding (`curve` ~ `6.0`) used for closed straight-edged shapes.
+pub fn build_open_polygon_shape(
+    corners: &[Point],
+    color: Color,
+    width: f32,
+) -> Option<GeometricShape> {
+    if corners.len() < 3 || corners.len() > papercraft_doc::MAX_POLYGON_VERTICES {
+        return None;
+    }
+    let clean_corners: Vec<Point> = corners
+        .iter()
+        .filter(|pt| pt.is_finite())
+        .copied()
+        .collect();
+    if clean_corners.len() != corners.len() {
+        return None;
+    }
+    let (min_pt, max_pt) = points_bbox(&clean_corners)?;
+    let diag = (max_pt.x - min_pt.x).hypot(max_pt.y - min_pt.y);
+    if !diag.is_finite() || diag < 1.0 {
+        return None;
+    }
+    let clean_color = color.sanitized();
+    let clean_width = if width.is_finite() {
+        width.clamp(0.5, 64.0)
+    } else {
+        2.5
+    };
+    let curve = default_recognized_corner_curve(min_edge_len(&clean_corners, false), clean_width);
+    Some(
+        GeometricShape {
+            kind: ShapeKind::Polygon,
+            open: true,
+            curve,
+            points: clean_corners,
+            color: clean_color,
+            width: clean_width,
+            ..GeometricShape::default()
+        }
+        .sanitized(),
+    )
 }
 
 /// Returns `true` when an open stroke is predominantly directional and continuous—allowing minor
@@ -942,14 +1008,19 @@ fn mean_polygon_edge_error(samples: &[Point], corners: &[Point]) -> f64 {
     sum / samples.len() as f64
 }
 
-fn min_polygon_edge_len(corners: &[Point]) -> f64 {
+fn min_edge_len(corners: &[Point], closed: bool) -> f64 {
     let n = corners.len();
     if n < 2 {
         return 0.0;
     }
-    (0..n)
-        .map(|i| corners[i].distance(corners[(i + 1) % n]))
-        .fold(f64::INFINITY, f64::min)
+    let mut min_len = corners
+        .windows(2)
+        .map(|w| w[0].distance(w[1]))
+        .fold(f64::INFINITY, f64::min);
+    if closed && n >= 3 {
+        min_len = min_len.min(corners[n - 1].distance(corners[0]));
+    }
+    min_len
 }
 
 fn default_recognized_corner_curve(min_edge: f64, width: f32) -> f64 {
@@ -967,7 +1038,7 @@ fn default_recognized_corner_curve(min_edge: f64, width: f32) -> f64 {
 }
 
 fn build_polygon_shape(corners: &[Point], color: Color, width: f32) -> GeometricShape {
-    let curve = default_recognized_corner_curve(min_polygon_edge_len(corners), width);
+    let curve = default_recognized_corner_curve(min_edge_len(corners, true), width);
     GeometricShape {
         kind: ShapeKind::Polygon,
         curve,
@@ -980,7 +1051,7 @@ fn build_polygon_shape(corners: &[Point], color: Color, width: f32) -> Geometric
 }
 
 fn build_triangle_or_polygon(corners: &[Point], color: Color, width: f32) -> GeometricShape {
-    let curve = default_recognized_corner_curve(min_polygon_edge_len(corners), width);
+    let curve = default_recognized_corner_curve(min_edge_len(corners, true), width);
     if corners.len() == 3
         && let Some((min_p, max_p)) = points_bbox(corners)
     {
@@ -1939,5 +2010,29 @@ mod tests {
         assert_eq!(res_star.kind, ShapeKind::Polygon);
         assert_eq!(res_star.points.len(), 10);
         assert!((3.0..=12.0).contains(&res_star.curve));
+
+        // Open 3-segment polyline -> open Polygon with default corner curve ~6.0 and unclosed path
+        let open_bracket = polyline_samples(
+            &[
+                (100.0, 320.0),
+                (120.0, 100.0),
+                (280.0, 50.0),
+                (290.0, 270.0),
+            ],
+            10,
+        );
+        let res_open = recognize_open_polyline_shape(&open_bracket, Color::BLACK, 3.0)
+            .expect("open 3-segment polyline should recognize as open Polygon");
+        assert_eq!(res_open.kind, ShapeKind::Polygon);
+        assert!(res_open.open);
+        assert!(!res_open.is_closed());
+        assert_eq!(res_open.points.len(), 4);
+        assert_eq!(res_open.curve, GeometricShape::DEFAULT_SOFT_CORNER_CURVE);
+        assert!(
+            res_open
+                .path_segments()
+                .first()
+                .is_some_and(|(_, closed)| !*closed)
+        );
     }
 }

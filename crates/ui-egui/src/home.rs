@@ -1856,6 +1856,7 @@ struct CardInteraction {
     open: bool,
     settings: bool,
     export: bool,
+    print: bool,
     favorite: bool,
     deferred: Vec<LibraryAction>,
 }
@@ -1877,6 +1878,9 @@ fn draw_notebook_context_menu(
     }
     if menu_item(ui, Icon::Settings, "Notebook Settings...", true, false, t).clicked() {
         out.settings = true;
+    }
+    if menu_item(ui, Icon::Print, "Print Notebook...", true, false, t).clicked() {
+        out.print = true;
     }
     if menu_item(ui, Icon::Export, "Export Notebook...", true, false, t).clicked() {
         out.export = true;
@@ -1923,6 +1927,15 @@ fn apply_notebook_card_interaction(
             .is_ok()
         {
             modal::open(app, ActiveModal::NotebookSettings);
+        }
+    } else if action.print {
+        if app
+            .session
+            .execute("notebook.select", &json!({ "index": idx }))
+            .is_ok()
+        {
+            app.view.print_target_pages = None;
+            modal::open(app, ActiveModal::Print);
         }
     } else if action.export {
         if app

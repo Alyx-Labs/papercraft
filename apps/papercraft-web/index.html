@@ -401,6 +401,86 @@
                 background: Highlight;
             }
         }
+
+        #papercraft-print-root {
+            display: none;
+        }
+
+        @page {
+            margin: 0;
+        }
+
+        @page papercraft-portrait {
+            size: portrait;
+            margin: 0;
+        }
+
+        @page papercraft-landscape {
+            size: landscape;
+            margin: 0;
+        }
+
+        @media print {
+            html, body {
+                inline-size: auto !important;
+                block-size: auto !important;
+                overflow: visible !important;
+                background: #ffffff !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            body > *:not(#papercraft-print-root) {
+                display: none !important;
+            }
+
+            #papercraft-print-root {
+                display: block !important;
+                margin: 0;
+                padding: 0;
+                background: #ffffff;
+            }
+
+            .papercraft-print-page {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                inline-size: 100vw;
+                block-size: 100vh;
+                margin: 0;
+                padding: 0;
+                break-after: page;
+                page-break-after: always;
+                break-inside: avoid;
+                page-break-inside: avoid;
+                box-sizing: border-box;
+                overflow: hidden;
+            }
+
+            .papercraft-print-page.portrait {
+                page: papercraft-portrait;
+            }
+
+            .papercraft-print-page.landscape {
+                page: papercraft-landscape;
+            }
+
+            .papercraft-print-page:last-child {
+                break-after: auto;
+                page-break-after: auto;
+            }
+
+            .papercraft-print-page img {
+                display: block;
+                max-inline-size: 100%;
+                max-block-size: 100%;
+                inline-size: auto;
+                block-size: auto;
+                object-fit: contain;
+            }
+        }
     </style>
 </head>
 <body>

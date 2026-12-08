@@ -241,6 +241,12 @@ const NAVIGATION_SHORTCUTS: &[ShortcutEntry] = &[
         tool: None,
     },
     ShortcutEntry {
+        icon: Icon::Print,
+        label: "Print Notebook",
+        keys: &[CMD_KEY, "P"],
+        tool: None,
+    },
+    ShortcutEntry {
         icon: Icon::Close,
         label: "Close Tab",
         keys: &[CMD_KEY, "W"],

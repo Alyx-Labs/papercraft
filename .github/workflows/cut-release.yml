@@ -1,0 +1,253 @@
+name: Cut Verified Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: SemVer version without leading v (e.g. 0.10.0 or 0.10.0-rc.3)
+        required: true
+        type: string
+      target_branch:
+        description: Branch to commit and tag (main for public release, dev for pre-release)
+        required: true
+        default: main
+        type: choice
+        options:
+          - main
+          - dev
+      sync_main_from_dev:
+        description: Fast-forward main to origin/dev before cutting release (only for main)
+        required: false
+        default: false
+        type: boolean
+      run_ci_checks:
+        description: Run cargo fmt, layers, and release script tests before committing
+        required: false
+        default: true
+        type: boolean
+      write_fastlane_changelog:
+        description: Generate fastlane en-US changelog for this versionCode if missing
+        required: false
+        default: true
+        type: boolean
+      publish_release:
+        description: Build all release artifacts and publish GitHub Release
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: cut-release-${{ inputs.target_branch }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare Verified Release Commit & Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag_out.outputs.tag }}
+      commit_oid: ${{ steps.verified_commit.outputs.commit_oid }}
+      commit_url: ${{ steps.verified_commit.outputs.commit_url }}
+      tag_signed: ${{ steps.create_tag.outputs.tag_signed }}
+    steps:
+      - name: Validate release inputs
+        id: validate
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          set -euo pipefail
+          clean_ver="${INPUT_VERSION#v}"
+          clean_ver="${clean_ver#V}"
+          if [[ ! "${clean_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid SemVer version '${INPUT_VERSION}'. Expected X.Y.Z or X.Y.Z-rc.1." >&2
+            exit 1
+          fi
+          if [ "${INPUT_BRANCH}" != "main" ] && [ "${INPUT_BRANCH}" != "dev" ]; then
+            echo "Unsupported target_branch '${INPUT_BRANCH}'." >&2
+            exit 1
+          fi
+          echo "version=${clean_ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${clean_ver}" >> "$GITHUB_OUTPUT"
+          echo "branch=${INPUT_BRANCH}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.validate.outputs.branch }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Ensure release tag does not already exist
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Tag ${RELEASE_TAG} already exists on origin. Bump to a new version instead of overwriting tags." >&2
+            exit 1
+          fi
+
+      - name: Fast-forward main from origin/dev (optional)
+        if: inputs.target_branch == 'main' && inputs.sync_main_from_dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin dev:refs/remotes/origin/dev
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/dev; then
+            echo "origin/main is not an ancestor of origin/dev; cannot fast-forward safely." >&2
+            exit 1
+          fi
+          dev_sha="$(git rev-parse refs/remotes/origin/dev)"
+          head_sha="$(git rev-parse HEAD)"
+          if [ "${dev_sha}" != "${head_sha}" ]; then
+            git push origin "refs/remotes/origin/dev:refs/heads/main"
+            git reset --hard "${dev_sha}"
+            echo "Fast-forwarded main from ${head_sha:0:7} to ${dev_sha:0:7}."
+          else
+            echo "main is already up to date with dev (${head_sha:0:7})."
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Bump workspace version and metadata
+        shell: bash
+        env:
+          TARGET_VERSION: ${{ steps.validate.outputs.version }}
+          WRITE_CHANGELOG: ${{ inputs.write_fastlane_changelog }}
+        run: |
+          set -euo pipefail
+          args=(--version "${TARGET_VERSION}")
+          if [ "${WRITE_CHANGELOG}" = "true" ]; then
+            args+=(--write-fastlane-changelog)
+          fi
+          python3 -B .github/scripts/prepare_release.py "${args[@]}"
+
+      - name: Validate formatting, architecture layers, and release scripts
+        if: inputs.run_ci_checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo xtask layers
+          python3 -B .github/scripts/android_release.py validate-metadata
+          python3 -B -m unittest discover -s .github/scripts -p "test_*.py" -v
+
+      - name: Commit release changes via GitHub GraphQL (verified signature)
+        id: verified_commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_BRANCH: ${{ steps.validate.outputs.branch }}
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          head_oid="$(git rev-parse HEAD)"
+          python3 -B .github/scripts/github_verified_commit.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --branch "${TARGET_BRANCH}" \
+            --expected-head-oid "${head_oid}" \
+            --headline "chore(release): prepare ${RELEASE_TAG}" \
+            --from-git \
+            --github-output
+
+      - name: Sync local checkout with verified commit
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ steps.validate.outputs.branch }}
+          COMMIT_OID: ${{ steps.verified_commit.outputs.commit_oid }}
+        run: |
+          set -euo pipefail
+          git fetch origin "refs/heads/${TARGET_BRANCH}"
+          git reset --hard "${COMMIT_OID}"
+
+      - name: Setup optional CI Git signing for release tag
+        id: git_signing
+        uses: ./.github/actions/setup-git-signing
+        with:
+          ssh-signing-key: ${{ secrets.SSH_SIGNING_KEY }}
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          git-user-name: ${{ vars.SIGNING_GIT_NAME }}
+          git-user-email: ${{ vars.SIGNING_GIT_EMAIL || secrets.SIGNING_GIT_EMAIL }}
+
+      - name: Create and push release tag
+        id: create_tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+          COMMIT_OID: ${{ steps.verified_commit.outputs.commit_oid }}
+          SIGNING_CONFIGURED: ${{ steps.git_signing.outputs.configured }}
+          REQUIRE_SIGNED: ${{ vars.REQUIRE_SIGNED_RELEASE_TAGS || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "${SIGNING_CONFIGURED}" = "true" ]; then
+            git tag -s "${RELEASE_TAG}" -m "PaperCraft ${RELEASE_TAG}" "${COMMIT_OID}"
+            git verify-tag "${RELEASE_TAG}"
+            git push origin "refs/tags/${RELEASE_TAG}"
+            echo "tag_signed=true" >> "$GITHUB_OUTPUT"
+          elif [ "${REQUIRE_SIGNED}" = "true" ]; then
+            echo "REQUIRE_SIGNED_RELEASE_TAGS=true, but neither SSH_SIGNING_KEY nor GPG_PRIVATE_KEY is configured." >&2
+            exit 1
+          else
+            # Lightweight tag points directly to the GitHub-verified commit without creating an unsigned tag object.
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -X POST \
+              -f "ref=refs/tags/${RELEASE_TAG}" \
+              -f "sha=${COMMIT_OID}" >/dev/null
+            echo "tag_signed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Created tag ${RELEASE_TAG} pointing to GitHub-verified commit ${COMMIT_OID}. Add SSH_SIGNING_KEY (plus SIGNING_GIT_EMAIL) or GPG_PRIVATE_KEY to also cryptographically sign the tag object."
+          fi
+
+      - name: Clean up CI Git signing
+        if: always()
+        uses: ./.github/actions/cleanup-git-signing
+
+      - name: Record verified tag output and summary
+        id: tag_out
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+          COMMIT_OID: ${{ steps.verified_commit.outputs.commit_oid }}
+          COMMIT_URL: ${{ steps.verified_commit.outputs.commit_url }}
+          TAG_SIGNED: ${{ steps.create_tag.outputs.tag_signed }}
+        run: |
+          set -euo pipefail
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          commit_ver="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${COMMIT_OID}" --jq '"\(.commit.verification.verified) (\(.commit.verification.reason))"' 2>/dev/null || echo "unknown")"
+          {
+            echo "### Cut Verified Release (${RELEASE_TAG})"
+            echo ""
+            echo "- **Target commit:** \`${COMMIT_OID}\` (${COMMIT_URL:-local})"
+            echo "- **Commit verification:** \`${commit_ver}\`"
+            echo "- **Signed annotated tag:** \`${TAG_SIGNED}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Dispatch GitHub Pages deploy for main release
+        if: inputs.target_branch == 'main' && inputs.publish_release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main
+
+  release:
+    name: Build & Publish Release
+    needs: [prepare]
+    if: ${{ inputs.publish_release }}
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit

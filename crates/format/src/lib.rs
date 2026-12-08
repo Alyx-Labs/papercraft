@@ -553,6 +553,20 @@ mod tests {
             width: 3.0,
             ..GeometricShape::default()
         }));
+        doc.shapes.push(Arc::new(GeometricShape {
+            kind: ShapeKind::Polygon,
+            open: true,
+            curve: GeometricShape::DEFAULT_SOFT_CORNER_CURVE,
+            points: vec![
+                Point::new(120.0, 340.0),
+                Point::new(140.0, 220.0),
+                Point::new(260.0, 180.0),
+                Point::new(260.0, 320.0),
+            ],
+            color: Color::from_rgba8(0x28, 0x66, 0xE8, 255),
+            width: 3.0,
+            ..GeometricShape::default()
+        }));
 
         doc.texts.push(Arc::new(TextItem {
             text: "[x] Highlight bold italic".to_string(),
@@ -591,7 +605,15 @@ mod tests {
         assert_eq!(from_bin.shapes[0].kind, ShapeKind::Polygon);
         assert_eq!(from_bin.shapes[0].line_style, ShapeLineStyle::Dashed);
         assert_eq!(from_bin.shapes[0].points.len(), 3);
+        assert!(!from_bin.shapes[0].open);
         assert!(from_bin.shapes[0].fill_color.is_some());
+        assert_eq!(from_bin.shapes[1].kind, ShapeKind::Polygon);
+        assert!(from_bin.shapes[1].open);
+        assert_eq!(
+            from_bin.shapes[1].curve,
+            GeometricShape::DEFAULT_SOFT_CORNER_CURVE
+        );
+        assert_eq!(from_bin.shapes[1].points.len(), 4);
         assert_eq!(from_bin.texts[0].alignment, TextAlignment::Right);
         assert_eq!(from_bin.texts[0].spans.len(), 2);
         assert!(from_bin.texts[0].spans[0].bold);
@@ -608,6 +630,7 @@ mod tests {
         let json_str = save_document_compact(&doc).unwrap();
         let from_json = load_document_bytes(json_str.as_bytes()).unwrap();
         assert_eq!(from_json.shapes[0], from_bin.shapes[0]);
+        assert_eq!(from_json.shapes[1], from_bin.shapes[1]);
         assert_eq!(from_json.texts[0], from_bin.texts[0]);
     }
 

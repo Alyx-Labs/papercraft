@@ -737,6 +737,38 @@ pub fn save_document_bytes(mime_type: &str, suggested_name: &str, bytes: &[u8]) 
     });
 }
 
+/// Dispatches an in-memory PDF to Android's native `PrintManager` print service.
+pub fn print_pdf_bytes(
+    job_name: &str,
+    pdf_bytes: &[u8],
+    page_count: u32,
+    default_landscape: bool,
+) -> Result<(), String> {
+    let vm = JAVA_VM
+        .get()
+        .ok_or_else(|| "Android print bridge is not initialized.".to_string())?;
+    let activity = ACTIVITY_REF
+        .get()
+        .ok_or_else(|| "Android activity is unavailable for printing.".to_string())?;
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let j_name = env.new_string(job_name)?;
+        let j_bytes = env.byte_array_from_slice(pdf_bytes)?;
+        env.call_method(
+            activity.as_obj(),
+            jni_str!("printPdfBytes"),
+            jni_sig!("(Ljava/lang/String;[BIZ)V"),
+            &[
+                JValue::from(&j_name),
+                JValue::from(&j_bytes),
+                JValue::Int(page_count.clamp(1, i32::MAX as u32) as jint),
+                JValue::Bool(default_landscape),
+            ],
+        )?;
+        Ok(())
+    })
+    .map_err(|err| format!("Failed to launch Android Print Service: {err}"))
+}
+
 pub fn open_external_url(url: &str) {
     let _ = with_activity(|env, activity| {
         let j_url = env.new_string(url)?;

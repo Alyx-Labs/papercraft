@@ -39,14 +39,14 @@ const VERTICAL_TOOLBAR_SINGLE_WIDTH: f32 = 52.0;
 const VERTICAL_TOOLBAR_DUAL_WIDTH: f32 = 88.0;
 const VERTICAL_SINGLE_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_SINGLE_WIDTH - 2.0;
 const VERTICAL_DUAL_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_DUAL_WIDTH - 2.0;
-const VERTICAL_SINGLE_COL_MIN_H: f32 = 920.0;
-const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 407.0;
-const VERTICAL_DUAL_BODY_MIN_H: f32 = 412.0;
+const VERTICAL_SINGLE_COL_MIN_H: f32 = 950.0;
+const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 446.0;
+const VERTICAL_DUAL_BODY_MIN_H: f32 = 452.0;
 const VERTICAL_ZOOM_PILL_W: f32 = 38.0;
 const VERTICAL_ZOOM_PILL_H: f32 = 26.0;
 const VERTICAL_ZOOM_FULL_PILL_W: f32 = 75.0;
 const RIGHT_UTILITIES_WIDTH: f32 =
-    TOOLBAR_ROW_HEIGHT * 6.0 + ZOOM_PILL_WIDTH + DIVIDER_WIDTH * 2.0 + ZONE_ITEM_SPACING * 8.0;
+    TOOLBAR_ROW_HEIGHT * 7.0 + ZOOM_PILL_WIDTH + DIVIDER_WIDTH * 2.0 + ZONE_ITEM_SPACING * 9.0;
 const RULER_ANGLE_CONTROL_WIDTH: f32 = 62.0;
 const SHAPE_CURVE_CONTROL_WIDTH: f32 = 84.0;
 const PATH_SIZE_SLIDER_WIDTH: f32 = 126.0;
@@ -4671,6 +4671,8 @@ fn push_selection_controls<'a>(
     };
     if shown {
         flow.divider();
+        push_aspect_lock_toggle_button(app, ui, flow);
+        flow.divider();
         push_snap_toggle_button(app, ui, flow);
         flow.divider();
         push_select_mode_switch(app, ui, flow, false, "toolbar_selection_mode_switch");
@@ -5154,6 +5156,25 @@ fn draw_zoom_in_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     }
 }
 
+fn draw_print_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let print_active = app.view.active_modal == Some(crate::modal::ActiveModal::Print);
+    let shortcut = if cfg!(target_os = "macos") {
+        "Cmd+P"
+    } else {
+        "Ctrl+P"
+    };
+    if toolbar_icon_button(ui, Icon::Print, None, print_active, true, t)
+        .on_hover_text(format!("Print notebook to default printer ({shortcut})"))
+        .clicked()
+    {
+        if print_active {
+            crate::modal::close(app);
+        } else {
+            crate::modal::open(app, crate::modal::ActiveModal::Print);
+        }
+    }
+}
+
 fn draw_export_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let export_active = app.view.active_modal == Some(crate::modal::ActiveModal::Export);
     if toolbar_icon_button(ui, Icon::Export, None, export_active, true, t)
@@ -5178,6 +5199,7 @@ fn draw_right_utility_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
     draw_zoom_percent_pill(app, ui, t);
     draw_zoom_in_button(app, ui, t);
     hairline_divider(ui, t);
+    draw_print_button(app, ui, t);
     draw_export_button(app, ui, t);
 }
 
@@ -5662,6 +5684,28 @@ fn snap_status_label(snap_grid: bool, snap_align: bool) -> &'static str {
         (false, true) => "Guides",
         (false, false) => "Off",
     }
+}
+
+fn push_aspect_lock_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow<'_>) {
+    let locked = app.session.prefs.lock_proportions_on_resize;
+    let btn_w = tray_icon_button_width(ui, "Ratio");
+    let icon = if locked { Icon::Lock } else { Icon::LockOpen };
+    let tip = if locked {
+        "Lock Proportions (On) — keep width and height proportional when resizing corners. Click to unlock, or use side handles for single-axis stretching."
+    } else {
+        "Lock Proportions (Off) — allow free corner stretching. Click to lock proportions, or hold Shift, Ctrl, or a second finger while dragging."
+    };
+    flow.push(btn_w, move |app, ui, t| {
+        if tray_icon_button(ui, icon, Some("Ratio"), locked, true, t)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            let _ = app.session.execute(
+                "selection.setLockProportions",
+                &json!({ "locked": !locked }),
+            );
+        }
+    });
 }
 
 fn push_snap_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow<'_>) {
@@ -7255,6 +7299,7 @@ fn push_right_utility_controls_to_flow(flow: &mut DockFlow<'_>) {
     flow.push_cohesive(ZOOM_PILL_WIDTH, draw_zoom_percent_pill);
     flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_zoom_in_button);
     flow.divider();
+    flow.push(TOOLBAR_ROW_HEIGHT, draw_print_button);
     flow.push(TOOLBAR_ROW_HEIGHT, draw_export_button);
 }
 
@@ -7563,6 +7608,7 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
         );
         draw_zoom_out_button(app, ui, t);
         horizontal_hairline_divider(ui, 24.0, t);
+        draw_print_button(app, ui, t);
         draw_export_button(app, ui, t);
         crate::profile_drawer::draw_header_sync_button(app, ui, t);
     });
@@ -7618,7 +7664,8 @@ fn draw_vertical_toolbar_single(
         + VERTICAL_ZOOM_PILL_H
         + ZONE_ITEM_SPACING * 4.0
         + DIVIDER_WIDTH
-        + TOOLBAR_ROW_HEIGHT * 3.0
+        + TOOLBAR_ROW_HEIGHT * 4.0
+        + ZONE_ITEM_SPACING
         + 12.0;
     let top_end_y = ui.cursor().top();
     let ideal_center_y = rail_rect.center().y - center_h * 0.5;
@@ -7655,8 +7702,9 @@ fn draw_vertical_dual_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
             draw_undo_button(app, ui, t);
             draw_redo_button(app, ui, t);
         });
+        draw_clear_page_button(app, ui, t);
         draw_vertical_pair_row(ui, |ui| {
-            draw_clear_page_button(app, ui, t);
+            draw_print_button(app, ui, t);
             draw_export_button(app, ui, t);
         });
         horizontal_hairline_divider(ui, 60.0, t);
@@ -11864,6 +11912,73 @@ mod tests {
             }],
         );
         assert!(app.session.doc.shapes.is_empty());
+    }
+
+    #[test]
+    fn selected_open_polygon_exposes_curve_control_starting_at_default_6_pt() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({
+                    "kind": "Polygon",
+                    "open": true,
+                    "x1": 100.0,
+                    "y1": 100.0,
+                    "x2": 260.0,
+                    "y2": 260.0,
+                    "curve": papercraft_doc::GeometricShape::DEFAULT_SOFT_CORNER_CURVE,
+                    "points": [
+                        { "x": 100.0, "y": 260.0 },
+                        { "x": 120.0, "y": 100.0 },
+                        { "x": 260.0, "y": 140.0 },
+                        { "x": 240.0, "y": 250.0 }
+                    ]
+                }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+
+        let ctx = egui::Context::default();
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut sel_boxes = Vec::new();
+        let mut tray_rect = egui::Rect::NOTHING;
+        let mut last_shapes = Vec::new();
+        for frame in 0..3 {
+            let (shapes, _) = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                f64::from(frame) * 0.08 + 0.1,
+                0.08,
+                Vec::new(),
+            );
+            if let Some(r) = find_tray_frame_rect(&shapes, t.panel_bg, 90.0) {
+                tray_rect = r;
+                sel_boxes = collect_text_boxes_inside(&shapes, r);
+                last_shapes = shapes;
+            }
+        }
+        assert!(tray_rect.is_positive());
+        assert!(
+            sel_boxes.iter().any(|(txt, _)| txt == "Polygon"),
+            "expected Polygon active in selection tray, got {sel_boxes:?}"
+        );
+        let tray_text: String = last_shapes
+            .iter()
+            .filter(|cs| tray_rect.intersects(cs.shape.visual_bounding_rect()))
+            .map(|cs| collect_text_shapes(std::slice::from_ref(cs)))
+            .collect();
+        assert!(
+            tray_text.contains("Curve ")
+                && sel_boxes.iter().any(|(txt, _)| txt == "6")
+                && tray_text.contains(" pt"),
+            "expected Curve 6 pt control in selection tray for open polygon, got boxes={sel_boxes:?}, text={tray_text:?}"
+        );
     }
 
     fn step_editor_frame(
@@ -17231,5 +17346,79 @@ mod tests {
             Some("Geometry Pack")
         );
         assert!(find_sticker_label_pos(&shapes, "Geometry Pack").is_some());
+    }
+
+    #[test]
+    fn selection_tray_ratio_lock_button_toggles_lock_proportions_pref() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 120.0, "y1": 140.0, "x2": 260.0, "y2": 220.0 }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+        assert!(!app.session.prefs.lock_proportions_on_resize);
+
+        let ctx = egui::Context::default();
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut ratio_pos = None;
+        for frame in 0..3 {
+            let (shapes, _) = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                f64::from(frame) * 0.08 + 0.1,
+                0.08,
+                Vec::new(),
+            );
+            if let Some(r) = find_tray_frame_rect(&shapes, t.panel_bg, 90.0) {
+                let boxes = collect_text_boxes_inside(&shapes, r);
+                if let Some((_, btn_rect)) = boxes.iter().find(|(txt, _)| txt == "Ratio") {
+                    ratio_pos = Some(btn_rect.center());
+                }
+            }
+        }
+        let click_pos = ratio_pos.expect("expected Ratio lock toggle in selection tray");
+
+        let click = |time: f64, ctx: &egui::Context, app: &mut PaperCraftApp| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1280.0, 800.0),
+                    )),
+                    time: Some(time),
+                    predicted_dt: 0.04,
+                    events: vec![
+                        egui::Event::PointerMoved(click_pos),
+                        egui::Event::PointerButton {
+                            pos: click_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::PointerButton {
+                            pos: click_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            out.drop_without_applying_deltas();
+        };
+
+        click(0.40, &ctx, &mut app);
+        assert!(app.session.prefs.lock_proportions_on_resize);
+        click(0.48, &ctx, &mut app);
+        assert!(!app.session.prefs.lock_proportions_on_resize);
     }
 }

@@ -18,6 +18,7 @@ pub mod android_motion;
 pub mod appkit;
 pub mod linux;
 pub mod win_ink;
+pub mod win_print;
 pub mod xi;
 
 #[cfg(target_os = "android")]

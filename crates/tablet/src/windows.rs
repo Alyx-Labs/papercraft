@@ -18,6 +18,7 @@ use crate::win_ink::{
     dib_to_bmp_bytes, is_pointer_promoted_mouse_extra_info, is_supported_image_extension,
     should_clear_stale_pen_contact, should_clear_stale_pen_on_mouse, trim_png_trailing_bytes,
 };
+use crate::win_print;
 
 const MAX_HISTORY: usize = 64;
 const MAX_QUEUED_SAMPLES: usize = 2048;
@@ -480,6 +481,104 @@ unsafe extern "system" {
     fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
     fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
 }
+
+#[link(name = "winspool")]
+unsafe extern "system" {
+    fn GetDefaultPrinterW(psz_buffer: *mut u16, pcch_buffer: *mut u32) -> i32;
+    fn OpenPrinterW(
+        p_printer_name: *const u16,
+        ph_printer: *mut *mut std::ffi::c_void,
+        p_default: *const std::ffi::c_void,
+    ) -> i32;
+    fn ClosePrinter(h_printer: *mut std::ffi::c_void) -> i32;
+    fn DocumentPropertiesW(
+        hwnd: *mut std::ffi::c_void,
+        h_printer: *mut std::ffi::c_void,
+        p_device_name: *const u16,
+        p_dev_mode_output: *mut u8,
+        p_dev_mode_input: *const u8,
+        f_mode: u32,
+    ) -> i32;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateDCW(
+        pwsz_driver: *const u16,
+        pwsz_device: *const u16,
+        psz_port: *const u16,
+        pdm: *const u8,
+    ) -> *mut std::ffi::c_void;
+    fn ResetDCW(hdc: *mut std::ffi::c_void, lpdm: *const u8) -> *mut std::ffi::c_void;
+    fn DeleteDC(hdc: *mut std::ffi::c_void) -> i32;
+    fn GetDeviceCaps(hdc: *mut std::ffi::c_void, index: i32) -> i32;
+    fn StartDocW(hdc: *mut std::ffi::c_void, lpdi: *const DOCINFOW) -> i32;
+    fn EndDoc(hdc: *mut std::ffi::c_void) -> i32;
+    fn AbortDoc(hdc: *mut std::ffi::c_void) -> i32;
+    fn StartPage(hdc: *mut std::ffi::c_void) -> i32;
+    fn EndPage(hdc: *mut std::ffi::c_void) -> i32;
+    fn SetStretchBltMode(hdc: *mut std::ffi::c_void, mode: i32) -> i32;
+    fn SetBrushOrgEx(hdc: *mut std::ffi::c_void, x: i32, y: i32, lppt: *mut POINT) -> i32;
+    fn StretchDIBits(
+        hdc: *mut std::ffi::c_void,
+        x_dest: i32,
+        y_dest: i32,
+        dest_width: i32,
+        dest_height: i32,
+        x_src: i32,
+        y_src: i32,
+        src_width: i32,
+        src_height: i32,
+        lp_bits: *const u8,
+        lpbmi: *const BITMAPINFO,
+        i_usage: u32,
+        rop: u32,
+    ) -> i32;
+}
+
+#[repr(C)]
+struct DOCINFOW {
+    cb_size: i32,
+    lpsz_doc_name: *const u16,
+    lpsz_output: *const u16,
+    lpsz_datatype: *const u16,
+    fw_type: u32,
+}
+
+#[repr(C)]
+struct BITMAPINFOHEADER {
+    bi_size: u32,
+    bi_width: i32,
+    bi_height: i32,
+    bi_planes: u16,
+    bi_bit_count: u16,
+    bi_compression: u32,
+    bi_size_image: u32,
+    bi_x_pels_per_meter: i32,
+    bi_y_pels_per_meter: i32,
+    bi_clr_used: u32,
+    bi_clr_important: u32,
+}
+
+#[repr(C)]
+struct BITMAPINFO {
+    bmi_header: BITMAPINFOHEADER,
+    bmi_colors: [u32; 1],
+}
+
+const GDI_HORZRES: i32 = 8;
+const GDI_VERTRES: i32 = 10;
+const GDI_HALFTONE: i32 = 4;
+const GDI_BI_RGB: u32 = 0;
+const GDI_DIB_RGB_COLORS: u32 = 0;
+const GDI_SRCCOPY: u32 = 0x00CC_0020;
+const WIN_DM_OUT_BUFFER: u32 = 2;
+const WIN_DM_IN_BUFFER: u32 = 8;
+const WIN_IDOK: i32 = 1;
+const WIN_ERROR_CANCELLED: i32 = 1223;
+const MAX_PRINTER_NAME_UTF16: usize = 4096;
+const MAX_DEVMODE_BYTES: usize = 65_536;
+const MAX_PRINT_BITMAP_DIM: u32 = 16_384;
 
 const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
 const OFN_HIDEREADONLY: u32 = 0x0000_0004;
@@ -2102,6 +2201,338 @@ pub fn drain_samples() -> Vec<Sample> {
         .collect()
 }
 
+/// Queries the Windows default printer display name, if one is configured.
+pub fn default_printer_name() -> Option<String> {
+    let mut len: u32 = 0;
+    // SAFETY: Passing null buffer with `len = 0` queries the required UTF-16 length from Windows Spooler.
+    let _ = unsafe { GetDefaultPrinterW(std::ptr::null_mut(), &mut len) };
+    if len == 0 || (len as usize) > MAX_PRINTER_NAME_UTF16 {
+        return None;
+    }
+    let mut buf = vec![0_u16; len as usize];
+    let mut cap = len;
+    // SAFETY: `buf` holds at least `cap` UTF-16 code units for `GetDefaultPrinterW`.
+    if unsafe { GetDefaultPrinterW(buf.as_mut_ptr(), &mut cap) } == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let name = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+fn devmode_u64_len(byte_len: usize) -> usize {
+    byte_len.div_ceil(std::mem::size_of::<u64>())
+}
+
+fn devmode_bytes_mut(buf: &mut [u64]) -> &mut [u8] {
+    let byte_len = std::mem::size_of_val(buf);
+    // SAFETY: `buf` is a valid initialized `u64` slice; reinterpreting it as initialized bytes of `byte_len` is sound.
+    unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), byte_len) }
+}
+
+fn devmode_bytes_ptr(buf: &[u64]) -> *const u8 {
+    if buf.is_empty() {
+        std::ptr::null()
+    } else {
+        buf.as_ptr().cast::<u8>()
+    }
+}
+
+/// Active GDI spooler print job targeting the Windows default printer.
+pub struct WindowsPrintJob {
+    printer_name: String,
+    printer_name_w: Vec<u16>,
+    hdc: *mut std::ffi::c_void,
+    h_printer: *mut std::ffi::c_void,
+    devmode_buf: Vec<u64>,
+    doc_started: bool,
+    finished: bool,
+}
+
+impl WindowsPrintJob {
+    /// Opens a print job on the current Windows default printer.
+    pub fn start_default(job_title: &str) -> Result<Self, String> {
+        let printer_name = default_printer_name().ok_or_else(|| {
+            "No default printer is configured on this device. Set a default printer in Windows Settings and try again."
+                .to_string()
+        })?;
+        let printer_name_w = str_to_wide_null(&printer_name);
+
+        let mut h_printer: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut devmode_buf: Vec<u64> = Vec::new();
+        // SAFETY: `printer_name_w` is NUL-terminated UTF-16 and `h_printer` is a valid out-pointer.
+        let opened =
+            unsafe { OpenPrinterW(printer_name_w.as_ptr(), &mut h_printer, std::ptr::null()) };
+        if opened != 0 && !h_printer.is_null() {
+            // SAFETY: Querying `f_mode = 0` returns the byte size required for the driver's `DEVMODEW`.
+            let needed = unsafe {
+                DocumentPropertiesW(
+                    std::ptr::null_mut(),
+                    h_printer,
+                    printer_name_w.as_ptr(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            if let Ok(byte_len) = usize::try_from(needed)
+                && (220..=MAX_DEVMODE_BYTES).contains(&byte_len)
+            {
+                let mut candidate = vec![0_u64; devmode_u64_len(byte_len)];
+                let out_ptr = devmode_bytes_mut(&mut candidate).as_mut_ptr();
+                // SAFETY: `candidate` provides `byte_len` aligned writable bytes for `DocumentPropertiesW`.
+                let status = unsafe {
+                    DocumentPropertiesW(
+                        std::ptr::null_mut(),
+                        h_printer,
+                        printer_name_w.as_ptr(),
+                        out_ptr,
+                        std::ptr::null(),
+                        WIN_DM_OUT_BUFFER,
+                    )
+                };
+                if status == WIN_IDOK {
+                    devmode_buf = candidate;
+                }
+            }
+        } else {
+            h_printer = std::ptr::null_mut();
+        }
+
+        let winspool = str_to_wide_null("WINSPOOL");
+        // SAFETY: `winspool` and `printer_name_w` are NUL-terminated UTF-16 and `devmode_buf` is valid or null.
+        let hdc = unsafe {
+            CreateDCW(
+                winspool.as_ptr(),
+                printer_name_w.as_ptr(),
+                std::ptr::null(),
+                devmode_bytes_ptr(&devmode_buf),
+            )
+        };
+        if hdc.is_null() {
+            if !h_printer.is_null() {
+                // SAFETY: `h_printer` was opened via `OpenPrinterW` above.
+                unsafe {
+                    let _ = ClosePrinter(h_printer);
+                }
+            }
+            return Err(format!(
+                "Could not connect to default printer \"{printer_name}\"."
+            ));
+        }
+
+        let mut job = Self {
+            printer_name,
+            printer_name_w,
+            hdc,
+            h_printer,
+            devmode_buf,
+            doc_started: false,
+            finished: false,
+        };
+
+        let clean_title = win_print::sanitize_print_job_name(job_title);
+        let title_w = str_to_wide_null(&clean_title);
+        let doc_info = DOCINFOW {
+            cb_size: std::mem::size_of::<DOCINFOW>() as i32,
+            lpsz_doc_name: title_w.as_ptr(),
+            lpsz_output: std::ptr::null(),
+            lpsz_datatype: std::ptr::null(),
+            fw_type: 0,
+        };
+        // SAFETY: `job.hdc` is a live printer DC and `title_w` stays valid for `StartDocW`.
+        let doc_id = unsafe { StartDocW(job.hdc, &doc_info) };
+        if doc_id <= 0 {
+            let os_err = std::io::Error::last_os_error();
+            if os_err.raw_os_error() == Some(WIN_ERROR_CANCELLED) {
+                return Err("Print cancelled.".to_string());
+            }
+            return Err(format!(
+                "Failed to start print job on \"{}\": {os_err}.",
+                job.printer_name
+            ));
+        }
+        job.doc_started = true;
+        Ok(job)
+    }
+
+    /// Returns the name of the default printer bound to this job.
+    #[must_use]
+    pub fn printer_name(&self) -> &str {
+        &self.printer_name
+    }
+
+    /// Updates page orientation if supported by the printer driver and returns `(printable_w, printable_h)`.
+    pub fn prepare_page(&mut self, landscape: bool) -> Result<(u32, u32), String> {
+        if !self.devmode_buf.is_empty() && !self.h_printer.is_null() {
+            let dm_bytes = devmode_bytes_mut(&mut self.devmode_buf);
+            if win_print::update_devmode_orientation(dm_bytes, landscape) {
+                let ptr = dm_bytes.as_mut_ptr();
+                // SAFETY: `self.h_printer` is valid and `dm_bytes` holds a validated driver `DEVMODEW`.
+                let merged = unsafe {
+                    DocumentPropertiesW(
+                        std::ptr::null_mut(),
+                        self.h_printer,
+                        self.printer_name_w.as_ptr(),
+                        ptr,
+                        ptr,
+                        WIN_DM_IN_BUFFER | WIN_DM_OUT_BUFFER,
+                    )
+                };
+                if merged == WIN_IDOK {
+                    // SAFETY: `self.hdc` is a live printer DC and `ptr` points to the validated `DEVMODEW`.
+                    let _ = unsafe { ResetDCW(self.hdc, ptr) };
+                }
+            }
+        }
+        self.printable_device_pixels()
+    }
+
+    fn printable_device_pixels(&self) -> Result<(u32, u32), String> {
+        // SAFETY: `self.hdc` is a live printer DC.
+        let horz = unsafe { GetDeviceCaps(self.hdc, GDI_HORZRES) };
+        // SAFETY: `self.hdc` is a live printer DC.
+        let vert = unsafe { GetDeviceCaps(self.hdc, GDI_VERTRES) };
+        if horz <= 0 || vert <= 0 {
+            return Err(format!(
+                "Printer \"{}\" reported invalid printable dimensions ({horz}x{vert}).",
+                self.printer_name
+            ));
+        }
+        Ok((horz as u32, vert as u32))
+    }
+
+    /// Sends one RGBA8 rasterized page to the printer, preserving aspect ratio on the sheet.
+    pub fn print_page_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &mut [u8],
+    ) -> Result<(), String> {
+        if !(1..=MAX_PRINT_BITMAP_DIM).contains(&width)
+            || !(1..=MAX_PRINT_BITMAP_DIM).contains(&height)
+        {
+            return Err(format!("Invalid page raster dimensions: {width}x{height}."));
+        }
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| "Page image buffer dimensions overflowed.".to_string())?;
+        if rgba.len() != expected_len {
+            return Err("Page image buffer size did not match dimensions.".to_string());
+        }
+
+        let (page_w, page_h) = self.printable_device_pixels()?;
+        let page_wi =
+            i32::try_from(page_w).map_err(|_| "Printer page width out of range.".to_string())?;
+        let page_hi =
+            i32::try_from(page_h).map_err(|_| "Printer page height out of range.".to_string())?;
+        let (dx, dy, dw, dh) = win_print::compute_print_dest_rect(width, height, page_wi, page_hi)
+            .ok_or_else(|| "Failed to compute print page layout.".to_string())?;
+
+        win_print::rgba_to_bgra_in_place(rgba);
+
+        // SAFETY: `self.hdc` is a live printer DC inside an active `StartDocW` job.
+        if unsafe { StartPage(self.hdc) } <= 0 {
+            return Err(format!(
+                "Printer \"{}\" failed to start a page.",
+                self.printer_name
+            ));
+        }
+
+        let bmi = BITMAPINFO {
+            bmi_header: BITMAPINFOHEADER {
+                bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                bi_width: width as i32,
+                bi_height: -(height as i32),
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: GDI_BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            bmi_colors: [0],
+        };
+        // SAFETY: `self.hdc` is inside an active page; `rgba` contains `width * height * 4` BGRA bytes matching `bmi`.
+        let stretch_res = unsafe {
+            let _ = SetStretchBltMode(self.hdc, GDI_HALFTONE);
+            let _ = SetBrushOrgEx(self.hdc, 0, 0, std::ptr::null_mut());
+            StretchDIBits(
+                self.hdc,
+                dx,
+                dy,
+                dw,
+                dh,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                rgba.as_ptr(),
+                &bmi,
+                GDI_DIB_RGB_COLORS,
+                GDI_SRCCOPY,
+            )
+        };
+        // SAFETY: Matches the successful `StartPage` call above.
+        let end_res = unsafe { EndPage(self.hdc) };
+        if stretch_res <= 0 {
+            return Err(format!(
+                "Failed to send page image to printer \"{}\".",
+                self.printer_name
+            ));
+        }
+        if end_res <= 0 {
+            return Err(format!(
+                "Printer \"{}\" failed to finish the page.",
+                self.printer_name
+            ));
+        }
+        Ok(())
+    }
+
+    /// Commits the spooler job so printing begins on the physical device.
+    pub fn finish(mut self) -> Result<String, String> {
+        // SAFETY: `self.hdc` is an active printer DC with a started document.
+        let res = unsafe { EndDoc(self.hdc) };
+        self.finished = true;
+        if res <= 0 {
+            return Err(format!(
+                "Printer \"{}\" failed to finish the print job.",
+                self.printer_name
+            ));
+        }
+        Ok(self.printer_name.clone())
+    }
+}
+
+impl Drop for WindowsPrintJob {
+    fn drop(&mut self) {
+        if !self.hdc.is_null() {
+            if self.doc_started && !self.finished {
+                // SAFETY: `self.hdc` has an unfinished document that must be aborted cleanly before `DeleteDC`.
+                unsafe {
+                    let _ = AbortDoc(self.hdc);
+                }
+            }
+            // SAFETY: `self.hdc` was created with `CreateDCW`.
+            unsafe {
+                let _ = DeleteDC(self.hdc);
+            }
+            self.hdc = std::ptr::null_mut();
+        }
+        if !self.h_printer.is_null() {
+            // SAFETY: `self.h_printer` was opened with `OpenPrinterW`.
+            unsafe {
+                let _ = ClosePrinter(self.h_printer);
+            }
+            self.h_printer = std::ptr::null_mut();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2277,5 +2708,21 @@ mod tests {
         });
         assert_eq!(out, Some(PathBuf::from(r"C:\Users\Alice\Desktop")));
         assert_eq!(ok_frees, 1);
+    }
+
+    #[test]
+    fn win32_print_abi_structs_and_default_printer_query_are_well_formed() {
+        assert_eq!(std::mem::size_of::<BITMAPINFOHEADER>(), 40);
+        assert_eq!(
+            std::mem::size_of::<DOCINFOW>(),
+            if cfg!(target_pointer_width = "64") {
+                40
+            } else {
+                20
+            }
+        );
+        if let Some(name) = default_printer_name() {
+            assert!(!name.trim().is_empty());
+        }
     }
 }

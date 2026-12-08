@@ -1025,10 +1025,14 @@ impl WebStylusCore {
             false
         };
         track_touch_pointer(&mut self.active_touch_pointer_ids, ev.pointer_id, ev.phase);
-        let stop_propagation = !ev.is_primary
-            || was_multi_session
-            || self.multi_touch_pointer_session
-            || !self.active_touch_pointer_ids.is_empty();
+        let stop_propagation = if self.touch_events_supported {
+            !ev.is_primary
+                || was_multi_session
+                || self.multi_touch_pointer_session
+                || !self.active_touch_pointer_ids.is_empty()
+        } else {
+            !ev.is_primary
+        };
         if was_multi_session && now_ms.is_finite() {
             self.last_multi_touch_time_ms = Some(now_ms);
         }
@@ -2020,5 +2024,69 @@ mod tests {
         assert!(core.pen_in_proximity());
         assert!(core.expire_stale_hover_at(310.0 + PEN_LEAVE_HOVER_GRACE_MS + 1.0));
         assert!(!core.pen_in_proximity());
+    }
+
+    #[test]
+    fn synthetic_touch_fallback_propagates_primary_window_release_after_multitouch() {
+        let mut core = WebStylusCore::new(false);
+        assert!(!core.touch_events_supported());
+
+        core.handle_pointer_event_with_dispatch(&touch_pointer(
+            10,
+            true,
+            WebPointerPhase::Down,
+            100.0,
+            200.0,
+            10.0,
+        ));
+        core.handle_pointer_event_with_dispatch(&touch_pointer(
+            11,
+            false,
+            WebPointerPhase::Down,
+            160.0,
+            200.0,
+            15.0,
+        ));
+        core.handle_pointer_event_with_dispatch(&touch_pointer(
+            12,
+            false,
+            WebPointerPhase::Down,
+            220.0,
+            210.0,
+            20.0,
+        ));
+
+        let primary_release = core.handle_window_release_with_dispatch(&touch_pointer(
+            10,
+            true,
+            WebPointerPhase::Up,
+            100.0,
+            200.0,
+            50.0,
+        ));
+        assert!(primary_release.needs_repaint);
+        assert!(!primary_release.stop_propagation);
+
+        let secondary_release = core.handle_window_release_with_dispatch(&touch_pointer(
+            11,
+            false,
+            WebPointerPhase::Up,
+            160.0,
+            200.0,
+            55.0,
+        ));
+        assert!(secondary_release.needs_repaint);
+        assert!(secondary_release.stop_propagation);
+
+        let third_release = core.handle_window_release_with_dispatch(&touch_pointer(
+            12,
+            false,
+            WebPointerPhase::Up,
+            220.0,
+            210.0,
+            60.0,
+        ));
+        assert!(third_release.needs_repaint);
+        assert!(third_release.stop_propagation);
     }
 }

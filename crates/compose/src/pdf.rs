@@ -420,6 +420,12 @@ impl<'a> PdfPageRenderer<'a> {
         self.pages.len()
     }
 
+    /// Returns the page's natural PDF dimensions `(width_pt, height_pt)` in 72 pt/in points.
+    #[must_use]
+    pub fn page_dimensions_pt(&self, page_index: usize) -> Option<(f32, f32)> {
+        self.pages.get(page_index).map(|p| p.render_dimensions())
+    }
+
     /// Renders `page_index` preserving its aspect ratio within `max_w x max_h`.
     pub fn render_page_rgba(
         &mut self,
@@ -596,6 +602,22 @@ mod cache_tests {
         assert_eq!((small.width, small.height), (64, 64));
         assert_eq!(small.rgba.len(), 64 * 64 * 4);
         assert!(small.rgba[2] > 200 && small.rgba[0] < 40);
+        clear_pdf_cache();
+    }
+
+    #[test]
+    fn renderer_reports_page_dimensions_pt_with_bounds_check() {
+        clear_pdf_cache();
+        let pdf = sample_pdf_bytes(0.2, 0.4, 0.6);
+        let (in_bounds, out_of_bounds) = with_pdf_renderer(pdf, |renderer| {
+            (
+                renderer.page_dimensions_pt(0),
+                renderer.page_dimensions_pt(1),
+            )
+        })
+        .expect("with_pdf_renderer");
+        assert_eq!(in_bounds, Some((100.0, 100.0)));
+        assert_eq!(out_of_bounds, None);
         clear_pdf_cache();
     }
 }

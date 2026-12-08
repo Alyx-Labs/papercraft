@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 use std::sync::Mutex;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DIAGNOSTIC_LOG_FILE: &str = "papercraft.log";
@@ -107,7 +109,7 @@ use papercraft_ui_egui::stylus::{
     PointerDeviceKind,
 };
 #[cfg(target_os = "windows")]
-use papercraft_ui_egui::{FileDialogKind, PickedOpenFile};
+use papercraft_ui_egui::{FileDialogKind, PickedOpenFile, PrintDestinationKind, PrintPdfPayload};
 use papercraft_ui_egui::{PaperCraftApp, PlatformHooks};
 
 pub(crate) fn remember_parent_dir(slot: &Mutex<Option<PathBuf>>, path: &Path) {
@@ -297,11 +299,87 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
             )
             .map(|outcome| outcome.status_message())
         })),
+        default_printer_name: Some(Arc::new(papercraft_tablet::windows::default_printer_name)),
+        print_destination: PrintDestinationKind::DirectDefaultPrinter,
+        print_pdf: Some(Arc::new(print_pdf_windows)),
         enable_auto_update_check: true,
         ..PlatformHooks::default()
     };
 
     (monitor, hooks)
+}
+
+#[cfg(target_os = "windows")]
+fn print_pdf_page_windows(
+    job: &mut papercraft_tablet::windows::WindowsPrintJob,
+    renderer: &mut papercraft_engine::PdfPageRenderer<'_>,
+    page_idx: usize,
+) -> Result<(), String> {
+    let (w_pt, h_pt) = renderer
+        .page_dimensions_pt(page_idx)
+        .unwrap_or((595.0, 842.0));
+    let (printable_w, printable_h) = job.prepare_page(w_pt > h_pt)?;
+    let auto_rotate = papercraft_tablet::win_print::should_auto_rotate_for_sheet(
+        w_pt,
+        h_pt,
+        printable_w,
+        printable_h,
+    );
+    let (max_w, max_h) = papercraft_tablet::win_print::compute_render_target_bounds(
+        printable_w,
+        printable_h,
+        auto_rotate,
+        papercraft_tablet::win_print::MAX_PRINT_RENDER_DIM,
+    );
+    let rendered = renderer
+        .render_page_rgba(page_idx, max_w, max_h)
+        .map_err(|err| format!("Failed to render page {}: {err}", page_idx + 1))?;
+    let (mut rgba, w, h) = if auto_rotate {
+        papercraft_tablet::win_print::rotate_rgba_90_cw(
+            &rendered.rgba,
+            rendered.width,
+            rendered.height,
+        )
+        .unwrap_or((rendered.rgba, rendered.width, rendered.height))
+    } else {
+        (rendered.rgba, rendered.width, rendered.height)
+    };
+    job.print_page_rgba(w, h, &mut rgba)
+}
+
+#[cfg(target_os = "windows")]
+fn print_pdf_windows(
+    payload: PrintPdfPayload,
+    cancel_flag: Arc<AtomicBool>,
+    pages_done: Arc<AtomicUsize>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+) -> Result<String, String> {
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Print cancelled.".to_string());
+    }
+    let mut job = papercraft_tablet::windows::WindowsPrintJob::start_default(&payload.job_title)?;
+    let pdf_arc = Arc::new(payload.pdf_bytes);
+    let count =
+        papercraft_engine::with_pdf_renderer(pdf_arc, |renderer| -> Result<usize, String> {
+            let total = renderer.page_count();
+            for page_idx in 0..total {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err("Print cancelled.".to_string());
+                }
+                print_pdf_page_windows(&mut job, renderer, page_idx)?;
+                pages_done.store(page_idx + 1, Ordering::Relaxed);
+                repaint();
+            }
+            Ok(total)
+        })
+        .map_err(|err| format!("Failed to prepare PDF for printing: {err}"))??;
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Print cancelled.".to_string());
+    }
+    let printer = job.finish()?;
+    let noun = if count == 1 { "page" } else { "pages" };
+    Ok(format!("Sent {count} {noun} to \"{printer}\"."))
 }
 
 #[cfg(not(target_os = "windows"))]

@@ -3798,6 +3798,7 @@ pub(crate) fn merge_studio_prefs(
         target.scribble_to_erase_enabled = incoming.scribble_to_erase_enabled;
         target.snap_to_grid = incoming.snap_to_grid;
         target.snap_to_alignment_guides = incoming.snap_to_alignment_guides;
+        target.lock_proportions_on_resize = incoming.lock_proportions_on_resize;
         target.library_view_mode = incoming.library_view_mode;
         target.library_sort_by = incoming.library_sort_by;
         target.library_sort_ascending = incoming.library_sort_ascending;

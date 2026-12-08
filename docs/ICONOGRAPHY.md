@@ -55,4 +55,6 @@ Additional Lucide `1.72.0` outline assets for writing tools, shape styling, sele
 - `panel-bottom.svg` (`Icon::PanelBottom`) — Bottom toolbar docking option in Appearance settings
 - `panel-left.svg` (`Icon::PanelLeft`) — Left toolbar docking option in Appearance settings
 - `panel-right.svg` (`Icon::PanelRight`) — Right toolbar docking option in Appearance settings
+- `printer.svg` (`Icon::Print`) — direct print action in toolbar, menus, shortcuts, and Print Notebook modal
+
 

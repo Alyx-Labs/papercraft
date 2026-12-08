@@ -1261,7 +1261,10 @@ fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &ResolvedPages
     let any_shape_extras = pages.iter().any(|p| {
         p.shapes.iter().take(MAX_PAGE_SHAPES).any(|s| {
             let s = s.sanitized();
-            s.fill_color.is_some() || s.line_style != ShapeLineStyle::Solid || !s.points.is_empty()
+            s.fill_color.is_some()
+                || s.line_style != ShapeLineStyle::Solid
+                || !s.points.is_empty()
+                || s.open
         })
     });
     let any_rich_text = pages.iter().any(|p| {
@@ -1287,7 +1290,10 @@ fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &ResolvedPages
             };
             let has_fill = clean.fill_color.is_some();
             let has_pts = !clean.points.is_empty();
-            let flags = u8::from(has_fill) | (style_bits << 1) | (u8::from(has_pts) << 3);
+            let flags = u8::from(has_fill)
+                | (style_bits << 1)
+                | (u8::from(has_pts) << 3)
+                | (u8::from(clean.open) << 4);
             out.push(flags);
             if let Some(fill) = clean.fill_color {
                 write_f32(out, fill.r);
@@ -1379,6 +1385,7 @@ fn read_shapes_and_rich_text_extension(
                 _ => ShapeLineStyle::Solid,
             };
             let has_pts = (flags & 0b1000) != 0;
+            let is_open = (flags & 0b1_0000) != 0;
             let fill_color = if has_fill {
                 let red = r.read_f32()?;
                 let green = r.read_f32()?;
@@ -1409,6 +1416,7 @@ fn read_shapes_and_rich_text_extension(
                 let mut updated = slot.as_ref().clone();
                 updated.fill_color = fill_color;
                 updated.line_style = line_style;
+                updated.open = is_open;
                 if has_pts {
                     updated.points = points;
                 }
