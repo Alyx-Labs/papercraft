@@ -3040,6 +3040,7 @@ dependencies = [
  "papercraft-ui-egui",
  "papercraft-updater",
  "winres",
+ "zbus",
 ]
 
 [[package]]

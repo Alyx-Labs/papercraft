@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 description = "Cross-platform pen tablet pressure, tilt, rotation, barrel button, and eraser-end input"
 
-# Only `src/windows.rs` and `src/android.rs` allow localized unsafe OS interop with SAFETY comments;
+# Only `src/windows.rs`, `src/macos.rs`, and `src/android.rs` allow localized unsafe OS interop with SAFETY comments;
 # all pure decoding (`win_ink`, `appkit`, `xi`, `android_motion`) and all other workspace crates stay safe.
 [lints.rust]
 unsafe_code = "deny"

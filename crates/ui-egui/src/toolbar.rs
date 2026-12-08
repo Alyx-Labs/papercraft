@@ -10,7 +10,7 @@ use papercraft_doc::{
     parse_list_line_prefix, sanitize_folder_path, sanitize_link_url,
 };
 use papercraft_engine::ToolKind;
-use papercraft_geom::{Affine2, Point};
+use papercraft_geom::Point;
 use serde_json::json;
 
 use crate::PaperCraftApp;
@@ -34,19 +34,15 @@ const CONTEXT_TRAY_CORNER_RADIUS: u8 = 11;
 const ZONE_ITEM_SPACING: f32 = 3.0;
 const EDGE_TAB_NEIGHBOR_GAP: f32 = 6.0;
 const DIVIDER_WIDTH: f32 = 8.0;
-const ZOOM_PILL_WIDTH: f32 = 44.0;
 const VERTICAL_TOOLBAR_SINGLE_WIDTH: f32 = 52.0;
 const VERTICAL_TOOLBAR_DUAL_WIDTH: f32 = 88.0;
 const VERTICAL_SINGLE_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_SINGLE_WIDTH - 2.0;
 const VERTICAL_DUAL_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_DUAL_WIDTH - 2.0;
-const VERTICAL_SINGLE_COL_MIN_H: f32 = 950.0;
-const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 446.0;
-const VERTICAL_DUAL_BODY_MIN_H: f32 = 452.0;
-const VERTICAL_ZOOM_PILL_W: f32 = 38.0;
-const VERTICAL_ZOOM_PILL_H: f32 = 26.0;
-const VERTICAL_ZOOM_FULL_PILL_W: f32 = 75.0;
+const VERTICAL_SINGLE_COL_MIN_H: f32 = 920.0;
+const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 301.0;
+const VERTICAL_DUAL_BODY_MIN_H: f32 = 307.0;
 const RIGHT_UTILITIES_WIDTH: f32 =
-    TOOLBAR_ROW_HEIGHT * 7.0 + ZOOM_PILL_WIDTH + DIVIDER_WIDTH * 2.0 + ZONE_ITEM_SPACING * 9.0;
+    TOOLBAR_ROW_HEIGHT * 2.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 2.0;
 const RULER_ANGLE_CONTROL_WIDTH: f32 = 62.0;
 const SHAPE_CURVE_CONTROL_WIDTH: f32 = 84.0;
 const PATH_SIZE_SLIDER_WIDTH: f32 = 126.0;
@@ -5031,88 +5027,6 @@ fn draw_center_zone(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     draw_tool_section(app, ui, t);
 }
 
-fn draw_zoom_percent_pill_sized(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    size: Vec2,
-    font_size: f32,
-    t: &Tokens,
-) {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
-        let fill = crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t);
-        let stroke_c = crate::motion::lerp_color(
-            t.header_border,
-            t.header_fg_muted.gamma_multiply(0.7),
-            hover_t,
-        );
-        let text_c = crate::motion::lerp_color(t.header_fg_muted, t.header_fg, hover_t);
-        let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(9), fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(9),
-            Stroke::new(1.0, stroke_c),
-            StrokeKind::Inside,
-        );
-        let label = format!("{:.0}%", app.view.zoom * 100.0);
-        let galley = p.layout_no_wrap(label, FontId::monospace(font_size), text_c);
-        let pos = egui::pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        p.galley(pos, galley, text_c);
-    }
-    if resp
-        .on_hover_text("Current zoom — click to reset and fit entire page in view")
-        .clicked()
-    {
-        app.view.motion.fit_glide_requested = true;
-        ui.ctx().request_repaint();
-    }
-}
-
-fn draw_zoom_percent_pill(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    draw_zoom_percent_pill_sized(
-        app,
-        ui,
-        Vec2::new(ZOOM_PILL_WIDTH, TOOLBAR_ROW_HEIGHT),
-        12.0,
-        t,
-    );
-}
-
-fn draw_undo_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let read_only = app.session.is_read_only();
-    let can_undo = !read_only && app.session.history.can_undo();
-    if toolbar_icon_button(ui, Icon::Undo, None, false, can_undo, t)
-        .on_hover_text(if read_only {
-            "Undo is disabled in Read-Only mode"
-        } else {
-            "Undo last edit (Ctrl+Z or two-finger tap)"
-        })
-        .clicked()
-    {
-        let _ = app.execute_history_step(false);
-    }
-}
-
-fn draw_redo_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let read_only = app.session.is_read_only();
-    let can_redo = !read_only && app.session.history.can_redo();
-    if toolbar_icon_button(ui, Icon::Redo, None, false, can_redo, t)
-        .on_hover_text(if read_only {
-            "Redo is disabled in Read-Only mode"
-        } else {
-            "Redo undone edit (Ctrl+Y, Ctrl+Shift+Z, or three-finger tap)"
-        })
-        .clicked()
-    {
-        let _ = app.execute_history_step(true);
-    }
-}
-
 fn draw_clear_page_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let read_only = app.session.is_read_only();
     let has_content = !app.session.doc.strokes.is_empty()
@@ -5138,52 +5052,16 @@ fn draw_clear_page_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     }
 }
 
-fn draw_zoom_out_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    if toolbar_icon_button(ui, Icon::ZoomOut, None, false, true, t)
-        .on_hover_text("Zoom out canvas")
-        .clicked()
-    {
-        step_zoom(app, ui.ctx(), 0.85);
-    }
-}
-
-fn draw_zoom_in_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    if toolbar_icon_button(ui, Icon::ZoomIn, None, false, true, t)
-        .on_hover_text("Zoom in canvas (or hold Ctrl + Mouse Wheel)")
-        .clicked()
-    {
-        step_zoom(app, ui.ctx(), 1.0 / 0.85);
-    }
-}
-
-fn draw_print_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let print_active = app.view.active_modal == Some(crate::modal::ActiveModal::Print);
-    let shortcut = if cfg!(target_os = "macos") {
-        "Cmd+P"
-    } else {
-        "Ctrl+P"
-    };
-    if toolbar_icon_button(ui, Icon::Print, None, print_active, true, t)
-        .on_hover_text(format!("Print notebook to default printer ({shortcut})"))
-        .clicked()
-    {
-        if print_active {
-            crate::modal::close(app);
-        } else {
-            crate::modal::open(app, crate::modal::ActiveModal::Print);
-        }
-    }
-}
-
 fn draw_export_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let export_active = app.view.active_modal == Some(crate::modal::ActiveModal::Export);
     if toolbar_icon_button(ui, Icon::Export, None, export_active, true, t)
-        .on_hover_text("Export notebook as PDF, PNG, SVG, or .pcraft")
+        .on_hover_text("Export or print notebook (PDF, PNG, SVG, Print, .pcraft)")
         .clicked()
     {
         if export_active {
             crate::modal::close(app);
         } else {
+            app.view.export_print_mode = false;
             crate::modal::open(app, crate::modal::ActiveModal::Export);
         }
     }
@@ -5191,15 +5069,8 @@ fn draw_export_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
 
 fn draw_right_utility_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = ZONE_ITEM_SPACING;
-    draw_undo_button(app, ui, t);
-    draw_redo_button(app, ui, t);
     draw_clear_page_button(app, ui, t);
     hairline_divider(ui, t);
-    draw_zoom_out_button(app, ui, t);
-    draw_zoom_percent_pill(app, ui, t);
-    draw_zoom_in_button(app, ui, t);
-    hairline_divider(ui, t);
-    draw_print_button(app, ui, t);
     draw_export_button(app, ui, t);
 }
 
@@ -7208,28 +7079,6 @@ fn show_context_tray(app: &mut PaperCraftApp, ui: &mut egui::Ui, header_rect: eg
     let _ = show_context_tray_in_rect(app, ui, header_rect, workspace_rect);
 }
 
-fn step_zoom(app: &mut PaperCraftApp, ctx: &egui::Context, factor: f64) {
-    let (base_zoom, base_pan) = match app.view.motion.camera_glide {
-        Some(glide) => (glide.target_zoom, glide.target_pan),
-        None => (app.view.zoom, app.view.pan),
-    };
-    let mut xf = Affine2::new(f64::from(base_zoom), base_pan[0], base_pan[1]);
-    let page_center = xf.to_screen(Point::new(
-        f64::from(app.session.doc.width) * 0.5,
-        f64::from(app.session.doc.height) * 0.5,
-    ));
-    xf.zoom_around(page_center, factor, 0.15, 6.0);
-    app.view.motion.fit_glide_requested = false;
-    app.view.motion.camera_glide = Some(crate::motion::CameraGlide::new(
-        app.view.zoom,
-        app.view.pan,
-        xf.scale as f32,
-        [xf.offset_x, xf.offset_y],
-        [page_center.x, page_center.y],
-    ));
-    ctx.request_repaint();
-}
-
 pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let header_rect = show_inner(app, ui);
     show_context_tray(app, ui, header_rect);
@@ -7291,15 +7140,8 @@ fn horizontal_hairline_divider(ui: &mut egui::Ui, width: f32, t: &Tokens) {
 }
 
 fn push_right_utility_controls_to_flow(flow: &mut DockFlow<'_>) {
-    flow.push(TOOLBAR_ROW_HEIGHT, draw_undo_button);
-    flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_redo_button);
-    flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_clear_page_button);
+    flow.push(TOOLBAR_ROW_HEIGHT, draw_clear_page_button);
     flow.divider();
-    flow.push(TOOLBAR_ROW_HEIGHT, draw_zoom_out_button);
-    flow.push_cohesive(ZOOM_PILL_WIDTH, draw_zoom_percent_pill);
-    flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_zoom_in_button);
-    flow.divider();
-    flow.push(TOOLBAR_ROW_HEIGHT, draw_print_button);
     flow.push(TOOLBAR_ROW_HEIGHT, draw_export_button);
 }
 
@@ -7594,21 +7436,8 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
     ui.vertical_centered(|ui| {
         ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
         ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
-        draw_undo_button(app, ui, t);
-        draw_redo_button(app, ui, t);
         draw_clear_page_button(app, ui, t);
         horizontal_hairline_divider(ui, 24.0, t);
-        draw_zoom_in_button(app, ui, t);
-        draw_zoom_percent_pill_sized(
-            app,
-            ui,
-            Vec2::new(VERTICAL_ZOOM_PILL_W, VERTICAL_ZOOM_PILL_H),
-            10.5,
-            t,
-        );
-        draw_zoom_out_button(app, ui, t);
-        horizontal_hairline_divider(ui, 24.0, t);
-        draw_print_button(app, ui, t);
         draw_export_button(app, ui, t);
         crate::profile_drawer::draw_header_sync_button(app, ui, t);
     });
@@ -7657,16 +7486,7 @@ fn draw_vertical_toolbar_single(
 
     let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
     let center_h = switch_h + 3.0 * (TOOLBAR_ROW_HEIGHT + ZONE_ITEM_SPACING);
-    let bottom_h = 3.0 * TOOLBAR_ROW_HEIGHT
-        + 2.0 * ZONE_ITEM_SPACING
-        + DIVIDER_WIDTH
-        + TOOLBAR_ROW_HEIGHT * 2.0
-        + VERTICAL_ZOOM_PILL_H
-        + ZONE_ITEM_SPACING * 4.0
-        + DIVIDER_WIDTH
-        + TOOLBAR_ROW_HEIGHT * 4.0
-        + ZONE_ITEM_SPACING
-        + 12.0;
+    let bottom_h = TOOLBAR_ROW_HEIGHT * 3.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 3.0 + 12.0;
     let top_end_y = ui.cursor().top();
     let ideal_center_y = rail_rect.center().y - center_h * 0.5;
     let min_center_y = top_end_y + 8.0;
@@ -7699,26 +7519,9 @@ fn draw_vertical_dual_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
         draw_stickers_button(app, ui, t);
         horizontal_hairline_divider(ui, 60.0, t);
         draw_vertical_pair_row(ui, |ui| {
-            draw_undo_button(app, ui, t);
-            draw_redo_button(app, ui, t);
-        });
-        draw_clear_page_button(app, ui, t);
-        draw_vertical_pair_row(ui, |ui| {
-            draw_print_button(app, ui, t);
+            draw_clear_page_button(app, ui, t);
             draw_export_button(app, ui, t);
         });
-        horizontal_hairline_divider(ui, 60.0, t);
-        draw_vertical_pair_row(ui, |ui| {
-            draw_zoom_out_button(app, ui, t);
-            draw_zoom_in_button(app, ui, t);
-        });
-        draw_zoom_percent_pill_sized(
-            app,
-            ui,
-            Vec2::new(VERTICAL_ZOOM_FULL_PILL_W, VERTICAL_ZOOM_PILL_H),
-            11.5,
-            t,
-        );
     });
 }
 
@@ -10516,7 +10319,7 @@ mod tests {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                Vec2::new(840.0, 560.0),
+                Vec2::new(720.0, 560.0),
             )),
             ..Default::default()
         };
@@ -10525,7 +10328,7 @@ mod tests {
             narrow_rect = show_inner(&mut app, ui);
         });
         assert!(narrow_rect.height() > 56.0);
-        assert!(narrow_rect.width() <= 840.5);
+        assert!(narrow_rect.width() <= 720.5);
         out.drop_without_applying_deltas();
     }
 
@@ -10764,7 +10567,7 @@ mod tests {
 
         // Narrow viewport wraps below, while top row keeps edge buttons flush left/right.
         let (_, narrow_header, _, narrow_tabs, narrow_squares) =
-            render_toolbar(&mut app, 840.0, 560.0);
+            render_toolbar(&mut app, 720.0, 560.0);
         assert!(narrow_header.height() > 56.0);
         let narrow_left = narrow_tabs
             .iter()
@@ -16106,7 +15909,6 @@ mod tests {
             tool_switch: Option<egui::Rect>,
             compact_grid: Option<egui::Rect>,
             square_btns: Vec<egui::Rect>,
-            zoom_pills: Vec<egui::Rect>,
             edge_tabs: Vec<egui::Rect>,
             dividers: Vec<(f32, f32)>,
         }
@@ -16126,8 +15928,6 @@ mod tests {
                             out.edge_tabs.push(rs.rect);
                         } else if (w - TOOLBAR_ROW_HEIGHT).abs() <= 0.6 {
                             out.square_btns.push(rs.rect);
-                        } else if (w - ZOOM_PILL_WIDTH).abs() <= 0.6 {
-                            out.zoom_pills.push(rs.rect);
                         }
                     } else if (h - 70.0).abs() <= 1.0 && (w - 172.0).abs() <= 1.0 {
                         out.compact_grid = Some(rs.rect);
@@ -16186,8 +15986,8 @@ mod tests {
                 (header, shapes_out, left_w, center_w, right_w)
             };
 
-        // 1. Single-row widths (including 1090px & 1024px) keep center tools equidistant from left & right.
-        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0] {
+        // 1. Single-row widths (including 1090px, 1024px & 840px) keep center tools equidistant from left & right.
+        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 840.0] {
             let (header, s, left_w, center_w, right_w) = render_at(width, &mut app);
             assert!(
                 header.height() <= 56.0,
@@ -16206,8 +16006,8 @@ mod tests {
             );
         }
 
-        // 2. Medium split widths (672..977) keep tools centered on row 1 and center utilities on row 2.
-        for width in [900.0_f32, 840.0, 720.0] {
+        // 2. Medium split widths (668..754) keep tools centered on row 1 and center utilities on row 2.
+        for width in [720.0_f32, 680.0] {
             let (header, s, left_w, center_w, _) = render_at(width, &mut app);
             assert!(
                 header.height() > 56.0 && header.height() <= 98.0,
@@ -16239,7 +16039,7 @@ mod tests {
             let row1_bottom = right_edge_tab.bottom() + 2.0;
             let mut row2_min = f32::INFINITY;
             let mut row2_max = f32::NEG_INFINITY;
-            for r in s.square_btns.iter().chain(s.zoom_pills.iter()) {
+            for r in &s.square_btns {
                 if r.top() >= row1_bottom {
                     row2_min = row2_min.min(r.left());
                     row2_max = row2_max.max(r.right());
@@ -16257,8 +16057,8 @@ mod tests {
             );
         }
 
-        // 3. Narrow widths (< 672) center every wrapped row and never leave orphan boundary dividers.
-        for width in [640.0_f32, 480.0, 400.0, 340.0] {
+        // 3. Narrow widths (< 662) center every wrapped row and never leave orphan boundary dividers.
+        for width in [640.0_f32, 520.0, 480.0, 400.0, 340.0] {
             let (header, s, _, _, _) = render_at(width, &mut app);
             assert!(
                 header.width() <= width + 0.5,
@@ -16301,12 +16101,10 @@ mod tests {
             for &r in &s.square_btns {
                 add_rect(r);
             }
-            for &r in &s.zoom_pills {
-                add_rect(r);
-            }
+            let min_rows = if width >= 580.0 { 1 } else { 2 };
             assert!(
-                row_bounds.len() >= 2,
-                "width {width}: expected wrapped rows below edge row, got {row_bounds:?}"
+                row_bounds.len() >= min_rows,
+                "width {width}: expected >= {min_rows} wrapped rows below edge row, got {row_bounds:?}"
             );
             for (cy, min_x, max_x) in &row_bounds {
                 let center = (min_x + max_x) * 0.5;

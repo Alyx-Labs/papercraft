@@ -11,6 +11,7 @@
 )]
 
 pub mod account_modal;
+mod bottom_hud;
 pub mod canvas;
 mod clipboard_images;
 pub mod color_picker;
@@ -29,7 +30,6 @@ pub mod motion;
 pub mod page_format_picker;
 pub mod pages_sidebar;
 pub mod pdf_view;
-pub mod print_modal;
 pub mod profile_drawer;
 pub(crate) mod selection_popup;
 pub mod shortcuts_modal;
@@ -647,16 +647,10 @@ pub struct ViewState {
     pub export_page_scope: ExportPageScope,
     pub export_page_range_draft: String,
     pub export_separate_files: bool,
+    pub export_print_mode: bool,
     pub export_feedback: Option<(bool, String)>,
     pub pdf_export_progress: Option<PdfExportProgressView>,
-    pub print_target_pages: Option<Vec<usize>>,
-    pub print_page_scope: ExportPageScope,
-    pub print_page_range_draft: String,
-    pub print_feedback: Option<(bool, String)>,
     pub print_progress: Option<PrintProgressView>,
-    pub print_default_printer_checked: bool,
-    pub print_default_printer_loading: bool,
-    pub print_default_printer: Option<String>,
     pub notebook_title_draft: String,
     pub notebook_cover_draft: papercraft_doc::NotebookCover,
     pub new_notebook_step: usize,
@@ -737,6 +731,7 @@ pub struct ViewState {
     pub last_canvas_rect: Option<egui::Rect>,
     pub last_home_rect: Option<egui::Rect>,
     pub last_tray_rect: Option<egui::Rect>,
+    pub(crate) last_bottom_hud_rect: Option<egui::Rect>,
     pub desktop_shortcut_feedback: Option<(bool, String)>,
     pub(crate) last_side_drawer: SideDrawerKind,
     pub safe_insets: SafeAreaInsets,
@@ -880,16 +875,10 @@ impl Default for ViewState {
             export_page_scope: ExportPageScope::AllPages,
             export_page_range_draft: String::new(),
             export_separate_files: false,
+            export_print_mode: false,
             export_feedback: None,
             pdf_export_progress: None,
-            print_target_pages: None,
-            print_page_scope: ExportPageScope::AllPages,
-            print_page_range_draft: String::new(),
-            print_feedback: None,
             print_progress: None,
-            print_default_printer_checked: false,
-            print_default_printer_loading: false,
-            print_default_printer: None,
             notebook_title_draft: "Quick Notes".to_string(),
             notebook_cover_draft: papercraft_doc::NotebookCover::ClassicNavy,
             new_notebook_step: 0,
@@ -972,6 +961,7 @@ impl Default for ViewState {
             last_canvas_rect: None,
             last_home_rect: None,
             last_tray_rect: None,
+            last_bottom_hud_rect: None,
             desktop_shortcut_feedback: None,
             last_side_drawer: SideDrawerKind::default(),
             safe_insets: SafeAreaInsets::ZERO,
@@ -1270,16 +1260,21 @@ pub struct PrintPdfPayload {
     pub default_landscape: bool,
 }
 
-/// Native destination mode shown in the Print Notebook modal.
+/// Native destination mode shown in the Export Notebook modal when Print Pages is selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PrintDestinationKind {
     #[default]
-    DirectDefaultPrinter,
+    SystemPrintDialog,
     BrowserPrintDialog,
     AndroidPrintService,
 }
 
-pub type DefaultPrinterNameFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+/// Native OS print destination prepared synchronously on the UI thread prior to worker execution.
+pub struct PreparedPrintSession {
+    pub page_subselection: Option<Vec<usize>>,
+    pub execute: PrintPdfFn,
+}
+
 pub type PrintPdfFn = Arc<
     dyn Fn(
             PrintPdfPayload,
@@ -1290,6 +1285,9 @@ pub type PrintPdfFn = Arc<
         + Send
         + Sync,
 >;
+pub type PreparePrintSessionFn =
+    Box<dyn FnMut(&str, usize) -> Result<Option<PreparedPrintSession>, String>>;
+pub type PrintPdfMainThreadFn = Box<dyn FnMut(PrintPdfPayload) -> Result<Option<String>, String>>;
 pub type PrintWebPagesFn = Box<dyn FnMut(&str, Vec<PreparedPrintPage>) -> Result<String, String>>;
 
 /// Incremental platform text-input event injected into the focused `egui::TextEdit`.
@@ -1369,9 +1367,10 @@ pub struct PlatformHooks {
     pub prefer_touch_layout: bool,
     pub prefer_compact_phone_layout: bool,
     pub smallest_screen_width_dp: Option<SmallestScreenWidthDpFn>,
-    pub default_printer_name: Option<DefaultPrinterNameFn>,
     pub print_destination: PrintDestinationKind,
+    pub prepare_print_session: Option<PreparePrintSessionFn>,
     pub print_pdf: Option<PrintPdfFn>,
+    pub print_pdf_on_main_thread: Option<PrintPdfMainThreadFn>,
     pub print_web_pages: Option<PrintWebPagesFn>,
 }
 
@@ -1607,13 +1606,25 @@ enum ActivePdfExport {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+enum DesktopPrintWorkerMode {
+    Execute(PrintPdfFn),
+    ReturnToMainThread,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum DesktopPrintWorkerOutcome {
+    Completed(Result<String, String>),
+    ReadyForMainThread(PrintPdfPayload),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 struct DesktopPrintState {
     cancel_flag: Arc<AtomicBool>,
     phase: Arc<AtomicUsize>,
     pages_done: Arc<AtomicUsize>,
     pages_total: usize,
     cancelling: bool,
-    rx: mpsc::Receiver<Result<String, String>>,
+    rx: mpsc::Receiver<DesktopPrintWorkerOutcome>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1621,7 +1632,7 @@ struct DesktopPrintWorkerArgs {
     doc: Arc<Document>,
     job_title: String,
     pages: Vec<usize>,
-    print_fn: PrintPdfFn,
+    mode: DesktopPrintWorkerMode,
     cancel_flag: Arc<AtomicBool>,
     phase: Arc<AtomicUsize>,
     pages_done: Arc<AtomicUsize>,
@@ -1629,11 +1640,11 @@ struct DesktopPrintWorkerArgs {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_desktop_print_worker(args: DesktopPrintWorkerArgs) -> Result<String, String> {
+fn run_desktop_print_worker(args: DesktopPrintWorkerArgs) -> DesktopPrintWorkerOutcome {
     let mut job = PdfExportJob::new(Arc::clone(&args.doc), Some(args.pages.clone()));
     let pdf_bytes = loop {
         if args.cancel_flag.load(Ordering::Relaxed) {
-            return Err("Print cancelled.".to_string());
+            return DesktopPrintWorkerOutcome::Completed(Err("Print cancelled.".to_string()));
         }
         match job.step_one() {
             PdfExportStep::InProgress { done, .. } => {
@@ -1644,7 +1655,7 @@ fn run_desktop_print_worker(args: DesktopPrintWorkerArgs) -> Result<String, Stri
         }
     };
     if args.cancel_flag.load(Ordering::Relaxed) {
-        return Err("Print cancelled.".to_string());
+        return DesktopPrintWorkerOutcome::Completed(Err("Print cancelled.".to_string()));
     }
     let default_landscape = args
         .pages
@@ -1655,21 +1666,29 @@ fn run_desktop_print_worker(args: DesktopPrintWorkerArgs) -> Result<String, Stri
     args.pages_done.store(0, Ordering::Relaxed);
     args.ctx.request_repaint();
 
-    let repaint_ctx = args.ctx.clone();
-    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        repaint_ctx.request_repaint();
-    });
-    (args.print_fn)(
-        PrintPdfPayload {
-            job_title: args.job_title,
-            pdf_bytes,
-            page_count: args.pages.len().max(1),
-            default_landscape,
-        },
-        args.cancel_flag,
-        args.pages_done,
-        repaint,
-    )
+    let payload = PrintPdfPayload {
+        job_title: args.job_title,
+        pdf_bytes,
+        page_count: args.pages.len().max(1),
+        default_landscape,
+    };
+    match args.mode {
+        DesktopPrintWorkerMode::Execute(print_fn) => {
+            let repaint_ctx = args.ctx.clone();
+            let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                repaint_ctx.request_repaint();
+            });
+            DesktopPrintWorkerOutcome::Completed((print_fn)(
+                payload,
+                args.cancel_flag,
+                args.pages_done,
+                repaint,
+            ))
+        }
+        DesktopPrintWorkerMode::ReturnToMainThread => {
+            DesktopPrintWorkerOutcome::ReadyForMainThread(payload)
+        }
+    }
 }
 
 enum ChunkedWebPrintState {
@@ -1721,8 +1740,6 @@ pub struct PaperCraftApp {
     pub(crate) pdf_export_stepped_in_show_ui: bool,
     active_print_job: Option<ActivePrintJob>,
     pub(crate) print_job_stepped_in_show_ui: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    default_printer_probe_rx: Option<mpsc::Receiver<Option<String>>>,
     last_ctx: Option<egui::Context>,
     frame_counter: u64,
     last_saved_cache_state: Option<WebCacheStateKey>,
@@ -1843,8 +1860,6 @@ impl PaperCraftApp {
             pdf_export_stepped_in_show_ui: false,
             active_print_job: None,
             print_job_stepped_in_show_ui: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            default_printer_probe_rx: None,
             last_ctx: None,
             frame_counter: 0,
             last_saved_cache_state: None,
@@ -2487,103 +2502,20 @@ impl PaperCraftApp {
         self.view.print_progress = None;
     }
 
-    pub(crate) fn clear_default_printer_probe(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.default_printer_probe_rx = None;
-        }
-        self.view.print_default_printer_loading = false;
-    }
-
     pub(crate) fn cancel_active_print(&mut self) {
         self.cancel_active_print_silently();
         let msg = "Print cancelled.".to_string();
         self.session.last_export_status = Some(msg.clone());
-        self.view.print_feedback = Some((false, msg));
-    }
-
-    pub(crate) fn refresh_default_printer_probe(&mut self, ctx: &egui::Context) {
-        if self.hooks.print_destination != PrintDestinationKind::DirectDefaultPrinter {
-            self.view.print_default_printer_checked = true;
-            self.view.print_default_printer_loading = false;
-            self.view.print_default_printer = None;
-            return;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(query_fn) = self.hooks.default_printer_name.as_ref().map(Arc::clone) else {
-                self.view.print_default_printer_checked = true;
-                self.view.print_default_printer_loading = false;
-                self.view.print_default_printer = None;
-                return;
-            };
-            if self.view.print_default_printer_loading {
-                return;
-            }
-            self.view.print_default_printer_checked = true;
-            self.view.print_default_printer_loading = true;
-            let (tx, rx) = mpsc::channel();
-            let wakeup = ctx.clone();
-            let query_for_thread = Arc::clone(&query_fn);
-            let spawned = std::thread::Builder::new()
-                .name("papercraft-printer-probe".to_string())
-                .spawn(move || {
-                    let name = query_for_thread();
-                    let _ = tx.send(name);
-                    wakeup.request_repaint();
-                });
-            if spawned.is_ok() {
-                self.default_printer_probe_rx = Some(rx);
-            } else {
-                self.view.print_default_printer_loading = false;
-                self.view.print_default_printer = query_fn();
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = ctx;
-            self.view.print_default_printer_checked = true;
-            self.view.print_default_printer_loading = false;
-            self.view.print_default_printer = None;
-        }
-    }
-
-    pub(crate) fn poll_default_printer_probe(&mut self, ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(rx) = self.default_printer_probe_rx.take() else {
-                return;
-            };
-            match rx.try_recv() {
-                Ok(name) => {
-                    self.view.print_default_printer = name;
-                    self.view.print_default_printer_loading = false;
-                    self.view.print_default_printer_checked = true;
-                    ctx.request_repaint();
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    self.default_printer_probe_rx = Some(rx);
-                    ctx.request_repaint_after(std::time::Duration::from_millis(60));
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.view.print_default_printer_loading = false;
-                    self.view.print_default_printer_checked = true;
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = ctx;
-        }
+        self.view.export_feedback = Some((false, msg));
     }
 
     pub(crate) fn start_print_job(
         &mut self,
         pages: Option<Vec<usize>>,
         ctx: &egui::Context,
-    ) -> Result<(), String> {
-        if self.is_print_active() {
-            return Err("A print job is already in progress.".to_string());
+    ) -> Result<bool, String> {
+        if self.is_print_active() || self.is_pdf_export_active() {
+            return Err("A print or export job is already in progress.".to_string());
         }
         let doc = self.session.snapshot_for_pdf_export();
         let page_count = doc.page_count().max(1);
@@ -2608,7 +2540,35 @@ impl PaperCraftApp {
         };
 
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(print_fn) = self.hooks.print_pdf.as_ref().map(Arc::clone) {
+        if self.hooks.prepare_print_session.is_some()
+            || self.hooks.print_pdf.is_some()
+            || self.hooks.print_pdf_on_main_thread.is_some()
+        {
+            let mut page_list = page_list;
+            let mode = if let Some(prepare_fn) = self.hooks.prepare_print_session.as_mut() {
+                let Some(session) = prepare_fn(&job_title, page_list.len())? else {
+                    let msg = "Print cancelled.".to_string();
+                    self.session.last_export_status = Some(msg.clone());
+                    self.view.export_feedback = Some((false, msg));
+                    return Ok(false);
+                };
+                if let Some(sub) = session.page_subselection {
+                    let filtered: Vec<usize> = sub
+                        .into_iter()
+                        .filter_map(|i| page_list.get(i).copied())
+                        .collect();
+                    if filtered.is_empty() {
+                        return Err("No valid pages were selected in the print dialog.".to_string());
+                    }
+                    page_list = filtered;
+                }
+                DesktopPrintWorkerMode::Execute(session.execute)
+            } else if let Some(print_fn) = self.hooks.print_pdf.as_ref().map(Arc::clone) {
+                DesktopPrintWorkerMode::Execute(print_fn)
+            } else {
+                DesktopPrintWorkerMode::ReturnToMainThread
+            };
+
             let pages_total = page_list.len();
             let cancel_flag = Arc::new(AtomicBool::new(false));
             let phase = Arc::new(AtomicUsize::new(0));
@@ -2626,7 +2586,7 @@ impl PaperCraftApp {
                         doc,
                         job_title,
                         pages: page_list,
-                        print_fn,
+                        mode,
                         cancel_flag: t_cancel,
                         phase: t_phase,
                         pages_done: t_done,
@@ -2652,9 +2612,9 @@ impl PaperCraftApp {
                 pages_total,
                 cancelling: false,
             });
-            self.view.print_feedback = None;
+            self.view.export_feedback = None;
             ctx.request_repaint();
-            return Ok(());
+            return Ok(true);
         }
 
         if self.hooks.print_web_pages.is_some() {
@@ -2673,9 +2633,9 @@ impl PaperCraftApp {
                 pages_total: total_pages,
                 cancelling: false,
             });
-            self.view.print_feedback = None;
+            self.view.export_feedback = None;
             ctx.request_repaint();
-            return Ok(());
+            return Ok(true);
         }
 
         Err("Direct printing is not supported on this platform.".to_string())
@@ -2693,26 +2653,51 @@ impl PaperCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn poll_desktop_print_job(&mut self, mut state: DesktopPrintState, ctx: &egui::Context) {
-        match state.rx.try_recv() {
-            Ok(Ok(status)) => {
-                self.view.print_progress = None;
-                if state.cancelling || state.cancel_flag.load(Ordering::Relaxed) {
-                    return;
-                }
+    fn finish_print_result(&mut self, status_res: Result<Option<String>, String>) {
+        match status_res {
+            Ok(Some(status)) => {
                 self.session.last_export_status = Some(status);
-                self.view.print_feedback = None;
-                if self.view.active_modal == Some(modal::ActiveModal::Print) {
+                self.view.export_feedback = None;
+                if self.view.active_modal == Some(modal::ActiveModal::Export)
+                    && self.view.export_print_mode
+                {
                     modal::close(self);
                 }
             }
-            Ok(Err(err)) => {
+            Ok(None) => {
+                let msg = "Print cancelled.".to_string();
+                self.session.last_export_status = Some(msg.clone());
+                self.view.export_feedback = Some((false, msg));
+            }
+            Err(err) => {
+                let is_error = err != "Print cancelled.";
+                self.session.last_export_status = Some(err.clone());
+                self.view.export_feedback = Some((is_error, err));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_desktop_print_job(&mut self, mut state: DesktopPrintState, ctx: &egui::Context) {
+        match state.rx.try_recv() {
+            Ok(DesktopPrintWorkerOutcome::Completed(res)) => {
                 self.view.print_progress = None;
                 if state.cancelling || state.cancel_flag.load(Ordering::Relaxed) {
                     return;
                 }
-                self.session.last_export_status = Some(err.clone());
-                self.view.print_feedback = Some((true, err));
+                self.finish_print_result(res.map(Some));
+            }
+            Ok(DesktopPrintWorkerOutcome::ReadyForMainThread(payload)) => {
+                self.view.print_progress = None;
+                if state.cancelling || state.cancel_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                let res = if let Some(main_fn) = self.hooks.print_pdf_on_main_thread.as_mut() {
+                    main_fn(payload)
+                } else {
+                    Err("Main-thread print hook is unavailable.".to_string())
+                };
+                self.finish_print_result(res);
             }
             Err(mpsc::TryRecvError::Empty) => {
                 let done = state.pages_done.load(Ordering::Relaxed);
@@ -2738,7 +2723,7 @@ impl PaperCraftApp {
                 if !state.cancelling && !state.cancel_flag.load(Ordering::Relaxed) {
                     let msg = "Print job stopped unexpectedly.".to_string();
                     self.session.last_export_status = Some(msg.clone());
-                    self.view.print_feedback = Some((true, msg));
+                    self.view.export_feedback = Some((true, msg));
                 }
             }
         }
@@ -2754,14 +2739,16 @@ impl PaperCraftApp {
         match outcome {
             Ok(status) => {
                 self.session.last_export_status = Some(status);
-                self.view.print_feedback = None;
-                if self.view.active_modal == Some(modal::ActiveModal::Print) {
+                self.view.export_feedback = None;
+                if self.view.active_modal == Some(modal::ActiveModal::Export)
+                    && self.view.export_print_mode
+                {
                     modal::close(self);
                 }
             }
             Err(err) => {
                 self.session.last_export_status = Some(err.clone());
-                self.view.print_feedback = Some((true, err));
+                self.view.export_feedback = Some((true, err));
             }
         }
     }
@@ -2867,7 +2854,7 @@ impl PaperCraftApp {
                 NextStep::Failed(err) => {
                     self.view.print_progress = None;
                     self.session.last_export_status = Some(err.clone());
-                    self.view.print_feedback = Some((true, err));
+                    self.view.export_feedback = Some((true, err));
                     return;
                 }
             }
@@ -3714,7 +3701,7 @@ impl PaperCraftApp {
             }
         } else if modal == modal::ActiveModal::Export && self.is_pdf_export_active() {
             self.cancel_active_pdf_export();
-        } else if modal == modal::ActiveModal::Print && self.is_print_active() {
+        } else if modal == modal::ActiveModal::Export && self.is_print_active() {
             self.cancel_active_print();
         } else {
             modal::close(self);
@@ -4067,7 +4054,7 @@ impl PaperCraftApp {
                 tab_strip::close_active_tab(self);
             }
             KeyboardShortcutAction::OpenPrintModal => {
-                modal::open(self, modal::ActiveModal::Print);
+                export_modal::open_for_print(self);
             }
             KeyboardShortcutAction::ToggleKeyboardShortcuts => {
                 if self.view.active_modal == Some(modal::ActiveModal::KeyboardShortcuts) {
@@ -4383,7 +4370,6 @@ impl PaperCraftApp {
         self.poll_async_pdf_import(&ctx);
         self.poll_async_pdf_export(&ctx);
         self.pdf_export_stepped_in_show_ui = true;
-        self.poll_default_printer_probe(&ctx);
         self.poll_async_print_job(&ctx);
         self.print_job_stepped_in_show_ui = true;
         #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -4457,7 +4443,7 @@ impl PaperCraftApp {
                     .view
                     .last_home_rect
                     .unwrap_or_else(|| ui.available_rect_before_wrap());
-                shortcuts_modal::show_trigger_button(self, ui, home_rect, None, &tokens);
+                bottom_hud::show_home(self, ui, home_rect, &tokens);
             }
             AppScreen::Editor => {
                 let toolbar_pos = self.session.prefs.toolbar_position;
@@ -4495,7 +4481,7 @@ impl PaperCraftApp {
                     toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
                 self.view.last_tray_rect = tray_rect;
                 editor_tray_rect = tray_rect;
-                shortcuts_modal::show_trigger_button(self, ui, canvas_rect, tray_rect, &tokens);
+                bottom_hud::show_editor(self, ui, canvas_rect, tray_rect, &tokens);
                 canvas::show(self, ui);
                 selection_popup::show(self, ui, canvas_rect, tray_rect);
                 color_picker::show_popover(self, ui);

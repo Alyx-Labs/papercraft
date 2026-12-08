@@ -1,11 +1,18 @@
 //! Safe Linux and macOS platform hooks for native file dialogs, clipboard text/image
-//! transfer, external URLs, and connected pen digitizer detection.
+//! transfer, external URLs, native printing, and connected pen digitizer detection.
 
-use std::io::{ErrorKind, Write};
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::io::ErrorKind;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use papercraft_tablet::ClipboardImage;
 use papercraft_ui_egui::{
@@ -92,9 +99,11 @@ pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
             )
             .map(|outcome| outcome.status_message())
         })),
-        default_printer_name: Some(Arc::new(default_printer_name_unix)),
-        print_destination: PrintDestinationKind::DirectDefaultPrinter,
-        print_pdf: Some(Arc::new(print_pdf_unix)),
+        print_destination: PrintDestinationKind::SystemPrintDialog,
+        #[cfg(target_os = "linux")]
+        print_pdf: Some(Arc::new(print_pdf_linux)),
+        #[cfg(target_os = "macos")]
+        print_pdf_on_main_thread: Some(Box::new(print_pdf_macos_main_thread)),
         enable_auto_update_check: true,
         ..PlatformHooks::default()
     };
@@ -102,6 +111,7 @@ pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
     (None, hooks)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn sanitize_print_job_title(raw: &str) -> String {
     let mut out = String::new();
     let mut last_was_space = false;
@@ -130,145 +140,248 @@ fn sanitize_print_job_title(raw: &str) -> String {
     }
 }
 
-fn parse_lpstat_default_printer(stdout: &str) -> Option<String> {
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix("system default destination:") {
-            let offset = trimmed.len().saturating_sub(rest.len());
-            let name = trimmed.get(offset..)?.trim();
-            if !name.is_empty() {
-                return Some(name.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn parse_lp_request_printer(stdout: &str) -> Option<String> {
-    let trimmed = stdout.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let idx = lower.find("request id is ")?;
-    let after = trimmed.get(idx + "request id is ".len()..)?.trim();
-    let token = after.split_whitespace().next()?.trim();
-    let (printer, job_id) = token.rsplit_once('-')?;
-    if printer.is_empty() || job_id.is_empty() || !job_id.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(printer.to_string())
-}
-
-fn classify_cups_error(stderr: &str) -> String {
-    let trimmed = stderr.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("no default destination") || lower.contains("no destinations added") {
-        "No default printer is configured. Set a default printer in your system settings and try again."
-            .to_string()
-    } else if lower.contains("scheduler is not running") || lower.contains("connection refused") {
-        "The system print service (CUPS) is not running. Start CUPS and try again.".to_string()
-    } else if trimmed.is_empty() {
-        "Print failed with an unknown CUPS error.".to_string()
+#[cfg(any(target_os = "linux", test))]
+fn portal_request_path(unique_name: &str, handle_token: &str) -> String {
+    let clean_sender = unique_name.trim().trim_start_matches(':').replace('.', "_");
+    let clean_token: String = handle_token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    let safe_token = if clean_token.is_empty() {
+        "papercraft_print".to_string()
     } else {
-        format!("Print failed: {trimmed}")
+        clean_token
+    };
+    format!("/org/freedesktop/portal/desktop/request/{clean_sender}/{safe_token}")
+}
+
+#[cfg(target_os = "macos")]
+fn print_pdf_macos_main_thread(payload: PrintPdfPayload) -> Result<Option<String>, String> {
+    if payload.pdf_bytes.is_empty() {
+        return Err("No printable PDF content was generated.".to_string());
+    }
+    let title = sanitize_print_job_title(&payload.job_title);
+    let page_count = payload.page_count.max(1);
+    let printed =
+        papercraft_tablet::macos::print_pdf_with_native_dialog(&title, &payload.pdf_bytes)?;
+    if !printed {
+        return Ok(None);
+    }
+    let noun = if page_count == 1 { "page" } else { "pages" };
+    Ok(Some(format!(
+        "Sent {page_count} {noun} through macOS Print."
+    )))
+}
+
+#[cfg(target_os = "linux")]
+struct TempPrintFile {
+    path: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl TempPrintFile {
+    fn create(pdf_bytes: &[u8]) -> Result<Self, String> {
+        static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+
+        for _ in 0..8 {
+            let seq = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("papercraft_print_{pid}_{seq}_{nanos}.pdf"));
+            match std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    if let Err(err) = file.write_all(pdf_bytes).and_then(|()| file.flush()) {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(format!("Failed writing temporary print PDF: {err}"));
+                    }
+                    return Ok(Self { path });
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(format!("Failed preparing temporary print PDF: {err}"));
+                }
+            }
+        }
+        Err("Could not allocate a unique temporary file for printing.".to_string())
     }
 }
 
-fn default_printer_name_unix() -> Option<String> {
-    for var in ["LPDEST", "PRINTER"] {
-        if let Ok(val) = std::env::var(var) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
+#[cfg(target_os = "linux")]
+impl Drop for TempPrintFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
-    #[cfg(target_os = "macos")]
-    let candidates = ["/usr/bin/lpstat", "lpstat"];
-    #[cfg(not(target_os = "macos"))]
-    let candidates = ["lpstat", "/usr/bin/lpstat"];
-
-    for bin in candidates {
-        let Ok(out) = Command::new(bin)
-            .arg("-d")
-            .env("LC_ALL", "C")
-            .env("LANG", "C")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            continue;
-        };
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            if let Some(name) = parse_lpstat_default_printer(&stdout) {
-                return Some(name);
-            }
-        }
-        return None;
-    }
-    None
 }
 
-enum PipeRunOutcome {
-    Ok(String),
-    NotFound,
+#[cfg(target_os = "linux")]
+enum PortalPrintOutcome {
+    Printed,
+    Cancelled,
+    Unavailable,
     Failed(String),
 }
 
-fn run_print_command_with_pdf(program: &str, args: &[&str], pdf_bytes: &[u8]) -> PipeRunOutcome {
-    let spawned = Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(err) if err.kind() == ErrorKind::NotFound => return PipeRunOutcome::NotFound,
-        Err(err) => return PipeRunOutcome::Failed(format!("Failed to launch `{program}`: {err}")),
+#[cfg(target_os = "linux")]
+fn is_portal_unavailable_error(err: &zbus::Error) -> bool {
+    match err {
+        zbus::Error::MethodError(name, _, _) => {
+            let s = name.as_str();
+            s.contains("ServiceUnknown")
+                || s.contains("NameHasNoOwner")
+                || s.contains("UnknownObject")
+                || s.contains("UnknownInterface")
+                || s.contains("UnknownMethod")
+        }
+        zbus::Error::InputOutput(_) | zbus::Error::Address(_) => true,
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_portal_response(
+    mut response_iter: zbus::blocking::proxy::SignalIterator<'_>,
+) -> PortalPrintOutcome {
+    let Some(msg) = response_iter.next() else {
+        return PortalPrintOutcome::Failed(
+            "Print portal connection closed unexpectedly.".to_string(),
+        );
+    };
+    let Ok((code, _results)) = msg
+        .body()
+        .deserialize::<(u32, HashMap<String, zbus::zvariant::OwnedValue>)>()
+    else {
+        return PortalPrintOutcome::Failed("Invalid response from Linux print portal.".to_string());
+    };
+    match code {
+        0 => PortalPrintOutcome::Printed,
+        1 => PortalPrintOutcome::Cancelled,
+        other => PortalPrintOutcome::Failed(format!(
+            "Linux print dialog closed with status code {other}."
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn print_pdf_via_xdg_portal(
+    title: &str,
+    pdf_path: &Path,
+    cancel_flag: &AtomicBool,
+) -> PortalPrintOutcome {
+    static PORTAL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let file = match std::fs::File::open(pdf_path) {
+        Ok(f) => f,
+        Err(err) => return PortalPrintOutcome::Failed(format!("Failed opening print PDF: {err}")),
+    };
+    let conn = match zbus::blocking::Connection::session() {
+        Ok(c) => c,
+        Err(_) => return PortalPrintOutcome::Unavailable,
+    };
+    let Some(unique_name) = conn.unique_name().map(|n| n.as_str().to_string()) else {
+        return PortalPrintOutcome::Unavailable;
     };
 
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(err) = stdin.write_all(pdf_bytes)
+    let seq = PORTAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let handle_token = format!("papercraft_print_{}_{}", std::process::id(), seq);
+    let expected_path = portal_request_path(&unique_name, &handle_token);
+
+    let Ok(req_proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        expected_path.as_str(),
+        "org.freedesktop.portal.Request",
+    ) else {
+        return PortalPrintOutcome::Unavailable;
+    };
+    let Ok(initial_iter) = req_proxy.receive_signal("Response") else {
+        return PortalPrintOutcome::Unavailable;
+    };
+    let Ok(print_proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Print",
+    ) else {
+        return PortalPrintOutcome::Unavailable;
+    };
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return PortalPrintOutcome::Cancelled;
+    }
+
+    let fd = zbus::zvariant::Fd::from(&file);
+    let mut options: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+    options.insert(
+        "handle_token",
+        zbus::zvariant::Value::from(handle_token.as_str()),
+    );
+    options.insert("modal", zbus::zvariant::Value::from(true));
+
+    let handle_path = match print_proxy
+        .call::<_, _, zbus::zvariant::OwnedObjectPath>("Print", &("", title, &fd, &options))
     {
-        let _ = child.wait();
-        return PipeRunOutcome::Failed(format!("Failed sending PDF to `{program}`: {err}"));
-    }
+        Ok(path) => path,
+        Err(err) if is_portal_unavailable_error(&err) => return PortalPrintOutcome::Unavailable,
+        Err(err) => {
+            return PortalPrintOutcome::Failed(format!("Linux print portal failed: {err}"));
+        }
+    };
 
-    match child.wait_with_output() {
-        Ok(out) if out.status.success() => {
-            PipeRunOutcome::Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    if handle_path.as_str() == expected_path {
+        return parse_portal_response(initial_iter);
+    }
+    let Ok(alt_proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        handle_path.as_str(),
+        "org.freedesktop.portal.Request",
+    ) else {
+        return PortalPrintOutcome::Failed("Linux print request handle error.".to_string());
+    };
+    match alt_proxy.receive_signal("Response") {
+        Ok(iter) => parse_portal_response(iter),
+        Err(err) => {
+            PortalPrintOutcome::Failed(format!("Failed listening for print response: {err}"))
         }
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            PipeRunOutcome::Failed(classify_cups_error(&stderr))
-        }
-        Err(err) => PipeRunOutcome::Failed(format!("Failed waiting for `{program}`: {err}")),
     }
 }
 
-fn try_pipe_pdf_candidates(
-    bins: &[&str],
-    args: &[&str],
-    pdf_bytes: &[u8],
-    cancel_flag: &AtomicBool,
-) -> Result<PipeRunOutcome, String> {
-    let mut last_outcome = PipeRunOutcome::NotFound;
-    for bin in bins {
-        if cancel_flag.load(Ordering::Relaxed) {
-            return Err("Print cancelled.".to_string());
-        }
-        last_outcome = run_print_command_with_pdf(bin, args, pdf_bytes);
-        if !matches!(last_outcome, PipeRunOutcome::NotFound) {
-            break;
+#[cfg(target_os = "linux")]
+fn run_gtklp_dialog(pdf_path: &Path) -> Option<Result<String, String>> {
+    for bin in ["gtklp", "/usr/bin/gtklp"] {
+        match Command::new(bin)
+            .arg(pdf_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(out) if out.status.success() => return Some(Ok("gtklp".to_string())),
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let msg = if stderr.is_empty() {
+                    "Print dialog failed to complete.".to_string()
+                } else {
+                    format!("Print failed: {stderr}")
+                };
+                return Some(Err(msg));
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => return Some(Err(format!("Failed to launch `{bin}`: {err}"))),
         }
     }
-    Ok(last_outcome)
+    None
 }
 
-fn print_pdf_unix(
+#[cfg(target_os = "linux")]
+fn print_pdf_linux(
     payload: PrintPdfPayload,
     cancel_flag: Arc<AtomicBool>,
     pages_done: Arc<AtomicUsize>,
@@ -283,47 +396,30 @@ fn print_pdf_unix(
 
     let title = sanitize_print_job_title(&payload.job_title);
     let page_count = payload.page_count.max(1);
-    let detected_default = default_printer_name_unix();
+    let temp = TempPrintFile::create(&payload.pdf_bytes)?;
 
-    #[cfg(target_os = "macos")]
-    let lp_bins = ["/usr/bin/lp", "lp"];
-    #[cfg(not(target_os = "macos"))]
-    let lp_bins = ["lp", "/usr/bin/lp"];
-
-    let mut last_outcome = try_pipe_pdf_candidates(
-        &lp_bins,
-        &["-t", &title, "-o", "fit-to-page"],
-        &payload.pdf_bytes,
-        &cancel_flag,
-    )?;
-
-    if matches!(last_outcome, PipeRunOutcome::NotFound) {
-        #[cfg(target_os = "macos")]
-        let lpr_bins = ["/usr/bin/lpr", "lpr"];
-        #[cfg(not(target_os = "macos"))]
-        let lpr_bins = ["lpr", "/usr/bin/lpr"];
-        last_outcome = try_pipe_pdf_candidates(
-            &lpr_bins,
-            &["-T", &title, "-o", "fit-to-page"],
-            &payload.pdf_bytes,
-            &cancel_flag,
-        )?;
-    }
-
-    match last_outcome {
-        PipeRunOutcome::Ok(stdout) => {
+    match print_pdf_via_xdg_portal(&title, &temp.path, &cancel_flag) {
+        PortalPrintOutcome::Printed => {
             pages_done.store(page_count, Ordering::Relaxed);
             repaint();
-            let printer = parse_lp_request_printer(&stdout)
-                .or(detected_default)
-                .unwrap_or_else(|| "default printer".to_string());
             let noun = if page_count == 1 { "page" } else { "pages" };
-            Ok(format!("Sent {page_count} {noun} to \"{printer}\"."))
+            Ok(format!("Sent {page_count} {noun} through system print."))
         }
-        PipeRunOutcome::NotFound => {
-            Err("No system print service found (install CUPS / lp to print directly).".to_string())
-        }
-        PipeRunOutcome::Failed(err) => Err(err),
+        PortalPrintOutcome::Cancelled => Err("Print cancelled.".to_string()),
+        PortalPrintOutcome::Failed(err) => Err(err),
+        PortalPrintOutcome::Unavailable => match run_gtklp_dialog(&temp.path) {
+            Some(Ok(_)) => {
+                pages_done.store(page_count, Ordering::Relaxed);
+                repaint();
+                let noun = if page_count == 1 { "page" } else { "pages" };
+                Ok(format!("Sent {page_count} {noun} through system print."))
+            }
+            Some(Err(err)) => Err(err),
+            None => Err(
+                "No native print dialog service was found (install xdg-desktop-portal or gtklp)."
+                    .to_string(),
+            ),
+        },
     }
 }
 
@@ -785,30 +881,21 @@ mod tests {
     }
 
     #[test]
-    fn unix_cups_print_helpers_parse_printers_titles_and_errors() {
+    fn unix_native_print_helpers_sanitize_titles_and_portal_paths() {
         assert_eq!(sanitize_print_job_title("-evil\n\tTitle"), "_evil Title");
         assert_eq!(sanitize_print_job_title("  \x00 "), "PaperCraft Notebook");
 
         assert_eq!(
-            parse_lpstat_default_printer("system default destination: HP_LaserJet_M404\n"),
-            Some("HP_LaserJet_M404".to_string())
+            portal_request_path(":1.234", "papercraft_print_42"),
+            "/org/freedesktop/portal/desktop/request/1_234/papercraft_print_42"
         );
         assert_eq!(
-            parse_lpstat_default_printer("no system default destination"),
-            None
+            portal_request_path(":1.99", "bad-token/with!chars"),
+            "/org/freedesktop/portal/desktop/request/1_99/badtokenwithchars"
         );
-
         assert_eq!(
-            parse_lp_request_printer("request id is Canon_TS8300-42 (1 file(s))\n"),
-            Some("Canon_TS8300".to_string())
+            portal_request_path(":1.9", "---"),
+            "/org/freedesktop/portal/desktop/request/1_9/papercraft_print"
         );
-        assert_eq!(parse_lp_request_printer("request id is badtoken"), None);
-
-        assert!(
-            classify_cups_error("lp: Error - No default destination.")
-                .contains("No default printer")
-        );
-        assert!(classify_cups_error("lp: Error - scheduler is not running.").contains("CUPS"));
-        assert!(classify_cups_error("lp: Permission denied").contains("Permission denied"));
     }
 }

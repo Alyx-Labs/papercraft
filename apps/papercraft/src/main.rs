@@ -109,7 +109,9 @@ use papercraft_ui_egui::stylus::{
     PointerDeviceKind,
 };
 #[cfg(target_os = "windows")]
-use papercraft_ui_egui::{FileDialogKind, PickedOpenFile, PrintDestinationKind, PrintPdfPayload};
+use papercraft_ui_egui::{
+    FileDialogKind, PickedOpenFile, PreparedPrintSession, PrintDestinationKind, PrintPdfPayload,
+};
 use papercraft_ui_egui::{PaperCraftApp, PlatformHooks};
 
 pub(crate) fn remember_parent_dir(slot: &Mutex<Option<PathBuf>>, path: &Path) {
@@ -299,9 +301,8 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
             )
             .map(|outcome| outcome.status_message())
         })),
-        default_printer_name: Some(Arc::new(papercraft_tablet::windows::default_printer_name)),
-        print_destination: PrintDestinationKind::DirectDefaultPrinter,
-        print_pdf: Some(Arc::new(print_pdf_windows)),
+        print_destination: PrintDestinationKind::SystemPrintDialog,
+        prepare_print_session: Some(Box::new(prepare_print_session_windows)),
         enable_auto_update_check: true,
         ..PlatformHooks::default()
     };
@@ -348,7 +349,32 @@ fn print_pdf_page_windows(
 }
 
 #[cfg(target_os = "windows")]
-fn print_pdf_windows(
+fn prepare_print_session_windows(
+    _job_title: &str,
+    page_count: usize,
+) -> Result<Option<PreparedPrintSession>, String> {
+    let Some(target) = papercraft_tablet::windows::open_print_dialog(page_count)? else {
+        return Ok(None);
+    };
+    let page_subselection = target.page_subselection().map(<[usize]>::to_vec);
+    let slot = Arc::new(Mutex::new(Some(target)));
+    Ok(Some(PreparedPrintSession {
+        page_subselection,
+        execute: Arc::new(move |payload, cancel_flag, pages_done, repaint| {
+            let Ok(mut guard) = slot.lock() else {
+                return Err("Print session lock was poisoned.".to_string());
+            };
+            let Some(target) = guard.take() else {
+                return Err("Print session has already been executed.".to_string());
+            };
+            print_pdf_windows_with_target(target, payload, cancel_flag, pages_done, repaint)
+        }),
+    }))
+}
+
+#[cfg(target_os = "windows")]
+fn print_pdf_windows_with_target(
+    target: papercraft_tablet::windows::WindowsPrintDialogTarget,
     payload: PrintPdfPayload,
     cancel_flag: Arc<AtomicBool>,
     pages_done: Arc<AtomicUsize>,
@@ -357,17 +383,23 @@ fn print_pdf_windows(
     if cancel_flag.load(Ordering::Relaxed) {
         return Err("Print cancelled.".to_string());
     }
-    let mut job = papercraft_tablet::windows::WindowsPrintJob::start_default(&payload.job_title)?;
+    let copies = target.copies();
+    let collate = target.collate();
+    let mut job =
+        papercraft_tablet::windows::WindowsPrintJob::from_dialog(target, &payload.job_title)?;
     let pdf_arc = Arc::new(payload.pdf_bytes);
-    let count =
+    let unique_pages =
         papercraft_engine::with_pdf_renderer(pdf_arc, |renderer| -> Result<usize, String> {
             let total = renderer.page_count();
-            for page_idx in 0..total {
+            let plan = papercraft_tablet::win_print::build_copy_print_plan(total, copies, collate);
+            let plan_len = plan.len().max(1);
+            for (step_idx, &page_idx) in plan.iter().enumerate() {
                 if cancel_flag.load(Ordering::Relaxed) {
                     return Err("Print cancelled.".to_string());
                 }
                 print_pdf_page_windows(&mut job, renderer, page_idx)?;
-                pages_done.store(page_idx + 1, Ordering::Relaxed);
+                let approx_done = (((step_idx + 1) * total) / plan_len).clamp(1, total);
+                pages_done.store(approx_done, Ordering::Relaxed);
                 repaint();
             }
             Ok(total)
@@ -378,8 +410,14 @@ fn print_pdf_windows(
         return Err("Print cancelled.".to_string());
     }
     let printer = job.finish()?;
-    let noun = if count == 1 { "page" } else { "pages" };
-    Ok(format!("Sent {count} {noun} to \"{printer}\"."))
+    let noun = if unique_pages == 1 { "page" } else { "pages" };
+    if copies > 1 {
+        Ok(format!(
+            "Sent {unique_pages} {noun} ({copies} copies) to \"{printer}\"."
+        ))
+    } else {
+        Ok(format!("Sent {unique_pages} {noun} to \"{printer}\"."))
+    }
 }
 
 #[cfg(not(target_os = "windows"))]

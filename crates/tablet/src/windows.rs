@@ -280,6 +280,8 @@ unsafe extern "system" {
     ) -> isize;
     fn GetCurrentThreadId() -> u32;
     fn GetActiveWindow() -> *mut std::ffi::c_void;
+    fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    fn GetDesktopWindow() -> *mut std::ffi::c_void;
     fn GetMessageExtraInfo() -> isize;
     fn GetMessageTime() -> i32;
     fn GetKeyState(n_virt_key: i32) -> i16;
@@ -480,6 +482,7 @@ const VTBL_IPERSIST_FILE_SAVE: usize = 6;
 unsafe extern "system" {
     fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
     fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
+    fn PrintDlgExW(lppd: *mut PRINTDLGEXW) -> i32;
 }
 
 #[link(name = "winspool")]
@@ -566,6 +569,39 @@ struct BITMAPINFO {
     bmi_colors: [u32; 1],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PRINTPAGERANGE {
+    n_from_page: u32,
+    n_to_page: u32,
+}
+
+#[cfg_attr(target_pointer_width = "32", repr(C, packed(1)))]
+#[cfg_attr(target_pointer_width = "64", repr(C))]
+struct PRINTDLGEXW {
+    l_struct_size: u32,
+    hwnd_owner: *mut std::ffi::c_void,
+    h_dev_mode: *mut std::ffi::c_void,
+    h_dev_names: *mut std::ffi::c_void,
+    h_dc: *mut std::ffi::c_void,
+    flags: u32,
+    flags2: u32,
+    exclusion_flags: u32,
+    n_page_ranges: u32,
+    n_max_page_ranges: u32,
+    lp_page_ranges: *mut PRINTPAGERANGE,
+    n_min_page: u32,
+    n_max_page: u32,
+    n_copies: u32,
+    h_instance: *mut std::ffi::c_void,
+    lp_print_template_name: *const u16,
+    lp_callback: *mut std::ffi::c_void,
+    n_property_pages: u32,
+    lph_property_pages: *mut *mut std::ffi::c_void,
+    n_start_page: u32,
+    dw_result_action: u32,
+}
+
 const GDI_HORZRES: i32 = 8;
 const GDI_VERTRES: i32 = 10;
 const GDI_HALFTONE: i32 = 4;
@@ -579,6 +615,20 @@ const WIN_ERROR_CANCELLED: i32 = 1223;
 const MAX_PRINTER_NAME_UTF16: usize = 4096;
 const MAX_DEVMODE_BYTES: usize = 65_536;
 const MAX_PRINT_BITMAP_DIM: u32 = 16_384;
+
+const PD_PAGENUMS: u32 = 0x0000_0002;
+const PD_NOSELECTION: u32 = 0x0000_0004;
+const PD_NOPAGENUMS: u32 = 0x0000_0008;
+const PD_COLLATE: u32 = 0x0000_0010;
+const PD_RETURNDC: u32 = 0x0000_0100;
+const PD_USEDEVMODECOPIESANDCOLLATE: u32 = 0x0004_0000;
+const PD_HIDEPRINTTOFILE: u32 = 0x0010_0000;
+const START_PAGE_GENERAL: u32 = 0xFFFF_FFFF;
+const PD_RESULT_PRINT: u32 = 1;
+const WIN_COINIT_APARTMENTTHREADED: u32 = 0x2;
+const WIN_S_OK: i32 = 0;
+const WIN_S_FALSE: i32 = 1;
+const WIN_RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
 
 const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
 const OFN_HIDEREADONLY: u32 = 0x0000_0004;
@@ -2238,7 +2288,265 @@ fn devmode_bytes_ptr(buf: &[u64]) -> *const u8 {
     }
 }
 
-/// Active GDI spooler print job targeting the Windows default printer.
+struct ComStaGuard {
+    should_uninit: bool,
+}
+
+impl ComStaGuard {
+    fn init() -> Result<Self, String> {
+        // SAFETY: `CoInitializeEx` initializes COM STA on the current thread with no reserved pointer.
+        let hr = unsafe { CoInitializeEx(std::ptr::null(), WIN_COINIT_APARTMENTTHREADED) };
+        if hr == WIN_S_OK || hr == WIN_S_FALSE {
+            Ok(Self {
+                should_uninit: true,
+            })
+        } else if hr == WIN_RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninit: false,
+            })
+        } else {
+            Err(format!(
+                "Failed to initialize Windows print COM apartment (0x{:08X}).",
+                hr as u32
+            ))
+        }
+    }
+}
+
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            // SAFETY: Matches the successful `CoInitializeEx` call on this thread.
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+fn read_global_bytes_and_free(handle: *mut std::ffi::c_void, max_bytes: usize) -> Option<Vec<u8>> {
+    if handle.is_null() {
+        return None;
+    }
+    // SAFETY: `handle` is an `HGLOBAL` returned by Win32 `PrintDlgExW`.
+    let byte_len = unsafe { GlobalSize(handle) };
+    let mut out = None;
+    if byte_len > 0 && byte_len <= max_bytes {
+        // SAFETY: `handle` is a live `HGLOBAL`; `GlobalLock` returns a pointer valid for `byte_len` bytes until `GlobalUnlock`.
+        let ptr = unsafe { GlobalLock(handle) };
+        if !ptr.is_null() {
+            // SAFETY: `ptr` points to `byte_len` valid initialized bytes in the locked global block.
+            let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), byte_len) };
+            out = Some(slice.to_vec());
+            // SAFETY: Unlocks `handle` before freeing it below.
+            unsafe {
+                let _ = GlobalUnlock(handle);
+            }
+        }
+    }
+    // SAFETY: Ownership of `hDevMode`/`hDevNames` allocated by `PrintDlgExW` transfers to the caller to `GlobalFree`.
+    unsafe {
+        let _ = GlobalFree(handle);
+    }
+    out
+}
+
+fn resolve_owner_hwnd() -> *mut std::ffi::c_void {
+    // SAFETY: Win32 window queries take no pointers and return a valid HWND or null.
+    unsafe {
+        let active = GetActiveWindow();
+        if !active.is_null() {
+            return active;
+        }
+        let fg = GetForegroundWindow();
+        if !fg.is_null() {
+            return fg;
+        }
+        GetDesktopWindow()
+    }
+}
+
+/// Printer device selection and page configuration confirmed in the native Windows Print dialog.
+pub struct WindowsPrintDialogTarget {
+    printer_name: String,
+    hdc: *mut std::ffi::c_void,
+    devmode_buf: Vec<u64>,
+    copies: u32,
+    collate: bool,
+    page_subselection: Option<Vec<usize>>,
+}
+
+// SAFETY: A Win32 printer `HDC` owned exclusively by `WindowsPrintDialogTarget` can be moved to the background print thread and deleted on drop.
+unsafe impl Send for WindowsPrintDialogTarget {}
+
+impl WindowsPrintDialogTarget {
+    #[must_use]
+    pub fn printer_name(&self) -> &str {
+        &self.printer_name
+    }
+
+    #[must_use]
+    pub fn copies(&self) -> u32 {
+        self.copies
+    }
+
+    #[must_use]
+    pub fn collate(&self) -> bool {
+        self.collate
+    }
+
+    #[must_use]
+    pub fn page_subselection(&self) -> Option<&[usize]> {
+        self.page_subselection.as_deref()
+    }
+}
+
+impl Drop for WindowsPrintDialogTarget {
+    fn drop(&mut self) {
+        if !self.hdc.is_null() {
+            // SAFETY: `self.hdc` is a live printer `HDC` owned uniquely by this struct.
+            unsafe {
+                let _ = DeleteDC(self.hdc);
+            }
+            self.hdc = std::ptr::null_mut();
+        }
+    }
+}
+
+/// Opens the native Windows Print dialog (`PrintDlgExW`) for `page_count` selected document pages.
+pub fn open_print_dialog(page_count: usize) -> Result<Option<WindowsPrintDialogTarget>, String> {
+    let _com = ComStaGuard::init()?;
+    let safe_page_count = page_count.max(1);
+    let max_page = u32::try_from(safe_page_count).unwrap_or(u32::MAX);
+    let mut ranges = [PRINTPAGERANGE {
+        n_from_page: 1,
+        n_to_page: max_page,
+    }; 16];
+    let mut flags =
+        PD_RETURNDC | PD_USEDEVMODECOPIESANDCOLLATE | PD_NOSELECTION | PD_HIDEPRINTTOFILE;
+    if safe_page_count <= 1 {
+        flags |= PD_NOPAGENUMS;
+    }
+
+    let mut pd = PRINTDLGEXW {
+        l_struct_size: std::mem::size_of::<PRINTDLGEXW>() as u32,
+        hwnd_owner: resolve_owner_hwnd(),
+        h_dev_mode: std::ptr::null_mut(),
+        h_dev_names: std::ptr::null_mut(),
+        h_dc: std::ptr::null_mut(),
+        flags,
+        flags2: 0,
+        exclusion_flags: 0,
+        n_page_ranges: 1,
+        n_max_page_ranges: ranges.len() as u32,
+        lp_page_ranges: ranges.as_mut_ptr(),
+        n_min_page: 1,
+        n_max_page: max_page,
+        n_copies: 1,
+        h_instance: std::ptr::null_mut(),
+        lp_print_template_name: std::ptr::null(),
+        lp_callback: std::ptr::null_mut(),
+        n_property_pages: 0,
+        lph_property_pages: std::ptr::null_mut(),
+        n_start_page: START_PAGE_GENERAL,
+        dw_result_action: 0,
+    };
+
+    // SAFETY: `pd` has valid `l_struct_size`, owner `HWND`, and points to the live `ranges` array for the call duration.
+    let hr = unsafe { PrintDlgExW(&mut pd) };
+    let devnames_raw = read_global_bytes_and_free(pd.h_dev_names, 64 * 1024);
+    let devmode_raw = read_global_bytes_and_free(pd.h_dev_mode, MAX_DEVMODE_BYTES);
+
+    if hr < 0 {
+        if !pd.h_dc.is_null() {
+            // SAFETY: Cleanup any `HDC` returned despite an error HRESULT.
+            unsafe {
+                let _ = DeleteDC(pd.h_dc);
+            }
+        }
+        return Err(format!(
+            "Could not open Windows Print dialog (0x{:08X}).",
+            hr as u32
+        ));
+    }
+
+    if pd.dw_result_action != PD_RESULT_PRINT {
+        if !pd.h_dc.is_null() {
+            // SAFETY: User cancelled or clicked Apply without printing; free any allocated `HDC`.
+            unsafe {
+                let _ = DeleteDC(pd.h_dc);
+            }
+        }
+        return Ok(None);
+    }
+
+    let printer_name = devnames_raw
+        .as_deref()
+        .and_then(win_print::extract_devnames_device_name)
+        .or_else(default_printer_name)
+        .unwrap_or_else(|| "Selected Printer".to_string());
+
+    let mut devmode_buf: Vec<u64> = Vec::new();
+    if let Some(raw) = devmode_raw
+        && (220..=MAX_DEVMODE_BYTES).contains(&raw.len())
+    {
+        devmode_buf = vec![0_u64; devmode_u64_len(raw.len())];
+        let dst = devmode_bytes_mut(&mut devmode_buf);
+        if let Some(head) = dst.get_mut(..raw.len()) {
+            head.copy_from_slice(&raw);
+        }
+    }
+
+    let hdc = if !pd.h_dc.is_null() {
+        pd.h_dc
+    } else {
+        let winspool = str_to_wide_null("WINSPOOL");
+        let printer_w = str_to_wide_null(&printer_name);
+        // SAFETY: `winspool`, `printer_w`, and `devmode_buf` are valid null-terminated / aligned buffers for `CreateDCW`.
+        let fallback_dc = unsafe {
+            CreateDCW(
+                winspool.as_ptr(),
+                printer_w.as_ptr(),
+                std::ptr::null(),
+                devmode_bytes_ptr(&devmode_buf),
+            )
+        };
+        if fallback_dc.is_null() {
+            return Err(format!("Could not connect to printer \"{printer_name}\"."));
+        }
+        fallback_dc
+    };
+
+    let page_subselection = if (pd.flags & PD_PAGENUMS) != 0 && pd.n_page_ranges > 0 {
+        let range_count = (pd.n_page_ranges as usize).min(ranges.len());
+        let tuples: Vec<(u32, u32)> = ranges[..range_count]
+            .iter()
+            .map(|r| (r.n_from_page, r.n_to_page))
+            .collect();
+        let expanded = win_print::expand_win32_page_ranges(&tuples, safe_page_count);
+        if expanded.is_empty() {
+            // SAFETY: Clean up the `HDC` before returning a validation error.
+            unsafe {
+                let _ = DeleteDC(hdc);
+            }
+            return Err("No valid pages were selected in the Windows Print dialog.".to_string());
+        }
+        Some(expanded)
+    } else {
+        None
+    };
+
+    Ok(Some(WindowsPrintDialogTarget {
+        printer_name,
+        hdc,
+        devmode_buf,
+        copies: pd.n_copies.clamp(1, 999),
+        collate: (pd.flags & PD_COLLATE) != 0,
+        page_subselection,
+    }))
+}
+
+/// Active GDI spooler print job bound to the printer selected in [`open_print_dialog`].
 pub struct WindowsPrintJob {
     printer_name: String,
     printer_name_w: Vec<u16>,
@@ -2250,75 +2558,23 @@ pub struct WindowsPrintJob {
 }
 
 impl WindowsPrintJob {
-    /// Opens a print job on the current Windows default printer.
-    pub fn start_default(job_title: &str) -> Result<Self, String> {
-        let printer_name = default_printer_name().ok_or_else(|| {
-            "No default printer is configured on this device. Set a default printer in Windows Settings and try again."
-                .to_string()
-        })?;
+    /// Starts a GDI print document from a dialog-selected target.
+    pub fn from_dialog(
+        mut target: WindowsPrintDialogTarget,
+        job_title: &str,
+    ) -> Result<Self, String> {
+        let hdc = std::mem::replace(&mut target.hdc, std::ptr::null_mut());
+        if hdc.is_null() {
+            return Err("Printer device context is unavailable.".to_string());
+        }
+        let printer_name = std::mem::take(&mut target.printer_name);
+        let devmode_buf = std::mem::take(&mut target.devmode_buf);
         let printer_name_w = str_to_wide_null(&printer_name);
 
         let mut h_printer: *mut std::ffi::c_void = std::ptr::null_mut();
-        let mut devmode_buf: Vec<u64> = Vec::new();
         // SAFETY: `printer_name_w` is NUL-terminated UTF-16 and `h_printer` is a valid out-pointer.
-        let opened =
-            unsafe { OpenPrinterW(printer_name_w.as_ptr(), &mut h_printer, std::ptr::null()) };
-        if opened != 0 && !h_printer.is_null() {
-            // SAFETY: Querying `f_mode = 0` returns the byte size required for the driver's `DEVMODEW`.
-            let needed = unsafe {
-                DocumentPropertiesW(
-                    std::ptr::null_mut(),
-                    h_printer,
-                    printer_name_w.as_ptr(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    0,
-                )
-            };
-            if let Ok(byte_len) = usize::try_from(needed)
-                && (220..=MAX_DEVMODE_BYTES).contains(&byte_len)
-            {
-                let mut candidate = vec![0_u64; devmode_u64_len(byte_len)];
-                let out_ptr = devmode_bytes_mut(&mut candidate).as_mut_ptr();
-                // SAFETY: `candidate` provides `byte_len` aligned writable bytes for `DocumentPropertiesW`.
-                let status = unsafe {
-                    DocumentPropertiesW(
-                        std::ptr::null_mut(),
-                        h_printer,
-                        printer_name_w.as_ptr(),
-                        out_ptr,
-                        std::ptr::null(),
-                        WIN_DM_OUT_BUFFER,
-                    )
-                };
-                if status == WIN_IDOK {
-                    devmode_buf = candidate;
-                }
-            }
-        } else {
+        if unsafe { OpenPrinterW(printer_name_w.as_ptr(), &mut h_printer, std::ptr::null()) } == 0 {
             h_printer = std::ptr::null_mut();
-        }
-
-        let winspool = str_to_wide_null("WINSPOOL");
-        // SAFETY: `winspool` and `printer_name_w` are NUL-terminated UTF-16 and `devmode_buf` is valid or null.
-        let hdc = unsafe {
-            CreateDCW(
-                winspool.as_ptr(),
-                printer_name_w.as_ptr(),
-                std::ptr::null(),
-                devmode_bytes_ptr(&devmode_buf),
-            )
-        };
-        if hdc.is_null() {
-            if !h_printer.is_null() {
-                // SAFETY: `h_printer` was opened via `OpenPrinterW` above.
-                unsafe {
-                    let _ = ClosePrinter(h_printer);
-                }
-            }
-            return Err(format!(
-                "Could not connect to default printer \"{printer_name}\"."
-            ));
         }
 
         let mut job = Self {
@@ -2713,12 +2969,21 @@ mod tests {
     #[test]
     fn win32_print_abi_structs_and_default_printer_query_are_well_formed() {
         assert_eq!(std::mem::size_of::<BITMAPINFOHEADER>(), 40);
+        assert_eq!(std::mem::size_of::<PRINTPAGERANGE>(), 8);
         assert_eq!(
             std::mem::size_of::<DOCINFOW>(),
             if cfg!(target_pointer_width = "64") {
                 40
             } else {
                 20
+            }
+        );
+        assert_eq!(
+            std::mem::size_of::<PRINTDLGEXW>(),
+            if cfg!(target_pointer_width = "64") {
+                136
+            } else {
+                84
             }
         );
         if let Some(name) = default_printer_name() {

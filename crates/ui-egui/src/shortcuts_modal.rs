@@ -1,19 +1,13 @@
-//! Minimalist bottom-right shortcuts trigger button and single-page Keyboard Shortcuts modal.
+//! Single-page Keyboard Shortcuts modal.
 
 use egui::{CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
-use papercraft_doc::{PenKind, ToolbarPosition};
+use papercraft_doc::PenKind;
 use papercraft_engine::ToolKind;
 
 use crate::icons::{Icon, paint_icon};
-use crate::modal::{ActiveModal, secondary_action_button};
+use crate::modal::secondary_action_button;
 use crate::theme::Tokens;
 use crate::{AppScreen, PaperCraftApp};
-
-const TRIGGER_BTN_SIZE: f32 = 28.0;
-const TRIGGER_ICON_SIZE: f32 = 18.0;
-const TRIGGER_MARGIN_RIGHT: f32 = 14.0;
-const TRIGGER_MARGIN_BOTTOM: f32 = 12.0;
-const MIN_WORKSPACE_DIM: f32 = 96.0;
 
 const ROW_HEIGHT: f32 = 25.0;
 const ROW_GAP: f32 = 3.0;
@@ -272,111 +266,6 @@ const NAVIGATION_SHORTCUTS: &[ShortcutEntry] = &[
     },
 ];
 
-/// Renders the minimalist `?` button that opens the Keyboard Shortcuts modal, keeping clear of
-/// the floating Color Dock (when mirrored Right) and bottom Context Tray.
-pub(crate) fn show_trigger_button(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    workspace_rect: Rect,
-    tray_rect: Option<Rect>,
-    t: &Tokens,
-) {
-    let safe_w = crate::safe_viewport_rect(app, ui.ctx()).width();
-    if !workspace_rect.is_positive()
-        || workspace_rect.width() < 260.0
-        || workspace_rect.height() < MIN_WORKSPACE_DIM
-        || app.view.safe_insets.ime_bottom > 0.5
-        || (app.view.touch_ergonomics_active && safe_w < 600.0)
-    {
-        return;
-    }
-    let default_top_left = pos2(
-        workspace_rect.right() - TRIGGER_MARGIN_RIGHT - TRIGGER_BTN_SIZE,
-        workspace_rect.bottom() - TRIGGER_MARGIN_BOTTOM - TRIGGER_BTN_SIZE,
-    );
-    let top_left = if app.view.screen == AppScreen::Editor {
-        match app.session.prefs.toolbar_position {
-            ToolbarPosition::Right => pos2(
-                workspace_rect.left() + TRIGGER_MARGIN_RIGHT,
-                default_top_left.y,
-            ),
-            ToolbarPosition::Bottom => {
-                let candidate =
-                    Rect::from_min_size(default_top_left, Vec2::splat(TRIGGER_BTN_SIZE));
-                let hits_tray = tray_rect
-                    .is_some_and(|r| r.is_positive() && r.expand(8.0).intersects(candidate));
-                if hits_tray {
-                    pos2(
-                        default_top_left.x,
-                        workspace_rect.top() + TRIGGER_MARGIN_BOTTOM,
-                    )
-                } else {
-                    default_top_left
-                }
-            }
-            ToolbarPosition::Top | ToolbarPosition::Left => default_top_left,
-        }
-    } else {
-        default_top_left
-    };
-    let modal_open = app.view.active_modal == Some(ActiveModal::KeyboardShortcuts);
-    let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
-    let area_id = ui.make_persistent_id("papercraft_shortcuts_trigger");
-
-    let clicked = egui::Area::new(area_id)
-        .order(egui::Order::Middle)
-        .fixed_pos(top_left)
-        .default_size(Vec2::splat(TRIGGER_BTN_SIZE))
-        .constrain_to(workspace_rect.shrink(4.0))
-        .fade_in(false)
-        .interactable(interactive)
-        .show(ui.ctx(), |ui| {
-            let (rect, resp) = ui.allocate_exact_size(
-                Vec2::splat(TRIGGER_BTN_SIZE),
-                if interactive {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                },
-            );
-            if ui.is_rect_visible(rect) {
-                let hover_t = crate::motion::hover_factor(
-                    ui.ctx(),
-                    resp.id.with("hov"),
-                    resp.hovered() && interactive && !modal_open,
-                );
-                let active_t =
-                    crate::motion::hover_factor(ui.ctx(), resp.id.with("act"), modal_open);
-                let base_fill = t.toolbar_bg.gamma_multiply(0.90);
-                let hovered_fill =
-                    crate::motion::lerp_color(base_fill, t.border.gamma_multiply(0.55), hover_t);
-                let fill = crate::motion::lerp_color(hovered_fill, t.accent_soft, active_t);
-                let fg = crate::motion::lerp_color(
-                    crate::motion::lerp_color(t.text_muted, t.text, hover_t),
-                    t.accent,
-                    active_t,
-                );
-                let radius = CornerRadius::same((TRIGGER_BTN_SIZE * 0.5).round() as u8);
-                ui.painter().rect_filled(rect, radius, fill);
-                let icon_rect =
-                    Rect::from_center_size(rect.center(), Vec2::splat(TRIGGER_ICON_SIZE));
-                paint_icon(ui.painter(), icon_rect, Icon::Help, fg);
-            }
-            let resp = if interactive {
-                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Keyboard Shortcuts (?)")
-            } else {
-                resp
-            };
-            interactive && resp.clicked()
-        })
-        .inner;
-
-    if clicked {
-        crate::modal::open(app, ActiveModal::KeyboardShortcuts);
-    }
-}
-
 /// Renders the single-page Keyboard Shortcuts modal body. Returns `true` when the modal should close.
 pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     let active_tool = active_editor_tool(app);
@@ -628,7 +517,8 @@ fn draw_shortcut_row(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::{AppScreen, modal, motion};
+    use crate::modal::{self, ActiveModal};
+    use crate::{AppScreen, motion};
     use egui::{Pos2, RawInput, Shape};
 
     fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
@@ -671,8 +561,12 @@ mod tests {
 
     fn trigger_button_center(workspace_rect: Rect) -> Pos2 {
         pos2(
-            workspace_rect.right() - TRIGGER_MARGIN_RIGHT - TRIGGER_BTN_SIZE * 0.5,
-            workspace_rect.bottom() - TRIGGER_MARGIN_BOTTOM - TRIGGER_BTN_SIZE * 0.5,
+            workspace_rect.right()
+                - crate::bottom_hud::HUD_MARGIN_X
+                - crate::bottom_hud::HELP_PILL_SIZE_DESKTOP * 0.5,
+            workspace_rect.bottom()
+                - crate::bottom_hud::HUD_MARGIN_BOTTOM
+                - crate::bottom_hud::HELP_PILL_SIZE_DESKTOP * 0.5,
         )
     }
 

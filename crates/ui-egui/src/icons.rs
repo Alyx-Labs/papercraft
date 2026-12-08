@@ -121,6 +121,7 @@ pub enum Icon {
     PanelBottom,
     PanelLeft,
     PanelRight,
+    Minus,
 }
 
 /// Load the local outline SVG assigned to a semantic icon.
@@ -236,6 +237,7 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::PanelBottom => include_str!("../assets/icons/lucide/panel-bottom.svg"),
         Icon::PanelLeft => include_str!("../assets/icons/lucide/panel-left.svg"),
         Icon::PanelRight => include_str!("../assets/icons/lucide/panel-right.svg"),
+        Icon::Minus => include_str!("../assets/icons/lucide/minus.svg"),
     }
 }
 
@@ -2211,6 +2213,7 @@ mod tests {
             (Icon::PanelBottom, "PanelBottom"),
             (Icon::PanelLeft, "PanelLeft"),
             (Icon::PanelRight, "PanelRight"),
+            (Icon::Minus, "Minus"),
         ]
     }
 

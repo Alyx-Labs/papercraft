@@ -27,7 +27,7 @@ fn page_affine(app: &PaperCraftApp) -> Affine2 {
     Affine2::new(f64::from(app.view.zoom), app.view.pan[0], app.view.pan[1])
 }
 
-fn compute_fit_view(app: &PaperCraftApp, rect: Rect) -> (f32, [f64; 2]) {
+pub(crate) fn compute_fit_view(app: &PaperCraftApp, rect: Rect) -> (f32, [f64; 2]) {
     let w = f32::from(app.session.doc.width as u16).max(64.0);
     let h = f32::from(app.session.doc.height as u16).max(64.0);
     let pad = (rect.width().min(rect.height()) * 0.06).clamp(8.0, 40.0);
@@ -2416,7 +2416,7 @@ fn process_canvas_tap_gesture_frame(
             egui::TouchPhase::Start => {
                 let on_canvas = pos.x.is_finite()
                     && pos.y.is_finite()
-                    && can_start_on_canvas(ui, resp, pos)
+                    && can_start_on_canvas(app, ui, resp, pos)
                     && !crate::selection_popup::blocks_canvas_at(app, pos);
                 let external_text_edit_focused = !app.view.text_editing
                     && ui.ctx().text_edit_focused()
@@ -2671,7 +2671,7 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
         match phase {
             egui::TouchPhase::Start => {
                 if app.view.finger_pan_touch_id.is_none()
-                    && can_start_on_canvas(ui, resp, pos)
+                    && can_start_on_canvas(app, ui, resp, pos)
                     && !(app.view.ruler_active && screen_pos_hits_ruler_body_or_handle(app, pos))
                 {
                     app.view.finger_pan_touch_id = Some(id);
@@ -2976,8 +2976,14 @@ fn normalized_touch_fallback(force: Option<f32>) -> f32 {
     }
 }
 
-fn can_start_on_canvas(ui: &egui::Ui, resp: &egui::Response, pos: Pos2) -> bool {
-    resp.rect.contains(pos)
+fn can_start_on_canvas(
+    app: &PaperCraftApp,
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    pos: Pos2,
+) -> bool {
+    !crate::bottom_hud::blocks_canvas_at(app, pos)
+        && resp.rect.contains(pos)
         && ui
             .ctx()
             .layer_id_at(pos)
@@ -3608,7 +3614,7 @@ impl DrawingEventCounter {
             egui::TouchPhase::Start => {
                 self.saw_touch_start = true;
                 if touch_start_claims_stroke(app, ctx.events, idx, id, force)
-                    && can_start_on_canvas(ctx.ui, ctx.resp, pos)
+                    && can_start_on_canvas(app, ctx.ui, ctx.resp, pos)
                 {
                     self.touch_id = Some(id);
                     self.pointer_active = false;
@@ -3673,7 +3679,7 @@ impl DrawingEventCounter {
             self.clear();
             return;
         }
-        if can_start_on_canvas(ctx.ui, ctx.resp, pos) {
+        if can_start_on_canvas(app, ctx.ui, ctx.resp, pos) {
             self.pointer_active = true;
             self.touch_id = None;
             self.has_live = true;
@@ -3788,7 +3794,7 @@ fn handle_touch_canvas_event(
                 && app.view.active_touch_id != Some(id);
             if !secondary_modifier_start
                 && touch_start_claims_stroke(app, ctx.events, idx, id, force)
-                && can_start_on_canvas(ctx.ui, ctx.resp, pos)
+                && can_start_on_canvas(app, ctx.ui, ctx.resp, pos)
             {
                 if has_active_live(app) {
                     if should_replace_unmoved_pointer_stroke(app, pos, ctx.xf) {
@@ -3866,7 +3872,7 @@ fn handle_pointer_canvas_event(
                 cancel_active_stroke(app);
                 return;
             }
-            if can_start_on_canvas(ctx.ui, ctx.resp, *pos) {
+            if can_start_on_canvas(app, ctx.ui, ctx.resp, *pos) {
                 if has_active_live(app) {
                     finish_active_stroke(app);
                 }
@@ -4039,7 +4045,7 @@ fn handle_text_canvas_press(
     resp: &egui::Response,
     screen_pos: Pos2,
 ) {
-    if !can_start_on_canvas(ui, resp, screen_pos) {
+    if !can_start_on_canvas(app, ui, resp, screen_pos) {
         return;
     }
     if has_active_live(app) {
@@ -4196,7 +4202,7 @@ fn handle_drawing_input(
         if resp.clicked()
             && !app.view.pan_dragging
             && let Some(screen_pos) = resp.interact_pointer_pos()
-            && can_start_on_canvas(ui, resp, screen_pos)
+            && can_start_on_canvas(app, ui, resp, screen_pos)
             && let Some(url) =
                 link_at_screen_pos(app, &ui.painter_at(resp.rect), screen_pos, page_affine(app))
         {
@@ -4395,7 +4401,7 @@ fn handle_shape_input(
             None => pointer_start.map(|pointer| (pointer, None, app.stylus.is_pen_in_proximity())),
         };
         if let Some((screen_pos, touch_id, is_pen)) = start
-            && can_start_on_canvas(ui, resp, screen_pos)
+            && can_start_on_canvas(app, ui, resp, screen_pos)
         {
             let xf = page_affine(app);
             let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
@@ -4805,7 +4811,7 @@ fn handle_ruler_input(
             None => pointer_start.map(|pointer| (pointer, None, app.stylus.is_pen_in_proximity())),
         };
         if let Some((screen_pos, touch_id, is_pen)) = start
-            && can_start_on_canvas(ui, resp, screen_pos)
+            && can_start_on_canvas(app, ui, resp, screen_pos)
         {
             let xf = page_affine(app);
             let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
@@ -6124,7 +6130,7 @@ fn handle_selection_press(
     touch_id: Option<egui::TouchId>,
     is_pen: bool,
 ) -> bool {
-    if !can_start_on_canvas(ui, resp, pos) {
+    if !can_start_on_canvas(app, ui, resp, pos) {
         return false;
     }
     if crate::selection_popup::blocks_canvas_at(app, pos) {
@@ -11211,7 +11217,7 @@ fn ruler_snap_preview(
         });
     }
     let screen_pos = ui.input(|input| input.pointer.hover_pos())?;
-    if !can_start_on_canvas(ui, resp, screen_pos) {
+    if !can_start_on_canvas(app, ui, resp, screen_pos) {
         return None;
     }
     let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));

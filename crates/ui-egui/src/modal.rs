@@ -11,13 +11,12 @@ use egui::emath::GuiRounding as _;
 
 use crate::icons::{Icon, icon_button, paint_icon};
 use crate::theme::Tokens;
-use crate::{PaperCraftApp, customization_modals, export_modal, folder_modals, print_modal};
+use crate::{PaperCraftApp, customization_modals, export_modal, folder_modals};
 
 /// Identifies which focused dialog is currently open over the workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
     Export,
-    Print,
     NewNotebook,
     NotebookSettings,
     ConfirmDeleteNotebook,
@@ -100,7 +99,6 @@ impl ActiveModal {
             Self::FirstNotebookDataNotice => 19,
             Self::InfiniteTheme => 22,
             Self::SaveSticker => 23,
-            Self::Print => 24,
         }
     }
 
@@ -109,15 +107,8 @@ impl ActiveModal {
             Self::Export => DialogSpec {
                 icon: Icon::Export,
                 title: "Export Notebook",
-                subtitle: "Choose a file format to save a copy.",
+                subtitle: "Choose an export format or print pages directly.",
                 width: 672.0,
-                min_body_height: 0.0,
-            },
-            Self::Print => DialogSpec {
-                icon: Icon::Print,
-                title: "Print Notebook",
-                subtitle: "Print pages directly to your default printer.",
-                width: 560.0,
                 min_body_height: 0.0,
             },
             Self::NewNotebook => DialogSpec {
@@ -330,30 +321,6 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             app.view.export_feedback = None;
             app.view.pdf_export_progress = None;
         }
-        ActiveModal::Print => {
-            if app.view.print_target_pages.is_none()
-                && app.view.pages_select_mode
-                && !app.view.selected_page_indices.is_empty()
-            {
-                app.view.print_target_pages = Some(app.view.selected_page_indices.clone());
-            }
-            app.view.print_page_scope = if app
-                .view
-                .print_target_pages
-                .as_ref()
-                .is_some_and(|v| !v.is_empty())
-            {
-                crate::ExportPageScope::SidebarSelection
-            } else {
-                crate::ExportPageScope::AllPages
-            };
-            app.view.print_page_range_draft.clear();
-            app.view.print_feedback = None;
-            app.view.print_progress = None;
-            app.clear_default_printer_probe();
-            app.view.print_default_printer_checked = false;
-            app.view.print_default_printer = None;
-        }
         ActiveModal::NewNotebook => {
             app.view.new_notebook_step = 0;
             sync_new_notebook_from_preset(app, app.view.new_notebook_preset);
@@ -551,18 +518,12 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.tag_edit_focus_pending = false;
     app.view.template_import_error = None;
     app.cancel_active_pdf_export_silently();
+    app.cancel_active_print_silently();
     app.view.export_target_pages = None;
     app.view.export_page_scope = crate::ExportPageScope::AllPages;
     app.view.export_page_range_draft.clear();
+    app.view.export_print_mode = false;
     app.view.export_feedback = None;
-    app.cancel_active_print_silently();
-    app.clear_default_printer_probe();
-    app.view.print_target_pages = None;
-    app.view.print_page_scope = crate::ExportPageScope::AllPages;
-    app.view.print_page_range_draft.clear();
-    app.view.print_feedback = None;
-    app.view.print_default_printer_checked = false;
-    app.view.print_default_printer = None;
     app.view.save_sticker_targets.clear();
     app.view.save_sticker_preview = None;
     app.view.save_sticker_focus_pending = false;
@@ -680,14 +641,6 @@ fn show_inner_with_motion(
             motion,
             export_modal::render_body,
             export_modal::render_footer,
-        ),
-        ActiveModal::Print => show_dialog(
-            app,
-            ui,
-            active,
-            motion,
-            print_modal::render_body,
-            print_modal::render_footer,
         ),
         ActiveModal::NewNotebook => show_dialog(
             app,
@@ -881,7 +834,6 @@ fn modal_steps(active: ActiveModal) -> Option<&'static [ModalStepSpec]> {
     match active {
         ActiveModal::NewNotebook | ActiveModal::NotebookSettings => Some(NOTEBOOK_SECTION_STEPS),
         ActiveModal::Export
-        | ActiveModal::Print
         | ActiveModal::ConfirmDeleteNotebook
         | ActiveModal::ConfirmReorderPage
         | ActiveModal::AccountSync
@@ -942,7 +894,7 @@ pub(crate) fn is_account_picker_dismissible(app: &PaperCraftApp) -> bool {
 }
 
 fn dialog_subtitle_override(app: &PaperCraftApp, active: ActiveModal) -> Option<String> {
-    if !matches!(active, ActiveModal::Export | ActiveModal::Print) {
+    if active != ActiveModal::Export {
         return None;
     }
     let page_count = app.session.doc.page_count().max(1);
@@ -1097,8 +1049,8 @@ fn show_dialog(
     let allow_close = active != ActiveModal::FirstAccessNickname
         && !(active == ActiveModal::SelectLocalAccount && !is_account_picker_dismissible(app))
         && !(active == ActiveModal::ConvertLocalAccount && app.view.account.convert_busy)
-        && !(active == ActiveModal::Export && app.is_pdf_export_active())
-        && !(active == ActiveModal::Print && app.is_print_active());
+        && !(active == ActiveModal::Export
+            && (app.is_pdf_export_active() || app.is_print_active()));
 
     let surface_size_id = ui.make_persistent_id((
         "papercraft_modal_surface_size",
@@ -2283,7 +2235,6 @@ mod tests {
     fn all_modals_render_centered_with_aligned_close_icon_and_pinned_footer() {
         let modals = [
             ActiveModal::Export,
-            ActiveModal::Print,
             ActiveModal::NewNotebook,
             ActiveModal::NotebookSettings,
             ActiveModal::AccountSync,
@@ -3094,7 +3045,6 @@ mod tests {
         ];
         let modals = [
             ActiveModal::Export,
-            ActiveModal::Print,
             ActiveModal::NewNotebook,
             ActiveModal::NotebookSettings,
             ActiveModal::ConfirmDeleteNotebook,

@@ -171,6 +171,92 @@ pub fn update_devmode_orientation(devmode_bytes: &mut [u8], landscape: bool) -> 
     true
 }
 
+/// Converts 1-based inclusive Win32 `PRINTPAGERANGE` tuples into deduplicated 0-based page indices.
+#[must_use]
+pub fn expand_win32_page_ranges(ranges: &[(u32, u32)], max_page: usize) -> Vec<usize> {
+    if max_page == 0 {
+        return Vec::new();
+    }
+    let max_one_based = u32::try_from(max_page).unwrap_or(u32::MAX);
+    let mut out = Vec::new();
+    for &(from_page, to_page) in ranges {
+        if from_page == 0 || to_page == 0 || from_page > to_page || from_page > max_one_based {
+            continue;
+        }
+        let clamped_to = to_page.min(max_one_based);
+        for one_based in from_page..=clamped_to {
+            let idx = (one_based - 1) as usize;
+            if idx < max_page && !out.contains(&idx) {
+                out.push(idx);
+                if out.len() >= max_page {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Extracts the NUL-terminated UTF-16 printer device name from a raw Win32 `DEVNAMES` byte buffer.
+#[must_use]
+pub fn extract_devnames_device_name(raw_bytes: &[u8]) -> Option<String> {
+    if raw_bytes.len() < 10 {
+        return None;
+    }
+    let device_offset_units = u16::from_le_bytes([raw_bytes[2], raw_bytes[3]]) as usize;
+    let start_byte = device_offset_units.checked_mul(2)?;
+    if start_byte < 8 || start_byte + 2 > raw_bytes.len() {
+        return None;
+    }
+    let mut units = Vec::new();
+    for pair in raw_bytes[start_byte..].as_chunks::<2>().0 {
+        let code = u16::from_le_bytes(*pair);
+        if code == 0 {
+            break;
+        }
+        units.push(code);
+        if units.len() >= 4096 {
+            break;
+        }
+    }
+    if units.is_empty() {
+        return None;
+    }
+    let name = String::from_utf16_lossy(&units).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Expands `0..page_count` across `copies` respecting `collate` ordering.
+#[must_use]
+pub fn build_copy_print_plan(page_count: usize, copies: u32, collate: bool) -> Vec<usize> {
+    if page_count == 0 {
+        return Vec::new();
+    }
+    let count = usize::try_from(copies.clamp(1, 999)).unwrap_or(1);
+    let total = page_count.saturating_mul(count).min(100_000);
+    let mut plan = Vec::with_capacity(total);
+    if collate {
+        'outer: for _ in 0..count {
+            for page in 0..page_count {
+                if plan.len() >= total {
+                    break 'outer;
+                }
+                plan.push(page);
+            }
+        }
+    } else {
+        'outer_uncollated: for page in 0..page_count {
+            for _ in 0..count {
+                if plan.len() >= total {
+                    break 'outer_uncollated;
+                }
+                plan.push(page);
+            }
+        }
+    }
+    plan
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -282,5 +368,45 @@ mod tests {
 
         assert!(update_devmode_orientation(&mut valid, false));
         assert_eq!(i16::from_le_bytes(valid[76..78].try_into().unwrap()), 1);
+    }
+
+    #[test]
+    fn expand_win32_page_ranges_validates_clamps_and_deduplicates() {
+        assert!(expand_win32_page_ranges(&[(1, 3)], 0).is_empty());
+        assert!(expand_win32_page_ranges(&[(0, 2), (4, 2), (6, 8)], 5).is_empty());
+        assert_eq!(
+            expand_win32_page_ranges(&[(2, 4), (3, 9), (1, 1)], 5),
+            vec![1, 2, 3, 4, 0]
+        );
+    }
+
+    #[test]
+    fn extract_devnames_device_name_handles_valid_and_hostile_buffers() {
+        assert_eq!(extract_devnames_device_name(&[0u8; 6]), None);
+
+        let mut buf = vec![0u8; 8];
+        // Offset 4 code units == 8 bytes right after DEVNAMES header.
+        buf[2..4].copy_from_slice(&4u16.to_le_bytes());
+        for ch in "HP Color LaserJet\0".encode_utf16() {
+            buf.extend_from_slice(&ch.to_le_bytes());
+        }
+        assert_eq!(
+            extract_devnames_device_name(&buf).as_deref(),
+            Some("HP Color LaserJet")
+        );
+
+        // Out-of-bounds offset and offset inside header must return None.
+        buf[2..4].copy_from_slice(&999u16.to_le_bytes());
+        assert_eq!(extract_devnames_device_name(&buf), None);
+        buf[2..4].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(extract_devnames_device_name(&buf), None);
+    }
+
+    #[test]
+    fn build_copy_print_plan_supports_collated_and_uncollated_copies() {
+        assert!(build_copy_print_plan(0, 3, true).is_empty());
+        assert_eq!(build_copy_print_plan(3, 0, true), vec![0, 1, 2]);
+        assert_eq!(build_copy_print_plan(3, 2, true), vec![0, 1, 2, 0, 1, 2]);
+        assert_eq!(build_copy_print_plan(3, 2, false), vec![0, 0, 1, 1, 2, 2]);
     }
 }

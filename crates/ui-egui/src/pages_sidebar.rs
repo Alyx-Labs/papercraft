@@ -1341,13 +1341,6 @@ fn attach_page_tile_context_menu(
             } else {
                 format!("Open Export modal for Page {}", page_idx + 1)
             };
-            if crate::library_folders::menu_item(ui, Icon::Print, "Print", true, false, t)
-                .on_hover_text(&tip)
-                .clicked()
-            {
-                crate::print_modal::open_for_pages(app, targets.clone());
-                ui.close();
-            }
             if crate::library_folders::menu_item(ui, Icon::Export, "Export", true, false, t)
                 .on_hover_text(tip)
                 .clicked()
