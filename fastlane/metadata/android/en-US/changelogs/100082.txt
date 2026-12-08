@@ -1,0 +1,9 @@
+Features:
+- Live multi-device sync change watching (`sync_wait`) for near-instant updates across Desktop, Web, and PaperCraft Server.
+
+Improvements:
+- Non-destructive concurrent text-box merging across devices so simultaneous edits on different lines are combined without creating conflict copies.
+
+Bug Fixes:
+- Improved Android soft-keyboard (`IME`) restarts and password input handling.
+- Preserved text focus and scroll position inside modals, popovers, and sticker/link inputs.

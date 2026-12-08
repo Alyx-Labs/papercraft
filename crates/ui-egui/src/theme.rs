@@ -654,9 +654,9 @@ pub(crate) fn brand_wordmark_job(font_size: f32, t: &Tokens) -> egui::text::Layo
     job
 }
 
-/// Builds the single-line release-stage label (e.g. `"ALPHA"`) shown next to the
-/// `"Paper Craft"` wordmark in a neutral header color that maintains contrast across
-/// Light, Dark, and Infinite themes.
+/// Builds the single-line release-stage label (e.g. `"DEV PREVIEW"`, `"DEV"`, `"ALPHA"`, `"BETA"`)
+/// shown next to the `"Paper Craft"` wordmark in a neutral header color that maintains contrast
+/// across Light, Dark, and Infinite themes.
 pub(crate) fn brand_stage_job(label: &str, t: &Tokens) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.append(

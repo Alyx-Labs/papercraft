@@ -302,18 +302,35 @@ fn explicit_prerelease_stage(pre: &str) -> Option<ReleaseStage> {
     }
 }
 
+fn split_version_parts(raw: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    if clean.is_empty() || clean.len() > 128 {
+        return None;
+    }
+    let (before_build, build_suffix) = match clean.split_once('+') {
+        Some((before, build)) => (before, Some(build)),
+        None => (clean, None),
+    };
+    let (core, pre) = match before_build.split_once('-') {
+        Some((c, p)) => (c, Some(p).filter(|s| !s.trim().is_empty())),
+        None => (before_build, None),
+    };
+    Some((core, pre, build_suffix))
+}
+
+/// Returns `true` when a version or tag carries a SemVer prerelease suffix
+/// (such as `0.10.0-rc.2` or `0.10.1-dev`), distinguishing dev builds from public releases.
+#[must_use]
+pub fn is_dev_prerelease(raw: &str) -> bool {
+    split_version_parts(raw).is_some_and(|(_, pre, _)| pre.is_some())
+}
+
 /// Resolves the [`ReleaseStage`] from a version or tag string (`<0.10.0` = Alpha,
 /// `0.10.x..0.99.x` = Beta, `>=1.0.0` without prerelease = Stable).
 #[must_use]
 pub fn release_stage(raw: &str) -> ReleaseStage {
-    let clean = raw.trim().trim_start_matches(['v', 'V']);
-    if clean.is_empty() || clean.len() > 128 {
+    let Some((core, pre, _)) = split_version_parts(raw) else {
         return ReleaseStage::Alpha;
-    }
-    let before_build = clean.split_once('+').map_or(clean, |(before, _)| before);
-    let (core, pre) = match before_build.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (before_build, None),
     };
     if let Some(stage) = pre.and_then(explicit_prerelease_stage) {
         return stage;
@@ -334,20 +351,48 @@ pub fn release_stage(raw: &str) -> ReleaseStage {
     }
 }
 
+/// Formats the header stage label shown next to the PaperCraft wordmark (`"DEV PREVIEW"` /
+/// `"DEV"` for dev/prerelease builds, `"ALPHA"` / `"BETA"` for public pre-1.0 releases, and
+/// `None` for public `>= 1.0.0` stable releases).
+#[must_use]
+pub fn header_stage_badge_label(raw: &str, compact: bool) -> Option<&'static str> {
+    if is_dev_prerelease(raw) {
+        return Some(if compact { "DEV" } else { "DEV PREVIEW" });
+    }
+    match release_stage(raw) {
+        ReleaseStage::Alpha => Some("ALPHA"),
+        ReleaseStage::Beta => Some("BETA"),
+        ReleaseStage::Stable => None,
+    }
+}
+
+/// Plain-English tooltip for the header stage badge.
+#[must_use]
+pub fn header_stage_badge_tooltip(raw: &str) -> &'static str {
+    if is_dev_prerelease(raw) {
+        return "Development pre-release build — intended for testing only, not a public release.";
+    }
+    match release_stage(raw) {
+        ReleaseStage::Alpha => {
+            "Alpha preview — PaperCraft is in early active development ahead of Beta."
+        }
+        ReleaseStage::Beta => {
+            "Beta release — core features are in place while polish continues ahead of 1.0."
+        }
+        ReleaseStage::Stable => "Stable release of PaperCraft.",
+    }
+}
+
 /// Formats a user-visible version label (`<0.10.0` -> `vX.Y.Z-alpha`,
 /// `0.10.x..0.99.x` -> `vX.Y.Z-beta`, `>=1.0.0` -> `vX.Y.Z`), preserving explicit
 /// prerelease suffixes verbatim when present.
 #[must_use]
 pub fn format_release_version(raw: &str) -> String {
     let clean = raw.trim().trim_start_matches(['v', 'V']);
-    if clean.is_empty() || clean.len() > 128 {
+    let Some((core, pre, build_suffix)) = split_version_parts(clean) else {
         return "v0.0.0-alpha".to_string();
-    }
-    let (before_build, build_suffix) = match clean.split_once('+') {
-        Some((before, build)) => (before, Some(build)),
-        None => (clean, None),
     };
-    if before_build.contains('-') {
+    if pre.is_some() || clean.split_once('+').is_some_and(|(b, _)| b.contains('-')) {
         return format!("v{clean}");
     }
     let stage_suffix = match release_stage(clean) {
@@ -356,8 +401,8 @@ pub fn format_release_version(raw: &str) -> String {
         ReleaseStage::Stable => "",
     };
     match build_suffix {
-        Some(build) => format!("v{before_build}{stage_suffix}+{build}"),
-        None => format!("v{before_build}{stage_suffix}"),
+        Some(build) => format!("v{core}{stage_suffix}+{build}"),
+        None => format!("v{core}{stage_suffix}"),
     }
 }
 
@@ -10609,6 +10654,26 @@ mod tests {
             "v0.10.0-beta+build.5"
         );
         assert_eq!(release_stage("not-a-semver"), ReleaseStage::Alpha);
+    }
+
+    #[test]
+    fn dev_prerelease_and_header_stage_badge_labels_match_version() {
+        assert!(!is_dev_prerelease("0.9.6"));
+        assert!(!is_dev_prerelease("0.10.0"));
+        assert!(!is_dev_prerelease("1.0.0"));
+        assert!(!is_dev_prerelease("0.10.0+build.5"));
+        assert!(is_dev_prerelease("0.10.0-rc.2"));
+        assert!(is_dev_prerelease("v0.10.1-dev"));
+
+        assert_eq!(header_stage_badge_label("0.9.6", false), Some("ALPHA"));
+        assert_eq!(header_stage_badge_label("0.10.0", false), Some("BETA"));
+        assert_eq!(header_stage_badge_label("1.0.0", false), None);
+        assert_eq!(
+            header_stage_badge_label("0.10.0-rc.2", false),
+            Some("DEV PREVIEW")
+        );
+        assert_eq!(header_stage_badge_label("0.10.0-rc.2", true), Some("DEV"));
+        assert!(header_stage_badge_tooltip("0.10.0-rc.2").contains("not a public release"));
     }
 
     #[test]

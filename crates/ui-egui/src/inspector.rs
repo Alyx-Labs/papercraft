@@ -1184,6 +1184,7 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
         |cfg| cfg.current_version.to_string(),
     );
     let is_custom_feed = app.updater.config().is_some_and(|cfg| cfg.is_custom_feed);
+    let is_dev_build = papercraft_doc::is_dev_prerelease(&current_ver);
     let status = app.updater.status().clone();
     let is_busy = app.updater.is_busy();
 
@@ -1197,6 +1198,21 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
             t,
         );
 
+        let draw_accent_pill = |ui: &mut egui::Ui, text: &str| {
+            Frame::new()
+                .fill(t.accent_soft)
+                .stroke(Stroke::new(1.0, t.accent))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(7, 3))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(text)
+                            .size(10.5)
+                            .strong()
+                            .color(t.accent),
+                    );
+                });
+        };
         let draw_version_badges = |ui: &mut egui::Ui| {
             Frame::new()
                 .fill(t.panel_bg)
@@ -1212,23 +1228,17 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
                             .color(t.text),
                     );
                 });
+            if is_dev_build {
+                draw_accent_pill(ui, "Dev build (not public)");
+            }
             if is_custom_feed {
-                Frame::new()
-                    .fill(t.accent_soft)
-                    .stroke(Stroke::new(1.0, t.accent))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(7, 3))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("Dev feed")
-                                .size(10.5)
-                                .strong()
-                                .color(t.accent),
-                        );
-                    });
+                draw_accent_pill(ui, "Dev feed");
             }
         };
-        if ui.available_width() >= if is_custom_feed { 215.0 } else { 170.0 } {
+        let min_inline_w = 170.0
+            + if is_dev_build { 145.0 } else { 0.0 }
+            + if is_custom_feed { 65.0 } else { 0.0 };
+        if ui.available_width() >= min_inline_w {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Installed version").size(12.0).color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1634,6 +1644,23 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     ui,
                     "Version",
                     &version,
+                    true,
+                    Some(crate::display_version_tooltip()),
+                    t,
+                );
+                let channel = if papercraft_doc::is_dev_prerelease(env!("CARGO_PKG_VERSION")) {
+                    "Dev build (not public)"
+                } else {
+                    match papercraft_doc::release_stage(env!("CARGO_PKG_VERSION")) {
+                        papercraft_doc::ReleaseStage::Alpha => "Alpha",
+                        papercraft_doc::ReleaseStage::Beta => "Beta",
+                        papercraft_doc::ReleaseStage::Stable => "Stable",
+                    }
+                };
+                draw_system_info_row(
+                    ui,
+                    "Channel",
+                    channel,
                     true,
                     Some(crate::display_version_tooltip()),
                     t,
@@ -2538,6 +2565,7 @@ mod tests {
         let (_, sys_texts) = render_inspector_tab(&mut app, SettingsTab::System);
         assert!(sys_texts.contains("System Info"));
         assert!(sys_texts.contains("Version"));
+        assert!(sys_texts.contains("Channel"));
         assert!(sys_texts.contains(&crate::display_version_label()));
         assert!(sys_texts.contains(env!("CARGO_PKG_VERSION")));
         assert!(sys_texts.contains("Platform"));

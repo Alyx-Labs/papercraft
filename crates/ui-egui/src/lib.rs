@@ -68,6 +68,9 @@ pub(crate) const WEBSITE_URL: &str = "https://papercraft.ink/";
 pub(crate) const GITHUB_REPO_URL: &str = "https://github.com/Alyx-Labs/papercraft";
 /// Plain-English explanation shown when hovering over the version label.
 pub(crate) fn version_status_tooltip(raw_version: &str) -> &'static str {
+    if papercraft_doc::is_dev_prerelease(raw_version) {
+        return "Development pre-release build — intended for testing only, not a public release.";
+    }
     match papercraft_doc::release_stage(raw_version) {
         papercraft_doc::ReleaseStage::Alpha => {
             "PaperCraft is still an alpha build — expect rough edges and breaking changes."
@@ -10990,6 +10993,7 @@ mod tests {
         assert!(version_status_tooltip("0.9.6").contains("alpha"));
         assert!(version_status_tooltip("0.10.0").contains("beta"));
         assert!(version_status_tooltip("1.0.0").contains("Stable"));
+        assert!(version_status_tooltip("0.10.0-rc.2").contains("not a public release"));
         assert_eq!(
             display_version_tooltip(),
             version_status_tooltip(env!("CARGO_PKG_VERSION"))

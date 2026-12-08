@@ -416,6 +416,16 @@ fn render_updates_panel(
                 .strong()
                 .color(t.text),
             );
+            if papercraft_doc::is_dev_prerelease(&current_ver) {
+                draw_compact_pill(
+                    ui,
+                    None,
+                    "Dev build (not public)",
+                    t.accent_soft,
+                    t.accent,
+                    t.accent,
+                );
+            }
             if is_custom_feed {
                 draw_compact_pill(ui, None, "Dev feed", t.accent_soft, t.accent, t.accent);
             }

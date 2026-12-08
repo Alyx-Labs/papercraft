@@ -444,12 +444,16 @@ fn render_sidebar_footer(ctrl: &mut ServerController, ui: &mut egui::Ui, t: &Tok
         || env!("CARGO_PKG_VERSION").to_string(),
         |cfg| cfg.current_version.to_string(),
     );
+    let ver_text = if papercraft_doc::is_dev_prerelease(&current_ver) {
+        format!(
+            "{} · Dev build (not public)",
+            papercraft_doc::format_release_version(&current_ver)
+        )
+    } else {
+        papercraft_doc::format_release_version(&current_ver)
+    };
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(
-        egui::RichText::new(papercraft_doc::format_release_version(&current_ver))
-            .size(11.0)
-            .color(t.text_muted),
-    );
+    ui.label(egui::RichText::new(ver_text).size(11.0).color(t.text_muted));
 
     let scope_text = format!(
         "{}:{}",

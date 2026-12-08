@@ -456,16 +456,23 @@ fn draw_home_brand_badge(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     resp
 }
 
-fn draw_home_brand(ui: &mut egui::Ui, show_subtitle: bool, show_alpha: bool, t: &Tokens) {
+fn draw_home_brand(
+    ui: &mut egui::Ui,
+    show_subtitle: bool,
+    show_stage: bool,
+    compact_stage: bool,
+    t: &Tokens,
+) {
     let _ = draw_home_brand_badge(ui, t);
 
     ui.add_space(2.0);
     ui.add(egui::Label::new(crate::theme::brand_wordmark_job(16.5, t)).selectable(false));
-    if show_alpha {
-        ui.add(egui::Label::new(crate::theme::brand_stage_job("ALPHA", t)).selectable(false))
-            .on_hover_text(
-                "Alpha preview — PaperCraft is in early active development ahead of Beta.",
-            );
+    let raw_ver = env!("CARGO_PKG_VERSION");
+    if show_stage
+        && let Some(stage_label) = papercraft_doc::header_stage_badge_label(raw_ver, compact_stage)
+    {
+        ui.add(egui::Label::new(crate::theme::brand_stage_job(stage_label, t)).selectable(false))
+            .on_hover_text(papercraft_doc::header_stage_badge_tooltip(raw_ver));
     }
     if show_subtitle {
         let (sep_rect, _) =
@@ -711,7 +718,7 @@ fn draw_home_header_horizontal(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
         ui.horizontal(|ui| {
             ui.set_height(HEADER_ROW_HEIGHT);
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            draw_home_brand(ui, avail_w >= 920.0, avail_w >= 320.0, t);
+            draw_home_brand(ui, avail_w >= 920.0, avail_w >= 320.0, false, t);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.set_height(HEADER_ROW_HEIGHT);
@@ -728,7 +735,7 @@ fn draw_home_header_horizontal(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
         ui.horizontal(|ui| {
             ui.set_height(HEADER_ROW_HEIGHT);
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            draw_home_brand(ui, false, avail_w >= 320.0, t);
+            draw_home_brand(ui, false, avail_w >= 320.0, avail_w < 430.0, t);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.set_height(HEADER_ROW_HEIGHT);
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -792,20 +799,34 @@ fn draw_home_header_vertical(
         ui.vertical_centered(|ui| {
             ui.set_width(content_w);
             ui.spacing_mut().item_spacing = Vec2::splat(2.0);
-            draw_home_brand_badge(ui, t).on_hover_text("PaperCraft (Alpha) — Notebooks Library");
-            if !compact_v {
+            let raw_ver = env!("CARGO_PKG_VERSION");
+            let badge_tip = match (
+                papercraft_doc::is_dev_prerelease(raw_ver),
+                papercraft_doc::release_stage(raw_ver),
+            ) {
+                (true, _) => "PaperCraft (Dev Preview) — Notebooks Library",
+                (false, papercraft_doc::ReleaseStage::Alpha) => {
+                    "PaperCraft (Alpha) — Notebooks Library"
+                }
+                (false, papercraft_doc::ReleaseStage::Beta) => {
+                    "PaperCraft (Beta) — Notebooks Library"
+                }
+                (false, papercraft_doc::ReleaseStage::Stable) => "PaperCraft — Notebooks Library",
+            };
+            draw_home_brand_badge(ui, t).on_hover_text(badge_tip);
+            if !compact_v
+                && let Some(stage_label) = papercraft_doc::header_stage_badge_label(raw_ver, true)
+            {
                 ui.add(
                     egui::Label::new(
-                        RichText::new("ALPHA")
+                        RichText::new(stage_label)
                             .size(8.5)
                             .strong()
                             .color(t.header_fg_muted),
                     )
                     .selectable(false),
                 )
-                .on_hover_text(
-                    "Alpha preview — PaperCraft is in early active development ahead of Beta.",
-                );
+                .on_hover_text(papercraft_doc::header_stage_badge_tooltip(raw_ver));
             }
             ui.add_space(4.0);
             home_rail_hairline_divider(ui, t);
@@ -5562,6 +5583,8 @@ mod tests {
     fn home_header_alpha_badge_follows_theme_and_infinite_accents() {
         use papercraft_doc::{InfiniteThemeConfig, UiTheme};
 
+        let expected_stage =
+            papercraft_doc::header_stage_badge_label(env!("CARGO_PKG_VERSION"), false);
         let cases = [
             (UiTheme::Dark, InfiniteThemeConfig::default()),
             (UiTheme::Light, InfiniteThemeConfig::default()),
@@ -5625,6 +5648,7 @@ mod tests {
 
                 struct HeaderScan<'a> {
                     header: Rect,
+                    expected_stage: Option<&'static str>,
                     wordmark_rect: &'a mut Option<Rect>,
                     alpha_text_rect: &'a mut Option<Rect>,
                     alpha_text_color: &'a mut Option<Color32>,
@@ -5640,7 +5664,7 @@ mod tests {
                             let txt = text.galley.text();
                             if txt == "Paper Craft" {
                                 *s.wordmark_rect = Some(text.visual_bounding_rect());
-                            } else if txt == "ALPHA" {
+                            } else if s.expected_stage == Some(txt) {
                                 *s.alpha_text_rect = Some(text.visual_bounding_rect());
                                 *s.alpha_text_color =
                                     text.galley.job.sections.first().map(|sec| sec.format.color);
@@ -5664,6 +5688,7 @@ mod tests {
 
                 let mut scanner = HeaderScan {
                     header: header_rect,
+                    expected_stage,
                     wordmark_rect: &mut wordmark_rect,
                     alpha_text_rect: &mut alpha_text_rect,
                     alpha_text_color: &mut alpha_text_color,
@@ -5677,25 +5702,29 @@ mod tests {
             }
 
             let wm_r = wordmark_rect.expect("expected Paper Craft wordmark");
-            let txt_r = alpha_text_rect.expect("expected ALPHA label text");
             let sub_r = subtitle_rect.expect("expected Notebooks Library subtitle");
 
-            assert!(
-                !header_rects.iter().any(|r| r.contains(txt_r.center())),
-                "ALPHA label must render as plain borderless text without a pill rect: txt={txt_r:?}, rects={header_rects:?}"
-            );
-            assert!(
-                txt_r.left() > wm_r.right() && txt_r.right() < sub_r.left(),
-                "expected ALPHA text ({txt_r:?}) between wordmark ({wm_r:?}) and subtitle ({sub_r:?})"
-            );
-            assert!(
-                (txt_r.center().y - header_rect.center().y).abs() <= 2.5,
-                "expected ALPHA text vertically centered in header: txt={txt_r:?}, header={header_rect:?}"
-            );
-            assert_eq!(alpha_text_color, Some(expected.header_fg_muted));
+            if let Some(stage) = expected_stage {
+                let txt_r = alpha_text_rect.unwrap_or_else(|| {
+                    panic!("expected stage label text {stage}");
+                });
+                assert!(
+                    !header_rects.iter().any(|r| r.contains(txt_r.center())),
+                    "{stage} label must render as plain borderless text without a pill rect: txt={txt_r:?}, rects={header_rects:?}"
+                );
+                assert!(
+                    txt_r.left() > wm_r.right() && txt_r.right() < sub_r.left(),
+                    "expected {stage} text ({txt_r:?}) between wordmark ({wm_r:?}) and subtitle ({sub_r:?})"
+                );
+                assert!(
+                    (txt_r.center().y - header_rect.center().y).abs() <= 2.5,
+                    "expected {stage} text vertically centered in header: txt={txt_r:?}, header={header_rect:?}"
+                );
+                assert_eq!(alpha_text_color, Some(expected.header_fg_muted));
+            }
         }
 
-        // Narrow viewport hides the subtitle while keeping the ALPHA badge visible beside Paper Craft.
+        // Narrow viewport hides the subtitle while keeping the stage badge visible beside Paper Craft.
         let mut narrow_app = PaperCraftApp::default();
         let ctx = egui::Context::default();
         let mut narrow_texts = Vec::new();
@@ -5726,7 +5755,9 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(narrow_texts.iter().any(|t| t == "Paper Craft"));
-        assert!(narrow_texts.iter().any(|t| t == "ALPHA"));
+        if let Some(stage) = expected_stage {
+            assert!(narrow_texts.iter().any(|t| t == stage));
+        }
         assert!(!narrow_texts.iter().any(|t| t == "Notebooks Library"));
     }
 
