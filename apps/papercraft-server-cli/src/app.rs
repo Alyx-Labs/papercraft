@@ -151,12 +151,75 @@ pub fn discover_local_accounts_on_disk(
     LocalDiscoveryRegistry::new(data_dir, extra_roots).summary()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserSyncWatermark {
+    pub cursor: u64,
+    pub prefs_version: u64,
+}
+
+const MAX_SYNC_WATCH_USERS: usize = 1024;
+
+pub struct SyncNotifier {
+    users: Mutex<HashMap<String, tokio::sync::watch::Sender<UserSyncWatermark>>>,
+}
+
+impl Default for SyncNotifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SyncNotifier {
+    pub fn new() -> Self {
+        Self {
+            users: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn subscribe(&self, user_id: &str) -> tokio::sync::watch::Receiver<UserSyncWatermark> {
+        if let Ok(mut guard) = self.users.lock() {
+            if guard.len() >= MAX_SYNC_WATCH_USERS && !guard.contains_key(user_id) {
+                guard.retain(|_, tx| tx.receiver_count() > 0);
+                if guard.len() >= MAX_SYNC_WATCH_USERS {
+                    guard.clear();
+                }
+            }
+            return guard
+                .entry(user_id.to_string())
+                .or_insert_with(|| tokio::sync::watch::channel(UserSyncWatermark::default()).0)
+                .subscribe();
+        }
+        tokio::sync::watch::channel(UserSyncWatermark::default()).1
+    }
+
+    pub fn notify(&self, user_id: &str, watermark: UserSyncWatermark) {
+        let Ok(guard) = self.users.lock() else {
+            return;
+        };
+        if let Some(tx) = guard.get(user_id) {
+            tx.send_if_modified(|cur| {
+                let mut changed = false;
+                if watermark.cursor > cur.cursor {
+                    cur.cursor = watermark.cursor;
+                    changed = true;
+                }
+                if watermark.prefs_version > cur.prefs_version {
+                    cur.prefs_version = watermark.prefs_version;
+                    changed = true;
+                }
+                changed
+            });
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: ServerDb,
     pub config: Arc<ServerConfig>,
     pub rate_limiter: Arc<AuthRateLimiter>,
     pub discovery: Arc<LocalDiscoveryRegistry>,
+    pub sync_notifier: Arc<SyncNotifier>,
 }
 
 impl AppState {
@@ -386,6 +449,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/logout", post(auth::logout))
         .route("/api/v1/auth/me", get(auth::me))
         .route("/api/v1/sync/pull", get(sync_routes::sync_pull))
+        .route("/api/v1/sync/wait", get(sync_routes::sync_wait))
         .route("/api/v1/sync/push", post(sync_routes::sync_push))
         .route(
             "/api/v1/sync/prune-to-local",

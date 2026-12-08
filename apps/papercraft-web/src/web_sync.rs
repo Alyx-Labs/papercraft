@@ -1,14 +1,16 @@
+use std::collections::HashMap;
 use std::sync::mpsc;
 
 use papercraft_engine::web_storage::cloud_workspace_key;
 use papercraft_sync::{
-    ActiveAccountSession, SyncBatch, SyncCycleDriver, SyncCycleOutcome, SyncError,
+    ActiveAccountSession, DocumentMergeBase, SyncBatch, SyncCycleDriver, SyncCycleOutcome,
+    SyncError,
 };
 use papercraft_sync_protocol::{
     ApiErrorBody, AuthResponse, ChangeEmailRequest, ERR_CODE_PASSWORD_CHANGE_REQUIRED,
     ERR_CODE_PASSWORD_RESET_REQUIRED, LocalDiscoverySummary, LogoutRequest, RefreshRequest,
-    ServerInfoResponse, SyncPullResponse, SyncPushRequest, SyncPushResponse, UserProfile,
-    normalize_server_url, now_unix_ms,
+    ServerInfoResponse, SyncPullResponse, SyncPushRequest, SyncPushResponse, SyncWaitResponse,
+    UserProfile, normalize_server_url, now_unix_ms,
 };
 use papercraft_ui_egui::sync_worker::{
     LocalNetworkPermissionKind, LocalNetworkTarget, SyncWorkerCommand, SyncWorkerEvent,
@@ -256,6 +258,23 @@ async fn execute_async_command(
             session,
             batch,
         } => Some(exec_web_sync_now(session_generation, session, *batch, storage_ctrl).await),
+        SyncWorkerCommand::WatchChanges {
+            session_generation,
+            session,
+            since_cursor,
+            prefs_version,
+            timeout_ms,
+        } => Some(
+            exec_web_watch_changes(
+                session_generation,
+                session,
+                since_cursor,
+                prefs_version,
+                timeout_ms,
+                storage_ctrl,
+            )
+            .await,
+        ),
         SyncWorkerCommand::Logout { session } => {
             let url = format!("{}/api/v1/auth/logout", session.server_url);
             let body = LogoutRequest {
@@ -424,8 +443,14 @@ async fn exec_web_sync_now(
                     session_generation,
                     outcome: Box::new(outcome),
                 },
-                Err(err) => {
-                    web_sync_err_event(&active_session.server_url, session_generation, &err).await
+                Err((err, attempted_push_bases)) => {
+                    web_sync_err_event(
+                        &active_session.server_url,
+                        session_generation,
+                        &err,
+                        attempted_push_bases,
+                    )
+                    .await
                 }
             }
         },
@@ -433,6 +458,50 @@ async fn exec_web_sync_now(
     .await;
 
     locked_result.unwrap_or(SyncWorkerEvent::SyncDeferredByPeer { session_generation })
+}
+
+async fn exec_web_watch_changes(
+    session_generation: u64,
+    mut session: ActiveAccountSession,
+    since_cursor: u64,
+    prefs_version: u64,
+    timeout_ms: u64,
+    storage_ctrl: &web_storage::WebStorageController,
+) -> SyncWorkerEvent {
+    if let Some(latest) = storage_ctrl
+        .read_latest_cached_session(&session.server_url, &session.user.user_id)
+        .await
+        && latest.last_auth_ms >= session.last_auth_ms
+        && (!latest.access_token.is_empty() || session.access_token.is_empty())
+    {
+        session = latest;
+    }
+    let url = format!(
+        "{}/api/v1/sync/wait?since={since_cursor}&prefs_version={prefs_version}&timeout_ms={timeout_ms}",
+        session.server_url
+    );
+    match fetch_json::<(), SyncWaitResponse>(&url, "GET", Some(&session.access_token), None).await {
+        Ok(resp) => {
+            if resp.changed {
+                SyncWorkerEvent::RemoteChangesAvailable { session_generation }
+            } else {
+                SyncWorkerEvent::WatchIdle { session_generation }
+            }
+        }
+        Err(SyncError::Server {
+            status: 404 | 405, ..
+        }) => SyncWorkerEvent::WatchUnsupported { session_generation },
+        Err(SyncError::Unauthorized(_)) => SyncWorkerEvent::WatchErr {
+            session_generation,
+            offline: false,
+            unauthorized: true,
+        },
+        Err(err) => SyncWorkerEvent::WatchErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            unauthorized: false,
+        },
+    }
 }
 
 async fn exec_web_login(
@@ -763,12 +832,14 @@ async fn web_sync_err_event(
     server_url: &str,
     session_generation: u64,
     err: &SyncError,
+    attempted_push_bases: HashMap<String, DocumentMergeBase>,
 ) -> SyncWorkerEvent {
     SyncWorkerEvent::SyncErr {
         session_generation,
         offline: matches!(err, SyncError::Network(_)),
         unauthorized: matches!(err, SyncError::Unauthorized(_)),
         message: friendly_web_error_for_url(server_url, err).await,
+        attempted_push_bases,
     }
 }
 
@@ -866,36 +937,42 @@ async fn yield_to_browser() {
 async fn run_web_sync_cycle(
     session: &mut ActiveAccountSession,
     batch: &SyncBatch,
-) -> Result<SyncCycleOutcome, SyncError> {
+) -> Result<SyncCycleOutcome, (SyncError, HashMap<String, DocumentMergeBase>)> {
     let initial_access = session.access_token.clone();
     yield_to_browser().await;
     let mut driver = SyncCycleDriver::new(batch);
     let mut did_pre_pull = false;
 
     if !batch.force_overwrite {
-        let (pre_pull, _) = pull_with_refresh(session, batch.client_cursor).await?;
+        let (pre_pull, _) = pull_with_refresh(session, batch.client_cursor)
+            .await
+            .map_err(|err| (err, driver.attempted_push_bases()))?;
         driver.apply_pre_pull(pre_pull, batch);
         did_pre_pull = true;
         yield_to_browser().await;
     }
 
     while let Some(req) = driver.next_push_request(batch) {
+        driver.note_push_dispatched();
         match push_with_refresh(session, &req).await {
             Ok(resp) => driver.record_push_chunk_response(resp, batch),
             Err(SyncError::Server { status: 409, .. }) if driver.can_retry_http_conflict() => {
-                let (pull_resp, _) = pull_with_refresh(session, driver.pull_since_cursor()).await?;
+                let (pull_resp, _) = pull_with_refresh(session, driver.pull_since_cursor())
+                    .await
+                    .map_err(|err| (err, driver.attempted_push_bases()))?;
                 if !driver.apply_http_conflict_pull(pull_resp, batch) {
                     break;
                 }
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err((err, driver.attempted_push_bases())),
         }
         yield_to_browser().await;
     }
 
-    if driver.had_push_requests() || !did_pre_pull {
-        let (pull_resp, refreshed_on_pull) =
-            pull_with_refresh(session, driver.pull_since_cursor()).await?;
+    if !did_pre_pull || driver.needs_final_pull() {
+        let (pull_resp, refreshed_on_pull) = pull_with_refresh(session, driver.pull_since_cursor())
+            .await
+            .map_err(|err| (err, driver.attempted_push_bases()))?;
         let token_changed = refreshed_on_pull || session.access_token != initial_access;
         Ok(driver.finish(pull_resp, token_changed.then(|| session.clone())))
     } else {

@@ -395,14 +395,25 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         .show(&ctx, |ui| {
             frame.show(ui, |ui| {
                 ui.set_width(pop_w);
+                let body_scope_id = ui.make_persistent_id("papercraft_color_picker_body_scope");
                 if viewport.height() < 460.0 || est_height > max_inner_h {
                     ui.style_mut().spacing.scroll.floating = true;
                     egui::ScrollArea::vertical()
+                        .id_salt("papercraft_color_picker_scroll")
                         .max_height(max_inner_h)
                         .auto_shrink([false, true])
-                        .show(ui, |ui| render_popover_contents(app, ui, &t));
+                        .show(ui, |ui| {
+                            ui.scope_builder(
+                                egui::UiBuilder::new().scope_id(body_scope_id),
+                                |ui| {
+                                    render_popover_contents(app, ui, &t);
+                                },
+                            );
+                        });
                 } else {
-                    render_popover_contents(app, ui, &t);
+                    ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope_id), |ui| {
+                        render_popover_contents(app, ui, &t);
+                    });
                 }
             });
         });
@@ -1140,6 +1151,7 @@ fn render_palette_editor_mode(
         let edit_resp = ui.put(
             edit_rect,
             egui::TextEdit::singleline(&mut app.view.color_picker.preset_name_draft)
+                .id(ui.make_persistent_id(("color_picker_preset_name", &preset_id)))
                 .desired_width(edit_w)
                 .char_limit(MAX_PALETTE_NAME_LEN)
                 .margin(egui::Margin::symmetric(8, 2))
@@ -1805,6 +1817,7 @@ fn draw_preview_and_hex_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: 
         let hex_resp = ui.add_sized(
             [86.0, 26.0],
             egui::TextEdit::singleline(&mut state.hex_draft)
+                .id(ui.make_persistent_id("color_picker_hex_input"))
                 .desired_width(82.0)
                 .char_limit(9)
                 .font(egui::TextStyle::Monospace)

@@ -1494,7 +1494,8 @@ fn draw_library_nav_with_notice(
             .unwrap_or(fallback)
     });
     let scroll = egui::ScrollArea::vertical()
-        .id_salt(("papercraft_library_nav_scroll", mode == NavMode::Popup));
+        .id_salt(("papercraft_library_nav_scroll", mode == NavMode::Popup))
+        .scroll_source(crate::touch_drag::scroll_source(ui, app));
     let scroll = match mode {
         NavMode::Sidebar => {
             let notice_reserve = if sidebar_notice.is_some() {
@@ -2484,6 +2485,7 @@ fn draw_inline_new_folder(
         let edit = ui.add_sized(
             [w, 28.0],
             egui::TextEdit::singleline(new_name)
+                .id(egui::Id::unique("papercraft_inline_new_folder_input"))
                 .hint_text(hint)
                 .char_limit(MAX_FOLDER_NAME_CHARS)
                 .margin(egui::Margin::symmetric(8, 2))

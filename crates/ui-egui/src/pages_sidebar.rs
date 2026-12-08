@@ -131,6 +131,7 @@ pub(crate) fn show_contents(
     t: &Tokens,
     metrics: &mut SidebarMetrics,
 ) -> Option<usize> {
+    crate::touch_drag::handle_frame_start(ui.ctx());
     metrics.pages_header_rect = draw_pages_header(app, ui, t);
     ui.add_space(6.0);
 
@@ -196,10 +197,12 @@ pub(crate) fn show_contents(
         (0..page_count).collect()
     };
 
+    let scroll_source = crate::touch_drag::scroll_source(ui, app);
     let compact_scroll = avail_h < expected_footer_h + 64.0;
     let (footer_layout, scroll_rect, grid_tiles, drag_drop_target) = if compact_scroll {
         let outer_scroll = egui::ScrollArea::vertical()
             .id_salt("pages_sidebar_compact_scroll")
+            .scroll_source(scroll_source)
             .max_height(avail_h.max(48.0))
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
@@ -252,6 +255,7 @@ pub(crate) fn show_contents(
     } else {
         let scroll_out = egui::ScrollArea::vertical()
             .id_salt("pages_thumbnail_scroll")
+            .scroll_source(scroll_source)
             .max_height(scroll_h)
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
@@ -352,6 +356,7 @@ pub(crate) fn show_contents(
             ui.ctx().request_repaint();
         }
     }
+    crate::touch_drag::cleanup_if_idle(ui.ctx(), app.view.active_modal.is_some());
     drag_drop_target
 }
 
@@ -735,6 +740,17 @@ fn draw_thumbnail_grid(
     };
     let pointer_down = ui.input(|i| i.pointer.any_down());
     let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let touch_cancelled = ui.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Touch {
+                    phase: egui::TouchPhase::Cancel,
+                    ..
+                }
+            )
+        })
+    });
     let mut measured_chrome_h: Option<f32> = None;
 
     for row_idx in first_vis..=last_vis {
@@ -803,7 +819,7 @@ fn draw_thumbnail_grid(
             egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(col_w, row_heights[r]));
     }
 
-    if escape_pressed {
+    if escape_pressed || touch_cancelled {
         interaction.pending_move = None;
         app.view.pages_drag_source = None;
     }
@@ -1260,51 +1276,93 @@ fn compute_tile_visual_style(ui: &egui::Ui, q: TileVisualQuery, t: &Tokens) -> T
     }
 }
 
-fn finish_tile_interaction(
-    resp: Option<egui::Response>,
+struct TileInteractArgs<'a> {
     cursor: egui::CursorIcon,
-    tooltip: Option<&str>,
-) -> (bool, bool, bool, Option<egui::Response>) {
+    tooltip: Option<&'a str>,
+    require_hold: bool,
+    can_drag: bool,
+    drag_active: bool,
+}
+
+fn finish_tile_interaction(
+    ui: &egui::Ui,
+    resp: Option<egui::Response>,
+    args: TileInteractArgs<'_>,
+) -> (
+    crate::touch_drag::DragEvaluation,
+    bool,
+    bool,
+    Option<egui::Response>,
+) {
     let Some(r) = resp else {
-        return (false, false, false, None);
+        return (
+            crate::touch_drag::DragEvaluation::default(),
+            false,
+            false,
+            None,
+        );
     };
-    let drag_started = r.drag_started_by(egui::PointerButton::Primary);
     let holding = r.is_pointer_button_down_on();
-    let r = r.on_hover_cursor(cursor);
-    let r = if let Some(tip) = tooltip {
+    let r = r.on_hover_cursor(args.cursor);
+    let r = if let Some(tip) = args.tooltip {
         r.on_hover_text(tip)
     } else {
         r
     };
-    let clicked = r.clicked();
-    (drag_started, holding, clicked, Some(r))
+    let drag_eval = crate::touch_drag::evaluate_drag(
+        ui,
+        &r,
+        args.require_hold,
+        args.can_drag,
+        args.drag_active,
+    );
+    let clicked = r.clicked() && !drag_eval.suppress_click;
+    (drag_eval, holding, clicked, Some(r))
 }
 
 fn attach_page_tile_context_menu(
     app: &mut PaperCraftApp,
     resp: &egui::Response,
     page_idx: usize,
+    suppress_long_touch: bool,
     t: &Tokens,
 ) {
-    egui::Popup::context_menu(resp).width(196.0).show(|ui| {
-        let targets = if app.view.pages_select_mode && !app.view.selected_page_indices.is_empty() {
-            app.view.selected_page_indices.clone()
-        } else {
-            vec![page_idx]
-        };
-        let tip = if targets.len() > 1 {
-            format!("Open Export modal for {} selected pages", targets.len())
-        } else {
-            format!("Open Export modal for Page {}", page_idx + 1)
-        };
-        if crate::library_folders::menu_item(ui, Icon::Export, "Export", true, false, t)
-            .on_hover_text(tip)
-            .clicked()
-        {
-            crate::export_modal::open_for_pages(app, targets);
-            ui.close();
+    crate::touch_drag::context_menu(resp, suppress_long_touch)
+        .width(196.0)
+        .show(|ui| {
+            let targets =
+                if app.view.pages_select_mode && !app.view.selected_page_indices.is_empty() {
+                    app.view.selected_page_indices.clone()
+                } else {
+                    vec![page_idx]
+                };
+            let tip = if targets.len() > 1 {
+                format!("Open Export modal for {} selected pages", targets.len())
+            } else {
+                format!("Open Export modal for Page {}", page_idx + 1)
+            };
+            if crate::library_folders::menu_item(ui, Icon::Export, "Export", true, false, t)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                crate::export_modal::open_for_pages(app, targets);
+                ui.close();
+            }
+        });
+}
+
+fn page_tile_hold_progress(
+    ctx: &egui::Context,
+    upper: Option<&egui::Response>,
+    label: Option<&egui::Response>,
+) -> Option<f32> {
+    [upper, label].into_iter().flatten().find_map(|r| {
+        match crate::touch_drag::visual_state(ctx, r.id) {
+            crate::touch_drag::TouchHoldVisual::Holding { progress } => Some(progress),
+            crate::touch_drag::TouchHoldVisual::Idle
+            | crate::touch_drag::TouchHoldVisual::Dragging => None,
         }
-    });
+    })
 }
 
 fn draw_page_tile(
@@ -1343,11 +1401,8 @@ fn draw_page_tile(
         && app.view.pages_select_mode
         && !app.view.pages_bookmarked_only
         && args.total_pages > 1;
-    let sense = if can_drag {
-        egui::Sense::click_and_drag()
-    } else {
-        egui::Sense::click()
-    };
+    let require_hold = crate::touch_drag::use_touch_hold_to_drag(ui, app);
+    let sense = crate::touch_drag::item_sense(require_hold, can_drag);
 
     let mut upper_resp: Option<egui::Response> = None;
     let mut footer = TileFooterResult {
@@ -1417,19 +1472,53 @@ fn draw_page_tile(
     };
     let tip = (drag_source.is_none() && pointer_on_tile)
         .then(|| page_tile_tooltip(app, args.page, page_idx));
-    let (upper_drag, upper_hold, upper_click, upper_done) =
-        finish_tile_interaction(upper_resp, hover_cursor, tip.as_deref());
-    let (label_drag, label_hold, label_click, label_done) =
-        finish_tile_interaction(footer.label_resp, hover_cursor, tip.as_deref());
+    let tile_can_drag = can_drag && !footer.sub_action_taken && !modal_open;
+    let (upper_eval, upper_hold, upper_click, upper_done) = finish_tile_interaction(
+        ui,
+        upper_resp,
+        TileInteractArgs {
+            cursor: hover_cursor,
+            tooltip: tip.as_deref(),
+            require_hold,
+            can_drag: tile_can_drag,
+            drag_active: drag_source.is_some(),
+        },
+    );
+    let (label_eval, label_hold, label_click, label_done) = finish_tile_interaction(
+        ui,
+        footer.label_resp,
+        TileInteractArgs {
+            cursor: hover_cursor,
+            tooltip: tip.as_deref(),
+            require_hold,
+            can_drag: tile_can_drag,
+            drag_active: drag_source.is_some(),
+        },
+    );
 
+    if let Some(progress) =
+        page_tile_hold_progress(ui.ctx(), upper_done.as_ref(), label_done.as_ref())
+    {
+        ui.painter().rect_stroke(
+            tile_rect,
+            8.0,
+            egui::Stroke::new(crate::motion::lerp_f32(1.0, 2.2, progress), t.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let suppress_menu = upper_eval.suppress_long_touch_menu
+        || label_eval.suppress_long_touch_menu
+        || drag_source.is_some();
     if let Some(ref r) = upper_done {
-        attach_page_tile_context_menu(app, r, page_idx, t);
+        attach_page_tile_context_menu(app, r, page_idx, suppress_menu, t);
     }
     if let Some(ref r) = label_done {
-        attach_page_tile_context_menu(app, r, page_idx, t);
+        attach_page_tile_context_menu(app, r, page_idx, suppress_menu, t);
     }
 
-    if can_drag
+    if !require_hold
+        && can_drag
         && drag_source.is_none()
         && !modal_open
         && (upper_hold || label_hold)
@@ -1439,8 +1528,7 @@ fn draw_page_tile(
             .request_repaint_after(std::time::Duration::from_millis(50));
     }
 
-    let drag_started =
-        !footer.sub_action_taken && can_drag && !modal_open && (upper_drag || label_drag);
+    let drag_started = tile_can_drag && (upper_eval.drag_started || label_eval.drag_started);
     if drag_started {
         app.view.pages_drag_source = Some(page_idx);
         ui.ctx().request_repaint();
@@ -6019,5 +6107,148 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("reopening notebook with off-page highlighter stroke froze Home render");
         assert!(has_fg);
+    }
+
+    #[test]
+    fn touch_swipe_on_page_tile_in_selection_mode_requires_hold_to_drag_reorder() {
+        let (mut app, ctx) = setup_three_page_reorder_app();
+        app.hooks.prefer_touch_layout = true;
+        app.view.touch_ergonomics_active = true;
+        app.view.pages_select_mode = true;
+
+        let mut rects = Vec::new();
+        for f in 0..4 {
+            rects = run_sidebar_drag_capture(&ctx, &mut app, f as f64 * 0.02, vec![]).0;
+        }
+        let p1_label = text_rect(&rects, "Page 1");
+        let p3_label = text_rect(&rects, "Page 3");
+        let p1_drag = egui::pos2(p1_label.center().x, p1_label.top() - 28.0);
+        let p3_drop = egui::pos2(p3_label.center().x, p3_label.top() - 28.0);
+
+        // Immediate finger swipe (< 0.28s) must NOT start page reordering.
+        run_sidebar_drag_capture(
+            &ctx,
+            &mut app,
+            0.20,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Start,
+                    pos: p1_drag,
+                    force: None,
+                },
+                egui::Event::PointerMoved(p1_drag),
+                egui::Event::PointerButton {
+                    pos: p1_drag,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_sidebar_drag_capture(
+            &ctx,
+            &mut app,
+            0.24,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Move,
+                    pos: p3_drop,
+                    force: None,
+                },
+                egui::Event::PointerMoved(p3_drop),
+            ],
+        );
+        assert_eq!(app.view.pages_drag_source, None);
+        run_sidebar_drag_capture(
+            &ctx,
+            &mut app,
+            0.28,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::End,
+                    pos: p3_drop,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: p3_drop,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.view.pending_page_reorder, None);
+
+        // Press and hold >= 0.28s validates page drag and prompts reorder on drop.
+        run_sidebar_drag_capture(
+            &ctx,
+            &mut app,
+            0.50,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::Start,
+                    pos: p1_drag,
+                    force: None,
+                },
+                egui::Event::PointerMoved(p1_drag),
+                egui::Event::PointerButton {
+                    pos: p1_drag,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_sidebar_drag_capture(&ctx, &mut app, 0.82, vec![]);
+        assert_eq!(app.view.pages_drag_source, Some(0));
+
+        run_sidebar_drag_capture(
+            &ctx,
+            &mut app,
+            0.88,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::Move,
+                    pos: p3_drop,
+                    force: None,
+                },
+                egui::Event::PointerMoved(p3_drop),
+            ],
+        );
+        run_sidebar_drag_capture(
+            &ctx,
+            &mut app,
+            0.92,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::End,
+                    pos: p3_drop,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: p3_drop,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert_eq!(app.view.pages_drag_source, None);
+        assert_eq!(app.view.active_modal, Some(ActiveModal::ConfirmReorderPage));
     }
 }

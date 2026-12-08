@@ -448,6 +448,10 @@ fn draw_color_hex_row(
             let hex_resp = ui.add_sized(
                 [78.0, 26.0],
                 egui::TextEdit::singleline(&mut draft.hex_draft)
+                    .id(egui::Id::unique((
+                        "papercraft_folder_color_hex",
+                        target_noun,
+                    )))
                     .desired_width(74.0)
                     .char_limit(7)
                     .font(egui::TextStyle::Monospace)

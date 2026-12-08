@@ -2,12 +2,12 @@
 use papercraft_sync_protocol::{
     AuthResponse, ChangeEmailRequest, ChangePasswordRequest, CheckEmailRequest, CheckEmailResponse,
     CompletePasswordResetRequest, LogoutRequest, PruneToLocalResponse, RefreshRequest,
-    UpdateProfileRequest, UserProfile, now_unix_ms,
+    SyncWaitResponse, UpdateProfileRequest, UserProfile, now_unix_ms,
 };
 #[cfg(target_arch = "wasm32")]
 use papercraft_sync_protocol::{
     ChangeEmailRequest, ChangePasswordRequest, CheckEmailResponse, CompletePasswordResetRequest,
-    PruneToLocalResponse, UpdateProfileRequest, UserProfile,
+    PruneToLocalResponse, SyncWaitResponse, UpdateProfileRequest, UserProfile,
 };
 use papercraft_sync_protocol::{
     LocalDiscoveryReport, LocalDiscoverySummary, LoginRequest, PruneToLocalRequest,
@@ -52,6 +52,17 @@ impl SyncHttpClient {
         let cfg = ureq::config::Config::builder()
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(300)))
+            .http_status_as_error(false)
+            .build();
+        Self {
+            agent: Agent::new_with_config(cfg),
+        }
+    }
+
+    pub fn new_for_watch() -> Self {
+        let cfg = ureq::config::Config::builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(35)))
             .http_status_as_error(false)
             .build();
         Self {
@@ -258,6 +269,27 @@ impl SyncHttpClient {
         decode_json_response(resp)
     }
 
+    pub fn wait_changes(
+        &self,
+        session: &ActiveAccountSession,
+        since_cursor: u64,
+        prefs_version: u64,
+        timeout_ms: u64,
+    ) -> Result<SyncWaitResponse, SyncError> {
+        let clamped_timeout = timeout_ms.clamp(1_000, 25_000);
+        let url = format!(
+            "{}/api/v1/sync/wait?since={since_cursor}&prefs_version={prefs_version}&timeout_ms={clamped_timeout}",
+            session.server_url
+        );
+        let resp = self
+            .agent
+            .get(&url)
+            .header("Authorization", &format!("Bearer {}", session.access_token))
+            .call()
+            .map_err(map_transport_error)?;
+        decode_json_response(resp)
+    }
+
     pub fn push(
         &self,
         session: &ActiveAccountSession,
@@ -281,6 +313,28 @@ impl SyncHttpClient {
                     &session.device_name,
                 )?;
                 let resp = self.pull(session, since_cursor)?;
+                Ok((resp, true))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn wait_changes_with_refresh(
+        &self,
+        session: &mut ActiveAccountSession,
+        since_cursor: u64,
+        prefs_version: u64,
+        timeout_ms: u64,
+    ) -> Result<(SyncWaitResponse, bool), SyncError> {
+        match self.wait_changes(session, since_cursor, prefs_version, timeout_ms) {
+            Ok(resp) => Ok((resp, false)),
+            Err(SyncError::Unauthorized(_)) => {
+                *session = self.refresh(
+                    &session.server_url,
+                    &session.refresh_token,
+                    &session.device_name,
+                )?;
+                let resp = self.wait_changes(session, since_cursor, prefs_version, timeout_ms)?;
                 Ok((resp, true))
             }
             Err(err) => Err(err),
@@ -354,6 +408,10 @@ impl SyncHttpClient {
 #[cfg(target_arch = "wasm32")]
 impl SyncHttpClient {
     pub fn new() -> Self {
+        Self {}
+    }
+
+    pub fn new_for_watch() -> Self {
         Self {}
     }
 
@@ -461,6 +519,18 @@ impl SyncHttpClient {
         ))
     }
 
+    pub fn wait_changes(
+        &self,
+        _session: &ActiveAccountSession,
+        _since_cursor: u64,
+        _prefs_version: u64,
+        _timeout_ms: u64,
+    ) -> Result<SyncWaitResponse, SyncError> {
+        Err(SyncError::Network(
+            "Sync is unavailable in web demo".to_string(),
+        ))
+    }
+
     pub fn push(
         &self,
         _session: &ActiveAccountSession,
@@ -476,6 +546,18 @@ impl SyncHttpClient {
         _session: &mut ActiveAccountSession,
         _since_cursor: u64,
     ) -> Result<(SyncPullResponse, bool), SyncError> {
+        Err(SyncError::Network(
+            "Sync is unavailable in web demo".to_string(),
+        ))
+    }
+
+    pub fn wait_changes_with_refresh(
+        &self,
+        _session: &mut ActiveAccountSession,
+        _since_cursor: u64,
+        _prefs_version: u64,
+        _timeout_ms: u64,
+    ) -> Result<(SyncWaitResponse, bool), SyncError> {
         Err(SyncError::Network(
             "Sync is unavailable in web demo".to_string(),
         ))

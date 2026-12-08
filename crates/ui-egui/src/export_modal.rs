@@ -1067,6 +1067,7 @@ fn draw_options_divider(ui: &mut egui::Ui, t: &Tokens) {
 
 fn draw_page_range_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32) {
     let edit = egui::TextEdit::singleline(&mut app.view.export_page_range_draft)
+        .id(egui::Id::unique("papercraft_export_page_range_input"))
         .font(egui::TextStyle::Monospace)
         .hint_text("e.g. 1-3, 5")
         .desired_width(width.max(120.0));

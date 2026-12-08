@@ -537,6 +537,14 @@ pub struct RemotePrefsRecord {
     pub prefs: UserStudioConfig,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncWaitResponse {
+    pub changed: bool,
+    pub server_cursor: u64,
+    #[serde(default)]
+    pub prefs_version: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncPullResponse {
     pub server_cursor: u64,
@@ -649,6 +657,8 @@ pub struct ConflictNotebookSync {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncPushResponse {
     pub server_cursor: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_before_push: Option<u64>,
     pub accepted: Vec<AcceptedNotebookSync>,
     pub conflicts: Vec<ConflictNotebookSync>,
     #[serde(default)]

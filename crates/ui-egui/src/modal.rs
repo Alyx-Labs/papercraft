@@ -1229,6 +1229,7 @@ fn draw_modal_divider(ui: &mut egui::Ui, inner_w: f32, t: &Tokens) {
 
 #[derive(Clone, Copy)]
 struct BodyBox {
+    scope_id: egui::Id,
     width: f32,
     min_height: f32,
     max_height: f32,
@@ -1257,10 +1258,20 @@ fn show_body_content(
             ui.set_max_width(width);
             ui.spacing_mut().item_spacing.y = 6.0;
             if flow_opacity >= 0.999 && flow_offset_x.abs() <= 0.05 {
-                if body(app, ui, t) {
-                    closed = true;
-                }
-                let min_rect = ui.min_rect();
+                let body_resp = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .scope_id(bounds.scope_id)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        ui.set_min_width(width);
+                        ui.set_max_width(width);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        if body(app, ui, t) {
+                            closed = true;
+                        }
+                    },
+                );
+                let min_rect = body_resp.response.rect;
                 natural_h = min_rect.height();
                 if min_height > natural_h {
                     ui.expand_to_include_rect(
@@ -1281,11 +1292,13 @@ fn show_body_content(
                 .round_ui();
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
+                        .scope_id(bounds.scope_id)
                         .max_rect(child_max)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 child.set_clip_rect(clip);
-                child.set_width(width);
+                child.set_min_width(width);
+                child.set_max_width(width);
                 child.spacing_mut().item_spacing.y = 6.0;
                 child.multiply_opacity(flow_opacity);
                 if body(app, &mut child, t) {
@@ -1321,6 +1334,17 @@ fn show_adaptive_body(
         .data(|d| d.get_temp::<f32>(height_cache_id))
         .unwrap_or(0.0);
     let needs_scroll = last_natural_h > max_body_height + 2.0;
+    let body_scope_id = ui.make_persistent_id(("papercraft_modal_body_scope", tag, step_idx));
+    let prev_scroll_id = ui.make_persistent_id(("papercraft_modal_prev_scroll", tag, step_idx));
+    let prev_needs_scroll = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(prev_scroll_id))
+        .unwrap_or(false);
+    if needs_scroll && !prev_needs_scroll {
+        crate::mark_scroll_container_activated(ui.ctx());
+    }
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(prev_scroll_id, needs_scroll));
 
     let base_min = if base_min_body_height > 0.0 {
         base_min_body_height.min(max_body_height).round_ui()
@@ -1373,6 +1397,7 @@ fn show_adaptive_body(
                                 app,
                                 ui,
                                 BodyBox {
+                                    scope_id: body_scope_id,
                                     width: inner_w_avail,
                                     min_height: effective_min_h,
                                     max_height: content_max_h,
@@ -1393,6 +1418,7 @@ fn show_adaptive_body(
             app,
             ui,
             BodyBox {
+                scope_id: body_scope_id,
                 width: inner_w,
                 min_height: effective_min_h,
                 max_height: max_body_height,

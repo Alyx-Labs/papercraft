@@ -4460,7 +4460,7 @@ fn push_inline_link_editor_bar<'a>(
             let edit_resp = ui.add_sized(
                 Vec2::new(row_input_w, CONTEXT_TRAY_ROW_HEIGHT),
                 egui::TextEdit::singleline(&mut app.view.text_link_input)
-                    .id_salt("text_dock_link_url_input")
+                    .id(egui::Id::unique("papercraft_text_dock_link_url_input"))
                     .margin(egui::Margin::symmetric(8, 2))
                     .align(egui::Align2::LEFT_CENTER)
                     .hint_text("Enter URL..."),
@@ -4553,7 +4553,7 @@ fn draw_inline_link_editor_bar(
             let edit_resp = ui.add_sized(
                 Vec2::new(input_w, CONTEXT_TRAY_ROW_HEIGHT),
                 egui::TextEdit::singleline(&mut app.view.text_link_input)
-                    .id_salt("text_dock_link_url_input")
+                    .id(egui::Id::unique("papercraft_text_dock_link_url_input"))
                     .margin(egui::Margin::symmetric(8, 2))
                     .align(egui::Align2::LEFT_CENTER)
                     .hint_text("Enter URL..."),
@@ -7833,7 +7833,7 @@ fn draw_sticker_search_input(
 ) -> egui::Response {
     let height = 28.0_f32;
     let (box_rect, box_resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let edit_id = ui.make_persistent_id("papercraft_sticker_search_input");
+    let edit_id = egui::Id::unique("papercraft_sticker_search_input");
     let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
     let focus_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("focus"), has_focus);
     let hover_t = crate::motion::hover_factor(
@@ -7895,6 +7895,7 @@ fn draw_sticker_search_input(
             .clicked()
         {
             query.clear();
+            crate::mark_text_edit_programmatically_mutated(child.ctx());
         }
     }
     edit_resp
@@ -8287,9 +8288,10 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
             return;
         }
         if !app.view.sticker_search.is_empty() {
-            let search_id = ui.make_persistent_id("papercraft_sticker_search_input");
+            let search_id = egui::Id::unique("papercraft_sticker_search_input");
             if ctx.memory(|m| m.has_focus(search_id)) {
                 app.view.sticker_search.clear();
+                crate::mark_text_edit_programmatically_mutated(&ctx);
                 return;
             }
         }
@@ -9071,14 +9073,17 @@ fn show_popover_body(
     needs_scroll: bool,
     content: impl FnOnce(&mut egui::Ui),
 ) {
+    let body_scope_id = ui.make_persistent_id((id, "body_scope"));
     if needs_scroll {
         egui::ScrollArea::vertical()
             .id_salt(id)
             .max_height(max_h)
             .auto_shrink([false, true])
-            .show(ui, content);
+            .show(ui, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope_id), content);
+            });
     } else {
-        content(ui);
+        ui.scope_builder(egui::UiBuilder::new().scope_id(body_scope_id), content);
     }
 }
 

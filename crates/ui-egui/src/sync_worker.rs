@@ -1,11 +1,14 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use papercraft_sync::{ActiveAccountSession, SyncBatch, SyncCycleOutcome};
+use papercraft_sync::{ActiveAccountSession, DocumentMergeBase, SyncBatch, SyncCycleOutcome};
 #[cfg(not(target_arch = "wasm32"))]
-use papercraft_sync::{SyncCycleDriver, SyncError, SyncHttpClient, run_sync_cycle};
+use papercraft_sync::{
+    SyncCycleDriver, SyncError, SyncHttpClient, run_sync_cycle_with_recovery,
+};
 use papercraft_sync_protocol::{
     ChangeEmailRequest, ChangePasswordRequest, CompletePasswordResetRequest, LocalDiscoveryReport,
     LoginRequest, RegisterRequest, ServerInfoResponse, SyncPullResponse, UpdateProfileRequest,
@@ -18,18 +21,26 @@ use papercraft_sync_protocol::{
 
 use crate::PaperCraftApp;
 
-const AUTO_SYNC_DEBOUNCE_NORMAL_MS: f64 = 1_500.0;
+const AUTO_SYNC_DEBOUNCE_NORMAL_MS: f64 = 450.0;
 #[cfg(not(target_arch = "wasm32"))]
-const AUTO_SYNC_DEBOUNCE_MEDIUM_MS: f64 = 3_500.0;
+const AUTO_SYNC_DEBOUNCE_MEDIUM_MS: f64 = 1_200.0;
 #[cfg(target_arch = "wasm32")]
-const AUTO_SYNC_DEBOUNCE_MEDIUM_MS: f64 = 6_000.0;
+const AUTO_SYNC_DEBOUNCE_MEDIUM_MS: f64 = 2_000.0;
 #[cfg(not(target_arch = "wasm32"))]
-const AUTO_SYNC_DEBOUNCE_HEAVY_MS: f64 = 6_000.0;
+const AUTO_SYNC_DEBOUNCE_HEAVY_MS: f64 = 2_500.0;
 #[cfg(target_arch = "wasm32")]
-const AUTO_SYNC_DEBOUNCE_HEAVY_MS: f64 = 12_000.0;
+const AUTO_SYNC_DEBOUNCE_HEAVY_MS: f64 = 4_000.0;
+const AUTO_SYNC_MAX_WAIT_NORMAL_MS: f64 = 2_000.0;
+const AUTO_SYNC_MAX_WAIT_HEAVY_MS: f64 = 5_000.0;
 const SYNC_MEDIUM_PAYLOAD_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
 const SYNC_HEAVY_PAYLOAD_THRESHOLD_BYTES: usize = 32 * 1024 * 1024;
-const AUTO_SYNC_IDLE_PULL_MS: f64 = 12_000.0;
+const AUTO_SYNC_IDLE_PULL_MS: f64 = 30_000.0;
+const AUTO_SYNC_WATCH_FALLBACK_PULL_MS: f64 = 3_000.0;
+const AUTO_SYNC_FOCUS_PULL_MIN_MS: f64 = 500.0;
+const AUTO_SYNC_INITIAL_RETRY_MS: f64 = 2_000.0;
+const WATCH_LONG_POLL_TIMEOUT_MS: u64 = 20_000;
+const TEXT_DRAFT_CHECKPOINT_IDLE_MS: f64 = 450.0;
+const TEXT_DRAFT_CHECKPOINT_MAX_WAIT_MS: f64 = 2_000.0;
 const DISCOVERY_REPORT_INTERVAL_MS: f64 = 45_000.0;
 
 pub(crate) fn adaptive_sync_debounce_ms(estimated_dirty_bytes: usize) -> f64 {
@@ -39,6 +50,14 @@ pub(crate) fn adaptive_sync_debounce_ms(estimated_dirty_bytes: usize) -> f64 {
         AUTO_SYNC_DEBOUNCE_MEDIUM_MS
     } else {
         AUTO_SYNC_DEBOUNCE_NORMAL_MS
+    }
+}
+
+pub(crate) fn adaptive_sync_max_wait_ms(estimated_dirty_bytes: usize) -> f64 {
+    if estimated_dirty_bytes >= SYNC_HEAVY_PAYLOAD_THRESHOLD_BYTES {
+        AUTO_SYNC_MAX_WAIT_HEAVY_MS
+    } else {
+        AUTO_SYNC_MAX_WAIT_NORMAL_MS
     }
 }
 
@@ -255,6 +274,13 @@ pub enum SyncWorkerCommand {
         session: ActiveAccountSession,
         batch: Box<SyncBatch>,
     },
+    WatchChanges {
+        session_generation: u64,
+        session: ActiveAccountSession,
+        since_cursor: u64,
+        prefs_version: u64,
+        timeout_ms: u64,
+    },
     Logout {
         session: ActiveAccountSession,
     },
@@ -346,6 +372,21 @@ pub enum SyncWorkerEvent {
         offline: bool,
         unauthorized: bool,
         message: String,
+        attempted_push_bases: HashMap<String, DocumentMergeBase>,
+    },
+    RemoteChangesAvailable {
+        session_generation: u64,
+    },
+    WatchIdle {
+        session_generation: u64,
+    },
+    WatchUnsupported {
+        session_generation: u64,
+    },
+    WatchErr {
+        session_generation: u64,
+        offline: bool,
+        unauthorized: bool,
     },
 }
 
@@ -394,6 +435,12 @@ impl SyncWorkerEvent {
             }
             | Self::SyncDeferredByPeer { session_generation }
             | Self::SyncErr {
+                session_generation, ..
+            }
+            | Self::RemoteChangesAvailable { session_generation }
+            | Self::WatchIdle { session_generation }
+            | Self::WatchUnsupported { session_generation }
+            | Self::WatchErr {
                 session_generation, ..
             } => Some(*session_generation),
         }
@@ -518,15 +565,22 @@ pub type WebSyncDispatchFn =
 
 pub(crate) struct BackgroundSyncWorker {
     cmd_tx: Option<mpsc::Sender<SyncWorkerCommand>>,
+    watch_cmd_tx: Option<mpsc::Sender<SyncWorkerCommand>>,
     pub(crate) evt_tx: mpsc::Sender<SyncWorkerEvent>,
     evt_rx: mpsc::Receiver<SyncWorkerEvent>,
     repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
     busy: Arc<AtomicBool>,
+    watch_busy: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    watch_handle: Option<JoinHandle<()>>,
     session_generation: u64,
     pub(crate) pending_outcome: Option<SyncCycleOutcome>,
     startup_sync_queued: bool,
     pending_focus_sync: bool,
+    pending_remote_change_pull: bool,
+    watch_in_flight: bool,
+    watch_unsupported: bool,
+    watch_backoff_until_ui_ms: f64,
     last_attempt_ui_ms: f64,
     next_retry_delay_ms: f64,
     last_discovery_sent: Option<(f64, LocalDiscoveryReport)>,
@@ -537,9 +591,11 @@ pub(crate) struct BackgroundSyncWorker {
 impl BackgroundSyncWorker {
     pub(crate) fn new() -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<SyncWorkerCommand>();
+        let (watch_cmd_tx, watch_cmd_rx) = mpsc::channel::<SyncWorkerCommand>();
         let (evt_tx, evt_rx) = mpsc::channel::<SyncWorkerEvent>();
         let repaint_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
         let busy = Arc::new(AtomicBool::new(false));
+        let watch_busy = Arc::new(AtomicBool::new(false));
 
         let ctx_slot = Arc::clone(&repaint_ctx);
         let busy_flag = Arc::clone(&busy);
@@ -555,19 +611,42 @@ impl BackgroundSyncWorker {
             None
         };
 
+        let watch_ctx_slot = Arc::clone(&repaint_ctx);
+        let watch_busy_flag = Arc::clone(&watch_busy);
+        let watch_evt_tx = evt_tx.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let watch_handle = std::thread::Builder::new()
+            .name("papercraft-sync-watch".to_string())
+            .spawn(move || {
+                watch_worker_loop(watch_cmd_rx, watch_evt_tx, watch_ctx_slot, watch_busy_flag)
+            })
+            .ok();
+        #[cfg(target_arch = "wasm32")]
+        let watch_handle = {
+            let _ = (watch_cmd_rx, watch_evt_tx, watch_ctx_slot, watch_busy_flag);
+            None
+        };
+
         Self {
             cmd_tx: Some(cmd_tx),
+            watch_cmd_tx: Some(watch_cmd_tx),
             evt_tx,
             evt_rx,
             repaint_ctx,
             busy,
+            watch_busy,
             handle,
+            watch_handle,
             session_generation: 0,
             pending_outcome: None,
             startup_sync_queued: false,
             pending_focus_sync: false,
+            pending_remote_change_pull: false,
+            watch_in_flight: false,
+            watch_unsupported: false,
+            watch_backoff_until_ui_ms: 0.0,
             last_attempt_ui_ms: -100_000.0,
-            next_retry_delay_ms: 8_000.0,
+            next_retry_delay_ms: AUTO_SYNC_INITIAL_RETRY_MS,
             last_discovery_sent: None,
             last_discovery_check_ui_ms: None,
             last_discovery_state_key: None,
@@ -583,6 +662,17 @@ impl BackgroundSyncWorker {
         self.cmd_tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
     }
 
+    pub(crate) fn send_watch(&self, ctx: Option<&egui::Context>, cmd: SyncWorkerCommand) -> bool {
+        if let Some(ctx) = ctx
+            && let Ok(mut guard) = self.repaint_ctx.lock()
+        {
+            *guard = Some(ctx.clone());
+        }
+        self.watch_cmd_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(cmd).is_ok())
+    }
+
     pub(crate) fn current_session_generation(&self) -> u64 {
         self.session_generation
     }
@@ -590,13 +680,23 @@ impl BackgroundSyncWorker {
     pub(crate) fn bump_session_generation(&mut self) -> u64 {
         self.session_generation = self.session_generation.wrapping_add(1);
         self.pending_focus_sync = false;
+        self.pending_remote_change_pull = false;
+        self.watch_in_flight = false;
+        self.watch_unsupported = false;
+        self.watch_backoff_until_ui_ms = 0.0;
         self.session_generation
     }
 
     pub(crate) fn shutdown(&mut self) {
         self.cmd_tx = None;
+        self.watch_cmd_tx = None;
         if !self.busy.load(Ordering::Relaxed)
             && let Some(handle) = self.handle.take()
+        {
+            let _ = handle.join();
+        }
+        if !self.watch_busy.load(Ordering::Relaxed)
+            && let Some(handle) = self.watch_handle.take()
         {
             let _ = handle.join();
         }
@@ -613,6 +713,18 @@ pub(crate) fn dispatch_command(
         return true;
     }
     app.sync_worker.send(ctx, cmd)
+}
+
+fn dispatch_watch_command(
+    app: &mut PaperCraftApp,
+    ctx: Option<&egui::Context>,
+    cmd: SyncWorkerCommand,
+) -> bool {
+    if let Some(web_dispatch) = app.hooks.web_sync_dispatch.as_mut() {
+        web_dispatch(cmd, app.sync_worker.evt_tx.clone(), ctx.cloned());
+        return true;
+    }
+    app.sync_worker.send_watch(ctx, cmd)
 }
 
 pub(crate) fn maybe_report_local_discovery(
@@ -679,6 +791,10 @@ pub(crate) fn prepare_workspace_switch(app: &mut PaperCraftApp) {
     app.view.text_insert_mode = false;
     app.view.text_editing = false;
     app.view.text_edit_index = None;
+    app.view.text_edit_history_recorded = false;
+    app.view.text_edit_created_by_checkpoint = false;
+    app.view.text_draft_last_edit_ms = 0.0;
+    app.view.text_draft_dirty_since_ms = 0.0;
     app.view.shape_insert_mode = false;
     app.view.shape_drag_start = None;
     app.view.shape_drag_end = None;
@@ -725,6 +841,7 @@ pub(crate) fn trigger_manual_sync(app: &mut PaperCraftApp, ctx: &egui::Context) 
     let session_gen = app.sync_worker.current_session_generation();
     app.session.set_sync_in_flight(true);
     app.sync_worker.pending_focus_sync = false;
+    app.sync_worker.pending_remote_change_pull = false;
     app.sync_worker.last_attempt_ui_ms = ctx.input(|i| i.time * 1000.0);
     if !dispatch_command(
         app,
@@ -741,6 +858,39 @@ pub(crate) fn trigger_manual_sync(app: &mut PaperCraftApp, ctx: &egui::Context) 
     }
 }
 
+pub(crate) fn trigger_suspend_sync_if_dirty(app: &mut PaperCraftApp) {
+    if !app.session.is_signed_in()
+        || !app.session.is_viewing_cloud()
+        || app.session.is_session_expired()
+        || !app.session.is_sync_persistence_enabled()
+        || app.session.is_sync_in_flight()
+        || app.session.cloud_pending_changes_count() == 0
+    {
+        return;
+    }
+    let Some(acct) = app.session.active_account_session().cloned() else {
+        return;
+    };
+    let Some(batch) = app.session.prepare_sync_batch() else {
+        return;
+    };
+    let session_gen = app.sync_worker.current_session_generation();
+    app.session.set_sync_in_flight(true);
+    app.sync_worker.pending_remote_change_pull = false;
+    if !dispatch_command(
+        app,
+        None,
+        SyncWorkerCommand::SyncNow {
+            session_generation: session_gen,
+            session: acct,
+            batch: Box::new(batch),
+        },
+    ) {
+        app.session
+            .record_sync_failure(false, "Background sync worker unavailable.".to_string());
+    }
+}
+
 pub(crate) fn handle_web_sync_trigger(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
@@ -749,13 +899,26 @@ pub(crate) fn handle_web_sync_trigger(
     match reason {
         crate::WebSyncTriggerReason::TabHidden => {
             app.web_tab_visible = false;
-            if crate::can_apply_live_document_updates(app) {
+            if app.view.text_editing {
+                let _ = crate::canvas::checkpoint_inline_text_draft(app);
+            }
+            if crate::can_apply_live_document_updates(app) || app.view.text_editing {
                 app.flush_web_storage(true);
+            }
+            if app.session.is_signed_in()
+                && app.session.is_viewing_cloud()
+                && !app.session.is_session_expired()
+                && app.session.is_sync_persistence_enabled()
+                && !app.session.is_sync_in_flight()
+                && app.session.cloud_pending_changes_count() > 0
+            {
+                trigger_manual_sync(app, ctx);
             }
         }
         crate::WebSyncTriggerReason::TabVisible | crate::WebSyncTriggerReason::WindowFocused => {
             app.web_tab_visible = true;
             app.sync_worker.pending_focus_sync = true;
+            app.sync_worker.watch_backoff_until_ui_ms = 0.0;
             ctx.request_repaint();
         }
         crate::WebSyncTriggerReason::NetworkOffline => {
@@ -763,14 +926,15 @@ pub(crate) fn handle_web_sync_trigger(
         }
         crate::WebSyncTriggerReason::NetworkOnline => {
             app.session.set_network_offline_state(false);
-            app.sync_worker.next_retry_delay_ms = 2_000.0;
+            app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
+            app.sync_worker.watch_backoff_until_ui_ms = 0.0;
             app.sync_worker.pending_focus_sync = true;
             ctx.request_repaint();
         }
         crate::WebSyncTriggerReason::PeerSyncFinished => {
             if app.session.cloud_pending_changes_count() > 0 {
                 app.sync_worker.pending_focus_sync = true;
-                app.sync_worker.next_retry_delay_ms = 4_000.0;
+                app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
                 ctx.request_repaint();
             }
         }
@@ -890,70 +1054,121 @@ pub(crate) fn complete_forget_server_account(
     Ok(())
 }
 
-pub(crate) fn poll_and_tick(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_ms: f64) {
-    drain_worker_events(app, ctx);
-    let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-    if focused && !app.last_viewport_focused {
-        app.sync_worker.pending_focus_sync = true;
+fn maybe_checkpoint_inline_text_draft(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    now_wall_ms: i64,
+) {
+    if !app.view.text_editing || app.view.text_draft_dirty_since_ms <= 0.0 {
+        return;
     }
-    app.last_viewport_focused = focused;
-
-    let can_mutate_docs = crate::can_apply_live_document_updates_now(app);
-    if can_mutate_docs {
-        maybe_report_local_discovery(app, ctx, now_ui_ms);
-    }
-    if can_mutate_docs && let Some(outcome) = app.sync_worker.pending_outcome.take() {
-        let prev_theme = app.session.prefs.theme;
-        let prev_infinite = app.session.prefs.infinite_theme;
-        let prev_active_title = app.session.doc.title.clone();
-        let prev_active_cover = app.session.doc.cover;
-        let prev_rev = app.session.revision;
-        if let Err(err) = app.session.apply_sync_outcome(outcome) {
-            app.session.record_sync_failure(false, err);
-            app.view.account.clear_transient_auth_status();
-        } else {
-            app.sync_worker.next_retry_delay_ms = 8_000.0;
-            app.view.account.clear_transient_auth_status();
-            let active_url = app.session.server_url().to_string();
-            app.view.account.clear_offline_after_sync(&active_url);
-            if let Some(msg) = app.session.take_last_conflict_notice() {
-                app.view.account.status_message = Some(msg);
-            }
-            if app.session.revision != prev_rev {
-                app.mesh_cache.clear();
-            }
-            if app.session.revision != prev_rev || app.session.has_queued_web_delta() {
-                app.flush_web_storage(true);
-            }
-            crate::tab_strip::sync_open_tabs(app);
-            if app.session.prefs.theme != prev_theme
-                || app.session.prefs.infinite_theme != prev_infinite
-            {
-                crate::theme::apply_prefs_visuals(ctx, &app.session.prefs);
-            }
-            if app.session.doc.title != prev_active_title
-                || app.session.doc.cover != prev_active_cover
-            {
-                app.view.notebook_title_draft = app.session.doc.title.clone();
-                app.view.notebook_cover_draft = app.session.doc.cover;
-            }
-        }
-    } else if !can_mutate_docs && app.sync_worker.pending_outcome.is_some() {
+    let now_f64 = now_wall_ms as f64;
+    let since_last_edit = now_f64 - app.view.text_draft_last_edit_ms;
+    let since_first_dirty = now_f64 - app.view.text_draft_dirty_since_ms;
+    if since_last_edit >= TEXT_DRAFT_CHECKPOINT_IDLE_MS
+        || since_first_dirty >= TEXT_DRAFT_CHECKPOINT_MAX_WAIT_MS
+    {
+        let _ = crate::canvas::checkpoint_inline_text_draft(app);
+    } else {
         ctx.request_repaint_after(Duration::from_millis(250));
     }
+}
 
+fn maybe_apply_pending_sync_outcome(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    can_sync_docs: bool,
+) {
+    if !can_sync_docs {
+        if app.sync_worker.pending_outcome.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        return;
+    }
+    let Some(outcome) = app.sync_worker.pending_outcome.take() else {
+        return;
+    };
+    let text_restore = if app.view.text_editing {
+        let _ = crate::canvas::checkpoint_inline_text_draft(app);
+        Some((
+            app.session.doc.id.clone(),
+            app.session.doc.current_page,
+            app.view.text_insert_position,
+            app.view.text_draft.clone(),
+        ))
+    } else {
+        None
+    };
+
+    let prev_theme = app.session.prefs.theme;
+    let prev_infinite = app.session.prefs.infinite_theme;
+    let prev_active_title = app.session.doc.title.clone();
+    let prev_active_cover = app.session.doc.cover;
+    let prev_rev = app.session.revision;
+    if let Err(err) = app.session.apply_sync_outcome(outcome) {
+        app.session.record_sync_failure(false, err);
+        app.view.account.clear_transient_auth_status();
+        return;
+    }
+
+    if let Some((prev_nb_id, prev_page, anchor, prev_draft)) = text_restore {
+        crate::canvas::reconcile_live_text_editor_after_sync(
+            app,
+            ctx,
+            &prev_nb_id,
+            prev_page,
+            anchor,
+            &prev_draft,
+        );
+    }
+    app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
+    app.sync_worker.pending_remote_change_pull = false;
+    app.view.account.clear_transient_auth_status();
+    let active_url = app.session.server_url().to_string();
+    app.view.account.clear_offline_after_sync(&active_url);
+    if let Some(msg) = app.session.take_last_conflict_notice() {
+        app.view.account.status_message = Some(msg);
+    }
+    if app.session.revision != prev_rev {
+        app.mesh_cache.clear();
+    }
+    if app.session.revision != prev_rev || app.session.has_queued_web_delta() {
+        app.flush_web_storage(true);
+    }
+    crate::tab_strip::sync_open_tabs(app);
+    if app.session.prefs.theme != prev_theme
+        || app.session.prefs.infinite_theme != prev_infinite
+    {
+        crate::theme::apply_prefs_visuals(ctx, &app.session.prefs);
+    }
+    if app.session.doc.title != prev_active_title
+        || app.session.doc.cover != prev_active_cover
+    {
+        app.view.notebook_title_draft = app.session.doc.title.clone();
+        app.view.notebook_cover_draft = app.session.doc.cover;
+    }
+}
+
+fn maybe_schedule_auto_sync(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    now_ui_ms: f64,
+    can_sync_docs: bool,
+) {
     if !app.session.is_signed_in()
         || !app.session.is_viewing_cloud()
         || app.session.is_session_expired()
         || app.session.is_sync_in_flight()
         || app.sync_worker.pending_outcome.is_some()
-        || !can_mutate_docs
+        || !can_sync_docs
         || !app.session.is_sync_persistence_enabled()
     {
         return;
     }
 
-    let debounce_ms = adaptive_sync_debounce_ms(app.session.dirty_sync_estimated_payload_bytes());
+    let estimated_dirty_bytes = app.session.dirty_sync_estimated_payload_bytes();
+    let debounce_ms = adaptive_sync_debounce_ms(estimated_dirty_bytes);
+    let max_wait_ms = adaptive_sync_max_wait_ms(estimated_dirty_bytes);
     let elapsed_since_last = now_ui_ms - app.sync_worker.last_attempt_ui_ms;
     let is_disconnected = matches!(
         app.session.sync_status_summary().connection,
@@ -966,29 +1181,103 @@ pub(crate) fn poll_and_tick(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui
     };
     let should_startup_sync = !app.sync_worker.startup_sync_queued;
     let now_wall_ms = now_unix_ms();
-    let has_dirty_ready = app.session.last_dirty_at_ms().is_some_and(|dirty_wall_ms| {
-        now_wall_ms - dirty_wall_ms >= debounce_ms as i64 && elapsed_since_last >= dirty_gate_ms
-    });
+    let last_dirty_ready = app
+        .session
+        .last_dirty_at_ms()
+        .is_some_and(|dirty_wall_ms| now_wall_ms.saturating_sub(dirty_wall_ms) >= debounce_ms as i64);
+    let first_dirty_ready = app
+        .session
+        .first_dirty_at_ms()
+        .is_some_and(|first_wall_ms| now_wall_ms.saturating_sub(first_wall_ms) >= max_wait_ms as i64);
+    let has_dirty_ready =
+        (last_dirty_ready || first_dirty_ready) && elapsed_since_last >= dirty_gate_ms;
     let has_recent_local_edit = app.session.last_dirty_at_ms().is_some_and(|dirty_wall_ms| {
         let delta = now_wall_ms - dirty_wall_ms;
         delta >= 0 && delta < debounce_ms as i64
     });
+    let remote_signal_pull = app.sync_worker.pending_remote_change_pull;
+    let idle_pull_interval = if app.sync_worker.watch_unsupported {
+        AUTO_SYNC_WATCH_FALLBACK_PULL_MS
+    } else {
+        AUTO_SYNC_IDLE_PULL_MS
+    };
     let periodic_pull = !has_recent_local_edit
         && app.web_tab_visible
-        && elapsed_since_last >= AUTO_SYNC_IDLE_PULL_MS.max(app.sync_worker.next_retry_delay_ms);
+        && elapsed_since_last >= idle_pull_interval.max(app.sync_worker.next_retry_delay_ms);
     let focus_pull = !has_recent_local_edit
         && app.sync_worker.pending_focus_sync
-        && elapsed_since_last >= 2_500.0;
+        && elapsed_since_last >= AUTO_SYNC_FOCUS_PULL_MIN_MS;
 
-    if should_startup_sync || has_dirty_ready || periodic_pull || focus_pull {
+    if should_startup_sync || has_dirty_ready || remote_signal_pull || periodic_pull || focus_pull {
         app.sync_worker.startup_sync_queued = true;
         app.sync_worker.pending_focus_sync = false;
         trigger_manual_sync(app, ctx);
-    } else if app.session.last_dirty_at_ms().is_some() {
-        ctx.request_repaint_after(Duration::from_millis(500));
+    } else if app.session.last_dirty_at_ms().is_some()
+        || app.sync_worker.pending_remote_change_pull
+    {
+        ctx.request_repaint_after(Duration::from_millis(250));
     } else if app.web_tab_visible {
-        ctx.request_repaint_after(Duration::from_secs(6));
+        let wait_ms = if app.sync_worker.watch_unsupported {
+            1_500
+        } else {
+            5_000
+        };
+        ctx.request_repaint_after(Duration::from_millis(wait_ms));
     }
+}
+
+fn maybe_arm_remote_watch(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_ms: f64) {
+    let is_disconnected = matches!(
+        app.session.sync_status_summary().connection,
+        papercraft_sync::SyncConnectionState::Offline | papercraft_sync::SyncConnectionState::Error
+    );
+    if !app.session.is_signed_in()
+        || !app.session.is_viewing_cloud()
+        || app.session.is_session_expired()
+        || !app.session.is_sync_persistence_enabled()
+        || !app.web_tab_visible
+        || !app.sync_worker.startup_sync_queued
+        || app.sync_worker.watch_in_flight
+        || app.sync_worker.watch_unsupported
+        || app.sync_worker.pending_remote_change_pull
+        || is_disconnected
+        || now_ui_ms < app.sync_worker.watch_backoff_until_ui_ms
+    {
+        return;
+    }
+    let Some(session) = app.session.active_account_session().cloned() else {
+        return;
+    };
+    let cmd = SyncWorkerCommand::WatchChanges {
+        session_generation: app.sync_worker.current_session_generation(),
+        session,
+        since_cursor: app.session.last_server_cursor(),
+        prefs_version: app.session.synced_prefs_version(),
+        timeout_ms: WATCH_LONG_POLL_TIMEOUT_MS,
+    };
+    if dispatch_watch_command(app, Some(ctx), cmd) {
+        app.sync_worker.watch_in_flight = true;
+    }
+}
+
+pub(crate) fn poll_and_tick(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_ms: f64) {
+    drain_worker_events(app, ctx);
+    let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+    if focused && !app.last_viewport_focused {
+        app.sync_worker.pending_focus_sync = true;
+    }
+    app.last_viewport_focused = focused;
+
+    maybe_checkpoint_inline_text_draft(app, ctx, now_unix_ms());
+    let can_mutate_docs = crate::can_apply_live_document_updates_now(app);
+    if can_mutate_docs {
+        maybe_report_local_discovery(app, ctx, now_ui_ms);
+    }
+    let can_sync_docs =
+        can_mutate_docs || crate::can_checkpoint_and_sync_during_idle_text_edit(app);
+    maybe_apply_pending_sync_outcome(app, ctx, can_sync_docs);
+    maybe_schedule_auto_sync(app, ctx, now_ui_ms, can_sync_docs);
+    maybe_arm_remote_watch(app, ctx, now_ui_ms);
 }
 
 fn drain_worker_events(app: &mut PaperCraftApp, ctx: &egui::Context) {
@@ -1014,7 +1303,7 @@ pub(crate) fn complete_authenticated_switch(
     if let Some(msg) = app.session.take_last_conflict_notice() {
         app.view.account.status_message = Some(msg);
     }
-    app.sync_worker.next_retry_delay_ms = 8_000.0;
+    app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
     app.sync_worker.startup_sync_queued = true;
     app.sync_worker.last_attempt_ui_ms = ctx.input(|i| i.time * 1000.0);
     finish_workspace_switch(app, ctx);
@@ -1068,7 +1357,7 @@ fn handle_health_ok_reconnect(app: &mut PaperCraftApp, ctx: &egui::Context, serv
     if !app.session.is_viewing_cloud() || !matches_active {
         return;
     }
-    app.sync_worker.next_retry_delay_ms = 5_000.0;
+    app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
     let was_offline = app.session.sync_status_summary().connection
         == papercraft_sync::SyncConnectionState::Offline;
     if (was_offline || app.session.cloud_pending_changes_count() > 0)
@@ -1297,6 +1586,7 @@ pub(crate) fn apply_worker_event(
             }
         }
         SyncWorkerEvent::SyncOk { outcome, .. } => {
+            app.sync_worker.pending_remote_change_pull = false;
             let matches_active = app
                 .session
                 .active_account_session()
@@ -1314,8 +1604,13 @@ pub(crate) fn apply_worker_event(
             offline,
             unauthorized,
             message,
+            attempted_push_bases,
             ..
         } => {
+            if !attempted_push_bases.is_empty() {
+                app.session.record_pending_push_bases(attempted_push_bases);
+            }
+            app.sync_worker.pending_remote_change_pull = false;
             app.view.account.clear_transient_auth_status();
             let active_url = app
                 .session
@@ -1326,7 +1621,7 @@ pub(crate) fn apply_worker_event(
                 app.view.account.mark_server_offline(&active_url, &message);
                 app.session.record_sync_failure(true, message);
                 app.sync_worker.next_retry_delay_ms =
-                    (app.sync_worker.next_retry_delay_ms * 1.5).clamp(5_000.0, 20_000.0);
+                    (app.sync_worker.next_retry_delay_ms * 1.5).clamp(2_000.0, 15_000.0);
             } else if unauthorized {
                 app.session.record_session_expired(
                     "Session expired — enter your password to resume syncing. Changes remain saved locally."
@@ -1336,7 +1631,36 @@ pub(crate) fn apply_worker_event(
             } else {
                 app.session.record_sync_failure(false, message);
                 app.sync_worker.next_retry_delay_ms =
-                    (app.sync_worker.next_retry_delay_ms * 2.0).clamp(15_000.0, 120_000.0);
+                    (app.sync_worker.next_retry_delay_ms * 2.0).clamp(5_000.0, 60_000.0);
+            }
+        }
+        SyncWorkerEvent::RemoteChangesAvailable { .. } => {
+            app.sync_worker.watch_in_flight = false;
+            app.sync_worker.pending_remote_change_pull = true;
+            ctx.request_repaint();
+        }
+        SyncWorkerEvent::WatchIdle { .. } => {
+            app.sync_worker.watch_in_flight = false;
+            ctx.request_repaint();
+        }
+        SyncWorkerEvent::WatchUnsupported { .. } => {
+            app.sync_worker.watch_in_flight = false;
+            app.sync_worker.watch_unsupported = true;
+        }
+        SyncWorkerEvent::WatchErr {
+            offline,
+            unauthorized,
+            ..
+        } => {
+            app.sync_worker.watch_in_flight = false;
+            let now_ui_ms = ctx.input(|i| i.time * 1000.0);
+            if unauthorized {
+                app.sync_worker.pending_remote_change_pull = true;
+                app.sync_worker.watch_backoff_until_ui_ms = now_ui_ms + 2_000.0;
+                ctx.request_repaint();
+            } else {
+                app.sync_worker.watch_backoff_until_ui_ms =
+                    now_ui_ms + if offline { 5_000.0 } else { 3_000.0 };
             }
         }
     }
@@ -1379,6 +1703,72 @@ fn convert_err_event(
         source_profile_id,
         offline,
         message,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn watch_worker_loop(
+    cmd_rx: mpsc::Receiver<SyncWorkerCommand>,
+    evt_tx: mpsc::Sender<SyncWorkerEvent>,
+    repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
+    busy: Arc<AtomicBool>,
+) {
+    let client = SyncHttpClient::new_for_watch();
+    while let Ok(mut cmd) = cmd_rx.recv() {
+        while let Ok(newer) = cmd_rx.try_recv() {
+            cmd = newer;
+        }
+        busy.store(true, Ordering::Relaxed);
+        let maybe_event = execute_watch_command(&client, cmd);
+        busy.store(false, Ordering::Relaxed);
+
+        if let Some(evt) = maybe_event {
+            if evt_tx.send(evt).is_err() {
+                break;
+            }
+            if let Ok(guard) = repaint_ctx.lock()
+                && let Some(ref ctx) = *guard
+            {
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn execute_watch_command(
+    client: &SyncHttpClient,
+    cmd: SyncWorkerCommand,
+) -> Option<SyncWorkerEvent> {
+    let SyncWorkerCommand::WatchChanges {
+        session_generation,
+        session,
+        since_cursor,
+        prefs_version,
+        timeout_ms,
+    } = cmd
+    else {
+        return None;
+    };
+    match client.wait_changes(&session, since_cursor, prefs_version, timeout_ms) {
+        Ok(resp) => Some(if resp.changed {
+            SyncWorkerEvent::RemoteChangesAvailable { session_generation }
+        } else {
+            SyncWorkerEvent::WatchIdle { session_generation }
+        }),
+        Err(SyncError::Server {
+            status: 404 | 405, ..
+        }) => Some(SyncWorkerEvent::WatchUnsupported { session_generation }),
+        Err(SyncError::Unauthorized(_)) => Some(SyncWorkerEvent::WatchErr {
+            session_generation,
+            offline: false,
+            unauthorized: true,
+        }),
+        Err(err) => Some(SyncWorkerEvent::WatchErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            unauthorized: false,
+        }),
     }
 }
 
@@ -1845,13 +2235,18 @@ fn execute_worker_command(
             session_generation,
             mut session,
             batch,
-        } => match run_sync_cycle(client, &mut session, &batch) {
+        } => match run_sync_cycle_with_recovery(client, &mut session, &batch) {
             Ok(outcome) => Some(SyncWorkerEvent::SyncOk {
                 session_generation,
                 outcome: Box::new(outcome),
             }),
-            Err(err) => Some(sync_err_event(session_generation, &err)),
+            Err((err, attempted_push_bases)) => Some(sync_err_event(
+                session_generation,
+                &err,
+                attempted_push_bases,
+            )),
         },
+        SyncWorkerCommand::WatchChanges { .. } => None,
         SyncWorkerCommand::Logout { session } => {
             let _ = client.logout(&session);
             None
@@ -1860,12 +2255,17 @@ fn execute_worker_command(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sync_err_event(session_generation: u64, err: &SyncError) -> SyncWorkerEvent {
+fn sync_err_event(
+    session_generation: u64,
+    err: &SyncError,
+    attempted_push_bases: HashMap<String, DocumentMergeBase>,
+) -> SyncWorkerEvent {
     SyncWorkerEvent::SyncErr {
         session_generation,
         offline: matches!(err, SyncError::Network(_)),
         unauthorized: matches!(err, SyncError::Unauthorized(_)),
         message: friendly_error(err),
+        attempted_push_bases,
     }
 }
 
@@ -1914,6 +2314,7 @@ mod tests {
                 offline: false,
                 unauthorized: false,
                 message: "Server error".to_string(),
+                attempted_push_bases: HashMap::new(),
             },
         );
 
@@ -1970,6 +2371,7 @@ mod tests {
                 offline: true,
                 unauthorized: false,
                 message: "Connection refused".to_string(),
+                attempted_push_bases: HashMap::new(),
             },
         );
         assert!(app.session.is_signed_in());
@@ -2115,12 +2517,24 @@ mod tests {
 
     #[test]
     fn adaptive_sync_debounce_scales_with_dirty_payload_size() {
-        assert_eq!(adaptive_sync_debounce_ms(0), 1_500.0);
-        assert_eq!(adaptive_sync_debounce_ms(1024), 1_500.0);
-        assert_eq!(adaptive_sync_debounce_ms(4 * 1024 * 1024), 3_500.0);
-        assert_eq!(adaptive_sync_debounce_ms(12 * 1024 * 1024), 3_500.0);
-        assert_eq!(adaptive_sync_debounce_ms(32 * 1024 * 1024), 6_000.0);
-        assert_eq!(adaptive_sync_debounce_ms(128 * 1024 * 1024), 6_000.0);
+        assert_eq!(adaptive_sync_debounce_ms(0), 450.0);
+        assert_eq!(adaptive_sync_debounce_ms(1024), 450.0);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(adaptive_sync_debounce_ms(4 * 1024 * 1024), 1_200.0);
+            assert_eq!(adaptive_sync_debounce_ms(12 * 1024 * 1024), 1_200.0);
+            assert_eq!(adaptive_sync_debounce_ms(32 * 1024 * 1024), 2_500.0);
+            assert_eq!(adaptive_sync_debounce_ms(128 * 1024 * 1024), 2_500.0);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            assert_eq!(adaptive_sync_debounce_ms(4 * 1024 * 1024), 2_000.0);
+            assert_eq!(adaptive_sync_debounce_ms(12 * 1024 * 1024), 2_000.0);
+            assert_eq!(adaptive_sync_debounce_ms(32 * 1024 * 1024), 4_000.0);
+            assert_eq!(adaptive_sync_debounce_ms(128 * 1024 * 1024), 4_000.0);
+        }
+        assert_eq!(adaptive_sync_max_wait_ms(1024), 2_000.0);
+        assert_eq!(adaptive_sync_max_wait_ms(64 * 1024 * 1024), 5_000.0);
     }
 
     #[test]
@@ -2252,7 +2666,10 @@ mod tests {
             },
         );
         assert_eq!(sync_dispatches.load(Ordering::Relaxed), before + 1);
-        assert_eq!(app.sync_worker.next_retry_delay_ms, 5_000.0);
+        assert_eq!(
+            app.sync_worker.next_retry_delay_ms,
+            AUTO_SYNC_INITIAL_RETRY_MS
+        );
     }
 
     #[test]
@@ -2335,6 +2752,7 @@ mod tests {
                 offline: false,
                 unauthorized: true,
                 message: "expired".to_string(),
+                attempted_push_bases: HashMap::new(),
             },
         );
         assert!(app.session.is_signed_in());
@@ -2636,6 +3054,7 @@ mod tests {
                 offline: false,
                 unauthorized: true,
                 message: "stale expired".to_string(),
+                attempted_push_bases: HashMap::new(),
             },
         );
         assert!(!app.session.is_session_expired());
@@ -2848,6 +3267,215 @@ mod tests {
         assert_eq!(
             super::classify_browser_permission_error("Server is currently unreachable."),
             super::BrowserPermissionStatus::None
+        );
+    }
+
+    #[test]
+    fn sync_err_records_attempted_push_bases_and_watch_event_triggers_immediate_pull() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = egui::Context::default();
+        let session = papercraft_engine::Session::open_web_cache(None);
+        let sync_dispatches = Arc::new(AtomicUsize::new(0));
+        let sync_clone = Arc::clone(&sync_dispatches);
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| {
+                if matches!(cmd, SyncWorkerCommand::SyncNow { .. }) {
+                    sync_clone.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let auth = make_test_auth("u-watch", "watch@example.com", "watch", "Watch");
+        let nb = make_remote_notebook("nb-watch", "Watch Notebook");
+        let pull = SyncPullResponse {
+            server_cursor: 1,
+            user: auth.user.clone(),
+            notebooks: vec![nb],
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        complete_authenticated_switch(&mut app, &ctx, auth, pull);
+        app.sync_worker.startup_sync_queued = true;
+        app.sync_worker.last_attempt_ui_ms = 99_900.0;
+        app.session
+            .execute(
+                "notebook.rename",
+                &serde_json::json!({ "title": "Watch Edited" }),
+            )
+            .unwrap();
+
+        let mut recovered_bases = HashMap::new();
+        recovered_bases.insert(
+            "nb-watch".to_string(),
+            DocumentMergeBase {
+                pending_push_hash: Some("push-hash-1".to_string()),
+                ..Default::default()
+            },
+        );
+        let session_gen = app.sync_worker.current_session_generation();
+        app.session.set_sync_in_flight(true);
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::SyncErr {
+                session_generation: session_gen,
+                offline: true,
+                unauthorized: false,
+                message: "dropped ack".to_string(),
+                attempted_push_bases: recovered_bases,
+            },
+        );
+        let next_batch = app.session.prepare_sync_batch().unwrap();
+        assert_eq!(
+            next_batch
+                .local_docs
+                .iter()
+                .find(|d| d.notebook_id == "nb-watch")
+                .and_then(|d| d.merge_base.pending_push_hash.as_deref()),
+            Some("push-hash-1"),
+            "failed sync with attempted push bases must persist recovery hash on session"
+        );
+
+        handle_web_sync_trigger(&mut app, &ctx, crate::WebSyncTriggerReason::NetworkOnline);
+        app.view.account.clear_offline_after_sync("http://127.0.0.1:8787");
+        app.sync_worker.watch_in_flight = true;
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::RemoteChangesAvailable {
+                session_generation: session_gen,
+            },
+        );
+        assert!(!app.sync_worker.watch_in_flight);
+        assert!(app.sync_worker.pending_remote_change_pull);
+
+        let before = sync_dispatches.load(Ordering::Relaxed);
+        poll_and_tick(&mut app, &ctx, 100_000.0);
+        assert_eq!(sync_dispatches.load(Ordering::Relaxed), before + 1);
+        assert!(!app.sync_worker.pending_remote_change_pull);
+    }
+
+    #[test]
+    fn live_inline_text_editor_checkpoints_and_reconciles_remote_edits_preserving_both() {
+        use papercraft_doc::TextItem;
+        use papercraft_sync::{RemoteNotebookUpdate, SyncCycleOutcome};
+        use papercraft_sync_protocol::{
+            canonical_document_body_hash, canonical_document_hash, canonical_document_meta_hash,
+        };
+        use std::sync::Arc;
+
+        let ctx = egui::Context::default();
+        let session = papercraft_engine::Session::open_web_cache(None);
+        let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
+        let auth = make_test_auth("u-text", "text@example.com", "text", "Text");
+        let mut base_doc = papercraft_doc::Document {
+            id: "nb-live-text".to_string(),
+            title: "Shared Notes".to_string(),
+            texts: vec![Arc::new(TextItem {
+                text: "Header\nBase Line".to_string(),
+                x: 100.0,
+                y: 120.0,
+                ..Default::default()
+            })],
+            ..Default::default()
+        };
+        base_doc.sync_active_to_pages();
+        let initial_record = papercraft_sync_protocol::RemoteNotebookRecord {
+            notebook_id: base_doc.id.clone(),
+            version: 1,
+            cursor: 1,
+            deleted: false,
+            updated_at_ms: 1000,
+            deleted_at_ms: None,
+            title: base_doc.title.clone(),
+            content_hash: canonical_document_hash(&base_doc),
+            body_hash: canonical_document_body_hash(&base_doc),
+            meta_hash: canonical_document_meta_hash(&base_doc),
+            meta_updated_at_ms: 1000,
+            document: Some(base_doc.clone()),
+        };
+        let pull = SyncPullResponse {
+            server_cursor: 1,
+            user: auth.user.clone(),
+            notebooks: vec![initial_record],
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        complete_authenticated_switch(&mut app, &ctx, auth.clone(), pull);
+        app.sync_worker.startup_sync_queued = true;
+
+        // Open existing text item in inline editor and type a local append line, then wait >= 600ms.
+        let initial_item = (*app.session.doc.texts[0]).clone();
+        crate::canvas::start_editing_text_item(&mut app, 0, &initial_item);
+        app.view.text_draft = "Header\nBase Line\nPhone Line".to_string();
+        app.view.text_prev_draft = app.view.text_draft.clone();
+        let stale_ts = (now_unix_ms() as f64) - 2_500.0;
+        app.view.text_draft_last_edit_ms = stale_ts;
+        app.view.text_draft_dirty_since_ms = stale_ts;
+
+        // Meanwhile another device added its own line on top of v1 -> v2 arrives as SyncOk.
+        let mut remote_doc = base_doc;
+        Arc::make_mut(&mut remote_doc.texts[0]).text =
+            "Header\nBase Line\nDesktop Line".to_string();
+        remote_doc.sync_active_to_pages();
+        remote_doc.meta_updated_at_ms = 2000;
+        let session_gen = app.sync_worker.current_session_generation();
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::SyncOk {
+                session_generation: session_gen,
+                outcome: Box::new(SyncCycleOutcome {
+                    new_cursor: 2,
+                    refreshed_session: None,
+                    server_user: auth.user,
+                    accepted_uploads: Vec::new(),
+                    accepted_page_hashes: HashMap::new(),
+                    accepted_page_elements: HashMap::new(),
+                    rebased_docs: HashMap::new(),
+                    rebased_ancestors: HashMap::new(),
+                    accepted_folders: Vec::new(),
+                    cleared_tombstones: Vec::new(),
+                    downloaded_updates: vec![RemoteNotebookUpdate {
+                        notebook_id: remote_doc.id.clone(),
+                        version: 2,
+                        cursor: 2,
+                        deleted: false,
+                        updated_at_ms: 2000,
+                        deleted_at_ms: None,
+                        content_hash: canonical_document_hash(&remote_doc),
+                        body_hash: canonical_document_body_hash(&remote_doc),
+                        meta_hash: canonical_document_meta_hash(&remote_doc),
+                        meta_updated_at_ms: 2000,
+                        document: Some(remote_doc),
+                        page_hashes: Vec::new(),
+                    }],
+                    conflict_updates: Vec::new(),
+                    downloaded_folders: Vec::new(),
+                    updated_prefs: None,
+                    ack_prefs: None,
+                    pushed_count: 0,
+                    pulled_count: 1,
+                    synced_at_ms: 2000,
+                }),
+            },
+        );
+
+        poll_and_tick(&mut app, &ctx, 1_000.0);
+        assert!(app.view.text_editing);
+        assert_eq!(app.session.doc.texts.len(), 1);
+        let merged_text = &app.session.doc.texts[0].text;
+        assert!(merged_text.contains("Header"), "{merged_text}");
+        assert!(merged_text.contains("Phone Line"), "{merged_text}");
+        assert!(merged_text.contains("Desktop Line"), "{merged_text}");
+        assert_eq!(&app.view.text_draft, merged_text);
+        assert!(
+            !app.session
+                .notebooks
+                .iter()
+                .any(|n| n.title.contains("Conflict Copy"))
         );
     }
 }

@@ -587,10 +587,12 @@ pub fn animated_collapse_with_duration(
         .data(|d| d.get_temp::<f32>(height_id))
         .filter(|h| h.is_finite() && *h > 1.0);
 
+    let content_scope_id = id.with("collapse_content");
+
     // When settled open (including frame 1 if initially open), lay out directly at natural
     // height so tests and parent cards always measure exact unclipped bounds.
     if open && reveal >= 0.999 {
-        let resp = ui.scope(|ui| {
+        let resp = ui.scope_builder(egui::UiBuilder::new().scope_id(content_scope_id), |ui| {
             add_contents(ui);
         });
         let natural_h = resp.response.rect.height();
@@ -621,6 +623,7 @@ pub fn animated_collapse_with_duration(
     .round_ui();
     let mut child = ui.new_child(
         egui::UiBuilder::new()
+            .scope_id(content_scope_id)
             .max_rect(child_max)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
@@ -648,8 +651,11 @@ pub fn show_flow_content<R>(
 ) -> R {
     let opacity = clamp01(opacity);
     let offset_x = if offset_x.is_finite() { offset_x } else { 0.0 };
+    let flow_scope_id = ui.make_persistent_id("papercraft_flow_content");
     if opacity >= 0.999 && offset_x.abs() <= 0.05 {
-        return add_contents(ui);
+        return ui
+            .scope_builder(egui::UiBuilder::new().scope_id(flow_scope_id), add_contents)
+            .inner;
     }
 
     let clip = ui.clip_rect();
@@ -663,6 +669,7 @@ pub fn show_flow_content<R>(
     .round_ui();
     let mut child = ui.new_child(
         egui::UiBuilder::new()
+            .scope_id(flow_scope_id)
             .max_rect(shifted_max)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );

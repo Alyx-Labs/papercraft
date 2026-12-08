@@ -57,8 +57,8 @@ const BROADCAST_CHANNEL_NAME: &str = "papercraft_storage_sync_v1";
 const STORAGE_FALLBACK_SIGNAL_KEY: &str = "papercraft_tab_sync_v1";
 const IDB_COMMIT_LOCK_NAME: &str = "papercraft:idb:commit";
 
-const DEBOUNCE_TRAILING_MS: i32 = 2_000;
-const DEBOUNCE_MAX_WAIT_MS: f64 = 20_000.0;
+const DEBOUNCE_TRAILING_MS: i32 = 750;
+const DEBOUNCE_MAX_WAIT_MS: f64 = 5_000.0;
 const ESTIMATE_REFRESH_MIN_MS: f64 = 30_000.0;
 const PEER_STALE_MS: f64 = 90_000.0;
 const GC_IDLE_DELAY_MS: i32 = 2_500;

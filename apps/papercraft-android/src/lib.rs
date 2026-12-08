@@ -272,6 +272,8 @@ mod android_entry {
     }
 
     fn build_platform_hooks(ime_app: AndroidApp) -> PlatformHooks {
+        let show_ime_app = ime_app.clone();
+        let hide_ime_app = ime_app;
         PlatformHooks {
             tablet_poll: Some(Box::new(|| {
                 papercraft_tablet::android::drain_samples()
@@ -339,7 +341,10 @@ mod android_entry {
                 );
             })),
             show_soft_keyboard: Some(Box::new(move || {
-                ime_app.show_soft_input(false);
+                show_ime_app.show_soft_input(false);
+            })),
+            hide_soft_keyboard: Some(Box::new(move || {
+                hide_ime_app.hide_soft_input(false);
             })),
             prefer_touch_layout: true,
             prefer_compact_phone_layout: is_compact_phone_dp(

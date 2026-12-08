@@ -2058,6 +2058,37 @@ fn is_newborn_single_finger_action(
     }
 }
 
+fn reset_text_draft_tracking(view: &mut crate::ViewState) {
+    view.text_edit_history_recorded = false;
+    view.text_edit_created_by_checkpoint = false;
+    view.text_draft_last_edit_ms = 0.0;
+    view.text_draft_dirty_since_ms = 0.0;
+}
+
+fn clear_inline_text_editor_state(app: &mut PaperCraftApp, close_style_popover: bool) {
+    if close_style_popover {
+        app.view.text_style_open = false;
+    }
+    app.view.text_editing = false;
+    app.view.text_edit_index = None;
+    app.view.text_max_width_draft = None;
+    app.view.text_link_draft = None;
+    app.view.text_link_input.clear();
+    app.view.text_link_editor_open = false;
+    app.view.text_editor_needs_focus = false;
+    app.view.text_draft.clear();
+    app.view.text_prev_draft.clear();
+    app.view.text_spans_draft.clear();
+    app.view.text_selection_bytes = None;
+    app.view.text_selection_needs_restore = false;
+    app.view.text_editor_page_size = None;
+    app.view.text_insert_error = None;
+    app.view.tap_gesture.newborn_text_opened_by_touch = false;
+    app.view.pre_drag_selection = None;
+    reset_text_draft_tracking(&mut app.view);
+    clear_live_action_origin(app);
+}
+
 fn cancel_newborn_inline_text_edit(app: &mut PaperCraftApp, restore_selection: bool) {
     app.view.text_editing = false;
     app.view.text_edit_index = None;
@@ -2073,6 +2104,7 @@ fn cancel_newborn_inline_text_edit(app: &mut PaperCraftApp, restore_selection: b
     app.view.text_insert_error = None;
     app.view.text_style_open = false;
     app.view.tap_gesture.newborn_text_opened_by_touch = false;
+    reset_text_draft_tracking(&mut app.view);
     clear_live_action_origin(app);
     if restore_selection && let Some(previous) = app.view.pre_drag_selection.take() {
         set_selection(app, previous);
@@ -3742,6 +3774,7 @@ pub(crate) fn start_editing_text_item(app: &mut PaperCraftApp, index: usize, ite
     app.view.text_editing = true;
     app.view.text_editor_needs_focus = true;
     app.view.text_style_open = false;
+    reset_text_draft_tracking(&mut app.view);
     app.view.clear_selection();
 }
 
@@ -3849,6 +3882,7 @@ fn handle_text_canvas_press(
         app.view.text_insert_error = None;
         app.view.text_editing = true;
         app.view.text_editor_needs_focus = true;
+        reset_text_draft_tracking(&mut app.view);
         app.view.clear_selection();
         app.view.text_style_open = false;
     }
@@ -8522,65 +8556,230 @@ fn cached_selected_objects_bounds(
     bounds
 }
 
+fn text_item_matches_draft(
+    item: &TextItem,
+    view: &crate::ViewState,
+    clean_spans: &[papercraft_doc::TextSpan],
+) -> bool {
+    item.text == view.text_draft
+        && item.spans == clean_spans
+        && (item.size - view.text_size_draft).abs() <= f32::EPSILON
+        && item.color == view.text_color_draft
+        && item.font == view.text_font_draft
+        && item.alignment == view.text_alignment_draft
+        && (item.line_spacing - view.text_line_spacing_draft).abs() <= f32::EPSILON
+        && (item.letter_spacing - view.text_letter_spacing_draft).abs() <= f32::EPSILON
+        && item.max_width == view.text_max_width_draft
+        && item.link_url == view.text_link_draft
+}
+
+fn build_text_update_params(
+    index: usize,
+    view: &crate::ViewState,
+    clean_spans: &[papercraft_doc::TextSpan],
+    record_history: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "index": index,
+        "text": view.text_draft,
+        "size": view.text_size_draft,
+        "color": view.text_color_draft,
+        "font": view.text_font_draft,
+        "alignment": view.text_alignment_draft,
+        "spans": clean_spans,
+        "line_spacing": view.text_line_spacing_draft,
+        "letter_spacing": view.text_letter_spacing_draft,
+        "max_width": view.text_max_width_draft,
+        "link_url": view.text_link_draft,
+        "clear_link_url": view.text_link_draft.is_none(),
+        "record_history": record_history,
+    })
+}
+
+fn build_text_insert_params(
+    view: &crate::ViewState,
+    clean_spans: &[papercraft_doc::TextSpan],
+) -> serde_json::Value {
+    let [x, y] = view.text_insert_position;
+    serde_json::json!({
+        "text": view.text_draft,
+        "x": x,
+        "y": y,
+        "size": view.text_size_draft,
+        "color": view.text_color_draft,
+        "font": view.text_font_draft,
+        "alignment": view.text_alignment_draft,
+        "spans": clean_spans,
+        "line_spacing": view.text_line_spacing_draft,
+        "letter_spacing": view.text_letter_spacing_draft,
+        "max_width": view.text_max_width_draft,
+        "link_url": view.text_link_draft,
+    })
+}
+
+/// Flushes an active inline text draft into the document without closing the editor.
+pub(crate) fn checkpoint_inline_text_draft(app: &mut PaperCraftApp) -> bool {
+    if !app.view.text_editing {
+        return false;
+    }
+    if app.view.text_draft.trim().is_empty() {
+        app.view.text_draft_dirty_since_ms = 0.0;
+        return false;
+    }
+    let clean_spans = normalize_text_spans(&app.view.text_draft, &app.view.text_spans_draft);
+    if let Some(index) = app.view.text_edit_index {
+        if app
+            .session
+            .doc
+            .texts
+            .get(index)
+            .is_some_and(|item| text_item_matches_draft(item, &app.view, &clean_spans))
+        {
+            app.view.text_draft_dirty_since_ms = 0.0;
+            return false;
+        }
+        let record_history = !app.view.text_edit_history_recorded;
+        let params = build_text_update_params(index, &app.view, &clean_spans, record_history);
+        match app.session.execute("text.update", &params) {
+            Ok(_) => {
+                app.view.text_edit_history_recorded = true;
+                app.view.text_draft_dirty_since_ms = 0.0;
+                app.view.text_insert_error = None;
+                true
+            }
+            Err(error) => {
+                app.view.text_insert_error = Some(error.to_string());
+                false
+            }
+        }
+    } else {
+        let params = build_text_insert_params(&app.view, &clean_spans);
+        match app.session.execute("text.insert", &params) {
+            Ok(val) => {
+                app.view.text_edit_index = val
+                    .get("textIndex")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .or_else(|| app.session.doc.texts.len().checked_sub(1));
+                app.view.text_edit_history_recorded = true;
+                app.view.text_edit_created_by_checkpoint = true;
+                app.view.text_draft_dirty_since_ms = 0.0;
+                app.view.text_insert_error = None;
+                true
+            }
+            Err(error) => {
+                app.view.text_insert_error = Some(error.to_string());
+                false
+            }
+        }
+    }
+}
+
+/// Synchronizes an open inline text editor after a background sync merge without dropping user input.
+pub(crate) fn reconcile_live_text_editor_after_sync(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    prev_nb_id: &str,
+    prev_page: usize,
+    anchor: [f64; 2],
+    prev_draft: &str,
+) {
+    if !app.view.text_editing {
+        return;
+    }
+    if app.session.doc.id != prev_nb_id || app.session.doc.current_page != prev_page {
+        clear_inline_text_editor_state(app, true);
+        return;
+    }
+    let matched_index = app
+        .view
+        .text_edit_index
+        .filter(|&idx| {
+            app.session
+                .doc
+                .texts
+                .get(idx)
+                .is_some_and(|item| (item.x - anchor[0]).hypot(item.y - anchor[1]) <= 2.0)
+        })
+        .or_else(|| {
+            app.session
+                .doc
+                .texts
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| {
+                    let dist = (item.x - anchor[0]).hypot(item.y - anchor[1]);
+                    (dist <= 2.0).then_some((idx, dist))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(idx, _)| idx)
+        });
+
+    if let Some(new_idx) = matched_index {
+        app.view.text_edit_index = Some(new_idx);
+        let merged = app.session.doc.texts[new_idx].as_ref();
+        app.view.text_insert_position = [merged.x, merged.y];
+        let clean_spans = normalize_text_spans(&app.view.text_draft, &app.view.text_spans_draft);
+        if !text_item_matches_draft(merged, &app.view, &clean_spans) {
+            app.view.text_draft = merged.text.clone();
+            app.view.text_prev_draft = merged.text.clone();
+            app.view.text_spans_draft = merged.spans.clone();
+            app.view.text_alignment_draft = merged.alignment;
+            app.view.text_size_draft = merged.size;
+            app.view.text_color_draft = merged.color;
+            app.view.text_font_draft = merged.font;
+            app.view.text_line_spacing_draft = merged.line_spacing;
+            app.view.text_letter_spacing_draft = merged.letter_spacing;
+            app.view.text_max_width_draft = merged.max_width;
+            app.view.text_link_draft = merged.link_url.clone();
+            app.view.text_link_input = merged.primary_link_url().unwrap_or_default();
+            app.view.text_draft_dirty_since_ms = 0.0;
+            app.view.text_selection_bytes = None;
+            app.view.text_selection_needs_restore = false;
+            crate::mark_text_edit_programmatically_mutated(ctx);
+        }
+    } else if !prev_draft.trim().is_empty() {
+        app.view.text_edit_index = None;
+        app.view.text_edit_created_by_checkpoint = false;
+        app.view.text_draft_dirty_since_ms = papercraft_sync_protocol::now_unix_ms() as f64;
+    } else {
+        clear_inline_text_editor_state(app, true);
+    }
+}
+
 fn commit_inline_text(app: &mut PaperCraftApp) {
     if app.view.text_draft.trim().is_empty() {
-        app.view.text_draft.clear();
-        app.view.text_prev_draft.clear();
-        app.view.text_spans_draft.clear();
-        app.view.text_selection_bytes = None;
-        app.view.text_selection_needs_restore = false;
-        app.view.text_editor_page_size = None;
-        app.view.text_editing = false;
-        app.view.text_edit_index = None;
-        app.view.text_max_width_draft = None;
-        app.view.text_link_draft = None;
-        app.view.text_link_input.clear();
-        app.view.text_link_editor_open = false;
-        app.view.text_editor_needs_focus = false;
-        app.view.text_insert_error = None;
-        app.view.tap_gesture.newborn_text_opened_by_touch = false;
-        app.view.pre_drag_selection = None;
-        clear_live_action_origin(app);
+        if app.view.text_edit_created_by_checkpoint
+            && let Some(index) = app.view.text_edit_index
+            && index < app.session.doc.texts.len()
+        {
+            let _ = app.session.execute(
+                "selection.delete",
+                &serde_json::json!({ "targets": [{ "kind": "text", "index": index }] }),
+            );
+        }
+        clear_inline_text_editor_state(app, false);
         return;
     }
     let clean_spans = normalize_text_spans(&app.view.text_draft, &app.view.text_spans_draft);
     let result = if let Some(index) = app.view.text_edit_index {
-        app.session.execute(
-            "text.update",
-            &serde_json::json!({
-                "index": index,
-                "text": app.view.text_draft,
-                "size": app.view.text_size_draft,
-                "color": app.view.text_color_draft,
-                "font": app.view.text_font_draft,
-                "alignment": app.view.text_alignment_draft,
-                "spans": clean_spans,
-                "line_spacing": app.view.text_line_spacing_draft,
-                "letter_spacing": app.view.text_letter_spacing_draft,
-                "max_width": app.view.text_max_width_draft,
-                "link_url": app.view.text_link_draft,
-                "clear_link_url": app.view.text_link_draft.is_none(),
-            }),
-        )
+        let already_synced = app.view.text_edit_history_recorded
+            && app
+                .session
+                .doc
+                .texts
+                .get(index)
+                .is_some_and(|item| text_item_matches_draft(item, &app.view, &clean_spans));
+        if already_synced {
+            Ok(serde_json::Value::Null)
+        } else {
+            let record_history = !app.view.text_edit_history_recorded;
+            let params = build_text_update_params(index, &app.view, &clean_spans, record_history);
+            app.session.execute("text.update", &params)
+        }
     } else {
-        let [x, y] = app.view.text_insert_position;
-        app.session.execute(
-            "text.insert",
-            &serde_json::json!({
-                "text": app.view.text_draft,
-                "x": x,
-                "y": y,
-                "size": app.view.text_size_draft,
-                "color": app.view.text_color_draft,
-                "font": app.view.text_font_draft,
-                "alignment": app.view.text_alignment_draft,
-                "spans": clean_spans,
-                "line_spacing": app.view.text_line_spacing_draft,
-                "letter_spacing": app.view.text_letter_spacing_draft,
-                "max_width": app.view.text_max_width_draft,
-                "link_url": app.view.text_link_draft,
-            }),
-        )
+        let params = build_text_insert_params(&app.view, &clean_spans);
+        app.session.execute("text.insert", &params)
     };
     match result {
         Ok(_) => {
@@ -8595,24 +8794,7 @@ fn commit_inline_text(app: &mut PaperCraftApp) {
             } else {
                 app.view.clear_selection();
             }
-            app.view.text_style_open = false;
-            app.view.text_editing = false;
-            app.view.text_edit_index = None;
-            app.view.text_max_width_draft = None;
-            app.view.text_link_draft = None;
-            app.view.text_link_input.clear();
-            app.view.text_link_editor_open = false;
-            app.view.text_editor_needs_focus = false;
-            app.view.text_draft.clear();
-            app.view.text_prev_draft.clear();
-            app.view.text_spans_draft.clear();
-            app.view.text_selection_bytes = None;
-            app.view.text_selection_needs_restore = false;
-            app.view.text_editor_page_size = None;
-            app.view.text_insert_error = None;
-            app.view.tap_gesture.newborn_text_opened_by_touch = false;
-            app.view.pre_drag_selection = None;
-            clear_live_action_origin(app);
+            clear_inline_text_editor_state(app, true);
         }
         Err(error) => app.view.text_insert_error = Some(error.to_string()),
     }
@@ -9081,6 +9263,11 @@ fn render_inline_text_editor(
     let mut new_cursor_char: Option<usize> = None;
     let text_changed = app.view.text_draft != app.view.text_prev_draft;
     if text_changed {
+        let now_ms = papercraft_sync_protocol::now_unix_ms() as f64;
+        app.view.text_draft_last_edit_ms = now_ms;
+        if app.view.text_draft_dirty_since_ms <= 0.0 {
+            app.view.text_draft_dirty_since_ms = now_ms;
+        }
         if let Some((continued, c_idx)) =
             auto_continue_list_on_enter(&app.view.text_prev_draft, &app.view.text_draft)
         {

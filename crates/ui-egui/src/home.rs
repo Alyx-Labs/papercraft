@@ -73,6 +73,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 
 pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetrics {
     app.install_rich_fonts_if_needed(ui.ctx());
+    crate::touch_drag::handle_frame_start(ui.ctx());
     let t = Tokens::for_prefs(&app.session.prefs);
     let toolbar_pos = app.session.prefs.toolbar_position;
     let inspector_edge = if toolbar_pos == papercraft_doc::ToolbarPosition::Left {
@@ -221,6 +222,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                 ui.style_mut().spacing.scroll.floating = true;
                 egui::ScrollArea::vertical()
                     .id_salt("papercraft_home_library_scroll")
+                    .scroll_source(crate::touch_drag::scroll_source(ui, app))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if compact_vertical {
@@ -303,6 +305,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
     {
         crate::library_folders::paint_drag_ghost(ui.ctx(), &doc.title, &t);
     }
+    crate::touch_drag::cleanup_if_idle(ui.ctx(), app.view.active_modal.is_some());
 
     HomeMetrics {
         header_rect,
@@ -962,7 +965,7 @@ fn draw_search_input_inner(
     let (box_rect, box_resp) =
         ui.allocate_exact_size(Vec2::new(search_w, HEADER_ROW_HEIGHT), Sense::hover());
 
-    let edit_id = ui.make_persistent_id("papercraft_home_search_input");
+    let edit_id = egui::Id::unique("papercraft_home_search_input");
     if focus_now {
         ui.ctx().memory_mut(|m| m.request_focus(edit_id));
     }
@@ -1039,6 +1042,7 @@ fn draw_search_input_inner(
             .clicked()
         {
             app.view.library_search.clear();
+            crate::mark_text_edit_programmatically_mutated(child.ctx());
         }
     }
 }
@@ -1993,6 +1997,82 @@ fn folder_icon_color_for_path(folder_tree: &[FolderNode], path: &str, t: &Tokens
     folder_visual_colors(custom, t).icon
 }
 
+struct NotebookDragVisual {
+    fill: Color32,
+    border: Stroke,
+    is_drag_source: bool,
+}
+
+fn notebook_drag_visual(
+    ctx: &egui::Context,
+    drag_id: egui::Id,
+    idx: usize,
+    hover_t: f32,
+    hover_stroke_w: f32,
+    t: &Tokens,
+) -> NotebookDragVisual {
+    let hold_t = match crate::touch_drag::visual_state(ctx, drag_id) {
+        crate::touch_drag::TouchHoldVisual::Idle => 0.0,
+        crate::touch_drag::TouchHoldVisual::Holding { progress } => progress,
+        crate::touch_drag::TouchHoldVisual::Dragging => 1.0,
+    };
+    let is_drag_source = egui::DragAndDrop::payload::<NotebookDragPayload>(ctx)
+        .is_some_and(|payload| payload.index == idx);
+    let active_t = hover_t.max(hold_t);
+    let target_stroke_w = if hold_t > 0.0 { 2.0 } else { hover_stroke_w };
+    NotebookDragVisual {
+        fill: crate::motion::lerp_color(t.field_bg, t.accent_soft, hold_t * 0.35),
+        border: Stroke::new(
+            crate::motion::lerp_f32(1.0, target_stroke_w, active_t),
+            crate::motion::lerp_color(t.border, t.accent, active_t),
+        ),
+        is_drag_source,
+    }
+}
+
+struct NotebookDragMenuSpec<'a> {
+    menu_ctx: NotebookMenuCtx<'a>,
+    tooltip: String,
+    require_hold: bool,
+    t: &'a Tokens,
+}
+
+fn handle_notebook_drag_and_menu(
+    app: &PaperCraftApp,
+    ui: &egui::Ui,
+    mut resp: egui::Response,
+    spec: NotebookDragMenuSpec<'_>,
+    interaction: &mut CardInteraction,
+) {
+    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !egui::DragAndDrop::has_any_payload(ui.ctx()) {
+        resp = resp.on_hover_text(spec.tooltip);
+    }
+    let dnd_active = egui::DragAndDrop::has_payload_of_type::<NotebookDragPayload>(ui.ctx());
+    let drag_eval =
+        crate::touch_drag::evaluate_drag(ui, &resp, spec.require_hold, true, dnd_active);
+    if drag_eval.drag_started {
+        egui::DragAndDrop::set_payload(
+            ui.ctx(),
+            NotebookDragPayload {
+                index: spec.menu_ctx.idx,
+            },
+        );
+    }
+    if resp.clicked() && !drag_eval.suppress_click {
+        interaction.open = true;
+    }
+    let menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
+    crate::touch_drag::context_menu(
+        &resp,
+        drag_eval.suppress_long_touch_menu || egui::DragAndDrop::has_any_payload(ui.ctx()),
+    )
+    .width(menu_w)
+    .show(|ui| {
+        draw_notebook_context_menu(ui, spec.menu_ctx, spec.t, interaction);
+    });
+}
+
 fn draw_notebook_list_row(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -2006,17 +2086,20 @@ fn draw_notebook_list_row(
     };
     let status = app.session.notebook_sync_status(idx);
     let hover_id = ui.make_persistent_id(("papercraft_home_list_hover", idx));
+    let info_id = ui.make_persistent_id(("papercraft_home_list_open", idx));
     let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
+    let drag_vis = notebook_drag_visual(ui.ctx(), info_id, idx, hover_t, 1.4, t);
     let row_h = 64.0_f32;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(list_w, row_h), Sense::hover());
-    let border = Stroke::new(
-        crate::motion::lerp_f32(1.0, 1.4, hover_t),
-        crate::motion::lerp_color(t.border, t.accent, hover_t),
-    );
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(10), t.field_bg);
-        p.rect_stroke(rect, CornerRadius::same(10), border, StrokeKind::Inside);
+        p.rect_filled(rect, CornerRadius::same(10), drag_vis.fill);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            drag_vis.border,
+            StrokeKind::Inside,
+        );
     }
 
     let inner = rect.shrink2(Vec2::new(12.0, 8.0));
@@ -2027,6 +2110,9 @@ fn draw_notebook_list_row(
             .max_rect(inner)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    if drag_vis.is_drag_source {
+        child.multiply_opacity(0.45);
+    }
     child.spacing_mut().item_spacing.x = 10.0;
 
     let (cover_rect, _) = child.allocate_exact_size(Vec2::new(30.0, 42.0), Sense::hover());
@@ -2036,133 +2122,128 @@ fn draw_notebook_list_row(
     let reserved_right = if compact_list { 104.0 } else { 226.0 };
     let info_w = (inner.width() - 30.0 - 20.0 - reserved_right).max(60.0);
     let show_chips = !compact_list && info_w >= 140.0;
-    let mut info_resp = child
-        .allocate_ui_with_layout(
-            Vec2::new(info_w, 46.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(info_w);
-                ui.horizontal(|ui| {
-                    ui.set_min_height(20.0);
-                    let has_chips =
-                        show_chips && (!doc.folder_path.is_empty() || !doc.tags.is_empty());
-                    let title_max_w = if has_chips {
-                        (info_w * 0.6).max(60.0)
-                    } else {
-                        info_w
-                    };
-                    ui.scope(|ui| {
-                        ui.set_max_width(title_max_w);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&doc.title)
-                                    .size(13.5)
-                                    .strong()
-                                    .color(crate::motion::lerp_color(t.text, t.accent, hover_t)),
-                            )
-                            .truncate(),
-                        );
-                    });
-                    if show_chips && !doc.folder_path.is_empty() {
+    let info_box = child.allocate_ui_with_layout(
+        Vec2::new(info_w, 46.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(info_w);
+            ui.horizontal(|ui| {
+                ui.set_min_height(20.0);
+                let has_chips = show_chips && (!doc.folder_path.is_empty() || !doc.tags.is_empty());
+                let title_max_w = if has_chips {
+                    (info_w * 0.6).max(60.0)
+                } else {
+                    info_w
+                };
+                ui.scope(|ui| {
+                    ui.set_max_width(title_max_w);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&doc.title)
+                                .size(13.5)
+                                .strong()
+                                .color(crate::motion::lerp_color(t.text, t.accent, hover_t)),
+                        )
+                        .truncate(),
+                    );
+                });
+                if show_chips && !doc.folder_path.is_empty() {
+                    egui::Frame::NONE
+                        .fill(t.panel_bg)
+                        .stroke(Stroke::new(1.0, t.border))
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let (ir, _) =
+                                    ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+                                paint_icon(
+                                    ui.painter(),
+                                    ir,
+                                    Icon::Folder,
+                                    folder_icon_color_for_path(folder_tree, &doc.folder_path, t),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(display_folder_path(&doc.folder_path))
+                                            .size(10.0)
+                                            .color(t.text_muted),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                }
+                if show_chips {
+                    for tag in doc.tags.iter().take(3) {
+                        let vis = folder_visual_colors(app.session.prefs.tag_color(tag), t);
                         egui::Frame::NONE
-                            .fill(t.panel_bg)
-                            .stroke(Stroke::new(1.0, t.border))
+                            .fill(vis.soft_fill)
                             .corner_radius(CornerRadius::same(5))
-                            .inner_margin(Margin::symmetric(6, 2))
+                            .inner_margin(Margin::symmetric(5, 2))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    let (ir, _) =
-                                        ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
-                                    paint_icon(
-                                        ui.painter(),
-                                        ir,
-                                        Icon::Folder,
-                                        folder_icon_color_for_path(
-                                            folder_tree,
-                                            &doc.folder_path,
-                                            t,
-                                        ),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(display_folder_path(&doc.folder_path))
-                                                .size(10.0)
-                                                .color(t.text_muted),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("#{tag}"))
+                                            .size(10.0)
+                                            .color(vis.selected_text),
+                                    )
+                                    .truncate(),
+                                );
                             });
                     }
-                    if show_chips {
-                        for tag in doc.tags.iter().take(3) {
-                            let vis = folder_visual_colors(app.session.prefs.tag_color(tag), t);
-                            egui::Frame::NONE
-                                .fill(vis.soft_fill)
-                                .corner_radius(CornerRadius::same(5))
-                                .inner_margin(Margin::symmetric(5, 2))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("#{tag}"))
-                                                .size(10.0)
-                                                .color(vis.selected_text),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
-                        }
-                    }
-                });
-                let page_count = doc.page_count();
-                let total_strokes = doc.total_stroke_count();
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!(
-                            "{} {}  •  {}  •  {} strokes",
-                            page_count,
-                            if page_count == 1 { "page" } else { "pages" },
-                            doc.paper_template.label(),
-                            total_strokes
-                        ))
-                        .size(11.0)
-                        .color(t.text_muted),
-                    )
-                    .truncate(),
-                );
-            },
-        )
-        .response
-        .interact(Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if !egui::DragAndDrop::has_any_payload(ui.ctx()) {
-        info_resp = info_resp.on_hover_text(format!(
-            "Open \"{}\" — or drag onto a folder to move",
-            doc.title
-        ));
-    }
-    if info_resp.drag_started() {
-        info_resp.dnd_set_drag_payload(NotebookDragPayload { index: idx });
-    }
-    if info_resp.clicked() {
-        interaction.open = true;
-    }
-    let menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
-    egui::Popup::context_menu(&info_resp)
-        .width(menu_w)
-        .show(|ui| {
-            draw_notebook_context_menu(
-                ui,
-                NotebookMenuCtx {
-                    idx,
-                    doc: &doc,
-                    folder_tree,
-                },
-                t,
-                &mut interaction,
+                }
+            });
+            let page_count = doc.page_count();
+            let total_strokes = doc.total_stroke_count();
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "{} {}  •  {}  •  {} strokes",
+                        page_count,
+                        if page_count == 1 { "page" } else { "pages" },
+                        doc.paper_template.label(),
+                        total_strokes
+                    ))
+                    .size(11.0)
+                    .color(t.text_muted),
+                )
+                .truncate(),
             );
-        });
+        },
+    );
+    let require_hold = crate::touch_drag::use_touch_hold_to_drag(ui, app);
+    let info_resp = ui.interact(
+        info_box.response.rect,
+        info_id,
+        crate::touch_drag::item_sense(require_hold, true),
+    );
+    let tip = if require_hold {
+        format!(
+            "Tap to open \"{}\" — press and hold, then drag onto a folder to move",
+            doc.title
+        )
+    } else {
+        format!("Open \"{}\" — or drag onto a folder to move", doc.title)
+    };
+    handle_notebook_drag_and_menu(
+        app,
+        ui,
+        info_resp,
+        NotebookDragMenuSpec {
+            menu_ctx: NotebookMenuCtx {
+                idx,
+                doc: &doc,
+                folder_tree,
+            },
+            tooltip: tip,
+            require_hold,
+            t,
+        },
+        &mut interaction,
+    );
+    let menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
 
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -2510,20 +2591,22 @@ fn draw_notebook_card(
     let (status_label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
     let is_last_open = idx == app.session.active_notebook;
     let hover_id = ui.make_persistent_id(("papercraft_home_card_hover", idx));
+    let open_id = ui.make_persistent_id(("papercraft_home_card_open", idx));
     let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
-
-    let border = Stroke::new(
-        crate::motion::lerp_f32(1.0, 1.5, hover_t),
-        crate::motion::lerp_color(t.border, t.accent, hover_t),
-    );
+    let drag_vis = notebook_drag_visual(ui.ctx(), open_id, idx, hover_t, 1.5, t);
     let mut interaction = CardInteraction::default();
     let inner_w = (card_w - f32::from(CARD_MARGIN) * 2.0).max(1.0);
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(12), t.field_bg);
-        p.rect_stroke(rect, CornerRadius::same(12), border, StrokeKind::Inside);
+        p.rect_filled(rect, CornerRadius::same(12), drag_vis.fill);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(12),
+            drag_vis.border,
+            StrokeKind::Inside,
+        );
     }
 
     let (top_rect, actions_rect) = split_card_body_and_footer(ui, rect, t);
@@ -2533,6 +2616,9 @@ fn draw_notebook_card(
                 .max_rect(top_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        if drag_vis.is_drag_source {
+            body_ui.multiply_opacity(0.45);
+        }
         body_ui.set_width(inner_w);
         body_ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -2552,40 +2638,40 @@ fn draw_notebook_card(
         let folder_icon_color = folder_icon_color_for_path(folder_tree, &doc.folder_path, t);
         draw_card_title_and_meta(&mut body_ui, inner_w, &doc, hover_t, folder_icon_color, t);
     }
-    let mut open_region = ui
-        .interact(
-            top_rect,
-            ui.make_persistent_id(("papercraft_home_card_open", idx)),
-            Sense::click_and_drag(),
+    let require_hold = crate::touch_drag::use_touch_hold_to_drag(ui, app);
+    let open_region = ui.interact(
+        top_rect,
+        open_id,
+        crate::touch_drag::item_sense(require_hold, true),
+    );
+    let tip = if require_hold {
+        format!(
+            "Tap to open \"{}\" — press and hold, then drag onto a folder to move\nSync status: {status_label}",
+            doc.title
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if !egui::DragAndDrop::has_any_payload(ui.ctx()) {
-        open_region = open_region.on_hover_text(format!(
+    } else {
+        format!(
             "Open \"{}\" — or drag onto a folder to move\nSync status: {status_label}",
             doc.title
-        ));
-    }
-    if open_region.drag_started() {
-        open_region.dnd_set_drag_payload(NotebookDragPayload { index: idx });
-    }
-    if open_region.clicked() {
-        interaction.open = true;
-    }
+        )
+    };
+    handle_notebook_drag_and_menu(
+        app,
+        ui,
+        open_region,
+        NotebookDragMenuSpec {
+            menu_ctx: NotebookMenuCtx {
+                idx,
+                doc: &doc,
+                folder_tree,
+            },
+            tooltip: tip,
+            require_hold,
+            t,
+        },
+        &mut interaction,
+    );
     let card_menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
-    egui::Popup::context_menu(&open_region)
-        .width(card_menu_w)
-        .show(|ui| {
-            draw_notebook_context_menu(
-                ui,
-                NotebookMenuCtx {
-                    idx,
-                    doc: &doc,
-                    folder_tree,
-                },
-                t,
-                &mut interaction,
-            );
-        });
 
     {
         let mut footer_ui = ui.new_child(
@@ -2593,6 +2679,9 @@ fn draw_notebook_card(
                 .max_rect(actions_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
+        if drag_vis.is_drag_source {
+            footer_ui.multiply_opacity(0.45);
+        }
         footer_ui.spacing_mut().item_spacing.x = 6.0;
         if draw_card_open_pill(&mut footer_ui, hover_t, t).clicked() {
             interaction.open = true;
@@ -5811,5 +5900,741 @@ mod tests {
             "expected Profile drawer on Right directly beside Right rail ({:?}), leaving home rect {right_open_home:?}",
             right_open_m.header_rect
         );
+    }
+
+    #[test]
+    fn touch_swipe_on_notebook_scrolls_without_moving_while_hold_validates_drag() {
+        let mut app = PaperCraftApp::new(
+            papercraft_engine::Session::default(),
+            crate::PlatformHooks {
+                prefer_touch_layout: true,
+                ..crate::PlatformHooks::default()
+            },
+        );
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Projects" }))
+            .unwrap();
+        for i in 1..=10 {
+            app.session
+                .execute("notebook.create", &json!({ "title": format!("Note {i}") }))
+                .unwrap();
+        }
+        // Keep newest Note 10 at the top / predictable order by sorting alphabetically.
+        app.session.prefs.library_sort_by = LibrarySortBy::Name;
+        app.session.prefs.library_sort_ascending = true;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1120.0, 680.0);
+
+        let run_step = |ctx: &egui::Context,
+                        app: &mut PaperCraftApp,
+                        time: f64,
+                        events: Vec<egui::Event>|
+         -> (HomeMetrics, Vec<(String, Rect)>, bool) {
+            let mut m = HomeMetrics {
+                header_rect: Rect::NOTHING,
+                sidebar_rect: None,
+                content_rect: Rect::NOTHING,
+                folder_tile_rects: Vec::new(),
+                card_rects: Vec::new(),
+                create_card_rect: None,
+                first_card_actions_rect: Rect::NOTHING,
+            };
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    m = show_inner(app, ui);
+                },
+            );
+            let mut texts = Vec::new();
+            fn visit_text(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit_text(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &out.shapes {
+                visit_text(&clipped.shape, &mut texts);
+            }
+            out.drop_without_applying_deltas();
+            let has_dnd = egui::DragAndDrop::has_payload_of_type::<NotebookDragPayload>(ctx);
+            (m, texts, has_dnd)
+        };
+
+        let mut metrics = run_step(&ctx, &mut app, 0.02, vec![]).0;
+        let mut texts = Vec::new();
+        for f in 1..4 {
+            let (m, t, _) = run_step(&ctx, &mut app, f as f64 * 0.02, vec![]);
+            metrics = m;
+            texts = t;
+        }
+        let projects_pos = texts
+            .iter()
+            .find(|(s, _)| s == "Projects")
+            .map(|(_, r)| pos2(metrics.sidebar_rect.unwrap().center().x, r.center().y))
+            .expect("Projects folder row in sidebar");
+
+        // 1. Grid view: immediate finger swipe on a notebook card scrolls instead of starting drag.
+        let card0 = metrics.card_rects[0];
+        let start_pos = pos2(card0.center().x, card0.top() + 60.0);
+        let swipe_mid = pos2(start_pos.x, start_pos.y - 36.0);
+        let swipe_end = pos2(start_pos.x, start_pos.y - 84.0);
+        let card0_top_before = card0.top();
+
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.10,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Start,
+                    pos: start_pos,
+                    force: None,
+                },
+                egui::Event::PointerMoved(start_pos),
+                egui::Event::PointerButton {
+                    pos: start_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, _, dnd_mid) = run_step(
+            &ctx,
+            &mut app,
+            0.13,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Move,
+                    pos: swipe_mid,
+                    force: None,
+                },
+                egui::Event::PointerMoved(swipe_mid),
+            ],
+        );
+        assert!(
+            !dnd_mid,
+            "immediate touch swipe must not start notebook drag"
+        );
+        let (m_swiped, _, dnd_end) = run_step(
+            &ctx,
+            &mut app,
+            0.16,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Move,
+                    pos: swipe_end,
+                    force: None,
+                },
+                egui::Event::PointerMoved(swipe_end),
+            ],
+        );
+        assert!(
+            !dnd_end,
+            "continued touch swipe must not start notebook drag"
+        );
+        assert!(
+            m_swiped.card_rects[0].top() < card0_top_before - 10.0,
+            "expected grid ScrollArea to scroll upward on immediate touch swipe (before={}, after={})",
+            card0_top_before,
+            m_swiped.card_rects[0].top()
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.20,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::End,
+                    pos: swipe_end,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: swipe_end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert!(
+            app.session
+                .notebooks
+                .iter()
+                .all(|d| d.folder_path.is_empty()),
+            "immediate touch swipe must not move any notebook"
+        );
+        assert_eq!(app.view.screen, crate::AppScreen::Home);
+
+        // 2. Grid view: let kinetic scroll settle, then hold >= 0.28s on a visible card to move it into Projects.
+        let mut m_settled = m_swiped;
+        for step in 1..=10 {
+            m_settled = run_step(&ctx, &mut app, 0.20 + step as f64 * 0.04, vec![]).0;
+        }
+        let matching_after_scroll = matching_notebook_indices(&app);
+        let visible_idx = matching_after_scroll
+            .iter()
+            .zip(m_settled.card_rects.iter())
+            .find(|(_, r)| r.top() >= 150.0 && r.bottom() <= viewport.y - 40.0)
+            .map(|(&idx, r)| (idx, *r))
+            .expect("visible scrolled card");
+        let hold_pos = pos2(visible_idx.1.center().x, visible_idx.1.top() + 56.0);
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.70,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::Start,
+                    pos: hold_pos,
+                    force: None,
+                },
+                egui::Event::PointerMoved(hold_pos),
+                egui::Event::PointerButton {
+                    pos: hold_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, _, early_dnd) = run_step(&ctx, &mut app, 0.85, vec![]);
+        assert!(!early_dnd, "hold of 0.15s must not arm drag yet");
+        let (_, _, armed_dnd) = run_step(&ctx, &mut app, 1.02, vec![]);
+        assert!(
+            armed_dnd,
+            "hold of 0.32s should validate and arm notebook drag"
+        );
+        let (_, hold_texts, _) = run_step(&ctx, &mut app, 1.04, vec![]);
+        assert!(
+            hold_texts
+                .iter()
+                .any(|(s, _)| s == "Drop on a folder to move it"),
+            "drag ghost should appear once hold validates drag"
+        );
+
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            1.10,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::Move,
+                    pos: projects_pos,
+                    force: None,
+                },
+                egui::Event::PointerMoved(projects_pos),
+            ],
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            1.14,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(2),
+                    phase: egui::TouchPhase::End,
+                    pos: projects_pos,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: projects_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert_eq!(app.session.notebooks[visible_idx.0].folder_path, "Projects");
+        assert_eq!(app.view.screen, crate::AppScreen::Home);
+
+        // 3. Holding past 0.8s in place and releasing does NOT open notebook or context menu.
+        let (m_idle, _, _) = run_step(&ctx, &mut app, 1.20, vec![]);
+        let stay_idx = matching_notebook_indices(&app)
+            .into_iter()
+            .zip(m_idle.card_rects.iter())
+            .find(|(_, r)| r.top() >= 150.0 && r.bottom() <= viewport.y - 40.0)
+            .map(|(idx, r)| (idx, pos2(r.center().x, r.top() + 56.0)))
+            .expect("visible card for stay-in-place hold");
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            1.30,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(3),
+                    phase: egui::TouchPhase::Start,
+                    pos: stay_idx.1,
+                    force: None,
+                },
+                egui::Event::PointerMoved(stay_idx.1),
+                egui::Event::PointerButton {
+                    pos: stay_idx.1,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, _, stay_armed) = run_step(&ctx, &mut app, 1.65, vec![]);
+        assert!(stay_armed);
+        let (_, long_texts, still_armed) = run_step(&ctx, &mut app, 2.20, vec![]);
+        assert!(
+            still_armed,
+            "drag payload must survive past 0.8s long-touch window"
+        );
+        assert!(
+            !long_texts.iter().any(|(s, _)| s == "Open Notebook"),
+            "context menu must not pop up over an active hold-drag"
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            2.25,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(3),
+                    phase: egui::TouchPhase::End,
+                    pos: stay_idx.1,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: stay_idx.1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert_eq!(app.view.screen, crate::AppScreen::Home);
+
+        // 4. List view: immediate touch swipe scrolls without dragging; hold >= 0.28s moves notebook.
+        app.session.prefs.library_view_mode = LibraryViewMode::List;
+        let _ = run_step(&ctx, &mut app, 2.34, vec![]);
+        let (m_list, _, _) = run_step(&ctx, &mut app, 2.38, vec![]);
+        let list_visible = m_list
+            .card_rects
+            .iter()
+            .find(|r| r.top() >= 150.0 && r.bottom() <= viewport.y - 40.0)
+            .copied()
+            .expect("visible list row");
+        let list_start = pos2(list_visible.left() + 120.0, list_visible.center().y);
+        let list_swipe = pos2(list_start.x, list_start.y + 64.0);
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            2.40,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(4),
+                    phase: egui::TouchPhase::Start,
+                    pos: list_start,
+                    force: None,
+                },
+                egui::Event::PointerMoved(list_start),
+                egui::Event::PointerButton {
+                    pos: list_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, _, list_early_dnd) = run_step(
+            &ctx,
+            &mut app,
+            2.43,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(4),
+                    phase: egui::TouchPhase::Move,
+                    pos: list_swipe,
+                    force: None,
+                },
+                egui::Event::PointerMoved(list_swipe),
+            ],
+        );
+        assert!(!list_early_dnd);
+        let (m_list_swiped, _, list_still_no_dnd) = run_step(
+            &ctx,
+            &mut app,
+            2.46,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(4),
+                    phase: egui::TouchPhase::Move,
+                    pos: list_swipe,
+                    force: None,
+                },
+                egui::Event::PointerMoved(list_swipe),
+            ],
+        );
+        assert!(!list_still_no_dnd);
+        assert!(
+            m_list_swiped.card_rects[0].top() > m_list.card_rects[0].top() + 10.0,
+            "list view should scroll on immediate touch swipe (before={}, after={})",
+            m_list.card_rects[0].top(),
+            m_list_swiped.card_rects[0].top()
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            2.50,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(4),
+                    phase: egui::TouchPhase::End,
+                    pos: list_swipe,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: list_swipe,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+
+        let mut m_list_settled = m_list_swiped;
+        for step in 1..=10 {
+            m_list_settled = run_step(&ctx, &mut app, 2.50 + step as f64 * 0.04, vec![]).0;
+        }
+        let list_target = matching_notebook_indices(&app)
+            .into_iter()
+            .zip(m_list_settled.card_rects.iter())
+            .find(|(idx, r)| {
+                app.session.notebooks[*idx].folder_path.is_empty()
+                    && r.top() >= 150.0
+                    && r.bottom() <= viewport.y - 20.0
+            })
+            .map(|(idx, r)| (idx, pos2(r.left() + 120.0, r.center().y)))
+            .expect("visible unfiled list row");
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            3.00,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(5),
+                    phase: egui::TouchPhase::Start,
+                    pos: list_target.1,
+                    force: None,
+                },
+                egui::Event::PointerMoved(list_target.1),
+                egui::Event::PointerButton {
+                    pos: list_target.1,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, _, list_armed) = run_step(&ctx, &mut app, 3.32, vec![]);
+        assert!(list_armed);
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            3.38,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(5),
+                    phase: egui::TouchPhase::Move,
+                    pos: projects_pos,
+                    force: None,
+                },
+                egui::Event::PointerMoved(projects_pos),
+            ],
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            3.42,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(5),
+                    phase: egui::TouchPhase::End,
+                    pos: projects_pos,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: projects_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert_eq!(app.session.notebooks[list_target.0].folder_path, "Projects");
+
+        // 5. Brief touch tap (< 0.28s) opens notebook normally.
+        let (m_tap, _, _) = run_step(&ctx, &mut app, 3.50, vec![]);
+        let tap_row = m_tap
+            .card_rects
+            .iter()
+            .find(|r| r.top() >= 150.0 && r.bottom() <= viewport.y - 20.0)
+            .copied()
+            .expect("visible row to tap");
+        let tap_pos = pos2(tap_row.left() + 120.0, tap_row.center().y);
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            3.60,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(6),
+                    phase: egui::TouchPhase::Start,
+                    pos: tap_pos,
+                    force: None,
+                },
+                egui::Event::PointerMoved(tap_pos),
+                egui::Event::PointerButton {
+                    pos: tap_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            3.66,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(6),
+                    phase: egui::TouchPhase::End,
+                    pos: tap_pos,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: tap_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert_eq!(app.view.screen, crate::AppScreen::Editor);
+    }
+
+    #[test]
+    fn hybrid_first_touch_swipe_never_drags_notebook_and_mouse_drag_stays_immediate() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Projects" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+
+        let run_step = |ctx: &egui::Context,
+                        app: &mut PaperCraftApp,
+                        time: f64,
+                        events: Vec<egui::Event>|
+         -> (HomeMetrics, Option<Pos2>) {
+            let mut m = HomeMetrics {
+                header_rect: Rect::NOTHING,
+                sidebar_rect: None,
+                content_rect: Rect::NOTHING,
+                folder_tile_rects: Vec::new(),
+                card_rects: Vec::new(),
+                create_card_rect: None,
+                first_card_actions_rect: Rect::NOTHING,
+            };
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    m = show_inner(app, ui);
+                },
+            );
+            let mut projects_pos = None;
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && text.galley.text() == "Projects"
+                    && let Some(sb) = m.sidebar_rect
+                {
+                    projects_pos =
+                        Some(pos2(sb.center().x, text.visual_bounding_rect().center().y));
+                }
+            }
+            out.drop_without_applying_deltas();
+            (m, projects_pos)
+        };
+
+        let mut m = HomeMetrics {
+            header_rect: Rect::NOTHING,
+            sidebar_rect: None,
+            content_rect: Rect::NOTHING,
+            folder_tile_rects: Vec::new(),
+            card_rects: Vec::new(),
+            create_card_rect: None,
+            first_card_actions_rect: Rect::NOTHING,
+        };
+        let mut projects = None;
+        for f in 0..3 {
+            let (nm, p) = run_step(&ctx, &mut app, f as f64 * 0.02, vec![]);
+            m = nm;
+            projects = p;
+        }
+        let drop_pos = projects.expect("Projects folder row");
+        let start_pos = pos2(m.card_rects[0].center().x, m.card_rects[0].top() + 56.0);
+
+        // Even on the very first touch in a non-touch desktop session, immediate swipe must NOT drag.
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.10,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Start,
+                    pos: start_pos,
+                    force: None,
+                },
+                egui::Event::PointerMoved(start_pos),
+                egui::Event::PointerButton {
+                    pos: start_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.14,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::Move,
+                    pos: drop_pos,
+                    force: None,
+                },
+                egui::Event::PointerMoved(drop_pos),
+            ],
+        );
+        assert!(!egui::DragAndDrop::has_payload_of_type::<NotebookDragPayload>(&ctx));
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.18,
+            vec![
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(1),
+                    phase: egui::TouchPhase::End,
+                    pos: drop_pos,
+                    force: None,
+                },
+                egui::Event::PointerButton {
+                    pos: drop_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert_eq!(app.session.notebooks[0].folder_path, "");
+
+        // Hovering with a mouse switches back to immediate click-and-drag.
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.24,
+            vec![egui::Event::PointerMoved(start_pos)],
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.30,
+            vec![
+                egui::Event::PointerMoved(start_pos),
+                egui::Event::PointerButton {
+                    pos: start_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.34,
+            vec![egui::Event::PointerMoved(pos2(
+                start_pos.x - 40.0,
+                start_pos.y,
+            ))],
+        );
+        assert!(egui::DragAndDrop::has_payload_of_type::<NotebookDragPayload>(&ctx));
+        let _ = run_step(
+            &ctx,
+            &mut app,
+            0.38,
+            vec![
+                egui::Event::PointerMoved(drop_pos),
+                egui::Event::PointerButton {
+                    pos: drop_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(app.session.notebooks[0].folder_path, "Projects");
     }
 }

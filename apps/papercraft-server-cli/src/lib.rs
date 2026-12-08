@@ -23,7 +23,7 @@ use std::time::Duration;
 pub use papercraft_sync_protocol::LocalDiscoverySummary;
 
 use crate::app::{
-    AppState, AuthRateLimiter, LocalDiscoveryRegistry, build_router,
+    AppState, AuthRateLimiter, LocalDiscoveryRegistry, SyncNotifier, build_router,
     discover_local_accounts_on_disk,
 };
 use crate::config::{ServerConfig, ensure_data_dir_and_meta};
@@ -292,6 +292,7 @@ fn run_runtime_thread(
             config: Arc::new(config),
             rate_limiter: Arc::new(AuthRateLimiter::new(Duration::from_secs(60), 30)),
             discovery,
+            sync_notifier: Arc::new(SyncNotifier::new()),
         };
 
         let _ = ready_tx.send(Ok(bound_addr));

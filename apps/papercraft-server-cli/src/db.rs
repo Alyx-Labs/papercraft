@@ -1012,6 +1012,25 @@ impl ServerDb {
         Ok(user_row.to_profile())
     }
 
+    pub fn sync_watermark(&self, user_id: &str) -> Result<(u64, u64), DbError> {
+        let rx = self.db.begin_read().map_err(map_tx_err)?;
+        let users = rx.open_table(USERS_TABLE).map_err(map_table_err)?;
+        if users.get(user_id).map_err(map_storage_err)?.is_none() {
+            return Err(DbError::Unauthorized);
+        }
+        let cursors = rx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
+        let server_cursor = cursors
+            .get(user_id)
+            .map_err(map_storage_err)?
+            .map_or(0, |g| g.value());
+        let prefs_table = rx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
+        let prefs_version = match prefs_table.get(user_id).map_err(map_storage_err)? {
+            Some(guard) => from_json::<StoredPrefsRow>(guard.value())?.version,
+            None => 0,
+        };
+        Ok((server_cursor, prefs_version))
+    }
+
     pub fn pull_changes(
         &self,
         user_id: &str,
@@ -1140,6 +1159,7 @@ impl ServerDb {
                 .get(user_id)
                 .map_err(map_storage_err)?
                 .map_or(0, |g| g.value());
+            let cursor_before_push = current_cursor;
 
             let mut accepted = Vec::new();
             let mut conflicts = Vec::new();
@@ -1197,6 +1217,7 @@ impl ServerDb {
 
             SyncPushResponse {
                 server_cursor: current_cursor,
+                cursor_before_push: Some(cursor_before_push),
                 accepted,
                 conflicts,
                 accepted_folders,

@@ -16,6 +16,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
@@ -434,7 +435,9 @@ class MainActivity : GameActivity() {
         runOnUiThread {
             activeImeSessionGen = sessionGen
             val inputType = when {
-                isPassword -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                isPassword -> InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD or
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 isMultiline -> InputType.TYPE_CLASS_TEXT or
                     InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                     InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -451,13 +454,14 @@ class MainActivity : GameActivity() {
             val len = text.length
             val clampedStart = selectionStartUtf16.coerceIn(0, len)
             val clampedEnd = selectionEndUtf16.coerceIn(0, len)
+            val wasInitialized = imeEditorInfoInitialized
+            val editorInfoChanged = !imeEditorInfoInitialized ||
+                inputType != lastImeInputType ||
+                actionId != lastImeActionId ||
+                imeOptions != lastImeOptions
             suppressTextInputCallback = true
             try {
-                if (!imeEditorInfoInitialized ||
-                    inputType != lastImeInputType ||
-                    actionId != lastImeActionId ||
-                    imeOptions != lastImeOptions
-                ) {
+                if (editorInfoChanged) {
                     setImeEditorInfoFields(inputType, actionId, imeOptions)
                     imeEditorInfoInitialized = true
                     lastImeInputType = inputType
@@ -465,6 +469,10 @@ class MainActivity : GameActivity() {
                     lastImeOptions = imeOptions
                 }
                 setTextInputState(State(text, clampedStart, clampedEnd, -1, -1))
+                if (wasInitialized && editorInfoChanged && lastInsetsDp[4] > 0.5f) {
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    currentFocus?.let { imm?.restartInput(it) }
+                }
             } catch (_: Throwable) {
             } finally {
                 suppressTextInputCallback = false

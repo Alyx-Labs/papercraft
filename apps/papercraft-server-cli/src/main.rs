@@ -19,7 +19,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 
 use app::{
-    AppState, AuthRateLimiter, LocalDiscoveryRegistry, build_router,
+    AppState, AuthRateLimiter, LocalDiscoveryRegistry, SyncNotifier, build_router,
     discover_local_accounts_on_disk,
 };
 use config::{
@@ -186,6 +186,7 @@ fn run_serve(args: ServeArgs) -> Result<(), String> {
             config: Arc::new(config.clone()),
             rate_limiter: Arc::new(AuthRateLimiter::new(Duration::from_secs(60), 30)),
             discovery,
+            sync_notifier: Arc::new(SyncNotifier::new()),
         };
 
         let listener = tokio::net::TcpListener::bind(config.bind_addr)
@@ -794,6 +795,7 @@ mod tests {
             config: Arc::new(cfg),
             rate_limiter: Arc::new(AuthRateLimiter::new(Duration::from_secs(60), 50)),
             discovery,
+            sync_notifier: Arc::new(SyncNotifier::new()),
         };
 
         let (addr_tx, addr_rx) = std::sync::mpsc::channel::<SocketAddr>();
@@ -2283,5 +2285,252 @@ mod tests {
         assert_eq!(d1.notebooks.len(), count_after_ff);
         let merged_idx1 = d1.notebooks.iter().position(|n| n.id == nb_id).unwrap();
         assert_eq!(d1.notebooks[merged_idx1].pages[0].strokes.len(), 2);
+    }
+
+    #[test]
+    fn concurrent_text_edits_across_two_devices_preserve_both_without_conflict_copy() {
+        use papercraft_engine::Session;
+        use papercraft_sync::{SyncHttpClient, run_sync_cycle};
+        use papercraft_sync_protocol::{LoginRequest, RegisterRequest};
+        use serde_json::json;
+
+        let srv_dir = temp_dir("text_merge_srv");
+        let srv = spawn_server_on(&srv_dir.0);
+        let client = SyncHttpClient::new();
+        let dir1 = temp_dir("text_merge_d1");
+        let dir2 = temp_dir("text_merge_d2");
+
+        let mut d1 = Session::open_desktop_library(dir1.0.clone());
+        d1.execute("profile.completeFirstAccess", &json!({ "nickname": "D1" }))
+            .unwrap();
+        let prof1 = d1.active_local_profile().unwrap().local_profile_id.clone();
+        d1.execute("notebook.create", &json!({ "title": "Shared Text" }))
+            .unwrap();
+        let nb_idx = d1
+            .notebooks
+            .iter()
+            .position(|n| n.title == "Shared Text")
+            .unwrap();
+        assert!(d1.switch_notebook(nb_idx));
+        let nb_id = d1.doc.id.clone();
+        d1.execute(
+            "text.insert",
+            &json!({
+                "text": "Header\nBase Line",
+                "x": 100.0,
+                "y": 120.0,
+            }),
+        )
+        .unwrap();
+
+        let (nick, conv_batch) = d1.prepare_local_account_conversion_batch(&prof1).unwrap();
+        let mut auth1 = client
+            .register(
+                &srv.base_url,
+                &RegisterRequest {
+                    email: Some("textmerge@example.com".to_string()),
+                    username: String::new(),
+                    password: "strong-password-1".to_string(),
+                    display_name: Some(nick),
+                    device_name: Some("D1".to_string()),
+                },
+                "D1",
+            )
+            .unwrap();
+        let _conv_out = run_sync_cycle(&client, &mut auth1, &conv_batch).unwrap();
+        let (pull1, _) = client.pull_with_refresh(&mut auth1, 0).unwrap();
+        d1.complete_local_account_conversion(&prof1, auth1, pull1);
+        let mut acct1 = d1.active_account_session().unwrap().clone();
+
+        // Device 2 logs in, pulls v1, and verifies initial text box.
+        let mut d2 = Session::open_desktop_library(dir2.0.clone());
+        let mut acct2 = client
+            .login(
+                &srv.base_url,
+                &LoginRequest {
+                    email: Some("textmerge@example.com".to_string()),
+                    username: String::new(),
+                    password: "strong-password-1".to_string(),
+                    device_name: Some("D2".to_string()),
+                },
+                "D2",
+            )
+            .unwrap();
+        let (pull2, _) = client.pull_with_refresh(&mut acct2, 0).unwrap();
+        d2.enter_online_server_session(acct2.clone(), pull2);
+        let out_ff =
+            run_sync_cycle(&client, &mut acct2, &d2.prepare_sync_batch().unwrap()).unwrap();
+        d2.apply_sync_outcome(out_ff).unwrap();
+        let base_count = d2.notebooks.len();
+
+        // Device 1 appends a line and pushes v2.
+        let s1_idx = d1.notebooks.iter().position(|n| n.id == nb_id).unwrap();
+        assert!(d1.switch_notebook(s1_idx));
+        d1.execute(
+            "text.update",
+            &json!({
+                "index": 0,
+                "text": "Header\nBase Line\nFrom Phone",
+            }),
+        )
+        .unwrap();
+        let out1_v2 =
+            run_sync_cycle(&client, &mut acct1, &d1.prepare_sync_batch().unwrap()).unwrap();
+        d1.apply_sync_outcome(out1_v2).unwrap();
+
+        // Device 2 concurrently appends its own line on top of stale v1 and syncs.
+        let s2_idx = d2.notebooks.iter().position(|n| n.id == nb_id).unwrap();
+        assert!(d2.switch_notebook(s2_idx));
+        d2.execute(
+            "text.update",
+            &json!({
+                "index": 0,
+                "text": "Header\nBase Line\nFrom Desktop",
+            }),
+        )
+        .unwrap();
+        let out2_merged =
+            run_sync_cycle(&client, &mut acct2, &d2.prepare_sync_batch().unwrap()).unwrap();
+        d2.apply_sync_outcome(out2_merged).unwrap();
+
+        // Device 1 pulls the final converged state too.
+        let out1_final =
+            run_sync_cycle(&client, &mut acct1, &d1.prepare_sync_batch().unwrap()).unwrap();
+        d1.apply_sync_outcome(out1_final).unwrap();
+
+        for (label, sess) in [("D1", &d1), ("D2", &d2)] {
+            assert_eq!(sess.notebooks.len(), base_count, "{label} count mismatch");
+            assert!(
+                !sess
+                    .notebooks
+                    .iter()
+                    .any(|n| n.title.contains("Conflict Copy")),
+                "{label} unexpected Conflict Copy"
+            );
+            let nb = sess
+                .notebooks
+                .iter()
+                .find(|n| n.id == nb_id)
+                .expect("shared notebook present");
+            assert_eq!(nb.pages[0].texts.len(), 1, "{label} texts len");
+            let merged = &nb.pages[0].texts[0].text;
+            assert!(merged.contains("Header"), "{label}: {merged}");
+            assert!(merged.contains("Base Line"), "{label}: {merged}");
+            assert!(merged.contains("From Phone"), "{label}: {merged}");
+            assert!(merged.contains("From Desktop"), "{label}: {merged}");
+        }
+    }
+
+    #[test]
+    fn sync_wait_long_poll_wakes_immediately_on_peer_push_and_reports_cursor_before_push() {
+        use papercraft_sync::SyncHttpClient;
+        use papercraft_sync_protocol::{
+            LocalNotebookChange, LoginRequest, RegisterRequest, SyncPushRequest,
+            canonical_document_body_hash, canonical_document_hash, canonical_document_meta_hash,
+        };
+
+        let srv_dir = temp_dir("wait_wakeup_srv");
+        let srv = spawn_server_on(&srv_dir.0);
+        let client = SyncHttpClient::new();
+
+        let mut acct1 = client
+            .register(
+                &srv.base_url,
+                &RegisterRequest {
+                    email: Some("waitwakeup@example.com".to_string()),
+                    username: String::new(),
+                    password: "strong-password-1".to_string(),
+                    display_name: Some("Watcher".to_string()),
+                    device_name: Some("D1".to_string()),
+                },
+                "D1",
+            )
+            .unwrap();
+        let acct2 = client
+            .login(
+                &srv.base_url,
+                &LoginRequest {
+                    email: Some("waitwakeup@example.com".to_string()),
+                    username: String::new(),
+                    password: "strong-password-1".to_string(),
+                    device_name: Some("D2".to_string()),
+                },
+                "D2",
+            )
+            .unwrap();
+
+        let mut doc1 = papercraft_doc::Document {
+            id: "nb-wait-1".to_string(),
+            title: "Live Wakeup v1".to_string(),
+            meta_updated_at_ms: 1_000,
+            ..Default::default()
+        };
+        let push_req1 = SyncPushRequest {
+            client_cursor: 0,
+            device_name: "D1".to_string(),
+            changes: vec![LocalNotebookChange {
+                notebook_id: doc1.id.clone(),
+                base_version: 0,
+                deleted: false,
+                updated_at_ms: 1_000,
+                deleted_at_ms: None,
+                content_hash: canonical_document_hash(&doc1),
+                body_hash: canonical_document_body_hash(&doc1),
+                meta_hash: canonical_document_meta_hash(&doc1),
+                meta_updated_at_ms: 1_000,
+                document: Some(doc1.clone()),
+            }],
+            folders: Vec::new(),
+            studio_prefs: None,
+            force_overwrite: false,
+        };
+        let (push_resp1, _) = client.push_with_refresh(&mut acct1, &push_req1).unwrap();
+        assert_eq!(push_resp1.accepted.len(), 1);
+        assert_eq!(push_resp1.cursor_before_push, Some(0));
+        let cursor_after_first = push_resp1.server_cursor;
+        assert!(cursor_after_first >= 1);
+
+        let watch_handle = std::thread::spawn(move || {
+            let watch_client = SyncHttpClient::new_for_watch();
+            let started = std::time::Instant::now();
+            let res = watch_client.wait_changes(&acct2, cursor_after_first, 0, 15_000);
+            (started.elapsed(), res)
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(150));
+
+        doc1.title = "Live Wakeup v2".to_string();
+        doc1.meta_updated_at_ms = 2_000;
+        let push_req2 = SyncPushRequest {
+            client_cursor: cursor_after_first,
+            device_name: "D1".to_string(),
+            changes: vec![LocalNotebookChange {
+                notebook_id: doc1.id.clone(),
+                base_version: 1,
+                deleted: false,
+                updated_at_ms: 2_000,
+                deleted_at_ms: None,
+                content_hash: canonical_document_hash(&doc1),
+                body_hash: canonical_document_body_hash(&doc1),
+                meta_hash: canonical_document_meta_hash(&doc1),
+                meta_updated_at_ms: 2_000,
+                document: Some(doc1),
+            }],
+            folders: Vec::new(),
+            studio_prefs: None,
+            force_overwrite: false,
+        };
+        let (push_resp2, _) = client.push_with_refresh(&mut acct1, &push_req2).unwrap();
+        assert_eq!(push_resp2.accepted.len(), 1);
+        assert_eq!(push_resp2.cursor_before_push, Some(cursor_after_first));
+
+        let (elapsed, wait_res) = watch_handle.join().unwrap();
+        let wait_resp = wait_res.unwrap();
+        assert!(wait_resp.changed);
+        assert!(wait_resp.server_cursor > cursor_after_first);
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "long-poll should wake immediately instead of sleeping for timeout: {elapsed:?}"
+        );
     }
 }

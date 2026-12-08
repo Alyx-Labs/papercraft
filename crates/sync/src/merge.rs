@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use papercraft_doc::{
     Document, EmbeddedImageTemplate, EmbeddedPdf, GeometricShape, InkStroke,
-    MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATES, NotebookPage, PageImage,
-    StrokeId, TextItem, sanitize_notebook_title,
+    MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_TEXT_CHARS, NotebookPage,
+    PageImage, StrokeId, TextItem, TextSpan, sanitize_notebook_title,
 };
 use papercraft_sync_protocol::{
     canonical_document_body_hash, canonical_document_hash, canonical_page_hash, now_unix_ms,
@@ -637,6 +637,302 @@ where
     }
 }
 
+const MAX_LINE_LCS_CELLS: usize = 16_384;
+
+fn collect_line_slices(text: &str) -> Vec<(&str, usize, usize)> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    for line in text.split('\n') {
+        let end = offset.saturating_add(line.len());
+        out.push((line, offset, end));
+        offset = end.saturating_add(1);
+    }
+    out
+}
+
+fn build_line_lcs_merge(
+    r_mid: &[(&str, usize, usize)],
+    l_mid: &[(&str, usize, usize)],
+) -> Vec<(bool, usize)> {
+    let rn = r_mid.len();
+    let ln = l_mid.len();
+    if rn == 0 || ln == 0 || rn.saturating_mul(ln) > MAX_LINE_LCS_CELLS {
+        let mut out = Vec::with_capacity(rn.saturating_add(ln));
+        for i in 0..rn {
+            out.push((false, i));
+        }
+        for j in 0..ln {
+            out.push((true, j));
+        }
+        return out;
+    }
+
+    let cols = ln.saturating_add(1);
+    let mut dp = vec![0usize; rn.saturating_add(1).saturating_mul(cols)];
+    for i in (0..rn).rev() {
+        for j in (0..ln).rev() {
+            dp[i * cols + j] = if r_mid[i].0 == l_mid[j].0 {
+                dp[(i + 1) * cols + (j + 1)].saturating_add(1)
+            } else {
+                dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+            };
+        }
+    }
+
+    let mut out = Vec::with_capacity(rn.saturating_add(ln));
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < rn && j < ln {
+        if r_mid[i].0 == l_mid[j].0 {
+            out.push((false, i));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            out.push((false, i));
+            i += 1;
+        } else {
+            out.push((true, j));
+            j += 1;
+        }
+    }
+    while i < rn {
+        out.push((false, i));
+        i += 1;
+    }
+    while j < ln {
+        out.push((true, j));
+        j += 1;
+    }
+    out
+}
+
+fn remap_line_spans(
+    source: &TextItem,
+    src_start: usize,
+    src_end: usize,
+    dst_start: usize,
+    out: &mut Vec<TextSpan>,
+) {
+    if src_start >= src_end {
+        return;
+    }
+    for span in &source.spans {
+        let s = span.start.max(src_start);
+        let e = span.end.min(src_end);
+        if s < e {
+            let mut remapped = span.clone();
+            remapped.start = dst_start.saturating_add(s - src_start);
+            remapped.end = dst_start.saturating_add(e - src_start);
+            out.push(remapped);
+        }
+    }
+}
+
+fn merge_text_items_preserving_both(local: &TextItem, remote: &TextItem) -> Option<TextItem> {
+    let l = local.sanitized();
+    let r = remote.sanitized();
+    if l.text == r.text || l.text.contains(r.text.as_str()) {
+        return Some(l);
+    }
+    if r.text.contains(l.text.as_str()) {
+        return Some(r);
+    }
+
+    let r_lines = collect_line_slices(&r.text);
+    let l_lines = collect_line_slices(&l.text);
+    let max_prefix = r_lines.len().min(l_lines.len());
+    let mut prefix_len = 0usize;
+    while prefix_len < max_prefix && r_lines[prefix_len].0 == l_lines[prefix_len].0 {
+        prefix_len += 1;
+    }
+
+    let max_suffix = r_lines
+        .len()
+        .saturating_sub(prefix_len)
+        .min(l_lines.len().saturating_sub(prefix_len));
+    let mut suffix_len = 0usize;
+    while suffix_len < max_suffix {
+        let r_idx = r_lines.len() - 1 - suffix_len;
+        let l_idx = l_lines.len() - 1 - suffix_len;
+        if r_lines[r_idx].0 == l_lines[l_idx].0 {
+            suffix_len += 1;
+        } else {
+            break;
+        }
+    }
+
+    let r_mid = &r_lines[prefix_len..r_lines.len() - suffix_len];
+    let l_mid = &l_lines[prefix_len..l_lines.len() - suffix_len];
+    let mid_plan = build_line_lcs_merge(r_mid, l_mid);
+
+    let mut merged_text = String::with_capacity(r.text.len().saturating_add(l.text.len()) + 1);
+    let mut merged_spans = Vec::new();
+    let mut line_idx = 0usize;
+
+    let mut push_line = |primary: &TextItem,
+                         secondary: Option<&TextItem>,
+                         line_str: &str,
+                         p_start: usize,
+                         p_end: usize,
+                         s_range: Option<(usize, usize)>| {
+        if line_idx > 0 {
+            merged_text.push('\n');
+        }
+        let dst_start = merged_text.len();
+        merged_text.push_str(line_str);
+        remap_line_spans(primary, p_start, p_end, dst_start, &mut merged_spans);
+        if let (Some(sec), Some((s0, s1))) = (secondary, s_range) {
+            remap_line_spans(sec, s0, s1, dst_start, &mut merged_spans);
+        }
+        line_idx += 1;
+    };
+
+    for idx in 0..prefix_len {
+        let (line, ls, le) = l_lines[idx];
+        let (_, rs, re) = r_lines[idx];
+        push_line(&l, Some(&r), line, ls, le, Some((rs, re)));
+    }
+    for (is_local, mid_idx) in mid_plan {
+        if is_local {
+            let (line, s, e) = l_mid[mid_idx];
+            push_line(&l, None, line, s, e, None);
+        } else {
+            let (line, s, e) = r_mid[mid_idx];
+            push_line(&r, None, line, s, e, None);
+        }
+    }
+    let r_tail_start = r_lines.len() - suffix_len;
+    let l_tail_start = l_lines.len() - suffix_len;
+    for off in 0..suffix_len {
+        let (line, ls, le) = l_lines[l_tail_start + off];
+        let (_, rs, re) = r_lines[r_tail_start + off];
+        push_line(&l, Some(&r), line, ls, le, Some((rs, re)));
+    }
+
+    if merged_text.chars().count() > MAX_TEXT_CHARS {
+        return None;
+    }
+
+    let mut merged = l;
+    merged.text = merged_text;
+    merged.spans = merged_spans;
+    if merged.link_url.is_none() {
+        merged.link_url = r.link_url;
+    }
+    Some(merged.sanitized())
+}
+
+fn find_best_overlapping_remote_text(
+    local_item: &TextItem,
+    remote_added: &[Arc<TextItem>],
+    paired_remote: &[bool],
+) -> Option<usize> {
+    let lb = text_bounds(local_item);
+    let mut best: Option<(usize, f64)> = None;
+    for (idx, r_arc) in remote_added.iter().enumerate() {
+        if paired_remote[idx] {
+            continue;
+        }
+        let rb = text_bounds(r_arc);
+        if lb.overlaps(rb, SAME_ELEMENT_OVERLAP_MARGIN_PT) {
+            let dist = (local_item.x - r_arc.x).abs() + (local_item.y - r_arc.y).abs();
+            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
+                best = Some((idx, dist));
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+fn merge_text_list(
+    base_hashes: &[String],
+    local_items: &[Arc<TextItem>],
+    local_hashes: &[String],
+    remote_items: &[Arc<TextItem>],
+    remote_hashes: &[String],
+) -> Vec<Arc<TextItem>> {
+    let base_counts = multiset_counts(base_hashes);
+    let local_counts = multiset_counts(local_hashes);
+    let remote_counts = multiset_counts(remote_hashes);
+
+    let mut target_surviving: HashMap<&str, usize> = HashMap::new();
+    for (&h, &b_cnt) in &base_counts {
+        let l_cnt = local_counts.get(h).copied().unwrap_or(0);
+        let r_cnt = remote_counts.get(h).copied().unwrap_or(0);
+        let keep = b_cnt.min(l_cnt).min(r_cnt);
+        if keep > 0 {
+            target_surviving.insert(h, keep);
+        }
+    }
+
+    let mut remote_seen: HashMap<&str, usize> = HashMap::new();
+    let mut surviving_kept: HashMap<&str, usize> = HashMap::new();
+    let mut out = Vec::with_capacity(local_items.len().max(remote_items.len()));
+    let mut remote_added: Vec<Arc<TextItem>> = Vec::new();
+
+    for (item, hash) in remote_items.iter().zip(remote_hashes) {
+        let h = hash.as_str();
+        let idx_in_remote = {
+            let entry = remote_seen.entry(h).or_insert(0);
+            let cur = *entry;
+            *entry += 1;
+            cur
+        };
+        let b_cnt = base_counts.get(h).copied().unwrap_or(0);
+        let keep_target = target_surviving.get(h).copied().unwrap_or(0);
+        let kept_so_far = surviving_kept.get(h).copied().unwrap_or(0);
+        if idx_in_remote < b_cnt {
+            if kept_so_far < keep_target {
+                surviving_kept.insert(h, kept_so_far + 1);
+                out.push(Arc::clone(item));
+            }
+        } else {
+            remote_added.push(Arc::clone(item));
+        }
+    }
+
+    let mut local_seen: HashMap<&str, usize> = HashMap::new();
+    let mut local_added: Vec<Arc<TextItem>> = Vec::new();
+    for (item, hash) in local_items.iter().zip(local_hashes) {
+        let h = hash.as_str();
+        let idx_in_local = {
+            let entry = local_seen.entry(h).or_insert(0);
+            let cur = *entry;
+            *entry += 1;
+            cur
+        };
+        let b_cnt = base_counts.get(h).copied().unwrap_or(0);
+        let r_cnt = remote_counts.get(h).copied().unwrap_or(0);
+        if idx_in_local >= b_cnt.max(r_cnt) {
+            local_added.push(Arc::clone(item));
+        }
+    }
+
+    let mut paired_remote = vec![false; remote_added.len()];
+    let mut unmatched_local = Vec::new();
+    for l_arc in local_added {
+        if let Some(r_idx) =
+            find_best_overlapping_remote_text(&l_arc, &remote_added, &paired_remote)
+        {
+            paired_remote[r_idx] = true;
+            if let Some(merged) = merge_text_items_preserving_both(&l_arc, &remote_added[r_idx]) {
+                remote_added[r_idx] = Arc::new(merged);
+            } else {
+                let rb = text_bounds(&remote_added[r_idx]);
+                let mut shifted = (*l_arc).clone();
+                shifted.y = (rb.max_y + 12.0).clamp(-1e6, 1e6);
+                unmatched_local.push(Arc::new(shifted.sanitized()));
+            }
+        } else {
+            unmatched_local.push(l_arc);
+        }
+    }
+
+    out.extend(remote_added);
+    out.extend(unmatched_local);
+    out
+}
+
 fn bump_new_item_z_orders(page: &mut NotebookPage, base_count: (usize, usize, usize, usize)) {
     let mut next_z = page.max_z_order().saturating_add(1).max(1);
     for stroke_arc in page.strokes.iter_mut().skip(base_count.0) {
@@ -704,17 +1000,13 @@ fn try_merge_single_page(
         return None;
     }
 
-    let texts = merge_element_list(
+    let texts = merge_text_list(
         &base_fp.texts,
         &local_page.texts,
         &local_fp.texts,
         &remote_page.texts,
         &remote_fp.texts,
-        Some(|t: &Arc<TextItem>| text_bounds(t)),
     );
-    if texts.has_conflict {
-        return None;
-    }
 
     let shapes = merge_element_list(
         &base_fp.shapes,
@@ -746,7 +1038,7 @@ fn try_merge_single_page(
         paper_template: props_source.paper_template,
         paper_color: props_source.paper_color,
         strokes: strokes.items,
-        texts: texts.items,
+        texts,
         shapes: shapes.items,
         images: images.items,
         pdf_backdrop: props_source.pdf_backdrop,
@@ -793,6 +1085,68 @@ struct MergedPagesResult {
     used_element_merge: bool,
 }
 
+fn try_merge_single_page_without_base(
+    local_page: &NotebookPage,
+    remote_page: &NotebookPage,
+) -> Option<NotebookPage> {
+    let local_fp = compute_page_elements(local_page);
+    let remote_fp = compute_page_elements(remote_page);
+    if local_fp.page_props_hash != remote_fp.page_props_hash {
+        return None;
+    }
+    let empty_base = PageElementFingerprints {
+        page_props_hash: remote_fp.page_props_hash,
+        bookmarked: remote_page.bookmarked,
+        ..Default::default()
+    };
+    try_merge_single_page(local_page, remote_page, &empty_base)
+}
+
+fn merge_pages_without_base(
+    local: &Document,
+    remote: &Document,
+    attachments: &MergedAttachments,
+) -> Option<MergedPagesResult> {
+    let mut local_pages = local.resolved_pages();
+    let remote_pages = remote.resolved_pages();
+    for page in &mut local_pages {
+        remap_page_attachments(
+            page,
+            &attachments.local_pdf_remap,
+            &attachments.local_tpl_remap,
+        );
+    }
+    let local_hashes: Vec<String> = local_pages.iter().map(canonical_page_hash).collect();
+    let remote_hashes: Vec<String> = remote_pages.iter().map(canonical_page_hash).collect();
+    let shared_len = local_pages.len().min(remote_pages.len());
+    let mut merged_pages = Vec::with_capacity(local_pages.len().max(remote_pages.len()));
+    let mut used_element_merge = false;
+
+    for i in 0..shared_len {
+        if local_hashes[i] == remote_hashes[i] {
+            merged_pages.push(remote_pages[i].clone());
+        } else {
+            let mp = try_merge_single_page_without_base(&local_pages[i], &remote_pages[i])?;
+            merged_pages.push(mp);
+            used_element_merge = true;
+        }
+    }
+
+    append_new_tail_pages(
+        &local_pages,
+        &local_hashes,
+        &remote_pages,
+        &remote_hashes,
+        shared_len,
+        &mut merged_pages,
+    );
+
+    Some(MergedPagesResult {
+        pages: merged_pages,
+        used_element_merge,
+    })
+}
+
 fn merge_pages_three_way(
     local: &Document,
     remote: &Document,
@@ -822,20 +1176,23 @@ fn merge_pages_three_way(
         let l_changed = local_hashes[i] != *base_h;
         let r_changed = remote_hashes[i] != *base_h;
         if l_changed && r_changed && local_hashes[i] != remote_hashes[i] {
-            let merged_page = if let Some(base_fp) = effective_page_elements.get(i)
-                && let Some(mp) = try_merge_single_page(&local_pages[i], &remote_pages[i], base_fp)
-            {
-                mp
-            } else {
-                let l_fp = compute_page_elements(&local_pages[i]);
-                let r_fp = compute_page_elements(&remote_pages[i]);
-                if is_page_element_subset(&r_fp, &l_fp) {
-                    local_pages[i].clone()
-                } else if is_page_element_subset(&l_fp, &r_fp) {
-                    remote_pages[i].clone()
+            let merged_page = if let Some(base_fp) = effective_page_elements.get(i) {
+                if let Some(mp) = try_merge_single_page(&local_pages[i], &remote_pages[i], base_fp)
+                {
+                    mp
                 } else {
-                    return None;
+                    let l_fp = compute_page_elements(&local_pages[i]);
+                    let r_fp = compute_page_elements(&remote_pages[i]);
+                    if is_page_element_subset(&r_fp, &l_fp) {
+                        local_pages[i].clone()
+                    } else if is_page_element_subset(&l_fp, &r_fp) {
+                        remote_pages[i].clone()
+                    } else {
+                        return None;
+                    }
                 }
+            } else {
+                try_merge_single_page_without_base(&local_pages[i], &remote_pages[i])?
             };
             merged_pages.push(merged_page);
             used_element_merge = true;
@@ -1000,20 +1357,21 @@ pub fn merge_documents_three_way(
             (&[], &[])
         };
 
-    if effective_page_hashes.is_empty() {
-        return MergeDecision::Conflict;
-    }
-
     let Some(attachments) = merge_attachments(local, remote) else {
         return MergeDecision::Conflict;
     };
-    let Some(page_merge) = merge_pages_three_way(
-        local,
-        remote,
-        &attachments,
-        effective_page_hashes,
-        effective_page_elements,
-    ) else {
+    let page_merge_opt = if effective_page_hashes.is_empty() {
+        merge_pages_without_base(local, remote, &attachments)
+    } else {
+        merge_pages_three_way(
+            local,
+            remote,
+            &attachments,
+            effective_page_hashes,
+            effective_page_elements,
+        )
+    };
+    let Some(page_merge) = page_merge_opt else {
         return MergeDecision::Conflict;
     };
 
@@ -1201,7 +1559,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_same_text_box_or_template_change_returns_conflict() {
+    fn concurrent_same_text_box_merges_preserving_both_while_template_collision_conflicts() {
         let mut base_doc = Document::new(1200, 1600);
         base_doc.id = "nb-text-conflict".to_string();
         base_doc.pages[0]
@@ -1210,7 +1568,7 @@ mod tests {
         base_doc.load_active_from_pages();
         let base = base_from_doc(&base_doc);
 
-        // Overlapping edits to the same base text item -> Conflict.
+        // Concurrent edits to the same base text item -> preserve BOTH edits cleanly.
         let mut local = base_doc.clone();
         Arc::make_mut(&mut local.texts[0]).text = "Local edit".to_string();
         local.sync_active_to_pages();
@@ -1219,10 +1577,16 @@ mod tests {
         Arc::make_mut(&mut remote.texts[0]).text = "Remote edit".to_string();
         remote.sync_active_to_pages();
 
-        assert_eq!(
-            merge_documents_three_way(&local, &remote, &base),
-            MergeDecision::Conflict
-        );
+        match merge_documents_three_way(&local, &remote, &base) {
+            MergeDecision::Merged { doc, kind } => {
+                assert_eq!(kind, MergeKind::ElementLevel);
+                assert_eq!(doc.pages[0].texts.len(), 1);
+                let merged_txt = &doc.pages[0].texts[0].text;
+                assert!(merged_txt.contains("Remote edit"), "{merged_txt}");
+                assert!(merged_txt.contains("Local edit"), "{merged_txt}");
+            }
+            other => panic!("expected element-level text merge, got {other:?}"),
+        }
 
         // Non-overlapping independent text boxes on the same page -> merge cleanly!
         let mut local_new = base_doc.clone();
@@ -1256,6 +1620,105 @@ mod tests {
             merge_documents_three_way(&local_tpl, &remote_tpl, &base),
             MergeDecision::Conflict
         );
+    }
+
+    #[test]
+    fn multiline_superset_edit_vs_delete_and_ancestor_free_text_merges_preserve_all_content() {
+        let mut base_doc = Document::new(1200, 1600);
+        base_doc.id = "nb-text-rich".to_string();
+        base_doc.pages[0]
+            .texts
+            .push(make_text("Header\nShared line\nFooter", 80.0, 80.0));
+        base_doc.load_active_from_pages();
+        let base = base_from_doc(&base_doc);
+
+        // 1) Multi-line LCS merge: prefix & suffix shared, distinct middle lines preserved without duplication.
+        let mut local_lcs = base_doc.clone();
+        Arc::make_mut(&mut local_lcs.texts[0]).text =
+            "Header\nShared line\nFrom Desktop\nFooter".to_string();
+        local_lcs.sync_active_to_pages();
+        let mut remote_lcs = base_doc.clone();
+        Arc::make_mut(&mut remote_lcs.texts[0]).text =
+            "Header\nShared line\nFrom Phone\nFooter".to_string();
+        remote_lcs.sync_active_to_pages();
+
+        match merge_documents_three_way(&local_lcs, &remote_lcs, &base) {
+            MergeDecision::Merged { doc, kind } => {
+                assert_eq!(kind, MergeKind::ElementLevel);
+                assert_eq!(
+                    doc.pages[0].texts[0].text,
+                    "Header\nShared line\nFrom Phone\nFrom Desktop\nFooter"
+                );
+            }
+            other => panic!("expected LCS merge, got {other:?}"),
+        }
+
+        // 2) Superset typing ("Hello" -> remote "Hello A", local "Hello AB") -> keeps "Hello AB" cleanly.
+        let mut local_sup = base_doc.clone();
+        Arc::make_mut(&mut local_sup.texts[0]).text = "Hello AB".to_string();
+        local_sup.sync_active_to_pages();
+        let mut remote_sup = base_doc.clone();
+        Arc::make_mut(&mut remote_sup.texts[0]).text = "Hello A".to_string();
+        remote_sup.sync_active_to_pages();
+
+        match merge_documents_three_way(&local_sup, &remote_sup, &base) {
+            MergeDecision::Merged { doc, .. } => {
+                assert_eq!(doc.pages[0].texts[0].text, "Hello AB");
+            }
+            other => panic!("expected superset merge, got {other:?}"),
+        }
+
+        // 3) Edit-vs-delete: local edited base text while remote deleted it -> edited text survives.
+        let mut remote_del = base_doc.clone();
+        remote_del.texts.clear();
+        remote_del.sync_active_to_pages();
+
+        match merge_documents_three_way(&local_sup, &remote_del, &base) {
+            MergeDecision::Merged { doc, .. } => {
+                assert_eq!(doc.pages[0].texts.len(), 1);
+                assert_eq!(doc.pages[0].texts[0].text, "Hello AB");
+            }
+            other => panic!("expected edited text to survive delete, got {other:?}"),
+        }
+
+        // 4) Ancestor-free fallback (`DocumentMergeBase::default()`) with concurrent strokes + overlapping texts.
+        let mut local_no_base = Document::new(1200, 1600);
+        local_no_base.id = "nb-no-base".to_string();
+        let ls = local_no_base.alloc_stroke_id();
+        local_no_base
+            .strokes
+            .push(make_stroke(ls.0, 10.0, 10.0, 40.0, 40.0));
+        local_no_base
+            .strokes
+            .push(make_stroke(99, 20.0, 20.0, 50.0, 50.0));
+        local_no_base
+            .texts
+            .push(make_text("Common\nLocal note", 100.0, 100.0));
+        local_no_base.sync_active_to_pages();
+
+        let mut remote_no_base = Document::new(1200, 1600);
+        remote_no_base.id = "nb-no-base".to_string();
+        let rs = remote_no_base.alloc_stroke_id();
+        remote_no_base
+            .strokes
+            .push(make_stroke(rs.0, 200.0, 200.0, 260.0, 260.0));
+        remote_no_base
+            .texts
+            .push(make_text("Common\nPhone note", 100.0, 100.0));
+        remote_no_base.sync_active_to_pages();
+
+        match merge_documents_three_way(
+            &local_no_base,
+            &remote_no_base,
+            &DocumentMergeBase::default(),
+        ) {
+            MergeDecision::Merged { doc, .. } => {
+                assert_eq!(doc.pages[0].strokes.len(), 3);
+                assert_eq!(doc.pages[0].texts.len(), 1);
+                assert_eq!(doc.pages[0].texts[0].text, "Common\nPhone note\nLocal note");
+            }
+            other => panic!("expected ancestor-free additive merge, got {other:?}"),
+        }
     }
 
     #[test]

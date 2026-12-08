@@ -2626,7 +2626,7 @@ impl Session {
                 let content_changed = canonical_document_hash(&doc) != prev_hash;
                 self.install_remote_doc_at_slot(idx, doc, content_changed);
                 self.sync.slot_dirty_hash[idx] = true;
-                self.sync.last_dirty_at_ms = Some(now_unix_ms());
+                self.note_dirty_clock_at(now_unix_ms());
                 let tws = self
                     .sync
                     .web_tracker

@@ -1,18 +1,31 @@
+use std::time::Duration;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use papercraft_sync_protocol::{
     LocalDiscoveryReport, LocalDiscoverySummary, PROTOCOL_VERSION, PruneToLocalRequest,
     PruneToLocalResponse, ServerInfoResponse, SyncPullResponse, SyncPushRequest, SyncPushResponse,
+    SyncWaitResponse,
 };
 use serde::Deserialize;
 
-use crate::app::{ApiError, AppState};
+use crate::app::{ApiError, AppState, UserSyncWatermark};
 use crate::auth::AuthenticatedUser;
 
 #[derive(Default, Deserialize)]
 pub struct PullQuery {
     #[serde(default)]
     pub since: u64,
+}
+
+#[derive(Default, Deserialize)]
+pub struct WaitQuery {
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub prefs_version: u64,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 pub async fn health(State(state): State<AppState>) -> Json<ServerInfoResponse> {
@@ -51,6 +64,69 @@ pub async fn sync_pull(
     Ok(Json(payload))
 }
 
+pub async fn sync_wait(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Query(query): Query<WaitQuery>,
+) -> Result<Json<SyncWaitResponse>, ApiError> {
+    let user_id = user.profile.user_id;
+    // Subscribe BEFORE querying the DB watermark so concurrent commits cannot slip between check and wait.
+    let mut rx = state.sync_notifier.subscribe(&user_id);
+
+    let db = state.db.clone();
+    let uid_for_db = user_id.clone();
+    let (db_cursor, db_prefs_ver) =
+        tokio::task::spawn_blocking(move || db.sync_watermark(&uid_for_db))
+            .await
+            .map_err(|e| ApiError::internal(format!("sync wait task failed: {e}")))?
+            .map_err(ApiError::from)?;
+
+    if db_cursor > query.since || db_prefs_ver > query.prefs_version {
+        return Ok(Json(SyncWaitResponse {
+            changed: true,
+            server_cursor: db_cursor,
+            prefs_version: db_prefs_ver,
+        }));
+    }
+
+    let mut latest = *rx.borrow_and_update();
+    latest.cursor = latest.cursor.max(db_cursor);
+    latest.prefs_version = latest.prefs_version.max(db_prefs_ver);
+    if latest.cursor > query.since || latest.prefs_version > query.prefs_version {
+        return Ok(Json(SyncWaitResponse {
+            changed: true,
+            server_cursor: latest.cursor,
+            prefs_version: latest.prefs_version,
+        }));
+    }
+
+    let timeout_ms = query.timeout_ms.unwrap_or(20_000).clamp(1_000, 25_000);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        match tokio::time::timeout_at(deadline, rx.changed()).await {
+            Ok(Ok(())) => {
+                let cur = *rx.borrow_and_update();
+                latest.cursor = latest.cursor.max(cur.cursor);
+                latest.prefs_version = latest.prefs_version.max(cur.prefs_version);
+                if latest.cursor > query.since || latest.prefs_version > query.prefs_version {
+                    return Ok(Json(SyncWaitResponse {
+                        changed: true,
+                        server_cursor: latest.cursor,
+                        prefs_version: latest.prefs_version,
+                    }));
+                }
+            }
+            Ok(Err(_)) | Err(_) => {
+                return Ok(Json(SyncWaitResponse {
+                    changed: false,
+                    server_cursor: latest.cursor,
+                    prefs_version: latest.prefs_version,
+                }));
+            }
+        }
+    }
+}
+
 pub async fn sync_push(
     State(state): State<AppState>,
     user: AuthenticatedUser,
@@ -58,11 +134,20 @@ pub async fn sync_push(
 ) -> Result<Json<SyncPushResponse>, ApiError> {
     let db = state.db.clone();
     let user_id = user.profile.user_id;
+    let notify_uid = user_id.clone();
     let max_bytes = state.config.max_notebook_bytes;
     let res = tokio::task::spawn_blocking(move || db.push_changes(&user_id, req, max_bytes))
         .await
         .map_err(|e| ApiError::internal(format!("sync push task failed: {e}")))?
         .map_err(ApiError::from)?;
+
+    state.sync_notifier.notify(
+        &notify_uid,
+        UserSyncWatermark {
+            cursor: res.server_cursor,
+            prefs_version: res.prefs_version,
+        },
+    );
 
     log::debug!(
         "User `{}` pushed updates: accepted={}, conflicts={}, cursor={}",
@@ -81,9 +166,17 @@ pub async fn sync_prune_to_local(
 ) -> Result<Json<PruneToLocalResponse>, ApiError> {
     let db = state.db.clone();
     let user_id = user.profile.user_id;
+    let notify_uid = user_id.clone();
     let res = tokio::task::spawn_blocking(move || db.prune_to_local(&user_id, req))
         .await
         .map_err(|e| ApiError::internal(format!("sync prune task failed: {e}")))?
         .map_err(ApiError::from)?;
+    state.sync_notifier.notify(
+        &notify_uid,
+        UserSyncWatermark {
+            cursor: res.server_cursor,
+            prefs_version: 0,
+        },
+    );
     Ok(Json(res))
 }

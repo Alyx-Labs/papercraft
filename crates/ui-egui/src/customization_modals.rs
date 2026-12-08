@@ -1798,6 +1798,7 @@ pub(crate) fn render_transfer_pages_body(
                 let title_resp = ui.add_sized(
                     [ui.available_width(), 28.0],
                     egui::TextEdit::singleline(&mut app.view.transfer_new_title)
+                        .id(egui::Id::unique("papercraft_transfer_new_title_input"))
                         .margin(egui::Margin::symmetric(8, 2))
                         .align(egui::Align2::LEFT_CENTER)
                         .hint_text("Enter new notebook name..."),
@@ -2295,6 +2296,7 @@ fn draw_custom_cover_hex_and_swatches(
             let hex_resp = ui.add_sized(
                 [78.0, 26.0],
                 egui::TextEdit::singleline(&mut draft.hex_draft)
+                    .id(egui::Id::unique("papercraft_cover_hex_input"))
                     .desired_width(74.0)
                     .char_limit(7)
                     .font(egui::TextStyle::Monospace)

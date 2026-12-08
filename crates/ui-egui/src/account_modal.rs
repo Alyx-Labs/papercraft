@@ -966,11 +966,8 @@ pub(crate) fn render_add_account_body(
                         t,
                     );
                     if std::mem::take(&mut app.view.account.select_local_focus_pending) {
-                        ui.memory_mut(|m| {
-                            m.request_focus(
-                                ui.make_persistent_id("add_account_local_nickname_input"),
-                            )
-                        });
+                        let focus_id = account_input_id(ui, "add_account_local_nickname_input");
+                        ui.memory_mut(|m| m.request_focus(focus_id));
                     }
                     if resp.changed {
                         app.view.account.select_local_error = None;
@@ -1128,9 +1125,8 @@ pub(crate) fn render_first_access_body(
             t,
         );
         if std::mem::take(&mut app.view.account.select_local_focus_pending) {
-            ui.memory_mut(|m| {
-                m.request_focus(ui.make_persistent_id("first_access_nickname_input"))
-            });
+            let focus_id = account_input_id(ui, "first_access_nickname_input");
+            ui.memory_mut(|m| m.request_focus(focus_id));
         }
         if resp.changed {
             app.view.account.select_local_error = None;
@@ -1598,9 +1594,8 @@ fn render_selector_create_local_inline(
             t,
         );
         if std::mem::take(&mut app.view.account.select_local_focus_pending) {
-            ui.memory_mut(|m| {
-                m.request_focus(ui.make_persistent_id("select_local_new_nickname_input"));
-            });
+            let focus_id = account_input_id(ui, "select_local_new_nickname_input");
+            ui.memory_mut(|m| m.request_focus(focus_id));
         }
         if resp.changed {
             app.view.account.select_local_error = None;
@@ -1633,9 +1628,8 @@ fn render_selector_create_local_inline(
                 t,
             );
             if std::mem::take(&mut app.view.account.select_local_focus_pending) {
-                ui.memory_mut(|m| {
-                    m.request_focus(ui.make_persistent_id("select_local_new_nickname_input"));
-                });
+                let focus_id = account_input_id(ui, "select_local_new_nickname_input");
+                ui.memory_mut(|m| m.request_focus(focus_id));
             }
             if resp.changed {
                 app.view.account.select_local_error = None;
@@ -1935,7 +1929,7 @@ fn render_quick_login_drawer(
     let busy = app.view.account.auth_busy;
     let mut submit_quick = false;
     let pw_id_salt = format!("{pw_prefix}_{}", entry.user_id);
-    let pw_edit_id = ui.make_persistent_id(&pw_id_salt);
+    let pw_edit_id = account_input_id(ui, &pw_id_salt);
     if ui.is_enabled()
         && quick_open
         && std::mem::take(&mut app.view.account.quick_login_focus_pending)
@@ -2203,9 +2197,8 @@ pub(crate) fn render_convert_local_account_body(
                 t,
             );
             if app.view.account.convert_focus_pending {
-                ui.memory_mut(|m| {
-                    m.request_focus(ui.make_persistent_id("convert_local_email_input"))
-                });
+                let focus_id = account_input_id(ui, "convert_local_email_input");
+                ui.memory_mut(|m| m.request_focus(focus_id));
                 app.view.account.convert_focus_pending = false;
             }
             if email_resp.changed {
@@ -3910,6 +3903,7 @@ pub(crate) fn render_local_profile_identity_card(
             crate::motion::clear_reject_shake(ui.ctx(), save_nick_id);
             app.view.account.local_profile_rename_draft = active.nickname.clone();
             app.view.account.error_message = None;
+            crate::mark_text_edit_programmatically_mutated(ui.ctx());
         }
         let save_clicked = crate::modal::primary_action_button_rejectable(
             ui,
@@ -4056,6 +4050,7 @@ pub(crate) fn render_profile_identity_card(app: &mut PaperCraftApp, ui: &mut egu
         if secondary_action_button(ui, "Reset", dirty && !busy, t).clicked() {
             app.view.account.sync_identity_from_session(Some(&sess));
             app.view.account.error_message = None;
+            crate::mark_text_edit_programmatically_mutated(ui.ctx());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let save_lbl = if busy { "Saving..." } else { "Save Profile" };
@@ -5378,9 +5373,11 @@ fn render_local_profile_delete_confirmation(
                 .wrap(),
             );
             ui.add_space(6.0);
+            let confirm_id_salt =
+                format!("acct_delete_profile_confirm_input_{}", profile.local_profile_id);
             let manual = draw_manual_agree_confirmation_input(
                 ui,
-                "acct_delete_profile_confirm_input",
+                &confirm_id_salt,
                 &expected,
                 &mut app.view.account.delete_profile_confirm_input,
                 &mut app.view.account.delete_profile_paste_blocked,
@@ -5441,11 +5438,12 @@ fn render_local_profile_rename_row(
             app.view.account.error_message = None;
         }
     };
+    let rename_id_salt = format!("acct_rename_profile_input_{profile_id}");
     if avail_w < 245.0 {
         let resp = draw_text_input(
             ui,
             InputFieldSpec {
-                id_salt: "acct_rename_profile_input",
+                id_salt: &rename_id_salt,
                 width: avail_w,
                 hint: "Profile nickname",
                 border_color: None,
@@ -5470,7 +5468,7 @@ fn render_local_profile_rename_row(
             let resp = draw_text_input(
                 ui,
                 InputFieldSpec {
-                    id_salt: "acct_rename_profile_input",
+                    id_salt: &rename_id_salt,
                     width: input_w,
                     hint: "Profile nickname",
                     border_color: None,
@@ -6544,6 +6542,10 @@ struct InputBoxOutcome {
     enter_pressed: bool,
 }
 
+fn account_input_id(ui: &egui::Ui, id_salt: &str) -> egui::Id {
+    egui::Id::unique(("papercraft_account_input", ui.layer_id().id, id_salt))
+}
+
 fn draw_input_shell(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -6554,7 +6556,7 @@ fn draw_input_shell(
     let input_width = width.max(0.0).min(ui.available_width().max(0.0));
     let (box_rect, _) =
         ui.allocate_exact_size(Vec2::new(input_width, INPUT_HEIGHT), Sense::hover());
-    let edit_id = ui.make_persistent_id(id_salt);
+    let edit_id = account_input_id(ui, id_salt);
     let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
     let is_hovered = !has_focus && ui.is_enabled() && ui.rect_contains_pointer(box_rect);
     let focus_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("focus_t"), has_focus);

@@ -42,7 +42,7 @@ egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
 tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 redb = "4.6"
 argon2 = "0.6"
 sha2 = "0.11"

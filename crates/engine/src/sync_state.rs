@@ -131,6 +131,7 @@ pub(crate) struct SessionSyncState {
     pub(crate) connection: SyncConnectionState,
     pub(crate) last_error: Option<String>,
     pub(crate) last_conflict_notice: Option<String>,
+    pub(crate) first_dirty_at_ms: Option<i64>,
     pub(crate) last_dirty_at_ms: Option<i64>,
     pub(crate) sync_in_flight: bool,
     pub(crate) network_probed_offline: bool,
@@ -159,6 +160,7 @@ impl Default for SessionSyncState {
             connection: SyncConnectionState::SignedOut,
             last_error: None,
             last_conflict_notice: None,
+            first_dirty_at_ms: None,
             last_dirty_at_ms: None,
             sync_in_flight: false,
             network_probed_offline: false,
@@ -926,8 +928,20 @@ impl Session {
 
     pub(crate) fn touch_cloud_dirty_clock_if_needed(&mut self) {
         if self.is_viewing_cloud() {
-            self.sync.last_dirty_at_ms.get_or_insert_with(now_unix_ms);
+            let now = now_unix_ms();
+            self.sync.first_dirty_at_ms.get_or_insert(now);
+            self.sync.last_dirty_at_ms.get_or_insert(now);
         }
+    }
+
+    pub(crate) fn note_dirty_clock_at(&mut self, now_ms: i64) {
+        self.sync.first_dirty_at_ms.get_or_insert(now_ms);
+        self.sync.last_dirty_at_ms = Some(now_ms);
+    }
+
+    pub(crate) fn clear_dirty_clocks(&mut self) {
+        self.sync.first_dirty_at_ms = None;
+        self.sync.last_dirty_at_ms = None;
     }
 
     /// Returns ONLY aggregate counts of saved local accounts and their notebooks (no PII).
@@ -1086,6 +1100,21 @@ impl Session {
 
     pub fn last_dirty_at_ms(&self) -> Option<i64> {
         self.sync.last_dirty_at_ms
+    }
+
+    #[must_use]
+    pub fn first_dirty_at_ms(&self) -> Option<i64> {
+        self.sync.first_dirty_at_ms
+    }
+
+    #[must_use]
+    pub fn last_server_cursor(&self) -> u64 {
+        self.sync.manifest.last_server_cursor
+    }
+
+    #[must_use]
+    pub fn synced_prefs_version(&self) -> u64 {
+        self.sync.manifest.prefs_version
     }
 
     /// Estimates pending binary payload bytes (embedded PDFs, image templates, and pasted images)
@@ -1398,7 +1427,7 @@ impl Session {
         self.sync.network_probed_offline = false;
         self.sync.session_expired = false;
         self.sync.in_flight_slot_gens.clear();
-        self.sync.last_dirty_at_ms = None;
+        self.clear_dirty_clocks();
         self.sync.global.active_workspace = ActiveWorkspaceTarget::Local;
 
         if let Some(prof) = self
@@ -1642,7 +1671,7 @@ impl Session {
         self.sync.in_flight_slot_gens.clear();
         self.sync.last_error = None;
         self.sync.last_conflict_notice = None;
-        self.sync.last_dirty_at_ms = None;
+        self.clear_dirty_clocks();
         self.sync.prefs_dirty_pending = false;
         self.sync.connection = SyncConnectionState::SignedOut;
         self.sync.global.active_workspace = ActiveWorkspaceTarget::Local;
@@ -2134,6 +2163,10 @@ impl Session {
                 continue;
             }
             let id = self.sync.slot_ids[idx].clone();
+            let edit_gen = self.sync.slot_edit_gen[idx];
+            if !id.is_empty() {
+                self.sync.in_flight_slot_gens.insert(id.clone(), edit_gen);
+            }
             let slot_dirty = self.sync.slot_dirty_hash[idx];
             let needs_check = slot_dirty
                 || self
@@ -2154,8 +2187,6 @@ impl Session {
             if let Some(meta) = self.sync.manifest.meta(&id)
                 && (meta.cloud_dirty || meta.server_version == 0)
             {
-                let edit_gen = self.sync.slot_edit_gen[idx];
-                self.sync.in_flight_slot_gens.insert(id.clone(), edit_gen);
                 let merge_base = DocumentMergeBase {
                     page_hashes: meta.last_synced_page_hashes.clone(),
                     page_elements: meta.last_synced_page_element_hashes.clone(),
@@ -2302,6 +2333,7 @@ impl Session {
                 updated_any_doc = true;
             }
         }
+        self.sync.in_flight_slot_gens.clear();
         if self.apply_remote_folders(&outcome.downloaded_folders) {
             updated_any_doc = true;
         }
@@ -2356,9 +2388,11 @@ impl Session {
         self.sync.connection = SyncConnectionState::Synced;
         self.sync.last_error = None;
         if self.compute_pending_changes_fast() == 0 {
-            self.sync.last_dirty_at_ms = None;
+            self.clear_dirty_clocks();
         } else {
-            self.sync.last_dirty_at_ms.get_or_insert_with(now_unix_ms);
+            let now = now_unix_ms();
+            self.sync.first_dirty_at_ms.get_or_insert(now);
+            self.sync.last_dirty_at_ms.get_or_insert(now);
         }
 
         self.flush_active_workspace_to_storage();
@@ -2378,7 +2412,7 @@ impl Session {
             self.sync.slot_edit_gen[index] = self.sync.slot_edit_gen[index].wrapping_add(1);
             self.sync.slot_placeholder_blank[index] = false;
             // Adaptive trailing debounce: defer push while strokes/edits continue interactively.
-            self.sync.last_dirty_at_ms = Some(now_unix_ms());
+            self.note_dirty_clock_at(now_unix_ms());
         }
     }
 
@@ -2390,7 +2424,7 @@ impl Session {
         let hash = canonical_prefs_hash(&self.prefs);
         self.sync.manifest.mark_prefs_dirty(&hash);
         self.sync_reconcile_folders();
-        self.sync.last_dirty_at_ms = Some(now_unix_ms());
+        self.note_dirty_clock_at(now_unix_ms());
         self.sync_persist_manifest();
     }
 
@@ -2404,7 +2438,7 @@ impl Session {
             if !id.is_empty() {
                 self.sync.in_flight_slot_gens.remove(&id);
                 self.sync.manifest.record_local_delete(&id, now_unix_ms());
-                self.sync.last_dirty_at_ms = Some(now_unix_ms());
+                self.note_dirty_clock_at(now_unix_ms());
             }
         }
         if index < self.sync.slot_dirty_hash.len() {
@@ -2458,7 +2492,7 @@ impl Session {
                 meta.last_synced_hash.clear();
             }
         }
-        self.sync.last_dirty_at_ms = Some(now_unix_ms());
+        self.note_dirty_clock_at(now_unix_ms());
         self.sync_persist_manifest();
     }
 
@@ -2547,7 +2581,7 @@ impl Session {
                 if self.sync.manifest.meta(&id).is_none() {
                     self.sync.slot_edit_gen[idx] = self.sync.slot_edit_gen[idx].wrapping_add(1);
                     self.sync.manifest.mark_notebook_dirty(&id, "");
-                    self.sync.last_dirty_at_ms = Some(now_unix_ms());
+                    self.note_dirty_clock_at(now_unix_ms());
                     changed = true;
                 }
                 if let Some(name) = file_name.as_deref() {
@@ -2593,7 +2627,7 @@ impl Session {
         self.sync.in_flight_slot_gens.clear();
         self.sync.slot_placeholder_blank = vec![is_placeholder && count == 1; count];
         self.sync.prefs_dirty_pending = false;
-        self.sync.last_dirty_at_ms = None;
+        self.clear_dirty_clocks();
 
         if !is_placeholder {
             self.sync_reconcile_slots();
@@ -2620,7 +2654,7 @@ impl Session {
             }
         }
         if self.sync.manifest.pending_changes_count() > 0 {
-            self.sync.last_dirty_at_ms = Some(now_unix_ms());
+            self.note_dirty_clock_at(now_unix_ms());
         }
         self.sync_persist_manifest();
     }
@@ -3031,7 +3065,7 @@ impl Session {
             self.sync.slot_dirty_hash[idx] = true;
             self.sync.slot_edit_gen[idx] = self.sync.slot_edit_gen[idx].wrapping_add(1);
             self.sync.manifest.mark_notebook_dirty(&next_id, "");
-            self.sync.last_dirty_at_ms = Some(now);
+            self.note_dirty_clock_at(now);
             if idx == self.active_notebook {
                 self.doc = Arc::clone(&self.notebooks[idx]);
             }
@@ -3115,7 +3149,7 @@ impl Session {
             .manifest
             .set_notebook_synced_page_elements(&update.notebook_id, remote_page_elements);
         if local_ahead_of_remote {
-            self.sync.last_dirty_at_ms = Some(now_unix_ms());
+            self.note_dirty_clock_at(now_unix_ms());
         }
         timestamp_changed
     }
@@ -3144,8 +3178,22 @@ impl Session {
         let remote_page_elements = compute_document_page_elements(&doc);
 
         if let Some(idx) = self.find_slot_by_id(&update.notebook_id) {
+            if let Some(m) = self.sync.manifest.meta(&update.notebook_id)
+                && m.server_version > 0
+                && update.version < m.server_version
+            {
+                return false;
+            }
             let cur_hash = canonical_document_hash(&self.notebooks[idx]);
+            let in_flight_gen_changed = self
+                .sync
+                .in_flight_slot_gens
+                .get(&update.notebook_id)
+                .is_some_and(|&expected| {
+                    self.sync.slot_edit_gen.get(idx).copied() != Some(expected)
+                });
             let local_changed = self.sync.slot_dirty_hash[idx]
+                || in_flight_gen_changed
                 || self
                     .sync
                     .manifest
@@ -3170,7 +3218,7 @@ impl Session {
                         .manifest
                         .mark_notebook_dirty(&update.notebook_id, "");
                     self.sync.slot_dirty_hash[idx] = true;
-                    self.sync.last_dirty_at_ms = Some(now_unix_ms());
+                    self.note_dirty_clock_at(now_unix_ms());
                     return false;
                 }
                 let base = self
@@ -3241,7 +3289,7 @@ impl Session {
                             remote_page_elements,
                         );
                         if dirty {
-                            self.sync.last_dirty_at_ms = Some(now_unix_ms());
+                            self.note_dirty_clock_at(now_unix_ms());
                         }
                         if matches!(kind, MergeKind::PageLevel | MergeKind::ElementLevel) {
                             self.sync.last_conflict_notice =
@@ -3416,7 +3464,7 @@ impl Session {
         self.sync.slot_edit_gen.push(1);
         self.sync.slot_placeholder_blank.push(false);
         self.sync.manifest.mark_notebook_dirty(&copy_id, "");
-        self.sync.last_dirty_at_ms = Some(now);
+        self.note_dirty_clock_at(now);
         copy_title
     }
 
@@ -3976,6 +4024,7 @@ fn restore_web_bundle(bundle: &CachedLibraryBundle) -> Session {
     session.sync.slot_dirty_hash = bundle.slot_dirty_hash.clone();
     session.sync.slot_placeholder_blank = bundle.slot_placeholder_blank.clone();
     session.sync.prefs_dirty_pending = bundle.prefs_dirty_pending;
+    session.sync.first_dirty_at_ms = bundle.last_dirty_at_ms;
     session.sync.last_dirty_at_ms = bundle.last_dirty_at_ms;
     session.ensure_sync_vec_lens(count);
     session
@@ -6662,5 +6711,144 @@ mod tests {
             last_before_title
         );
         assert_eq!(session.notebooks[MAX_NOTEBOOKS].title, copy_title);
+    }
+
+    #[test]
+    fn stale_remote_version_is_ignored_and_in_flight_edit_merges_non_destructively() {
+        let acct = fake_account("u-guard", "guard@example.com", "guard");
+        let mut base = Document::new(1200, 1600);
+        base.id = "nb-guard".to_string();
+        base.title = "Guarded".to_string();
+        base.texts.push(Arc::new(papercraft_doc::TextItem {
+            text: "Base line".to_string(),
+            x: 80.0,
+            y: 80.0,
+            ..papercraft_doc::TextItem::default()
+        }));
+        base.sync_active_to_pages();
+
+        let mut session = Session::open_web_cache(None);
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "Guard" }),
+            )
+            .unwrap();
+        let initial_pull = SyncPullResponse {
+            server_cursor: 5,
+            user: acct.user.clone(),
+            notebooks: vec![RemoteNotebookRecord {
+                notebook_id: base.id.clone(),
+                version: 5,
+                cursor: 5,
+                deleted: false,
+                updated_at_ms: 5000,
+                deleted_at_ms: None,
+                title: base.title.clone(),
+                content_hash: canonical_document_hash(&base),
+                body_hash: canonical_document_body_hash(&base),
+                meta_hash: canonical_document_meta_hash(&base),
+                meta_updated_at_ms: 5000,
+                document: Some(base.clone()),
+            }],
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        session.enter_online_server_session(acct.clone(), initial_pull);
+        assert_eq!(session.notebooks[0].texts[0].text, "Base line");
+
+        // 1) Stale server record (version 4 < local server_version 5) must NEVER overwrite.
+        let mut stale_doc = base.clone();
+        Arc::make_mut(&mut stale_doc.texts[0]).text = "Old stale text".to_string();
+        stale_doc.sync_active_to_pages();
+        session
+            .apply_sync_outcome(SyncCycleOutcome {
+                new_cursor: 5,
+                refreshed_session: None,
+                server_user: acct.user.clone(),
+                accepted_uploads: Vec::new(),
+                accepted_page_hashes: Default::default(),
+                accepted_page_elements: Default::default(),
+                rebased_docs: Default::default(),
+                rebased_ancestors: Default::default(),
+                accepted_folders: Vec::new(),
+                cleared_tombstones: Vec::new(),
+                downloaded_updates: vec![RemoteNotebookUpdate {
+                    notebook_id: base.id.clone(),
+                    version: 4,
+                    cursor: 4,
+                    deleted: false,
+                    updated_at_ms: 4000,
+                    deleted_at_ms: None,
+                    content_hash: canonical_document_hash(&stale_doc),
+                    body_hash: canonical_document_body_hash(&stale_doc),
+                    meta_hash: canonical_document_meta_hash(&stale_doc),
+                    meta_updated_at_ms: 4000,
+                    document: Some(stale_doc),
+                    page_hashes: Vec::new(),
+                }],
+                conflict_updates: Vec::new(),
+                downloaded_folders: Vec::new(),
+                updated_prefs: None,
+                ack_prefs: None,
+                pushed_count: 0,
+                pulled_count: 1,
+                synced_at_ms: 5100,
+            })
+            .unwrap();
+        assert_eq!(session.notebooks[0].texts[0].text, "Base line");
+
+        // 2) Start an idle sync (`prepare_sync_batch` while notebook is clean), then edit locally
+        // while a concurrent remote edit (version 6) arrives. Both edits must survive!
+        let _batch = session.prepare_sync_batch().unwrap();
+        session
+            .execute(
+                "text.update",
+                &json!({ "index": 0, "text": "Base line\nTyped on PC" }),
+            )
+            .unwrap();
+
+        let mut remote_v6 = base.clone();
+        Arc::make_mut(&mut remote_v6.texts[0]).text = "Base line\nTyped on Phone".to_string();
+        remote_v6.sync_active_to_pages();
+        session
+            .apply_sync_outcome(SyncCycleOutcome {
+                new_cursor: 6,
+                refreshed_session: None,
+                server_user: acct.user,
+                accepted_uploads: Vec::new(),
+                accepted_page_hashes: Default::default(),
+                accepted_page_elements: Default::default(),
+                rebased_docs: Default::default(),
+                rebased_ancestors: Default::default(),
+                accepted_folders: Vec::new(),
+                cleared_tombstones: Vec::new(),
+                downloaded_updates: vec![RemoteNotebookUpdate {
+                    notebook_id: base.id,
+                    version: 6,
+                    cursor: 6,
+                    deleted: false,
+                    updated_at_ms: 6000,
+                    deleted_at_ms: None,
+                    content_hash: canonical_document_hash(&remote_v6),
+                    body_hash: canonical_document_body_hash(&remote_v6),
+                    meta_hash: canonical_document_meta_hash(&remote_v6),
+                    meta_updated_at_ms: 6000,
+                    document: Some(remote_v6),
+                    page_hashes: Vec::new(),
+                }],
+                conflict_updates: Vec::new(),
+                downloaded_folders: Vec::new(),
+                updated_prefs: None,
+                ack_prefs: None,
+                pushed_count: 0,
+                pulled_count: 1,
+                synced_at_ms: 6100,
+            })
+            .unwrap();
+        let merged = &session.notebooks[0].texts[0].text;
+        assert!(merged.contains("Typed on Phone"), "{merged}");
+        assert!(merged.contains("Typed on PC"), "{merged}");
+        assert_eq!(session.notebooks.len(), 1);
     }
 }

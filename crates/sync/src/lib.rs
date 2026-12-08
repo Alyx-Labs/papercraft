@@ -17,7 +17,9 @@ pub mod store;
 pub mod types;
 
 pub use client::SyncHttpClient;
-pub use engine::{SyncCycleDriver, outcome_from_full_pull, run_sync_cycle};
+pub use engine::{
+    SyncCycleDriver, outcome_from_full_pull, run_sync_cycle, run_sync_cycle_with_recovery,
+};
 pub use merge::{
     DocumentMergeBase, MergeDecision, MergeKind, PageElementFingerprints,
     compute_document_page_elements, compute_page_elements, merge_documents_three_way,
