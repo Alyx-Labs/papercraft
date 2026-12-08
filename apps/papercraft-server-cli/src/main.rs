@@ -2533,4 +2533,149 @@ mod tests {
             "long-poll should wake immediately instead of sleeping for timeout: {elapsed:?}"
         );
     }
+
+    #[test]
+    fn http_e2e_per_device_theme_and_toolbar_sync_switches() {
+        use papercraft_doc::{ToolbarPosition, UiTheme};
+        use papercraft_engine::Session;
+        use papercraft_sync::{SyncHttpClient, run_sync_cycle};
+        use papercraft_sync_protocol::RegisterRequest;
+        use serde_json::json;
+
+        let srv_dir = temp_dir("pref_sync_srv");
+        let pc1_dir = temp_dir("pref_sync_pc1");
+        let phone_dir = temp_dir("pref_sync_phone");
+        let laptop_dir = temp_dir("pref_sync_laptop");
+        let srv = spawn_server_on(&srv_dir.0);
+        let client = SyncHttpClient::new();
+
+        let mut pc1 = Session::open_desktop_library(pc1_dir.0.clone());
+        pc1.execute("profile.completeFirstAccess", &json!({ "nickname": "PC1" }))
+            .unwrap();
+        let prof1 = pc1.active_local_profile().unwrap().local_profile_id.clone();
+        pc1.execute(
+            "theme.set",
+            &json!({ "theme": "Light", "toolbar_position": "Bottom" }),
+        )
+        .unwrap();
+
+        let (_, conv_batch) = pc1.prepare_local_account_conversion_batch(&prof1).unwrap();
+        let mut auth1 = client
+            .register(
+                &srv.base_url,
+                &RegisterRequest {
+                    email: Some("prefs@example.com".to_string()),
+                    username: String::new(),
+                    password: "secret-prefs-pass".to_string(),
+                    display_name: Some("Alex".to_string()),
+                    device_name: Some("PC1".to_string()),
+                },
+                "PC1",
+            )
+            .unwrap();
+        let _ = run_sync_cycle(&client, &mut auth1, &conv_batch).unwrap();
+        let (pull1, _) = client.pull_with_refresh(&mut auth1, 0).unwrap();
+        pc1.complete_local_account_conversion(&prof1, auth1, pull1);
+
+        // Switches start OFF on PC1, so converting did not leak Light/Bottom onto the server.
+        let mut phone = Session::open_desktop_library(phone_dir.0.clone());
+        let mut auth_phone = client
+            .login(
+                &srv.base_url,
+                &papercraft_sync_protocol::LoginRequest {
+                    email: Some("prefs@example.com".to_string()),
+                    username: String::new(),
+                    password: "secret-prefs-pass".to_string(),
+                    device_name: Some("Phone".to_string()),
+                },
+                "Phone",
+            )
+            .unwrap();
+        let (pull_phone, _) = client.pull_with_refresh(&mut auth_phone, 0).unwrap();
+        phone.enter_online_server_session(auth_phone, pull_phone);
+        phone
+            .execute(
+                "theme.set",
+                &json!({ "theme": "Dark", "toolbar_position": "Left" }),
+            )
+            .unwrap();
+
+        // PC1 enables both switches -> pushes Light + Bottom to the server.
+        pc1.execute(
+            "sync.setPreferenceSync",
+            &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+        )
+        .unwrap();
+        let batch_pc1 = pc1.prepare_sync_batch().unwrap();
+        let mut auth_pc1 = pc1.active_account_session().unwrap().clone();
+        let out_pc1 = run_sync_cycle(&client, &mut auth_pc1, &batch_pc1).unwrap();
+        pc1.apply_sync_outcome(out_pc1).unwrap();
+
+        // Phone (both switches OFF) syncs an unrelated setting -> keeps Dark + Left and does NOT clobber Light + Bottom on server.
+        phone
+            .execute("canvas.setSnapSettings", &json!({ "snap_to_grid": false }))
+            .unwrap();
+        let batch_phone = phone.prepare_sync_batch().unwrap();
+        let mut auth_phone2 = phone.active_account_session().unwrap().clone();
+        let out_phone = run_sync_cycle(&client, &mut auth_phone2, &batch_phone).unwrap();
+        phone.apply_sync_outcome(out_phone).unwrap();
+        assert!(
+            phone.cloud_pending_changes_count() > 0,
+            "phone hit prefs_conflict against pc1's v2 and rebased for retry"
+        );
+        let batch_phone_retry = phone.prepare_sync_batch().unwrap();
+        let out_phone_retry =
+            run_sync_cycle(&client, &mut auth_phone2, &batch_phone_retry).unwrap();
+        phone.apply_sync_outcome(out_phone_retry).unwrap();
+        assert_eq!(phone.cloud_pending_changes_count(), 0);
+        assert_eq!(phone.prefs.theme, UiTheme::Dark);
+        assert_eq!(phone.prefs.toolbar_position, ToolbarPosition::Left);
+
+        // Laptop enables both switches and logs in -> gets Light + Bottom + Phone's snap_to_grid=false!
+        let mut laptop = Session::open_desktop_library(laptop_dir.0.clone());
+        laptop
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+            )
+            .unwrap();
+        let mut auth_laptop = client
+            .login(
+                &srv.base_url,
+                &papercraft_sync_protocol::LoginRequest {
+                    email: Some("prefs@example.com".to_string()),
+                    username: String::new(),
+                    password: "secret-prefs-pass".to_string(),
+                    device_name: Some("Laptop".to_string()),
+                },
+                "Laptop",
+            )
+            .unwrap();
+        let (pull_laptop, _) = client.pull_with_refresh(&mut auth_laptop, 0).unwrap();
+        laptop.enter_online_server_session(auth_laptop, pull_laptop);
+        assert_eq!(laptop.prefs.theme, UiTheme::Light);
+        assert_eq!(laptop.prefs.toolbar_position, ToolbarPosition::Bottom);
+        assert!(!laptop.prefs.snap_to_grid);
+
+        // Laptop changes to Right toolbar and pushes; PC1 (sync ON) adopts Right, while Phone (sync OFF) keeps Left.
+        laptop
+            .execute("theme.set", &json!({ "toolbar_position": "Right" }))
+            .unwrap();
+        let batch_laptop = laptop.prepare_sync_batch().unwrap();
+        let mut auth_lap2 = laptop.active_account_session().unwrap().clone();
+        let out_lap = run_sync_cycle(&client, &mut auth_lap2, &batch_laptop).unwrap();
+        laptop.apply_sync_outcome(out_lap).unwrap();
+
+        let batch_pc1_pull = pc1.prepare_sync_batch().unwrap();
+        let mut auth_pc1_2 = pc1.active_account_session().unwrap().clone();
+        let out_pc1_2 = run_sync_cycle(&client, &mut auth_pc1_2, &batch_pc1_pull).unwrap();
+        pc1.apply_sync_outcome(out_pc1_2).unwrap();
+        assert_eq!(pc1.prefs.toolbar_position, ToolbarPosition::Right);
+
+        let batch_phone_pull = phone.prepare_sync_batch().unwrap();
+        let mut auth_phone3 = phone.active_account_session().unwrap().clone();
+        let out_phone_2 = run_sync_cycle(&client, &mut auth_phone3, &batch_phone_pull).unwrap();
+        phone.apply_sync_outcome(out_phone_2).unwrap();
+        assert_eq!(phone.prefs.toolbar_position, ToolbarPosition::Left);
+    }
 }

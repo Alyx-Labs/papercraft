@@ -1100,6 +1100,7 @@ fn maybe_apply_pending_sync_outcome(
 
     let prev_theme = app.session.prefs.theme;
     let prev_infinite = app.session.prefs.infinite_theme;
+    let prev_toolbar_pos = app.session.prefs.toolbar_position;
     let prev_active_title = app.session.doc.title.clone();
     let prev_active_cover = app.session.doc.cover;
     let prev_rev = app.session.revision;
@@ -1136,6 +1137,14 @@ fn maybe_apply_pending_sync_outcome(
     crate::tab_strip::sync_open_tabs(app);
     if app.session.prefs.theme != prev_theme || app.session.prefs.infinite_theme != prev_infinite {
         crate::theme::apply_prefs_visuals(ctx, &app.session.prefs);
+    }
+    if app.session.prefs.toolbar_position != prev_toolbar_pos
+        && app.session.prefs.toolbar_position.is_vertical()
+        && app.view.pages_sidebar_open
+        && app.view.inspector_open
+    {
+        app.view.pages_sidebar_open = false;
+        app.view.last_side_drawer = crate::SideDrawerKind::Settings;
     }
     if app.session.doc.title != prev_active_title || app.session.doc.cover != prev_active_cover {
         app.view.notebook_title_draft = app.session.doc.title.clone();

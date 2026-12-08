@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use papercraft_ui_egui::stylus::{
-    PenContactEvent, PenSample, PlatformTouchTransition, PointerDeviceKind,
+    PenContactEvent, PenSample, PlatformStylusPointEvent, PlatformTouchTransition,
+    PointerDeviceKind,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -39,17 +40,53 @@ fn window_dpr() -> f64 {
     web_sys::window().map_or(1.0, |w| w.device_pixel_ratio())
 }
 
+#[derive(Default)]
+struct WebStylusShared {
+    core: WebStylusCore,
+    last_pen_wall_ms: Option<f64>,
+}
+
+impl WebStylusShared {
+    fn new(touch_events_supported: bool) -> Self {
+        Self {
+            core: WebStylusCore::new(touch_events_supported),
+            last_pen_wall_ms: None,
+        }
+    }
+
+    fn sync_wall_time(&mut self) {
+        if self.core.pen_in_proximity() {
+            self.last_pen_wall_ms = Some(js_sys::Date::now());
+        } else {
+            self.last_pen_wall_ms = None;
+        }
+    }
+
+    fn expire_stale_hover_now(&mut self) {
+        if !self.core.pen_in_proximity() {
+            self.last_pen_wall_ms = None;
+            return;
+        }
+        let elapsed_ms = self
+            .last_pen_wall_ms
+            .map_or(f64::INFINITY, |t| js_sys::Date::now() - t);
+        if self.core.expire_stale_hover_elapsed(elapsed_ms) {
+            self.last_pen_wall_ms = None;
+        }
+    }
+}
+
 /// Shared handle to browser `PointerEvent` and `TouchEvent` stylus state consumed by `PlatformHooks`.
 #[derive(Clone, Default)]
 pub struct WebStylusHandle {
-    state: Arc<Mutex<WebStylusCore>>,
+    state: Arc<Mutex<WebStylusShared>>,
 }
 
 impl WebStylusHandle {
     /// Installs capture-phase `pointer*`/`touch*`, `gesture*`, `blur`, and `contextmenu` DOM listeners.
     pub fn install(canvas: &web_sys::HtmlCanvasElement, ctx_slot: SharedEguiCtx) -> Self {
         let handle = Self {
-            state: Arc::new(Mutex::new(WebStylusCore::new(
+            state: Arc::new(Mutex::new(WebStylusShared::new(
                 browser_supports_touch_events(),
             ))),
         };
@@ -105,6 +142,7 @@ impl WebStylusHandle {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .drain_samples()
     }
 
@@ -112,6 +150,7 @@ impl WebStylusHandle {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .drain_contact_events()
     }
 
@@ -119,41 +158,51 @@ impl WebStylusHandle {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .drain_touch_transitions()
+    }
+
+    pub fn drain_point_events(&self) -> Vec<PlatformStylusPointEvent> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .core
+            .drain_point_events()
     }
 
     pub fn pen_pointer_id(&self) -> Option<u64> {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .pen_pointer_id()
     }
 
     pub fn pen_in_proximity(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pen_in_proximity()
+        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        g.expire_stale_hover_now();
+        g.core.pen_in_proximity()
     }
 
     pub fn pen_in_contact(&self) -> bool {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .pen_in_contact()
     }
 
     pub fn pointer_device_kind(&self) -> PointerDeviceKind {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pointer_device_kind()
+        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        g.expire_stale_hover_now();
+        g.core.pointer_device_kind()
     }
 
     pub fn pen_end(&self) -> Option<bool> {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .pen_end()
     }
 
@@ -161,6 +210,7 @@ impl WebStylusHandle {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .barrel_down()
     }
 
@@ -168,6 +218,7 @@ impl WebStylusHandle {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .secondary_barrel_down()
     }
 
@@ -175,6 +226,7 @@ impl WebStylusHandle {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .take_barrel_press_count()
     }
 
@@ -182,6 +234,7 @@ impl WebStylusHandle {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .core
             .take_secondary_barrel_press_count()
     }
 
@@ -302,10 +355,9 @@ impl WebStylusHandle {
     fn attach_window_blur_listener(&self, window: &web_sys::Window) {
         let state = Arc::clone(&self.state);
         let cb = Closure::<dyn FnMut(web_sys::Event)>::wrap(Box::new(move |_: web_sys::Event| {
-            state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .handle_window_blur();
+            let mut g = state.lock().unwrap_or_else(PoisonError::into_inner);
+            g.core.handle_window_blur();
+            g.last_pen_wall_ms = None;
         }));
         let _ = window.add_event_listener_with_callback_and_add_event_listener_options(
             "blur",
@@ -321,6 +373,7 @@ impl WebStylusHandle {
             state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .core
                 .invalidate_canvas_origin();
         }));
         let _ = window.add_event_listener_with_callback_and_add_event_listener_options(
@@ -336,7 +389,7 @@ impl WebStylusHandle {
         let cb = Closure::<dyn FnMut(web_sys::MouseEvent)>::wrap(Box::new(
             move |ev: web_sys::MouseEvent| {
                 let g = state.lock().unwrap_or_else(PoisonError::into_inner);
-                if g.should_suppress_contextmenu(ev.time_stamp()) {
+                if g.core.should_suppress_contextmenu(ev.time_stamp()) {
                     ev.prevent_default();
                 }
             },
@@ -477,7 +530,7 @@ fn touch_type_string(touch: &web_sys::Touch) -> Option<String> {
 }
 
 fn handle_touch_dom_event(
-    state: &Arc<Mutex<WebStylusCore>>,
+    state: &Arc<Mutex<WebStylusShared>>,
     ev: &web_sys::TouchEvent,
     phase: WebTouchPhase,
 ) -> bool {
@@ -506,16 +559,18 @@ fn handle_touch_dom_event(
         )
         .collect();
     let mut g = state.lock().unwrap_or_else(PoisonError::into_inner);
-    g.handle_touch_batch(
+    let needs_repaint = g.core.handle_touch_batch(
         &inputs,
         ev.touches().length() as usize,
         phase,
         ev.time_stamp(),
-    )
+    );
+    g.sync_wall_time();
+    needs_repaint
 }
 
 fn handle_pointer_dom_event(
-    state: &Arc<Mutex<WebStylusCore>>,
+    state: &Arc<Mutex<WebStylusShared>>,
     canvas: &web_sys::HtmlCanvasElement,
     ev: &web_sys::PointerEvent,
     phase: WebPointerPhase,
@@ -533,14 +588,14 @@ fn handle_pointer_dom_event(
     };
     let mut g = state.lock().unwrap_or_else(PoisonError::into_inner);
     let needs_origin =
-        pointer_type == "pen" || (pointer_type == "touch" && !g.touch_events_supported());
+        pointer_type == "pen" || (pointer_type == "touch" && !g.core.touch_events_supported());
     if needs_origin
         && (matches!(phase, WebPointerPhase::Enter | WebPointerPhase::Down)
-            || !g.has_cached_canvas_origin())
+            || !g.core.has_cached_canvas_origin())
     {
         let rect = canvas.get_bounding_client_rect();
-        g.set_canvas_origin(rect.left(), rect.top());
-        g.set_device_pixel_ratio(window_dpr());
+        g.core.set_canvas_origin(rect.left(), rect.top());
+        g.core.set_device_pixel_ratio(window_dpr());
     }
     let input = WebPointerEventInput {
         pointer_type: &pointer_type,
@@ -554,11 +609,13 @@ fn handle_pointer_dom_event(
         sample: sample_from_pointer_event(ev),
         coalesced,
     };
-    g.handle_pointer_event_with_dispatch(&input)
+    let dispatch = g.core.handle_pointer_event_with_dispatch(&input);
+    g.sync_wall_time();
+    dispatch
 }
 
 fn handle_window_release_dom_event(
-    state: &Arc<Mutex<WebStylusCore>>,
+    state: &Arc<Mutex<WebStylusShared>>,
     canvas: &web_sys::HtmlCanvasElement,
     ev: &web_sys::PointerEvent,
     phase: WebPointerPhase,
@@ -566,11 +623,11 @@ fn handle_window_release_dom_event(
     let pointer_type = ev.pointer_type();
     let mut g = state.lock().unwrap_or_else(PoisonError::into_inner);
     let needs_origin =
-        pointer_type == "pen" || (pointer_type == "touch" && !g.touch_events_supported());
-    if needs_origin && !g.has_cached_canvas_origin() {
+        pointer_type == "pen" || (pointer_type == "touch" && !g.core.touch_events_supported());
+    if needs_origin && !g.core.has_cached_canvas_origin() {
         let rect = canvas.get_bounding_client_rect();
-        g.set_canvas_origin(rect.left(), rect.top());
-        g.set_device_pixel_ratio(window_dpr());
+        g.core.set_canvas_origin(rect.left(), rect.top());
+        g.core.set_device_pixel_ratio(window_dpr());
     }
     let input = WebPointerEventInput {
         pointer_type: &pointer_type,
@@ -584,5 +641,7 @@ fn handle_window_release_dom_event(
         sample: sample_from_pointer_event(ev),
         coalesced: Vec::new(),
     };
-    g.handle_window_release_with_dispatch(&input)
+    let dispatch = g.core.handle_window_release_with_dispatch(&input);
+    g.sync_wall_time();
+    dispatch
 }

@@ -13,13 +13,13 @@ use papercraft_sync::{
     FIRST_NOTEBOOK_DATA_NOTICE_REVISION, FolderSyncMeta, GLOBAL_SYNC_FILE, GlobalSyncState,
     INFINITE_THEME_NOTICE_REVISION, LocalNotebookSnapshot, LocalProfile, MergeDecision, MergeKind,
     OwnerId, PageElementFingerprints, RememberedServerAccount, RemoteNotebookUpdate, SyncBatch,
-    SyncConnectionState, SyncCycleOutcome, SyncManifest, SyncStatusSummary,
-    WELCOME_BANNER_NOTICE_REVISION, account_library_dir, compute_document_page_elements,
-    default_device_name, effective_notice_revision, load_global_state, load_manifest,
-    merge_documents_three_way, outcome_from_full_pull, profile_library_dir,
-    sanitize_account_dir_segment, sanitize_client_id, sanitize_profile_nickname,
-    sanitize_release_version, sanitize_remembered_accounts, save_global_state, save_manifest,
-    strip_conflict_copy_suffix,
+    SyncConnectionState, SyncCycleOutcome, SyncManifest, SyncStatusSummary, SyncedAppearancePrefs,
+    SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION, account_library_dir,
+    compute_document_page_elements, default_device_name, effective_notice_revision,
+    load_global_state, load_manifest, merge_documents_three_way, outcome_from_full_pull,
+    profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,
+    sanitize_profile_nickname, sanitize_release_version, sanitize_remembered_accounts,
+    save_global_state, save_manifest, strip_conflict_copy_suffix,
 };
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
@@ -128,6 +128,7 @@ pub(crate) struct SessionSyncState {
     pub(crate) in_flight_slot_gens: HashMap<String, u64>,
     pub(crate) slot_placeholder_blank: Vec<bool>,
     pub(crate) prefs_dirty_pending: bool,
+    pub(crate) in_flight_pushed_prefs: Option<(String, SyncedAppearancePrefs, SyncedToolbarPrefs)>,
     pub(crate) connection: SyncConnectionState,
     pub(crate) last_error: Option<String>,
     pub(crate) last_conflict_notice: Option<String>,
@@ -157,6 +158,7 @@ impl Default for SessionSyncState {
             in_flight_slot_gens: HashMap::new(),
             slot_placeholder_blank: vec![false],
             prefs_dirty_pending: false,
+            in_flight_pushed_prefs: None,
             connection: SyncConnectionState::SignedOut,
             last_error: None,
             last_conflict_notice: None,
@@ -282,6 +284,7 @@ impl Session {
                 Some(OwnerId::CloudUser(cached_acct.user.user_id.clone()));
             session.sync.active_server_session = Some(cached_acct);
             session.sync.connection = SyncConnectionState::Offline;
+            session.backfill_legacy_synced_prefs_if_needed();
             session.sync_reconcile_slots();
             session.restore_active_notebook_from_manifest(false);
             return session;
@@ -470,6 +473,76 @@ impl Session {
 
     pub fn is_viewing_cloud(&self) -> bool {
         self.sync.active_server_session.is_some()
+    }
+
+    /// Returns `true` when this device shares Light/Dark theme, Infinite tint, and auto-adapt
+    /// canvas colors across signed-in devices.
+    #[must_use]
+    pub fn is_sync_theme_enabled(&self) -> bool {
+        self.sync.global.sync_theme
+    }
+
+    /// Returns `true` when this device shares toolbar docking position across signed-in devices.
+    #[must_use]
+    pub fn is_sync_toolbar_position_enabled(&self) -> bool {
+        self.sync.global.sync_toolbar_position
+    }
+
+    /// Updates per-device sync switches for Appearance theme and Toolbar Position. Enabling a
+    /// switch immediately marks preferences dirty so this device's current preference pushes to
+    /// other synced devices.
+    pub fn set_preference_sync_options(
+        &mut self,
+        sync_theme: Option<bool>,
+        sync_toolbar_position: Option<bool>,
+    ) {
+        let now = now_unix_ms();
+        let mut changed = false;
+        let mut enabled_theme = false;
+        let mut enabled_toolbar = false;
+
+        if let Some(val) = sync_theme
+            && self.sync.global.sync_theme != val
+        {
+            self.sync.global.sync_theme = val;
+            self.sync.global.sync_theme_updated_at_ms =
+                now.max(self.sync.global.sync_theme_updated_at_ms.saturating_add(1));
+            changed = true;
+            if val {
+                enabled_theme = true;
+            }
+        }
+        if let Some(val) = sync_toolbar_position
+            && self.sync.global.sync_toolbar_position != val
+        {
+            self.sync.global.sync_toolbar_position = val;
+            self.sync.global.sync_toolbar_position_updated_at_ms = now.max(
+                self.sync
+                    .global
+                    .sync_toolbar_position_updated_at_ms
+                    .saturating_add(1),
+            );
+            changed = true;
+            if val {
+                enabled_toolbar = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+
+        if enabled_toolbar && !self.prefs.toolbar_position_customized {
+            self.prefs.toolbar_position_customized = true;
+            let _ = self.save_prefs();
+        }
+
+        self.sync_persist_global_state();
+        if enabled_theme || enabled_toolbar {
+            self.sync_mark_prefs_dirty();
+        }
+        self.save_current_web_bundle();
+        self.capture_active_web_delta_into_pending(true);
+        self.bump_revision();
     }
 
     pub fn local_profiles(&self) -> &[LocalProfile] {
@@ -1163,6 +1236,7 @@ impl Session {
     pub fn record_sync_failure(&mut self, offline: bool, message: String) {
         self.sync.sync_in_flight = false;
         self.sync.in_flight_slot_gens.clear();
+        self.sync.in_flight_pushed_prefs = None;
         self.sync.network_probed_offline = offline;
         self.sync.connection = if !self.is_viewing_cloud() {
             SyncConnectionState::SignedOut
@@ -1179,6 +1253,7 @@ impl Session {
     pub fn clear_sync_in_flight_for_peer(&mut self) {
         self.sync.sync_in_flight = false;
         self.sync.in_flight_slot_gens.clear();
+        self.sync.in_flight_pushed_prefs = None;
         if self.sync.connection == SyncConnectionState::Syncing {
             self.sync.connection = if !self.is_viewing_cloud() {
                 SyncConnectionState::SignedOut
@@ -1542,13 +1617,15 @@ impl Session {
             && next.notebooks.is_empty()
         {
             if let Some(ref rp) = outcome.updated_prefs {
-                next.prefs = rp.prefs.clone().sanitized();
+                let clean_rp = rp.prefs.clone().sanitized();
+                next.sync.manifest.record_remote_prefs(&clean_rp);
+                next.apply_remote_prefs_preserving_folders_with_policy(&clean_rp);
                 next.sync.manifest.prefs_version = rp.version;
                 next.sync.manifest.prefs_hash = rp.content_hash.clone();
             } else {
                 next.prefs = UserStudioConfig::default();
+                next.apply_pen_size_preferences();
             }
-            next.apply_pen_size_preferences();
         }
 
         next.sync.active_server_session = Some(auth);
@@ -1627,6 +1704,7 @@ impl Session {
             next.sync.global = keep_global;
             next.sync.track_manifest = true;
             next.sync.manifest.owner_id = Some(owner);
+            next.backfill_legacy_synced_prefs_if_needed();
             next.sync_reconcile_slots();
             return next;
         }
@@ -1673,6 +1751,7 @@ impl Session {
         self.sync.last_conflict_notice = None;
         self.clear_dirty_clocks();
         self.sync.prefs_dirty_pending = false;
+        self.sync.in_flight_pushed_prefs = None;
         self.sync.connection = SyncConnectionState::SignedOut;
         self.sync.global.active_workspace = ActiveWorkspaceTarget::Local;
 
@@ -1774,14 +1853,15 @@ impl Session {
             });
         }
 
-        let clean_prefs = captured.prefs.sanitized();
-        let folder_paths = sanitize_library_folders(&clean_prefs.library_folders);
+        let clean_prefs = self.build_syncable_prefs_for(&captured.prefs, &SyncManifest::default());
+        let clean_local_folders = captured.prefs.sanitized();
+        let folder_paths = sanitize_library_folders(&clean_local_folders.library_folders);
         let folder_changes: Vec<LocalFolderChange> = folder_paths
             .into_iter()
             .map(|path| LocalFolderChange {
                 folder_id: Uuid::new_v4().to_string(),
                 base_version: 0,
-                color_hex: clean_prefs.folder_color(&path).map(Color::to_hex),
+                color_hex: clean_local_folders.folder_color(&path).map(Color::to_hex),
                 path,
                 deleted: false,
                 updated_at_ms: now,
@@ -1961,7 +2041,8 @@ impl Session {
             }
         }
         if self.sync.prefs_dirty_pending {
-            let hash = canonical_prefs_hash(&self.prefs);
+            let syncable = self.build_syncable_prefs();
+            let hash = canonical_prefs_hash(&syncable);
             self.sync.manifest.mark_prefs_dirty(&hash);
             self.sync.prefs_dirty_pending = false;
         }
@@ -2224,18 +2305,25 @@ impl Session {
             .collect();
 
         if self.sync.prefs_dirty_pending {
-            let hash = canonical_prefs_hash(&self.prefs);
+            let syncable = self.build_syncable_prefs();
+            let hash = canonical_prefs_hash(&syncable);
             self.sync.manifest.mark_prefs_dirty(&hash);
             self.sync.prefs_dirty_pending = false;
         }
 
         let prefs_push = if self.sync.manifest.prefs_dirty {
+            let syncable = self.build_syncable_prefs();
+            let content_hash = canonical_prefs_hash(&syncable);
+            let pushed_app = SyncedAppearancePrefs::from_prefs(&syncable);
+            let pushed_tb = SyncedToolbarPrefs::from_prefs(&syncable);
+            self.sync.in_flight_pushed_prefs = Some((content_hash.clone(), pushed_app, pushed_tb));
             Some(LocalPrefsPush {
                 base_version: self.sync.manifest.prefs_version,
-                content_hash: canonical_prefs_hash(&self.prefs),
-                prefs: self.prefs.clone(),
+                content_hash,
+                prefs: syncable,
             })
         } else {
+            self.sync.in_flight_pushed_prefs = None;
             None
         };
 
@@ -2346,34 +2434,54 @@ impl Session {
         }
 
         if let Some((ver, ref sent_hash)) = outcome.ack_prefs {
-            let cur_hash = canonical_prefs_hash(&self.prefs);
+            if let Some((ref inflight_hash, ref pushed_app, ref pushed_tb)) =
+                self.sync.in_flight_pushed_prefs
+                && inflight_hash == sent_hash
+            {
+                self.sync.manifest.synced_appearance = Some(pushed_app.clone());
+                self.sync.manifest.synced_toolbar = Some(*pushed_tb);
+            } else {
+                let syncable = self.build_syncable_prefs();
+                if canonical_prefs_hash(&syncable) == *sent_hash {
+                    self.sync.manifest.record_remote_prefs(&syncable);
+                }
+            }
+            self.sync.in_flight_pushed_prefs = None;
+            let cur_hash = canonical_prefs_hash(&self.build_syncable_prefs());
             self.sync.manifest.prefs_version = ver;
             self.sync.manifest.prefs_hash = sent_hash.clone();
             self.sync.manifest.prefs_dirty =
                 self.sync.prefs_dirty_pending || cur_hash != *sent_hash;
+        } else {
+            self.sync.in_flight_pushed_prefs = None;
         }
         if let Some(ref rp) = outcome.updated_prefs {
+            let clean_rp = rp.prefs.clone().sanitized();
+            self.sync.manifest.record_remote_prefs(&clean_rp);
             if !self.sync.manifest.prefs_dirty && !self.sync.prefs_dirty_pending {
-                self.apply_remote_prefs_preserving_folders(&rp.prefs);
+                self.apply_remote_prefs_preserving_folders_with_policy(&clean_rp);
                 self.sync.manifest.prefs_version = rp.version;
                 self.sync.manifest.prefs_hash = rp.content_hash.clone();
                 self.sync.manifest.prefs_dirty = false;
                 updated_any_doc = true;
             } else if outcome.ack_prefs.is_none() && rp.version > self.sync.manifest.prefs_version {
+                let syncable_before = self.build_syncable_prefs();
                 if !self.sync.prefs_dirty_pending
                     && self.sync.manifest.prefs_version == 0
-                    && prefs_matches_default_ignoring_uncustomized_toolbar(&self.prefs)
+                    && prefs_matches_default_ignoring_uncustomized_toolbar(&syncable_before)
                 {
-                    self.apply_remote_prefs_preserving_folders(&rp.prefs);
+                    self.apply_remote_prefs_preserving_folders_with_policy(&clean_rp);
                     self.sync.manifest.prefs_version = rp.version;
                     self.sync.manifest.prefs_hash = rp.content_hash.clone();
                     self.sync.manifest.prefs_dirty = false;
                 } else {
-                    merge_studio_prefs(&mut self.prefs, rp.prefs.clone(), false);
+                    let mut incoming_filtered = clean_rp.clone();
+                    self.preserve_disabled_sync_prefs(&mut incoming_filtered);
+                    merge_studio_prefs(&mut self.prefs, incoming_filtered, false);
                     self.apply_pen_size_preferences();
-                    let cur_hash = canonical_prefs_hash(&self.prefs);
+                    let cur_hash = canonical_prefs_hash(&self.build_syncable_prefs());
                     self.sync.manifest.prefs_version = rp.version;
-                    self.sync.manifest.prefs_hash = cur_hash.clone();
+                    self.sync.manifest.prefs_hash = rp.content_hash.clone();
                     self.sync.manifest.prefs_dirty =
                         self.sync.prefs_dirty_pending || cur_hash != rp.content_hash;
                 }
@@ -2420,11 +2528,16 @@ impl Session {
         if !self.sync.track_manifest {
             return;
         }
-        self.sync.prefs_dirty_pending = true;
-        let hash = canonical_prefs_hash(&self.prefs);
+        let syncable = self.build_syncable_prefs();
+        let hash = canonical_prefs_hash(&syncable);
         self.sync.manifest.mark_prefs_dirty(&hash);
+        if self.sync.manifest.prefs_dirty || self.sync.in_flight_pushed_prefs.is_some() {
+            self.sync.prefs_dirty_pending = true;
+            self.note_dirty_clock_at(now_unix_ms());
+        } else {
+            self.sync.prefs_dirty_pending = false;
+        }
         self.sync_reconcile_folders();
-        self.note_dirty_clock_at(now_unix_ms());
         self.sync_persist_manifest();
     }
 
@@ -2625,9 +2738,11 @@ impl Session {
         self.sync.slot_dirty_hash = vec![false; count];
         self.sync.slot_edit_gen = vec![0; count];
         self.sync.in_flight_slot_gens.clear();
+        self.sync.in_flight_pushed_prefs = None;
         self.sync.slot_placeholder_blank = vec![is_placeholder && count == 1; count];
         self.sync.prefs_dirty_pending = false;
         self.clear_dirty_clocks();
+        self.backfill_legacy_synced_prefs_if_needed();
 
         if !is_placeholder {
             self.sync_reconcile_slots();
@@ -2645,7 +2760,7 @@ impl Session {
                     self.sync.manifest.mark_notebook_dirty(&id, &cur_hash);
                 }
             }
-            let prefs_hash = canonical_prefs_hash(&self.prefs);
+            let prefs_hash = canonical_prefs_hash(&self.build_syncable_prefs());
             if self.sync.manifest.prefs_dirty
                 || (self.sync.manifest.prefs_version > 0
                     && self.sync.manifest.prefs_hash != prefs_hash)
@@ -2835,10 +2950,69 @@ impl Session {
         changed
     }
 
-    fn apply_remote_prefs_preserving_folders(&mut self, remote_prefs: &UserStudioConfig) {
+    fn backfill_legacy_synced_prefs_if_needed(&mut self) {
+        if self.sync.manifest.prefs_version > 0
+            && self.sync.manifest.synced_appearance.is_none()
+            && self.sync.manifest.synced_toolbar.is_none()
+            && (!self.sync.manifest.prefs_dirty
+                || canonical_prefs_hash(&self.prefs) == self.sync.manifest.prefs_hash)
+        {
+            self.sync.manifest.record_remote_prefs(&self.prefs);
+        }
+    }
+
+    pub(crate) fn build_syncable_prefs(&self) -> UserStudioConfig {
+        self.build_syncable_prefs_for(&self.prefs, &self.sync.manifest)
+    }
+
+    pub(crate) fn build_syncable_prefs_for(
+        &self,
+        prefs: &UserStudioConfig,
+        manifest: &SyncManifest,
+    ) -> UserStudioConfig {
+        let mut out = prefs.clone();
+        if !self.sync.global.sync_theme {
+            if let Some(ref app) = manifest.synced_appearance {
+                app.apply_to(&mut out);
+            } else {
+                let defaults = UserStudioConfig::default();
+                out.theme = defaults.theme;
+                out.infinite_theme = defaults.infinite_theme;
+                out.auto_contrast_with_theme = defaults.auto_contrast_with_theme;
+            }
+        }
+        if !self.sync.global.sync_toolbar_position {
+            if let Some(tb) = manifest.synced_toolbar {
+                tb.apply_to(&mut out);
+            } else {
+                let defaults = UserStudioConfig::default();
+                out.toolbar_position = defaults.toolbar_position;
+                out.toolbar_position_customized = defaults.toolbar_position_customized;
+            }
+        }
+        out.sanitized()
+    }
+
+    fn preserve_disabled_sync_prefs(&self, incoming: &mut UserStudioConfig) {
+        if !self.sync.global.sync_theme {
+            incoming.theme = self.prefs.theme;
+            incoming.infinite_theme = self.prefs.infinite_theme.sanitized();
+            incoming.auto_contrast_with_theme = self.prefs.auto_contrast_with_theme;
+        }
+        if !self.sync.global.sync_toolbar_position {
+            incoming.toolbar_position = self.prefs.toolbar_position;
+            incoming.toolbar_position_customized = self.prefs.toolbar_position_customized;
+        }
+    }
+
+    fn apply_remote_prefs_preserving_folders_with_policy(
+        &mut self,
+        remote_prefs: &UserStudioConfig,
+    ) {
         let local_folders = self.prefs.library_folders.clone();
         let local_folder_colors = self.prefs.library_folder_colors.clone();
         let mut merged = remote_prefs.clone().sanitized();
+        self.preserve_disabled_sync_prefs(&mut merged);
         if !self.sync.manifest.folders.is_empty() {
             merged.library_folders = local_folders;
             merged.library_folder_colors = local_folder_colors;
@@ -3927,6 +4101,7 @@ pub(crate) fn sanitize_global_state(global: &mut GlobalSyncState) {
         global.client_id = Uuid::new_v4().to_string();
     }
     global.sanitize_release_notices();
+    global.sanitize_preference_sync_flags();
     let _ = global.migrate_legacy_session();
     global.remembered_server_accounts =
         sanitize_remembered_accounts(std::mem::take(&mut global.remembered_server_accounts));
@@ -6850,5 +7025,414 @@ mod tests {
         assert!(merged.contains("Typed on Phone"), "{merged}");
         assert!(merged.contains("Typed on PC"), "{merged}");
         assert_eq!(session.notebooks.len(), 1);
+    }
+
+    fn make_remote_prefs_outcome(
+        user: papercraft_sync_protocol::UserProfile,
+        version: u64,
+        prefs: papercraft_doc::UserStudioConfig,
+        cursor: u64,
+    ) -> SyncCycleOutcome {
+        let hash = papercraft_sync_protocol::canonical_prefs_hash(&prefs);
+        SyncCycleOutcome {
+            new_cursor: cursor,
+            refreshed_session: None,
+            server_user: user,
+            accepted_uploads: Vec::new(),
+            accepted_page_hashes: std::collections::HashMap::new(),
+            accepted_page_elements: std::collections::HashMap::new(),
+            rebased_docs: std::collections::HashMap::new(),
+            rebased_ancestors: std::collections::HashMap::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            pulled_count: 0,
+            downloaded_updates: Vec::new(),
+            conflict_updates: Vec::new(),
+            downloaded_folders: Vec::new(),
+            updated_prefs: Some(papercraft_sync_protocol::RemotePrefsRecord {
+                version,
+                updated_at_ms: version as i64 * 1_000,
+                content_hash: hash,
+                prefs,
+            }),
+            ack_prefs: None,
+            pushed_count: 0,
+            synced_at_ms: version as i64 * 1_000 + 50,
+        }
+    }
+
+    fn make_ack_prefs_outcome(
+        user: papercraft_sync_protocol::UserProfile,
+        version: u64,
+        hash: String,
+        cursor: u64,
+    ) -> SyncCycleOutcome {
+        SyncCycleOutcome {
+            new_cursor: cursor,
+            refreshed_session: None,
+            server_user: user,
+            accepted_uploads: Vec::new(),
+            accepted_page_hashes: std::collections::HashMap::new(),
+            accepted_page_elements: std::collections::HashMap::new(),
+            rebased_docs: std::collections::HashMap::new(),
+            rebased_ancestors: std::collections::HashMap::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            pulled_count: 0,
+            downloaded_updates: Vec::new(),
+            conflict_updates: Vec::new(),
+            downloaded_folders: Vec::new(),
+            updated_prefs: None,
+            ack_prefs: Some((version, hash)),
+            pushed_count: 0,
+            synced_at_ms: version as i64 * 1_000 + 50,
+        }
+    }
+
+    fn make_pull_prefs_response(
+        user: papercraft_sync_protocol::UserProfile,
+        version: u64,
+        prefs: papercraft_doc::UserStudioConfig,
+        cursor: u64,
+    ) -> SyncPullResponse {
+        let hash = papercraft_sync_protocol::canonical_prefs_hash(&prefs);
+        SyncPullResponse {
+            server_cursor: cursor,
+            user,
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: Some(papercraft_sync_protocol::RemotePrefsRecord {
+                version,
+                updated_at_ms: version as i64 * 1_000,
+                content_hash: hash,
+                prefs,
+            }),
+        }
+    }
+
+    #[test]
+    fn preference_sync_switches_default_off_and_push_only_when_enabled() {
+        let acct = fake_account("u-pref-sync", "prefsync@example.com", "prefsync");
+
+        // Device A starts signed in on server version 1 with default prefs.
+        let mut dev_a = Session::open_web_cache(None);
+        let v1_prefs = papercraft_doc::UserStudioConfig::default();
+        dev_a.enter_online_server_session(
+            acct.clone(),
+            make_pull_prefs_response(acct.user.clone(), 1, v1_prefs, 1),
+        );
+        assert!(!dev_a.is_sync_theme_enabled());
+        assert!(!dev_a.is_sync_toolbar_position_enabled());
+        assert_eq!(dev_a.cloud_pending_changes_count(), 0);
+
+        // With switches OFF, local theme/infinite/auto-contrast/toolbar edits do NOT dirty sync.
+        dev_a
+            .execute(
+                "theme.set",
+                &json!({
+                    "theme": "Light",
+                    "infinite_enabled": true,
+                    "infinite_hue": 140.0,
+                    "infinite_saturation": 165.0,
+                    "auto_contrast_with_theme": true,
+                    "toolbar_position": "Bottom",
+                }),
+            )
+            .unwrap();
+        assert_eq!(dev_a.prefs.theme, UiTheme::Light);
+        assert!(dev_a.prefs.infinite_theme.enabled);
+        assert!(dev_a.prefs.auto_contrast_with_theme);
+        assert_eq!(
+            dev_a.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Bottom
+        );
+        assert_eq!(dev_a.cloud_pending_changes_count(), 0);
+        assert!(dev_a.prepare_sync_batch().unwrap().prefs_push.is_none());
+
+        // Modifying an unrelated synced pref (ui_scale) pushes only ui_scale without leaking local theme/toolbar.
+        dev_a
+            .execute("theme.set", &json!({ "ui_scale": 1.25 }))
+            .unwrap();
+        let push_scale = dev_a
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("ui_scale push");
+        assert_eq!(push_scale.prefs.theme, UiTheme::Dark);
+        assert!(!push_scale.prefs.infinite_theme.enabled);
+        assert!(!push_scale.prefs.auto_contrast_with_theme);
+        assert_eq!(
+            push_scale.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Top
+        );
+        assert!((push_scale.prefs.ui_scale - 1.25).abs() < 1e-4);
+        dev_a
+            .apply_sync_outcome(make_ack_prefs_outcome(
+                acct.user,
+                2,
+                push_scale.content_hash,
+                2,
+            ))
+            .unwrap();
+        assert_eq!(dev_a.cloud_pending_changes_count(), 0);
+
+        // Activating BOTH switches on Device A pushes its chosen theme, infinite tint, auto-contrast, and Bottom toolbar.
+        let res = dev_a
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+            )
+            .unwrap();
+        assert_eq!(res["syncTheme"], true);
+        assert_eq!(res["syncToolbarPosition"], true);
+        let push_on = dev_a
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("enabling sync must push Device A prefs");
+        assert_eq!(push_on.base_version, 2);
+        assert_eq!(push_on.prefs.theme, UiTheme::Light);
+        assert!(push_on.prefs.infinite_theme.enabled);
+        assert!((push_on.prefs.infinite_theme.hue_degrees - 140.0).abs() < 1e-4);
+        assert!(push_on.prefs.auto_contrast_with_theme);
+        assert_eq!(
+            push_on.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Bottom
+        );
+        assert!(push_on.prefs.toolbar_position_customized);
+    }
+
+    #[test]
+    fn preference_sync_switches_filter_incoming_and_preserve_server_baseline() {
+        let acct = fake_account("u-pref-sync-2", "prefsync2@example.com", "prefsync2");
+        let server_v3_prefs = papercraft_doc::UserStudioConfig {
+            theme: UiTheme::Light,
+            infinite_theme: papercraft_doc::InfiniteThemeConfig {
+                enabled: true,
+                hue_degrees: 140.0,
+                saturation_percent: 165.0,
+            },
+            auto_contrast_with_theme: true,
+            ui_scale: 1.25,
+            toolbar_position: papercraft_doc::ToolbarPosition::Bottom,
+            toolbar_position_customized: true,
+            ..Default::default()
+        };
+
+        // Device A already pushed v3 with both switches ON.
+        let mut dev_a = Session::open_web_cache(None);
+        dev_a
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+            )
+            .unwrap();
+        dev_a.enter_online_server_session(
+            acct.clone(),
+            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs.clone(), 3),
+        );
+
+        // Device B (Phone, switches OFF) pulls v3 -> keeps its local Dark + Left, gets ui_scale 1.25.
+        let mut dev_b = Session::open_web_cache(None);
+        dev_b.enter_online_server_session(
+            acct.clone(),
+            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs.clone(), 3),
+        );
+        dev_b
+            .execute(
+                "theme.set",
+                &json!({ "theme": "Dark", "toolbar_position": "Left" }),
+            )
+            .unwrap();
+        assert_eq!(dev_b.prefs.theme, UiTheme::Dark);
+        assert_eq!(
+            dev_b.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Left
+        );
+        assert!((dev_b.prefs.ui_scale - 1.25).abs() < 1e-4);
+        assert_eq!(dev_b.cloud_pending_changes_count(), 0);
+
+        // Device B updates another synced setting (snap_to_grid=false): push MUST preserve server v3 Light + Bottom!
+        dev_b
+            .execute("canvas.setSnapSettings", &json!({ "snap_to_grid": false }))
+            .unwrap();
+        let dev_b_push = dev_b
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("snap setting push");
+        assert_eq!(dev_b_push.prefs.theme, UiTheme::Light);
+        assert!(dev_b_push.prefs.infinite_theme.enabled);
+        assert!(dev_b_push.prefs.auto_contrast_with_theme);
+        assert_eq!(
+            dev_b_push.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Bottom
+        );
+        assert!(!dev_b_push.prefs.snap_to_grid);
+
+        // Device C (Laptop, switches ON) logs in -> adopts server's Light, Infinite tint, auto-contrast, and Bottom!
+        let mut dev_c = Session::open_web_cache(None);
+        dev_c
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+            )
+            .unwrap();
+        dev_c.enter_online_server_session(
+            acct.clone(),
+            make_pull_prefs_response(acct.user.clone(), 3, server_v3_prefs, 3),
+        );
+        assert_eq!(dev_c.prefs.theme, UiTheme::Light);
+        assert!(dev_c.prefs.infinite_theme.enabled);
+        assert!(dev_c.prefs.auto_contrast_with_theme);
+        assert_eq!(
+            dev_c.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Bottom
+        );
+
+        // Device C turns OFF toolbar sync, moves its own toolbar to Right, and switches theme to Dark.
+        dev_c
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_toolbar_position": false }),
+            )
+            .unwrap();
+        dev_c
+            .execute(
+                "theme.set",
+                &json!({ "theme": "Dark", "toolbar_position": "Right" }),
+            )
+            .unwrap();
+        let dev_c_push = dev_c
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("theme change pushes");
+        assert_eq!(dev_c_push.prefs.theme, UiTheme::Dark);
+        assert_eq!(
+            dev_c_push.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Bottom,
+            "disabled toolbar sync must keep server's Bottom instead of pushing local Right"
+        );
+
+        // Device A pulls v4 from Device C: Device A updates theme to Dark while keeping Bottom,
+        // whereas Device B (both switches OFF) still stays Dark + Left without losing its Left toolbar.
+        let v4_prefs = dev_c_push.prefs;
+        dev_a
+            .apply_sync_outcome(make_remote_prefs_outcome(
+                acct.user.clone(),
+                4,
+                v4_prefs.clone(),
+                4,
+            ))
+            .unwrap();
+        assert_eq!(dev_a.prefs.theme, UiTheme::Dark);
+        assert_eq!(
+            dev_a.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Bottom
+        );
+
+        dev_b
+            .apply_sync_outcome(make_remote_prefs_outcome(acct.user, 4, v4_prefs, 4))
+            .unwrap();
+        assert_eq!(
+            dev_b.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Left
+        );
+    }
+
+    #[test]
+    fn enabling_toolbar_sync_on_default_top_marks_customized_for_remote_devices() {
+        let mut session = Session::open_web_cache(None);
+        assert_eq!(
+            session.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Top
+        );
+        assert!(!session.prefs.toolbar_position_customized);
+
+        session
+            .execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_toolbar_position": true }),
+            )
+            .unwrap();
+        assert!(session.prefs.toolbar_position_customized);
+        assert!(session.prefs.has_explicit_toolbar_position());
+    }
+
+    #[test]
+    fn legacy_manifest_upgrade_backfills_synced_baseline_without_spurious_dirty_push() {
+        let dir = temp_dir("legacy_prefs_baseline");
+        let acct = fake_account("u-legacy-prefs", "legacy@example.com", "legacy");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        session.enter_online_server_session(
+            acct.clone(),
+            SyncPullResponse {
+                server_cursor: 1,
+                user: acct.user,
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: None,
+            },
+        );
+        session
+            .execute(
+                "theme.set",
+                &json!({ "theme": "Light", "toolbar_position": "Bottom" }),
+            )
+            .unwrap();
+        let hash = papercraft_sync_protocol::canonical_prefs_hash(&session.prefs);
+        session.sync.manifest.prefs_version = 4;
+        session.sync.manifest.prefs_hash = hash;
+        session.sync.manifest.prefs_dirty = false;
+        session.sync.manifest.synced_appearance = None;
+        session.sync.manifest.synced_toolbar = None;
+        session.sync.prefs_dirty_pending = false;
+        session.flush_for_exit();
+        drop(session);
+
+        let reopened = Session::open_desktop_library(dir.0.clone());
+        assert!(!reopened.is_sync_theme_enabled());
+        assert!(!reopened.is_sync_toolbar_position_enabled());
+        assert_eq!(reopened.prefs.theme, UiTheme::Light);
+        assert_eq!(
+            reopened.prefs.toolbar_position,
+            papercraft_doc::ToolbarPosition::Bottom
+        );
+        assert_eq!(reopened.cloud_pending_changes_count(), 0);
+        assert!(reopened.sync.manifest.synced_appearance.is_some());
+        assert!(reopened.sync.manifest.synced_toolbar.is_some());
+    }
+
+    #[test]
+    fn web_cross_tab_merge_propagates_newer_preference_sync_switches() {
+        let mut tab1 = Session::open_web_cache(None);
+        let mut tab2 = Session::open_web_cache(None);
+
+        tab1.execute(
+            "sync.setPreferenceSync",
+            &json!({ "sync_theme": true, "sync_toolbar_position": true }),
+        )
+        .unwrap();
+        let delta1 = tab1.take_web_storage_delta(true);
+        let global1 = delta1.global.expect("tab1 delta should carry global state");
+
+        let mut patch = crate::web_storage::WebStorageRemotePatch {
+            global: Some(global1.clone()),
+            ..Default::default()
+        };
+        patch.revisions.global_rev = 1;
+        let res = tab2.apply_web_storage_remote_patch(patch);
+        assert!(res.changed_ui);
+        assert!(tab2.is_sync_theme_enabled());
+        assert!(tab2.is_sync_toolbar_position_enabled());
+
+        // Turn theme sync back OFF on tab2 and verify monotonic IDB commit keeps tab2's newer OFF.
+        tab2.execute("sync.setPreferenceSync", &json!({ "sync_theme": false }))
+            .unwrap();
+        let merged =
+            crate::web_storage::merge_global_states_for_commit(&tab2.sync.global, &global1);
+        assert!(!merged.sync_theme);
+        assert!(merged.sync_toolbar_position);
     }
 }

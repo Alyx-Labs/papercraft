@@ -1,5 +1,5 @@
 use crate::merge::{DocumentMergeBase, PageElementFingerprints};
-use papercraft_doc::Document;
+use papercraft_doc::{Document, InfiniteThemeConfig, ToolbarPosition, UiTheme, UserStudioConfig};
 use papercraft_sync_protocol::{
     AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, LocalFolderChange,
     LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord, UserProfile,
@@ -182,6 +182,14 @@ pub struct GlobalSyncState {
     #[serde(default)]
     pub skip_account_picker_on_startup: bool,
     #[serde(default)]
+    pub sync_theme: bool,
+    #[serde(default)]
+    pub sync_theme_updated_at_ms: i64,
+    #[serde(default)]
+    pub sync_toolbar_position: bool,
+    #[serde(default)]
+    pub sync_toolbar_position_updated_at_ms: i64,
+    #[serde(default)]
     pub client_id: String,
 }
 
@@ -208,6 +216,10 @@ impl GlobalSyncState {
             infinite_theme_notice_seen_version: None,
             infinite_theme_notice_seen_revision: 0,
             skip_account_picker_on_startup: false,
+            sync_theme: false,
+            sync_theme_updated_at_ms: 0,
+            sync_toolbar_position: false,
+            sync_toolbar_position_updated_at_ms: 0,
             client_id: uuid::Uuid::new_v4().to_string(),
         }
     }
@@ -405,6 +417,25 @@ impl GlobalSyncState {
             other.infinite_theme_notice_seen_version.as_deref(),
             other.infinite_theme_notice_seen_revision,
         );
+    }
+
+    /// Clamps device-local preference sync timestamps to valid non-negative bounds.
+    pub fn sanitize_preference_sync_flags(&mut self) {
+        self.sync_theme_updated_at_ms = self.sync_theme_updated_at_ms.max(0);
+        self.sync_toolbar_position_updated_at_ms = self.sync_toolbar_position_updated_at_ms.max(0);
+    }
+
+    /// Merges per-device preference sync switches from `other` (e.g. another browser tab on the
+    /// same device), preferring whichever toggle carries the newer monotonic timestamp.
+    pub fn merge_preference_sync_flags_from(&mut self, other: &Self) {
+        if other.sync_theme_updated_at_ms > self.sync_theme_updated_at_ms {
+            self.sync_theme = other.sync_theme;
+            self.sync_theme_updated_at_ms = other.sync_theme_updated_at_ms;
+        }
+        if other.sync_toolbar_position_updated_at_ms > self.sync_toolbar_position_updated_at_ms {
+            self.sync_toolbar_position = other.sync_toolbar_position;
+            self.sync_toolbar_position_updated_at_ms = other.sync_toolbar_position_updated_at_ms;
+        }
     }
 }
 
@@ -637,7 +668,55 @@ pub struct NotebookTombstone {
     pub deleted_at_ms: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SyncedAppearancePrefs {
+    pub theme: UiTheme,
+    #[serde(default)]
+    pub infinite_theme: InfiniteThemeConfig,
+    #[serde(default)]
+    pub auto_contrast_with_theme: bool,
+}
+
+impl SyncedAppearancePrefs {
+    #[must_use]
+    pub fn from_prefs(prefs: &UserStudioConfig) -> Self {
+        Self {
+            theme: prefs.theme,
+            infinite_theme: prefs.infinite_theme.sanitized(),
+            auto_contrast_with_theme: prefs.auto_contrast_with_theme,
+        }
+    }
+
+    pub fn apply_to(&self, prefs: &mut UserStudioConfig) {
+        prefs.theme = self.theme;
+        prefs.infinite_theme = self.infinite_theme.sanitized();
+        prefs.auto_contrast_with_theme = self.auto_contrast_with_theme;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedToolbarPrefs {
+    pub toolbar_position: ToolbarPosition,
+    #[serde(default)]
+    pub toolbar_position_customized: bool,
+}
+
+impl SyncedToolbarPrefs {
+    #[must_use]
+    pub fn from_prefs(prefs: &UserStudioConfig) -> Self {
+        Self {
+            toolbar_position: prefs.toolbar_position,
+            toolbar_position_customized: prefs.toolbar_position_customized,
+        }
+    }
+
+    pub fn apply_to(&self, prefs: &mut UserStudioConfig) {
+        prefs.toolbar_position = self.toolbar_position;
+        prefs.toolbar_position_customized = self.toolbar_position_customized;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SyncManifest {
     pub schema_version: u32,
     #[serde(default)]
@@ -648,6 +727,10 @@ pub struct SyncManifest {
     pub prefs_hash: String,
     #[serde(default)]
     pub prefs_dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_appearance: Option<SyncedAppearancePrefs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_toolbar: Option<SyncedToolbarPrefs>,
     #[serde(default)]
     pub notebooks: Vec<NotebookSyncMeta>,
     #[serde(default)]
@@ -669,6 +752,8 @@ impl Default for SyncManifest {
             prefs_version: 0,
             prefs_hash: String::new(),
             prefs_dirty: false,
+            synced_appearance: None,
+            synced_toolbar: None,
             notebooks: Vec::new(),
             folders: Vec::new(),
             tombstones: Vec::new(),
@@ -679,9 +764,20 @@ impl Default for SyncManifest {
 }
 
 impl SyncManifest {
+    /// Records the latest server-side appearance and toolbar position baseline so a device that
+    /// opted out of syncing those settings can still push other preferences without clobbering
+    /// the server's values.
+    pub fn record_remote_prefs(&mut self, prefs: &UserStudioConfig) {
+        self.synced_appearance = Some(SyncedAppearancePrefs::from_prefs(prefs));
+        self.synced_toolbar = Some(SyncedToolbarPrefs::from_prefs(prefs));
+    }
+
     /// Upgrades older persisted manifests so cloud accounts trigger one full-pull
     /// reconciliation pass to backfill timestamps across devices.
     pub fn migrate_if_needed(&mut self) -> bool {
+        if let Some(ref mut app) = self.synced_appearance {
+            app.infinite_theme = app.infinite_theme.sanitized();
+        }
         if self.schema_version >= SYNC_MANIFEST_SCHEMA_VERSION {
             return false;
         }

@@ -4,13 +4,14 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use papercraft_ui_egui::stylus::{
-    PenContactEvent, PenContactKind, PenSample, PlatformTouchClass, PlatformTouchTransition,
-    PlatformTouchTransitionKind, PointerDeviceKind,
+    PenContactEvent, PenContactKind, PenSample, PlatformStylusPointEvent, PlatformTouchClass,
+    PlatformTouchTransition, PlatformTouchTransitionKind, PointerDeviceKind,
 };
 
 const MAX_QUEUED_SAMPLES: usize = 2048;
 const MAX_QUEUED_CONTACTS: usize = 512;
 const MAX_QUEUED_TRANSITIONS: usize = 256;
+const MAX_QUEUED_POINT_EVENTS: usize = 256;
 const MAX_TRACKED_TOUCH_POINTERS: usize = 32;
 const MAX_TRACKED_NON_PEN_TOUCHES: usize = 32;
 const MIN_WEB_CONTACT_PRESSURE: f32 = 0.02;
@@ -83,6 +84,7 @@ pub(crate) struct WebStylusCore {
     samples: Vec<PenSample>,
     contact_events: Vec<PenContactEvent>,
     touch_transitions: Vec<PlatformTouchTransition>,
+    point_events: Vec<PlatformStylusPointEvent>,
     pen_active: bool,
     pen_down: bool,
     pen_hover_left: bool,
@@ -124,6 +126,7 @@ impl WebStylusCore {
             samples: Vec::new(),
             contact_events: Vec::new(),
             touch_transitions: Vec::new(),
+            point_events: Vec::new(),
             pen_active: false,
             pen_down: false,
             pen_hover_left: false,
@@ -173,6 +176,39 @@ impl WebStylusCore {
 
     pub fn drain_touch_transitions(&mut self) -> Vec<PlatformTouchTransition> {
         std::mem::take(&mut self.touch_transitions)
+    }
+
+    pub fn drain_point_events(&mut self) -> Vec<PlatformStylusPointEvent> {
+        std::mem::take(&mut self.point_events)
+    }
+
+    #[cfg(test)]
+    pub fn expire_stale_hover_at(&mut self, now_ms: f64) -> bool {
+        self.expire_stale_pen_hover(now_ms, false, false)
+    }
+
+    pub fn expire_stale_hover_elapsed(&mut self, elapsed_ms: f64) -> bool {
+        if self.pen_down || self.active_pen_touch_id.is_some() || !self.pen_active {
+            return false;
+        }
+        let sane_elapsed = if elapsed_ms.is_finite() && (-100.0..0.0).contains(&elapsed_ms) {
+            0.0
+        } else {
+            elapsed_ms
+        };
+        let timeout_ms = if self.pen_hover_left {
+            PEN_LEAVE_HOVER_GRACE_MS
+        } else if self.pen_post_lift {
+            POST_LIFT_PEN_GRACE_MS
+        } else {
+            STALE_PEN_HOVER_TIMEOUT_MS
+        };
+        let expired = !sane_elapsed.is_finite() || sane_elapsed < 0.0 || sane_elapsed > timeout_ms;
+        if expired {
+            self.clear_pen_state()
+        } else {
+            false
+        }
     }
 
     #[must_use]
@@ -234,7 +270,9 @@ impl WebStylusCore {
     }
 
     pub fn handle_window_blur(&mut self) {
-        let _ = self.clear_pen_state();
+        if self.clear_pen_state() {
+            self.push_hover_exit();
+        }
         self.active_touch_pointer_ids.clear();
         self.active_non_pen_touch_ids.clear();
         self.multi_touch_pointer_session = false;
@@ -342,6 +380,10 @@ impl WebStylusCore {
         if matches!(ev.phase, WebPointerPhase::Cancel | WebPointerPhase::Leave) {
             let had_tracked = self.tracked_contact_pointer_id == Some(ev.pointer_id);
             let mut needs_repaint = self.clear_pen_state();
+            if ev.phase == WebPointerPhase::Leave {
+                self.push_hover_exit();
+                needs_repaint = true;
+            }
             if ev.phase == WebPointerPhase::Cancel && had_tracked {
                 let pos = self.canvas_local_pos(ev.client_x, ev.client_y);
                 push_bounded_contact(
@@ -390,22 +432,33 @@ impl WebStylusCore {
             ev.sample.buttons,
             ev.sample.pressure,
         );
+        let mut hover_queued = false;
         match ev.phase {
             WebPointerPhase::Down => {
                 self.pen_down = in_contact;
                 self.pen_post_lift = false;
+                self.clear_trailing_hover_moves();
             }
             WebPointerPhase::Up => {
                 self.pen_down = false;
                 self.pen_post_lift = true;
                 self.active_pen_touch_id = None;
+                self.clear_trailing_hover_moves();
             }
             WebPointerPhase::Move => {
                 self.pen_down = in_contact;
                 self.pen_post_lift = false;
+                if in_contact {
+                    self.clear_trailing_hover_moves();
+                } else {
+                    hover_queued = self.push_hover_move(ev.client_x, ev.client_y);
+                }
             }
             WebPointerPhase::Enter => {
                 self.pen_post_lift = false;
+                if !in_contact {
+                    hover_queued = self.push_hover_move(ev.client_x, ev.client_y);
+                }
             }
             WebPointerPhase::Cancel | WebPointerPhase::Leave => {}
         }
@@ -443,6 +496,7 @@ impl WebStylusCore {
 
         let contact_queued = self.record_fallback_contact(ev, ev.sample.button, eraser);
         contact_queued
+            || hover_queued
             || !prev_active
             || prev_barrel != barrel
             || prev_secondary != secondary
@@ -493,6 +547,7 @@ impl WebStylusCore {
         self.pen_down = false;
         self.pen_post_lift = true;
         self.active_pen_touch_id = None;
+        self.clear_trailing_hover_moves();
         if ev.sample.time_ms.is_finite() {
             self.last_pen_event_ms = Some(ev.sample.time_ms);
         }
@@ -566,7 +621,55 @@ impl WebStylusCore {
         self.barrel_down = false;
         self.secondary_barrel_down = false;
         self.tracked_contact_pointer_id = None;
+        self.clear_trailing_hover_moves();
         changed
+    }
+
+    fn clear_trailing_hover_moves(&mut self) {
+        while matches!(
+            self.point_events.last(),
+            Some(PlatformStylusPointEvent::HoverMove { .. })
+        ) {
+            self.point_events.pop();
+        }
+    }
+
+    fn push_hover_move(&mut self, client_x: f64, client_y: f64) -> bool {
+        if !client_x.is_finite() || !client_y.is_finite() {
+            return false;
+        }
+        let pos = self.canvas_local_pos(client_x, client_y);
+        let dpr = self.device_pixel_ratio as f32;
+        let x_px = pos.x * dpr;
+        let y_px = pos.y * dpr;
+        if !x_px.is_finite() || !y_px.is_finite() {
+            return false;
+        }
+        let ev = PlatformStylusPointEvent::HoverMove { x_px, y_px };
+        if let Some(last @ PlatformStylusPointEvent::HoverMove { .. }) =
+            self.point_events.last_mut()
+        {
+            *last = ev;
+            return true;
+        }
+        if self.point_events.len() >= MAX_QUEUED_POINT_EVENTS {
+            self.point_events.remove(0);
+        }
+        self.point_events.push(ev);
+        true
+    }
+
+    fn push_hover_exit(&mut self) {
+        self.clear_trailing_hover_moves();
+        if !matches!(
+            self.point_events.last(),
+            Some(PlatformStylusPointEvent::HoverExit)
+        ) {
+            if self.point_events.len() >= MAX_QUEUED_POINT_EVENTS {
+                self.point_events.remove(0);
+            }
+            self.point_events.push(PlatformStylusPointEvent::HoverExit);
+        }
     }
 
     fn expire_stale_pen_hover(
@@ -1774,5 +1877,148 @@ mod tests {
         let drained = core.drain_touch_transitions();
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].class, PlatformTouchClass::NonPen);
+    }
+
+    #[test]
+    fn hover_pointer_moves_queue_point_events_and_poll_expiry_clears_proximity() {
+        let mut core = WebStylusCore::default();
+        core.set_canvas_origin(10.0, 20.0);
+        core.set_device_pixel_ratio(2.0);
+
+        // Lift pen cleanly, then send consecutive hover pointermoves (coalesced).
+        assert!(core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Down,
+            60.0,
+            80.0,
+            0,
+            1,
+            0.5,
+            100.0,
+        )));
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Up,
+            60.0,
+            80.0,
+            0,
+            0,
+            0.0,
+            110.0,
+        ));
+        assert!(core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Move,
+            70.0,
+            90.0,
+            -1,
+            0,
+            0.0,
+            120.0,
+        )));
+        assert!(core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Move,
+            85.0,
+            95.0,
+            -1,
+            0,
+            0.0,
+            125.0,
+        )));
+        assert_eq!(
+            core.drain_point_events(),
+            vec![PlatformStylusPointEvent::HoverMove {
+                x_px: 150.0,
+                y_px: 150.0,
+            }]
+        );
+
+        // New Down clears trailing queued HoverMove before the contact starts.
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Move,
+            90.0,
+            100.0,
+            -1,
+            0,
+            0.0,
+            130.0,
+        ));
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Down,
+            90.0,
+            100.0,
+            0,
+            1,
+            0.4,
+            135.0,
+        ));
+        assert!(core.drain_point_events().is_empty());
+
+        // Off-canvas Leave clears proximity and queues HoverExit.
+        let mut off_canvas_leave =
+            pen_pointer(WebPointerPhase::Leave, -10.0, 100.0, -1, 0, 0.0, 140.0);
+        off_canvas_leave.inside_canvas = false;
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Up,
+            90.0,
+            100.0,
+            0,
+            0,
+            0.0,
+            138.0,
+        ));
+        assert!(core.handle_pointer_event(&off_canvas_leave));
+        assert!(!core.pen_in_proximity());
+        assert_eq!(
+            core.drain_point_events(),
+            vec![PlatformStylusPointEvent::HoverExit]
+        );
+
+        // Post-lift grace expires via poll check after POST_LIFT_PEN_GRACE_MS.
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Down,
+            90.0,
+            100.0,
+            0,
+            1,
+            0.4,
+            200.0,
+        ));
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Up,
+            90.0,
+            100.0,
+            0,
+            0,
+            0.0,
+            210.0,
+        ));
+        assert!(core.pen_in_proximity());
+        assert!(!core.expire_stale_hover_elapsed(POST_LIFT_PEN_GRACE_MS));
+        assert!(core.pen_in_proximity());
+        assert!(core.expire_stale_hover_elapsed(POST_LIFT_PEN_GRACE_MS + 1.0));
+        assert!(!core.pen_in_proximity());
+
+        // Inside-canvas pointerleave expires via poll check after PEN_LEAVE_HOVER_GRACE_MS.
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Move,
+            110.0,
+            120.0,
+            -1,
+            0,
+            0.0,
+            300.0,
+        ));
+        core.handle_pointer_event(&pen_pointer(
+            WebPointerPhase::Leave,
+            110.0,
+            120.0,
+            -1,
+            0,
+            0.0,
+            310.0,
+        ));
+        assert!(core.pen_in_proximity());
+        assert!(!core.expire_stale_hover_at(310.0 + PEN_LEAVE_HOVER_GRACE_MS));
+        assert!(core.pen_in_proximity());
+        assert!(core.expire_stale_hover_at(310.0 + PEN_LEAVE_HOVER_GRACE_MS + 1.0));
+        assert!(!core.pen_in_proximity());
     }
 }

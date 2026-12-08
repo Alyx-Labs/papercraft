@@ -874,20 +874,22 @@ fn draw_appearance_controls(
                         .wrap(),
                     );
                     ui.add_space(4.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if compact_icon_button(
-                            ui,
-                            Icon::Reset,
-                            Some("Reset"),
-                            false,
-                            is_customized,
-                            t,
-                        )
-                        .on_hover_text("Restore default hue (0°) and saturation (100%)")
-                        .clicked()
-                        {
-                            reset_requested = true;
-                        }
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if compact_icon_button(
+                                ui,
+                                Icon::Reset,
+                                Some("Reset"),
+                                false,
+                                is_customized,
+                                t,
+                            )
+                            .on_hover_text("Restore default hue (0°) and saturation (100%)")
+                            .clicked()
+                            {
+                                reset_requested = true;
+                            }
+                        });
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -959,6 +961,33 @@ fn draw_appearance_controls(
         egui::Label::new(
             RichText::new(
                 "Shifts paper light/dark to match the theme and adjusts ink brightness along its original hue for high contrast without changing exports.",
+            )
+            .size(11.0)
+            .color(t.text_muted),
+        )
+        .wrap(),
+    );
+
+    ui.add_space(10.0);
+    let mut sync_theme = app.session.is_sync_theme_enabled();
+    let sync_theme_resp = toggle_switch_row(
+        ui,
+        "settings_sync_theme_switch",
+        "Sync theme across devices",
+        "Share your Light/Dark mode, Infinite tint, and auto-adapt canvas colors across signed-in devices. Leave off to keep a different theme on this device.",
+        &mut sync_theme,
+        t,
+    );
+    if sync_theme_resp.changed() {
+        let _ = app.session.execute(
+            "sync.setPreferenceSync",
+            &json!({ "sync_theme": sync_theme }),
+        );
+    }
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "Shares Light/Dark, Infinite tint, and auto-adapt colors with other synced devices.",
             )
             .size(11.0)
             .color(t.text_muted),
@@ -1816,6 +1845,33 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
         {
             crate::apply_toolbar_position(app, next);
         }
+
+        ui.add_space(10.0);
+        let mut sync_toolbar = app.session.is_sync_toolbar_position_enabled();
+        let sync_toolbar_resp = toggle_switch_row(
+            ui,
+            "settings_sync_toolbar_position_switch",
+            "Sync toolbar position across devices",
+            "Share your chosen toolbar edge (Top, Bottom, Left, Right) across signed-in devices. Leave off to keep a different layout on this device, such as Left on phones.",
+            &mut sync_toolbar,
+            t,
+        );
+        if sync_toolbar_resp.changed() {
+            let _ = app.session.execute(
+                "sync.setPreferenceSync",
+                &json!({ "sync_toolbar_position": sync_toolbar }),
+            );
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Shares your docked toolbar edge with other synced devices.",
+                )
+                .size(11.0)
+                .color(t.text_muted),
+            )
+            .wrap(),
+        );
     });
 }
 
@@ -2789,7 +2845,7 @@ mod tests {
                 let raw = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(1280.0, 800.0),
+                        egui::vec2(1280.0, 1300.0),
                     )),
                     time: Some(t),
                     events,
@@ -3470,5 +3526,140 @@ mod tests {
             papercraft_doc::ToolbarPosition::Bottom
         );
         assert!(app.view.inspector_open);
+    }
+
+    #[test]
+    fn appearance_sync_switches_render_and_toggle_preference_sync_options() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Appearance;
+        assert!(!app.session.is_sync_theme_enabled());
+        assert!(!app.session.is_sync_toolbar_position_enabled());
+
+        let mut time_s = 1.0_f64;
+        let tall_input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1280.0, 1300.0),
+            )),
+            ..Default::default()
+        };
+        let click_tall =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, pos: egui::Pos2, time_s: &mut f64| {
+                let mut down = tall_input();
+                down.events.push(egui::Event::PointerMoved(pos));
+                down.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let _ = auto_contrast_ui_tests::run_editor_frame(ctx, app, down, time_s);
+                let mut up = tall_input();
+                up.events.push(egui::Event::PointerMoved(pos));
+                up.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                auto_contrast_ui_tests::run_editor_frame(ctx, app, up, time_s)
+            };
+
+        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let shapes =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
+        let theme_sync_pos = find_text_center(&shapes, "Sync theme across devices")
+            .expect("Sync theme switch inside Appearance card");
+        let toolbar_heading_pos =
+            find_text_center(&shapes, "Toolbar Position").expect("Toolbar Position heading");
+        let toolbar_sync_pos = find_text_center(&shapes, "Sync toolbar position across devices")
+            .expect("Sync toolbar position switch inside Toolbar Position card");
+        let scale_heading_pos = find_text_center(&shapes, "App Scale").expect("App Scale heading");
+
+        assert!(
+            theme_sync_pos.y < toolbar_heading_pos.y,
+            "Sync theme switch must sit inside Appearance card above Toolbar Position"
+        );
+        assert!(
+            toolbar_sync_pos.y > toolbar_heading_pos.y && toolbar_sync_pos.y < scale_heading_pos.y,
+            "Sync toolbar switch must sit inside Toolbar Position card above App Scale"
+        );
+
+        let shapes_theme_on = click_tall(&ctx, &mut app, theme_sync_pos, &mut time_s);
+        assert!(app.session.is_sync_theme_enabled());
+        assert!(!app.session.is_sync_toolbar_position_enabled());
+
+        let toolbar_sync_pos2 =
+            find_text_center(&shapes_theme_on, "Sync toolbar position across devices")
+                .expect("Sync toolbar switch still visible");
+        let shapes_both_on = click_tall(&ctx, &mut app, toolbar_sync_pos2, &mut time_s);
+        assert!(app.session.is_sync_theme_enabled());
+        assert!(app.session.is_sync_toolbar_position_enabled());
+
+        let theme_sync_pos2 = find_text_center(&shapes_both_on, "Sync theme across devices")
+            .expect("Sync theme switch still visible");
+        let _ = click_tall(&ctx, &mut app, theme_sync_pos2, &mut time_s);
+        assert!(!app.session.is_sync_theme_enabled());
+        assert!(app.session.is_sync_toolbar_position_enabled());
+    }
+
+    #[test]
+    fn narrow_infinite_theme_panel_stays_compact_vertically() {
+        let ctx = egui::Context::default();
+        let hooks = crate::PlatformHooks {
+            prefer_touch_layout: true,
+            prefer_compact_phone_layout: true,
+            smallest_screen_width_dp: Some(Box::new(|| 360)),
+            ..crate::PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Appearance;
+        app.session
+            .execute("theme.set", &json!({ "infinite_enabled": true }))
+            .unwrap();
+
+        let mut time_s = 1.0_f64;
+        let phone_input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(360.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, phone_input(), &mut time_s);
+        let shapes =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, phone_input(), &mut time_s);
+
+        let hint_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &shapes,
+            "UI only · documents unchanged",
+        )
+        .expect("Infinite hint text");
+        let reset_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Reset")
+            .expect("Infinite Reset button");
+        let auto_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
+            &shapes,
+            "Auto-adapt canvas colors to theme",
+        )
+        .expect("Auto-adapt switch");
+
+        let gap_hint_to_reset = reset_r.top() - hint_r.bottom();
+        let gap_reset_to_auto = auto_r.top() - reset_r.bottom();
+        assert!(
+            (0.0..=24.0).contains(&gap_hint_to_reset),
+            "Reset button must sit directly below hint without stretching vertically (gap={gap_hint_to_reset:.1}, hint={hint_r:?}, reset={reset_r:?})"
+        );
+        assert!(
+            (0.0..=40.0).contains(&gap_reset_to_auto),
+            "Auto-adapt switch must sit closely below Reset button (gap={gap_reset_to_auto:.1}, reset={reset_r:?}, auto={auto_r:?})"
+        );
     }
 }

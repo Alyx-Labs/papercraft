@@ -4318,6 +4318,10 @@ impl eframe::App for PaperCraftApp {
                     .apply_platform_stylus_point_events(raw_input, ppp, &point_events);
             }
         }
+        #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+        if self.stylus.is_pen_hovering_without_contact() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(160));
+        }
         self.stylus_synced_in_raw_hook = true;
         if self.hooks.paste_poll.as_mut().is_some_and(|poll| poll()) {
             self.view.paste_requested = true;

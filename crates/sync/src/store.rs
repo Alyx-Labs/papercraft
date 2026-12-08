@@ -249,6 +249,7 @@ pub fn load_global_state(root_dir: &Path) -> GlobalSyncState {
     }
     parsed.client_id = sanitize_client_id(&parsed.client_id);
     parsed.sanitize_release_notices();
+    parsed.sanitize_preference_sync_flags();
     parsed
 }
 

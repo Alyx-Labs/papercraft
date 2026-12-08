@@ -798,6 +798,7 @@ pub fn merge_global_states_for_commit(
     );
     merge_cached_server_sessions(&mut out.cached_server_sessions, &idb.cached_server_sessions);
     out.merge_release_notices_from(idb);
+    out.merge_preference_sync_flags_from(idb);
     sanitize_global_state(&mut out);
     out
 }
@@ -836,8 +837,26 @@ pub(crate) fn merge_manifests_monotonically(
     let mut out = local.clone();
     out.last_server_cursor = local.last_server_cursor.max(incoming.last_server_cursor);
     out.prefs_version = local.prefs_version.max(incoming.prefs_version);
-    if out.prefs_hash.is_empty() {
-        out.prefs_hash = incoming.prefs_hash.clone();
+    if incoming.prefs_version > local.prefs_version {
+        if !incoming.prefs_hash.is_empty() {
+            out.prefs_hash = incoming.prefs_hash.clone();
+        }
+        if incoming.synced_appearance.is_some() {
+            out.synced_appearance = incoming.synced_appearance.clone();
+        }
+        if incoming.synced_toolbar.is_some() {
+            out.synced_toolbar = incoming.synced_toolbar;
+        }
+    } else {
+        if out.prefs_hash.is_empty() {
+            out.prefs_hash = incoming.prefs_hash.clone();
+        }
+        if out.synced_appearance.is_none() {
+            out.synced_appearance = incoming.synced_appearance.clone();
+        }
+        if out.synced_toolbar.is_none() {
+            out.synced_toolbar = incoming.synced_toolbar;
+        }
     }
     out.prefs_dirty = local.prefs_dirty || incoming.prefs_dirty;
     out.last_sync_at_ms = match (local.last_sync_at_ms, incoming.last_sync_at_ms) {
@@ -2187,6 +2206,8 @@ impl Session {
         let prev_sessions = self.sync.global.cached_server_sessions.clone();
         let prev_server_url = self.sync.global.server_url.clone();
         let prev_server_configured = self.sync.global.server_configured;
+        let prev_sync_theme = self.sync.global.sync_theme;
+        let prev_sync_toolbar = self.sync.global.sync_toolbar_position;
 
         if incoming.server_configured
             && (!self.sync.global.server_configured || !self.is_viewing_cloud())
@@ -2207,6 +2228,7 @@ impl Session {
             &incoming.cached_server_sessions,
         );
         self.sync.global.merge_release_notices_from(incoming);
+        self.sync.global.merge_preference_sync_flags_from(incoming);
         sanitize_global_state(&mut self.sync.global);
 
         if let Some(ref mut active_sess) = self.sync.active_server_session {
@@ -2241,6 +2263,8 @@ impl Session {
             || self.sync.global.cached_server_sessions != prev_sessions
             || self.sync.global.server_url != prev_server_url
             || self.sync.global.server_configured != prev_server_configured
+            || self.sync.global.sync_theme != prev_sync_theme
+            || self.sync.global.sync_toolbar_position != prev_sync_toolbar
         {
             result.changed_ui = true;
         }

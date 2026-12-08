@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::Sample;
 use crate::win_ink::{
@@ -16,7 +16,7 @@ use crate::win_ink::{
     WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERENTER, WM_POINTERLEAVE, WM_POINTERUP,
     WM_POINTERUPDATE, WinPointerKind, WinTouchTransition, classify_win_pointer_transition,
     dib_to_bmp_bytes, is_pointer_promoted_mouse_extra_info, is_supported_image_extension,
-    should_clear_stale_pen_on_mouse, trim_png_trailing_bytes,
+    should_clear_stale_pen_contact, should_clear_stale_pen_on_mouse, trim_png_trailing_bytes,
 };
 
 const MAX_HISTORY: usize = 64;
@@ -69,6 +69,55 @@ static PEN_END: AtomicU8 = AtomicU8::new(0);
 static CONTACT_END: AtomicU8 = AtomicU8::new(0);
 static LAST_PEN_TIME_MS: AtomicU32 = AtomicU32::new(0);
 static HAS_PEN_TIME: AtomicBool = AtomicBool::new(false);
+
+pub type RepaintWaker = Arc<dyn Fn() + Send + Sync>;
+
+static REPAINT_WAKER: OnceLock<Mutex<Option<RepaintWaker>>> = OnceLock::new();
+
+fn repaint_waker_lock() -> &'static Mutex<Option<RepaintWaker>> {
+    REPAINT_WAKER.get_or_init(|| Mutex::new(None))
+}
+
+/// Registers an asynchronous UI repaint callback invoked when the stylus leaves proximity or loses focus.
+pub fn set_repaint_waker(waker: RepaintWaker) {
+    if let Ok(mut guard) = repaint_waker_lock().lock() {
+        *guard = Some(waker);
+    }
+}
+
+fn clear_repaint_waker() {
+    if let Ok(mut guard) = repaint_waker_lock().lock() {
+        *guard = None;
+    }
+}
+
+fn request_repaint() {
+    let waker = REPAINT_WAKER
+        .get()
+        .and_then(|lock| lock.try_lock().ok())
+        .and_then(|guard| guard.as_ref().map(Arc::clone));
+    if let Some(waker) = waker {
+        waker();
+    }
+}
+
+fn reconcile_live_pen_contact() {
+    if !PEN_IN_CONTACT.load(Ordering::Relaxed) {
+        return;
+    }
+    let pen_id = PEN_ID.load(Ordering::Relaxed);
+    if pen_id == NO_PEN {
+        PEN_IN_CONTACT.store(false, Ordering::Relaxed);
+        return;
+    }
+    // SAFETY: `info` is stack-allocated and zero-initialized before querying `GetPointerPenInfo`.
+    let mut info: POINTER_PEN_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a valid aligned `POINTER_PEN_INFO` out-pointer for `GetPointerPenInfo`.
+    let ok = unsafe { GetPointerPenInfo(pen_id, &mut info) != 0 };
+    if ok && should_clear_stale_pen_contact(info.pointer_info.pointer_flags) {
+        PEN_IN_CONTACT.store(false, Ordering::Relaxed);
+    }
+}
 
 static SAMPLE_STATE: Mutex<SharedSamples> = Mutex::new(SharedSamples {
     latest: None,
@@ -1611,6 +1660,7 @@ fn maybe_clear_stale_pen_on_mouse(msg_time_ms: u32) {
         .load(Ordering::Relaxed)
         .then(|| msg_time_ms.wrapping_sub(LAST_PEN_TIME_MS.load(Ordering::Relaxed)));
     if should_clear_stale_pen_on_mouse(true, is_promoted, os_alive, elapsed) {
+        clear_repaint_waker();
         clear_active_pen();
         POINTER_KIND.store(
             encode_pointer_kind(WinPointerKind::Mouse),
@@ -1741,6 +1791,7 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
         HAS_PEN_TIME.store(false, Ordering::Relaxed);
     }
 
+    let pen_left = prev.pen_id.is_some() && next.pen_id.is_none();
     let msg_flags = ((w_param >> 16) & 0xFFFF) as u32;
     let pen_transition = classify_win_pointer_transition(
         message,
@@ -1748,16 +1799,21 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
         pointer_id,
         last_packet_flags | msg_flags,
     );
-    let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.latest = next.latest;
-    if let Some(tr) = pen_transition {
-        push_transition_bounded(&mut guard, tr);
-    }
-    for s in samples {
-        if guard.queue.len() >= MAX_QUEUED_SAMPLES {
-            guard.queue.pop_front();
+    {
+        let mut guard = SAMPLE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.latest = next.latest;
+        if let Some(tr) = pen_transition {
+            push_transition_bounded(&mut guard, tr);
         }
-        guard.queue.push_back(s);
+        for s in samples {
+            if guard.queue.len() >= MAX_QUEUED_SAMPLES {
+                guard.queue.pop_front();
+            }
+            guard.queue.push_back(s);
+        }
+    }
+    if pen_left {
+        request_repaint();
     }
 }
 
@@ -1803,7 +1859,13 @@ unsafe extern "system" fn call_wnd_proc(code: i32, w_param: usize, l_param: isiz
             WM_POINTERDEVICECHANGE | WM_POINTERDEVICEINRANGE => {
                 DEVICES_DIRTY.store(true, Ordering::Relaxed);
             }
-            WM_KILLFOCUS => clear_active_pen(),
+            WM_KILLFOCUS => {
+                let had_pen = PEN_ID.load(Ordering::Relaxed) != NO_PEN;
+                clear_active_pen();
+                if had_pen {
+                    request_repaint();
+                }
+            }
             _ => {}
         }
     }
@@ -1858,6 +1920,7 @@ impl Drop for Monitor {
                 }
             }
         }
+        clear_repaint_waker();
         clear_active_pen();
         BARREL_PRESS_COUNT.store(0, Ordering::Relaxed);
         SECONDARY_BARREL_PRESS_COUNT.store(0, Ordering::Relaxed);
@@ -1951,6 +2014,7 @@ pub fn take_paste_requested() -> bool {
 
 /// Active Win32 pointer ID while a stylus is in physical glass contact (`None` while hovering or after `WM_POINTERLEAVE`).
 pub fn pen_pointer_id() -> Option<u64> {
+    reconcile_live_pen_contact();
     if !PEN_IN_CONTACT.load(Ordering::Relaxed) {
         return None;
     }
@@ -1960,6 +2024,7 @@ pub fn pen_pointer_id() -> Option<u64> {
 
 /// Active Win32 pointer ID while a stylus is hovering in digitizer proximity without glass contact.
 pub fn hover_pen_pointer_id() -> Option<u64> {
+    reconcile_live_pen_contact();
     if PEN_IN_CONTACT.load(Ordering::Relaxed) {
         return None;
     }
@@ -1972,6 +2037,7 @@ pub fn pen_in_proximity() -> bool {
 }
 
 pub fn pen_in_contact() -> bool {
+    reconcile_live_pen_contact();
     PEN_IN_CONTACT.load(Ordering::Relaxed) && PEN_ID.load(Ordering::Relaxed) != NO_PEN
 }
 

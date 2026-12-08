@@ -73,6 +73,7 @@ mod web {
                     let stylus =
                         web_stylus::WebStylusHandle::install(&stylus_canvas, Arc::clone(&ctx_slot));
                     let stylus_poll = stylus.clone();
+                    let stylus_points = stylus.clone();
                     let stylus_pointer_id = stylus.clone();
                     let stylus_proximity = stylus.clone();
                     let stylus_contact = stylus.clone();
@@ -107,6 +108,9 @@ mod web {
 
                     let hooks = PlatformHooks {
                         tablet_poll: Some(Box::new(move || stylus_poll.drain_samples())),
+                        stylus_point_events: Some(Box::new(move || {
+                            stylus_points.drain_point_events()
+                        })),
                         pen_pointer_id: Some(Box::new(move || stylus_pointer_id.pen_pointer_id())),
                         pen_in_proximity: Some(Box::new(move || {
                             stylus_proximity.pen_in_proximity()

@@ -344,11 +344,19 @@ impl AndroidMotionState {
         }
     }
 
-    /// Expires post-lift proximity when wall-clock time has passed `POST_LIFT_PROXIMITY_GRACE_MS`.
+    /// Expires post-lift (`POST_LIFT_PROXIMITY_GRACE_MS`) or stale hover
+    /// (`STALE_HOVER_PROXIMITY_MS`) proximity when wall-clock time has elapsed.
     pub fn expire_post_lift_if_elapsed(&mut self, elapsed_ms: i64) {
-        if matches!(self.proximity, PenProximityState::PostLift { .. })
-            && !(0..=POST_LIFT_PROXIMITY_GRACE_MS).contains(&elapsed_ms)
-        {
+        let should_expire = match self.proximity {
+            PenProximityState::None | PenProximityState::Contact => false,
+            PenProximityState::PostLift { .. } => {
+                !(0..=POST_LIFT_PROXIMITY_GRACE_MS).contains(&elapsed_ms)
+            }
+            PenProximityState::Hovering { .. } => {
+                !(0..=STALE_HOVER_PROXIMITY_MS).contains(&elapsed_ms)
+            }
+        };
+        if should_expire {
             self.clear_proximity_and_buttons();
         }
     }
@@ -1591,5 +1599,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn expire_post_lift_if_elapsed_expires_stale_hover_too() {
+        let mut state = AndroidMotionState::default();
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 120.0,
+            y_px: 140.0,
+            distance: 6.0,
+            pointer_id: 0,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 1000,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.pen_in_proximity());
+
+        state.expire_post_lift_if_elapsed(STALE_HOVER_PROXIMITY_MS);
+        assert!(state.pen_in_proximity());
+
+        state.expire_post_lift_if_elapsed(STALE_HOVER_PROXIMITY_MS + 1);
+        assert!(!state.pen_in_proximity());
+        assert_eq!(state.pointer_device_kind(), AndroidPointerKind::Unknown);
+
+        // Contact state must not expire via hover/post-lift wall timeout.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 120.0,
+            y_px: 140.0,
+            pressure: 0.5,
+            pointer_id: 0,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            event_time_ms: 2000,
+            ..RawAndroidSample::default()
+        });
+        state.expire_post_lift_if_elapsed(STALE_HOVER_PROXIMITY_MS + 1000);
+        assert!(state.pen_in_contact());
+        assert!(state.pen_in_proximity());
     }
 }

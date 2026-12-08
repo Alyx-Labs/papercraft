@@ -575,6 +575,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Update the configured self-hosted server URL for server login and live server sessions",
     },
     CommandSpec {
+        id: "sync.setPreferenceSync",
+        label: "Set Per-Device Preference Sync Options",
+        description: "Choose whether this device syncs Appearance theme settings and Toolbar Position across signed-in devices",
+    },
+    CommandSpec {
         id: "sync.signOut",
         label: "Sign Out Server Session",
         description: "Clear the active in-memory server session and check for saved local profiles",
@@ -1468,6 +1473,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "updates.setDesktopShortcut" => cmd_updates_set_desktop_shortcut(session, id, params),
         "sync.status" => cmd_sync_status(session),
         "sync.setServerUrl" => cmd_sync_set_server_url(session, id, params),
+        "sync.setPreferenceSync" => cmd_sync_set_preference_sync(session, id, params),
         "sync.signOut" => cmd_sync_sign_out(session),
         "profile.completeFirstAccess" => cmd_profile_complete_first_access(session, id, params),
         "profile.dismissWelcomeBanner" => cmd_profile_dismiss_welcome_banner(session),
@@ -1484,16 +1490,13 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         _ => return Err(EngineError::UnknownCommand(id.to_string())),
     };
     if result.is_ok() {
-        let mark_dirty = if matches!(
-            id,
-            "theme.set" | "pen.setDrawAndHold" | "pen.setScribbleToErase"
-        ) {
-            params
+        let mark_dirty = match id {
+            "theme.set" => theme_set_touches_synced_prefs(session, params),
+            "pen.setDrawAndHold" | "pen.setScribbleToErase" => params
                 .get("persist")
                 .and_then(Value::as_bool)
-                .unwrap_or(true)
-        } else {
-            true
+                .unwrap_or(true),
+            _ => true,
         };
         if mark_dirty
             && (id.starts_with("palette.")
@@ -1556,6 +1559,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "profile.delete"
                     | "profile.forgetServerAccount"
                     | "profile.setStartupPicker"
+                    | "sync.setPreferenceSync"
                     | "sync.signOut"
                     | "package.export"
                     | "package.import"
@@ -6626,6 +6630,25 @@ fn cmd_preset_delete(
     }))
 }
 
+fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
+    let Ok(p) = serde_json::from_value::<SetThemeParams>(params.clone()) else {
+        return false;
+    };
+    if !p.persist.unwrap_or(true) {
+        return false;
+    }
+    let touches_appearance = p.theme.is_some()
+        || p.auto_contrast_with_theme.is_some()
+        || p.infinite_enabled.is_some()
+        || p.infinite_hue.is_some()
+        || p.infinite_saturation.is_some();
+    let touches_toolbar = p.toolbar_position.is_some();
+    p.ui_scale.is_some()
+        || p.dock_presets_pinned.is_some()
+        || (session.is_sync_theme_enabled() && touches_appearance)
+        || (session.is_sync_toolbar_position_enabled() && touches_toolbar)
+}
+
 fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SetThemeParams = parse_params(id, params)?;
     if p.theme.is_none()
@@ -6949,6 +6972,14 @@ struct SetServerUrlParams {
     url: String,
 }
 
+#[derive(Deserialize)]
+struct SetPreferenceSyncParams {
+    #[serde(alias = "syncTheme")]
+    sync_theme: Option<bool>,
+    #[serde(alias = "syncToolbarPosition")]
+    sync_toolbar_position: Option<bool>,
+}
+
 fn cmd_sync_status(session: &Session) -> Result<Value, EngineError> {
     let summary = session.sync_status_summary();
     let has_cached = session
@@ -6969,6 +7000,8 @@ fn cmd_sync_status(session: &Session) -> Result<Value, EngineError> {
         "cloudPendingChanges": session.cloud_pending_changes_count(),
         "lastSyncAtMs": summary.last_sync_at_ms,
         "lastError": summary.last_error,
+        "syncTheme": session.is_sync_theme_enabled(),
+        "syncToolbarPosition": session.is_sync_toolbar_position_enabled(),
     }))
 }
 
@@ -6982,6 +7015,25 @@ fn cmd_sync_set_server_url(
         .set_server_url_preference(&p.url)
         .map_err(|reason| invalid(id, reason))?;
     Ok(json!({ "serverUrl": normalized }))
+}
+
+fn cmd_sync_set_preference_sync(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetPreferenceSyncParams = parse_params(id, params)?;
+    if p.sync_theme.is_none() && p.sync_toolbar_position.is_none() {
+        return Err(invalid(
+            id,
+            "requires at least one of `sync_theme` or `sync_toolbar_position`",
+        ));
+    }
+    session.set_preference_sync_options(p.sync_theme, p.sync_toolbar_position);
+    Ok(json!({
+        "syncTheme": session.is_sync_theme_enabled(),
+        "syncToolbarPosition": session.is_sync_toolbar_position_enabled(),
+    }))
 }
 
 fn cmd_sync_sign_out(session: &mut Session) -> Result<Value, EngineError> {

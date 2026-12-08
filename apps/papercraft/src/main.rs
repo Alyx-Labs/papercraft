@@ -339,6 +339,13 @@ fn main() -> eframe::Result {
         "PaperCraft",
         native_options,
         Box::new(|cc| {
+            #[cfg(target_os = "windows")]
+            {
+                let repaint_ctx = cc.egui_ctx.clone();
+                papercraft_tablet::windows::set_repaint_waker(Arc::new(move || {
+                    repaint_ctx.request_repaint();
+                }));
+            }
             let mut app = PaperCraftApp::new(session, hooks);
             app.init_wgpu(cc.wgpu_render_state.as_ref());
             Ok(Box::new(app))

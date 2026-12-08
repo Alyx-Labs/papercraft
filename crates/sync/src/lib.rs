@@ -37,8 +37,8 @@ pub use types::{
     INFINITE_THEME_NOTICE_REVISION, LocalNotebookSnapshot, LocalProfile, NotebookSyncMeta,
     NotebookTombstone, OwnerId, PROFILES_DIR, RememberedServerAccount, RemoteNotebookUpdate,
     SYNC_MANIFEST_FILE, SyncBatch, SyncConnectionState, SyncCycleOutcome, SyncError, SyncManifest,
-    SyncStatusSummary, WELCOME_BANNER_NOTICE_REVISION, effective_notice_revision,
-    merge_release_version, sanitize_release_version,
+    SyncStatusSummary, SyncedAppearancePrefs, SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION,
+    effective_notice_revision, merge_release_version, sanitize_release_version,
 };
 
 #[cfg(test)]

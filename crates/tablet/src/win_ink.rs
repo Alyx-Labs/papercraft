@@ -24,6 +24,7 @@ pub const POINTER_FLAG_SECONDBUTTON: u32 = 0x0000_0020;
 pub const POINTER_FLAG_THIRDBUTTON: u32 = 0x0000_0040;
 pub const POINTER_FLAG_FOURTHBUTTON: u32 = 0x0000_0080;
 pub const POINTER_FLAG_CANCELED: u32 = 0x0000_8000;
+pub const POINTER_FLAG_DOWN: u32 = 0x0001_0000;
 
 pub const POINTER_TYPE_TOUCH: u32 = 2;
 pub const POINTER_TYPE_PEN: u32 = 3;
@@ -120,6 +121,13 @@ pub fn should_clear_stale_pen_on_mouse(
     }
     !os_pointer_still_alive
         || elapsed_since_pen_ms.is_some_and(|ms| ms >= STALE_PEN_MOUSE_FALLBACK_MS)
+}
+
+/// Returns `true` when a live Win32 `POINTER_PEN_INFO.pointer_flags` snapshot proves the pen
+/// is no longer in glass contact (for example if `WM_POINTERUP` was skipped from the message queue).
+#[must_use]
+pub fn should_clear_stale_pen_contact(pointer_flags: u32) -> bool {
+    (pointer_flags & POINTER_FLAG_INCONTACT) == 0 && (pointer_flags & POINTER_FLAG_DOWN) == 0
 }
 
 const MAX_CLIPBOARD_DIB_BYTES: usize = 64 * 1024 * 1024;
@@ -1212,5 +1220,18 @@ mod tests {
             classify_win_pointer_transition(WM_POINTERDOWN, POINTER_TYPE_MOUSE, 1, 0),
             None
         );
+    }
+
+    #[test]
+    fn stale_pen_contact_reconciles_from_live_pointer_flags() {
+        assert!(!should_clear_stale_pen_contact(POINTER_FLAG_INCONTACT));
+        assert!(!should_clear_stale_pen_contact(POINTER_FLAG_DOWN));
+        assert!(!should_clear_stale_pen_contact(
+            POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON
+        ));
+        // Hover update (0x0002_0000) or pointer up (0x0004_0000) lacks both INCONTACT and DOWN.
+        assert!(should_clear_stale_pen_contact(0));
+        assert!(should_clear_stale_pen_contact(0x0002_0000));
+        assert!(should_clear_stale_pen_contact(0x0004_0000));
     }
 }
