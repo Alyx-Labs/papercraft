@@ -1,0 +1,1 @@
+Highlighter Draw & Hold shapes now stay behind ink and text in the canvas, thumbnails, and PNG/SVG/PDF exports. Erase recognized highlighter shapes with either eraser mode; precision erasing also catches fast crossings more reliably. Added a hosted privacy policy and refreshed Android store artwork.

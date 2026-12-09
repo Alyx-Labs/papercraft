@@ -8,7 +8,7 @@
   Write across pages, choose your paper, and export your notes in a few clicks.
 </p>
 <p align="center">
-  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.9.6-alpha" src="https://img.shields.io/badge/release-v0.9.6--alpha-f59e0b?style=flat-square"></a>
+  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.10.0-alpha" src="https://img.shields.io/badge/release-v0.10.0--alpha-f59e0b?style=flat-square"></a>
   <a href="#downloads"><img alt="Downloads for Windows, Linux, and macOS" src="https://img.shields.io/badge/downloads-Windows%20%7C%20Linux%20%7C%20macOS-10b981?style=flat-square"></a>
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e?style=flat-square&logo=rust">
   <a href="https://web.papercraft.ink/"><img alt="Live Web Demo" src="https://img.shields.io/badge/live%20demo-web.papercraft.ink-2f7bf5?style=flat-square"></a>
@@ -95,7 +95,7 @@ PaperCraft is built around three simple principles:
 > [!TIP]
 > **Try PaperCraft right now — no installation required:** open **[web.papercraft.ink](https://web.papercraft.ink/)** and start writing in your browser. It runs 100% client-side via WebAssembly.
 
-Pre-built binaries are published on [GitHub Releases (`v0.9.6-alpha`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, and **macOS**. PaperCraft ships as **two separate standalone apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
+Pre-built binaries are published on [GitHub Releases (`v0.10.0-alpha`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, and **macOS**. PaperCraft ships as **two separate standalone apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
 
 <table>
   <tr>
@@ -448,6 +448,7 @@ Join the community on **[Discord](https://discord.com/invite/ChmSuyG5tB)** to as
 ## Documentation
 
 - [Live Web Demo](https://web.papercraft.ink/) — try PaperCraft directly in your browser (100% client-side WebAssembly).
+- [Privacy Policy](PRIVACY.md) — local-first data practices, optional self-hosted sync, and contact details.
 - [Command Reference](docs/COMMANDS.md) — separated guide for dev mode, Windows `.exe` builds (Desktop & Server Tray App), Web builds, and server commands.
 - [Self-hosted account and sync guide](docs/self-hosted-sync-server.md) — set up, run, and configure sync via the Server Tray App (`papercraft-server`) or headless CLI (`papercraft-server-cli`).
 - [Web & GitHub Pages deployment](docs/GITHUB_PAGES.md) — build and deploy the WebAssembly browser version.

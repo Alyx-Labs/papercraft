@@ -51,10 +51,16 @@ class PrepareReleaseTests(unittest.TestCase):
                 encoding="utf-8",
             )
             module.update_readme_version(readme, "0.10.0")
+            alpha_text = readme.read_text(encoding="utf-8")
+            self.assertIn('alt="Release v0.10.0-alpha"', alpha_text)
+            self.assertIn("badge/release-v0.10.0--alpha-f59e0b", alpha_text)
+            self.assertIn("[GitHub Releases (`v0.10.0-alpha`)]", alpha_text)
+
+            module.update_readme_version(readme, "0.11.0")
             beta_text = readme.read_text(encoding="utf-8")
-            self.assertIn('alt="Release v0.10.0-beta"', beta_text)
-            self.assertIn("badge/release-v0.10.0--beta-f59e0b", beta_text)
-            self.assertIn("[GitHub Releases (`v0.10.0-beta`)]", beta_text)
+            self.assertIn('alt="Release v0.11.0-beta"', beta_text)
+            self.assertIn("badge/release-v0.11.0--beta-f59e0b", beta_text)
+            self.assertIn("[GitHub Releases (`v0.11.0-beta`)]", beta_text)
 
             module.update_readme_version(readme, "1.0.0")
             stable_text = readme.read_text(encoding="utf-8")
@@ -131,7 +137,7 @@ class PrepareReleaseTests(unittest.TestCase):
             )
             self.assertEqual(stable_meta["version_code"], 100099)
             self.assertFalse(stable_meta["is_prerelease"])
-            self.assertIn("v0.10.0-beta", (root / "README.md").read_text(encoding="utf-8"))
+            self.assertIn("v0.10.0-alpha", (root / "README.md").read_text(encoding="utf-8"))
             chg = default_chg.parent / "100099.txt"
             self.assertTrue(chg.is_file())
             self.assertIn("Add verified release signing", chg.read_text(encoding="utf-8"))

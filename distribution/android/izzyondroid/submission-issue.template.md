@@ -1,6 +1,6 @@
 # IzzyOnDroid Inclusion Request Template
 
-Submit a new issue at: https://gitlab.com/IzzyOnDroid/repo/-/issues
+Submit a new issue at: https://codeberg.org/IzzyOnDroid/repodata/issues
 
 ---
 
@@ -9,6 +9,8 @@ Submit a new issue at: https://gitlab.com/IzzyOnDroid/repo/-/issues
 - **App Name:** PaperCraft
 - **Application ID:** `ink.papercraft.app`
 - **Source Repository:** https://github.com/Alyx-Labs/papercraft
+- **Contact:** contact@papercraft.ink
+- **Privacy Policy:** https://web.papercraft.ink/privacy/
 - **Release Feed / Binary URL:** https://github.com/Alyx-Labs/papercraft/releases/download/v%v/papercraft-%v-android-arm64-v8a.apk
 - **First Signed Release Tag:** `REPLACE_WITH_TAG` (e.g., `v0.10.0`)
 - **Signing Certificate SHA-256:** `2c9efb07b26179fb14a6e94a25bac8238a05d2e5f49b5482f5e3ee239989bfdd`

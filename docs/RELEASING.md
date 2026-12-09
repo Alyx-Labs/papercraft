@@ -29,15 +29,15 @@ Always use clean SemVer tags **without** `-alpha` or `-beta` suffixes (for examp
 
 - F-Droid (`UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$`), IzzyOnDroid, Obtainium, Discord announcements, and in-app updaters all ignore hyphenated pre-release tags.
 - User-facing stage labels are derived automatically from the version number in [`crates/doc/src/lib.rs`](../crates/doc/src/lib.rs) and [`.github/scripts/discord_release.py`](../.github/scripts/discord_release.py):
-  - **`< 0.10.0`** (`0.0.x–0.9.x`) -> **Alpha** (e.g. `v0.9.6-alpha` / `PaperCraft v0.9.6 Alpha`)
-  - **`0.10.x–0.99.x`** -> **Beta** (e.g. `v0.10.0-beta` / `PaperCraft v0.10.0 Beta`)
+  - **`< 0.11.0`** (`0.0.x–0.10.x`) -> **Alpha** (e.g. `v0.10.0-alpha` / `PaperCraft v0.10.0 Alpha`)
+  - **`0.11.x–0.99.x`** -> **Beta** (e.g. `v0.11.0-beta` / `PaperCraft v0.11.0 Beta`)
   - **`>= 1.0.0`** -> **Stable** (e.g. `v1.0.0` / `PaperCraft v1.0.0`)
 - Hyphenated tags (`vX.Y.Z-alpha.N`, `vX.Y.Z-beta.N`, `vX.Y.Z-rc.N`) remain reserved for private/opt-in GitHub **Pre-release** previews.
 
 ### Choosing `PATCH` vs. `MINOR` vs. `MAJOR`
 
 - **PATCH (`vX.Y.Z` -> `vX.Y.(Z+1)`):** Bug fixes, security patches, and small polish (e.g. `0.10.0` -> `0.10.1`).
-- **MINOR (`vX.Y.Z` -> `vX.(Y+1).0`):** Feature milestones, architectural upgrades, or stage transitions such as entering Beta (`0.9.6` -> `0.10.0`). Android `versionCode` supports `minor` and `patch` values from `0` to `99`.
+- **MINOR (`vX.Y.Z` -> `vX.(Y+1).0`):** Feature milestones, architectural upgrades, or stage transitions such as entering Beta (`0.10.0` -> `0.11.0`). Android `versionCode` supports `minor` and `patch` values from `0` to `99`.
 - **MAJOR (`v0.x.y` -> `v1.0.0`):** Stable production release commitment.
 
 ---
@@ -63,9 +63,9 @@ Always use clean SemVer tags **without** `-alpha` or `-beta` suffixes (for examp
    - Obtainium immediately tracks [`distribution/android/obtainium/papercraft.obtainium.json`](../distribution/android/obtainium/papercraft.obtainium.json).
 2. **IzzyOnDroid (free GitLab account — one-time issue):**
    - Before tagging, add at least **2 screenshots** under `fastlane/metadata/android/en-US/images/phoneScreenshots/` (plus optional `tenInchScreenshots/` and `1024x500` `featureGraphic.png`) so `python -B .github/scripts/android_release.py validate-metadata --strict` passes cleanly.
-   - After `v0.10.0` is live on GitHub Releases, open an inclusion issue at `https://gitlab.com/IzzyOnDroid/repo/-/issues` using [`distribution/android/izzyondroid/submission-issue.template.md`](../distribution/android/izzyondroid/submission-issue.template.md). Future releases sync automatically from GitHub tags.
+   - After `v0.10.0` is live on GitHub Releases, open an inclusion issue at `https://codeberg.org/IzzyOnDroid/repodata/issues` using [`distribution/android/izzyondroid/submission-issue.template.md`](../distribution/android/izzyondroid/submission-issue.template.md). Future releases sync automatically from GitHub tags.
 3. **F-Droid (free GitLab account — one-time Merge Request):**
-   - Publish a live Privacy Policy URL (e.g. `https://papercraft.ink/privacy`) adapted from [`distribution/android/PRIVACY_POLICY.template.md`](../distribution/android/PRIVACY_POLICY.template.md).
+   - Keep the live Privacy Policy available at [`https://web.papercraft.ink/privacy/`](https://web.papercraft.ink/privacy/), sourced from [`PRIVACY.md`](../PRIVACY.md) and [`apps/papercraft-web/privacy/index.html`](../apps/papercraft-web/privacy/index.html).
    - Ensure the target `vX.Y.Z` release has matching `apps/papercraft-android/android/version.properties` and screenshots in `fastlane/metadata/android/`.
    - Fill `AuthorEmail` and update `versionName`, `versionCode`, and `commit` in [`distribution/android/fdroid/ink.papercraft.app.yml`](../distribution/android/fdroid/ink.papercraft.app.yml), fork `https://gitlab.com/fdroid/fdroiddata`, place the file at `metadata/ink.papercraft.app.yml`, and open a Merge Request noting that [`LICENSE-brand.txt`](../apps/papercraft/assets/branding/LICENSE-brand.txt) explicitly authorizes unmodified official builds to retain PaperCraft branding. Because the recipe uses Reproducible Builds (`Binaries:` + `AllowedAPKSigningKeys:`), F-Droid ships APKs with the same signature as GitHub Releases, and automatically picks up future clean tags whenever `version.properties` is updated.
 4. **Google Play Store & Samsung Galaxy Store (optional commercial stores):**
@@ -198,7 +198,7 @@ Per [`AGENTS.md`](../AGENTS.md), releasing or pushing to `main` / `v*` requires 
 
 - **Public production release — PATCH** *(e.g. bug fixes: `0.10.0 -> 0.10.1`)*:
   > Publish a public PATCH release: verify CI (`cargo xtask ci` and wasm32), bump version and Android metadata, commit on `dev`, fast-forward and push `main`, draft release notes, create and push the clean `vX.Y.Z` tag.
-- **Public production release — MINOR** *(e.g. features / Beta milestone: `0.9.6 -> 0.10.0`)*:
+- **Public production release — MINOR** *(e.g. features / Beta milestone: `0.10.0 -> 0.11.0`)*:
   > Publish a public MINOR release (`0.10.0`): verify CI (`cargo xtask ci` and wasm32), sync version (`Cargo.toml`, `README.md`, `version.properties`, changelogs), commit on `dev`, fast-forward and push `main`, draft release notes, create and push `v0.10.0`.
 - **Public production release — MAJOR** *(e.g. stable milestone: `1.0.0`)*:
   > Publish a public MAJOR release (`1.0.0`): verify CI (`cargo xtask ci` and wasm32), sync version and metadata, commit on `dev`, fast-forward and push `main`, draft release notes, create and push `v1.0.0`.

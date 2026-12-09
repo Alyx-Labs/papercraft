@@ -540,7 +540,7 @@ mod tests {
         );
 
         assert!(is_safe_external_url("https://papercraft.ink/docs"));
-        assert!(is_safe_external_url("mailto:support@papercraft.ink"));
+        assert!(is_safe_external_url("mailto:contact@papercraft.ink"));
         assert!(!is_safe_external_url("javascript:alert(1)"));
         assert!(!is_safe_external_url("file:///etc/passwd"));
         assert!(!is_safe_external_url("https://example.com/a\nb"));

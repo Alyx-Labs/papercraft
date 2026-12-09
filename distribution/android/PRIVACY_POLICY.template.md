@@ -1,10 +1,10 @@
 # Privacy Policy for PaperCraft (Android)
 
-**Effective Date:** REPLACE_WITH_YYYY_MM_DD  
-**Publisher:** Alyx Labs (`REPLACE_WITH_LEGAL_NAME_IF_APPLICABLE`)  
-**Contact:** `REPLACE_WITH_CONTACT_EMAIL`  
-**Application ID:** `ink.papercraft.app`  
-**Hosted Policy URL:** `https://papercraft.ink/privacy` *(REPLACE_WITH_ACTUAL_URL)*
+- **Effective Date:** December 9, 2026
+- **Publisher:** Alyx Labs
+- **Contact:** [contact@papercraft.ink](mailto:contact@papercraft.ink)
+- **Application ID:** `ink.papercraft.app`
+- **Hosted Policy URL:** https://web.papercraft.ink/privacy/
 
 ---
 
@@ -38,4 +38,4 @@ Because PaperCraft collects no personal information from any user, it does not k
 
 ## 6. Changes & Contact
 
-If you update this policy, publish the revised text at the Hosted Policy URL above and update the Effective Date. Questions may be sent to `REPLACE_WITH_CONTACT_EMAIL` or opened at [https://github.com/Alyx-Labs/papercraft/issues](https://github.com/Alyx-Labs/papercraft/issues).
+We may update this policy as PaperCraft evolves. The revised text will be published at the Hosted Policy URL above with an updated Effective Date. Questions may be sent to [contact@papercraft.ink](mailto:contact@papercraft.ink) or opened at [https://github.com/Alyx-Labs/papercraft/issues](https://github.com/Alyx-Labs/papercraft/issues).

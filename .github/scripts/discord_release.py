@@ -149,7 +149,7 @@ def _explicit_stage_in_prerelease(prerelease: str | None) -> str | None:
 
 
 def release_stage_label(tag: str) -> str:
-    """Resolve 'Alpha' (<0.10.0), 'Beta' (0.10.x..0.99.x or pre-1.0.0 RC), or '' (Stable >=1.0.0)."""
+    """Resolve 'Alpha' (<0.11.0), 'Beta' (0.11.x..0.99.x or pre-1.0.0 RC), or '' (Stable >=1.0.0)."""
     stripped = tag.strip()
     match = VERSION_TAG.fullmatch(stripped)
     if match is None:
@@ -166,7 +166,7 @@ def release_stage_label(tag: str) -> str:
     minor = int(match.group("minor"))
     if major >= 1:
         return "Beta" if prerelease else ""
-    if minor >= 10:
+    if minor >= 11:
         return "Beta"
     return "Alpha"
 

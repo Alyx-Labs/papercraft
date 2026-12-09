@@ -644,7 +644,8 @@ class DiscordReleaseTests(unittest.TestCase):
     def test_clean_tags_derive_alpha_beta_and_stable_stages(self):
         cases = (
             ("v0.9.6", "Alpha", "**PaperCraft v0.9.6 Alpha**", "this alpha release."),
-            ("v0.10.0", "Beta", "**PaperCraft v0.10.0 Beta**", "this beta release."),
+            ("v0.10.0", "Alpha", "**PaperCraft v0.10.0 Alpha**", "this alpha release."),
+            ("v0.11.0", "Beta", "**PaperCraft v0.11.0 Beta**", "this beta release."),
             ("v0.99.4-rc.1", "Beta", "**PaperCraft v0.99.4-rc.1 Beta**", "this beta release."),
             ("v1.0.0", "", "**PaperCraft v1.0.0**", "about this release."),
             ("v1.0.0-rc.1", "Beta", "**PaperCraft v1.0.0-rc.1 Beta**", "this beta release."),

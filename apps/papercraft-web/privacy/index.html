@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Privacy policy for the local-first PaperCraft Android notebook and handwriting application.">
+  <meta name="robots" content="index,follow">
+  <link rel="canonical" href="https://web.papercraft.ink/privacy/">
+  <title>PaperCraft Privacy Policy</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f7fa;
+      --card: #ffffff;
+      --text: #181d26;
+      --muted: #526172;
+      --accent: #0c6fa6;
+      --border: #dce4ec;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #171a21;
+        --card: #20242d;
+        --text: #edf0f6;
+        --muted: #b8c2cf;
+        --accent: #82caf3;
+        --border: #343b47;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.65;
+    }
+    main {
+      width: min(46rem, calc(100% - 2rem));
+      margin: 2rem auto;
+      padding: clamp(1.5rem, 4vw, 3rem);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 1.25rem;
+    }
+    h1 { margin: 0 0 0.5rem; font-size: clamp(2rem, 6vw, 2.75rem); line-height: 1.15; }
+    h2 { margin: 2rem 0 0.5rem; font-size: 1.25rem; }
+    p, li { color: var(--muted); }
+    strong { color: var(--text); }
+    a { color: var(--accent); text-underline-offset: 0.18em; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; margin: 1.5rem 0 2rem; }
+    dt { font-weight: 650; }
+    dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+    hr { border: 0; border-top: 1px solid var(--border); margin: 2rem 0; }
+    code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .back { display: inline-block; margin-top: 1.5rem; font-weight: 600; }
+    @media (max-width: 32rem) {
+      main { margin: 0; width: 100%; min-height: 100vh; border: 0; border-radius: 0; }
+      dl { grid-template-columns: 1fr; gap: 0.15rem; }
+      dd { margin-bottom: 0.65rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Privacy Policy for PaperCraft</h1>
+    <p>Android application · <strong>Effective December 9, 2026</strong></p>
+    <dl>
+      <dt>Publisher</dt><dd>Alyx Labs</dd>
+      <dt>Contact</dt><dd><a href="mailto:contact@papercraft.ink">contact@papercraft.ink</a></dd>
+      <dt>Application ID</dt><dd><code>ink.papercraft.app</code></dd>
+      <dt>Hosted policy</dt><dd><a href="https://web.papercraft.ink/privacy/">web.papercraft.ink/privacy/</a></dd>
+    </dl>
+    <hr>
+
+    <h2>1. Overview</h2>
+    <p>PaperCraft is a <strong>local-first</strong> notebook and handwriting application. By default, PaperCraft operates <strong>100% offline</strong> on your device without creating an account, connecting to external servers, or transmitting any data.</p>
+
+    <h2>2. Data We Collect</h2>
+    <p><strong>Alyx Labs does not collect, store, track, sell, or share personal data, telemetry, crash analytics, or advertising identifiers.</strong></p>
+    <p>PaperCraft contains:</p>
+    <ul>
+      <li><strong>Zero</strong> third-party analytics SDKs</li>
+      <li><strong>Zero</strong> advertising or tracking SDKs</li>
+      <li><strong>Zero</strong> mandatory cloud accounts</li>
+    </ul>
+
+    <h2>3. Local Storage &amp; Files</h2>
+    <p>Notebooks, pages, handwriting strokes, imported PDFs, embedded images, and preferences are stored locally in your device's application storage. When you export or open files (<code>.pcraft</code>, <code>.pcraftpkg</code>, <code>.pdf</code>, <code>.png</code>, <code>.svg</code>) through the Android system file picker or share sheet, PaperCraft accesses only the specific files you select.</p>
+
+    <h2>4. Optional Self-Hosted Sync (<code>INTERNET</code> Permission)</h2>
+    <p>PaperCraft requests the Android <code>INTERNET</code> permission solely so you can optionally connect to a <strong>self-hosted <code>papercraft-server</code></strong> instance that you operate or explicitly configure (for example, on your local network or private encrypted VPN).</p>
+    <ul>
+      <li>If you do not configure a sync server, PaperCraft makes <strong>no network connections</strong>.</li>
+      <li>When you connect to a sync server URL you enter, your authentication credentials and synced notebooks are transmitted directly between your device and <strong>your chosen server</strong>. Alyx Labs does not operate a central cloud sync service and does not receive your synced data.</li>
+    </ul>
+
+    <h2>5. Children's Privacy</h2>
+    <p>Because PaperCraft collects no personal information from any user, it does not knowingly collect personal information from children.</p>
+
+    <h2>6. Changes &amp; Contact</h2>
+    <p>We may update this policy as PaperCraft evolves. The revised text will be published at this URL with an updated effective date. Questions may be sent to <a href="mailto:contact@papercraft.ink">contact@papercraft.ink</a> or opened in the <a href="https://github.com/Alyx-Labs/papercraft/issues">PaperCraft issue tracker</a>.</p>
+
+    <a class="back" href="../">&larr; Back to PaperCraft</a>
+  </main>
+</body>
+</html>

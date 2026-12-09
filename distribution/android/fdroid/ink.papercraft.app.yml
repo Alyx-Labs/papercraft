@@ -18,9 +18,10 @@
 Categories:
   - Writing
   - Graphics
-License: MIT OR Apache-2.0
+# F-Droid accepts one SPDX identifier here; source code is available under MIT OR Apache-2.0.
+License: MIT
 AuthorName: Alyx Labs
-AuthorEmail: REPLACE_WITH_CONTACT_EMAIL
+AuthorEmail: contact@papercraft.ink
 WebSite: https://papercraft.ink
 SourceCode: https://github.com/Alyx-Labs/papercraft
 IssueTracker: https://github.com/Alyx-Labs/papercraft/issues

@@ -24,4 +24,4 @@ Use this draft when filling out the **App content -> Data safety** and **Privacy
 - **Contains ads:** No
 - **In-app purchases:** No
 - **Account creation required:** No (100% usable offline without an account)
-- **Privacy Policy URL:** `https://papercraft.ink/privacy` *(REPLACE_WITH_HOSTED_PRIVACY_POLICY_URL)*
+- **Privacy Policy URL:** https://web.papercraft.ink/privacy/
