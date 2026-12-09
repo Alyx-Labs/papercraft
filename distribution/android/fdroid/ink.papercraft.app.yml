@@ -44,19 +44,23 @@ Builds:
     versionCode: 100099
     commit: 772e5db2f0adfa2af122518008d70a124ceb26ed
     subdir: apps/papercraft-android/android/app
+    # `sudo:` runs as root before prebuild; the build server removes sudo afterwards.
+    sudo:
+      - apt-get update
+      - apt-get install -y build-essential
     gradle:
       - yes
     output: build/outputs/apk/release/app-release-unsigned.apk
     ndk: 27.2.12479018
     prebuild:
-      - sudo apt-get update && sudo apt-get install -y build-essential
       - export RUSTUP_HOME="$HOME/.rustup"
       - export CARGO_HOME="$HOME/.cargo-fdroid"
       - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal
       - . "$CARGO_HOME/env"
       - rustup target add aarch64-linux-android
       - cargo install --locked cargo-ndk --version 4.1.2
-      - cargo fetch --locked --manifest-path "$PWD/../../../../Cargo.toml" --target aarch64-linux-android
+      # Fetch every platform: cargo-ndk runs a full `cargo metadata`, which needs all locked crates offline.
+      - cargo fetch --locked --manifest-path "$PWD/../../../../Cargo.toml"
     build:
       - export RUSTUP_HOME="$HOME/.rustup"
       - export CARGO_HOME="$HOME/.cargo-fdroid"
