@@ -1,37 +1,55 @@
 <p align="center">
-  <img src="apps/papercraft/assets/branding/papercraft-128.png" width="96" height="96" alt="PaperCraft logo">
+  <img src="apps/papercraft/assets/branding/papercraft-256.png" width="128" height="128" alt="PaperCraft logo">
 </p>
 
 <h1 align="center">PaperCraft</h1>
+
 <p align="center">
   <b>A native notebook and handwriting studio, built in pure Rust.</b><br>
-  Write across pages, choose your paper, and export your notes in a few clicks.
+  Pressure-aware pens, multi-page notebooks, paper templates, PDF annotation, and self-hosted sync,<br>
+  in a lightweight native app for Desktop, Web, and Android. Local-first, offline, and yours.
 </p>
+
 <p align="center">
-  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.10.0-alpha" src="https://img.shields.io/badge/release-v0.10.0--alpha-f59e0b?style=flat-square"></a>
-  <a href="#downloads"><img alt="Downloads for Windows, Linux, and macOS" src="https://img.shields.io/badge/downloads-Windows%20%7C%20Linux%20%7C%20macOS-10b981?style=flat-square"></a>
-  <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-b7410e?style=flat-square&logo=rust">
+  <img alt="Built with 100% Rust" src="https://img.shields.io/badge/100%25-Rust-b7410e?style=flat-square&logo=rust">
+  <a href="#downloads"><img alt="Platforms: Windows, Linux, macOS, Android, and Web" src="https://img.shields.io/badge/Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20Android%20%C2%B7%20Web-native-2f7bf5?style=flat-square"></a>
+  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache%202.0-3a3a3a?style=flat-square">
+  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-f59e0b?style=flat-square">
+  <br>
+  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.10.0-alpha" src="https://img.shields.io/badge/release-v0.10.0--alpha-10b981?style=flat-square"></a>
   <a href="https://web.papercraft.ink/"><img alt="Live Web Demo" src="https://img.shields.io/badge/live%20demo-web.papercraft.ink-2f7bf5?style=flat-square"></a>
-  <a href="https://discord.com/invite/ChmSuyG5tB"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/discord-join%20the%20community-5865f2?style=flat-square&logo=discord&logoColor=white"></a>
-  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-3a3a3a?style=flat-square">
 </p>
 
 <p align="center">
-  <a href="https://web.papercraft.ink/"><img alt="Try PaperCraft in your browser — no installation required" src="https://img.shields.io/badge/TRY_IT_NOW-web.papercraft.ink-2f7bf5?style=for-the-badge&logo=googlechrome&logoColor=white"></a>
-  <br>
-  <sub>No installation — runs 100% client-side in your browser.</sub>
+  <a href="https://discord.com/invite/ChmSuyG5tB"><img alt="Join the PaperCraft Discord community" src="https://img.shields.io/badge/Join%20us%20on%20Discord-5865f2?style=for-the-badge&logo=discord&logoColor=white"></a>
+  <a href="https://web.papercraft.ink/"><img alt="Try PaperCraft in your browser — no installation required" src="https://img.shields.io/badge/Try%20it%20in%20your%20browser-2f7bf5?style=for-the-badge&logo=googlechrome&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <a href="https://web.papercraft.ink/"><img src="docs/images/cover.png" alt="PaperCraft writing workspace in dark theme with page thumbnails, writing toolbar, floating color dock, handwritten notes, and interactive ruler" width="100%"></a>
-  <br>
-  <sub>The notebook workspace, with the page sidebar, writing toolbar, floating color dock, and interactive ruler. · <a href="https://web.papercraft.ink/"><b>Try it live in your browser →</b></a></sub>
+  <a href="https://web.papercraft.ink/">PaperCraft on web.papercraft.ink</a> ·
+  <a href="#downloads">Downloads</a> ·
+  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest">Android APK</a>
 </p>
+
+<p align="center">
+  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img src="fastlane/metadata/android/en-US/images/featureGraphic.png" alt="PaperCraft — your digital notebook, anywhere" width="100%"></a>
+</p>
+
+<table>
+  <tr>
+    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/01.png" alt="Android writing canvas with floating pen controls, smoothing pill, quick colors, and handwritten notes on grid paper" width="100%"></td>
+    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/02.png" alt="Android pen and shape toolbar with the floating color dock on a dark writing workspace" width="100%"></td>
+    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/03.png" alt="Smooth blue handwriting and orange annotations on grid paper" width="100%"></td>
+    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04.png" alt="Android notebooks library with search, folders, sorting options, and notebook cover cards" width="100%"></td>
+    <td width="20%" align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/05.png" alt="Switch Account screen showing local accounts and self-hosted server sync" width="100%"></td>
+  </tr>
+</table>
 
 <p align="center">
   <a href="https://web.papercraft.ink/">🌐 Live Demo</a> ·
   <a href="https://discord.com/invite/ChmSuyG5tB">💬 Discord</a> ·
   <a href="#downloads">⬇️ Downloads</a> ·
+  <a href="#papercraft-on-android">📱 Android</a> ·
   <a href="#project-status--vision-initial-alpha">Alpha &amp; Vision</a> ·
   <a href="#features">Features</a> ·
   <a href="#everything-in-the-box">Everything in the box</a> ·
@@ -56,7 +74,7 @@
 >
 > PaperCraft is currently in an **initial alpha** phase focused on validating the core concept, handwriting feel, and local-first architecture together with the community. Development is intentionally **unhurried and focused on staying extremely lightweight**—prioritizing responsiveness, stability, and clean pure-Rust foundations over feature bloat.
 >
-> - **Future mobile ports:** Because the drawing, document, format, and sync engine (`L0–L5`) is strictly decoupled from the UI shell (`L6`), the long-term goal after validating the desktop/web alpha is to bring lightweight native ports to **Android, iOS, and tablets** without rewriting the core.
+> - **Mobile expansion:** Because the drawing, document, format, and sync engine (`L0–L5`) is strictly decoupled from the UI shell (`L6`), the same core already powers the native **Android** alpha build—and the long-term goal is to bring lightweight ports to **iOS and tablets** without rewriting the core.
 > - **Feedback & Issues (no Pull Requests yet):** At the moment, all development is being handled personally while the project evolves—if you spot a bug or have an idea, please open an **[Issue](https://github.com/Alyx-Labs/papercraft/issues)** instead of a Pull Request.
 > - **Alpha data tip:** While the format and sync engine mature, keep periodic backups of your `library/` folder or export important notebooks as `.pcraft` / `.pcraftpkg`.
 
@@ -66,7 +84,7 @@ PaperCraft is built around three simple principles:
 
 1. **Extremely lightweight & calm evolution:** Pure Rust from the geometry math to the UI and sync server, with zero heavy runtime overhead and no rush to chase bloated features.
 2. **Local-first by default, effortless multi-account sync when you want it:** You can run PaperCraft **100% locally and offline** with no server at all. For the **ideal everyday setup**, run the lightweight **`papercraft-server`** system-tray app quietly in the background—letting you create **multiple isolated local accounts** (for example, personal, study, or work) and sync seamlessly across devices. Pair it with any **private encrypted mesh VPN** to access and sync your self-hosted notebooks securely from anywhere, without relying on third-party cloud services.
-3. **Built to port cleanly:** Once the core concept and workflows are validated with the community on Desktop and Web, the layered engine is designed to expand into lightweight **Android and iOS** ports sharing the same core crates.
+3. **Built to port cleanly:** The layered engine already runs natively on **Android**, and the same architecture is designed to expand into lightweight **iOS and tablet** ports without rewriting the core.
 
 <br>
 <table>
@@ -95,7 +113,7 @@ PaperCraft is built around three simple principles:
 > [!TIP]
 > **Try PaperCraft right now — no installation required:** open **[web.papercraft.ink](https://web.papercraft.ink/)** and start writing in your browser. It runs 100% client-side via WebAssembly.
 
-Pre-built binaries are published on [GitHub Releases (`v0.10.0-alpha`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, and **macOS**. PaperCraft ships as **two separate standalone apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
+Pre-built binaries are published on [GitHub Releases (`v0.10.0-alpha`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, **macOS**, and **Android**. PaperCraft ships as **two separate standalone desktop apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
 
 <table>
   <tr>
@@ -138,9 +156,21 @@ Pre-built binaries are published on [GitHub Releases (`v0.10.0-alpha`)](https://
 
 </details>
 
+## PaperCraft on Android
+
+<p align="center">
+  <sub>Native Android alpha (<code>arm64-v8a</code>, Android 8.0+) with the same local-first engine, pressure-aware stylus input, PDF annotation, and optional self-hosted sync. · <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><b>Download the Android APK →</b></a></sub>
+</p>
+
 ## Features
 
-PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together in one focused desktop workspace.
+PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together in one focused workspace.
+
+<p align="center">
+  <a href="https://web.papercraft.ink/"><img src="docs/images/cover.png" alt="PaperCraft writing workspace in dark theme with page thumbnails, writing toolbar, floating color dock, handwritten notes, and interactive ruler" width="100%"></a>
+  <br>
+  <sub>The notebook workspace, with the page sidebar, writing toolbar, floating color dock, and interactive ruler. · <a href="https://web.papercraft.ink/"><b>Try it live in your browser →</b></a></sub>
+</p>
 
 <table>
   <tr>
@@ -295,6 +325,7 @@ Install the Rust toolchain (**1.95+**, via [rustup](https://rustup.rs/)), clone 
 | **Linux (`x86_64`, Wayland & X11)** | Supported (CI-verified) | Native Desktop (`papercraft`), Server Tray App (`papercraft-server` via `ksni`), CLI server, `zenity`/`kdialog` file dialogs, `wl-clipboard`/`xclip`/`xsel` text & image clipboard paste, `/sys/class/input` stylus detection | Native XInput2 / Wayland `zwp_tablet_v2` barrel/tilt monitor is planned; full stylus barrel/tilt works today in Linux browsers via WebAssembly `PointerEvent` |
 | **macOS (`aarch64`)** | Experimental — **needs community testing** | Compiles in GitHub Actions release builds with `osascript` file dialogs and `pbpaste`/`pbcopy` text & image clipboard support | **Not yet tested on physical Mac hardware** — bug reports and test feedback from macOS users are very welcome; native AppKit stylus hook is planned |
 | **Web (WebAssembly)** | Supported & tested | Runs 100% client-side in modern browsers on Windows, Linux, macOS, and tablets ([web.papercraft.ink](https://web.papercraft.ink/)); W3C `PointerEvent` stylus pressure, tilt, rotation, barrel buttons, and inverted eraser end | Local cache in `localStorage`, optional sync via self-hosted server |
+| **Android (`arm64-v8a`)** | Alpha — available on GitHub Releases | Native Android app for Android 8.0+ (`minSdk` 26): full notebook canvas, stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional self-hosted sync | APK attached to every clean release; store listing metadata lives in `fastlane/metadata/android/` and `distribution/android/` |
 
 ### Quick command reference
 
