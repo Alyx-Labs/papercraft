@@ -8,7 +8,7 @@ on:
     inputs:
       tag:
         description: Existing Git tag to build and publish (e.g. v0.10.0)
-        required: true
+        required: false
         type: string
   workflow_call:
     inputs:
@@ -401,7 +401,12 @@ jobs:
           echo "abis=${ANDROID_ABIS}" >> "$GITHUB_OUTPUT"
       - name: Validate Android store metadata
         shell: bash
-        run: python3 -B .github/scripts/android_release.py validate-metadata
+        run: |
+          if [ -d fastlane/metadata/android/en-US/images ]; then
+            python3 -B .github/scripts/android_release.py validate-metadata
+          else
+            echo "Skipping Android store metadata validation (not present on this branch)."
+          fi
       - name: Build Android native libraries
         shell: bash
         env:

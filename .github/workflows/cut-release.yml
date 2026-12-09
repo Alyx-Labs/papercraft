@@ -279,7 +279,7 @@ jobs:
           # verified-release workflow portable across main and dev without
           # requiring release.yml to expose a reusable workflow_call trigger.
           for attempt in 1 2 3; do
-            if gh workflow run release.yml --ref "${RELEASE_TAG}"; then
+            if gh workflow run release.yml --ref "${RELEASE_TAG}" -f "tag=${RELEASE_TAG}"; then
               echo "::notice::Dispatched the Release workflow for ${RELEASE_TAG}."
               exit 0
             fi
