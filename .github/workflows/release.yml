@@ -87,7 +87,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             artifact: papercraft-linux-x86_64.AppImage
             server_artifact: papercraft-server-linux-x86_64.AppImage
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             artifact: papercraft-macos-arm64.dmg
             server_artifact: papercraft-server-macos-arm64.dmg
