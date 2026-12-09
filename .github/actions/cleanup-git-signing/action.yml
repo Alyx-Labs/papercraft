@@ -1,0 +1,23 @@
+name: Cleanup Git Signing
+description: Remove temporary SSH/GPG signing material and stop temporary ssh-agent.
+
+runs:
+  using: composite
+  steps:
+    - name: Clean up signing keys and agent
+      if: always()
+      shell: bash
+      run: |
+        set +e
+        if [ -n "${SSH_AGENT_PID:-}" ]; then
+          kill "${SSH_AGENT_PID}" 2>/dev/null || true
+        fi
+        if [ -n "${PAPERCRAFT_SIGNING_REPO_DIR:-}" ] && [ -d "${PAPERCRAFT_SIGNING_REPO_DIR}" ]; then
+          git -C "${PAPERCRAFT_SIGNING_REPO_DIR}" config --unset gpg.program 2>/dev/null || true
+          git -C "${PAPERCRAFT_SIGNING_REPO_DIR}" config --unset gpg.ssh.allowedSignersFile 2>/dev/null || true
+          git -C "${PAPERCRAFT_SIGNING_REPO_DIR}" config --unset user.signingkey 2>/dev/null || true
+          git -C "${PAPERCRAFT_SIGNING_REPO_DIR}" config --unset gpg.format 2>/dev/null || true
+        fi
+        if [ -n "${PAPERCRAFT_SIGNING_DIR:-}" ] && [ -d "${PAPERCRAFT_SIGNING_DIR}" ]; then
+          rm -rf "${PAPERCRAFT_SIGNING_DIR}"
+        fi

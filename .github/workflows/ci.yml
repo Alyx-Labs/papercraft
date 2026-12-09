@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -50,3 +53,18 @@ jobs:
       - name: Build release bundle
         working-directory: apps/papercraft-web
         run: trunk build --release
+
+  release-scripts:
+    name: Release & Signing Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run release automation unit tests
+        run: python3 -B -m unittest discover -s .github/scripts -p "test_*.py" -v
+      - name: Validate Android release metadata
+        run: |
+          if [ -d fastlane/metadata/android/en-US/images ]; then
+            python3 -B .github/scripts/android_release.py validate-metadata
+          else
+            echo "Skipping Android store metadata validation (not present on this branch)."
+          fi

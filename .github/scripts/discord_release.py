@@ -33,8 +33,9 @@ MAX_VERSION_TAG_LENGTH = 128
 MAX_FALLBACK_COMMITS = 25
 
 VERSION_TAG = re.compile(
-    r"^[vV]?\d+\.\d+\.(?P<patch>\d+)"
-    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+    r"^[vV]?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
+    r"(?:-(?P<pre>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+[0-9A-Za-z.-]+)?$"
 )
 SAFE_GIT_TAG = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._/-]{0,127}$")
 CATEGORY_ORDER = ("Features", "Improvements", "Bug Fixes")
@@ -135,9 +136,37 @@ def should_suppress_embeds(tag: object) -> bool:
     return match is None or int(match.group("patch")) > 0
 
 
+def _explicit_stage_in_prerelease(prerelease: str | None) -> str | None:
+    if not prerelease:
+        return None
+    for seg in prerelease.strip().lower().replace("-", ".").split("."):
+        for keyword, label in (("alpha", "Alpha"), ("beta", "Beta")):
+            if seg.startswith(keyword) and (
+                len(seg) == len(keyword) or seg[len(keyword) :].isdigit()
+            ):
+                return label
+    return None
+
+
 def release_stage_label(tag: str) -> str:
-    """Return 'Beta' for explicit -beta tags and 'Alpha' otherwise."""
-    if re.search(r"-beta(?:[.\d-]|$)", tag.strip(), flags=re.IGNORECASE):
+    """Resolve 'Alpha' (<0.10.0), 'Beta' (0.10.x..0.99.x or pre-1.0.0 RC), or '' (Stable >=1.0.0)."""
+    stripped = tag.strip()
+    match = VERSION_TAG.fullmatch(stripped)
+    if match is None:
+        if re.search(r"-beta(?:[.\d-]|$)", stripped, flags=re.IGNORECASE):
+            return "Beta"
+        return "Alpha"
+
+    prerelease = match.group("pre")
+    explicit = _explicit_stage_in_prerelease(prerelease)
+    if explicit is not None:
+        return explicit
+
+    major = int(match.group("major"))
+    minor = int(match.group("minor"))
+    if major >= 1:
+        return "Beta" if prerelease else ""
+    if minor >= 10:
         return "Beta"
     return "Alpha"
 
@@ -696,10 +725,19 @@ def ensure_release_notes(
     raise ReleaseAutomationError("GitHub generated empty release notes.")
 
 
+def _fallback_release_summary(tag: str) -> str:
+    stage = release_stage_label(tag)
+    if stage:
+        return f"See the full release notes for details about this {stage.lower()} release."
+    return "See the full release notes for details about this release."
+
+
 def render_announcement(
     tag: str, release_url: str, categories: dict[str, list[str]]
 ) -> str:
-    parts = [f"**PaperCraft {tag} {release_stage_label(tag)}**"]
+    stage = release_stage_label(tag)
+    header = f"**PaperCraft {tag} {stage}**" if stage else f"**PaperCraft {tag}**"
+    parts = [header]
     for category in CATEGORY_ORDER:
         bullets = categories.get(category, [])
         if bullets:
@@ -726,9 +764,7 @@ def build_announcement(
         categories = git_commit_categories(tag, repo_dir=repo_dir)
     if not categories:
         categories = {
-            "Improvements": [
-                "See the full release notes for details about this alpha release."
-            ]
+            "Improvements": [_fallback_release_summary(tag)]
         }
 
     message = render_announcement(tag, release_url, categories)
@@ -758,9 +794,7 @@ def build_announcement(
         return render_announcement(tag, release_url, selected)
 
     fallback = {
-        "Improvements": [
-            "See the full release notes for details about this alpha release."
-        ]
+        "Improvements": [_fallback_release_summary(tag)]
     }
     message = render_announcement(tag, release_url, fallback)
     if discord_length(message) <= DISCORD_MESSAGE_LIMIT:
@@ -876,6 +910,13 @@ def main(argv: list[str] | None = None) -> int:
         body = ensure_release_notes(release, repository, github_token)
         if args.ensure_notes_only:
             print(f"Verified release notes for PaperCraft {tag}.")
+            return 0
+
+        if release.get("draft"):
+            print(f"Skipping Discord announcement for draft release {tag}.")
+            return 0
+        if release.get("prerelease"):
+            print(f"Skipping Discord announcement for prerelease {tag}.")
             return 0
 
         release_url = release.get("html_url")

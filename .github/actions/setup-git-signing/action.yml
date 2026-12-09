@@ -1,0 +1,187 @@
+name: Setup Git Signing
+description: Configure Git commit and tag signing using an SSH signing key or GPG private key.
+
+inputs:
+  ssh-signing-key:
+    description: Private SSH key content (unencrypted Ed25519 recommended for CI)
+    required: false
+    default: ""
+  gpg-private-key:
+    description: Armored GPG private key content
+    required: false
+    default: ""
+  gpg-passphrase:
+    description: Optional passphrase for the GPG private key
+    required: false
+    default: ""
+  git-user-name:
+    description: Git user.name for signed commits/tags
+    required: false
+    default: ""
+  git-user-email:
+    description: Git user.email matching a verified email on the GitHub account owning the key
+    required: false
+    default: ""
+  repo-dir:
+    description: Repository directory to configure
+    required: false
+    default: "."
+
+outputs:
+  configured:
+    description: "'true' if signing was configured, otherwise 'false'"
+    value: ${{ steps.configure.outputs.configured }}
+  method:
+    description: "Signing method used: ssh, gpg, or none"
+    value: ${{ steps.configure.outputs.method }}
+
+runs:
+  using: composite
+  steps:
+    - name: Configure Git signing
+      id: configure
+      shell: bash
+      env:
+        INPUT_SSH_KEY: ${{ inputs.ssh-signing-key }}
+        INPUT_GPG_KEY: ${{ inputs.gpg-private-key }}
+        INPUT_GPG_PASS: ${{ inputs.gpg-passphrase }}
+        INPUT_GIT_NAME: ${{ inputs.git-user-name }}
+        INPUT_GIT_EMAIL: ${{ inputs.git-user-email }}
+        INPUT_REPO_DIR: ${{ inputs.repo-dir }}
+      run: |
+        set -euo pipefail
+        umask 077
+
+        repo_dir="${INPUT_REPO_DIR:-.}"
+        signing_dir="${RUNNER_TEMP}/papercraft-git-signing"
+        rm -rf "${signing_dir}"
+        mkdir -p "${signing_dir}"
+        chmod 700 "${signing_dir}"
+
+        echo "PAPERCRAFT_SIGNING_DIR=${signing_dir}" >> "${GITHUB_ENV}"
+        echo "PAPERCRAFT_SIGNING_REPO_DIR=${repo_dir}" >> "${GITHUB_ENV}"
+
+        if [ -n "${INPUT_SSH_KEY}" ]; then
+          if [ -z "${INPUT_GIT_EMAIL}" ]; then
+            echo "SSH_SIGNING_KEY is set, but SIGNING_GIT_EMAIL is missing. Set repository variable or secret SIGNING_GIT_EMAIL to a verified email on the GitHub account holding the SSH signing key." >&2
+            exit 1
+          fi
+          if [[ "${INPUT_GIT_EMAIL}" == *$'\n'* ]] || [[ "${INPUT_GIT_EMAIL}" == *$'\r'* ]]; then
+            echo "SIGNING_GIT_EMAIL contains invalid newline characters." >&2
+            exit 1
+          fi
+
+          key_file="${signing_dir}/signing_key"
+          pub_file="${signing_dir}/signing_key.pub"
+          allowed_file="${signing_dir}/allowed_signers"
+
+          printf '%s\n' "${INPUT_SSH_KEY}" | tr -d '\r' > "${key_file}"
+          chmod 600 "${key_file}"
+
+          if ! DISPLAY="" SSH_ASKPASS_REQUIRE=never ssh-keygen -y -f "${key_file}" </dev/null > "${pub_file}"; then
+            echo "Failed to read SSH_SIGNING_KEY. Use an unencrypted OpenSSH private key (e.g. ssh-keygen -t ed25519 -N '')." >&2
+            exit 1
+          fi
+          chmod 644 "${pub_file}"
+
+          printf '%s namespaces="git" %s\n' "${INPUT_GIT_EMAIL}" "$(cat "${pub_file}")" > "${allowed_file}"
+          chmod 644 "${allowed_file}"
+
+          agent_env="${signing_dir}/agent.env"
+          ssh-agent -s > "${agent_env}"
+          # shellcheck disable=SC1090
+          source "${agent_env}" >/dev/null
+          DISPLAY="" SSH_ASKPASS_REQUIRE=never ssh-add "${key_file}" </dev/null >/dev/null
+          echo "SSH_AUTH_SOCK=${SSH_AUTH_SOCK}" >> "${GITHUB_ENV}"
+          echo "SSH_AGENT_PID=${SSH_AGENT_PID}" >> "${GITHUB_ENV}"
+
+          git_name="${INPUT_GIT_NAME:-PaperCraft Release}"
+          git -C "${repo_dir}" config user.name "${git_name}"
+          git -C "${repo_dir}" config user.email "${INPUT_GIT_EMAIL}"
+          git -C "${repo_dir}" config gpg.format ssh
+          git -C "${repo_dir}" config user.signingkey "${pub_file}"
+          git -C "${repo_dir}" config gpg.ssh.allowedSignersFile "${allowed_file}"
+
+          echo "Configured SSH Git signing for ${INPUT_GIT_EMAIL}."
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
+          echo "method=ssh" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        if [ -n "${INPUT_GPG_KEY}" ]; then
+          gnupg_home="${signing_dir}/gnupg"
+          mkdir -p "${gnupg_home}"
+          chmod 700 "${gnupg_home}"
+          export GNUPGHOME="${gnupg_home}"
+          echo "GNUPGHOME=${gnupg_home}" >> "${GITHUB_ENV}"
+
+          key_asc="${signing_dir}/gpg_private.asc"
+          printf '%s\n' "${INPUT_GPG_KEY}" | tr -d '\r' > "${key_asc}"
+          chmod 600 "${key_asc}"
+
+          if [ -n "${INPUT_GPG_PASS}" ]; then
+            pass_file="${signing_dir}/gpg_passphrase"
+            printf '%s' "${INPUT_GPG_PASS}" > "${pass_file}"
+            chmod 600 "${pass_file}"
+            gpg --batch --pinentry-mode loopback --passphrase-file "${pass_file}" --import "${key_asc}"
+          else
+            gpg --batch --import "${key_asc}"
+          fi
+          rm -f "${key_asc}"
+
+          fpr="$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+          if [ -z "${fpr}" ]; then
+            echo "GPG_PRIVATE_KEY did not import any secret key." >&2
+            exit 1
+          fi
+
+          uid_line="$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^uid:/ {print $10; exit}')"
+          uid_name="${uid_line%% <*}"
+          uid_email=""
+          if [[ "${uid_line}" == *"<"*">"* ]]; then
+            uid_email="${uid_line#*<}"
+            uid_email="${uid_email%%>*}"
+          fi
+
+          git_name="${INPUT_GIT_NAME:-${uid_name:-PaperCraft Release}}"
+          git_email="${INPUT_GIT_EMAIL:-${uid_email}}"
+          if [ -z "${git_email}" ]; then
+            echo "Could not resolve email from GPG_PRIVATE_KEY and SIGNING_GIT_EMAIL is unset." >&2
+            exit 1
+          fi
+
+          git -C "${repo_dir}" config user.name "${git_name}"
+          git -C "${repo_dir}" config user.email "${git_email}"
+          git -C "${repo_dir}" config gpg.format openpgp
+          git -C "${repo_dir}" config user.signingkey "${fpr}"
+
+          if [ -n "${INPUT_GPG_PASS}" ]; then
+            wrapper="${signing_dir}/gpg-wrapper.sh"
+            cat > "${wrapper}" <<'EOF'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        pass_file="${PAPERCRAFT_SIGNING_DIR}/gpg_passphrase"
+        signing=false
+        for arg in "$@"; do
+          case "$arg" in
+            -s|--sign|-b|--detach-sign|-bsau*) signing=true; break ;;
+          esac
+        done
+        if [ "${signing}" = "true" ] && [ -f "${pass_file}" ]; then
+          exec gpg --batch --no-tty --pinentry-mode loopback --passphrase-file "${pass_file}" "$@"
+        fi
+        exec gpg --batch --no-tty "$@"
+        EOF
+            chmod 700 "${wrapper}"
+            git -C "${repo_dir}" config gpg.program "${wrapper}"
+          fi
+
+          echo "Configured GPG Git signing (${fpr}) for ${git_email}."
+          echo "configured=true" >> "${GITHUB_OUTPUT}"
+          echo "method=gpg" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        echo "No CI signing key configured (SSH_SIGNING_KEY or GPG_PRIVATE_KEY)."
+        echo "configured=false" >> "${GITHUB_OUTPUT}"
+        echo "method=none" >> "${GITHUB_OUTPUT}"

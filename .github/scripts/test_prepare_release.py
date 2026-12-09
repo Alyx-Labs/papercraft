@@ -1,0 +1,141 @@
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+SCRIPT = Path(__file__).with_name("prepare_release.py")
+spec = importlib.util.spec_from_file_location("prepare_release", SCRIPT)
+if spec is None or spec.loader is None:
+    raise RuntimeError(f"Unable to load {SCRIPT}")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class PrepareReleaseTests(unittest.TestCase):
+    def test_parse_clean_version_handles_stable_and_prerelease(self):
+        self.assertEqual(module.parse_clean_version("0.10.0"), ("0.10.0", "0.10.0", False))
+        self.assertEqual(module.parse_clean_version("v0.10.0-rc.3"), ("0.10.0-rc.3", "0.10.0", True))
+        self.assertEqual(module.parse_clean_version("1.0.0"), ("1.0.0", "1.0.0", False))
+        for bad in ("", "0.10", "1.2.3.4", "1.0.0\nbad"):
+            with self.assertRaises(ValueError):
+                module.parse_clean_version(bad)
+
+    def test_update_cargo_toml_only_touches_workspace_package_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cargo = Path(tmp) / "Cargo.toml"
+            cargo.write_text(
+                '[workspace]\nmembers = ["crates/*"]\n\n'
+                '[workspace.package]\nversion = "0.9.6"\nedition = "2024"\n\n'
+                '[workspace.dependencies]\nwinres = "0.1.12"\nversion = "9.9.9"\n',
+                encoding="utf-8",
+            )
+            changed = module.update_cargo_toml(cargo, "0.10.0")
+            self.assertTrue(changed)
+            text = cargo.read_text(encoding="utf-8")
+            self.assertIn('[workspace.package]\nversion = "0.10.0"\nedition = "2024"', text)
+            self.assertIn('winres = "0.1.12"', text)
+            self.assertIn('version = "9.9.9"', text)
+
+    def test_update_readme_version_transitions_alpha_to_beta_to_stable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            readme = Path(tmp) / "README.md"
+            readme.write_text(
+                '<a href="https://github.com/Alyx-Labs/papercraft/releases/latest">'
+                '<img alt="Release v0.9.6-alpha" '
+                'src="https://img.shields.io/badge/release-v0.9.6--alpha-f59e0b?style=flat-square"></a>\n'
+                'Pre-built binaries are published on [GitHub Releases (`v0.9.6-alpha`)]'
+                '(https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**.\n',
+                encoding="utf-8",
+            )
+            module.update_readme_version(readme, "0.10.0")
+            beta_text = readme.read_text(encoding="utf-8")
+            self.assertIn('alt="Release v0.10.0-beta"', beta_text)
+            self.assertIn("badge/release-v0.10.0--beta-f59e0b", beta_text)
+            self.assertIn("[GitHub Releases (`v0.10.0-beta`)]", beta_text)
+
+            module.update_readme_version(readme, "1.0.0")
+            stable_text = readme.read_text(encoding="utf-8")
+            self.assertIn('alt="Release v1.0.0"', stable_text)
+            self.assertIn("badge/release-v1.0.0-f59e0b", stable_text)
+            self.assertIn("[GitHub Releases (`v1.0.0`)]", stable_text)
+
+    def test_prepare_release_updates_files_and_changelog_end_to_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    ["git", "-C", str(root), *args],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            git("init")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.com")
+
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nversion = "0.9.6"\n', encoding="utf-8"
+            )
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "release.yml").write_text(
+                '          else\n            APP_VER="0.9.6"\n          fi\n',
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                '<img alt="Release v0.9.6-alpha" '
+                'src="https://img.shields.io/badge/release-v0.9.6--alpha-f59e0b?style=flat-square">\n'
+                '[GitHub Releases (`v0.9.6-alpha`)](https://github.com/Alyx-Labs/papercraft/releases/latest)\n',
+                encoding="utf-8",
+            )
+            ver_props = root / "apps" / "papercraft-android" / "android" / "version.properties"
+            ver_props.parent.mkdir(parents=True)
+            ver_props.write_text("VERSION_NAME=0.9.6\nVERSION_CODE=90699\n", encoding="utf-8")
+            default_chg = (
+                root / "fastlane" / "metadata" / "android" / "en-US" / "changelogs" / "default.txt"
+            )
+            default_chg.parent.mkdir(parents=True)
+            default_chg.write_text("General improvements.\n", encoding="utf-8")
+
+            git("add", ".")
+            git("commit", "-m", "chore(release): bump version to 0.9.6")
+            git("tag", "v0.9.6")
+
+            (root / "feature.txt").write_text("new feature\n", encoding="utf-8")
+            git("add", "feature.txt")
+            git("commit", "-m", "feat: add verified release signing")
+
+            # Prerelease skips README.md update.
+            pre_meta = module.prepare_release(
+                repo_root=root,
+                raw_version="0.10.0-rc.3",
+                skip_cargo_lock=True,
+                write_changelog=False,
+            )
+            self.assertEqual(pre_meta["tag"], "v0.10.0-rc.3")
+            self.assertTrue(pre_meta["is_prerelease"])
+            self.assertIn("v0.9.6-alpha", (root / "README.md").read_text(encoding="utf-8"))
+            self.assertIn('APP_VER="0.10.0"', (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+            self.assertIn("VERSION_NAME=0.10.0-rc.3", ver_props.read_text(encoding="utf-8"))
+
+            # Stable release updates README.md and generates fastlane changelog from unreleased commits.
+            stable_meta = module.prepare_release(
+                repo_root=root,
+                raw_version="0.10.0",
+                skip_cargo_lock=True,
+                write_changelog=True,
+            )
+            self.assertEqual(stable_meta["version_code"], 100099)
+            self.assertFalse(stable_meta["is_prerelease"])
+            self.assertIn("v0.10.0-beta", (root / "README.md").read_text(encoding="utf-8"))
+            chg = default_chg.parent / "100099.txt"
+            self.assertTrue(chg.is_file())
+            self.assertIn("Add verified release signing", chg.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
