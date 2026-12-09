@@ -38,7 +38,7 @@ use papercraft_doc::{
 };
 use papercraft_geom::Point;
 use papercraft_ops::History;
-use papercraft_paint::eraser::erase_along_path_filtered;
+use papercraft_paint::eraser::erase_strokes_and_highlighter_shapes;
 use papercraft_paint::spline::{
     densify_linear, predict_live_tip, resample_centripetal_catmull_rom,
 };
@@ -589,7 +589,10 @@ impl Session {
         } else {
             &live.raw_points
         };
-        if let Some(shape) = recognize_drawn_shape(geom_samples, shape_color, shape_width, false) {
+        if let Some(mut shape) =
+            recognize_drawn_shape(geom_samples, shape_color, shape_width, false)
+        {
+            shape.is_highlighter = live.pen.kind == PenKind::Highlighter;
             live.recognized_shape = Some(shape);
             live.scribble_erase_plan = None;
             true
@@ -628,7 +631,10 @@ impl Session {
         if !is_closed && vertices.len() >= 3 {
             let corners: Vec<Point> = vertices.iter().map(|s| s.point()).collect();
             let (shape_color, shape_width) = recognized_shape_style(live);
-            if let Some(open_shape) = build_open_polygon_shape(&corners, shape_color, shape_width) {
+            if let Some(mut open_shape) =
+                build_open_polygon_shape(&corners, shape_color, shape_width)
+            {
+                open_shape.is_highlighter = live.pen.kind == PenKind::Highlighter;
                 live.recognized_shape = Some(open_shape);
                 live.scribble_erase_plan = None;
                 live.straight_line = false;
@@ -1056,16 +1062,18 @@ fn apply_live_eraser_step(session: &mut Session, live: &mut LiveEraser, seg: &[(
         .map(|(_, r)| if r.is_finite() { r.max(0.0) } else { 0.0 })
         .fold(0.0_f64, f64::max);
     seg_bounds = seg_bounds.inflated(max_r + 2.0);
-    let has_candidate = session.doc.strokes.iter().any(|s| {
+    let has_stroke_candidate = session.doc.strokes.iter().any(|s| {
         (!live.highlighter_only || s.pen.kind == PenKind::Highlighter)
             && s.bounds.intersects(seg_bounds)
     });
-    if !has_candidate {
+    let has_hl_shape_candidate = session.doc.shapes.iter().any(|sh| sh.is_highlighter);
+    if !has_stroke_candidate && !has_hl_shape_candidate {
         return;
     }
     let mut next_id = session.doc.next_stroke_id;
-    let (updated, changed) = erase_along_path_filtered(
+    let (updated_strokes, updated_shapes, changed) = erase_strokes_and_highlighter_shapes(
         &session.doc.strokes,
+        &session.doc.shapes,
         seg,
         live.mode,
         live.highlighter_only,
@@ -1074,7 +1082,8 @@ fn apply_live_eraser_step(session: &mut Session, live: &mut LiveEraser, seg: &[(
     if changed {
         let mut next = (*session.doc).clone();
         next.next_stroke_id = next_id;
-        next.strokes = updated;
+        next.strokes = updated_strokes;
+        next.shapes = updated_shapes;
         next.sync_active_to_pages();
         session.doc = Arc::new(next);
         session.bump_revision();
@@ -5213,5 +5222,189 @@ mod tests {
             .unwrap();
         assert_eq!(rst["lock_proportions_on_resize"], false);
         assert!(!s.prefs.lock_proportions_on_resize);
+    }
+
+    #[test]
+    fn highlighter_draw_and_hold_marks_open_polygon_and_ellipse_as_highlighter() {
+        let mut s = Session::new(Document::default());
+        s.execute("tool.select", &serde_json::json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let make_sample = |x: f64, y: f64, t: f64| -> StrokeSample {
+            let mut sm = StrokeSample::from_xy_pressure(x, y, 0.7);
+            sm.time_ms = t;
+            sm
+        };
+
+        // 1. Open bend polyline -> Snapped: Open Polygon.
+        s.begin_live_stroke(make_sample(100.0, 200.0, 0.0));
+        let mut pts = Vec::new();
+        for i in 1..=12 {
+            pts.push((100.0 + (i as f64) * 12.0, 200.0));
+        }
+        for i in 1..=10 {
+            pts.push((244.0 + (i as f64) * 8.0, 200.0 + (i as f64) * 10.0));
+        }
+        for (idx, (x, y)) in pts.iter().enumerate() {
+            s.update_live_stroke(make_sample(*x, *y, (idx as f64 + 1.0) * 10.0));
+        }
+        assert!(
+            s.lock_live_stroke_straight(),
+            "expected open bend polyline to lock via straight/open polygon path"
+        );
+        let live_poly = s
+            .live_stroke
+            .as_ref()
+            .and_then(|l| l.recognized_shape.as_ref())
+            .expect("open bend locks as Open Polygon recognized_shape");
+        assert!(live_poly.open);
+        assert_eq!(live_poly.kind, papercraft_doc::ShapeKind::Polygon);
+        assert!(live_poly.is_highlighter);
+        match s.finish_live_stroke_with_shape() {
+            Some(FinishedLiveDraw::Shape { index, .. }) => {
+                assert!(s.doc.shapes[index].is_highlighter);
+                assert!(s.doc.shapes[index].open);
+            }
+            other => panic!("expected FinishedLiveDraw::Shape, got {other:?}"),
+        }
+
+        // 2. Closed circle -> Ellipse recognized_shape.
+        s.begin_live_stroke(make_sample(460.0, 300.0, 1000.0));
+        for i in 1..=40 {
+            let a = std::f64::consts::TAU * (i as f64 / 40.0);
+            s.update_live_stroke(make_sample(
+                400.0 + 60.0 * a.cos(),
+                300.0 + 60.0 * a.sin(),
+                1000.0 + (i as f64) * 10.0,
+            ));
+        }
+        assert!(s.lock_live_stroke_recognized_shape());
+        let live_ellipse = s
+            .live_stroke
+            .as_ref()
+            .and_then(|l| l.recognized_shape.as_ref())
+            .expect("ellipse recognized");
+        assert!(live_ellipse.is_highlighter);
+        match s.finish_live_stroke_with_shape() {
+            Some(FinishedLiveDraw::Shape { index, .. }) => {
+                assert!(s.doc.shapes[index].is_highlighter);
+                assert_eq!(s.doc.shapes[index].kind, papercraft_doc::ShapeKind::Ellipse);
+            }
+            other => panic!("expected FinishedLiveDraw::Shape, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn eraser_modes_erase_highlighter_shapes_and_respect_highlighter_only_filter() {
+        let mut doc = Document::default();
+        let ink_pts = vec![
+            StrokeSample::from_xy_pressure(60.0, 120.0, 0.8),
+            StrokeSample::from_xy_pressure(260.0, 120.0, 0.8),
+        ];
+        let ink_id = doc.alloc_stroke_id();
+        doc.strokes.push(Arc::new(InkStroke::new(
+            ink_id,
+            PenSettings::fountain_pen(),
+            ink_pts.clone(),
+            ink_pts,
+        )));
+        // Foreground non-highlighter shape right above the highlighter shape.
+        doc.shapes.push(Arc::new(GeometricShape {
+            kind: papercraft_doc::ShapeKind::Line,
+            x1: 60.0,
+            y1: 150.0,
+            x2: 260.0,
+            y2: 150.0,
+            width: 3.0,
+            is_highlighter: false,
+            z_order: 2,
+            ..GeometricShape::default()
+        }));
+        let hl_open = GeometricShape {
+            kind: papercraft_doc::ShapeKind::Polygon,
+            open: true,
+            points: vec![
+                papercraft_geom::Point::new(60.0, 200.0),
+                papercraft_geom::Point::new(160.0, 200.0),
+                papercraft_geom::Point::new(240.0, 240.0),
+            ],
+            color: papercraft_color::Color::from_rgba8(255, 232, 56, 107),
+            width: 16.0,
+            is_highlighter: true,
+            z_order: 3,
+            ..GeometricShape::default()
+        }
+        .sanitized();
+        doc.shapes.push(Arc::new(hl_open.clone()));
+        doc.sync_active_to_pages();
+
+        let mut s = Session::new(doc);
+        // 1. StrokeEraser with highlighter_only=true crosses ink, fg shape, and highlighter shape:
+        //    must ONLY remove the highlighter shape.
+        s.execute("tool.select", &serde_json::json!({ "tool": "Eraser" }))
+            .unwrap();
+        s.execute(
+            "eraser.setSettings",
+            &serde_json::json!({ "mode": "StrokeEraser", "highlighter_only": true, "size": 12.0 }),
+        )
+        .unwrap();
+        s.begin_live_eraser(papercraft_geom::Point::new(140.0, 100.0));
+        s.update_live_eraser(papercraft_geom::Point::new(140.0, 220.0));
+        assert!(s.finish_live_eraser());
+        assert_eq!(
+            s.doc.strokes.len(),
+            1,
+            "fountain pen ink must survive highlighter-only erase"
+        );
+        assert_eq!(s.doc.shapes.len(), 1, "highlighter shape must be erased");
+        assert!(
+            !s.doc.shapes[0].is_highlighter,
+            "normal shape must survive highlighter-only erase"
+        );
+
+        // 2. PrecisionEraser cuts through the center of a horizontal highlighter OpenPolygon -> splits into 2 Highlighter strokes.
+        let mut next = (*s.doc).clone();
+        next.shapes.push(Arc::new(
+            GeometricShape {
+                kind: papercraft_doc::ShapeKind::Polygon,
+                open: true,
+                points: vec![
+                    papercraft_geom::Point::new(60.0, 200.0),
+                    papercraft_geom::Point::new(260.0, 200.0),
+                    papercraft_geom::Point::new(260.0, 260.0),
+                ],
+                color: papercraft_color::Color::from_rgba8(255, 232, 56, 107),
+                width: 16.0,
+                is_highlighter: true,
+                z_order: 4,
+                ..GeometricShape::default()
+            }
+            .sanitized(),
+        ));
+        next.sync_active_to_pages();
+        s.doc = Arc::new(next);
+
+        s.execute(
+            "eraser.setSettings",
+            &serde_json::json!({ "mode": "PrecisionEraser", "highlighter_only": false, "size": 16.0 }),
+        )
+        .unwrap();
+        s.begin_live_eraser(papercraft_geom::Point::new(150.0, 180.0));
+        s.update_live_eraser(papercraft_geom::Point::new(150.0, 220.0));
+        assert!(s.finish_live_eraser());
+        assert!(
+            s.doc.shapes.iter().all(|sh| !sh.is_highlighter),
+            "precision-split highlighter shape must be replaced by split highlighter strokes"
+        );
+        let split_hls: Vec<_> = s
+            .doc
+            .strokes
+            .iter()
+            .filter(|st| st.pen.kind == PenKind::Highlighter)
+            .collect();
+        assert_eq!(
+            split_hls.len(),
+            2,
+            "expected 2 split highlighter segments on either side of cut"
+        );
     }
 }

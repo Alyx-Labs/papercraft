@@ -13,7 +13,7 @@ use std::sync::Arc;
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::{self, util::DeviceExt};
 use egui::{Color32, Rect};
-use papercraft_doc::{InkStroke, PaperColor, PenKind, StrokeId, UiTheme};
+use papercraft_doc::{GeometricShape, InkStroke, PaperColor, PenKind, StrokeId, UiTheme};
 use papercraft_geom::Affine2;
 use papercraft_paint::{
     ScalableRibbonMesh, build_stroke_ribbon_scalable, evaluate_spine, graphite_grain_factor,
@@ -156,6 +156,15 @@ pub(crate) struct CachedScalableStroke {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct CachedScalableShape {
+    source: Arc<GeometricShape>,
+    color_key: (UiTheme, bool, PaperColor),
+    bounds: papercraft_geom::Rect,
+    mesh: Arc<ScalableRibbonMesh>,
+    packed_colors: Arc<Vec<u32>>,
+}
+
+#[derive(Clone, Debug)]
 struct GpuChunkData {
     id: u64,
     parent_id: Option<u64>,
@@ -191,11 +200,13 @@ pub(crate) struct GpuStrokeSceneCache {
     color_key: Option<(UiTheme, bool, PaperColor)>,
     next_chunk_id: u64,
     strokes: HashMap<StrokeId, CachedScalableStroke>,
+    hl_shapes: HashMap<usize, CachedScalableShape>,
+    hl_band1_ptrs: Vec<usize>,
     hl_chunks: Vec<Arc<GpuChunkData>>,
     ink_chunks: Vec<Arc<GpuChunkData>>,
     ink_run_ranges: Vec<std::ops::Range<usize>>,
     overlay_hl_ids: Vec<StrokeId>,
-    last_sync_sig: Option<(usize, u64, usize, Option<StrokeId>, usize)>,
+    last_sync_sig: Option<(usize, u64, usize, Option<StrokeId>, usize, usize)>,
     pending_zoom_rebake_since_s: Option<f64>,
     last_zoom_bits: u32,
 }
@@ -203,6 +214,8 @@ pub(crate) struct GpuStrokeSceneCache {
 impl GpuStrokeSceneCache {
     pub(crate) fn clear(&mut self) {
         self.strokes.clear();
+        self.hl_shapes.clear();
+        self.hl_band1_ptrs.clear();
         self.hl_chunks.clear();
         self.ink_chunks.clear();
         self.ink_run_ranges.clear();
@@ -999,6 +1012,133 @@ fn build_cached_scalable_stroke(
         mesh: Arc::new(mesh),
         packed_colors: Arc::new(packed_colors),
     }
+}
+
+fn build_cached_scalable_shape(
+    shape: &Arc<GeometricShape>,
+    color_key: (UiTheme, bool, PaperColor),
+) -> CachedScalableShape {
+    let (theme, auto_contrast, paper_color) = color_key;
+    let sanitized = shape.sanitized();
+    let stroke_c = if sanitized.color.a > 0.0 {
+        paper_color.resolve_ink_color(theme, auto_contrast, sanitized.color, true)
+    } else {
+        papercraft_color::Color::TRANSPARENT
+    };
+    let fill_c = sanitized
+        .fill_color
+        .filter(|fc| fc.a > 0.0)
+        .map(|fc| paper_color.resolve_ink_color(theme, auto_contrast, fc, true));
+    let mesh = crate::canvas::build_shape_scalable_mesh(&sanitized, stroke_c, fill_c);
+    let packed_colors = pack_mesh_colors(&mesh, false);
+    let bounds = compute_scalable_mesh_bounds(&mesh, papercraft_geom::Rect::EMPTY);
+    CachedScalableShape {
+        source: Arc::clone(shape),
+        color_key,
+        bounds,
+        mesh: Arc::new(mesh),
+        packed_colors: Arc::new(packed_colors),
+    }
+}
+
+fn build_band1_mixed_chunk(
+    id: u64,
+    entries: &[(papercraft_geom::Rect, &ScalableRibbonMesh, &[u32])],
+) -> Arc<GpuChunkData> {
+    let mut total_verts = 0_usize;
+    let mut total_indices = 0_usize;
+    let mut bounds = papercraft_geom::Rect::EMPTY;
+    for &(entry_bounds, mesh, _) in entries {
+        total_verts += mesh.vertices.len();
+        total_indices += mesh.indices.len();
+        if !entry_bounds.is_empty() {
+            bounds = bounds.union(entry_bounds);
+        }
+    }
+    let mut vertex_bytes = Vec::with_capacity(total_verts * 20);
+    let mut index_bytes = Vec::with_capacity(total_indices * 4);
+    let mut stroke_ranges = Vec::with_capacity(entries.len());
+    let mut base_v = 0_u32;
+    let mut last_range = (0_u32, 0_u32);
+    for (i, &(entry_bounds, mesh, packed_colors)) in entries.iter().enumerate() {
+        let start_idx = (index_bytes.len() / 4) as u32;
+        append_mesh_parts_to_bytes(
+            mesh,
+            packed_colors,
+            &mut vertex_bytes,
+            &mut index_bytes,
+            base_v,
+        );
+        let idx_len = mesh.indices.len() as u32;
+        stroke_ranges.push((entry_bounds, start_idx, idx_len));
+        if i + 1 == entries.len() {
+            last_range = (start_idx, idx_len);
+        }
+        base_v = base_v.saturating_add(mesh.vertices.len() as u32);
+    }
+    Arc::new(GpuChunkData {
+        id,
+        parent_id: None,
+        bounds,
+        strokes: Vec::new(),
+        vertex_count: total_verts,
+        index_count: total_indices as u32,
+        stroke_ranges,
+        last_stroke_index_range: last_range,
+        vertex_bytes: Arc::new(vertex_bytes),
+        index_bytes: Arc::new(index_bytes),
+        delta_vertex_offset: 0,
+        delta_index_offset: 0,
+    })
+}
+
+enum Band1SyncItem {
+    Stroke(StrokeId),
+    Shape(usize),
+}
+
+fn sync_band1_mixed_chunks(cache: &mut GpuStrokeSceneCache, items: &[Band1SyncItem]) {
+    let mut new_chunks = Vec::new();
+    let mut pos = 0_usize;
+    let total = items.len();
+    let mut next_chunk_id = cache.next_chunk_id;
+    while pos < total {
+        let mut entries: Vec<(papercraft_geom::Rect, &ScalableRibbonMesh, &[u32])> =
+            Vec::with_capacity(MAX_CHUNK_STROKES);
+        let mut vert_sum = 0_usize;
+        while pos < total && entries.len() < MAX_CHUNK_STROKES {
+            let parts = match items[pos] {
+                Band1SyncItem::Stroke(id) => cache
+                    .strokes
+                    .get(&id)
+                    .map(|e| (e.bounds, e.mesh.as_ref(), e.packed_colors.as_slice())),
+                Band1SyncItem::Shape(idx) => cache
+                    .hl_shapes
+                    .get(&idx)
+                    .map(|e| (e.bounds, e.mesh.as_ref(), e.packed_colors.as_slice())),
+            };
+            let Some((b, m, c)) = parts else {
+                pos += 1;
+                continue;
+            };
+            if m.indices.is_empty() {
+                pos += 1;
+                continue;
+            }
+            if !entries.is_empty() && vert_sum + m.vertices.len() > MAX_CHUNK_VERTS {
+                break;
+            }
+            vert_sum += m.vertices.len();
+            entries.push((b, m, c));
+            pos += 1;
+        }
+        if !entries.is_empty() {
+            next_chunk_id = next_chunk_id.saturating_add(1);
+            new_chunks.push(build_band1_mixed_chunk(next_chunk_id, &entries));
+        }
+    }
+    cache.next_chunk_id = next_chunk_id;
+    cache.hl_chunks = new_chunks;
 }
 
 fn append_mesh_parts_to_bytes(
@@ -2876,6 +3016,34 @@ pub(crate) fn init_wgpu_state(
     app.wgpu_enabled = true;
 }
 
+fn update_zoom_settle_state(
+    cache: &mut GpuStrokeSceneCache,
+    ctx: &egui::Context,
+    zoom_bits: u32,
+    now_s: f64,
+) -> bool {
+    if cache.last_zoom_bits != zoom_bits {
+        cache.last_zoom_bits = zoom_bits;
+        cache.pending_zoom_rebake_since_s = Some(now_s);
+        ctx.request_repaint_after(std::time::Duration::from_millis(75));
+        false
+    } else if let Some(since) = cache.pending_zoom_rebake_since_s {
+        let elapsed = now_s - since;
+        // NaN or clock anomalies count as settled so the layers never get stuck.
+        if elapsed.is_nan() || elapsed < 0.0 || elapsed >= ZOOM_SETTLE_S {
+            cache.pending_zoom_rebake_since_s = None;
+            true
+        } else {
+            // Keep frames coming so the settle deadline is observed even if
+            // an intermediate frame consumed the earlier repaint request.
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            false
+        }
+    } else {
+        true
+    }
+}
+
 pub(crate) fn prepare_gpu_stroke_scene(
     app: &mut PaperCraftApp,
     p: &egui::Painter,
@@ -2897,6 +3065,7 @@ pub(crate) fn prepare_gpu_stroke_scene(
         app.session.revision,
         app.session.doc.strokes.len(),
         app.session.doc.strokes.last().map(|s| s.id),
+        app.session.doc.shapes.len(),
         drag_sig,
     );
 
@@ -2907,12 +3076,17 @@ pub(crate) fn prepare_gpu_stroke_scene(
         cache.color_key = Some(color_key);
     }
 
+    let has_hl_shapes_in_doc = app.session.doc.shapes.iter().any(|s| s.is_highlighter);
     let strokes_empty = app.session.doc.strokes.is_empty();
-    let need_sync =
-        cache.last_sync_sig != Some(sync_sig) || (cache.strokes.is_empty() && !strokes_empty);
+    let need_sync = cache.last_sync_sig != Some(sync_sig)
+        || (cache.strokes.is_empty() && !strokes_empty)
+        || (cache.hl_shapes.is_empty() && has_hl_shapes_in_doc);
 
     if need_sync {
         let mut hl_ids = Vec::new();
+        let mut band1_items = Vec::new();
+        let mut band1_ptrs = Vec::new();
+        let mut has_band1_shapes = false;
         let mut ink_runs: Vec<Vec<StrokeId>> = Vec::new();
         let mut overlay_hl_ids = Vec::new();
         let mut overlay_ink_ids = Vec::new();
@@ -2928,6 +3102,27 @@ pub(crate) fn prepare_gpu_stroke_scene(
             }
         }
 
+        for (idx, shape) in app.session.doc.shapes.iter().enumerate() {
+            if !shape.is_highlighter {
+                continue;
+            }
+            let needs_build = match cache.hl_shapes.get(&idx) {
+                Some(entry) => !Arc::ptr_eq(&entry.source, shape) || entry.color_key != color_key,
+                None => true,
+            };
+            if needs_build {
+                let built = build_cached_scalable_shape(shape, color_key);
+                cache.hl_shapes.insert(idx, built);
+            }
+        }
+        cache.hl_shapes.retain(|&idx, _| {
+            app.session
+                .doc
+                .shapes
+                .get(idx)
+                .is_some_and(|s| s.is_highlighter)
+        });
+
         for step in paint_steps {
             match step {
                 papercraft_doc::PagePaintStep::Highlighters(indices) => {
@@ -2937,8 +3132,17 @@ pub(crate) fn prepare_gpu_stroke_scene(
                                 overlay_hl_ids.push(stroke.id);
                             } else {
                                 hl_ids.push(stroke.id);
+                                band1_items.push(Band1SyncItem::Stroke(stroke.id));
+                                band1_ptrs.push(Arc::as_ptr(stroke) as usize);
                             }
                         }
+                    }
+                }
+                papercraft_doc::PagePaintStep::HighlighterShape(idx) => {
+                    if let Some(shape) = app.session.doc.shapes.get(*idx) {
+                        has_band1_shapes = true;
+                        band1_items.push(Band1SyncItem::Shape(*idx));
+                        band1_ptrs.push(Arc::as_ptr(shape) as usize);
                     }
                 }
                 papercraft_doc::PagePaintStep::InkRun(indices) => {
@@ -2966,7 +3170,15 @@ pub(crate) fn prepare_gpu_stroke_scene(
             cache.strokes.retain(|id, _| active_set.contains(id));
         }
 
-        sync_chunk_list(cache, true, &hl_ids);
+        if has_band1_shapes {
+            if cache.hl_band1_ptrs != band1_ptrs || cache.hl_chunks.is_empty() {
+                sync_band1_mixed_chunks(cache, &band1_items);
+                cache.hl_band1_ptrs = band1_ptrs;
+            }
+        } else {
+            cache.hl_band1_ptrs.clear();
+            sync_chunk_list(cache, true, &hl_ids);
+        }
         sync_ink_run_chunks(cache, &ink_runs);
         cache.overlay_hl_ids = overlay_hl_ids;
         cache.last_sync_sig = Some(sync_sig);
@@ -2982,22 +3194,48 @@ pub(crate) fn prepare_gpu_stroke_scene(
         .session
         .live_stroke
         .as_ref()
-        .filter(|live| live.recognized_shape.is_none() && live.pen.kind == PenKind::Highlighter)
+        .filter(|live| {
+            live.pen.kind == PenKind::Highlighter
+                || live
+                    .recognized_shape
+                    .as_ref()
+                    .is_some_and(|s| s.is_highlighter)
+        })
         .and_then(|live| {
-            let preview = live.preview_samples();
-            if preview.is_empty() {
-                return None;
-            }
-            let mut display_pen = live.pen.clone();
-            display_pen.color =
-                paper_color.resolve_ink_color(theme, auto_contrast, live.pen.color, true);
-            let nodes = evaluate_spine(&display_pen, &preview);
-            let mesh = build_stroke_ribbon_scalable(&display_pen, &nodes);
-            if mesh.indices.is_empty() {
-                return None;
-            }
-            let packed = pack_mesh_colors(&mesh, false);
-            let bounds = compute_scalable_mesh_bounds(&mesh, papercraft_geom::Rect::EMPTY);
+            let (mesh, packed, bounds) = if let Some(shape) = &live.recognized_shape {
+                let stroke_c = if shape.color.a > 0.0 {
+                    paper_color.resolve_ink_color(theme, auto_contrast, shape.color, true)
+                } else {
+                    papercraft_color::Color::TRANSPARENT
+                };
+                let fill_c = shape
+                    .fill_color
+                    .filter(|fc| fc.a > 0.0)
+                    .map(|fc| paper_color.resolve_ink_color(theme, auto_contrast, fc, true));
+                let mesh = crate::canvas::build_shape_scalable_mesh(shape, stroke_c, fill_c);
+                if mesh.indices.is_empty() {
+                    return None;
+                }
+                let packed = pack_mesh_colors(&mesh, false);
+                let bounds = compute_scalable_mesh_bounds(&mesh, papercraft_geom::Rect::EMPTY);
+                (mesh, packed, bounds)
+            } else {
+                let preview = live.preview_samples();
+                if preview.is_empty() {
+                    return None;
+                }
+                let mut display_pen = live.pen.clone();
+                display_pen.color =
+                    paper_color.resolve_ink_color(theme, auto_contrast, live.pen.color, true);
+                let nodes = evaluate_spine(&display_pen, &preview);
+                let mesh = build_stroke_ribbon_scalable(&display_pen, &nodes);
+                if mesh.indices.is_empty() {
+                    return None;
+                }
+                let packed = pack_mesh_colors(&mesh, false);
+                let bounds = compute_scalable_mesh_bounds(&mesh, papercraft_geom::Rect::EMPTY);
+                (mesh, packed, bounds)
+            };
             build_overlay_highlighters(
                 &app.canvas_cache.gpu_scene,
                 &app.canvas_cache.gpu_scene.overlay_hl_ids,
@@ -3011,7 +3249,10 @@ pub(crate) fn prepare_gpu_stroke_scene(
         .gpu_overlay_ink
         .as_ref()
         .is_some_and(|m| m.index_count > 0);
-    let has_hl_or_strokes = !strokes_empty || overlay_hl.is_some() || has_overlay_ink;
+    let has_hl_or_strokes = !strokes_empty
+        || !app.canvas_cache.gpu_scene.hl_chunks.is_empty()
+        || overlay_hl.is_some()
+        || has_overlay_ink;
     if !has_hl_or_strokes {
         return None;
     }
@@ -3019,28 +3260,7 @@ pub(crate) fn prepare_gpu_stroke_scene(
     let now_s = p.ctx().input(|i| i.time);
     let zoom_bits = app.view.zoom.to_bits();
     let cache = &mut app.canvas_cache.gpu_scene;
-    let zoom_settled = if cache.last_zoom_bits != zoom_bits {
-        cache.last_zoom_bits = zoom_bits;
-        cache.pending_zoom_rebake_since_s = Some(now_s);
-        p.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(75));
-        false
-    } else if let Some(since) = cache.pending_zoom_rebake_since_s {
-        let elapsed = now_s - since;
-        // NaN or clock anomalies count as settled so the layers never get stuck.
-        if elapsed.is_nan() || elapsed < 0.0 || elapsed >= ZOOM_SETTLE_S {
-            cache.pending_zoom_rebake_since_s = None;
-            true
-        } else {
-            // Keep frames coming so the settle deadline is observed even if
-            // an intermediate frame consumed the earlier repaint request.
-            p.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(16));
-            false
-        }
-    } else {
-        true
-    };
+    let zoom_settled = update_zoom_settle_state(cache, p.ctx(), zoom_bits, now_s);
 
     let inv_s = 1.0 / xf.scale.max(1e-6);
     let vis_min_x = (f64::from(avail_rect.left()) - xf.offset_x) * inv_s;
@@ -3346,5 +3566,145 @@ mod tests {
         assert_eq!(pan_shift_strip(10, 1080), (0, 10));
         assert_eq!(pan_shift_strip(-10, 1080), (1070, 10));
         assert_eq!(pan_shift_strip(i32::MIN, 1080), (0, 1080));
+    }
+
+    #[test]
+    fn gpu_scene_places_live_and_committed_highlighter_shapes_in_band_one() {
+        use papercraft_doc::{GeometricShape, ShapeKind};
+        use papercraft_geom::Point;
+
+        let mut app = PaperCraftApp::default();
+        let fg_ink = make_test_stroke(1, PenKind::FountainPen, 80.0, 10);
+        let mut doc = (*app.session.doc).clone();
+        doc.strokes.push(fg_ink);
+        doc.sync_active_to_pages();
+        app.session.doc = Arc::new(doc);
+
+        let hl_poly = GeometricShape {
+            kind: ShapeKind::Polygon,
+            open: true,
+            points: vec![
+                Point::new(70.0, 40.0),
+                Point::new(140.0, 40.0),
+                Point::new(180.0, 90.0),
+            ],
+            color: Color::from_rgba8(255, 232, 56, 107),
+            width: 16.0,
+            is_highlighter: true,
+            z_order: 10,
+            ..GeometricShape::default()
+        }
+        .sanitized();
+
+        // 1. Live Draw & Hold recognized Highlighter shape populates Band 1 `overlay_hl`.
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let make_sample = |x: f64, y: f64, t: f64| -> StrokeSample {
+            let mut sm = StrokeSample::from_xy_pressure(x, y, 0.7);
+            sm.time_ms = t;
+            sm
+        };
+        app.session.begin_live_stroke(make_sample(70.0, 40.0, 0.0));
+        for i in 1..=10 {
+            app.session.update_live_stroke(make_sample(
+                70.0 + (i as f64) * 7.0,
+                40.0,
+                (i as f64) * 10.0,
+            ));
+        }
+        for i in 1..=8 {
+            app.session.update_live_stroke(make_sample(
+                140.0 + (i as f64) * 5.0,
+                40.0 + (i as f64) * 6.0,
+                100.0 + (i as f64) * 10.0,
+            ));
+        }
+        assert!(app.session.lock_live_stroke_straight());
+        assert!(
+            app.session
+                .live_stroke
+                .as_ref()
+                .and_then(|l| l.recognized_shape.as_ref())
+                .is_some_and(|s| s.open && s.is_highlighter),
+            "expected live Highlighter Open Polygon lock"
+        );
+
+        let ctx = egui::Context::default();
+        let avail = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let xf = Affine2 {
+            scale: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        };
+        let color_key = (UiTheme::Light, false, PaperColor::PureWhite);
+
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let steps = app.session.doc.page_paint_steps();
+            let live_scene = prepare_gpu_stroke_scene(
+                &mut app,
+                ui.painter(),
+                avail,
+                xf,
+                (0, 0),
+                color_key,
+                &steps,
+            )
+            .expect("live Draw & Hold highlighter shape must produce GPU scene");
+            assert!(
+                live_scene.base_callback.overlay_hl.is_some(),
+                "live recognized highlighter shape must render through Band 1 overlay_hl"
+            );
+            assert!(
+                !live_scene.base_callback.ink_chunks.is_empty(),
+                "foreground ink chunk stays in Band 2 ink_chunks"
+            );
+
+            // 2. Committed HighlighterShape with foreground stroke populates Band 1 `hl_chunks`.
+            app.session.live_stroke = None;
+            let mut next = (*app.session.doc).clone();
+            next.shapes.push(Arc::new(hl_poly.clone()));
+            next.sync_active_to_pages();
+            app.session.doc = Arc::new(next);
+            app.session.revision = app.session.revision.saturating_add(1);
+
+            let steps_committed = app.session.doc.page_paint_steps();
+            let committed_scene = prepare_gpu_stroke_scene(
+                &mut app,
+                ui.painter(),
+                avail,
+                xf,
+                (0, 0),
+                color_key,
+                &steps_committed,
+            )
+            .expect("committed highlighter shape must produce GPU scene");
+            assert!(
+                !committed_scene.base_callback.hl_chunks.is_empty(),
+                "committed highlighter shape must bake into Band 1 hl_chunks"
+            );
+            assert_eq!(app.canvas_cache.gpu_scene.hl_shapes.len(), 1);
+
+            // 3. Committed HighlighterShape alone (zero InkStrokes on page) still renders in Band 1!
+            let mut solo = (*app.session.doc).clone();
+            solo.strokes.clear();
+            solo.sync_active_to_pages();
+            app.session.doc = Arc::new(solo);
+            app.session.revision = app.session.revision.saturating_add(1);
+
+            let steps_solo = app.session.doc.page_paint_steps();
+            let solo_scene = prepare_gpu_stroke_scene(
+                &mut app,
+                ui.painter(),
+                avail,
+                xf,
+                (0, 0),
+                color_key,
+                &steps_solo,
+            )
+            .expect("solo committed highlighter shape must still produce GPU scene");
+            assert!(!solo_scene.base_callback.hl_chunks.is_empty());
+        });
+        out.drop_without_applying_deltas();
     }
 }

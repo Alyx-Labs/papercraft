@@ -9,15 +9,15 @@ use egui::{
 };
 use papercraft_doc::{
     Document, GeometricShape, InkStroke, ListItemKind, PageImage, PagePaintStep, PaperColor,
-    PaperTemplate, PenKind, PenSettings, ShapeKind, StrokeId, StrokeSample, TextAlignment,
-    TextFont, TextItem, TextSpan, TextStyleAttr, UiTheme, normalize_text_spans,
+    PaperTemplate, PenKind, PenSettings, ShapeKind, ShapeLineStyle, StrokeId, StrokeSample,
+    TextAlignment, TextFont, TextItem, TextSpan, TextStyleAttr, UiTheme, normalize_text_spans,
     parse_list_line_prefix,
 };
 use papercraft_engine::ToolKind;
 use papercraft_geom::{Affine2, Point};
 use papercraft_paint::{
-    RibbonMesh, SpineNode, apply_streamline, build_stroke_ribbon, evaluate_spine,
-    resample_centripetal_catmull_rom,
+    RibbonMesh, ScalableRibbonMesh, ScalableRibbonVertex, SpineNode, apply_streamline,
+    build_stroke_ribbon, evaluate_spine, resample_centripetal_catmull_rom,
 };
 
 use crate::theme::{Tokens, to_color32};
@@ -628,6 +628,43 @@ fn ribbon_to_egui_mesh(ribbon: &RibbonMesh, xf: Affine2, is_pencil: bool) -> Mes
     mesh
 }
 
+fn scalable_mesh_to_egui_mesh(scalable: &ScalableRibbonMesh, xf: Affine2, feather: f32) -> Mesh {
+    let mut mesh = Mesh::default();
+    mesh.vertices.reserve(scalable.vertices.len());
+    mesh.indices.reserve(scalable.indices.len());
+    let feather = if feather.is_finite() {
+        feather.max(0.0)
+    } else {
+        0.0
+    };
+    for v in &scalable.vertices {
+        let px = f64::from(v.pos[0]) + f64::from(v.aa_offset[0] * feather);
+        let py = f64::from(v.pos[1]) + f64::from(v.aa_offset[1] * feather);
+        if !px.is_finite() || !py.is_finite() {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::ZERO,
+                uv: egui::epaint::WHITE_UV,
+                color: Color32::TRANSPARENT,
+            });
+            continue;
+        }
+        let sp = xf.to_screen(Point::new(px, py));
+        let c = Color32::from_rgba_unmultiplied(
+            (v.rgba[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (v.rgba[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (v.rgba[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (v.rgba[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+        );
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: pos2(sp.x as f32, sp.y as f32),
+            uv: egui::epaint::WHITE_UV,
+            color: c,
+        });
+    }
+    mesh.indices.extend_from_slice(&scalable.indices);
+    mesh
+}
+
 pub(crate) fn build_live_ribbon_mesh(
     pen: &PenSettings,
     samples: &[StrokeSample],
@@ -1121,9 +1158,15 @@ struct CommittedBuildOutput {
     trailing_ink: bool,
 }
 
+struct CommittedViewport {
+    avail_rect: Rect,
+    clip_page: Option<papercraft_geom::Rect>,
+}
+
 fn max_fg_non_stroke_z(doc: &Document) -> u64 {
     doc.shapes
         .iter()
+        .filter(|s| !s.is_highlighter)
         .map(|s| s.z_order)
         .chain(doc.texts.iter().map(|t| t.z_order))
         .max()
@@ -1133,11 +1176,16 @@ fn max_fg_non_stroke_z(doc: &Document) -> u64 {
 fn build_committed_batches_and_hl(
     app: &PaperCraftApp,
     xf: Affine2,
-    avail_rect: Rect,
+    viewport: CommittedViewport,
     ppp: f32,
-    clip_page: Option<papercraft_geom::Rect>,
+    color_key: (UiTheme, bool, PaperColor),
+    feather: f32,
     paint_steps: &[papercraft_doc::PagePaintStep],
 ) -> CommittedBuildOutput {
+    let CommittedViewport {
+        avail_rect,
+        clip_page,
+    } = viewport;
     let mut ink_runs = Vec::new();
     let mut hl_meshes = Vec::new();
     let mut hl_raw_union = Rect::NOTHING;
@@ -1206,6 +1254,37 @@ fn build_committed_batches_and_hl(
                     run_batches.push(Arc::new(current));
                 }
                 ink_runs.push(run_batches);
+            }
+            papercraft_doc::PagePaintStep::HighlighterShape(idx) => {
+                let Some(item) = app.session.doc.shapes.get(*idx) else {
+                    continue;
+                };
+                if let Some(clip) = clip_page
+                    && !shape_broadphase_page_rect(item).intersects(clip)
+                {
+                    culled_any = true;
+                    continue;
+                }
+                let shape = item.as_ref().sanitized();
+                let (theme, auto_contrast, eff_paper) = color_key;
+                let stroke_color = if shape.color.a > 0.0 {
+                    eff_paper.resolve_ink_color(theme, auto_contrast, shape.color, true)
+                } else {
+                    papercraft_color::Color::TRANSPARENT
+                };
+                let fill_color = shape
+                    .fill_color
+                    .filter(|fc| fc.a > 0.0)
+                    .map(|fc| eff_paper.resolve_ink_color(theme, auto_contrast, fc, true));
+                let scalable = build_shape_scalable_mesh(&shape, stroke_color, fill_color);
+                if scalable.indices.is_empty() {
+                    continue;
+                }
+                let m = scalable_mesh_to_egui_mesh(&scalable, xf, feather);
+                if let Some(b) = mesh_screen_bounds(&m) {
+                    hl_raw_union = hl_raw_union.union(b);
+                    hl_meshes.push(m);
+                }
             }
             papercraft_doc::PagePaintStep::Images(_)
             | papercraft_doc::PagePaintStep::Shape(_)
@@ -1315,7 +1394,8 @@ fn try_append_last_committed_stroke(
         && cache.rendered_pan == app.view.pan
         && cache.built_max_fg_non_stroke_z == cur_max_fg_z
         && ((last_stroke.z_order > 0 && last_stroke.z_order >= cur_max_fg_z)
-            || (app.session.doc.shapes.is_empty() && app.session.doc.texts.is_empty()))
+            || (app.session.doc.shapes.iter().all(|s| s.is_highlighter)
+                && app.session.doc.texts.is_empty()))
         && viewport_ok
         && n == cache.built_stroke_count.saturating_add(1)
         && cache.built_stroke_refs.len() == cache.built_stroke_count
@@ -1502,9 +1582,13 @@ fn prepare_cpu_stroke_scene(
     let built = build_committed_batches_and_hl(
         app,
         xf,
-        avail_rect,
+        CommittedViewport {
+            avail_rect,
+            clip_page,
+        },
         p.pixels_per_point(),
-        clip_page,
+        color_key,
+        feather,
         paint_steps,
     );
     let stroke_refs: Vec<(StrokeId, usize)> = app
@@ -5872,33 +5956,38 @@ fn shape_hit_detail(
             * ((shape.y2 - shape.y1).abs() as f32 * safe_zoom).max(1.0)
     };
 
+    let (edge_tier, fill_tier, layer_kind) = if shape.is_highlighter {
+        (
+            HitTier::HighlighterStroke,
+            HitTier::HighlighterStroke,
+            papercraft_doc::LayerElementKind::Highlighter,
+        )
+    } else {
+        (
+            HitTier::DirectForeground,
+            HitTier::FilledShapeInterior,
+            papercraft_doc::LayerElementKind::Shape,
+        )
+    };
     if min_edge_dist_sq <= tolerance_sq {
         let dist = min_edge_dist_sq.sqrt() as f32;
         return Some(HitCandidate {
             object: SelectedObject::Shape(index),
-            tier: HitTier::DirectForeground,
+            tier: edge_tier,
             core_hit: dist <= core_tolerance,
             screen_area,
             norm_dist: (dist / tolerance).clamp(0.0, 1.0),
-            paint_rank: papercraft_doc::element_layer_rank(
-                papercraft_doc::LayerElementKind::Shape,
-                shape.z_order,
-                index,
-            ),
+            paint_rank: papercraft_doc::element_layer_rank(layer_kind, shape.z_order, index),
         });
     }
     if in_fill {
         return Some(HitCandidate {
             object: SelectedObject::Shape(index),
-            tier: HitTier::FilledShapeInterior,
+            tier: fill_tier,
             core_hit: true,
             screen_area,
             norm_dist: 0.5,
-            paint_rank: papercraft_doc::element_layer_rank(
-                papercraft_doc::LayerElementKind::Shape,
-                shape.z_order,
-                index,
-            ),
+            paint_rank: papercraft_doc::element_layer_rank(layer_kind, shape.z_order, index),
         });
     }
     None
@@ -10158,10 +10247,9 @@ fn paint_committed_text(app: &mut PaperCraftApp, p: &egui::Painter, xf: Affine2,
     }
 }
 
-/// Triangulates a simple polygon (including concave shapes such as stars) via safe ear-clipping
-/// and constructs its filled `Shape::mesh` if non-degenerate.
-pub(crate) fn build_polygon_fill_shape(pts: &[Pos2], fill_color: Color32) -> Option<Shape> {
-    if pts.len() < 3 || fill_color.a() == 0 {
+/// Sanitizes, deduplicates, and triangulates a simple polygon via safe ear-clipping.
+fn ear_clip_polygon_vertices(pts: &[Pos2], min_dist_sq: f32) -> Option<(Vec<Pos2>, Vec<u32>)> {
+    if pts.len() < 3 {
         return None;
     }
     let mut clean: Vec<Pos2> = Vec::with_capacity(pts.len());
@@ -10169,7 +10257,10 @@ pub(crate) fn build_polygon_fill_shape(pts: &[Pos2], fill_color: Color32) -> Opt
         if !p.x.is_finite() || !p.y.is_finite() {
             continue;
         }
-        if clean.last().is_none_or(|prev| prev.distance_sq(p) > 0.04) {
+        if clean
+            .last()
+            .is_none_or(|prev| prev.distance_sq(p) > min_dist_sq)
+        {
             clean.push(p);
         }
     }
@@ -10177,7 +10268,7 @@ pub(crate) fn build_polygon_fill_shape(pts: &[Pos2], fill_color: Color32) -> Opt
         && clean
             .first()
             .zip(clean.last())
-            .is_some_and(|(a, b)| a.distance_sq(*b) <= 0.04)
+            .is_some_and(|(a, b)| a.distance_sq(*b) <= min_dist_sq)
     {
         clean.pop();
     }
@@ -10198,14 +10289,7 @@ pub(crate) fn build_polygon_fill_shape(pts: &[Pos2], fill_color: Color32) -> Opt
     }
     let ccw = area2 > 0.0;
 
-    let mut mesh = Mesh::default();
-    mesh.vertices
-        .extend(clean.iter().map(|&p| egui::epaint::Vertex {
-            pos: p,
-            uv: egui::epaint::WHITE_UV,
-            color: fill_color,
-        }));
-
+    let mut indices = Vec::with_capacity((clean.len() - 2) * 3);
     let mut rem: Vec<usize> = (0..clean.len()).collect();
     let max_iters = rem
         .len()
@@ -10243,8 +10327,7 @@ pub(crate) fn build_polygon_fill_shape(pts: &[Pos2], fill_color: Color32) -> Opt
             false
         };
         if can_clip {
-            mesh.indices
-                .extend([i_prev as u32, i_curr as u32, i_next as u32]);
+            indices.extend([i_prev as u32, i_curr as u32, i_next as u32]);
             rem.remove(cursor);
             steps_since_clip = 0;
             continue;
@@ -10253,16 +10336,34 @@ pub(crate) fn build_polygon_fill_shape(pts: &[Pos2], fill_color: Color32) -> Opt
         cursor = (cursor + 1) % n;
     }
 
-    if mesh.indices.is_empty() && clean.len() >= 3 {
+    if indices.is_empty() && clean.len() >= 3 {
         for i in 1..(clean.len() - 1) {
-            mesh.indices.extend([0, i as u32, (i + 1) as u32]);
+            indices.extend([0, i as u32, (i + 1) as u32]);
         }
     }
-    if mesh.indices.is_empty() {
+    if indices.is_empty() {
         None
     } else {
-        Some(Shape::mesh(Arc::new(mesh)))
+        Some((clean, indices))
     }
+}
+
+/// Triangulates a simple polygon (including concave shapes such as stars) via safe ear-clipping
+/// and constructs its filled `Shape::mesh` if non-degenerate.
+pub(crate) fn build_polygon_fill_shape(pts: &[Pos2], fill_color: Color32) -> Option<Shape> {
+    if fill_color.a() == 0 {
+        return None;
+    }
+    let (clean, indices) = ear_clip_polygon_vertices(pts, 0.04)?;
+    let mut mesh = Mesh::default();
+    mesh.vertices
+        .extend(clean.into_iter().map(|p| egui::epaint::Vertex {
+            pos: p,
+            uv: egui::epaint::WHITE_UV,
+            color: fill_color,
+        }));
+    mesh.indices = indices;
+    Some(Shape::mesh(Arc::new(mesh)))
 }
 
 /// Triangulates a simple polygon (including concave shapes such as stars) via safe ear-clipping
@@ -10677,13 +10778,8 @@ fn push_dash_point(cur_dash: &mut Vec<Pos2>, pt: Pos2) {
     }
 }
 
-fn emit_dotted_polyline<S: ShapeSink>(
-    sink: &mut S,
-    path: &[Pos2],
-    (dash, cycle): (f64, f64),
-    dot_r: f32,
-    stroke_color: Color32,
-) {
+fn collect_dot_centers(path: &[Pos2], (dash, cycle): (f64, f64)) -> Vec<Pos2> {
+    let mut dots = Vec::new();
     let mut phase = 0.0_f64;
     let mut seg_count = 0usize;
     for pair in path.windows(2) {
@@ -10703,8 +10799,7 @@ fn emit_dotted_polyline<S: ShapeSink>(
             if phase < dash - 1e-3 {
                 let take = (dash - phase).min(len - d).max(0.0);
                 if phase < 0.5 || d == 0.0 {
-                    let p0 = pos2(a.x + (ux * d) as f32, a.y + (uy * d) as f32);
-                    sink.push_shape(Shape::circle_filled(p0, dot_r, stroke_color));
+                    dots.push(pos2(a.x + (ux * d) as f32, a.y + (uy * d) as f32));
                     seg_count += 1;
                 }
                 let advance = take.max((len - d).min(1e-2));
@@ -10724,71 +10819,26 @@ fn emit_dotted_polyline<S: ShapeSink>(
             }
         }
     }
+    dots
 }
 
-fn flush_dashed_polyline<S: ShapeSink>(
+fn emit_dotted_polyline<S: ShapeSink>(
     sink: &mut S,
-    mut dashes: Vec<Vec<Pos2>>,
-    cur_dash: Vec<Pos2>,
-    closed: bool,
-    stroke_w: f32,
+    path: &[Pos2],
+    pattern: (f64, f64),
+    dot_r: f32,
     stroke_color: Color32,
 ) {
-    if cur_dash.len() >= 2 {
-        dashes.push(cur_dash);
-    }
-    if closed
-        && dashes.len() >= 2
-        && let (Some(first_pt), Some(last_pt)) = (
-            dashes.first().and_then(|d| d.first()).copied(),
-            dashes.last().and_then(|d| d.last()).copied(),
-        )
-        && first_pt.distance_sq(last_pt) <= 1e-2
-        && let Some(tail) = dashes.pop()
-    {
-        let mut merged = tail;
-        if let Some(first_dash) = dashes.first_mut() {
-            merged.extend(first_dash.iter().skip(1).copied());
-            *first_dash = merged;
-        }
-    }
-    if dashes.is_empty() {
-        return;
-    }
-    let single_dash = dashes.len() == 1;
-    let mut mesh = Mesh::default();
-    for mut dash_pts in dashes {
-        let is_closed_dash = closed
-            && single_dash
-            && dash_pts.len() >= 3
-            && dash_pts
-                .first()
-                .zip(dash_pts.last())
-                .is_some_and(|(a, b)| a.distance_sq(*b) <= 1e-2);
-        if is_closed_dash {
-            dash_pts.pop();
-        }
-        append_polyline_stroke_to_mesh(
-            &mut mesh,
-            &dash_pts,
-            is_closed_dash,
-            stroke_w,
-            stroke_color,
-        );
-    }
-    if !mesh.indices.is_empty() {
-        sink.push_shape(Shape::mesh(Arc::new(mesh)));
+    for center in collect_dot_centers(path, pattern) {
+        sink.push_shape(Shape::circle_filled(center, dot_r, stroke_color));
     }
 }
 
-fn emit_dashed_polyline<S: ShapeSink>(
-    sink: &mut S,
+fn collect_dashed_polylines(
     path: &[Pos2],
     closed: bool,
     (dash, cycle): (f64, f64),
-    stroke_w: f32,
-    stroke_color: Color32,
-) {
+) -> Vec<(Vec<Pos2>, bool)> {
     let mut phase = 0.0_f64;
     let mut seg_count = 0usize;
     let mut dashes: Vec<Vec<Pos2>> = Vec::new();
@@ -10849,7 +10899,68 @@ fn emit_dashed_polyline<S: ShapeSink>(
             }
         }
     }
-    flush_dashed_polyline(sink, dashes, cur_dash, closed, stroke_w, stroke_color);
+    if cur_dash.len() >= 2 {
+        dashes.push(cur_dash);
+    }
+    if closed
+        && dashes.len() >= 2
+        && let (Some(first_pt), Some(last_pt)) = (
+            dashes.first().and_then(|d| d.first()).copied(),
+            dashes.last().and_then(|d| d.last()).copied(),
+        )
+        && first_pt.distance_sq(last_pt) <= 1e-2
+        && let Some(tail) = dashes.pop()
+    {
+        let mut merged = tail;
+        if let Some(first_dash) = dashes.first_mut() {
+            merged.extend(first_dash.iter().skip(1).copied());
+            *first_dash = merged;
+        }
+    }
+    let single_dash = dashes.len() == 1;
+    dashes
+        .into_iter()
+        .map(|mut dash_pts| {
+            let is_closed_dash = closed
+                && single_dash
+                && dash_pts.len() >= 3
+                && dash_pts
+                    .first()
+                    .zip(dash_pts.last())
+                    .is_some_and(|(a, b)| a.distance_sq(*b) <= 1e-2);
+            if is_closed_dash {
+                dash_pts.pop();
+            }
+            (dash_pts, is_closed_dash)
+        })
+        .collect()
+}
+
+fn emit_dashed_polyline<S: ShapeSink>(
+    sink: &mut S,
+    path: &[Pos2],
+    closed: bool,
+    pattern: (f64, f64),
+    stroke_w: f32,
+    stroke_color: Color32,
+) {
+    let dashes = collect_dashed_polylines(path, closed, pattern);
+    if dashes.is_empty() {
+        return;
+    }
+    let mut mesh = Mesh::default();
+    for (dash_pts, is_closed_dash) in dashes {
+        append_polyline_stroke_to_mesh(
+            &mut mesh,
+            &dash_pts,
+            is_closed_dash,
+            stroke_w,
+            stroke_color,
+        );
+    }
+    if !mesh.indices.is_empty() {
+        sink.push_shape(Shape::mesh(Arc::new(mesh)));
+    }
 }
 
 fn emit_polyline_with_style<S: ShapeSink>(
@@ -10951,6 +11062,366 @@ fn paint_shape_outline(
     emit_shape_outline(&mut sink, shape, xf, zoom, color, fill_color);
 }
 
+#[inline]
+fn push_scalable_vertex(
+    mesh: &mut ScalableRibbonMesh,
+    pos: Pos2,
+    aa_offset: Vec2,
+    rgba: [f32; 4],
+) -> Option<u32> {
+    if mesh.vertices.len() >= MAX_POLYLINE_STROKE_VERTICES
+        || !pos.x.is_finite()
+        || !pos.y.is_finite()
+        || !aa_offset.x.is_finite()
+        || !aa_offset.y.is_finite()
+    {
+        return None;
+    }
+    let idx = u32::try_from(mesh.vertices.len()).ok()?;
+    mesh.vertices.push(ScalableRibbonVertex {
+        pos: [pos.x, pos.y],
+        aa_offset: [aa_offset.x, aa_offset.y],
+        rgba,
+    });
+    Some(idx)
+}
+
+#[inline]
+fn push_scalable_quad(mesh: &mut ScalableRibbonMesh, a: u32, b: u32, c: u32, d: u32) {
+    mesh.indices.extend_from_slice(&[a, b, c, a, c, d]);
+}
+
+#[inline]
+fn push_scalable_tri(mesh: &mut ScalableRibbonMesh, a: u32, b: u32, c: u32) {
+    mesh.indices.extend_from_slice(&[a, b, c]);
+}
+
+fn append_scalable_open_cap_aa(
+    mesh: &mut ScalableRibbonMesh,
+    p: Pos2,
+    out_dir: Vec2,
+    n: Vec2,
+    half_w: f32,
+    rgba: [f32; 4],
+    fringe: [f32; 4],
+) {
+    let c_pos_p = p + n * half_w;
+    let c_neg_p = p - n * half_w;
+    let (
+        Some(c_pos),
+        Some(c_neg),
+        Some(o_pos),
+        Some(o_neg),
+        Some(cap_c_pos),
+        Some(cap_c_neg),
+        Some(cap_o_pos),
+        Some(cap_o_neg),
+    ) = (
+        push_scalable_vertex(mesh, c_pos_p, Vec2::ZERO, rgba),
+        push_scalable_vertex(mesh, c_neg_p, Vec2::ZERO, rgba),
+        push_scalable_vertex(mesh, c_pos_p, n, fringe),
+        push_scalable_vertex(mesh, c_neg_p, -n, fringe),
+        push_scalable_vertex(mesh, c_pos_p, out_dir, fringe),
+        push_scalable_vertex(mesh, c_neg_p, out_dir, fringe),
+        push_scalable_vertex(mesh, c_pos_p, out_dir + n, fringe),
+        push_scalable_vertex(mesh, c_neg_p, out_dir - n, fringe),
+    )
+    else {
+        return;
+    };
+    push_scalable_quad(mesh, c_pos, o_pos, cap_o_pos, cap_c_pos);
+    push_scalable_quad(mesh, c_pos, cap_c_pos, cap_c_neg, c_neg);
+    push_scalable_quad(mesh, c_neg, cap_c_neg, cap_o_neg, o_neg);
+}
+
+fn append_scalable_polyline_stroke(
+    mesh: &mut ScalableRibbonMesh,
+    pts: &[Pos2],
+    closed: bool,
+    half_w: f32,
+    rgba: [f32; 4],
+) {
+    if pts.len() < 2 || !half_w.is_finite() || half_w < 0.0 || rgba[3] <= 0.0 {
+        return;
+    }
+    let mut clean: Vec<Pos2> = Vec::with_capacity(pts.len());
+    for &p in pts {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            continue;
+        }
+        if clean.last().is_none_or(|prev| prev.distance_sq(p) > 1e-6) {
+            clean.push(p);
+        }
+    }
+    if closed {
+        while clean.len() >= 2
+            && clean
+                .first()
+                .zip(clean.last())
+                .is_some_and(|(a, b)| a.distance_sq(*b) <= 1e-6)
+        {
+            clean.pop();
+        }
+    }
+    if clean.len() < 2 {
+        return;
+    }
+    let is_closed = closed && clean.len() >= 3;
+    let seg_count = if is_closed {
+        clean.len()
+    } else {
+        clean.len() - 1
+    };
+
+    let mut segs: Vec<PolySegGeom> = Vec::with_capacity(seg_count);
+    for i in 0..seg_count {
+        let a = clean[i];
+        let b = clean[(i + 1) % clean.len()];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len = dx.hypot(dy);
+        if !len.is_finite() || len <= 1e-4 {
+            return;
+        }
+        let d = Vec2::new(dx / len, dy / len);
+        let n = Vec2::new(-d.y, d.x);
+        segs.push(PolySegGeom { a, b, d, n, len });
+    }
+
+    let fringe = [rgba[0], rgba[1], rgba[2], 0.0];
+    for seg in &segs {
+        let a_cp_p = seg.a + seg.n * half_w;
+        let a_cn_p = seg.a - seg.n * half_w;
+        let b_cp_p = seg.b + seg.n * half_w;
+        let b_cn_p = seg.b - seg.n * half_w;
+        let (
+            Some(a_op),
+            Some(a_cp),
+            Some(a_cn),
+            Some(a_on),
+            Some(b_op),
+            Some(b_cp),
+            Some(b_cn),
+            Some(b_on),
+        ) = (
+            push_scalable_vertex(mesh, a_cp_p, seg.n, fringe),
+            push_scalable_vertex(mesh, a_cp_p, Vec2::ZERO, rgba),
+            push_scalable_vertex(mesh, a_cn_p, Vec2::ZERO, rgba),
+            push_scalable_vertex(mesh, a_cn_p, -seg.n, fringe),
+            push_scalable_vertex(mesh, b_cp_p, seg.n, fringe),
+            push_scalable_vertex(mesh, b_cp_p, Vec2::ZERO, rgba),
+            push_scalable_vertex(mesh, b_cn_p, Vec2::ZERO, rgba),
+            push_scalable_vertex(mesh, b_cn_p, -seg.n, fringe),
+        )
+        else {
+            return;
+        };
+        if half_w > 0.0 {
+            push_scalable_quad(mesh, a_cp, b_cp, b_cn, a_cn);
+        }
+        push_scalable_quad(mesh, a_op, b_op, b_cp, a_cp);
+        push_scalable_quad(mesh, a_cn, b_cn, b_on, a_on);
+    }
+
+    let join_start = usize::from(!is_closed);
+    let join_end = if is_closed {
+        segs.len()
+    } else {
+        clean.len().saturating_sub(1)
+    };
+    for i in join_start..join_end {
+        let prev = segs[(i + segs.len() - 1) % segs.len()];
+        let next = segs[i];
+        let p = clean[i];
+        let cross = prev.d.x * next.d.y - prev.d.y * next.d.x;
+        let dot = prev.d.x * next.d.x + prev.d.y * next.d.y;
+        if cross.abs() <= 1e-4 && dot > 0.0 {
+            continue;
+        }
+        let s_out = if cross >= 0.0 { -1.0 } else { 1.0 };
+        let bisector = (prev.n + next.n) * s_out;
+        let b_len = bisector.length();
+        if !b_len.is_finite() || b_len <= 1e-4 {
+            append_scalable_open_cap_aa(mesh, p, prev.d, prev.n, half_w, rgba, fringe);
+            continue;
+        }
+        let denom = 1.0 + dot;
+        let n0 = prev.n * s_out;
+        let n1 = next.n * s_out;
+        let c0_p = p + n0 * half_w;
+        let c1_p = p + n1 * half_w;
+        let (Some(vp), Some(c0), Some(c1), Some(o0), Some(o1)) = (
+            push_scalable_vertex(mesh, p, Vec2::ZERO, rgba),
+            push_scalable_vertex(mesh, c0_p, Vec2::ZERO, rgba),
+            push_scalable_vertex(mesh, c1_p, Vec2::ZERO, rgba),
+            push_scalable_vertex(mesh, c0_p, n0, fringe),
+            push_scalable_vertex(mesh, c1_p, n1, fringe),
+        ) else {
+            return;
+        };
+        if denom > 1e-6 && (2.0 / denom).sqrt() <= POLYLINE_MITER_LIMIT {
+            let m = (prev.n + next.n) * (s_out / denom);
+            let cm_p = p + m * half_w;
+            let (Some(cm), Some(om)) = (
+                push_scalable_vertex(mesh, cm_p, Vec2::ZERO, rgba),
+                push_scalable_vertex(mesh, cm_p, m, fringe),
+            ) else {
+                return;
+            };
+            push_scalable_tri(mesh, vp, c0, cm);
+            push_scalable_tri(mesh, vp, cm, c1);
+            push_scalable_quad(mesh, c0, o0, om, cm);
+            push_scalable_quad(mesh, cm, om, o1, c1);
+        } else {
+            let bn = bisector / b_len;
+            let (Some(ob0), Some(ob1)) = (
+                push_scalable_vertex(mesh, c0_p, bn, fringe),
+                push_scalable_vertex(mesh, c1_p, bn, fringe),
+            ) else {
+                return;
+            };
+            push_scalable_tri(mesh, vp, c0, c1);
+            push_scalable_quad(mesh, c0, ob0, ob1, c1);
+            push_scalable_tri(mesh, c0, o0, ob0);
+            push_scalable_tri(mesh, c1, ob1, o1);
+        }
+    }
+
+    if !is_closed
+        && let (Some(first_p), Some(first_seg), Some(last_p), Some(last_seg)) =
+            (clean.first(), segs.first(), clean.last(), segs.last())
+    {
+        append_scalable_open_cap_aa(
+            mesh,
+            *first_p,
+            -first_seg.d,
+            first_seg.n,
+            half_w,
+            rgba,
+            fringe,
+        );
+        append_scalable_open_cap_aa(mesh, *last_p, last_seg.d, last_seg.n, half_w, rgba, fringe);
+    }
+}
+
+fn append_scalable_dot(mesh: &mut ScalableRibbonMesh, center: Pos2, radius: f32, rgba: [f32; 4]) {
+    if !radius.is_finite() || radius <= 0.0 || rgba[3] <= 0.0 {
+        return;
+    }
+    const SEGMENTS: usize = 12;
+    let fringe = [rgba[0], rgba[1], rgba[2], 0.0];
+    let Some(center_idx) = push_scalable_vertex(mesh, center, Vec2::ZERO, rgba) else {
+        return;
+    };
+    let mut core_ring = [0_u32; SEGMENTS];
+    let mut outer_ring = [0_u32; SEGMENTS];
+    for i in 0..SEGMENTS {
+        let angle = (i as f32) * (std::f32::consts::TAU / (SEGMENTS as f32));
+        let dir = Vec2::new(angle.cos(), angle.sin());
+        let p = center + dir * radius;
+        let (Some(c_idx), Some(o_idx)) = (
+            push_scalable_vertex(mesh, p, Vec2::ZERO, rgba),
+            push_scalable_vertex(mesh, p, dir, fringe),
+        ) else {
+            return;
+        };
+        core_ring[i] = c_idx;
+        outer_ring[i] = o_idx;
+    }
+    for i in 0..SEGMENTS {
+        let next = (i + 1) % SEGMENTS;
+        push_scalable_tri(mesh, center_idx, core_ring[i], core_ring[next]);
+        push_scalable_quad(
+            mesh,
+            core_ring[i],
+            outer_ring[i],
+            outer_ring[next],
+            core_ring[next],
+        );
+    }
+}
+
+/// Builds a zoom-invariant page-space mesh for `shape` (used for Band 1 highlighter isolation).
+pub(crate) fn build_shape_scalable_mesh(
+    shape: &GeometricShape,
+    stroke_color: papercraft_color::Color,
+    fill_color: Option<papercraft_color::Color>,
+) -> ScalableRibbonMesh {
+    let shape = shape.sanitized();
+    let mut mesh = ScalableRibbonMesh::default();
+    let stroke_w = shape.width.clamp(0.5, 500.0);
+    let half_w = stroke_w * 0.5;
+    let s_rgba = [
+        stroke_color.r,
+        stroke_color.g,
+        stroke_color.b,
+        stroke_color.a,
+    ];
+    let f_rgba = fill_color
+        .filter(|fc| fc.a > 0.0)
+        .map(|fc| [fc.r, fc.g, fc.b, fc.a]);
+
+    for (points, closed) in shape.path_segments() {
+        if points.len() < 2 {
+            continue;
+        }
+        let pts: Vec<Pos2> = points
+            .iter()
+            .map(|pt| pos2(pt.x as f32, pt.y as f32))
+            .collect();
+        if closed
+            && let Some(fill_rgba) = f_rgba
+            && let Some((clean_fill, fill_indices)) = ear_clip_polygon_vertices(&pts, 1e-4)
+            && mesh.vertices.len().saturating_add(clean_fill.len()) <= MAX_POLYLINE_STROKE_VERTICES
+        {
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices
+                .extend(clean_fill.iter().map(|&p| ScalableRibbonVertex {
+                    pos: [p.x, p.y],
+                    aa_offset: [0.0, 0.0],
+                    rgba: fill_rgba,
+                }));
+            mesh.indices
+                .extend(fill_indices.into_iter().map(|idx| base + idx));
+            if s_rgba[3] <= 0.0 {
+                append_scalable_polyline_stroke(&mut mesh, &clean_fill, true, 0.0, fill_rgba);
+            }
+        }
+        if s_rgba[3] > 0.0 {
+            if let Some((dash_raw, gap_raw)) = shape.line_style.dash_pattern(stroke_w) {
+                let dash = f64::from(dash_raw.max(1.5));
+                let gap = f64::from(gap_raw.max(2.0));
+                let cycle = (dash + gap).max(2.0);
+                let mut path = pts;
+                if closed && let Some(first) = path.first().copied() {
+                    path.push(first);
+                }
+                if shape.line_style == ShapeLineStyle::Dotted {
+                    let dot_r = (stroke_w * 0.54).clamp(1.0, 48.0);
+                    for center in collect_dot_centers(&path, (dash, cycle)) {
+                        append_scalable_dot(&mut mesh, center, dot_r, s_rgba);
+                    }
+                } else {
+                    for (dash_pts, is_closed_dash) in
+                        collect_dashed_polylines(&path, closed, (dash, cycle))
+                    {
+                        append_scalable_polyline_stroke(
+                            &mut mesh,
+                            &dash_pts,
+                            is_closed_dash,
+                            half_w,
+                            s_rgba,
+                        );
+                    }
+                }
+            } else {
+                append_scalable_polyline_stroke(&mut mesh, &pts, closed, half_w, s_rgba);
+            }
+        }
+    }
+    mesh
+}
+
 fn prepare_committed_shapes_cache(app: &mut PaperCraftApp, p: &egui::Painter, xf: Affine2) {
     let doc = &app.session.doc;
     if doc.shapes.is_empty() {
@@ -11013,6 +11484,10 @@ fn prepare_committed_shapes_cache(app: &mut PaperCraftApp, p: &egui::Painter, xf
     let ppp = p.pixels_per_point();
     let mut items = Vec::with_capacity(doc.shapes.len());
     for item in &doc.shapes {
+        if item.is_highlighter {
+            items.push(Vec::new());
+            continue;
+        }
         if let Some(clip_rect) = clip_page {
             let page_bounds = shape_broadphase_page_rect(item);
             if !page_bounds.intersects(clip_rect) {
@@ -11109,6 +11584,7 @@ fn paint_shape_preview(
         line_style: app.view.shape_line_style,
         points: Vec::new(),
         open: false,
+        is_highlighter: false,
         z_order: 0,
         group_id: 0,
     };
@@ -12180,17 +12656,57 @@ fn paint_committed_page_scene(
     let emit_cpu_live_highlighter = |app: &PaperCraftApp| {
         if !app.wgpu_enabled
             && let Some(live) = &app.session.live_stroke
-            && live.recognized_shape.is_none()
-            && live.pen.kind == PenKind::Highlighter
+            && (live.pen.kind == PenKind::Highlighter
+                || live
+                    .recognized_shape
+                    .as_ref()
+                    .is_some_and(|s| s.is_highlighter))
         {
             let (_, auto_contrast, eff_paper_color) = color_key;
             let theme = app.session.prefs.theme;
-            let preview = live.preview_samples();
             let feather = (0.9 / app.view.zoom.max(0.25)).clamp(0.3, 2.5);
-            let mut display_pen = live.pen.clone();
-            display_pen.color =
-                eff_paper_color.resolve_ink_color(theme, auto_contrast, live.pen.color, true);
-            paint_live_ribbon(p, &display_pen, &preview, xf, feather);
+            if let Some(shape) = &live.recognized_shape {
+                let stroke_c = if shape.color.a > 0.0 {
+                    eff_paper_color.resolve_ink_color(theme, auto_contrast, shape.color, true)
+                } else {
+                    papercraft_color::Color::TRANSPARENT
+                };
+                let fill_c = shape
+                    .fill_color
+                    .filter(|fc| fc.a > 0.0)
+                    .map(|fc| eff_paper_color.resolve_ink_color(theme, auto_contrast, fc, true));
+                let scalable = build_shape_scalable_mesh(shape, stroke_c, fill_c);
+                if !scalable.indices.is_empty() {
+                    let mesh = scalable_mesh_to_egui_mesh(&scalable, xf, feather);
+                    if let Some(bounds) = mesh_screen_bounds(&mesh) {
+                        let (hl_rect, _, hl_image) = build_committed_highlighter_image(
+                            &[mesh],
+                            bounds,
+                            visible_clip,
+                            p.pixels_per_point(),
+                        );
+                        if let (Some(rect), Some(image)) = (hl_rect, hl_image) {
+                            let tex = p.ctx().load_texture(
+                                "papercraft_live_hl_shape",
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            p.image(
+                                tex.id(),
+                                rect,
+                                egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                }
+            } else {
+                let preview = live.preview_samples();
+                let mut display_pen = live.pen.clone();
+                display_pen.color =
+                    eff_paper_color.resolve_ink_color(theme, auto_contrast, live.pen.color, true);
+                paint_live_ribbon(p, &display_pen, &preview, xf, feather);
+            }
         }
     };
 
@@ -12202,7 +12718,8 @@ fn paint_committed_page_scene(
             papercraft_doc::PagePaintStep::Images(indices) => {
                 paint_committed_image_indices(app, ctx, p, xf, indices);
             }
-            papercraft_doc::PagePaintStep::Highlighters(_) => {
+            papercraft_doc::PagePaintStep::Highlighters(_)
+            | papercraft_doc::PagePaintStep::HighlighterShape(_) => {
                 if !emitted_band1 {
                     if let Some(scene) = &gpu_scene {
                         crate::gpu_ink::emit_gpu_scene_phase(
@@ -12683,28 +13200,30 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 
             if let Some(live) = &app.session.live_stroke {
                 if let Some(shape) = &live.recognized_shape {
-                    let display_c = eff_paper_color.resolve_ink_color(
-                        theme,
-                        auto_contrast,
-                        shape.color,
-                        matches!(live.pen.kind, papercraft_doc::PenKind::Highlighter),
-                    );
-                    let display_fill = shape.fill_color.map(|fc| {
-                        to_color32(eff_paper_color.resolve_ink_color(
+                    if !shape.is_highlighter && live.pen.kind != PenKind::Highlighter {
+                        let display_c = eff_paper_color.resolve_ink_color(
                             theme,
                             auto_contrast,
-                            fc,
+                            shape.color,
                             false,
-                        ))
-                    });
-                    paint_shape_outline(
-                        &p,
-                        shape,
-                        xf,
-                        app.view.zoom,
-                        to_color32(display_c),
-                        display_fill,
-                    );
+                        );
+                        let display_fill = shape.fill_color.map(|fc| {
+                            to_color32(eff_paper_color.resolve_ink_color(
+                                theme,
+                                auto_contrast,
+                                fc,
+                                false,
+                            ))
+                        });
+                        paint_shape_outline(
+                            &p,
+                            shape,
+                            xf,
+                            app.view.zoom,
+                            to_color32(display_c),
+                            display_fill,
+                        );
+                    }
                     let top_mid = xf.to_screen(Point::new(
                         (shape.x1 + shape.x2) * 0.5,
                         shape.y1.min(shape.y2),
@@ -17166,6 +17685,7 @@ mod tests {
                 Point::new(190.0, 210.0),
             ],
             open: false,
+            is_highlighter: false,
             z_order: 0,
             group_id: 0,
         }));
@@ -17183,6 +17703,7 @@ mod tests {
             line_style: papercraft_doc::ShapeLineStyle::Solid,
             points: Vec::new(),
             open: false,
+            is_highlighter: false,
             z_order: 0,
             group_id: 0,
         }));
@@ -17200,6 +17721,7 @@ mod tests {
             line_style: papercraft_doc::ShapeLineStyle::Dashed,
             points: Vec::new(),
             open: false,
+            is_highlighter: false,
             z_order: 0,
             group_id: 0,
         }));
@@ -17218,6 +17740,7 @@ mod tests {
             line_style: papercraft_doc::ShapeLineStyle::Solid,
             points: Vec::new(),
             open: false,
+            is_highlighter: false,
             z_order: 0,
             group_id: 0,
         }));
@@ -17276,6 +17799,7 @@ mod tests {
                 Point::new(0.0, 100.0),
             ],
             open: false,
+            is_highlighter: false,
             z_order: 0,
             group_id: 0,
         };
@@ -24056,6 +24580,206 @@ mod tests {
             "expected horizontal snapped line shape, got y1={} y2={}",
             line_shape.y1,
             line_shape.y2
+        );
+    }
+
+    #[test]
+    fn highlighter_draw_and_hold_live_and_committed_render_behind_foreground_ink() {
+        fn collect_leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+            if let egui::Shape::Vec(children) = shape {
+                for ch in children {
+                    collect_leaf_shapes(ch, out);
+                }
+            } else {
+                out.push(shape);
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.wgpu_enabled = false;
+        let orange = papercraft_color::Color::from_rgba8(255, 110, 0, 255);
+        let mut next_doc = (*app.session.doc).clone();
+        next_doc.paper_color = PaperColor::PureWhite;
+        next_doc.sync_active_to_pages();
+        app.session.doc = Arc::new(next_doc);
+        let xf = page_affine(&app);
+        let to_scr = |px: f64, py: f64| -> Pos2 {
+            let s = xf.to_screen(Point::new(px, py));
+            pos2(s.x as f32, s.y as f32)
+        };
+
+        // 1. Commit an orange foreground stroke (`160..360, 260`).
+        let mut fg_pen = app.session.pen(PenKind::FountainPen).clone();
+        fg_pen.color = orange;
+        fg_pen.size = 6.0;
+        let fg_pts = vec![
+            StrokeSample::from_xy_pressure(160.0, 260.0, 0.8),
+            StrokeSample::from_xy_pressure(360.0, 260.0, 0.8),
+        ];
+        assert!(app.session.commit_raw_stroke(fg_pen, fg_pts).is_some());
+
+        // 2. Select Highlighter and perform Draw & Hold with a sharp bend -> Snapped: Open Polygon.
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let hl_pts = [
+            to_scr(190.0, 260.0),
+            to_scr(235.0, 260.0),
+            to_scr(280.0, 260.0),
+            to_scr(305.0, 290.0),
+            to_scr(330.0, 320.0),
+        ];
+        let mut draw_events = vec![
+            egui::Event::PointerMoved(hl_pts[0]),
+            egui::Event::PointerButton {
+                pos: hl_pts[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        for p in &hl_pts[1..] {
+            draw_events.push(egui::Event::PointerMoved(*p));
+        }
+        run_editor_frame_with_hooks(&ctx, &mut app, 1.0, draw_events)
+            .drop_without_applying_deltas();
+        let mut out_hold = run_editor_frame_with_hooks(&ctx, &mut app, 1.70, Vec::new());
+        let hold_shapes = std::mem::take(&mut out_hold.shapes);
+        let hold_set = std::mem::take(&mut out_hold.textures_delta.set);
+        out_hold.drop_without_applying_deltas();
+
+        let live_shape = app
+            .session
+            .live_stroke
+            .as_ref()
+            .and_then(|l| l.recognized_shape.as_ref())
+            .expect("expected Highlighter Open Polygon lock on hold");
+        assert!(live_shape.open);
+        assert!(live_shape.is_highlighter);
+
+        let yellow_tex_ids: Vec<egui::TextureId> = hold_set
+            .iter()
+            .filter_map(|(id, deltas)| {
+                let has_yellow_hl = deltas.iter().any(|delta| {
+                    let egui::ImageData::Color(img) = &delta.image;
+                    img.pixels.iter().any(|px| {
+                        let [r, g, b, a] = px.to_srgba_unmultiplied();
+                        a > 20 && a < 200 && r > 180 && g > 150 && b < 120
+                    })
+                });
+                has_yellow_hl.then_some(*id)
+            })
+            .collect();
+        assert!(
+            !yellow_tex_ids.is_empty(),
+            "expected isolated live highlighter shape texture upload in Band 1 while holding"
+        );
+
+        let mut leaves = Vec::new();
+        for cs in &hold_shapes {
+            collect_leaf_shapes(&cs.shape, &mut leaves);
+        }
+        assert!(
+            leaves.iter().any(|s| matches!(
+                s,
+                egui::Shape::Text(t) if t.galley.text() == "Snapped: Open Polygon"
+            )),
+            "expected Snapped: Open Polygon HUD label while holding"
+        );
+        let orange_idx = leaves
+            .iter()
+            .position(|s| {
+                matches!(
+                    s,
+                    egui::Shape::Mesh(m)
+                        if m.texture_id == egui::TextureId::Managed(0)
+                            && m.vertices.iter().any(|v| v.color.r() > 240 && v.color.g() < 140 && v.color.b() < 30)
+                )
+            })
+            .expect("expected orange foreground ink mesh");
+        let live_hl_idx = leaves
+            .iter()
+            .position(
+                |s| matches!(s, egui::Shape::Mesh(m) if yellow_tex_ids.contains(&m.texture_id)),
+            )
+            .expect("expected live highlighter shape textured quad");
+        assert!(
+            live_hl_idx < orange_idx,
+            "live Draw & Hold highlighter shape ({live_hl_idx}) must render strictly BEFORE foreground orange ink ({orange_idx})"
+        );
+        let has_fg_yellow_after_ink = leaves.iter().skip(orange_idx + 1).any(|s| {
+            matches!(
+                s,
+                egui::Shape::Mesh(m)
+                    if m.texture_id == egui::TextureId::Managed(0)
+                        && m.vertices.iter().any(|v| {
+                            v.color.a() > 20 && v.color.r() > 230 && v.color.g() > 200 && v.color.b() < 100
+                        })
+            )
+        });
+        assert!(
+            !has_fg_yellow_after_ink,
+            "live highlighter shape must not emit foreground shape mesh on top of ink"
+        );
+
+        // 3. Release -> committed shape stays in Band 1 (`hl_image`) and omitted from Band 2 shape cache.
+        let last_hl = *hl_pts.last().unwrap();
+        let mut out_commit = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            1.75,
+            vec![egui::Event::PointerButton {
+                pos: last_hl,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let commit_shapes = std::mem::take(&mut out_commit.shapes);
+        out_commit.drop_without_applying_deltas();
+
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert!(app.session.doc.shapes[0].is_highlighter);
+        assert!(
+            app.canvas_cache
+                .shapes
+                .items
+                .first()
+                .is_some_and(Vec::is_empty),
+            "committed highlighter shape must be skipped by Band 2 shapes cache"
+        );
+        assert!(
+            app.canvas_cache.committed.hl_rect.is_some(),
+            "committed highlighter shape must bake into Band 1 hl_rect/texture"
+        );
+        let mut commit_leaves = Vec::new();
+        for cs in &commit_shapes {
+            collect_leaf_shapes(&cs.shape, &mut commit_leaves);
+        }
+        let commit_orange_idx = commit_leaves
+            .iter()
+            .position(|s| {
+                matches!(
+                    s,
+                    egui::Shape::Mesh(m)
+                        if m.texture_id == egui::TextureId::Managed(0)
+                            && m.vertices.iter().any(|v| v.color.r() > 240 && v.color.g() < 140 && v.color.b() < 30)
+                )
+            })
+            .expect("expected committed orange ink mesh");
+        let commit_hl_idx = commit_leaves
+            .iter()
+            .position(|s| {
+                matches!(
+                    s,
+                    egui::Shape::Mesh(m) if !matches!(m.texture_id, egui::TextureId::Managed(0))
+                )
+            })
+            .expect("expected committed Band 1 highlighter texture quad");
+        assert!(
+            commit_hl_idx < commit_orange_idx,
+            "committed Band 1 highlighter image ({commit_hl_idx}) must render before orange ink ({commit_orange_idx})"
         );
     }
 }

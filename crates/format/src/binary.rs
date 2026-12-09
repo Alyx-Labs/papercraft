@@ -1265,6 +1265,7 @@ fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &ResolvedPages
                 || s.line_style != ShapeLineStyle::Solid
                 || !s.points.is_empty()
                 || s.open
+                || s.is_highlighter
         })
     });
     let any_rich_text = pages.iter().any(|p| {
@@ -1293,7 +1294,8 @@ fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &ResolvedPages
             let flags = u8::from(has_fill)
                 | (style_bits << 1)
                 | (u8::from(has_pts) << 3)
-                | (u8::from(clean.open) << 4);
+                | (u8::from(clean.open) << 4)
+                | (u8::from(clean.is_highlighter) << 5);
             out.push(flags);
             if let Some(fill) = clean.fill_color {
                 write_f32(out, fill.r);
@@ -1386,6 +1388,7 @@ fn read_shapes_and_rich_text_extension(
             };
             let has_pts = (flags & 0b1000) != 0;
             let is_open = (flags & 0b1_0000) != 0;
+            let is_highlighter = (flags & 0b10_0000) != 0;
             let fill_color = if has_fill {
                 let red = r.read_f32()?;
                 let green = r.read_f32()?;
@@ -1417,6 +1420,7 @@ fn read_shapes_and_rich_text_extension(
                 updated.fill_color = fill_color;
                 updated.line_style = line_style;
                 updated.open = is_open;
+                updated.is_highlighter = is_highlighter;
                 if has_pts {
                     updated.points = points;
                 }
@@ -2373,5 +2377,70 @@ mod tests {
                 limit_bytes: papercraft_doc::MAX_IMAGE_SVG_BYTES
             })
         ));
+    }
+
+    #[test]
+    fn highlighter_shapes_roundtrip_v1_json_and_v2_binary() {
+        let mut doc = Document::default();
+        doc.pages[0].shapes.push(Arc::new(GeometricShape {
+            kind: ShapeKind::Polygon,
+            x1: 40.0,
+            y1: 50.0,
+            x2: 200.0,
+            y2: 130.0,
+            curve: 6.0,
+            color: papercraft_color::Color::from_rgba8(255, 232, 56, 107),
+            width: 18.0,
+            line_style: ShapeLineStyle::Dashed,
+            points: vec![
+                papercraft_doc::Point::new(40.0, 50.0),
+                papercraft_doc::Point::new(140.0, 50.0),
+                papercraft_doc::Point::new(200.0, 130.0),
+            ],
+            open: true,
+            is_highlighter: true,
+            z_order: 5,
+            ..GeometricShape::default()
+        }));
+        doc.pages[0].shapes.push(Arc::new(GeometricShape {
+            kind: ShapeKind::Rectangle,
+            x1: 220.0,
+            y1: 60.0,
+            x2: 320.0,
+            y2: 140.0,
+            color: papercraft_color::Color::from_rgba8(255, 232, 56, 107),
+            width: 14.0,
+            fill_color: Some(papercraft_color::Color::from_rgba8(255, 232, 56, 80)),
+            is_highlighter: true,
+            z_order: 6,
+            ..GeometricShape::default()
+        }));
+        doc.pages[0].shapes.push(Arc::new(GeometricShape {
+            kind: ShapeKind::Rectangle,
+            x1: 20.0,
+            y1: 20.0,
+            x2: 80.0,
+            y2: 60.0,
+            is_highlighter: false,
+            z_order: 1,
+            ..GeometricShape::default()
+        }));
+        doc.load_active_from_pages();
+
+        let bin = encode_binary_v2(&doc).expect("v2 binary encodes highlighter shapes");
+        let bin_dec = decode_binary_v2(&bin).expect("v2 binary decodes highlighter shapes");
+        let json = crate::save_document(&doc).expect("v1 JSON saves highlighter shapes");
+        let json_dec = crate::load_document(&json).expect("v1 JSON loads highlighter shapes");
+
+        for decoded in [&bin_dec, &json_dec] {
+            let shapes = &decoded.pages[0].shapes;
+            assert_eq!(shapes.len(), 3);
+            assert!(shapes[0].is_highlighter);
+            assert!(shapes[0].open);
+            assert_eq!(shapes[0].points.len(), 3);
+            assert!(shapes[1].is_highlighter);
+            assert!(shapes[1].fill_color.is_some());
+            assert!(!shapes[2].is_highlighter);
+        }
     }
 }

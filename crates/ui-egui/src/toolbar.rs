@@ -2009,17 +2009,36 @@ pub(crate) fn apply_shape_color_from_dock(app: &mut PaperCraftApp, color: Option
     {
         return;
     }
+    let default_hl_alpha = app
+        .session
+        .pen(PenKind::Highlighter)
+        .opacity
+        .clamp(0.05, 1.0);
     if selection.len() > 1 {
+        let all_hl_shapes = selection.iter().all(|object| {
+            matches!(
+                object,
+                crate::SelectedObject::Shape(idx)
+                    if app.session.doc.shapes.get(*idx).is_some_and(|s| s.is_highlighter)
+            )
+        });
         let targets = selected_targets_json(&selection);
         let params = match (target_channel, color) {
             (crate::ShapeColorTarget::Border, Some(c)) => {
-                json!({ "targets": targets, "color": c.sanitized() })
+                let mut clean = c.sanitized();
+                if all_hl_shapes && clean.a >= 0.99 {
+                    clean.a = default_hl_alpha;
+                }
+                json!({ "targets": targets, "color": clean })
             }
             (crate::ShapeColorTarget::Border, None) => {
                 json!({ "targets": targets, "color": Color::TRANSPARENT })
             }
             (crate::ShapeColorTarget::Fill, Some(c)) => {
-                let clean = c.sanitized();
+                let mut clean = c.sanitized();
+                if all_hl_shapes && clean.a >= 0.99 {
+                    clean.a = default_hl_alpha;
+                }
                 if clean.a > 0.0 {
                     json!({ "targets": targets, "fill_color": clean })
                 } else {
@@ -2036,15 +2055,39 @@ pub(crate) fn apply_shape_color_from_dock(app: &mut PaperCraftApp, color: Option
     let Some(crate::SelectedObject::Shape(index)) = selection.first().copied() else {
         return;
     };
+    let hl_alpha = app
+        .session
+        .doc
+        .shapes
+        .get(index)
+        .filter(|s| s.is_highlighter)
+        .map(|s| {
+            if s.color.a > 0.0 && s.color.a < 0.99 {
+                s.color.a
+            } else {
+                default_hl_alpha
+            }
+        });
     let params = match (target_channel, color) {
         (crate::ShapeColorTarget::Border, Some(c)) => {
-            json!({ "index": index, "color": c.sanitized() })
+            let mut clean = c.sanitized();
+            if let Some(a) = hl_alpha
+                && clean.a >= 0.99
+            {
+                clean.a = a;
+            }
+            json!({ "index": index, "color": clean })
         }
         (crate::ShapeColorTarget::Border, None) => {
             json!({ "index": index, "color": Color::TRANSPARENT })
         }
         (crate::ShapeColorTarget::Fill, Some(c)) => {
-            let clean = c.sanitized();
+            let mut clean = c.sanitized();
+            if let Some(a) = hl_alpha
+                && clean.a >= 0.99
+            {
+                clean.a = a;
+            }
             if clean.a > 0.0 {
                 json!({ "index": index, "fill_color": clean })
             } else {
@@ -2302,11 +2345,17 @@ fn color_dock_mode(app: &PaperCraftApp) -> Option<ColorDockMode> {
                     fill,
                 };
                 let (color, color_is_common) = active_channel_color(info);
+                let all_hl_shapes = shapes.iter().all(|s| s.is_highlighter);
+                let (target, picker_kind) = if all_hl_shapes {
+                    (PaletteTarget::Highlighter, PenKind::Highlighter)
+                } else {
+                    (PaletteTarget::Ink, PenKind::FountainPen)
+                };
                 return Some(ColorDockMode::Selection {
                     color,
                     color_is_common,
-                    target: PaletteTarget::Ink,
-                    picker_kind: PenKind::FountainPen,
+                    target,
+                    picker_kind,
                     shape_channels: Some(info),
                 });
             }
@@ -2318,6 +2367,12 @@ fn color_dock_mode(app: &PaperCraftApp) -> Option<ColorDockMode> {
                     .iter()
                     .find(|stroke| stroke.id == *id)
                     .is_some_and(|stroke| stroke.pen.kind == PenKind::Highlighter),
+                crate::SelectedObject::Shape(idx) => app
+                    .session
+                    .doc
+                    .shapes
+                    .get(*idx)
+                    .is_some_and(|shape| shape.is_highlighter),
                 _ => false,
             });
             let picker_kind = if all_highlighters {
@@ -2372,11 +2427,16 @@ fn color_dock_mode(app: &PaperCraftApp) -> Option<ColorDockMode> {
                     fill,
                 };
                 let (color, color_is_common) = active_channel_color(info);
+                let (target, picker_kind) = if shape.is_highlighter {
+                    (PaletteTarget::Highlighter, PenKind::Highlighter)
+                } else {
+                    (PaletteTarget::Ink, PenKind::FountainPen)
+                };
                 Some(ColorDockMode::Selection {
                     color,
                     color_is_common,
-                    target: PaletteTarget::Ink,
-                    picker_kind: PenKind::FountainPen,
+                    target,
+                    picker_kind,
                     shape_channels: Some(info),
                 })
             }
@@ -4000,12 +4060,22 @@ fn push_selected_shape_controls(
         );
     });
 
-    let (presets, min_width, max_width) = pen_path_size_range(PenKind::FountainPen);
+    let size_kind = if shape.is_highlighter {
+        PenKind::Highlighter
+    } else {
+        PenKind::FountainPen
+    };
+    let (presets, min_width, max_width) = pen_path_size_range(size_kind);
     let shape_color = shape.color;
     let shape_width = shape.width;
     let (eff_contrast, eff_paper) = crate::effective_doc_ink_context(app);
     let display_color = if shape_color.a > 0.0 {
-        eff_paper.resolve_ink_color(app.session.prefs.theme, eff_contrast, shape_color, false)
+        eff_paper.resolve_ink_color(
+            app.session.prefs.theme,
+            eff_contrast,
+            shape_color,
+            shape.is_highlighter,
+        )
     } else {
         Color::from_rgba8(t.text_muted.r(), t.text_muted.g(), t.text_muted.b(), 255)
     };
@@ -10143,7 +10213,8 @@ pub(crate) fn paint_element_preview(
                     }
                 }
             }
-            papercraft_doc::PagePaintStep::Shape(idx) => {
+            papercraft_doc::PagePaintStep::Shape(idx)
+            | papercraft_doc::PagePaintStep::HighlighterShape(idx) => {
                 let Some(shape) = el.shapes.get(idx) else {
                     continue;
                 };
@@ -10152,10 +10223,15 @@ pub(crate) fn paint_element_preview(
                     theme,
                     auto_contrast,
                     shape.color,
-                    false,
+                    shape.is_highlighter,
                 ));
                 let fill_c = shape.fill_color.map(|fc| {
-                    to_color32(paper_color.resolve_ink_color(theme, auto_contrast, fc, false))
+                    to_color32(paper_color.resolve_ink_color(
+                        theme,
+                        auto_contrast,
+                        fc,
+                        shape.is_highlighter,
+                    ))
                 });
                 let sw = (shape.width * scale).clamp(1.0, 2.5);
                 for (points, closed) in shape.path_segments() {

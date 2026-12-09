@@ -89,7 +89,7 @@ pub(crate) fn display_version_tooltip() -> &'static str {
     version_status_tooltip(env!("CARGO_PKG_VERSION"))
 }
 
-/// Formats the user-visible application version (e.g. `"v0.9.6-alpha"`, `"v0.10.0-beta"`, `"v1.0.0"`).
+/// Formats the user-visible application version (e.g. `"v0.10.0-alpha"`, `"v0.11.0-beta"`, `"v1.0.0"`).
 pub(crate) fn display_version_label() -> String {
     papercraft_doc::format_release_version(env!("CARGO_PKG_VERSION"))
 }
@@ -11595,7 +11595,8 @@ mod tests {
     #[test]
     fn version_status_tooltip_matches_release_stage() {
         assert!(version_status_tooltip("0.9.6").contains("alpha"));
-        assert!(version_status_tooltip("0.10.0").contains("beta"));
+        assert!(version_status_tooltip("0.10.0").contains("alpha"));
+        assert!(version_status_tooltip("0.11.0").contains("beta"));
         assert!(version_status_tooltip("1.0.0").contains("Stable"));
         assert!(version_status_tooltip("0.10.0-rc.2").contains("not a public release"));
         assert_eq!(

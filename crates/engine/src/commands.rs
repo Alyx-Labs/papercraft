@@ -40,7 +40,7 @@ use papercraft_format::{
     save_package_bytes, save_sticker_pack_bytes,
 };
 use papercraft_geom::Point;
-use papercraft_paint::eraser::erase_along_path_filtered;
+use papercraft_paint::eraser::erase_strokes_and_highlighter_shapes;
 use papercraft_paint::{evaluate_scribble_erase, recognize_drawn_shape};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1906,6 +1906,7 @@ fn cmd_shape_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         line_style: p.line_style.unwrap_or_default(),
         points,
         open: p.open.unwrap_or(false),
+        is_highlighter: false,
         z_order: 0,
         group_id: 0,
     }
@@ -2872,15 +2873,17 @@ fn cmd_stroke_erase(session: &mut Session, id: &str, params: &Value) -> Result<V
         .unwrap_or(session.eraser_highlighter_only);
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
-    let (updated, changed) = erase_along_path_filtered(
+    let (updated_strokes, updated_shapes, changed) = erase_strokes_and_highlighter_shapes(
         &next.strokes,
+        &next.shapes,
         &clean_path,
         mode,
         highlighter_only,
         &mut next.next_stroke_id,
     );
     if changed {
-        next.strokes = updated;
+        next.strokes = updated_strokes;
+        next.shapes = updated_shapes;
         next.sync_active_to_pages();
         session.history.record("Erase", before);
         session.doc = Arc::new(next);
@@ -7374,37 +7377,45 @@ fn cmd_stroke_recognize_shape(
         return Err(invalid(id, "width must be finite and positive"));
     }
 
-    let (samples, fallback_color, fallback_width, found_stroke_id) = if let Some(sid) = p.stroke_id
-    {
-        let Some(stroke) = session.doc.strokes.iter().find(|s| s.id == sid) else {
-            return Err(invalid(id, "stroke does not exist on the active page"));
-        };
-        let fallback_color = crate::effective_recognized_shape_color(&stroke.pen);
-        let fallback_width =
-            crate::effective_recognized_shape_width(&stroke.pen, &stroke.smoothed_points);
-        let geom_samples = if stroke.raw_points.len() >= 6 {
-            stroke.raw_points.as_ref().clone()
+    let (samples, fallback_color, fallback_width, fallback_is_highlighter, found_stroke_id) =
+        if let Some(sid) = p.stroke_id {
+            let Some(stroke) = session.doc.strokes.iter().find(|s| s.id == sid) else {
+                return Err(invalid(id, "stroke does not exist on the active page"));
+            };
+            let fallback_color = crate::effective_recognized_shape_color(&stroke.pen);
+            let fallback_width =
+                crate::effective_recognized_shape_width(&stroke.pen, &stroke.smoothed_points);
+            let geom_samples = if stroke.raw_points.len() >= 6 {
+                stroke.raw_points.as_ref().clone()
+            } else {
+                stroke.smoothed_points.as_ref().clone()
+            };
+            (
+                geom_samples,
+                fallback_color,
+                fallback_width,
+                stroke.pen.kind == PenKind::Highlighter,
+                Some(sid),
+            )
+        } else if let Some(s) = p.samples {
+            (
+                s.into_iter().map(|pt| pt.sanitized()).collect(),
+                session.active_pen().color,
+                session.active_pen().size,
+                false,
+                None,
+            )
         } else {
-            stroke.smoothed_points.as_ref().clone()
+            return Err(invalid(id, "requires either `stroke_id` or `samples`"));
         };
-        (geom_samples, fallback_color, fallback_width, Some(sid))
-    } else if let Some(s) = p.samples {
-        (
-            s.into_iter().map(|pt| pt.sanitized()).collect(),
-            session.active_pen().color,
-            session.active_pen().size,
-            None,
-        )
-    } else {
-        return Err(invalid(id, "requires either `stroke_id` or `samples`"));
-    };
 
     let color = p.color.unwrap_or(fallback_color).sanitized();
     let width = p.width.unwrap_or(fallback_width);
     let include_line = p.include_line.unwrap_or(false);
-    let Some(shape) = recognize_drawn_shape(&samples, color, width, include_line) else {
+    let Some(mut shape) = recognize_drawn_shape(&samples, color, width, include_line) else {
         return Ok(json!({ "recognized": false }));
     };
+    shape.is_highlighter = fallback_is_highlighter;
 
     if p.replace_stroke.unwrap_or(true)
         && let Some(sid) = found_stroke_id
@@ -7938,12 +7949,13 @@ fn stamp_clipboard_onto_doc(
         ));
     }
     for (idx, sh) in bundle.shapes.iter().enumerate() {
+        let kind = if sh.is_highlighter {
+            papercraft_doc::LayerElementKind::Highlighter
+        } else {
+            papercraft_doc::LayerElementKind::Shape
+        };
         ranked_slots.push((
-            papercraft_doc::element_layer_rank(
-                papercraft_doc::LayerElementKind::Shape,
-                sh.z_order,
-                idx,
-            ),
+            papercraft_doc::element_layer_rank(kind, sh.z_order, idx),
             BundleSlot::Shape(idx),
         ));
     }

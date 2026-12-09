@@ -2,8 +2,13 @@
 
 use std::sync::Arc;
 
-use papercraft_doc::{EraserMode, InkStroke, StrokeId, StrokeSample};
+use papercraft_doc::{
+    EraserMode, GeometricShape, InkStroke, PenKind, PenSettings, ShapeKind, ShapeLineStyle,
+    StrokeId, StrokeSample,
+};
 use papercraft_geom::{Point, Rect, distance_to_segment};
+
+use crate::spline::densify_linear;
 
 fn path_bounds(path: &[(Point, f64)]) -> Rect {
     let mut r = Rect::from_point_iter(path.iter().map(|(p, _)| *p));
@@ -57,6 +62,38 @@ fn sample_hit_by_path(pt: Point, path: &[(Point, f64)], stroke_r: f64) -> bool {
     false
 }
 
+fn segments_intersect_2d(a: Point, b: Point, c: Point, d: Point) -> bool {
+    if a.x.max(b.x) < c.x.min(d.x) - 1e-6
+        || c.x.max(d.x) < a.x.min(b.x) - 1e-6
+        || a.y.max(b.y) < c.y.min(d.y) - 1e-6
+        || c.y.max(d.y) < a.y.min(b.y) - 1e-6
+    {
+        return false;
+    }
+    let orient = |p: Point, q: Point, r: Point| -> f64 {
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    };
+    let on_box = |p: Point, q: Point, r: Point| -> bool {
+        r.x >= p.x.min(q.x) - 1e-6
+            && r.x <= p.x.max(q.x) + 1e-6
+            && r.y >= p.y.min(q.y) - 1e-6
+            && r.y <= p.y.max(q.y) + 1e-6
+    };
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    if ((o1 > 1e-9 && o2 < -1e-9) || (o1 < -1e-9 && o2 > 1e-9))
+        && ((o3 > 1e-9 && o4 < -1e-9) || (o3 < -1e-9 && o4 > 1e-9))
+    {
+        return true;
+    }
+    (o1.abs() <= 1e-9 && on_box(a, b, c))
+        || (o2.abs() <= 1e-9 && on_box(a, b, d))
+        || (o3.abs() <= 1e-9 && on_box(c, d, a))
+        || (o4.abs() <= 1e-9 && on_box(c, d, b))
+}
+
 fn segment_hit_by_path(a: Point, b: Point, path: &[(Point, f64)], stroke_r: f64) -> bool {
     if sample_hit_by_path(a, path, stroke_r) || sample_hit_by_path(b, path, stroke_r) {
         return true;
@@ -67,7 +104,8 @@ fn segment_hit_by_path(a: Point, b: Point, path: &[(Point, f64)], stroke_r: f64)
             return true;
         }
     }
-    false
+    path.windows(2)
+        .any(|w| segments_intersect_2d(a, b, w[0].0, w[1].0))
 }
 
 fn split_stroke_precision(
@@ -233,6 +271,191 @@ pub fn erase_along_path_filtered(
     }
 
     (out, changed)
+}
+
+fn shape_point_in_polygon(pt: Point, poly: &[Point]) -> bool {
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if (a.y <= pt.y && b.y > pt.y) || (b.y <= pt.y && a.y > pt.y) {
+            let x_cross = a.x + (pt.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if pt.x < x_cross {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn shape_broadphase_bounds(shape: &GeometricShape) -> Rect {
+    let s = shape.sanitized();
+    let min_x = s.x1.min(s.x2);
+    let max_x = s.x1.max(s.x2);
+    let min_y = s.y1.min(s.y2);
+    let max_y = s.y1.max(s.y2);
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let hx = (max_x - min_x) * 0.5;
+    let hy = (max_y - min_y) * 0.5;
+    let (rx, ry) = if s.angle_degrees.abs() > f64::EPSILON {
+        let (sin, cos) = s.angle_degrees.to_radians().sin_cos();
+        let ac = cos.abs();
+        let as_ = sin.abs();
+        (hx * ac + hy * as_, hx * as_ + hy * ac)
+    } else {
+        (hx, hy)
+    };
+    let arrow_pad = if s.kind == ShapeKind::Arrow {
+        (s.x2 - s.x1).hypot(s.y2 - s.y1) * 0.35 + f64::from(s.width) * 2.5
+    } else {
+        0.0
+    };
+    let pad = f64::from(s.width) * 3.0 + 4.0 + arrow_pad;
+    Rect::new(
+        cx - rx - pad,
+        cy - ry - pad,
+        (rx + pad) * 2.0,
+        (ry + pad) * 2.0,
+    )
+}
+
+fn shape_hit_by_eraser_path(shape: &GeometricShape, path: &[(Point, f64)]) -> bool {
+    let s = shape.sanitized();
+    let stroke_r = f64::from(s.width * 0.5);
+    let has_stroke = s.color.a > 0.0;
+    let has_fill = s.is_closed() && s.fill_color.is_some_and(|c| c.a > 0.0);
+    for (points, closed) in s.path_segments() {
+        if points.is_empty() {
+            continue;
+        }
+        if has_stroke {
+            if points.len() == 1 && sample_hit_by_path(points[0], path, stroke_r) {
+                return true;
+            }
+            for w in points.windows(2) {
+                if segment_hit_by_path(w[0], w[1], path, stroke_r) {
+                    return true;
+                }
+            }
+            if closed
+                && let (Some(&first), Some(&last)) = (points.first(), points.last())
+                && segment_hit_by_path(last, first, path, stroke_r)
+            {
+                return true;
+            }
+        }
+        if has_fill
+            && closed
+            && points.len() >= 3
+            && path
+                .iter()
+                .any(|&(c, _)| shape_point_in_polygon(c, &points))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_highlighter_shape_precision(
+    shape: &GeometricShape,
+    path: &[(Point, f64)],
+    next_id: &mut u64,
+) -> Vec<Arc<InkStroke>> {
+    let s = shape.sanitized();
+    let mut pen = PenSettings {
+        kind: PenKind::Highlighter,
+        color: s.color.with_alpha(1.0),
+        opacity: s.color.a.clamp(0.05, 1.0),
+        size: s.width,
+        pressure_enabled: false,
+        ..PenSettings::highlighter()
+    };
+    pen = pen.sanitized();
+
+    let mut pieces = Vec::new();
+    for (points, closed) in s.path_segments() {
+        if points.len() < 2 {
+            continue;
+        }
+        let mut raw: Vec<StrokeSample> = points
+            .iter()
+            .map(|pt| StrokeSample::from_xy_pressure(pt.x, pt.y, 1.0))
+            .collect();
+        if closed && let Some(&first) = raw.first() {
+            raw.push(first);
+        }
+        let dense = densify_linear(&raw, 3.0);
+        let id = StrokeId(*next_id);
+        *next_id = next_id.saturating_add(1);
+        let tmp = InkStroke::new(id, pen.clone(), raw, dense)
+            .with_z_order(s.z_order)
+            .with_group_id(s.group_id);
+        let (split, changed) = split_stroke_precision(&tmp, path, next_id);
+        if changed {
+            pieces.extend(split);
+        } else {
+            pieces.push(Arc::new(tmp));
+        }
+    }
+    pieces
+}
+
+/// Applies the active eraser mode across both strokes and highlighter-band shapes.
+/// Non-highlighter shapes are never modified by the Eraser tool.
+pub fn erase_strokes_and_highlighter_shapes(
+    strokes: &[Arc<InkStroke>],
+    shapes: &[Arc<GeometricShape>],
+    path: &[(Point, f64)],
+    mode: EraserMode,
+    highlighter_only: bool,
+    next_id: &mut u64,
+) -> (Vec<Arc<InkStroke>>, Vec<Arc<GeometricShape>>, bool) {
+    let (mut out_strokes, mut changed) =
+        erase_along_path_filtered(strokes, path, mode, highlighter_only, next_id);
+
+    if shapes.is_empty() || path.is_empty() || !shapes.iter().any(|s| s.is_highlighter) {
+        return (out_strokes, shapes.to_vec(), changed);
+    }
+    let clean_path: Vec<(Point, f64)> = path
+        .iter()
+        .filter(|(p, r)| p.is_finite() && r.is_finite() && *r > 0.0)
+        .copied()
+        .collect();
+    if clean_path.is_empty() {
+        return (out_strokes, shapes.to_vec(), changed);
+    }
+
+    let p_bounds = path_bounds(&clean_path);
+    let mut out_shapes = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        if !shape.is_highlighter
+            || !shape_broadphase_bounds(shape).intersects(p_bounds)
+            || !shape_hit_by_eraser_path(shape, &clean_path)
+        {
+            out_shapes.push(Arc::clone(shape));
+            continue;
+        }
+        changed = true;
+        let can_precision_split = mode == EraserMode::PrecisionEraser
+            && shape.color.a > 0.0
+            && shape.line_style == ShapeLineStyle::Solid
+            && (!shape.is_closed() || shape.fill_color.is_none_or(|c| c.a <= 0.0));
+        if can_precision_split {
+            out_strokes.extend(split_highlighter_shape_precision(
+                shape,
+                &clean_path,
+                next_id,
+            ));
+        }
+    }
+
+    (out_strokes, out_shapes, changed)
 }
 
 #[cfg(test)]

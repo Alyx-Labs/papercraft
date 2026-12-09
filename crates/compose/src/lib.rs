@@ -452,19 +452,23 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
     }
 }
 
-fn draw_shape(surface: &mut Surface, item: &GeometricShape) {
-    let shape = item.sanitized();
-    let segments = shape.path_segments();
-    if shape.is_closed()
-        && let Some(fill) = shape.fill_color
+fn draw_shape_raw(
+    surface: &mut Surface,
+    segments: &[(Vec<Point>, bool)],
+    closed_fill_pts: Option<&[Point]>,
+    fill_color: Option<papercraft_color::Color>,
+    stroke_color: papercraft_color::Color,
+    width: f32,
+    line_style: papercraft_doc::ShapeLineStyle,
+) {
+    if let (Some(fill_pts), Some(fill)) = (closed_fill_pts, fill_color)
         && fill.a > 0.0
-        && let Some((fill_pts, true)) = segments.first()
     {
         fill_polygon_scanline(surface, fill_pts, fill);
     }
 
-    if shape.color.a > 0.0 {
-        let dash = shape.line_style.dash_pattern(shape.width);
+    if stroke_color.a > 0.0 {
+        let dash = line_style.dash_pattern(width);
         for (points, closed) in segments {
             if points.len() < 2 {
                 continue;
@@ -472,23 +476,145 @@ fn draw_shape(surface: &mut Surface, item: &GeometricShape) {
             if let Some((dash_len, gap_len)) = dash {
                 draw_dashed_polyline(
                     surface,
-                    &points,
-                    closed,
-                    shape.color,
-                    f64::from(shape.width),
+                    points,
+                    *closed,
+                    stroke_color,
+                    f64::from(width),
                     f64::from(dash_len),
                     f64::from(gap_len),
                 );
             } else {
                 for pair in points.windows(2) {
-                    surface.draw_line_aa(pair[0], pair[1], shape.color, f64::from(shape.width));
+                    surface.draw_line_aa(pair[0], pair[1], stroke_color, f64::from(width));
                 }
-                if closed && let (Some(first), Some(last)) = (points.first(), points.last()) {
-                    surface.draw_line_aa(*last, *first, shape.color, f64::from(shape.width));
+                if *closed && let (Some(first), Some(last)) = (points.first(), points.last()) {
+                    surface.draw_line_aa(*last, *first, stroke_color, f64::from(width));
                 }
             }
         }
     }
+}
+
+fn shift_shape_segments(
+    segments: &[(Vec<Point>, bool)],
+    ox: f64,
+    oy: f64,
+) -> Vec<(Vec<Point>, bool)> {
+    segments
+        .iter()
+        .map(|(pts, closed)| {
+            (
+                pts.iter().map(|p| Point::new(p.x - ox, p.y - oy)).collect(),
+                *closed,
+            )
+        })
+        .collect()
+}
+
+fn blend_scratch_multiply(
+    surface: &mut Surface,
+    scratch: &Surface,
+    x0: i32,
+    y0: i32,
+    color: papercraft_color::Color,
+) {
+    let w = scratch.width() as i32;
+    let h = scratch.height() as i32;
+    for ly in 0..h {
+        for lx in 0..w {
+            let cov = scratch.pixel(lx, ly)[3];
+            if cov > 0.0 {
+                let src = [color.r, color.g, color.b, (color.a * cov).clamp(0.0, 1.0)];
+                surface.blend_pixel(x0 + lx, y0 + ly, src, BlendMode::Multiply);
+            }
+        }
+    }
+}
+
+fn draw_highlighter_shape(surface: &mut Surface, shape: &GeometricShape) {
+    let segments = shape.path_segments();
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (points, _) in &segments {
+        for p in points {
+            if p.is_finite() {
+                min_x = min_x.min(p.x);
+                min_y = min_y.min(p.y);
+                max_x = max_x.max(p.x);
+                max_y = max_y.max(p.y);
+            }
+        }
+    }
+    if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+        return;
+    }
+    let pad = f64::from(shape.width) * 0.5 + 3.0;
+    let x0 = (min_x - pad).floor().max(0.0) as i32;
+    let y0 = (min_y - pad).floor().max(0.0) as i32;
+    let x1 = ((max_x + pad).ceil() as i32).min(surface.width() as i32);
+    let y1 = ((max_y + pad).ceil() as i32).min(surface.height() as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let bw = (x1 - x0) as u32;
+    let bh = (y1 - y0) as u32;
+    if (bw as usize).saturating_mul(bh as usize) > 16_000_000 {
+        return;
+    }
+
+    let ox = f64::from(x0);
+    let oy = f64::from(y0);
+    let local_segments = shift_shape_segments(&segments, ox, oy);
+    if shape.is_closed()
+        && let Some(fill) = shape.fill_color
+        && fill.a > 0.0
+        && let Some((fill_pts, true)) = local_segments.first()
+    {
+        let mut fill_scratch = Surface::new(bw, bh, papercraft_color::Color::TRANSPARENT);
+        fill_polygon_scanline(&mut fill_scratch, fill_pts, fill.with_alpha(1.0));
+        blend_scratch_multiply(surface, &fill_scratch, x0, y0, fill);
+    }
+
+    if shape.color.a > 0.0 {
+        let mut stroke_scratch = Surface::new(bw, bh, papercraft_color::Color::TRANSPARENT);
+        draw_shape_raw(
+            &mut stroke_scratch,
+            &local_segments,
+            None,
+            None,
+            shape.color.with_alpha(1.0),
+            shape.width,
+            shape.line_style,
+        );
+        blend_scratch_multiply(surface, &stroke_scratch, x0, y0, shape.color);
+    }
+}
+
+fn draw_shape(surface: &mut Surface, item: &GeometricShape) {
+    let shape = item.sanitized();
+    if shape.is_highlighter {
+        draw_highlighter_shape(surface, &shape);
+        return;
+    }
+    let segments = shape.path_segments();
+    let closed_fill_pts = if shape.is_closed()
+        && let Some((fill_pts, true)) = segments.first()
+    {
+        Some(fill_pts.as_slice())
+    } else {
+        None
+    };
+    draw_shape_raw(
+        surface,
+        &segments,
+        closed_fill_pts,
+        shape.fill_color,
+        shape.color,
+        shape.width,
+        shape.line_style,
+    );
 }
 
 fn draw_dashed_polyline(
@@ -949,12 +1075,10 @@ pub fn render_document(
                         );
                     }
                 }
-                if live_is_hl
-                    && !drew_live_hl
-                    && let Some((pen, samples)) = live_stroke
-                {
-                    render_stroke_to_surface(&mut surface, pen, samples);
-                    drew_live_hl = true;
+            }
+            papercraft_doc::PagePaintStep::HighlighterShape(idx) => {
+                if let Some(shape) = doc.shapes.get(idx) {
+                    draw_shape(&mut surface, shape);
                 }
             }
             papercraft_doc::PagePaintStep::InkRun(indices) => {
@@ -1307,5 +1431,72 @@ mod tests {
         // Outside square on paper `(180, 65)`: highlighter is visible on paper!
         let hl_px = surface.pixel_u8(180, 65);
         assert!(hl_px[0] > 240 && hl_px[1] > 220 && hl_px[2] < 160);
+    }
+
+    #[test]
+    fn cpu_compositor_renders_highlighter_shape_below_foreground_ink_with_multiply_and_no_double_overlap()
+     {
+        use papercraft_doc::{GeometricShape, ShapeKind};
+
+        let mut doc = Document::new(240, 200);
+        doc.paper_color = PaperColor::PureWhite;
+
+        // 1. Orange ink stroke across `(40, 100)..(180, 100)` (`z = 1`) and black ink crossing at `x = 60` (`z = 1`).
+        let mut pen_orange = PenSettings::ball_pen();
+        pen_orange.color = Color::from_rgba8(255, 110, 0, 255);
+        pen_orange.size = 10.0;
+        let orange_id = doc.alloc_stroke_id();
+        let orange_pts = vec![
+            StrokeSample::from_xy_pressure(40.0, 100.0, 1.0),
+            StrokeSample::from_xy_pressure(180.0, 100.0, 1.0),
+        ];
+        doc.strokes.push(Arc::new(
+            InkStroke::new(orange_id, pen_orange, orange_pts.clone(), orange_pts).with_z_order(1),
+        ));
+
+        let mut pen_black = PenSettings::ball_pen();
+        pen_black.color = Color::BLACK;
+        pen_black.size = 8.0;
+        let black_id = doc.alloc_stroke_id();
+        let black_pts = vec![
+            StrokeSample::from_xy_pressure(60.0, 80.0, 1.0),
+            StrokeSample::from_xy_pressure(60.0, 120.0, 1.0),
+        ];
+        doc.strokes.push(Arc::new(
+            InkStroke::new(black_id, pen_black, black_pts.clone(), black_pts).with_z_order(1),
+        ));
+
+        // 2. Yellow Highlighter Open Polygon drawn AFTER ink (`z = 5`), bending right at `(140, 100)`.
+        doc.shapes.push(Arc::new(
+            GeometricShape {
+                kind: ShapeKind::Polygon,
+                open: true,
+                points: vec![
+                    papercraft_geom::Point::new(50.0, 100.0),
+                    papercraft_geom::Point::new(140.0, 100.0),
+                    papercraft_geom::Point::new(190.0, 150.0),
+                ],
+                color: Color::from_rgba8(255, 230, 0, 107),
+                width: 22.0,
+                is_highlighter: true,
+                z_order: 5,
+                ..GeometricShape::default()
+            }
+            .sanitized(),
+        ));
+
+        let surface = render_document(&doc, None);
+        // Black ink remains crisp black under multiply + Band 2 on top.
+        assert_eq!(surface.pixel_u8(60, 100), [0, 0, 0, 255]);
+        // Orange ink at `(110, 100)` stays crisp orange ON TOP of yellow highlighter shape!
+        assert_eq!(surface.pixel_u8(110, 100), [255, 110, 0, 255]);
+        // Yellow highlighter shape on white paper off-ink shows yellow multiply tint uniformly across segment & bend.
+        let straight_hl = surface.pixel_u8(100, 91);
+        let corner_hl = surface.pixel_u8(140, 91);
+        assert!(straight_hl[0] > 245 && straight_hl[1] > 235 && straight_hl[2] < 180);
+        assert!(
+            straight_hl[2].abs_diff(corner_hl[2]) <= 4,
+            "highlighter shape bend should not double-darken overlap: straight={straight_hl:?}, corner={corner_hl:?}"
+        );
     }
 }

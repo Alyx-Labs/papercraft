@@ -1152,7 +1152,15 @@ fn append_svg_shape_indices(
         } else {
             " stroke=\"none\"".to_string()
         };
-        let _ = writeln!(out, "    <path d=\"{path}\"{fill_attr}{stroke_attrs}/>");
+        let blend_attr = if shape.is_highlighter {
+            " style=\"mix-blend-mode:multiply\""
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "    <path d=\"{path}\"{fill_attr}{stroke_attrs}{blend_attr}/>"
+        );
     }
     let _ = writeln!(out, "  </g>");
 }
@@ -1363,6 +1371,7 @@ pub fn render_document_svg(doc: &Document) -> String {
         "  <g id=\"page-content\" clip-path=\"url(#page-clip)\">"
     );
     let steps = doc.page_paint_steps();
+    let mut emitted_hl_id = false;
     let mut emitted_ink_id = false;
     let mut emitted_text_id = false;
     let mut emitted_shape_id = false;
@@ -1374,13 +1383,21 @@ pub fn render_document_svg(doc: &Document) -> String {
                 i += 1;
             }
             papercraft_doc::PagePaintStep::Highlighters(indices) => {
-                append_svg_stroke_indices(
-                    &mut out,
-                    &doc.strokes,
-                    indices,
-                    Some("ink-highlighters"),
-                );
+                let id = (!emitted_hl_id).then_some("ink-highlighters");
+                emitted_hl_id = true;
+                append_svg_stroke_indices(&mut out, &doc.strokes, indices, id);
                 i += 1;
+            }
+            papercraft_doc::PagePaintStep::HighlighterShape(_) => {
+                let mut indices = Vec::new();
+                while let Some(papercraft_doc::PagePaintStep::HighlighterShape(idx)) = steps.get(i)
+                {
+                    indices.push(*idx);
+                    i += 1;
+                }
+                let id = (!emitted_hl_id).then_some("ink-highlighters");
+                emitted_hl_id = true;
+                append_svg_shape_indices(&mut out, &doc.shapes, &indices, id);
             }
             papercraft_doc::PagePaintStep::InkRun(indices) => {
                 let id = (!emitted_ink_id).then_some("ink-strokes");
@@ -1495,8 +1512,8 @@ fn append_pdf_shape_item(out: &mut String, item: &GeometricShape, states: &mut V
         && fill.a > 0.0
     {
         out.push_str("q\n");
-        if fill.a < 0.995 {
-            let state = register_pdf_state(states, false, fill.a);
+        if shape.is_highlighter || fill.a < 0.995 {
+            let state = register_pdf_state(states, shape.is_highlighter, fill.a);
             let _ = writeln!(out, "/GS{state} gs");
         }
         let _ = writeln!(out, "{} rg", color_rgb_pdf(fill));
@@ -1505,8 +1522,8 @@ fn append_pdf_shape_item(out: &mut String, item: &GeometricShape, states: &mut V
     }
     if shape.color.a > 0.0 {
         out.push_str("q\n");
-        if shape.color.a < 0.995 {
-            let state = register_pdf_state(states, false, shape.color.a);
+        if shape.is_highlighter || shape.color.a < 0.995 {
+            let state = register_pdf_state(states, shape.is_highlighter, shape.color.a);
             let _ = writeln!(out, "/GS{state} gs");
         }
         let dash_cmd = match shape.line_style.dash_pattern(shape.width) {
@@ -2192,7 +2209,8 @@ pub(crate) fn append_pdf_overlay_body(
                     );
                 }
             }
-            papercraft_doc::PagePaintStep::Shape(idx) => {
+            papercraft_doc::PagePaintStep::Shape(idx)
+            | papercraft_doc::PagePaintStep::HighlighterShape(idx) => {
                 if let Some(shape) = page.shapes.get(idx) {
                     append_pdf_shape_item(&mut out, shape, &mut states);
                 }
@@ -4531,5 +4549,83 @@ mod tests {
         let vec_parsed = hayro::hayro_syntax::Pdf::new(Arc::new(vec_pdf))
             .expect("pure-vector SVG PDF must parse");
         assert_eq!(vec_parsed.pages().len(), 1);
+    }
+
+    #[test]
+    fn svg_and_pdf_exports_render_highlighter_shapes_in_band_one_before_ink() {
+        let mut doc = Document::new(400, 300);
+        doc.paper_color = PaperColor::PureWhite;
+
+        let mut pen_orange = PenSettings::fountain_pen();
+        pen_orange.color = Color::from_rgba8(255, 110, 0, 255);
+        pen_orange.size = 8.0;
+        let orange_id = doc.alloc_stroke_id();
+        let orange_pts = vec![
+            StrokeSample::from_xy_pressure(50.0, 150.0, 0.8),
+            StrokeSample::from_xy_pressure(220.0, 150.0, 0.8),
+        ];
+        doc.strokes.push(Arc::new(
+            InkStroke::new(
+                orange_id,
+                pen_orange.clone(),
+                orange_pts.clone(),
+                orange_pts,
+            )
+            .with_z_order(1),
+        ));
+
+        let hl_color = Color::from_rgba8(255, 230, 0, 107);
+        doc.shapes.push(Arc::new(
+            GeometricShape {
+                kind: papercraft_doc::ShapeKind::Polygon,
+                open: true,
+                points: vec![
+                    papercraft_geom::Point::new(60.0, 150.0),
+                    papercraft_geom::Point::new(150.0, 150.0),
+                    papercraft_geom::Point::new(200.0, 210.0),
+                ],
+                color: hl_color,
+                width: 20.0,
+                is_highlighter: true,
+                z_order: 9,
+                ..GeometricShape::default()
+            }
+            .sanitized(),
+        ));
+
+        let svg = render_document_svg(&doc);
+        let pos_hl_group = svg
+            .find("id=\"ink-highlighters\"")
+            .expect("SVG highlighter group");
+        let pos_multiply = svg
+            .find("mix-blend-mode:multiply")
+            .expect("SVG multiply blend for highlighter shape");
+        let pos_ink_group = svg.find("id=\"ink-strokes\"").expect("SVG ink group");
+        assert!(
+            pos_hl_group < pos_multiply && pos_multiply < pos_ink_group,
+            "SVG highlighter shape must render in ink-highlighters before ink-strokes"
+        );
+
+        doc.sync_active_to_pages();
+        let (stream_bytes, states) = build_pdf_page_stream(&doc.pages[0], "Paper", &[]);
+        let stream = String::from_utf8_lossy(&stream_bytes);
+        let hl_rgb = color_rgb_pdf(hl_color);
+        let (_, orange_color, _) = build_stroke_path(&doc.pages[0].strokes[0]);
+        let orange_rgb = color_rgb_pdf(orange_color);
+        let pdf_hl = stream
+            .find(&format!("{hl_rgb} RG"))
+            .unwrap_or_else(|| panic!("PDF stream must stroke highlighter shape:\n{stream}"));
+        let pdf_ink = stream
+            .find(&format!("{orange_rgb} rg"))
+            .or_else(|| stream.find(&format!("{orange_rgb} RG")))
+            .unwrap_or_else(|| panic!("PDF stream must render orange ink:\n{stream}"));
+        assert!(
+            pdf_hl < pdf_ink,
+            "PDF highlighter shape must precede foreground ink in stream: {stream}"
+        );
+        assert!(
+            states.iter().any(|&(is_multiply, _)| is_multiply),
+            "PDF states must include /BM /Multiply ExtGState for highlighter shape: {states:?}"
+        );
     }
 }

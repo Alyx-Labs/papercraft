@@ -2520,7 +2520,7 @@ fn build_thumbnail_foreground_assets(
                     );
                 }
             }
-            PagePaintStep::Shape(idx) => {
+            PagePaintStep::Shape(idx) | PagePaintStep::HighlighterShape(idx) => {
                 if let Some(shape) = page.shapes.get(idx) {
                     rasterize_single_thumbnail_shape(
                         &mut image,
@@ -3121,10 +3121,15 @@ fn rasterize_single_thumbnail_shape(
         (auto_contrast, page.paper_color)
     };
     let shape = item.sanitized();
-    let color = to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, shape.color, false));
-    let fill = shape
-        .fill_color
-        .map(|fc| to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, fc, false)));
+    let color = to_color32(eff_paper.resolve_ink_color(
+        theme,
+        eff_contrast,
+        shape.color,
+        shape.is_highlighter,
+    ));
+    let fill = shape.fill_color.map(|fc| {
+        to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, fc, shape.is_highlighter))
+    });
     let radius = ((shape.width * scale_img).clamp(1.0, 4.0) * 0.5).max(0.65);
     for (points, closed) in shape.path_segments() {
         let pts = decimate_thumb_img_points(&points, sx_img, sy_img);
@@ -5686,6 +5691,7 @@ mod tests {
                 papercraft_geom::Point::new(120.0, 460.0),
             ],
             open: false,
+            is_highlighter: false,
             z_order: 0,
             group_id: 0,
         }));
@@ -6019,6 +6025,7 @@ mod tests {
                 papercraft_geom::Point::new(-200.0, 120.0),
             ],
             open: false,
+            is_highlighter: false,
             z_order: 0,
             group_id: 0,
         }));

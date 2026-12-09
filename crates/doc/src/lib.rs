@@ -325,8 +325,8 @@ pub fn is_dev_prerelease(raw: &str) -> bool {
     split_version_parts(raw).is_some_and(|(_, pre, _)| pre.is_some())
 }
 
-/// Resolves the [`ReleaseStage`] from a version or tag string (`<0.10.0` = Alpha,
-/// `0.10.x..0.99.x` = Beta, `>=1.0.0` without prerelease = Stable).
+/// Resolves the [`ReleaseStage`] from a version or tag string (`<0.11.0` = Alpha,
+/// `0.11.x..0.99.x` = Beta, `>=1.0.0` without prerelease = Stable).
 #[must_use]
 pub fn release_stage(raw: &str) -> ReleaseStage {
     let Some((core, pre, _)) = split_version_parts(raw) else {
@@ -344,7 +344,7 @@ pub fn release_stage(raw: &str) -> ReleaseStage {
         } else {
             ReleaseStage::Stable
         }
-    } else if minor >= 10 {
+    } else if minor >= 11 {
         ReleaseStage::Beta
     } else {
         ReleaseStage::Alpha
@@ -383,8 +383,8 @@ pub fn header_stage_badge_tooltip(raw: &str) -> &'static str {
     }
 }
 
-/// Formats a user-visible version label (`<0.10.0` -> `vX.Y.Z-alpha`,
-/// `0.10.x..0.99.x` -> `vX.Y.Z-beta`, `>=1.0.0` -> `vX.Y.Z`), preserving explicit
+/// Formats a user-visible version label (`<0.11.0` -> `vX.Y.Z-alpha`,
+/// `0.11.x..0.99.x` -> `vX.Y.Z-beta`, `>=1.0.0` -> `vX.Y.Z`), preserving explicit
 /// prerelease suffixes verbatim when present.
 #[must_use]
 pub fn format_release_version(raw: &str) -> String {
@@ -1637,6 +1637,9 @@ pub struct GeometricShape {
     /// When `true` on `ShapeKind::Polygon`, keeps start/end endpoints unjoined and rounds only interior corners.
     #[serde(default, skip_serializing_if = "is_false")]
     pub open: bool,
+    /// When `true`, renders in the isolated highlighter band behind ink, text, and foreground shapes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_highlighter: bool,
     /// Monotonic per-page creation draw order (`0` indicates legacy default layer order).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub z_order: u64,
@@ -1661,6 +1664,7 @@ impl Default for GeometricShape {
             line_style: ShapeLineStyle::Solid,
             points: Vec::new(),
             open: false,
+            is_highlighter: false,
             z_order: 0,
             group_id: 0,
         }
@@ -1737,6 +1741,7 @@ impl GeometricShape {
             line_style: self.line_style,
             points,
             open,
+            is_highlighter: self.is_highlighter,
             z_order: self.z_order,
             group_id: self.group_id,
         }
@@ -4683,6 +4688,8 @@ pub enum PagePaintStep {
     Images(Vec<usize>),
     /// Sorted highlighter stroke indices in `page.strokes` (Band 1).
     Highlighters(Vec<usize>),
+    /// Highlighter-mode geometric shape index in `page.shapes` (Band 1).
+    HighlighterShape(usize),
     /// Contiguous run of non-highlighter stroke indices in `page.strokes` (Band 2).
     InkRun(Vec<usize>),
     /// Geometric shape index in `page.shapes` (Band 2).
@@ -4713,6 +4720,12 @@ pub const fn element_layer_rank(
     let explicit = if z_order > 0 { 1 } else { 0 };
     let legacy_tier = if explicit != 0 { 0 } else { kind_tie };
     (band, explicit, legacy_tier, z_order, kind_tie, index)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HighlighterKind {
+    Stroke = 0,
+    Shape = 1,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4755,7 +4768,7 @@ where
         ));
     }
 
-    let mut hl_ranked: Vec<(LayerPaintRank, usize)> = Vec::new();
+    let mut hl_ranked: Vec<(LayerPaintRank, HighlighterKind, usize)> = Vec::new();
     let mut fg_ranked: Vec<(LayerPaintRank, ForegroundKind, usize)> =
         Vec::with_capacity(strokes.len() + shapes.len() + texts.len());
 
@@ -4764,6 +4777,7 @@ where
         if st.pen.kind == PenKind::Highlighter {
             hl_ranked.push((
                 element_layer_rank(LayerElementKind::Highlighter, st.z_order, idx),
+                HighlighterKind::Stroke,
                 idx,
             ));
         } else {
@@ -4775,11 +4789,20 @@ where
         }
     }
     for (idx, sh) in shapes.iter().enumerate() {
-        fg_ranked.push((
-            element_layer_rank(LayerElementKind::Shape, sh.borrow().z_order, idx),
-            ForegroundKind::Shape,
-            idx,
-        ));
+        let sh = sh.borrow();
+        if sh.is_highlighter {
+            hl_ranked.push((
+                element_layer_rank(LayerElementKind::Highlighter, sh.z_order, idx),
+                HighlighterKind::Shape,
+                idx,
+            ));
+        } else {
+            fg_ranked.push((
+                element_layer_rank(LayerElementKind::Shape, sh.z_order, idx),
+                ForegroundKind::Shape,
+                idx,
+            ));
+        }
     }
     for (idx, tx) in texts.iter().enumerate() {
         fg_ranked.push((
@@ -4790,10 +4813,22 @@ where
     }
 
     if !hl_ranked.is_empty() {
-        hl_ranked.sort_unstable_by_key(|a| a.0);
-        steps.push(PagePaintStep::Highlighters(
-            hl_ranked.into_iter().map(|(_, idx)| idx).collect(),
-        ));
+        hl_ranked.sort_unstable_by_key(|a| (a.0, a.1 as u8));
+        let mut hl_run: Vec<usize> = Vec::new();
+        for (_, kind, idx) in hl_ranked {
+            match kind {
+                HighlighterKind::Stroke => hl_run.push(idx),
+                HighlighterKind::Shape => {
+                    if !hl_run.is_empty() {
+                        steps.push(PagePaintStep::Highlighters(std::mem::take(&mut hl_run)));
+                    }
+                    steps.push(PagePaintStep::HighlighterShape(idx));
+                }
+            }
+        }
+        if !hl_run.is_empty() {
+            steps.push(PagePaintStep::Highlighters(hl_run));
+        }
     }
 
     if !fg_ranked.is_empty() {
@@ -10691,6 +10726,81 @@ mod tests {
     }
 
     #[test]
+    fn highlighter_shapes_interleave_in_highlighter_band_below_foreground_elements() {
+        let mut page = Document::new(800, 1000);
+        page.images.push(Arc::new(PageImage {
+            x: 10.0,
+            y: 10.0,
+            width: 80.0,
+            height: 80.0,
+            z_order: 10,
+            ..PageImage::default()
+        }));
+        // Non-highlighter foreground shape (`z = 5`).
+        page.shapes.push(Arc::new(GeometricShape {
+            kind: ShapeKind::Rectangle,
+            x1: 20.0,
+            y1: 20.0,
+            x2: 120.0,
+            y2: 80.0,
+            z_order: 5,
+            ..GeometricShape::default()
+        }));
+        // Foreground ink stroke (`z = 6`).
+        let s_ink = InkStroke::new(
+            StrokeId(1),
+            PenSettings::fountain_pen(),
+            vec![StrokeSample::from_xy_pressure(20.0, 50.0, 0.7)],
+            vec![StrokeSample::from_xy_pressure(180.0, 50.0, 0.7)],
+        )
+        .with_z_order(6);
+        page.strokes.push(Arc::new(s_ink));
+        // Highlighter freehand stroke (`z = 15`).
+        let s_hl = InkStroke::new(
+            StrokeId(2),
+            PenSettings::highlighter(),
+            vec![StrokeSample::from_xy_pressure(20.0, 120.0, 0.7)],
+            vec![StrokeSample::from_xy_pressure(180.0, 120.0, 0.7)],
+        )
+        .with_z_order(15);
+        page.strokes.push(Arc::new(s_hl));
+        // Highlighter Open Polygon shape drawn LAST (`z = 99`) -> stays in Band 1 after `s_hl`,
+        // strictly BEFORE foreground Text (`z = 2`), Shape (`z = 5`), and Ink (`z = 6`).
+        page.shapes.push(Arc::new(GeometricShape {
+            kind: ShapeKind::Polygon,
+            open: true,
+            points: vec![
+                Point::new(30.0, 50.0),
+                Point::new(110.0, 50.0),
+                Point::new(160.0, 90.0),
+            ],
+            is_highlighter: true,
+            z_order: 99,
+            ..GeometricShape::default()
+        }));
+        page.texts.push(Arc::new(TextItem {
+            text: "fg text".to_string(),
+            x: 30.0,
+            y: 30.0,
+            size: 16.0,
+            z_order: 2,
+            ..TextItem::default()
+        }));
+
+        assert_eq!(
+            page.page_paint_steps(),
+            vec![
+                PagePaintStep::Images(vec![0]),
+                PagePaintStep::Highlighters(vec![1]),
+                PagePaintStep::HighlighterShape(1),
+                PagePaintStep::Text(0),
+                PagePaintStep::Shape(0),
+                PagePaintStep::InkRun(vec![0]),
+            ]
+        );
+    }
+
+    #[test]
     fn text_max_page_width_handles_offpage_positions_cleanly() {
         assert_eq!(text_max_page_width(800, 750.0), 42.0);
         assert_eq!(text_max_page_width(800, -120.0), 792.0);
@@ -10711,8 +10821,10 @@ mod tests {
         assert_eq!(release_stage("0.9.6"), ReleaseStage::Alpha);
         assert_eq!(format_release_version("0.9.6"), "v0.9.6-alpha");
 
-        assert_eq!(release_stage("0.10.0"), ReleaseStage::Beta);
-        assert_eq!(format_release_version("v0.10.0"), "v0.10.0-beta");
+        assert_eq!(release_stage("0.10.0"), ReleaseStage::Alpha);
+        assert_eq!(format_release_version("v0.10.0"), "v0.10.0-alpha");
+        assert_eq!(release_stage("0.11.0"), ReleaseStage::Beta);
+        assert_eq!(format_release_version("v0.11.0"), "v0.11.0-beta");
         assert_eq!(release_stage("0.99.4"), ReleaseStage::Beta);
         assert_eq!(format_release_version("0.99.4"), "v0.99.4-beta");
 
@@ -10721,7 +10833,7 @@ mod tests {
         assert_eq!(release_stage("v2.1.3"), ReleaseStage::Stable);
         assert_eq!(format_release_version("V2.1.3"), "v2.1.3");
 
-        assert_eq!(release_stage("0.10.0-rc.1"), ReleaseStage::Beta);
+        assert_eq!(release_stage("0.10.0-rc.1"), ReleaseStage::Alpha);
         assert_eq!(format_release_version("0.10.0-rc.1"), "v0.10.0-rc.1");
         assert_eq!(release_stage("1.0.0-rc.1"), ReleaseStage::Beta);
         assert_eq!(format_release_version("1.0.0-rc.1"), "v1.0.0-rc.1");
@@ -10731,7 +10843,7 @@ mod tests {
         assert_eq!(format_release_version("0.9.6-beta.1"), "v0.9.6-beta.1");
         assert_eq!(
             format_release_version("0.10.0+build.5"),
-            "v0.10.0-beta+build.5"
+            "v0.10.0-alpha+build.5"
         );
         assert_eq!(release_stage("not-a-semver"), ReleaseStage::Alpha);
     }
@@ -10746,7 +10858,8 @@ mod tests {
         assert!(is_dev_prerelease("v0.10.1-dev"));
 
         assert_eq!(header_stage_badge_label("0.9.6", false), Some("ALPHA"));
-        assert_eq!(header_stage_badge_label("0.10.0", false), Some("BETA"));
+        assert_eq!(header_stage_badge_label("0.10.0", false), Some("ALPHA"));
+        assert_eq!(header_stage_badge_label("0.11.0", false), Some("BETA"));
         assert_eq!(header_stage_badge_label("1.0.0", false), None);
         assert_eq!(
             header_stage_badge_label("0.10.0-rc.2", false),
