@@ -49,6 +49,7 @@ Builds:
     output: build/outputs/apk/release/app-release-unsigned.apk
     ndk: 27.2.12479018
     prebuild:
+      - sudo apt-get update && sudo apt-get install -y build-essential
       - export RUSTUP_HOME="$HOME/.rustup"
       - export CARGO_HOME="$HOME/.cargo-fdroid"
       - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal
@@ -64,7 +65,7 @@ Builds:
       - export RUSTFLAGS="--remap-path-prefix=$(cd ../../../.. && pwd)=/build/papercraft --remap-path-prefix=$CARGO_HOME=/cargo"
       - cargo ndk -P 26 -t arm64-v8a -o src/main/jniLibs build --release --offline --locked --package papercraft-android
 
-AutoUpdateMode: Version v%v
+AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
 UpdateCheckData: apps/papercraft-android/android/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
 
