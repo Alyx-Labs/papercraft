@@ -141,7 +141,11 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo xtask layers
-          python3 -B .github/scripts/android_release.py validate-metadata
+          if [ -d fastlane/metadata/android/en-US/images ]; then
+            python3 -B .github/scripts/android_release.py validate-metadata
+          else
+            echo "Skipping Android store metadata validation (not present on this branch)."
+          fi
           python3 -B -m unittest discover -s .github/scripts -p "test_*.py" -v
 
       - name: Commit release changes via GitHub GraphQL (verified signature)
@@ -215,6 +219,26 @@ jobs:
         if: always()
         uses: ./.github/actions/cleanup-git-signing
 
+      - name: Verify release signatures on GitHub
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if python3 -B .github/scripts/verify_release_signatures.py \
+              --tag "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --require-verified; then
+              exit 0
+            fi
+            echo "Signature verification attempt ${attempt} failed; retrying in 5s..." >&2
+            sleep 5
+          done
+          echo "Release signatures are not fully verified on GitHub." >&2
+          exit 1
+
       - name: Record verified tag output and summary
         id: tag_out
         shell: bash
@@ -243,11 +267,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --ref main
 
-  release:
-    name: Build & Publish Release
-    needs: [prepare]
-    if: ${{ inputs.publish_release }}
-    uses: ./.github/workflows/release.yml
-    with:
-      tag: ${{ needs.prepare.outputs.tag }}
-    secrets: inherit
+      - name: Dispatch release pipeline for the signed tag
+        if: inputs.publish_release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Run the Release workflow from the tag ref itself. This keeps the
+          # verified-release workflow portable across main and dev without
+          # requiring release.yml to expose a reusable workflow_call trigger.
+          for attempt in 1 2 3; do
+            if gh workflow run release.yml --ref "${RELEASE_TAG}"; then
+              echo "::notice::Dispatched the Release workflow for ${RELEASE_TAG}."
+              exit 0
+            fi
+            echo "Release workflow dispatch attempt ${attempt} failed; retrying in 5s..." >&2
+            sleep 5
+          done
+          echo "Failed to dispatch the Release workflow for ${RELEASE_TAG}." >&2
+          exit 1

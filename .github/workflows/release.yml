@@ -594,6 +594,26 @@ jobs:
           ref: refs/tags/${{ needs.resolve.outputs.tag }}
           fetch-depth: 0
           fetch-tags: true
+      - name: Enforce optional signed commit policy
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          REQUIRE_SIGNED_COMMIT: ${{ vars.REQUIRE_SIGNED_RELEASE_COMMITS || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "${REQUIRE_SIGNED_COMMIT}" != "true" ]; then
+            echo "REQUIRE_SIGNED_RELEASE_COMMITS is not enabled; skipping commit signature enforcement."
+            exit 0
+          fi
+          target_sha="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+          verified="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${target_sha}" --jq '.commit.verification.verified' 2>/dev/null || echo "false")"
+          if [ "${verified}" != "true" ]; then
+            echo "REQUIRE_SIGNED_RELEASE_COMMITS=true, but commit ${target_sha} is not verified by GitHub." >&2
+            echo "Sign the release commit locally with 'git commit -S' or cut the release through the Cut Verified Release workflow." >&2
+            exit 1
+          fi
+          echo "Commit ${target_sha} is verified by GitHub."
       - name: Inspect release tag signature
         id: tag_sig
         shell: bash

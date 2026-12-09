@@ -17,7 +17,7 @@ A practical reference covering versioning, clean Git tags, CI/CD release channel
 | **Merge & push to `main` (no tag)** | [`ci.yml`](../.github/workflows/ci.yml), [`android.yml`](../.github/workflows/android.yml), [`pages.yml`](../.github/workflows/pages.yml) | Runs full Linux/Windows tests and WASM builds, and deploys `https://web.papercraft.ink/`. Does **not** create a GitHub Release or notify Desktop/Server/Android updaters. |
 | **Push hyphenated tag (`vX.Y.Z-rc.1`)** | [`release.yml`](../.github/workflows/release.yml) | Builds all Desktop, Server, Web, and signed Android binaries as a GitHub **Pre-release**. Stable Desktop/Server `latest.json` feeds, Discord, F-Droid, IzzyOnDroid, Obtainium, and store uploads ignore pre-release tags. |
 | **Push clean SemVer tag (`vX.Y.Z`)** | [`release.yml`](../.github/workflows/release.yml), [`discord-release.yml`](../.github/workflows/discord-release.yml), optional [`android-store-publish.yml`](../.github/workflows/android-store-publish.yml) | Publishes Desktop, Server, Web (`papercraft-web.zip`), signed Android `.apk` (plus `.aab` & symbols artifact), `SHA256SUMS.txt`, `latest.json`, `android-latest.json`, and the Discord release announcement. Auto-dispatch to Google Play / Galaxy Store runs only when `ENABLE_GOOGLE_PLAY_PUBLISH` or `ENABLE_GALAXY_STORE_PUBLISH` is set to `'true'`. |
-| **Run `Cut Verified Release` (`workflow_dispatch`)** | [`cut-release.yml`](../.github/workflows/cut-release.yml) → [`release.yml`](../.github/workflows/release.yml) (+ [`pages.yml`](../.github/workflows/pages.yml) on `main`) | Bumps workspace versions (`Cargo.toml`, `Cargo.lock`, `version.properties`, `README.md`), commits via GitHub's native GraphQL `createCommitOnBranch` API (**Verified** by GitHub), creates/signs the `v*` tag, and runs the full release pipeline. |
+| **Run `Cut Verified Release` (`workflow_dispatch`)** | [`cut-release.yml`](../.github/workflows/cut-release.yml) → [`release.yml`](../.github/workflows/release.yml) (+ [`pages.yml`](../.github/workflows/pages.yml) on `main`) | Bumps workspace versions (`Cargo.toml`, `Cargo.lock`, `version.properties`, `README.md`), commits via GitHub's native GraphQL `createCommitOnBranch` API (**Verified** by GitHub), creates/signs the `v*` tag, and dispatches the full release pipeline from the tag ref. Available from `main` and `dev` via the `target_branch` input. |
 
 ---
 
@@ -75,48 +75,98 @@ Always use clean SemVer tags **without** `-alpha` or `-beta` suffixes (for examp
 
 ## 4. Verified Commits, Tags & Releases (GitHub Green "Verified" Badge)
 
+GitHub evaluates signatures at display time. Once the matching public key is registered as a **Signing Key** on the account, every commit and tag signed with that key shows the green **Verified** badge.
+
 ### How GitHub Verifies Each Object
 
-- **Automated CI commits ([`.github/scripts/github_verified_commit.py`](../.github/scripts/github_verified_commit.py)):** Uses GitHub's native GraphQL `createCommitOnBranch` mutation so GitHub itself signs the commit (`web-flow`, GPG key `B5690EEEBB952194`) with zero private key secrets required.
-- **Annotated release tags (`vX.Y.Z`):** GitHub's API cannot cryptographically sign annotated tag objects on your behalf. To show the **Verified** badge on the tag object itself (both on the **Tags** tab and **Releases** page), tags must be signed with `git tag -s` using a **Signing Key** registered on a GitHub account whose verified email matches `user.email`.
-  - When `SSH_SIGNING_KEY` (recommended) or `GPG_PRIVATE_KEY` is configured in Repository Secrets, both [`cut-release.yml`](../.github/workflows/cut-release.yml) and [`release.yml`](../.github/workflows/release.yml) sign unsigned release tags automatically (while preserving tags already signed locally by a maintainer).
-  - Without a CI tag-signing secret, `cut-release.yml` creates a lightweight tag pointing directly to the GitHub-verified commit so the commit badge on the Release page still displays **Verified**.
+- **Release commits:** The commit object itself must be signed. A signature cannot be added later without rewriting the commit, because the signature is part of the SHA. Use `git commit -S` locally or let [`github_verified_commit.py`](../.github/scripts/github_verified_commit.py) create the commit through GitHub's GraphQL `createCommitOnBranch` mutation, which GitHub signs (`web-flow`, GPG key `B5690EEEBB952194`).
+- **Annotated release tags (`vX.Y.Z`):** GitHub's API cannot sign tag objects on your behalf. Create them with `git tag -s` using a registered **Signing Key**, or let [`cut-release.yml`](../.github/workflows/cut-release.yml) / [`release.yml`](../.github/workflows/release.yml) sign them with `SSH_SIGNING_KEY`.
+- **Lightweight tags:** They have no tag object to sign. GitHub falls back to the commit verification, so a lightweight tag is only "Verified" when its commit is verified.
 
-### Optional CI Tag-Signing Secrets & Variables
+### Verified Release Paths
+
+| Path | Commit | Tag | When to use |
+|---|---|---|---|
+| **Cut Verified Release** (`workflow_dispatch`) | GitHub-signed via GraphQL | CI-signed annotated tag (`SSH_SIGNING_KEY`) | Recommended for releases from `dev` or `main` |
+| **Local release commands** | `git commit -S` (or `commit.gpgsign=true`) | `git tag -s` (or `tag.gpgsign=true`) | When cutting a release from a local checkout |
+| **`release.yml` fallback** | Must already be verified | Auto-signs an unsigned pushed tag when `SSH_SIGNING_KEY` is configured | Safety net for manually pushed tags |
+
+The `Cut Verified Release` workflow must exist on the default branch (`main`) to appear in the Actions UI. It is kept in sync on `main` and `dev`; its `target_branch` input selects where the verified commit and signed tag are created. The workflow then dispatches `release.yml` from the tag ref, so the same flow works on both branches without requiring `workflow_call` support in `release.yml`.
+
+### Required CI Secrets & Variables
 
 Configure these in **GitHub Repository -> Settings -> Secrets and variables -> Actions**:
 
 | Name | Kind | Purpose |
 |---|---|---|
-| `SSH_SIGNING_KEY` | Secret | Unencrypted Ed25519 private key dedicated to CI tag signing (add the `.pub` half to GitHub **Settings -> SSH and GPG keys -> Signing Key**) |
+| `SSH_SIGNING_KEY` | Secret | Unencrypted Ed25519 private key used by CI to sign release tags (register the `.pub` half as a **Signing Key**) |
 | `SIGNING_GIT_EMAIL` | Variable or Secret | Verified email on the GitHub account that owns the public signing key |
 | `SIGNING_GIT_NAME` | Variable *(optional)* | Tagger display name (defaults to `PaperCraft Release`) |
 | `GPG_PRIVATE_KEY` | Secret *(alternative)* | Armored GPG private key if using GPG instead of SSH |
 | `GPG_PASSPHRASE` | Secret *(optional)* | Passphrase for `GPG_PRIVATE_KEY` |
-| `AUTO_SIGN_UNSIGNED_RELEASE_TAGS` | Variable *(optional)* | Defaults to `'true'`; set `'false'` to prevent [`release.yml`](../.github/workflows/release.yml) from signing unsigned pushed tags |
-| `REQUIRE_SIGNED_RELEASE_TAGS` | Variable *(optional)* | Set `'true'` to fail release publishing if a tag has no cryptographic signature |
+| `AUTO_SIGN_UNSIGNED_RELEASE_TAGS` | Variable *(optional)* | Defaults to `'true'`; set `'false'` to prevent `release.yml` from signing unsigned pushed tags |
+| `REQUIRE_SIGNED_RELEASE_TAGS` | Variable *(optional)* | Set `'true'` to fail release publishing if the tag has no cryptographic signature |
+| `REQUIRE_SIGNED_RELEASE_COMMITS` | Variable *(optional)* | Set `'true'` to fail release publishing if GitHub does not report the release commit as verified |
+
+PowerShell setup from the repository root:
+
+```powershell
+# Register the public half as a Signing Key first:
+# Settings -> SSH and GPG keys -> New SSH key -> Key type: Signing Key
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519_papercraft_signing.pub"
+
+# Store the private half for CI tag signing (read from stdin):
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519_papercraft_signing" -Raw | gh secret set SSH_SIGNING_KEY
+
+gh variable set SIGNING_GIT_EMAIL --body "your-verified-github-email@example.com"
+gh variable set SIGNING_GIT_NAME --body "PaperCraft Release"
+gh variable set REQUIRE_SIGNED_RELEASE_TAGS --body "true"
+gh variable set REQUIRE_SIGNED_RELEASE_COMMITS --body "true"
+```
 
 ### Local Git Signing Setup (Windows PowerShell — SSH)
 
 ```powershell
-# 1. Generate an Ed25519 key for signing commits & tags (once):
-ssh-keygen -t ed25519 -C "your-verified-github-email@example.com" -f "$env:USERPROFILE\.ssh\id_ed25519_signing"
+# 1. Generate a dedicated Ed25519 signing key once. No passphrase keeps
+#    automated commits/tags non-interactive; restrict the file permissions
+#    and rotate the key if it is ever exposed.
+ssh-keygen -t ed25519 -C "your-verified-github-email@example.com" -f "$env:USERPROFILE\.ssh\id_ed25519_papercraft_signing" -N ""
 
 # 2. Print the public key and add it on GitHub:
 #    Settings -> SSH and GPG keys -> New SSH key -> Key type: Signing Key
-Get-Content "$env:USERPROFILE\.ssh\id_ed25519_signing.pub"
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519_papercraft_signing.pub"
 
-# 3. Configure Git globally to auto-sign every local commit and tag:
-git config --global gpg.format ssh
-git config --global user.signingkey "$env:USERPROFILE\.ssh\id_ed25519_signing.pub"
-git config --global commit.gpgsign true
-git config --global tag.gpgsign true
+# 3. Configure this clone (add --global to sign every repository):
+git config gpg.format ssh
+git config user.signingkey "$env:USERPROFILE\.ssh\id_ed25519_papercraft_signing.pub"
+git config commit.gpgsign true
+git config tag.gpgsign true
+$pub = (Get-Content "$env:USERPROFILE\.ssh\id_ed25519_papercraft_signing.pub" -Raw).Trim()
+Set-Content "$env:USERPROFILE\.ssh\allowed_signers" ('your-verified-github-email@example.com namespaces="git" ' + $pub) -NoNewline
+git config gpg.ssh.allowedSignersFile "$env:USERPROFILE\.ssh\allowed_signers"
 
-# 4. Daily usage (or explicit flags if auto-signing is off):
+# 4. Daily usage (auto-signing is on; explicit flags also work):
 git commit -S -m "feat: ..."
 git tag -s v0.10.0 -m "PaperCraft v0.10.0"
 git push origin v0.10.0
+
+# 5. Verify locally:
+git log -1 --format='%G? %GS'
+git tag -v v0.10.0
 ```
+
+### Release Signature Checklist
+
+1. Confirm the public key is registered as a **Signing Key** on GitHub (not only as an authentication key).
+2. Create the release commit with signing enabled (`commit.gpgsign=true` or `git commit -S`) or through **Cut Verified Release**.
+3. Create the tag with signing enabled (`tag.gpgsign=true` or `git tag -s`). Never push an unsigned `v*` tag.
+4. Verify locally with `git verify-commit HEAD` and `git verify-tag vX.Y.Z`.
+5. Push the commit and tag, then verify on GitHub:
+   ```powershell
+   python -B .github/scripts/verify_release_signatures.py --tag vX.Y.Z --repo Alyx-Labs/papercraft --require-verified
+   ```
+6. If an existing release tag is unsigned but its commit must stay unchanged, re-sign only the tag object (`git tag -s -f vX.Y.Z -m "PaperCraft vX.Y.Z" <commit>` and force-push the tag). The commit badge remains absent until the commit itself is rewritten.
+7. Never delete or overwrite published release assets to fix a badge; cut a new patch release if the artifacts themselves need changes.
 
 ---
 

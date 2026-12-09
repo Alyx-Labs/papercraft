@@ -62,4 +62,9 @@ jobs:
       - name: Run release automation unit tests
         run: python3 -B -m unittest discover -s .github/scripts -p "test_*.py" -v
       - name: Validate Android release metadata
-        run: python3 -B .github/scripts/android_release.py validate-metadata
+        run: |
+          if [ -d fastlane/metadata/android/en-US/images ]; then
+            python3 -B .github/scripts/android_release.py validate-metadata
+          else
+            echo "Skipping Android store metadata validation (not present on this branch)."
+          fi
