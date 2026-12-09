@@ -1,0 +1,11 @@
+Features:
+- Print notebooks directly with page ranges, progress, and cancellation.
+- Optional per-device sync for theme and toolbar position.
+- Draw & Hold open polygons and 45° line snapping.
+
+Improvements:
+- New undo, redo, zoom, and shortcuts bottom HUD.
+- Page ranges and separate or combined multi-page exports.
+
+Bug Fixes:
+- Fixed stuck stylus hover and three-finger redo drift.
