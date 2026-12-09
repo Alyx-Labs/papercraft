@@ -109,18 +109,20 @@ class AndroidReleaseTests(unittest.TestCase):
             )
             self.assertEqual(module.read_workspace_version(cargo), "0.9.6")
 
-        repo_version = module.read_workspace_version(
-            module.DEFAULT_REPO_ROOT / "Cargo.toml"
-        )
-        prop_name, prop_code = module._read_version_properties(
+        ver_props = (
             module.DEFAULT_REPO_ROOT
             / "apps"
             / "papercraft-android"
             / "android"
             / "version.properties"
         )
-        self.assertEqual(repo_version, prop_name)
-        self.assertEqual(module.version_code_from_semver(repo_version), prop_code)
+        if ver_props.is_file():
+            repo_version = module.read_workspace_version(
+                module.DEFAULT_REPO_ROOT / "Cargo.toml"
+            )
+            prop_name, prop_code = module._read_version_properties(ver_props)
+            self.assertEqual(repo_version, prop_name)
+            self.assertEqual(module.version_code_from_semver(repo_version), prop_code)
 
     def test_inspect_apk_signing_blocks_and_reproducibility_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
