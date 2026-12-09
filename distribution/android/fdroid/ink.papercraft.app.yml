@@ -1,13 +1,14 @@
 # F-Droid Metadata Recipe Template for PaperCraft (`ink.papercraft.app`)
 #
 # Submission steps:
-# 1. Publish a signed GitHub Release tag (e.g. v0.9.6) with a deterministic Rust toolchain
+# 1. Publish a signed GitHub Release tag (e.g. v0.10.0) with a deterministic Rust toolchain
 #    (set repository variable ANDROID_RUST_TOOLCHAIN, e.g. 1.95.0, before tagging for reproducible builds).
 # 2. Extract your signing certificate SHA-256 fingerprint using:
-#      apksigner verify --print-certs papercraft-0.9.6-android-arm64-v8a.apk
+#      apksigner verify --print-certs papercraft-0.10.0-android-arm64-v8a.apk
 # 3. Fork https://gitlab.com/fdroid/fdroiddata and copy this file to:
 #      metadata/ink.papercraft.app.yml
-# 4. Replace every REPLACE_WITH_* placeholder below and verify locally with `fdroid build ink.papercraft.app`.
+# 4. Verify with `fdroid readmeta` and `fdroid lint ink.papercraft.app`, then run
+#    `fdroid build ink.papercraft.app` in the F-Droid build environment.
 # 5. Note for F-Droid reviewers regarding branding:
 #    Source code is MIT OR Apache-2.0. Brand assets under apps/papercraft/assets/branding/ are governed by
 #    LICENSE-brand.txt, which explicitly grants permission for unmodified official PaperCraft builds.
@@ -33,10 +34,15 @@ Repo: https://github.com/Alyx-Labs/papercraft.git
 Binaries: https://github.com/Alyx-Labs/papercraft/releases/download/v%v/papercraft-%v-android-arm64-v8a.apk
 AllowedAPKSigningKeys: 2c9efb07b26179fb14a6e94a25bac8238a05d2e5f49b5482f5e3ee239989bfdd
 
+MaintainerNotes: |
+  Source code is open-source under MIT OR Apache-2.0. Only visual brand assets and
+  PaperCraft/Alyx Labs marks are governed separately by LICENSE-brand.txt, which
+  explicitly permits unmodified official PaperCraft builds to retain the branding.
+
 Builds:
-  - versionName: 0.9.6
-    versionCode: 90699
-    commit: v0.9.6
+  - versionName: 0.10.0
+    versionCode: 100099
+    commit: 772e5db2f0adfa2af122518008d70a124ceb26ed
     subdir: apps/papercraft-android/android/app
     gradle:
       - yes
@@ -62,5 +68,5 @@ AutoUpdateMode: Version v%v
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
 UpdateCheckData: apps/papercraft-android/android/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
 
-CurrentVersion: 0.9.6
-CurrentVersionCode: 90699
+CurrentVersion: 0.10.0
+CurrentVersionCode: 100099
