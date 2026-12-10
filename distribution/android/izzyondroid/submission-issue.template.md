@@ -13,7 +13,7 @@ Submit a new issue at: https://codeberg.org/IzzyOnDroid/repodata/issues
 - **Release Commit:** `772e5db2f0adfa2af122518008d70a124ceb26ed`
 - **Source Repository:** https://github.com/Alyx-Labs/papercraft
 - **Contact:** contact@papercraft.ink
-- **Privacy Policy:** https://web.papercraft.ink/privacy/
+- **Privacy Policy:** https://www.papercraft.ink/privacy/
 - **Release Page:** https://github.com/Alyx-Labs/papercraft/releases/tag/v0.10.0
 - **ARM64 APK:** https://github.com/Alyx-Labs/papercraft/releases/download/v0.10.0/papercraft-0.10.0-android-arm64-v8a.apk
 - **Release Feed / Binary URL Pattern:** https://github.com/Alyx-Labs/papercraft/releases/download/v%v/papercraft-%v-android-arm64-v8a.apk

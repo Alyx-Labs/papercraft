@@ -4,7 +4,7 @@
 - **Publisher:** Alyx Labs
 - **Contact:** [contact@papercraft.ink](mailto:contact@papercraft.ink)
 - **Application ID:** `ink.papercraft.app`
-- **Hosted Policy URL:** https://web.papercraft.ink/privacy/
+- **Hosted Policy URL:** https://www.papercraft.ink/privacy/
 
 ---
 
