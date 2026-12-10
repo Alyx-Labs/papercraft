@@ -12,7 +12,6 @@ PaperCraft (`applicationId`: **`ink.papercraft.app`**, `minSdk`: `26`, `targetSd
 |---|---|---|---|
 | **GitHub Releases** | `papercraft-<ver>-android-arm64-v8a.apk` + `android-latest.json` | Developer Release Keystore (`.keystore` / `.jks`) | `.github/workflows/release.yml` on tag push (`v*`) |
 | **Obtainium** | GitHub Releases (`papercraft-<ver>-android-arm64-v8a.apk`) | Developer Release Keystore (verified on device) | [`obtainium/papercraft.obtainium.json`](obtainium/papercraft.obtainium.json) |
-| **IzzyOnDroid** | GitHub Releases APK + `fastlane/metadata/android/` | Developer Release Keystore (`AllowedAPKSigningKeys`) | [`izzyondroid/`](izzyondroid/submission-issue.template.md) (tracks GitHub Releases) |
 | **F-Droid** | Built from source at Git tag + `fastlane/metadata/android/` | Reproducible build matching Developer Keystore (or F-Droid key) | [`fdroid/ink.papercraft.app.yml`](fdroid/ink.papercraft.app.yml) |
 | **Google Play Store** *(future)* | Signed `.aab` + `mapping.txt` + native symbols + `whatsnew-<locale>` | Google Play Upload Key (Play App Signing enabled) | `.github/workflows/android-store-publish.yml` (`r0adkll/upload-google-play@v1`) |
 | **Samsung Galaxy Store** *(future)* | Signed `.apk` + Seller Portal listing | Developer Release Keystore | `.github/workflows/android-store-publish.yml` (`fastlane galaxy_upload`) |
@@ -27,14 +26,14 @@ PaperCraft (`applicationId`: **`ink.papercraft.app`**, `minSdk`: `26`, `targetSd
 
 ### Recommended Key Strategy
 1. **Direct / FOSS Keystore (`ANDROID_KEYSTORE_BASE64`)**:
-   Used for **GitHub Releases**, **Obtainium**, **IzzyOnDroid**, **F-Droid reproducible builds**, and **Samsung Galaxy Store**. Never lose this keystore and never rotate it casually—IzzyOnDroid, F-Droid, and Android itself pin its SHA-256 certificate fingerprint.
+   Used for **GitHub Releases**, **Obtainium**, **F-Droid reproducible builds**, and **Samsung Galaxy Store**. Never lose this keystore and never rotate it casually—F-Droid and Android itself pin its SHA-256 certificate fingerprint.
 2. **Google Play App Signing**:
    - **Option A (Upload Key — Recommended):** Enroll in Google Play App Signing and use a separate upload keystore in `ANDROID_PLAY_UPLOAD_KEYSTORE_BASE64` (falls back to `ANDROID_KEYSTORE_BASE64` if omitted). Google re-signs Play Store deliveries with its own Play App Signing key, so Play Store APKs and GitHub/F-Droid APKs will naturally have different signing certificates.
    - **Option B (Same Key everywhere):** Export and upload your existing key via Google Play PEPK tool during Play Console setup so direct GitHub/F-Droid and Play Store builds share one signature.
 
 > [!NOTE]
 > **Upgrade transition from `<= 0.9.6`:**
-> Releases `v0.9.6` and earlier were built before the persistent release keystore was configured and were signed with ephemeral debug certificates. Users updating from `<= 0.9.6` to the first release signed with the permanent release keystore (`v0.10.0+`) must export a `.pcraftpkg` backup and uninstall the old build once; all subsequent updates across GitHub Releases, Obtainium, IzzyOnDroid, and F-Droid reproducible builds will install cleanly in place without data loss.
+> Releases `v0.9.6` and earlier were built before the persistent release keystore was configured and were signed with ephemeral debug certificates. Users updating from `<= 0.9.6` to the first release signed with the permanent release keystore (`v0.10.0+`) must export a `.pcraftpkg` backup and uninstall the old build once; all subsequent updates across GitHub Releases, Obtainium, and F-Droid reproducible builds will install cleanly in place without data loss.
 
 ### Generate a Release Keystore (`keytool`)
 Run once in a secure local folder (never commit `.keystore` / `.jks` files to Git):
@@ -49,7 +48,7 @@ keytool -genkeypair -v \
 
 Back up the `.keystore` file, alias, store password, and key password into at least two offline password managers / hardware backups.
 
-### Extract SHA-256 Certificate Fingerprint (for F-Droid & IzzyOnDroid)
+### Extract SHA-256 Certificate Fingerprint (for F-Droid)
 ```bash
 # Preferred (from the signed APK itself):
 apksigner verify --print-certs papercraft-0.9.6-android-arm64-v8a.apk
@@ -78,7 +77,7 @@ Configure these in **GitHub Repository -> Settings -> Secrets and variables -> A
 ### Secrets (Required for Signed Releases)
 | Secret Name | Purpose | Required For |
 |---|---|---|
-| `ANDROID_KEYSTORE_BASE64` | Base64-encoded `.keystore` / `.jks` file | Signed APKs (GitHub Releases, Obtainium, IzzyOnDroid, F-Droid, Galaxy) |
+| `ANDROID_KEYSTORE_BASE64` | Base64-encoded `.keystore` / `.jks` file | Signed APKs (GitHub Releases, Obtainium, F-Droid, Galaxy) |
 | `ANDROID_KEYSTORE_PASSWORD` | Keystore password | Signed APKs |
 | `ANDROID_KEY_ALIAS` | Key alias inside the keystore (e.g. `papercraft`) | Signed APKs |
 | `ANDROID_KEY_PASSWORD` | Private key password | Signed APKs |
@@ -111,7 +110,7 @@ Configure these in **GitHub Repository -> Settings -> Secrets and variables -> A
    $$\text{versionCode} = \text{major} \times 1\,000\,000 + \text{minor} \times 10\,000 + \text{patch} \times 100 + \text{preOffset}$$
    where `alpha[.N]` -> `1..39`, `beta[.N]` -> `40..79`, `rc[.N]` -> `80..98`, stable -> `99` (so `0.9.6-rc.1` = `90681`, `0.9.6` = `90699`).
 2. **Keep public Git tags clean (`vX.Y.Z` without hyphens):**
-   Always tag public releases cleanly (`v0.9.6`, `v0.10.0`, `v1.0.0`) because F-Droid, IzzyOnDroid, Obtainium, Discord, and auto-updaters ignore hyphenated pre-release tags (`-alpha`, `-beta`, `-rc.1`). User-facing stage labels are derived automatically from the version number (`< 0.11.0` = Alpha, `0.11.x–0.99.x` = Beta, `>= 1.0.0` = Stable).
+   Always tag public releases cleanly (`v0.9.6`, `v0.10.0`, `v1.0.0`) because F-Droid, Obtainium, Discord, and auto-updaters ignore hyphenated pre-release tags (`-alpha`, `-beta`, `-rc.1`). User-facing stage labels are derived automatically from the version number (`< 0.11.0` = Alpha, `0.11.x–0.99.x` = Beta, `>= 1.0.0` = Stable).
 3. **Sync `version.properties` & changelog before tagging:**
    ```bash
    python .github/scripts/android_release.py sync-version
@@ -119,7 +118,7 @@ Configure these in **GitHub Repository -> Settings -> Secrets and variables -> A
    python .github/scripts/android_release.py validate-metadata
    ```
 4. **Never replace published APK assets on GitHub Releases:**
-   Obtainium, IzzyOnDroid, and F-Droid pin release hashes and signing keys. If a published tag needs a fix, always bump the version (`Cargo.toml` + `version.properties`) and cut a new tag.
+   Obtainium and F-Droid pin release hashes and signing keys. If a published tag needs a fix, always bump the version (`Cargo.toml` + `version.properties`) and cut a new tag.
 
 ---
 

@@ -466,7 +466,7 @@ def _validate_locale_dir(
                 )
             elif color_type != 6:
                 warnings.append(
-                    f"{loc}/images/icon.png uses PNG color_type={color_type} instead of 32-bit RGBA (color_type=6); F-Droid and IzzyOnDroid accept it, while Google Play requires 32-bit RGBA."
+                    f"{loc}/images/icon.png uses PNG color_type={color_type} instead of 32-bit RGBA (color_type=6); F-Droid accepts it, while Google Play requires 32-bit RGBA."
                 )
         except ValueError as exc:
             errors.append(str(exc))
