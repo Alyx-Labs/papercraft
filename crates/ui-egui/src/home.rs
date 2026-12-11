@@ -1802,20 +1802,6 @@ fn draw_notebooks_section_heading(ui: &mut egui::Ui, content_w: f32, t: &Tokens)
     }
 }
 
-fn paint_notebook_sync_status_dot(
-    ui: &egui::Ui,
-    showcase_rect: Rect,
-    status: EntitySyncStatus,
-    t: &Tokens,
-) {
-    if !ui.is_rect_visible(showcase_rect) || showcase_rect.width() < 24.0 {
-        return;
-    }
-    let (_, fg, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
-    let dot_center = pos2(showcase_rect.right() - 10.0, showcase_rect.top() + 10.0);
-    ui.painter().circle_filled(dot_center, 4.5, fg);
-}
-
 fn draw_notebook_sync_pill(ui: &mut egui::Ui, status: EntitySyncStatus, t: &Tokens) {
     let (label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
     let (badge_rect, resp) =
@@ -2482,7 +2468,8 @@ fn draw_notebook_card(
         return (Rect::NOTHING, Rect::NOTHING);
     };
     let status = app.session.notebook_sync_status(idx);
-    let (status_label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
+    let (status_label, status_fg, _, _) =
+        crate::account_modal::notebook_status_badge_style(status, t);
     let hover_id = ui.make_persistent_id(("papercraft_home_card_hover", idx));
     let open_id = ui.make_persistent_id(("papercraft_home_card_open", idx));
     let more_id = ui.make_persistent_id(("papercraft_home_card_more", idx));
@@ -2525,7 +2512,6 @@ fn draw_notebook_card(
                 t,
             },
         );
-        paint_notebook_sync_status_dot(&showcase_ui, showcase_rect, status, t);
         if doc.favorite && showcase_ui.is_rect_visible(showcase_rect) {
             let star_rect = Rect::from_center_size(
                 pos2(showcase_rect.left() + 12.0, showcase_rect.top() + 11.0),
@@ -2535,7 +2521,7 @@ fn draw_notebook_card(
         }
     }
 
-    // Paint elevated bottom info bar with title, page/template summary, and circular `...` menu.
+    // Paint elevated bottom info bar with inline sync dot, title, summary, and circular `...` menu.
     if ui.is_rect_visible(info_bar_rect) {
         let p = ui.painter();
         let bar_fill = if drag_vis.is_drag_source {
@@ -2572,15 +2558,21 @@ fn draw_notebook_card(
         info_ui.spacing_mut().item_spacing.y = 3.0;
 
         let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
-        info_ui.add(
-            egui::Label::new(
-                RichText::new(&doc.title)
-                    .size(14.0)
-                    .strong()
-                    .color(title_color),
-            )
-            .truncate(),
-        );
+        info_ui.horizontal(|row| {
+            row.spacing_mut().item_spacing.x = 6.0;
+            let (_, dot_rect) = row.allocate_space(Vec2::new(7.0, 16.0));
+            row.painter()
+                .circle_filled(dot_rect.center(), 3.5, status_fg);
+            row.add(
+                egui::Label::new(
+                    RichText::new(&doc.title)
+                        .size(14.0)
+                        .strong()
+                        .color(title_color),
+                )
+                .truncate(),
+            );
+        });
         let page_count = doc.page_count();
         let page_noun = if page_count == 1 { "page" } else { "pages" };
         let paper_kind = notebook_paper_kind_label(&doc);
@@ -2765,6 +2757,48 @@ fn draw_card_open_pill(ui: &mut egui::Ui, hover_t: f32, t: &Tokens) -> egui::Res
     ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+fn rounded_rect_outline_points(rect: Rect, radius: f32) -> Vec<egui::Pos2> {
+    let r = radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5)
+        .max(0.0);
+    let segments = 6usize;
+    let corners = [
+        (
+            pos2(rect.right() - r, rect.top() + r),
+            -0.5 * std::f32::consts::PI,
+            0.0,
+        ),
+        (
+            pos2(rect.right() - r, rect.bottom() - r),
+            0.0,
+            0.5 * std::f32::consts::PI,
+        ),
+        (
+            pos2(rect.left() + r, rect.bottom() - r),
+            0.5 * std::f32::consts::PI,
+            std::f32::consts::PI,
+        ),
+        (
+            pos2(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+            1.5 * std::f32::consts::PI,
+        ),
+    ];
+    let mut pts = Vec::with_capacity(corners.len() * (segments + 1) + 1);
+    for (center, start_a, end_a) in corners {
+        for i in 0..=segments {
+            let frac = i as f32 / segments as f32;
+            let angle = start_a + (end_a - start_a) * frac;
+            pts.push(pos2(center.x + angle.cos() * r, center.y + angle.sin() * r));
+        }
+    }
+    if let Some(&first) = pts.first() {
+        pts.push(first);
+    }
+    pts
+}
+
 fn draw_create_notebook_card(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -2774,9 +2808,14 @@ fn draw_create_notebook_card(
     let hover_id = ui.make_persistent_id("papercraft_home_create_card_hover");
     let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
 
-    let fill = crate::motion::lerp_color(t.toolbar_bg, t.accent_soft.gamma_multiply(0.55), hover_t);
-    let stroke = Stroke::new(
-        crate::motion::lerp_f32(1.2, 1.5, hover_t),
+    let base_fill = if t.is_dark {
+        crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.25)
+    } else {
+        crate::motion::lerp_color(t.panel_bg, t.toolbar_bg, 0.35)
+    };
+    let fill = crate::motion::lerp_color(base_fill, t.accent_soft.gamma_multiply(0.45), hover_t);
+    let dash_stroke = Stroke::new(
+        crate::motion::lerp_f32(1.15, 1.5, hover_t),
         crate::motion::lerp_color(t.border, t.accent, hover_t),
     );
 
@@ -2785,7 +2824,13 @@ fn draw_create_notebook_card(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(12), fill);
-        p.rect_stroke(rect, CornerRadius::same(12), stroke, StrokeKind::Inside);
+        let outline_pts = rounded_rect_outline_points(rect.shrink(0.75), 12.0);
+        p.add(egui::Shape::dashed_line(
+            &outline_pts,
+            dash_stroke,
+            6.0,
+            4.0,
+        ));
     }
 
     let inner_rect = rect.shrink(f32::from(CARD_MARGIN));

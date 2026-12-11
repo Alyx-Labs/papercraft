@@ -2482,6 +2482,7 @@ pub(crate) fn draw_subfolder_tiles(
                     let card_spec = FolderCardDrawSpec {
                         node,
                         previews: &previews,
+                        sync_status: app.session.folder_sync_status(&node.path),
                         tile_w: spec.tile_w,
                         can_add,
                         touch_ergonomics,
@@ -2511,6 +2512,7 @@ pub(crate) fn draw_subfolder_tiles(
 struct FolderCardDrawSpec<'a> {
     node: &'a FolderNode,
     previews: &'a [&'a Document],
+    sync_status: papercraft_sync::EntitySyncStatus,
     tile_w: f32,
     can_add: bool,
     touch_ergonomics: bool,
@@ -2596,6 +2598,7 @@ fn paint_folder_tile_footer(
     ui: &egui::Ui,
     footer_rect: Rect,
     node: &FolderNode,
+    sync_status: papercraft_sync::EntitySyncStatus,
     palette: &FolderTilePalette,
     t: &Tokens,
 ) {
@@ -2631,15 +2634,24 @@ fn paint_folder_tile_footer(
         palette.arrow_fg,
     );
 
-    // Left folder title + count summary
+    // Left inline sync status dot + folder title + count summary
     let text_left = footer_rect.left() + 14.0;
     let text_w = (arrow_rect.left() - 10.0 - text_left).max(32.0);
-    let title_galley = truncated_galley(ui, node.name(), 14.5, palette.title_color, text_w);
+    let dot_r = 3.5_f32;
+    let dot_slot = dot_r * 2.0 + 6.0;
+    let title_w = (text_w - dot_slot).max(20.0);
+    let (_, sync_fg, _, _) = crate::account_modal::notebook_status_badge_style(sync_status, t);
+    let title_galley = truncated_galley(ui, node.name(), 14.5, palette.title_color, title_w);
     let sub_galley = truncated_galley(ui, &node.summary(), 11.5, t.text_muted, text_w);
     let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
     let text_top = footer_rect.center().y - stack_h * 0.5;
+    p.circle_filled(
+        pos2(text_left + dot_r, text_top + title_galley.size().y * 0.5),
+        dot_r,
+        sync_fg,
+    );
     p.galley(
-        pos2(text_left, text_top),
+        pos2(text_left + dot_slot, text_top),
         title_galley.clone(),
         palette.title_color,
     );
@@ -2702,7 +2714,7 @@ fn draw_folder_tile(
 
         paint_folder_silhouette_fill(p, shape, palette.tab_fill, palette.body_fill);
         paint_folder_notebook_previews(p, body_rect, footer_rect, spec, t);
-        paint_folder_tile_footer(ui, footer_rect, node, &palette, t);
+        paint_folder_tile_footer(ui, footer_rect, node, spec.sync_status, &palette, t);
 
         let outline_pts = folder_silhouette_points(shape);
         let border_stroke = Stroke::new(
@@ -2734,11 +2746,16 @@ fn draw_folder_tile(
     egui::Popup::context_menu(&resp)
         .width(tile_menu_w)
         .show(|ui| folder_menu_contents(ui, node, spec.can_add, t, actions));
+    let (sync_label, _, _, _) =
+        crate::account_modal::notebook_status_badge_style(spec.sync_status, t);
     let more_clicked = more.as_ref().is_some_and(egui::Response::clicked);
     if !more_clicked
         && resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("Open {}", display_folder_path(&node.path)))
+            .on_hover_text(format!(
+                "Open {}\nSync status: {sync_label}",
+                display_folder_path(&node.path)
+            ))
             .clicked()
     {
         actions.push(LibraryAction::Navigate(LibraryScope::Folder(

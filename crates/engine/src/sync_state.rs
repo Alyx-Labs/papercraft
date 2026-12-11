@@ -1117,6 +1117,59 @@ impl Session {
         }
     }
 
+    /// Returns the aggregated sync status for folder `folder_path` and its contents.
+    pub fn folder_sync_status(&self, folder_path: &str) -> EntitySyncStatus {
+        if !self.is_viewing_cloud() {
+            return EntitySyncStatus::LocalOnly;
+        }
+        let target = folder_path.trim();
+        let within = |candidate: &str| {
+            candidate.eq_ignore_ascii_case(target)
+                || candidate
+                    .to_ascii_lowercase()
+                    .starts_with(&format!("{}/", target.to_ascii_lowercase()))
+        };
+
+        let mut saw_pending = false;
+        let mut saw_synced = false;
+        for meta in &self.sync.manifest.folders {
+            if meta.deleted_at_ms.is_some() || !within(&meta.path) {
+                continue;
+            }
+            if meta.status == EntitySyncStatus::SyncError {
+                return EntitySyncStatus::SyncError;
+            }
+            if meta.cloud_dirty
+                || meta.server_version == 0
+                || meta.status == EntitySyncStatus::PendingPush
+            {
+                saw_pending = true;
+            } else {
+                saw_synced = true;
+            }
+        }
+
+        for (idx, doc) in self.notebooks.iter().enumerate() {
+            if !within(&doc.folder_path) {
+                continue;
+            }
+            match self.notebook_sync_status(idx) {
+                EntitySyncStatus::SyncError => return EntitySyncStatus::SyncError,
+                EntitySyncStatus::PendingPush => saw_pending = true,
+                EntitySyncStatus::Synced => saw_synced = true,
+                EntitySyncStatus::LocalOnly => {}
+            }
+        }
+
+        if saw_pending {
+            EntitySyncStatus::PendingPush
+        } else if saw_synced {
+            EntitySyncStatus::Synced
+        } else {
+            EntitySyncStatus::PendingPush
+        }
+    }
+
     /// Counts pending real-time server writes for the active server session (`0` when offline/local).
     pub fn cloud_pending_changes_count(&self) -> usize {
         if !self.is_viewing_cloud() {
