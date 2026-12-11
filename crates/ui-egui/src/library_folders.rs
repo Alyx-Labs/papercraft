@@ -3,7 +3,7 @@
 //! folder action menus, notebook drag-and-drop, and the notebook folder picker.
 //!
 //! Interaction model:
-//! - Exactly one *place* is open at a time ([`LibraryScope`]): All Notebooks,
+//! - Exactly one *place* is open at a time ([`LibraryScope`]): Library,
 //!   Favorites, Unfiled, Trash, a folder, or a tag.
 //! - Opening a folder shows its subfolders as tiles plus the notebooks stored
 //!   directly inside it, like a file browser.
@@ -17,12 +17,13 @@ use egui::{
 };
 use papercraft_color::{Color, contrast_ratio, relative_luminance};
 use papercraft_doc::{
-    FOLDER_COLOR_PRESETS, MAX_FOLDER_DEPTH, MAX_FOLDER_PATH_CHARS, MAX_LIBRARY_FOLDERS,
+    Document, FOLDER_COLOR_PRESETS, MAX_FOLDER_DEPTH, MAX_FOLDER_PATH_CHARS, MAX_LIBRARY_FOLDERS,
     UserStudioConfig, sanitize_library_folders,
 };
 use serde_json::json;
 
 use crate::PaperCraftApp;
+use crate::customization_modals::{paint_hardcover_book_cover, paint_paper_preview_colors};
 use crate::icons::{Icon, compact_icon_button, paint_icon};
 use crate::modal::{self, ActiveModal};
 use crate::theme::{Tokens, to_color32};
@@ -36,7 +37,7 @@ pub(crate) const MAX_FOLDER_NAME_CHARS: usize = 48;
 
 const ROW_HEIGHT: f32 = 30.0;
 const INDENT: f32 = 14.0;
-const TILE_HEIGHT: f32 = 64.0;
+const FOLDER_CARD_HEIGHT: f32 = 188.0;
 const SIDEBAR_FOOTER_HEIGHT: f32 = 28.0;
 
 // ---------------------------------------------------------------------------
@@ -363,7 +364,7 @@ impl LibraryScope {
 
     pub(crate) fn title(&self) -> String {
         match self {
-            Self::All => "All Notebooks".to_string(),
+            Self::All => "Library".to_string(),
             Self::Favorites => "Favorites".to_string(),
             Self::Unfiled => "Unfiled".to_string(),
             Self::Trash => "Trash".to_string(),
@@ -386,7 +387,7 @@ impl LibraryScope {
     pub(crate) fn description(&self) -> &'static str {
         match self {
             Self::All => {
-                "Every notebook in your library. Drag a notebook onto a folder in the sidebar to file it."
+                "Select a notebook to open, or drag it onto a folder in the sidebar to file it."
             }
             Self::Favorites => {
                 "Notebooks you starred. Click the star on any notebook to pin it here."
@@ -1758,9 +1759,9 @@ fn draw_library_views(
         (
             LibraryScope::All,
             Icon::Library,
-            "All Notebooks",
+            "Library",
             snap.all,
-            "Every notebook, from every folder",
+            "Browse your folders and root notebooks",
             DropKind::None,
         ),
         (
@@ -2079,31 +2080,53 @@ pub(crate) fn draw_browse_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
 // Breadcrumb & subfolder tiles
 // ---------------------------------------------------------------------------
 
-/// Clickable `Library > School > Math` trail above an open folder's title.
-pub(crate) fn draw_breadcrumb(
+const BREADCRUMB_ROW_HEIGHT: f32 = 18.0;
+
+/// Standardized fixed-height navigation trail rendered above every Library scope header
+/// so switching between Library, folders, and special views never shifts vertical layout.
+pub(crate) fn draw_scope_breadcrumb(
     ui: &mut egui::Ui,
-    path: &str,
+    scope: &LibraryScope,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) {
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
+        ui.set_min_height(BREADCRUMB_ROW_HEIGHT);
         ui.spacing_mut().item_spacing.x = 2.0;
-        if crumb(ui, "Library", "root", t).clicked() {
-            actions.push(LibraryAction::Navigate(LibraryScope::All));
-        }
-        let mut prefix = String::new();
-        let segments: Vec<&str> = path.split('/').collect();
-        let last = segments.len().saturating_sub(1);
-        for (i, segment) in segments.iter().enumerate() {
-            let (sep_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-            paint_icon(ui.painter(), sep_rect, Icon::NextPage, t.text_muted);
-            prefix = join_folder(&prefix, segment);
-            if i == last {
-                ui.label(RichText::new(*segment).size(11.5).color(t.text));
-            } else if crumb(ui, segment, &prefix, t).clicked() {
-                actions.push(LibraryAction::Navigate(LibraryScope::Folder(
-                    prefix.clone(),
-                )));
+        match scope {
+            LibraryScope::All => {
+                ui.label(RichText::new("Library").size(11.5).color(t.text_muted));
+            }
+            LibraryScope::Folder(path) => {
+                if crumb(ui, "Library", "root", t).clicked() {
+                    actions.push(LibraryAction::Navigate(LibraryScope::All));
+                }
+                let mut prefix = String::new();
+                let segments: Vec<&str> = path.split('/').collect();
+                let last = segments.len().saturating_sub(1);
+                for (i, segment) in segments.iter().enumerate() {
+                    let (sep_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                    paint_icon(ui.painter(), sep_rect, Icon::NextPage, t.text_muted);
+                    prefix = join_folder(&prefix, segment);
+                    if i == last {
+                        ui.label(RichText::new(*segment).size(11.5).color(t.text));
+                    } else if crumb(ui, segment, &prefix, t).clicked() {
+                        actions.push(LibraryAction::Navigate(LibraryScope::Folder(
+                            prefix.clone(),
+                        )));
+                    }
+                }
+            }
+            LibraryScope::Favorites
+            | LibraryScope::Unfiled
+            | LibraryScope::Trash
+            | LibraryScope::Tag(_) => {
+                if crumb(ui, "Library", "root", t).clicked() {
+                    actions.push(LibraryAction::Navigate(LibraryScope::All));
+                }
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                paint_icon(ui.painter(), sep_rect, Icon::NextPage, t.text_muted);
+                ui.label(RichText::new(scope.title()).size(11.5).color(t.text));
             }
         }
     });
@@ -2133,38 +2156,351 @@ fn crumb(ui: &mut egui::Ui, text: &str, id_key: &str, t: &Tokens) -> egui::Respo
     resp
 }
 
-/// Lays out an open folder's subfolders as tiles in the notebook grid columns.
+/// Layout specification for the folder cards grid in the Home library.
+pub(crate) struct FolderGridSpec<'a> {
+    pub(crate) nodes: &'a [FolderNode],
+    pub(crate) parent_path: &'a str,
+    pub(crate) show_new_folder_card: bool,
+    pub(crate) cols: usize,
+    pub(crate) tile_w: f32,
+    pub(crate) gap: f32,
+}
+
+#[derive(Clone, Copy)]
+enum FolderGridSlot<'a> {
+    Folder(&'a FolderNode),
+    NewFolder,
+}
+
+fn push_arc_points(
+    out: &mut Vec<egui::Pos2>,
+    center: egui::Pos2,
+    radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+    segments: usize,
+) {
+    let steps = segments.max(1);
+    for i in 0..=steps {
+        let frac = i as f32 / steps as f32;
+        let angle = start_angle + (end_angle - start_angle) * frac;
+        out.push(pos2(
+            center.x + radius * angle.cos(),
+            center.y + radius * angle.sin(),
+        ));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FolderSilhouetteShape {
+    rect: Rect,
+    tab_w: f32,
+    tab_h: f32,
+    r_tab: f32,
+    r_body: f32,
+}
+
+impl FolderSilhouetteShape {
+    fn for_card(rect: Rect) -> Self {
+        Self {
+            rect,
+            tab_w: (rect.width() * 0.38).clamp(72.0, 118.0),
+            tab_h: 15.0,
+            r_tab: 8.0,
+            r_body: 14.0,
+        }
+    }
+
+    fn body_rect(self) -> Rect {
+        Rect::from_min_max(
+            pos2(self.rect.left(), self.rect.top() + self.tab_h),
+            self.rect.max,
+        )
+    }
+}
+
+/// Computes the clockwise perimeter of a file-folder silhouette (top-left tab + rounded body).
+fn folder_silhouette_points(shape: FolderSilhouetteShape) -> Vec<egui::Pos2> {
+    let rect = shape.rect;
+    let left = rect.left();
+    let right = rect.right();
+    let top = rect.top();
+    let bottom = rect.bottom();
+    let body_top = top + shape.tab_h;
+    let max_tab_right = (right - shape.r_body - 12.0).max(left + 24.0);
+    let tab_right = (left + shape.tab_w).min(max_tab_right);
+    let r_tab = shape
+        .r_tab
+        .min(shape.tab_h * 0.6)
+        .min((tab_right - left) * 0.25)
+        .max(2.0);
+    let r_body = shape
+        .r_body
+        .min((right - left) * 0.2)
+        .min((bottom - body_top) * 0.2)
+        .max(4.0);
+    let r_join = (shape.tab_h - r_tab).clamp(2.0, 4.5);
+
+    let mut pts = Vec::with_capacity(32);
+    // Top-left corner of folder tab
+    push_arc_points(
+        &mut pts,
+        pos2(left + r_tab, top + r_tab),
+        r_tab,
+        std::f32::consts::PI,
+        1.5 * std::f32::consts::PI,
+        5,
+    );
+    // Top-right corner of folder tab
+    push_arc_points(
+        &mut pts,
+        pos2(tab_right - r_tab, top + r_tab),
+        r_tab,
+        1.5 * std::f32::consts::PI,
+        std::f32::consts::TAU,
+        5,
+    );
+    // Smooth concave join from tab right edge onto body top edge
+    push_arc_points(
+        &mut pts,
+        pos2(tab_right + r_join, body_top - r_join),
+        r_join,
+        std::f32::consts::PI,
+        0.5 * std::f32::consts::PI,
+        4,
+    );
+    // Top-right corner of folder body
+    push_arc_points(
+        &mut pts,
+        pos2(right - r_body, body_top + r_body),
+        r_body,
+        1.5 * std::f32::consts::PI,
+        std::f32::consts::TAU,
+        6,
+    );
+    // Bottom-right corner of folder body
+    push_arc_points(
+        &mut pts,
+        pos2(right - r_body, bottom - r_body),
+        r_body,
+        0.0,
+        0.5 * std::f32::consts::PI,
+        6,
+    );
+    // Bottom-left corner of folder body
+    push_arc_points(
+        &mut pts,
+        pos2(left + r_body, bottom - r_body),
+        r_body,
+        0.5 * std::f32::consts::PI,
+        std::f32::consts::PI,
+        6,
+    );
+    pts
+}
+
+fn paint_folder_silhouette_fill(
+    p: &egui::Painter,
+    shape: FolderSilhouetteShape,
+    tab_fill: Color32,
+    body_fill: Color32,
+) {
+    let rect = shape.rect;
+    let body_top = rect.top() + shape.tab_h;
+    let max_tab_right = (rect.right() - shape.r_body - 12.0).max(rect.left() + 24.0);
+    let tab_right = (rect.left() + shape.tab_w).min(max_tab_right);
+    let r_tab_u8 = shape
+        .r_tab
+        .min(shape.tab_h * 0.6)
+        .min((tab_right - rect.left()) * 0.25)
+        .round()
+        .clamp(2.0, 255.0) as u8;
+    let r_body_u8 = shape.r_body.round().clamp(4.0, 255.0) as u8;
+
+    let tab_rect = Rect::from_min_max(rect.min, pos2(tab_right, body_top + 4.0));
+    p.rect_filled(
+        tab_rect,
+        CornerRadius {
+            nw: r_tab_u8,
+            ne: r_tab_u8,
+            sw: 0,
+            se: 0,
+        },
+        tab_fill,
+    );
+
+    let body_rect = shape.body_rect();
+    p.rect_filled(
+        body_rect,
+        CornerRadius {
+            nw: 0,
+            ne: r_body_u8,
+            sw: r_body_u8,
+            se: r_body_u8,
+        },
+        body_fill,
+    );
+}
+
+fn folder_preview_notebooks<'a>(
+    notebooks: &'a [std::sync::Arc<Document>],
+    folder_path: &str,
+) -> Vec<&'a Document> {
+    notebooks
+        .iter()
+        .filter(|doc| path_within(&doc.folder_path, folder_path))
+        .take(3)
+        .map(std::sync::Arc::as_ref)
+        .collect()
+}
+
+fn paint_folder_notebook_previews(
+    p: &egui::Painter,
+    body_rect: Rect,
+    footer_rect: Rect,
+    spec: &FolderCardDrawSpec<'_>,
+    t: &Tokens,
+) {
+    let preview_top = body_rect.top() + 14.0;
+    let preview_bottom = (footer_rect.top() + 14.0).min(body_rect.bottom() - 8.0);
+    let preview_h = (preview_bottom - preview_top).max(48.0);
+    let clip_rect = Rect::from_min_max(
+        pos2(body_rect.left() + 6.0, body_rect.top() + 2.0),
+        pos2(body_rect.right() - 6.0, footer_rect.top() + 10.0),
+    );
+    let clipped = p.with_clip_rect(clip_rect);
+
+    if spec.previews.is_empty() {
+        let icon_center = pos2(
+            body_rect.center().x,
+            (body_rect.top() + footer_rect.top()) * 0.5,
+        );
+        let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(30.0));
+        paint_icon(
+            &clipped,
+            icon_rect,
+            Icon::FolderOpen,
+            t.text_muted.gamma_multiply(0.45),
+        );
+        return;
+    }
+
+    let book_h = preview_h.clamp(78.0, 108.0).round();
+    let book_w = (book_h * 0.68)
+        .min((body_rect.width() - 36.0) * 0.34)
+        .max(40.0)
+        .round();
+    let count = spec.previews.len();
+    let step_x = (book_w * 0.84).round();
+    let sheet_peek = (book_w * 0.24).round();
+    let group_w = book_w + (count.saturating_sub(1) as f32) * step_x + sheet_peek;
+    let start_x = body_rect.center().x - group_w * 0.5;
+    let base_y = preview_top + 4.0;
+
+    // Subtle paper sheet peeking out on the right behind the last notebook
+    if let Some(last_doc) = spec.previews.last() {
+        let last_left = start_x + (count.saturating_sub(1) as f32) * step_x;
+        let sheet_rect = Rect::from_min_size(
+            pos2(last_left + book_w * 0.38, base_y + 2.0),
+            Vec2::new(book_w * 0.86, book_h * 0.96),
+        );
+        let eff_tpl = last_doc
+            .with_resolved_page(0, |pg| {
+                if pg.pdf_backdrop.is_some() || pg.custom_image_backdrop.is_some() {
+                    papercraft_doc::PaperTemplate::Blank
+                } else {
+                    pg.paper_template
+                }
+            })
+            .unwrap_or(last_doc.paper_template);
+        let paper_colors = last_doc
+            .paper_color
+            .resolved_colors(spec.theme, spec.auto_contrast);
+        paint_paper_preview_colors(&clipped, sheet_rect, eff_tpl, paper_colors, t.border);
+    }
+
+    // Paint up to 3 PaperCraft hardcover book covers with 2-line title labels
+    for (idx, doc) in spec.previews.iter().enumerate() {
+        let x = start_x + idx as f32 * step_x;
+        let y_nudge = match (count, idx) {
+            (3, 1) => -4.0,
+            (3, 0) | (3, 2) => 2.0,
+            (2, 1) => -2.0,
+            _ => 0.0,
+        };
+        let cover_rect = Rect::from_min_size(pos2(x, base_y + y_nudge), Vec2::new(book_w, book_h));
+        paint_hardcover_book_cover(&clipped, cover_rect, doc.cover, Some(&doc.title), t.border);
+    }
+}
+
+/// Lays out folder cards (plus an optional dashed New Folder card) in the library grid.
 pub(crate) fn draw_subfolder_tiles(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
-    nodes: &[FolderNode],
-    cols: usize,
-    tile_w: f32,
-    gap: f32,
+    spec: &FolderGridSpec<'_>,
     t: &Tokens,
 ) -> Vec<Rect> {
-    let can_add = known_library_folders(app).len() < MAX_LIBRARY_FOLDERS;
+    let can_add = known_library_folders(app).len() < MAX_LIBRARY_FOLDERS
+        && folder_depth(spec.parent_path) < MAX_FOLDER_DEPTH;
     let touch_ergonomics = app.view.touch_ergonomics_active;
+    let theme = app.session.prefs.theme;
+    let auto_contrast = app.session.prefs.auto_contrast_with_theme;
+    let notebooks_snapshot = app.session.notebooks.clone();
+
+    let mut slots: Vec<FolderGridSlot<'_>> =
+        spec.nodes.iter().map(FolderGridSlot::Folder).collect();
+    if spec.show_new_folder_card && can_add {
+        slots.push(FolderGridSlot::NewFolder);
+    }
+
     let mut actions = Vec::new();
     let mut rects = Vec::new();
-    for (row_idx, row) in nodes.chunks(cols.max(1)).enumerate() {
+    let cols = spec.cols.max(1);
+    let grid_w = cols as f32 * spec.tile_w + cols.saturating_sub(1) as f32 * spec.gap;
+
+    for (row_idx, row) in slots.chunks(cols).enumerate() {
         if row_idx > 0 {
-            ui.add_space(gap * 0.75);
+            ui.add_space(spec.gap);
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for node in row {
-                rects.push(draw_folder_tile(
-                    ui,
-                    node,
-                    tile_w,
-                    can_add,
-                    touch_ergonomics,
-                    t,
-                    &mut actions,
-                ));
+        let (row_rect, _) =
+            ui.allocate_exact_size(Vec2::new(grid_w, FOLDER_CARD_HEIGHT), Sense::hover());
+        for (col_idx, &slot) in row.iter().enumerate() {
+            let cell_min = pos2(
+                row_rect.left() + col_idx as f32 * (spec.tile_w + spec.gap),
+                row_rect.top(),
+            );
+            let cell_rect =
+                Rect::from_min_size(cell_min, Vec2::new(spec.tile_w, FOLDER_CARD_HEIGHT));
+            let mut cell_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(cell_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            match slot {
+                FolderGridSlot::Folder(node) => {
+                    let previews = folder_preview_notebooks(&notebooks_snapshot, &node.path);
+                    let card_spec = FolderCardDrawSpec {
+                        node,
+                        previews: &previews,
+                        tile_w: spec.tile_w,
+                        can_add,
+                        touch_ergonomics,
+                        theme,
+                        auto_contrast,
+                    };
+                    rects.push(draw_folder_tile(&mut cell_ui, &card_spec, t, &mut actions));
+                }
+                FolderGridSlot::NewFolder => {
+                    draw_new_folder_card(
+                        &mut cell_ui,
+                        spec.tile_w,
+                        spec.parent_path,
+                        t,
+                        &mut actions,
+                    );
+                }
             }
-        });
+        }
     }
     for action in actions {
         apply_library_action(app, action);
@@ -2172,16 +2508,78 @@ pub(crate) fn draw_subfolder_tiles(
     rects
 }
 
-fn draw_folder_tile(
-    ui: &mut egui::Ui,
-    node: &FolderNode,
+struct FolderCardDrawSpec<'a> {
+    node: &'a FolderNode,
+    previews: &'a [&'a Document],
     tile_w: f32,
     can_add: bool,
     touch_ergonomics: bool,
+    theme: papercraft_doc::UiTheme,
+    auto_contrast: bool,
+}
+
+fn paint_folder_tile_footer(
+    ui: &egui::Ui,
+    footer_rect: Rect,
+    node: &FolderNode,
+    active_t: f32,
+    vis: &FolderVisualColors,
+    t: &Tokens,
+) {
+    let p = ui.painter();
+    let footer_fill = if t.is_dark {
+        crate::motion::lerp_color(t.toolbar_bg, t.field_bg, 0.55)
+    } else {
+        t.field_bg
+    };
+    let footer_radius = CornerRadius::same(13);
+    p.rect_filled(footer_rect, footer_radius, footer_fill);
+    p.rect_stroke(
+        footer_rect,
+        footer_radius,
+        Stroke::new(1.0, t.border.gamma_multiply(0.85)),
+        StrokeKind::Inside,
+    );
+
+    // Right circular open-arrow button (uses active theme accent colors at rest and shifts on hover)
+    let arrow_d = 32.0_f32;
+    let arrow_rect = Rect::from_center_size(
+        pos2(
+            footer_rect.right() - 14.0 - arrow_d * 0.5,
+            footer_rect.center().y,
+        ),
+        Vec2::splat(arrow_d),
+    );
+    let arrow_bg = crate::motion::lerp_color(t.accent_soft, vis.icon, active_t);
+    let arrow_fg = crate::motion::lerp_color(t.accent, t.on_accent, active_t);
+    p.circle_filled(arrow_rect.center(), arrow_d * 0.5, arrow_bg);
+    paint_icon(p, arrow_rect.shrink(8.5), Icon::ArrowShape, arrow_fg);
+
+    // Left folder title + count summary
+    let text_left = footer_rect.left() + 14.0;
+    let text_w = (arrow_rect.left() - 10.0 - text_left).max(32.0);
+    let title_color = crate::motion::lerp_color(t.text, vis.selected_text, active_t * 0.65);
+    let title_galley = truncated_galley(ui, node.name(), 14.5, title_color, text_w);
+    let sub_galley = truncated_galley(ui, &node.summary(), 11.5, t.text_muted, text_w);
+    let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
+    let text_top = footer_rect.center().y - stack_h * 0.5;
+    p.galley(pos2(text_left, text_top), title_galley.clone(), title_color);
+    p.galley(
+        pos2(text_left, text_top + title_galley.size().y + 3.0),
+        sub_galley,
+        t.text_muted,
+    );
+}
+
+fn draw_folder_tile(
+    ui: &mut egui::Ui,
+    spec: &FolderCardDrawSpec<'_>,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) -> Rect {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, TILE_HEIGHT), Sense::click());
+    let node = spec.node;
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(spec.tile_w, FOLDER_CARD_HEIGHT), Sense::click());
     let id = ui
         .scope_id()
         .with(("folder_tile", node.path.to_lowercase()));
@@ -2193,13 +2591,22 @@ fn draw_folder_tile(
         });
     }
     let hovered = resp.contains_pointer();
+
+    let shape = FolderSilhouetteShape::for_card(rect);
+    let body_rect = shape.body_rect();
+    let footer_h = 64.0_f32;
+    let footer_rect = Rect::from_min_max(
+        pos2(body_rect.left() + 1.0, body_rect.bottom() - footer_h),
+        pos2(body_rect.right() - 1.0, body_rect.bottom() - 1.0),
+    );
+
     let more_rect = Rect::from_center_size(
-        pos2(rect.right() - 22.0, rect.center().y),
-        Vec2::splat(26.0),
+        pos2(body_rect.right() - 18.0, body_rect.top() + 18.0),
+        Vec2::splat(24.0),
     );
     let more_id = id.with("more");
     let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
-    let show_more = hovered || menu_open || touch_ergonomics;
+    let show_more = hovered || menu_open || spec.touch_ergonomics;
     let more = show_more.then(|| {
         ui.interact(more_rect, more_id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2212,32 +2619,35 @@ fn draw_folder_tile(
         let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("dnd"), drag_over);
         let active_t = hover_t.max(drag_t);
         let vis = folder_visual_colors(node.color, t);
-        let fill = crate::motion::lerp_color(t.field_bg, vis.soft_fill, drag_t);
-        let stroke = Stroke::new(
+
+        let base_body = if t.is_dark {
+            crate::motion::lerp_color(t.field_bg, t.toolbar_bg, 0.35)
+        } else {
+            t.toolbar_bg
+        };
+        let tinted_body = if node.color.is_some() {
+            crate::motion::lerp_color(
+                base_body,
+                vis.soft_fill,
+                if t.is_dark { 0.25 } else { 0.30 },
+            )
+        } else {
+            base_body
+        };
+        let body_fill = crate::motion::lerp_color(tinted_body, vis.soft_fill, drag_t * 0.65);
+        let tab_fill = crate::motion::lerp_color(body_fill, t.panel_bg, 0.25);
+
+        paint_folder_silhouette_fill(p, shape, tab_fill, body_fill);
+        paint_folder_notebook_previews(p, body_rect, footer_rect, spec, t);
+        paint_folder_tile_footer(ui, footer_rect, node, active_t, &vis, t);
+
+        let outline_pts = folder_silhouette_points(shape);
+        let border_stroke = Stroke::new(
             crate::motion::lerp_f32(1.0, 1.5, active_t),
             crate::motion::lerp_color(t.border, vis.icon, active_t),
         );
-        let title_color = crate::motion::lerp_color(t.text, vis.selected_text, active_t);
-        p.rect_filled(rect, CornerRadius::same(12), fill);
-        p.rect_stroke(rect, CornerRadius::same(12), stroke, StrokeKind::Inside);
-        let badge = Rect::from_min_size(
-            pos2(rect.left() + 12.0, rect.center().y - 19.0),
-            Vec2::splat(38.0),
-        );
-        p.rect_filled(badge, CornerRadius::same(9), vis.soft_fill);
-        paint_icon(p, badge.shrink(9.5), Icon::Folder, vis.icon);
-        let text_left = badge.right() + 12.0;
-        let text_w = more_rect.left() - 6.0 - text_left;
-        let title = truncated_galley(ui, node.name(), 13.5, title_color, text_w);
-        let sub = truncated_galley(ui, &node.summary(), 11.0, t.text_muted, text_w);
-        let block_h = title.size().y + 2.0 + sub.size().y;
-        let top = rect.center().y - block_h * 0.5;
-        p.galley(pos2(text_left, top), title.clone(), title_color);
-        p.galley(
-            pos2(text_left, top + title.size().y + 2.0),
-            sub,
-            t.text_muted,
-        );
+        p.add(egui::Shape::closed_line(outline_pts, border_stroke));
+
         let more_hovered = more.as_ref().is_some_and(egui::Response::hovered) || menu_open;
         let _ = paint_more_slot(
             ui,
@@ -2256,11 +2666,11 @@ fn draw_folder_tile(
     if let Some(more_resp) = &more {
         egui::Popup::menu(more_resp)
             .width(tile_menu_w)
-            .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
+            .show(|ui| folder_menu_contents(ui, node, spec.can_add, t, actions));
     }
     egui::Popup::context_menu(&resp)
         .width(tile_menu_w)
-        .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
+        .show(|ui| folder_menu_contents(ui, node, spec.can_add, t, actions));
     let more_clicked = more.as_ref().is_some_and(egui::Response::clicked);
     if !more_clicked
         && resp
@@ -2273,6 +2683,100 @@ fn draw_folder_tile(
         )));
     }
     rect
+}
+
+fn draw_new_folder_card(
+    ui: &mut egui::Ui,
+    tile_w: f32,
+    parent_path: &str,
+    t: &Tokens,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(tile_w, FOLDER_CARD_HEIGHT), Sense::click());
+    let id = ui
+        .scope_id()
+        .with(("new_folder_card", parent_path.to_lowercase()));
+    let drag_over = resp.dnd_hover_payload::<NotebookDragPayload>().is_some();
+    if let Some(payload) = resp.dnd_release_payload::<NotebookDragPayload>() {
+        actions.push(LibraryAction::NewFolder {
+            parent: parent_path.to_string(),
+            move_notebook: Some(payload.index),
+        });
+    }
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hover_t = crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered());
+        let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("dnd"), drag_over);
+        let active_t = hover_t.max(drag_t);
+
+        let shape = FolderSilhouetteShape::for_card(rect);
+        let body_rect = shape.body_rect();
+
+        let base_fill = if t.is_dark {
+            crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.25)
+        } else {
+            crate::motion::lerp_color(t.panel_bg, t.toolbar_bg, 0.35)
+        };
+        let fill =
+            crate::motion::lerp_color(base_fill, t.accent_soft.gamma_multiply(0.45), active_t);
+        paint_folder_silhouette_fill(p, shape, fill, fill);
+
+        let mut outline_pts = folder_silhouette_points(shape);
+        if let Some(&first) = outline_pts.first() {
+            outline_pts.push(first);
+        }
+        let dash_stroke = Stroke::new(
+            crate::motion::lerp_f32(1.15, 1.5, active_t),
+            crate::motion::lerp_color(t.border, t.accent, active_t),
+        );
+        p.add(egui::Shape::dashed_line(
+            &outline_pts,
+            dash_stroke,
+            5.5,
+            4.0,
+        ));
+
+        // Centered circular FolderPlus icon + "New Folder" label
+        let badge_d = 38.0_f32;
+        let label_color = crate::motion::lerp_color(t.text, t.accent, active_t);
+        let label_galley = p.layout_no_wrap(
+            "New Folder".to_string(),
+            FontId::proportional(13.5),
+            label_color,
+        );
+        let stack_h = badge_d + 10.0 + label_galley.size().y;
+        let stack_top = body_rect.center().y - stack_h * 0.5;
+        let badge_center = pos2(body_rect.center().x, stack_top + badge_d * 0.5);
+        let badge_fill = crate::motion::lerp_color(
+            if t.is_dark { t.field_bg } else { t.toolbar_bg },
+            t.accent_soft,
+            active_t,
+        );
+        p.circle_filled(badge_center, badge_d * 0.5, badge_fill);
+        let icon_rect = Rect::from_center_size(badge_center, Vec2::splat(18.0));
+        paint_icon(p, icon_rect, Icon::FolderPlus, t.accent);
+        p.galley(
+            pos2(
+                body_rect.center().x - label_galley.size().x * 0.5,
+                stack_top + badge_d + 10.0,
+            ),
+            label_galley,
+            label_color,
+        );
+    }
+
+    if resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Create a new folder. Drop a notebook here to file it in a new folder.")
+        .clicked()
+    {
+        actions.push(LibraryAction::NewFolder {
+            parent: parent_path.to_string(),
+            move_notebook: None,
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------

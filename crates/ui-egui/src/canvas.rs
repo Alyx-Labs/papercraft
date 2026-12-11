@@ -13453,6 +13453,7 @@ mod tests {
     fn stylus_touch_with_pressure_draws_even_when_palm_holds_pointer_and_cancels() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = true;
         let palm_id = egui::TouchId(1);
         let pen_id = egui::TouchId(2);
         let dev = egui::TouchDeviceId(1);

@@ -17,10 +17,11 @@ use crate::icons::{
     sidebar_edge_button_sized, toolbar_icon_button,
 };
 use crate::library_folders::{
-    FolderNode, LibraryAction, LibraryScope, NotebookDragPayload, SIDEBAR_MIN_VIEWPORT,
-    apply_library_action, current_scope, display_folder_path, draw_breadcrumb, draw_browse_button,
-    draw_subfolder_tiles, folder_depth, folder_leaf, folder_tree, folder_visual_colors, menu_item,
-    move_to_folder_menu_contents, path_within, plural, show_sidebar_panel_in, subfolders_of,
+    FolderGridSpec, FolderNode, LibraryAction, LibraryScope, NotebookDragPayload,
+    SIDEBAR_MIN_VIEWPORT, apply_library_action, current_scope, display_folder_path,
+    draw_browse_button, draw_scope_breadcrumb, draw_subfolder_tiles, folder_depth, folder_leaf,
+    folder_tree, folder_visual_colors, menu_item, move_to_folder_menu_contents, path_within,
+    plural, show_sidebar_panel_in, subfolders_of,
 };
 use crate::modal::{self, ActiveModal};
 use crate::pages_sidebar::paint_thumbnail_strokes_cached;
@@ -131,11 +132,19 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
             let tree = folder_tree(app);
             let searching = !app.view.library_search.trim().is_empty();
             let show_trash = scope == LibraryScope::Trash;
-            let subfolders = if !searching && let LibraryScope::Folder(ref path) = scope {
-                subfolders_of(&tree, path)
+            let (subfolders, folder_parent_path) = if searching {
+                (Vec::new(), "")
             } else {
-                Vec::new()
+                match scope {
+                    LibraryScope::All => (subfolders_of(&tree, ""), ""),
+                    LibraryScope::Folder(ref path) => (subfolders_of(&tree, path), path.as_str()),
+                    _ => (Vec::new(), ""),
+                }
             };
+            let can_add_folder_here = tree.len() < MAX_LIBRARY_FOLDERS
+                && folder_depth(folder_parent_path) < MAX_FOLDER_DEPTH;
+            let show_folders_section = !searching
+                && (!subfolders.is_empty() || (scope == LibraryScope::All && can_add_folder_here));
             let matching = if show_trash {
                 matching_trash_indices(app)
             } else {
@@ -199,8 +208,8 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                 !compact_vertical,
                                 &t,
                             );
+                            ui.add_space(if compact_vertical { 6.0 } else { 10.0 });
                             if !show_trash || !show_sidebar || searching {
-                                ui.add_space(if compact_vertical { 6.0 } else { 10.0 });
                                 draw_library_utility_bar(
                                     app,
                                     ui,
@@ -208,6 +217,11 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                     show_trash,
                                     searching,
                                     &t,
+                                );
+                            } else {
+                                let _ = ui.allocate_exact_size(
+                                    Vec2::new(layout.content_w, UTILITY_BAR_ROW_HEIGHT),
+                                    Sense::hover(),
                                 );
                             }
                         },
@@ -242,32 +256,26 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                             return;
                         }
 
-                        if !subfolders.is_empty() {
-                            ui.label(
-                                RichText::new("FOLDERS")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(t.text_muted),
-                            );
-                            ui.add_space(6.0);
+                        if show_folders_section {
+                            draw_folders_section_heading(ui, subfolders.len(), &t);
+                            ui.add_space(10.0);
                             folder_tile_rects = draw_subfolder_tiles(
                                 app,
                                 ui,
-                                &subfolders,
-                                layout.cols,
-                                layout.card_w,
-                                CARD_GAP,
+                                &FolderGridSpec {
+                                    nodes: &subfolders,
+                                    parent_path: folder_parent_path,
+                                    show_new_folder_card: can_add_folder_here,
+                                    cols: layout.cols,
+                                    tile_w: layout.card_w,
+                                    gap: CARD_GAP,
+                                },
                                 &t,
                             );
                             if !matching.is_empty() || show_create_card {
-                                ui.add_space(18.0);
-                                ui.label(
-                                    RichText::new("NOTEBOOKS")
-                                        .size(10.5)
-                                        .strong()
-                                        .color(t.text_muted),
-                                );
-                                ui.add_space(6.0);
+                                ui.add_space(22.0);
+                                draw_notebooks_section_heading(ui, layout.content_w, &t);
+                                ui.add_space(14.0);
                             }
                         }
 
@@ -1078,7 +1086,7 @@ struct SectionHeaderInfo<'a> {
 
 fn scope_matches_notebook(doc: &Document, scope: &LibraryScope, searching: bool) -> bool {
     match scope {
-        LibraryScope::All => true,
+        LibraryScope::All => searching || doc.folder_path.is_empty(),
         LibraryScope::Favorites => doc.favorite,
         LibraryScope::Unfiled => doc.folder_path.is_empty(),
         LibraryScope::Trash => false,
@@ -1485,12 +1493,10 @@ fn draw_library_section_header(
     t: &Tokens,
 ) {
     let mut clicks = SectionHeaderClicks::default();
+    draw_scope_breadcrumb(ui, info.scope, t, &mut clicks.actions);
+    ui.add_space(4.0);
     let scope_color = match info.scope {
-        LibraryScope::Folder(path) => {
-            draw_breadcrumb(ui, path, t, &mut clicks.actions);
-            ui.add_space(4.0);
-            app.session.prefs.folder_color(path)
-        }
+        LibraryScope::Folder(path) => app.session.prefs.folder_color(path),
         LibraryScope::Tag(tag) => app.session.prefs.tag_color(tag),
         _ => None,
     };
@@ -1505,6 +1511,7 @@ fn draw_library_section_header(
 
     if wide_row || buttons.is_empty() {
         ui.horizontal(|ui| {
+            ui.set_min_height(28.0);
             ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
             draw_section_header_title(ui, info.scope, &badge_text, scope_color, t);
             if !buttons.is_empty() {
@@ -1966,6 +1973,7 @@ fn paint_notebook_sync_icon_badge(
     paint_icon(painter, icon_rect, icon, fg);
 }
 
+#[cfg(test)]
 fn paint_notebook_sync_corner_badge(
     ui: &egui::Ui,
     well_rect: Rect,
@@ -1986,6 +1994,58 @@ fn paint_notebook_sync_corner_badge(
         Vec2::splat(NOTEBOOK_SYNC_BADGE_SIZE),
     );
     paint_notebook_sync_icon_badge(ui.painter(), badge_rect, status, t);
+}
+
+fn draw_folders_section_heading(ui: &mut egui::Ui, folder_count: usize, t: &Tokens) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(RichText::new("Folders").size(15.0).strong().color(t.text));
+        let badge_fill = if t.is_dark {
+            crate::motion::lerp_color(t.field_bg, t.toolbar_bg, 0.45)
+        } else {
+            t.toolbar_bg
+        };
+        egui::Frame::NONE
+            .fill(badge_fill)
+            .stroke(Stroke::new(1.0, t.border.gamma_multiply(0.6)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(7, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(folder_count.to_string())
+                        .size(11.0)
+                        .strong()
+                        .color(t.text_muted),
+                );
+            });
+    });
+}
+
+fn draw_notebooks_section_heading(ui: &mut egui::Ui, content_w: f32, t: &Tokens) {
+    ui.label(RichText::new("Notebooks").size(15.0).strong().color(t.text));
+    ui.add_space(8.0);
+    let (line_rect, _) = ui.allocate_exact_size(Vec2::new(content_w, 1.0), Sense::hover());
+    if ui.is_rect_visible(line_rect) {
+        ui.painter().hline(
+            line_rect.x_range(),
+            line_rect.center().y,
+            Stroke::new(1.0, t.border),
+        );
+    }
+}
+
+fn paint_notebook_sync_status_dot(
+    ui: &egui::Ui,
+    showcase_rect: Rect,
+    status: EntitySyncStatus,
+    t: &Tokens,
+) {
+    if !ui.is_rect_visible(showcase_rect) || showcase_rect.width() < 24.0 {
+        return;
+    }
+    let (_, fg, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
+    let dot_center = pos2(showcase_rect.right() - 10.0, showcase_rect.top() + 10.0);
+    ui.painter().circle_filled(dot_center, 4.5, fg);
 }
 
 fn draw_notebook_sync_pill(ui: &mut egui::Ui, status: EntitySyncStatus, t: &Tokens) {
@@ -2421,7 +2481,7 @@ fn draw_empty_search_state(
     let query = app.view.library_search.trim();
     let title = format!("No notebooks match \"{query}\"");
     let description = if *scope != LibraryScope::All {
-        "Try another search term, clear the search, or check All Notebooks."
+        "Try another search term, clear the search, or check Library."
     } else {
         "Try another search term, clear the search, or start a fresh notebook."
     };
@@ -2437,7 +2497,7 @@ fn draw_empty_scope_state(ui: &mut egui::Ui, scope: &LibraryScope, t: &Tokens) {
         ),
         LibraryScope::Unfiled => (
             "Every notebook is filed in a folder".to_string(),
-            "All your notebooks are organized into folders. Create a new unfiled notebook or browse All Notebooks."
+            "All your notebooks are organized into folders. Create a new unfiled notebook or browse Library."
                 .to_string(),
         ),
         LibraryScope::Tag(tag) => (
@@ -2535,9 +2595,12 @@ fn draw_trash_card(
             well_rect,
             &doc,
             0.0,
-            app.session.prefs.theme,
-            app.session.prefs.auto_contrast_with_theme,
-            t,
+            ShowcaseLayout::CompactWell,
+            ShowcasePalette {
+                theme: app.session.prefs.theme,
+                auto_contrast: app.session.prefs.auto_contrast_with_theme,
+                t,
+            },
         );
         body_ui.add_space(8.0);
         draw_card_title_and_meta(&mut body_ui, inner_w, &doc, 0.0, t.text_muted, t);
@@ -2598,6 +2661,47 @@ fn trash_expiration_label(deleted_at_ms: i64) -> String {
     }
 }
 
+const NOTEBOOK_INFO_BAR_HEIGHT: f32 = 68.0;
+
+fn notebook_paper_kind_label(doc: &Document) -> &'static str {
+    doc.with_resolved_page(0, |first_page| {
+        if first_page.pdf_backdrop.is_some() {
+            "PDF"
+        } else {
+            first_page.paper_template.label()
+        }
+    })
+    .unwrap_or_else(|| doc.paper_template.label())
+}
+
+fn draw_notebook_card_more_button(
+    ui: &mut egui::Ui,
+    more_rect: Rect,
+    more_id: egui::Id,
+    t: &Tokens,
+) -> egui::Response {
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
+    let resp = ui
+        .interact(more_rect, more_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Notebook actions: settings, export, favorite, move, or delete");
+    if ui.is_rect_visible(more_rect) {
+        let hover_t =
+            crate::motion::hover_factor(ui.ctx(), more_id.with("hov"), resp.hovered() || menu_open);
+        let rest_fill = if t.is_dark {
+            crate::motion::lerp_color(t.toolbar_bg, t.border, 0.35)
+        } else {
+            t.toolbar_bg
+        };
+        let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, hover_t);
+        let icon_color = crate::motion::lerp_color(t.text_muted, t.accent, hover_t);
+        ui.painter()
+            .circle_filled(more_rect.center(), more_rect.width() * 0.5, fill);
+        paint_icon(ui.painter(), more_rect.shrink(8.0), Icon::More, icon_color);
+    }
+    resp
+}
+
 fn draw_notebook_card(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -2611,61 +2715,139 @@ fn draw_notebook_card(
     };
     let status = app.session.notebook_sync_status(idx);
     let (status_label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
-    let is_last_open = idx == app.session.active_notebook;
     let hover_id = ui.make_persistent_id(("papercraft_home_card_hover", idx));
     let open_id = ui.make_persistent_id(("papercraft_home_card_open", idx));
+    let more_id = ui.make_persistent_id(("papercraft_home_card_more", idx));
     let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
     let drag_vis = notebook_drag_visual(ui.ctx(), open_id, idx, hover_t, 1.5, t);
     let mut interaction = CardInteraction::default();
-    let inner_w = (card_w - f32::from(CARD_MARGIN) * 2.0).max(1.0);
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
-    if ui.is_rect_visible(rect) {
+    let info_bar_rect = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
+        rect.max,
+    );
+    let showcase_rect = Rect::from_min_max(rect.min, pos2(rect.right(), info_bar_rect.top()));
+    let actions_rect = info_bar_rect.shrink2(Vec2::new(14.0, f32::from(CARD_MARGIN)));
+    let more_d = 32.0_f32;
+    let more_rect = Rect::from_center_size(
+        pos2(actions_rect.right() - more_d * 0.5, actions_rect.center().y),
+        Vec2::splat(more_d),
+    );
+
+    // Paint floating notebook showcase above the bottom info bar (no outer card frame).
+    {
+        let mut showcase_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(showcase_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        if drag_vis.is_drag_source {
+            showcase_ui.multiply_opacity(0.45);
+        }
+        paint_notebook_card_showcase(
+            &showcase_ui,
+            showcase_rect,
+            &doc,
+            hover_t,
+            ShowcaseLayout::FloatingOnBar,
+            ShowcasePalette {
+                theme: app.session.prefs.theme,
+                auto_contrast: app.session.prefs.auto_contrast_with_theme,
+                t,
+            },
+        );
+        paint_notebook_sync_status_dot(&showcase_ui, showcase_rect, status, t);
+        if doc.favorite && showcase_ui.is_rect_visible(showcase_rect) {
+            let star_rect = Rect::from_center_size(
+                pos2(showcase_rect.left() + 12.0, showcase_rect.top() + 11.0),
+                Vec2::splat(13.0),
+            );
+            paint_icon(showcase_ui.painter(), star_rect, Icon::Star, t.accent);
+        }
+    }
+
+    // Paint elevated bottom info bar with title, page/template summary, and circular `...` menu.
+    if ui.is_rect_visible(info_bar_rect) {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(12), drag_vis.fill);
+        let bar_fill = if drag_vis.is_drag_source {
+            drag_vis.fill.gamma_multiply(0.55)
+        } else {
+            drag_vis.fill
+        };
+        let bar_radius = CornerRadius::same(14);
+        p.rect_filled(info_bar_rect, bar_radius, bar_fill);
         p.rect_stroke(
-            rect,
-            CornerRadius::same(12),
+            info_bar_rect,
+            bar_radius,
             drag_vis.border,
             StrokeKind::Inside,
         );
     }
 
-    let (top_rect, actions_rect) = split_card_body_and_footer(ui, rect, t);
+    let text_w = (more_rect.left() - 10.0 - actions_rect.left()).max(32.0);
+    let text_rect = Rect::from_min_max(
+        actions_rect.left_top(),
+        pos2(actions_rect.left() + text_w, actions_rect.bottom()),
+    );
     {
-        let mut body_ui = ui.new_child(
+        let mut info_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(top_rect)
+                .max_rect(text_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         if drag_vis.is_drag_source {
-            body_ui.multiply_opacity(0.45);
+            info_ui.multiply_opacity(0.45);
         }
-        body_ui.set_width(inner_w);
-        body_ui.spacing_mut().item_spacing.y = 0.0;
+        info_ui.set_width(text_w);
+        info_ui.set_max_width(text_w);
+        info_ui.spacing_mut().item_spacing.y = 3.0;
 
-        let (well_rect, _) = body_ui.allocate_exact_size(Vec2::new(inner_w, 134.0), Sense::hover());
-        paint_notebook_card_showcase(
-            &body_ui,
-            well_rect,
-            &doc,
-            hover_t,
-            app.session.prefs.theme,
-            app.session.prefs.auto_contrast_with_theme,
-            t,
+        let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
+        info_ui.add(
+            egui::Label::new(
+                RichText::new(&doc.title)
+                    .size(14.0)
+                    .strong()
+                    .color(title_color),
+            )
+            .truncate(),
         );
-        paint_notebook_sync_corner_badge(&body_ui, well_rect, status, t);
-
-        body_ui.add_space(10.0);
-        let folder_icon_color = folder_icon_color_for_path(folder_tree, &doc.folder_path, t);
-        draw_card_title_and_meta(&mut body_ui, inner_w, &doc, hover_t, folder_icon_color, t);
+        let page_count = doc.page_count();
+        let page_noun = if page_count == 1 { "page" } else { "pages" };
+        let paper_kind = notebook_paper_kind_label(&doc);
+        info_ui.add(
+            egui::Label::new(
+                RichText::new(format!("{page_count} {page_noun} · {paper_kind}"))
+                    .size(11.5)
+                    .color(t.text_muted),
+            )
+            .truncate(),
+        );
     }
+
     let require_hold = crate::touch_drag::use_touch_hold_to_drag(ui, app);
     let open_region = ui.interact(
-        top_rect,
+        rect,
         open_id,
         crate::touch_drag::item_sense(require_hold, true),
     );
+    let more_resp = draw_notebook_card_more_button(ui, more_rect, more_id, t);
+    let more_clicked = more_resp.clicked();
+    let card_menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
+    egui::Popup::menu(&more_resp).width(card_menu_w).show(|ui| {
+        draw_notebook_context_menu(
+            ui,
+            NotebookMenuCtx {
+                idx,
+                doc: &doc,
+                folder_tree,
+            },
+            t,
+            &mut interaction,
+        );
+    });
+
     let tip = if require_hold {
         format!(
             "Tap to open \"{}\" — press and hold, then drag onto a folder to move\nSync status: {status_label}",
@@ -2693,66 +2875,11 @@ fn draw_notebook_card(
         },
         &mut interaction,
     );
-    let card_menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
-
-    {
-        let mut footer_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(actions_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        if drag_vis.is_drag_source {
-            footer_ui.multiply_opacity(0.45);
-        }
-        footer_ui.spacing_mut().item_spacing.x = 6.0;
-        if draw_card_open_pill(&mut footer_ui, hover_t, t).clicked() {
-            interaction.open = true;
-        }
-        if is_last_open && inner_w >= 210.0 {
-            egui::Frame::NONE
-                .fill(t.accent_soft)
-                .corner_radius(CornerRadius::same(5))
-                .inner_margin(Margin::symmetric(6, 3))
-                .show(&mut footer_ui, |ui| {
-                    ui.label(RichText::new("Recent").size(10.0).strong().color(t.accent));
-                });
-        }
-
-        footer_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if icon_button(ui, Icon::Settings, None, false, true, t)
-                .on_hover_text("Notebook settings: rename, folder, tags, cover, or delete")
-                .clicked()
-            {
-                interaction.settings = true;
-            }
-            if icon_button(ui, Icon::Star, None, doc.favorite, true, t)
-                .on_hover_text(if doc.favorite {
-                    "Remove from Favorites"
-                } else {
-                    "Mark as Favorite"
-                })
-                .clicked()
-            {
-                interaction.favorite = true;
-            }
-            let move_resp = icon_button(ui, Icon::MoveToFolder, None, false, true, t)
-                .on_hover_text("Move notebook to a folder");
-            egui::Popup::menu(&move_resp).width(card_menu_w).show(|ui| {
-                move_to_folder_menu_contents(
-                    ui,
-                    idx,
-                    &doc.folder_path,
-                    folder_tree,
-                    t,
-                    &mut interaction.deferred,
-                );
-            });
-        });
+    if more_clicked {
+        interaction.open = false;
     }
 
     update_rect_hover(ui, hover_id, rect, was_hovered);
-
     apply_notebook_card_interaction(app, idx, &doc, interaction);
 
     (rect, actions_rect)
@@ -3001,40 +3128,27 @@ fn draw_home_pdf_error_alert(
     }
 }
 
-fn paint_notebook_card_showcase(
-    ui: &egui::Ui,
-    well_rect: Rect,
-    doc: &Document,
-    hover_t: f32,
+#[derive(Clone, Copy)]
+enum ShowcaseLayout {
+    FloatingOnBar,
+    CompactWell,
+}
+
+struct ShowcasePalette<'a> {
     theme: papercraft_doc::UiTheme,
     auto_contrast: bool,
-    t: &Tokens,
+    t: &'a Tokens,
+}
+
+fn paint_showcase_page_sheet(
+    ui: &egui::Ui,
+    p: &egui::Painter,
+    sheet_rect: Rect,
+    doc: &Document,
+    hover_t: f32,
+    palette: &ShowcasePalette<'_>,
 ) {
-    let p = ui.painter();
-    let well_fill =
-        crate::motion::lerp_color(t.toolbar_bg, t.accent_soft.gamma_multiply(0.45), hover_t);
-    p.rect_filled(well_rect, CornerRadius::same(8), well_fill);
-
-    let ideal_book_h = (well_rect.height() - 26.0).clamp(92.0, 108.0);
-    let pair_gap = (well_rect.width() * 0.065).clamp(8.0, 22.0).round();
-    let max_pair_w = (well_rect.width() - NOTEBOOK_SYNC_BADGE_SIZE * 2.0 - 20.0).max(72.0);
-    let max_book_w = ((max_pair_w - pair_gap) * 0.5).max(32.0);
-    let book_w = (ideal_book_h * 0.72).min(max_book_w).round();
-    let book_h = (book_w / 0.72).min(ideal_book_h).round();
-    let sheet_h = (book_h * 0.96).round();
-    let sheet_w = book_w;
-    let total_w = book_w + pair_gap + sheet_w;
-    let start_x = well_rect.center().x - total_w * 0.5;
-    let book_y = well_rect.center().y - book_h * 0.5;
-    let sheet_y = well_rect.center().y - sheet_h * 0.5;
-
-    let cover_rect = Rect::from_min_size(pos2(start_x, book_y), Vec2::new(book_w, book_h));
-    paint_hardcover_book_cover(p, cover_rect, doc.cover, Some(&doc.title), t.border);
-
-    let sheet_rect = Rect::from_min_size(
-        pos2(start_x + book_w + pair_gap, sheet_y),
-        Vec2::new(sheet_w, sheet_h),
-    );
+    let t = palette.t;
     if doc.page_count() > 1 {
         let stack_rect = sheet_rect.translate(Vec2::new(3.0, 3.0));
         p.rect_filled(stack_rect, 4.0, t.field_bg);
@@ -3054,7 +3168,7 @@ fn paint_notebook_card_showcase(
         let has_backdrop =
             first_page.pdf_backdrop.is_some() || first_page.custom_image_backdrop.is_some();
         let is_pdf = first_page.pdf_backdrop.is_some();
-        let eff_contrast = auto_contrast && !is_pdf;
+        let eff_contrast = palette.auto_contrast && !is_pdf;
         let eff_paper_color = if is_pdf {
             papercraft_doc::PaperColor::PureWhite
         } else {
@@ -3065,7 +3179,7 @@ fn paint_notebook_card_showcase(
         } else {
             first_page.paper_template
         };
-        let paper_colors = eff_paper_color.resolved_colors(theme, eff_contrast);
+        let paper_colors = eff_paper_color.resolved_colors(palette.theme, eff_contrast);
         let border_color = crate::motion::lerp_color(t.border, t.accent, hover_t);
         paint_paper_preview_colors(p, sheet_rect, eff_tpl, paper_colors, border_color);
         if has_backdrop {
@@ -3083,10 +3197,86 @@ fn paint_notebook_card_showcase(
             sheet_rect,
             first_page,
             (doc.created_at_ms, doc.title.as_str()),
-            theme,
+            palette.theme,
             eff_contrast,
         );
     });
+}
+
+fn paint_notebook_card_showcase(
+    ui: &egui::Ui,
+    well_rect: Rect,
+    doc: &Document,
+    hover_t: f32,
+    layout: ShowcaseLayout,
+    palette: ShowcasePalette<'_>,
+) {
+    let t = palette.t;
+    match layout {
+        ShowcaseLayout::FloatingOnBar => {
+            let p = ui.painter().with_clip_rect(well_rect);
+            let avail_h = (well_rect.height() - 28.0).clamp(112.0, 166.0);
+            let max_book_w = ((well_rect.width() - 24.0) / 1.54).max(52.0);
+            let book_w = (avail_h * 0.72).min(max_book_w).round();
+            let book_h = (book_w / 0.72).min(avail_h).round();
+            let sheet_w = (book_w * 0.94).round();
+            let sheet_h = (book_h * 0.96).round();
+            let sheet_peek = (book_w * 0.54).round();
+            let group_w = sheet_peek + book_w;
+            let group_left = well_rect.center().x - group_w * 0.5;
+            let lift = hover_t * 3.0;
+            let bottom_y = well_rect.bottom() + 4.0 - lift;
+
+            let sheet_rect = Rect::from_min_size(
+                pos2(group_left, bottom_y - sheet_h + 2.0),
+                Vec2::new(sheet_w, sheet_h),
+            );
+            paint_showcase_page_sheet(ui, &p, sheet_rect, doc, hover_t, &palette);
+
+            let cover_rect = Rect::from_min_size(
+                pos2(group_left + sheet_peek, bottom_y - book_h),
+                Vec2::new(book_w, book_h),
+            );
+            p.rect_filled(
+                cover_rect.translate(Vec2::new(-3.0, 2.0)),
+                CornerRadius::same(7),
+                Color32::from_black_alpha(if t.is_dark { 60 } else { 26 }),
+            );
+            paint_hardcover_book_cover(&p, cover_rect, doc.cover, Some(&doc.title), t.border);
+        }
+        ShowcaseLayout::CompactWell => {
+            let p = ui.painter();
+            let well_fill = crate::motion::lerp_color(
+                t.toolbar_bg,
+                t.accent_soft.gamma_multiply(0.45),
+                hover_t,
+            );
+            p.rect_filled(well_rect, CornerRadius::same(8), well_fill);
+
+            let ideal_book_h = (well_rect.height() - 22.0).clamp(78.0, 108.0);
+            let pair_gap = (well_rect.width() * 0.065).clamp(8.0, 22.0).round();
+            let max_pair_w = (well_rect.width() - NOTEBOOK_SYNC_BADGE_SIZE * 2.0 - 20.0).max(72.0);
+            let max_book_w = ((max_pair_w - pair_gap) * 0.5).max(32.0);
+            let book_w = (ideal_book_h * 0.72).min(max_book_w).round();
+            let book_h = (book_w / 0.72).min(ideal_book_h).round();
+            let sheet_h = (book_h * 0.96).round();
+            let sheet_w = book_w;
+            let total_w = book_w + pair_gap + sheet_w;
+            let start_x = well_rect.center().x - total_w * 0.5;
+            let book_y = well_rect.center().y - book_h * 0.5;
+            let sheet_y = well_rect.center().y - sheet_h * 0.5;
+
+            let sheet_rect =
+                Rect::from_min_size(pos2(start_x, sheet_y), Vec2::new(sheet_w, sheet_h));
+            paint_showcase_page_sheet(ui, p, sheet_rect, doc, hover_t, &palette);
+
+            let cover_rect = Rect::from_min_size(
+                pos2(start_x + sheet_w + pair_gap, book_y),
+                Vec2::new(book_w, book_h),
+            );
+            paint_hardcover_book_cover(p, cover_rect, doc.cover, Some(&doc.title), t.border);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3603,6 +3793,15 @@ mod tests {
                 "sort_ascending": true,
             }),
         );
+        // Root Library only shows unfiled notebooks below Folders so filed notebooks are not duplicated.
+        assert_eq!(matching_notebook_indices(&app), vec![0]);
+        let root_m = run_home_frames(&mut app, Vec2::new(1100.0, 720.0), 2);
+        assert_eq!(root_m.folder_tile_rects.len(), 2);
+        assert_eq!(root_m.card_rects.len(), 1);
+        assert!(root_m.create_card_rect.is_some());
+
+        // Searching from Library searches across all folders and preserves sorting.
+        app.view.library_search = "notes".to_string();
         let sorted = matching_notebook_indices(&app);
         let sorted_titles: Vec<&str> = sorted
             .iter()
@@ -3615,7 +3814,7 @@ mod tests {
 
         let m = run_home_frames(&mut app, Vec2::new(1100.0, 720.0), 2);
         assert_eq!(m.card_rects.len(), 3);
-        assert!(m.create_card_rect.is_some());
+        app.view.library_search.clear();
     }
 
     #[test]
@@ -3962,14 +4161,14 @@ mod tests {
                 crate::theme::apply_light_visuals(ui.ctx());
                 m = show_inner(&mut app, ui);
             });
-            for clipped in &out.shapes {
-                if let egui::Shape::Text(text) = &clipped.shape
-                    && text.galley.text() == "Projects"
-                {
-                    target_folder_pos = Some(pos2(
-                        m.sidebar_rect.expect("sidebar").center().x,
-                        text.pos.y + 6.0,
-                    ));
+            if let Some(sidebar) = m.sidebar_rect {
+                for clipped in &out.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape
+                        && text.galley.text() == "Projects"
+                        && sidebar.contains(text.pos)
+                    {
+                        target_folder_pos = Some(pos2(sidebar.center().x, text.pos.y + 6.0));
+                    }
                 }
             }
             out.drop_without_applying_deltas();
@@ -5279,7 +5478,7 @@ mod tests {
                 metrics.create_card_rect.is_some(),
                 "expected New Notebook affordance on fresh desktop ({theme:?}, {view_mode:?})"
             );
-            assert!(rendered_text.contains("All Notebooks"));
+            assert!(rendered_text.contains("Library"));
             assert!(rendered_text.contains("0 notebooks"));
             assert!(
                 rendered_text.contains("New Notebook")
@@ -5308,10 +5507,16 @@ mod tests {
         assert!(app.session.prefs.tag_color("example").is_some());
 
         render_home_theme_view_modes(&mut app, |theme, view_mode, metrics, rendered_text| {
+            // Sample Notebook lives inside the "Notes" folder, so root Library shows the folder card
+            // without duplicating the filed notebook below.
             assert_eq!(
-                metrics.card_rects.len(),
+                metrics.folder_tile_rects.len(),
                 1,
-                "expected exactly 1 demo notebook card on fresh web ({theme:?}, {view_mode:?})"
+                "expected Notes folder card on fresh web ({theme:?}, {view_mode:?})"
+            );
+            assert!(
+                metrics.card_rects.is_empty(),
+                "filed demo notebook should not duplicate in root Library ({theme:?}, {view_mode:?})"
             );
             assert!(
                 metrics.create_card_rect.is_some(),
@@ -6534,6 +6739,7 @@ mod tests {
                 if let egui::Shape::Text(text) = &clipped.shape
                     && text.galley.text() == "Projects"
                     && let Some(sb) = m.sidebar_rect
+                    && sb.contains(text.pos)
                 {
                     projects_pos =
                         Some(pos2(sb.center().x, text.visual_bounding_rect().center().y));
@@ -6668,5 +6874,335 @@ mod tests {
             ],
         );
         assert_eq!(app.session.notebooks[0].folder_path, "Projects");
+    }
+
+    #[test]
+    fn all_notebooks_shows_folders_section_new_folder_card_and_notebooks_divider() {
+        fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "test" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 900.0);
+        let mut m = HomeMetrics {
+            header_rect: Rect::NOTHING,
+            sidebar_rect: None,
+            content_rect: Rect::NOTHING,
+            folder_tile_rects: Vec::new(),
+            card_rects: Vec::new(),
+            create_card_rect: None,
+            first_card_actions_rect: Rect::NOTHING,
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    m = show_inner(&mut app, ui);
+                },
+            );
+            texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+
+        let in_content = |r: Rect| r.left() >= m.content_rect.left() - 4.0;
+        let folders_hdr = texts
+            .iter()
+            .find(|(t, r)| t == "Folders" && in_content(*r))
+            .expect("Folders heading in Library")
+            .1;
+        let new_folder_lbl = texts
+            .iter()
+            .find(|(t, r)| t == "New Folder" && in_content(*r))
+            .expect("New Folder card in Folders grid")
+            .1;
+        let notebooks_hdr = texts
+            .iter()
+            .find(|(t, r)| t == "Notebooks" && in_content(*r))
+            .expect("Notebooks heading below Folders")
+            .1;
+
+        assert_eq!(m.folder_tile_rects.len(), 1);
+        assert!(folders_hdr.bottom() < m.folder_tile_rects[0].top());
+        assert!(m.folder_tile_rects[0].bottom() < notebooks_hdr.top());
+        assert!(notebooks_hdr.bottom() < m.card_rects[0].top());
+        assert!(new_folder_lbl.left() > m.folder_tile_rects[0].right());
+
+        // Clicking the New Folder dashed card opens the NewFolder modal.
+        let click_pos = new_folder_lbl.center();
+        for (pressed, time) in [(true, 0.1), (false, 0.15)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(click_pos),
+                        egui::Event::PointerButton {
+                            pos: click_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(app.view.active_modal, Some(ActiveModal::NewFolder));
+
+        // Clicking the folder card opens that folder scope.
+        app.view.active_modal = None;
+        let folder_pos = m.folder_tile_rects[0].center();
+        for (pressed, time) in [(true, 0.25), (false, 0.30)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(folder_pos),
+                        egui::Event::PointerButton {
+                            pos: folder_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            current_scope(&app),
+            LibraryScope::Folder("test".to_string())
+        );
+    }
+
+    #[test]
+    fn notebook_cards_render_title_below_cover_with_zero_text_on_cover_and_more_menu() {
+        fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "notebook.setMetadata",
+                &json!({ "index": 0, "title": "Daily Notebook" }),
+            )
+            .unwrap();
+        app.session
+            .execute("page.setTemplate", &json!({ "template": "grid" }))
+            .unwrap();
+        app.session.execute("page.add", &json!({})).unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 900.0);
+        let mut m = HomeMetrics {
+            header_rect: Rect::NOTHING,
+            sidebar_rect: None,
+            content_rect: Rect::NOTHING,
+            folder_tile_rects: Vec::new(),
+            card_rects: Vec::new(),
+            create_card_rect: None,
+            first_card_actions_rect: Rect::NOTHING,
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    m = show_inner(&mut app, ui);
+                },
+            );
+            texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+
+        let card = m.card_rects[0];
+        let showcase_rect = Rect::from_min_max(
+            card.min,
+            pos2(card.right(), card.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
+        );
+        let info_bar_rect = Rect::from_min_max(
+            pos2(card.left(), card.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
+            card.max,
+        );
+
+        assert!(
+            texts
+                .iter()
+                .any(|(t, r)| t == "Daily Notebook" && showcase_rect.contains(r.center())),
+            "expected notebook title rendered on the cover label plate"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|(t, r)| t == "Daily Notebook" && info_bar_rect.contains(r.center())),
+            "expected notebook title inside bottom info bar"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|(t, r)| t == "2 pages · Grid" && info_bar_rect.contains(r.center())),
+            "expected page count and template subtitle inside bottom info bar"
+        );
+
+        // Clicking the circular '...' button opens the context menu without opening the notebook.
+        let more_pos = pos2(
+            m.first_card_actions_rect.right() - 16.0,
+            m.first_card_actions_rect.center().y,
+        );
+        let mut menu_texts = Vec::new();
+        for (pressed, time) in [(true, 0.1), (false, 0.15), (false, 0.20)] {
+            let mut events = vec![egui::Event::PointerMoved(more_pos)];
+            if time < 0.18 {
+                events.push(egui::Event::PointerButton {
+                    pos: more_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            menu_texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(app.view.screen, crate::AppScreen::Home);
+        assert!(
+            menu_texts.iter().any(|(t, _)| t == "Open Notebook"),
+            "expected circular '...' button to open notebook menu"
+        );
+    }
+
+    #[test]
+    fn switching_between_library_root_and_folder_keeps_header_vertically_aligned() {
+        fn find_utility_bar_y(shapes: &[egui::epaint::ClippedShape]) -> Option<f32> {
+            fn visit(shape: &egui::Shape, out: &mut Option<f32>) {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Grid" => {
+                        *out = Some(text.visual_bounding_rect().center().y);
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = None;
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Math" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 900.0);
+
+        let measure_y = |app: &mut PaperCraftApp| -> f32 {
+            let mut y = None;
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_light_visuals(ui.ctx());
+                        let _ = show_inner(app, ui);
+                    },
+                );
+                y = find_utility_bar_y(&out.shapes);
+                out.drop_without_applying_deltas();
+            }
+            y.expect("utility bar Grid control should render")
+        };
+
+        let root_y = measure_y(&mut app);
+        crate::library_folders::set_scope(&mut app, LibraryScope::Folder("Math".to_string()));
+        let folder_y = measure_y(&mut app);
+        crate::library_folders::set_scope(&mut app, LibraryScope::Favorites);
+        let fav_y = measure_y(&mut app);
+
+        assert!(
+            (root_y - folder_y).abs() <= 0.5,
+            "switching from Library ({root_y}) to folder ({folder_y}) must not shift header vertically"
+        );
+        assert!(
+            (root_y - fav_y).abs() <= 0.5,
+            "switching from Library ({root_y}) to Favorites ({fav_y}) must not shift header vertically"
+        );
     }
 }

@@ -8307,7 +8307,7 @@ fn default_auto_create_desktop_shortcut() -> bool {
 }
 
 fn default_stylus_only_drawing() -> bool {
-    true
+    false
 }
 
 fn default_draw_and_hold_enabled() -> bool {
@@ -10519,7 +10519,7 @@ mod tests {
 
         let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
         assert_eq!(legacy.stylus_buttons, def);
-        assert!(legacy.stylus_only_drawing);
+        assert!(!legacy.stylus_only_drawing);
 
         let custom = UserStudioConfig {
             stylus_buttons: StylusButtonConfig {
@@ -10527,15 +10527,15 @@ mod tests {
                 secondary_barrel_button: StylusButtonAction::LassoSelectHold,
                 eraser_end: StylusButtonAction::HighlighterHold,
             },
-            stylus_only_drawing: false,
+            stylus_only_drawing: true,
             ..UserStudioConfig::default()
         };
         let encoded = serde_json::to_string(&custom).expect("serialize stylus config");
         let decoded: UserStudioConfig =
             serde_json::from_str(&encoded).expect("deserialize stylus config");
         assert_eq!(decoded.stylus_buttons, custom.stylus_buttons);
-        assert!(!decoded.stylus_only_drawing);
-        assert!(!decoded.sanitized().stylus_only_drawing);
+        assert!(decoded.stylus_only_drawing);
+        assert!(decoded.sanitized().stylus_only_drawing);
 
         // Non-hold actions on the inverted eraser end sanitize back to EraserHold.
         let dirty = UserStudioConfig {

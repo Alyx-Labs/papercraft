@@ -938,20 +938,23 @@ mod tests {
         crate::modal::open(&mut app, ActiveModal::WelcomeBanner);
         dismiss(&mut app);
         assert_eq!(
-            app.view.active_modal,
-            Some(ActiveModal::SelectLocalAccount),
-            "Option A shows the account picker by default until skip preference is enabled"
+            app.view.active_modal, None,
+            "remember-last-account skips the startup picker by default until disabled"
         );
 
         app.session
             .execute(
                 "profile.setStartupPicker",
-                &serde_json::json!({ "skip": true }),
+                &serde_json::json!({ "skip": false }),
             )
             .unwrap();
         crate::modal::open(&mut app, ActiveModal::WelcomeBanner);
         dismiss(&mut app);
-        assert_eq!(app.view.active_modal, None);
+        assert_eq!(
+            app.view.active_modal,
+            Some(ActiveModal::SelectLocalAccount),
+            "disabling remember-last-account opens the account picker on launch"
+        );
     }
 
     #[test]

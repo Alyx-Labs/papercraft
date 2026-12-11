@@ -139,6 +139,10 @@ pub enum ActiveWorkspaceTarget {
     },
 }
 
+fn default_skip_account_picker_on_startup() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalSyncState {
     pub server_url: String,
@@ -179,7 +183,7 @@ pub struct GlobalSyncState {
     pub infinite_theme_notice_seen_version: Option<String>,
     #[serde(default)]
     pub infinite_theme_notice_seen_revision: u32,
-    #[serde(default)]
+    #[serde(default = "default_skip_account_picker_on_startup")]
     pub skip_account_picker_on_startup: bool,
     #[serde(default)]
     pub sync_theme: bool,
@@ -215,7 +219,7 @@ impl GlobalSyncState {
             infinite_theme_notice_seen: false,
             infinite_theme_notice_seen_version: None,
             infinite_theme_notice_seen_revision: 0,
-            skip_account_picker_on_startup: false,
+            skip_account_picker_on_startup: default_skip_account_picker_on_startup(),
             sync_theme: false,
             sync_theme_updated_at_ms: 0,
             sync_toolbar_position: false,

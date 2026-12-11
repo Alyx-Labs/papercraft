@@ -5981,7 +5981,7 @@ mod tests {
     fn startup_picker_preference_command_persists_across_reopen() {
         let dir = temp_dir("startup_picker_pref");
         let mut session = Session::open_desktop_library(dir.0.clone());
-        assert!(!session.skip_account_picker_on_startup());
+        assert!(session.skip_account_picker_on_startup());
         assert!(session.needs_initial_nickname());
         assert!(
             !session.has_any_saved_accounts() && !session.should_show_startup_account_picker(),
@@ -5995,7 +5995,17 @@ mod tests {
             )
             .unwrap();
         assert!(session.has_any_saved_accounts());
+        assert!(!session.should_show_startup_account_picker());
+
+        session
+            .execute("profile.setStartupPicker", &json!({ "skip": false }))
+            .unwrap();
+        assert!(!session.skip_account_picker_on_startup());
         assert!(session.should_show_startup_account_picker());
+
+        let reopened = Session::open_desktop_library(dir.0.clone());
+        assert!(!reopened.skip_account_picker_on_startup());
+        assert!(reopened.should_show_startup_account_picker());
 
         session
             .execute("profile.setStartupPicker", &json!({ "skip": true }))
@@ -6003,9 +6013,9 @@ mod tests {
         assert!(session.skip_account_picker_on_startup());
         assert!(!session.should_show_startup_account_picker());
 
-        let reopened = Session::open_desktop_library(dir.0.clone());
-        assert!(reopened.skip_account_picker_on_startup());
-        assert!(!reopened.should_show_startup_account_picker());
+        let reopened_skip = Session::open_desktop_library(dir.0.clone());
+        assert!(reopened_skip.skip_account_picker_on_startup());
+        assert!(!reopened_skip.should_show_startup_account_picker());
     }
 
     #[test]

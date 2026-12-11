@@ -189,11 +189,13 @@ fn paint_cover_label_plate(
     );
 
     if let Some(title_txt) = title.map(str::trim).filter(|s| !s.is_empty())
-        && plate_w >= 34.0
-        && plate_h >= 18.0
+        && plate_w >= 24.0
+        && plate_h >= 14.0
     {
-        let text_rect = plate_rect.shrink2(Vec2::new(3.0, 2.0));
-        let font_size = (plate_h * 0.30).clamp(6.8, 8.5);
+        let pad_x = if plate_w >= 40.0 { 3.5 } else { 2.0 };
+        let pad_y = if plate_h >= 24.0 { 2.5 } else { 1.5 };
+        let text_rect = plate_rect.shrink2(Vec2::new(pad_x, pad_y));
+        let font_size = (plate_h * 0.28).clamp(6.0, 9.5);
         let mut job = egui::text::LayoutJob::single_section(
             title_txt.to_string(),
             egui::TextFormat {
@@ -202,14 +204,18 @@ fn paint_cover_label_plate(
                 ..Default::default()
             },
         );
+        job.halign = egui::Align::Center;
         job.wrap.max_width = text_rect.width().max(8.0);
         job.wrap.max_rows = 2;
         job.wrap.break_anywhere = true;
         job.wrap.overflow_character = Some('…');
         let galley = p.ctx().fonts_mut(|f| f.layout_job(job));
         let text_y = (text_rect.center().y - galley.size().y * 0.5).max(text_rect.top());
-        p.with_clip_rect(plate_rect)
-            .galley(pos2(text_rect.left(), text_y), galley, Color32::BLACK);
+        p.with_clip_rect(plate_rect).galley(
+            pos2(text_rect.center().x, text_y),
+            galley,
+            Color32::BLACK,
+        );
         return;
     }
 

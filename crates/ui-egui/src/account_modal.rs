@@ -8709,12 +8709,13 @@ mod tests {
             "nickname prompt must not suggest specific names:\n{initial_text}"
         );
 
-        // Create the first local account -> Option A now shows the account picker on subsequent launches.
+        // Create the first local account -> remember-last-account is enabled by default so subsequent launches skip the picker.
         crate::sync_worker::create_local_account_and_switch(&mut app, &ctx, "LocalOne").unwrap();
         assert!(!app.session.needs_initial_nickname());
         assert!(app.session.has_any_saved_accounts());
         assert!(app.session.has_loaded_workspace());
-        assert!(app.session.should_show_startup_account_picker());
+        assert!(app.session.skip_account_picker_on_startup());
+        assert!(!app.session.should_show_startup_account_picker());
 
         // Re-open picker as Switch Account -> now dismissible, shows Local badge, Active pill, and Option A switch.
         modal::open(&mut app, modal::ActiveModal::SelectLocalAccount);
@@ -8778,8 +8779,8 @@ mod tests {
             );
             out.drop_without_applying_deltas();
         }
-        assert!(app.session.skip_account_picker_on_startup());
-        assert!(!app.session.should_show_startup_account_picker());
+        assert!(!app.session.skip_account_picker_on_startup());
+        assert!(app.session.should_show_startup_account_picker());
     }
 
     #[test]
