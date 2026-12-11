@@ -144,7 +144,9 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
             let can_add_folder_here = tree.len() < MAX_LIBRARY_FOLDERS
                 && folder_depth(folder_parent_path) < MAX_FOLDER_DEPTH;
             let show_folders_section = !searching
-                && (!subfolders.is_empty() || (scope == LibraryScope::All && can_add_folder_here));
+                && (!subfolders.is_empty()
+                    || (matches!(scope, LibraryScope::All | LibraryScope::Folder(_))
+                        && can_add_folder_here));
             let matching = if show_trash {
                 matching_trash_indices(app)
             } else {
@@ -1237,200 +1239,44 @@ fn scope_badge_text(app: &PaperCraftApp, info: &SectionHeaderInfo<'_>) -> String
     }
 }
 
-#[derive(Clone, Debug)]
-enum SectionHeaderButton {
-    NewNotebook { tip: &'static str, can_create: bool },
-    ImportPdf { can_create: bool },
-    Subfolder { path: String, can_nest: bool },
-    RenameFolder(String),
-    ColorFolder(String),
-    ColorTag(String),
-    DeleteFolder(String),
-}
-
 #[derive(Default)]
 struct SectionHeaderClicks {
     actions: Vec<LibraryAction>,
-    open_new_notebook: bool,
     import_pdf: bool,
 }
 
-fn section_header_buttons(
-    app: &PaperCraftApp,
-    info: &SectionHeaderInfo<'_>,
-) -> Vec<SectionHeaderButton> {
-    let can_create = app.session.notebooks.len() < papercraft_engine::MAX_NOTEBOOKS;
-    let new_notebook = |tip: &'static str| SectionHeaderButton::NewNotebook { tip, can_create };
-    let import_pdf = SectionHeaderButton::ImportPdf { can_create };
-    match info.scope {
-        LibraryScope::Folder(path) => {
-            let can_nest =
-                folder_depth(path) < MAX_FOLDER_DEPTH && info.tree.len() < MAX_LIBRARY_FOLDERS;
-            vec![
-                new_notebook("Create a new notebook inside this folder"),
-                import_pdf,
-                SectionHeaderButton::Subfolder {
-                    path: path.clone(),
-                    can_nest,
-                },
-                SectionHeaderButton::RenameFolder(path.clone()),
-                SectionHeaderButton::ColorFolder(path.clone()),
-                SectionHeaderButton::DeleteFolder(path.clone()),
-            ]
-        }
-        LibraryScope::Tag(tag) => vec![
-            new_notebook("Create a new notebook that already carries this tag"),
-            import_pdf,
-            SectionHeaderButton::ColorTag(tag.clone()),
-        ],
-        LibraryScope::Unfiled => vec![new_notebook("Create a new unfiled notebook"), import_pdf],
-        LibraryScope::All => vec![new_notebook("Create a new notebook"), import_pdf],
-        LibraryScope::Favorites => vec![
-            new_notebook("Create a new notebook that is already marked as a favorite"),
-            import_pdf,
-        ],
-        LibraryScope::Trash => Vec::new(),
-    }
-}
-
-fn draw_section_header_button(
+fn draw_import_pdf_header_button(
     ui: &mut egui::Ui,
-    button: &SectionHeaderButton,
+    can_create: bool,
     t: &Tokens,
     clicks: &mut SectionHeaderClicks,
 ) {
-    match button {
-        SectionHeaderButton::NewNotebook { tip, can_create } => {
-            let tip = if *can_create {
-                *tip
-            } else {
-                "Maximum number of notebooks reached"
-            };
-            let btn_id = ui.make_persistent_id("home_header_new_notebook_btn");
-            if crate::icons::compact_icon_button_rejectable(
-                ui,
-                Icon::Plus,
-                Some("New Notebook"),
-                false,
-                *can_create,
-                crate::icons::RejectClickOptions {
-                    allow_reject_click: true,
-                    explicit_id: Some(btn_id),
-                },
-                t,
-            )
-            .on_hover_text(tip)
-            .clicked()
-            {
-                if *can_create {
-                    crate::motion::clear_reject_shake(ui.ctx(), btn_id);
-                    clicks.open_new_notebook = true;
-                } else {
-                    crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
-                }
-            }
-        }
-        SectionHeaderButton::ImportPdf { can_create } => {
-            let tip = if *can_create {
-                "Import a PDF file as a new annotated notebook"
-            } else {
-                "Maximum number of notebooks reached"
-            };
-            let btn_id = ui.make_persistent_id("home_header_import_pdf_btn");
-            if crate::icons::compact_icon_button_rejectable(
-                ui,
-                Icon::AddPage,
-                Some("Import PDF"),
-                false,
-                *can_create,
-                crate::icons::RejectClickOptions {
-                    allow_reject_click: true,
-                    explicit_id: Some(btn_id),
-                },
-                t,
-            )
-            .on_hover_text(tip)
-            .clicked()
-            {
-                if *can_create {
-                    crate::motion::clear_reject_shake(ui.ctx(), btn_id);
-                    clicks.import_pdf = true;
-                } else {
-                    crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
-                }
-            }
-        }
-        SectionHeaderButton::Subfolder { path, can_nest } => {
-            let btn_id = ui.make_persistent_id(("home_header_subfolder_btn", path));
-            if crate::icons::compact_icon_button_rejectable(
-                ui,
-                Icon::FolderPlus,
-                Some("Subfolder"),
-                false,
-                *can_nest,
-                crate::icons::RejectClickOptions {
-                    allow_reject_click: true,
-                    explicit_id: Some(btn_id),
-                },
-                t,
-            )
-            .on_hover_text(if *can_nest {
-                "Create a subfolder inside this folder"
-            } else {
-                "Folder limit or maximum depth reached"
-            })
-            .clicked()
-            {
-                if *can_nest {
-                    crate::motion::clear_reject_shake(ui.ctx(), btn_id);
-                    clicks.actions.push(LibraryAction::NewFolder {
-                        parent: path.clone(),
-                        move_notebook: None,
-                    });
-                } else {
-                    crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
-                }
-            }
-        }
-        SectionHeaderButton::RenameFolder(path) => {
-            if compact_icon_button(ui, Icon::FolderPen, Some("Rename"), false, true, t)
-                .on_hover_text("Rename or move this folder")
-                .clicked()
-            {
-                clicks
-                    .actions
-                    .push(LibraryAction::RenameFolder(path.clone()));
-            }
-        }
-        SectionHeaderButton::ColorFolder(path) => {
-            if compact_icon_button(ui, Icon::Palette, Some("Color"), false, true, t)
-                .on_hover_text("Choose a color for this folder")
-                .clicked()
-            {
-                clicks
-                    .actions
-                    .push(LibraryAction::OpenFolderColor(path.clone()));
-            }
-        }
-        SectionHeaderButton::ColorTag(tag) => {
-            if compact_icon_button(ui, Icon::Palette, Some("Color"), false, true, t)
-                .on_hover_text("Choose a color for this tag")
-                .clicked()
-            {
-                clicks
-                    .actions
-                    .push(LibraryAction::OpenTagColor(tag.clone()));
-            }
-        }
-        SectionHeaderButton::DeleteFolder(path) => {
-            if compact_icon_button(ui, Icon::Trash, None, false, true, t)
-                .on_hover_text("Delete folder (notebooks inside stay safe)")
-                .clicked()
-            {
-                clicks
-                    .actions
-                    .push(LibraryAction::DeleteFolder(path.clone()));
-            }
+    let tip = if can_create {
+        "Import a PDF file as a new annotated notebook"
+    } else {
+        "Maximum number of notebooks reached"
+    };
+    let btn_id = ui.make_persistent_id("home_header_import_pdf_btn");
+    if crate::icons::compact_icon_button_rejectable(
+        ui,
+        Icon::AddPage,
+        Some("Import PDF"),
+        false,
+        can_create,
+        crate::icons::RejectClickOptions {
+            allow_reject_click: true,
+            explicit_id: Some(btn_id),
+        },
+        t,
+    )
+    .on_hover_text(tip)
+    .clicked()
+    {
+        if can_create {
+            crate::motion::clear_reject_shake(ui.ctx(), btn_id);
+            clicks.import_pdf = true;
+        } else {
+            crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
         }
     }
 }
@@ -1502,24 +1348,18 @@ fn draw_library_section_header(
     };
 
     let badge_text = scope_badge_text(app, info);
-    let buttons = section_header_buttons(app, info);
-    let avail_w = ui.available_width();
-    let min_wide_w = if buttons.len() > 3 { 740.0 } else { 620.0 };
-    let wide_row = avail_w >= min_wide_w;
-    let fold_folder_actions =
-        avail_w < 395.0 && matches!(info.scope, LibraryScope::Folder(_)) && buttons.len() > 2;
+    let show_import_pdf = !matches!(info.scope, LibraryScope::Trash);
+    let can_create = app.session.notebooks.len() < papercraft_engine::MAX_NOTEBOOKS;
+    let wide_row = ui.available_width() >= 480.0;
 
-    if wide_row || buttons.is_empty() {
+    if wide_row || !show_import_pdf {
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
             draw_section_header_title(ui, info.scope, &badge_text, scope_color, t);
-            if !buttons.is_empty() {
+            if show_import_pdf {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for button in buttons.iter().rev() {
-                        draw_section_header_button(ui, button, t, &mut clicks);
-                    }
+                    draw_import_pdf_header_button(ui, can_create, t, &mut clicks);
                 });
             }
         });
@@ -1529,76 +1369,7 @@ fn draw_library_section_header(
         });
         ui.add_space(6.0);
         crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), 28.0, |ui| {
-            if fold_folder_actions {
-                for button in &buttons[..2] {
-                    draw_section_header_button(ui, button, t, &mut clicks);
-                }
-                let more_lbl = (avail_w >= 295.0).then_some("Actions");
-                let more_resp = compact_icon_button(ui, Icon::More, more_lbl, false, true, t)
-                    .on_hover_text("More folder actions (Subfolder, Rename, Color, Delete)");
-                let menu_w = clamped_home_popup_width(app, ui.ctx(), 210.0, false);
-                egui::Popup::menu(&more_resp).width(menu_w).show(|ui| {
-                    for button in &buttons[2..] {
-                        match button {
-                            SectionHeaderButton::Subfolder { path, can_nest } => {
-                                if menu_item(
-                                    ui,
-                                    Icon::FolderPlus,
-                                    "New Subfolder...",
-                                    *can_nest,
-                                    false,
-                                    t,
-                                )
-                                .clicked()
-                                {
-                                    clicks.actions.push(LibraryAction::NewFolder {
-                                        parent: path.clone(),
-                                        move_notebook: None,
-                                    });
-                                }
-                            }
-                            SectionHeaderButton::RenameFolder(path) => {
-                                if menu_item(
-                                    ui,
-                                    Icon::FolderPen,
-                                    "Rename Folder...",
-                                    true,
-                                    false,
-                                    t,
-                                )
-                                .clicked()
-                                {
-                                    clicks
-                                        .actions
-                                        .push(LibraryAction::RenameFolder(path.clone()));
-                                }
-                            }
-                            SectionHeaderButton::ColorFolder(path) => {
-                                if menu_item(ui, Icon::Palette, "Folder Color...", true, false, t)
-                                    .clicked()
-                                {
-                                    clicks
-                                        .actions
-                                        .push(LibraryAction::OpenFolderColor(path.clone()));
-                                }
-                            }
-                            SectionHeaderButton::DeleteFolder(path)
-                                if menu_item(ui, Icon::Trash, "Delete Folder", true, true, t)
-                                    .clicked() =>
-                            {
-                                clicks
-                                    .actions
-                                    .push(LibraryAction::DeleteFolder(path.clone()));
-                            }
-                            _ => {}
-                        }
-                    }
-                });
-            } else {
-                for button in &buttons {
-                    draw_section_header_button(ui, button, t, &mut clicks);
-                }
-            }
+            draw_import_pdf_header_button(ui, can_create, t, &mut clicks);
         });
     }
 
@@ -1614,9 +1385,6 @@ fn draw_library_section_header(
         );
     }
 
-    if clicks.open_new_notebook {
-        modal::open(app, ActiveModal::NewNotebook);
-    }
     if clicks.import_pdf {
         app.trigger_import_pdf_dialog(crate::PdfImportTarget::NewNotebook);
     }
@@ -4313,36 +4081,28 @@ mod tests {
             "expected '+' create card subtitle inside create_card_rect"
         );
 
-        let subfolder_rect = content_texts
+        let import_pdf_matches: Vec<Rect> = content_texts
             .iter()
-            .find(|(txt, _)| txt == "Subfolder")
-            .expect("expected Subfolder header button")
-            .1;
-        for label in ["New Notebook", "Import PDF", "Subfolder", "Rename"] {
-            let header_matches: Vec<Rect> = content_texts
-                .iter()
-                .filter(|(txt, r)| txt == label && !create_rect.contains(r.center()))
-                .map(|(_, r)| *r)
-                .collect();
-            assert_eq!(
-                header_matches.len(),
-                1,
-                "expected single '{label}' button in folder header, got {header_matches:?}"
-            );
-            let r = header_matches[0];
-            assert!(
-                r.bottom() < create_rect.top(),
-                "'{label}' header button ({r:?}) must be above '+' card ({create_rect:?})"
-            );
-            assert!(
-                (r.center().y - subfolder_rect.center().y).abs() <= 2.0,
-                "'{label}' ({r:?}) was not aligned on header row with Subfolder ({subfolder_rect:?})"
-            );
-        }
+            .filter(|(txt, r)| txt == "Import PDF" && !create_rect.contains(r.center()))
+            .map(|(_, r)| *r)
+            .collect();
+        assert_eq!(
+            import_pdf_matches.len(),
+            1,
+            "expected single 'Import PDF' button in folder header, got {import_pdf_matches:?}"
+        );
+        assert!(
+            import_pdf_matches[0].bottom() < create_rect.top(),
+            "'Import PDF' header button ({:?}) must be above '+' card ({create_rect:?})",
+            import_pdf_matches[0]
+        );
         for forbidden in [
             "All Notebooks",
             "New Notebook Here",
             "New Subfolder",
+            "Subfolder",
+            "Rename",
+            "Color",
             "Show All Notebooks",
             "Clear Search",
         ] {
@@ -4351,9 +4111,15 @@ mod tests {
                 "unexpected button '{forbidden}' rendered in content area"
             );
         }
+        assert!(
+            !content_texts
+                .iter()
+                .any(|(txt, r)| txt == "New Notebook" && !create_rect.contains(r.center())),
+            "redundant 'New Notebook' button should not appear in folder header"
+        );
 
-        // Narrow viewport wraps header actions cleanly without overflowing content_rect.
-        let narrow = Vec2::new(480.0, 640.0);
+        // Narrow viewport wraps Import PDF cleanly without overflowing content_rect.
+        let narrow = Vec2::new(420.0, 640.0);
         for _ in 0..2 {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, narrow)),
@@ -4369,16 +4135,16 @@ mod tests {
                 .find(|(txt, _)| txt == "mk")
                 .expect("mk folder title")
                 .1;
-            let rename_r = narrow_texts
+            let import_r = narrow_texts
                 .iter()
-                .find(|(txt, _)| txt == "Rename")
-                .expect("Rename button")
+                .find(|(txt, _)| txt == "Import PDF")
+                .expect("Import PDF button")
                 .1;
             assert!(
-                rename_r.top() > mk_title_r.bottom(),
-                "expected narrow header buttons ({rename_r:?}) to wrap below title ({mk_title_r:?})"
+                import_r.top() > mk_title_r.bottom(),
+                "expected narrow Import PDF button ({import_r:?}) to wrap below title ({mk_title_r:?})"
             );
-            assert!(rename_r.right() <= metrics.content_rect.right() + 2.0);
+            assert!(import_r.right() <= metrics.content_rect.right() + 2.0);
             out.drop_without_applying_deltas();
         }
 
@@ -4452,7 +4218,7 @@ mod tests {
     }
 
     #[test]
-    fn new_notebook_and_import_pdf_header_buttons_appear_together_except_in_trash() {
+    fn import_pdf_is_the_only_section_header_button_and_hidden_in_trash() {
         fn header_button_rect(
             shapes: &[egui::epaint::ClippedShape],
             m: &HomeMetrics,
@@ -4483,10 +4249,14 @@ mod tests {
             ..crate::PlatformHooks::default()
         };
         let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Math" }))
+            .unwrap();
         let ctx = egui::Context::default();
         let viewport = Vec2::new(1280.0, 800.0);
         let scopes = [
             LibraryScope::All,
+            LibraryScope::Folder("Math".to_string()),
             LibraryScope::Favorites,
             LibraryScope::Unfiled,
             LibraryScope::Tag("work".to_string()),
@@ -4496,6 +4266,9 @@ mod tests {
             crate::library_folders::set_scope(&mut app, scope.clone());
             let mut new_rect = None;
             let mut import_rect = None;
+            let mut subfolder_rect = None;
+            let mut rename_rect = None;
+            let mut color_rect = None;
             let mut time = ctx.input(|i| i.time);
             for _ in 0..3 {
                 time += 0.05;
@@ -4515,76 +4288,41 @@ mod tests {
                 import_rect = metrics
                     .as_ref()
                     .and_then(|m| header_button_rect(&out.shapes, m, "Import PDF"));
+                subfolder_rect = metrics
+                    .as_ref()
+                    .and_then(|m| header_button_rect(&out.shapes, m, "Subfolder"));
+                rename_rect = metrics
+                    .as_ref()
+                    .and_then(|m| header_button_rect(&out.shapes, m, "Rename"));
+                color_rect = metrics
+                    .as_ref()
+                    .and_then(|m| header_button_rect(&out.shapes, m, "Color"));
                 out.drop_without_applying_deltas();
             }
 
+            assert!(
+                new_rect.is_none(),
+                "redundant New Notebook header button must not render in {scope:?}"
+            );
+            assert!(
+                subfolder_rect.is_none(),
+                "redundant Subfolder header button must not render in {scope:?}"
+            );
+            assert!(
+                rename_rect.is_none(),
+                "redundant Rename header button must not render in {scope:?}"
+            );
+            assert!(
+                color_rect.is_none(),
+                "redundant Color header button must not render in {scope:?}"
+            );
+
             if scope == LibraryScope::Trash {
-                assert!(new_rect.is_none(), "Trash must not offer New Notebook");
                 assert!(import_rect.is_none(), "Trash must not offer Import PDF");
                 continue;
             }
-            let new_r =
-                new_rect.unwrap_or_else(|| panic!("missing New Notebook button in {scope:?}"));
             let import_r =
                 import_rect.unwrap_or_else(|| panic!("missing Import PDF button in {scope:?}"));
-            assert!(
-                import_r.left() > new_r.right(),
-                "expected Import PDF ({import_r:?}) directly to the right of New Notebook ({new_r:?}) in {scope:?}"
-            );
-            assert!(
-                (import_r.center().y - new_r.center().y).abs() <= 2.0,
-                "expected Import PDF ({import_r:?}) aligned with New Notebook ({new_r:?}) in {scope:?}"
-            );
-
-            let pos = new_r.center();
-            for (pressed, dt) in [(true, 0.05), (false, 0.10)] {
-                let raw = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
-                    time: Some(time + dt),
-                    events: vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                };
-                let out = ctx.run_ui(raw, |ui| {
-                    crate::theme::apply_light_visuals(ui.ctx());
-                    let _ = show_inner(&mut app, ui);
-                });
-                out.drop_without_applying_deltas();
-            }
-            assert_eq!(app.view.active_modal, Some(ActiveModal::NewNotebook));
-            assert_eq!(
-                app.view.new_notebook_favorite,
-                scope == LibraryScope::Favorites
-            );
-            let expected_tags: Vec<String> = match &scope {
-                LibraryScope::Tag(tag) => vec![tag.clone()],
-                _ => Vec::new(),
-            };
-            assert_eq!(app.view.new_notebook_tags, expected_tags);
-            modal::close(&mut app);
-            time += 0.10;
-            for _ in 0..8 {
-                time += 0.1;
-                let out = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
-                        time: Some(time),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        crate::theme::apply_light_visuals(ui.ctx());
-                        let _ = show_inner(&mut app, ui);
-                    },
-                );
-                out.drop_without_applying_deltas();
-            }
 
             let before_picks = pdf_pick_count.load(std::sync::atomic::Ordering::Relaxed);
             let import_pos = import_r.center();
@@ -4991,7 +4729,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_scope_header_exposes_color_button_and_list_view_renders_colored_tags() {
+    fn tag_scope_header_stays_minimal_and_list_view_renders_colored_tags() {
         let mut app = PaperCraftApp::default();
         app.session
             .execute(
@@ -5013,6 +4751,8 @@ mod tests {
         let ctx = egui::Context::default();
         let viewport = Vec2::new(1280.0, 800.0);
         let mut color_btn_pos = None;
+        let mut import_btn_pos = None;
+        let mut saw_lecture_notes = false;
         for _ in 0..2 {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
@@ -5035,38 +4775,27 @@ mod tests {
                     _ => {}
                 }
             }
+            let mut lecture_pos = None;
             for clipped in &out.shapes {
                 find_label(&clipped.shape, "Color", &mut color_btn_pos);
+                find_label(&clipped.shape, "Import PDF", &mut import_btn_pos);
+                find_label(&clipped.shape, "Lecture Notes", &mut lecture_pos);
             }
+            saw_lecture_notes = lecture_pos.is_some();
             out.drop_without_applying_deltas();
         }
 
-        let pos = color_btn_pos.expect("expected Color button in tag section header");
-        for (pressed, time) in [(true, 0.05), (false, 0.10)] {
-            let raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
-                time: Some(time),
-                events: vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-                ..Default::default()
-            };
-            let out = ctx.run_ui(raw, |ui| {
-                crate::theme::apply_light_visuals(ui.ctx());
-                let _ = show_inner(&mut app, ui);
-            });
-            out.drop_without_applying_deltas();
-        }
-        assert_eq!(app.view.active_modal, Some(ActiveModal::TagColor));
-        assert_eq!(app.view.tag_dialog_target, "example");
+        assert!(
+            color_btn_pos.is_none(),
+            "redundant Color button should not clutter tag section header"
+        );
+        assert!(
+            import_btn_pos.is_some(),
+            "expected Import PDF button in tag section header"
+        );
+        assert!(saw_lecture_notes);
         assert_eq!(
-            app.view.tag_dialog_color,
+            app.session.prefs.tag_color("example"),
             papercraft_color::Color::from_hex("#DC2626")
         );
     }

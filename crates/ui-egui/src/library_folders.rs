@@ -2518,12 +2518,85 @@ struct FolderCardDrawSpec<'a> {
     auto_contrast: bool,
 }
 
+struct FolderTilePalette {
+    body_fill: Color32,
+    tab_fill: Color32,
+    outline_border: Color32,
+    footer_border: Color32,
+    arrow_bg: Color32,
+    arrow_fg: Color32,
+    title_color: Color32,
+}
+
+fn folder_tile_palette(
+    has_custom_color: bool,
+    active_t: f32,
+    drag_t: f32,
+    vis: &FolderVisualColors,
+    t: &Tokens,
+) -> FolderTilePalette {
+    let base_body = if t.is_dark {
+        crate::motion::lerp_color(t.field_bg, t.toolbar_bg, 0.35)
+    } else {
+        t.toolbar_bg
+    };
+    if !has_custom_color {
+        let body_fill = crate::motion::lerp_color(base_body, vis.soft_fill, drag_t * 0.65);
+        return FolderTilePalette {
+            body_fill,
+            tab_fill: crate::motion::lerp_color(body_fill, t.panel_bg, 0.25),
+            outline_border: crate::motion::lerp_color(t.border, vis.icon, active_t),
+            footer_border: t.border.gamma_multiply(0.85),
+            arrow_bg: crate::motion::lerp_color(t.accent_soft, vis.icon, active_t),
+            arrow_fg: crate::motion::lerp_color(t.accent, t.on_accent, active_t),
+            title_color: crate::motion::lerp_color(t.text, vis.selected_text, active_t * 0.65),
+        };
+    }
+
+    let rest_body = crate::motion::lerp_color(
+        base_body,
+        vis.soft_fill,
+        if t.is_dark { 0.72 } else { 0.82 },
+    );
+    let hover_body = crate::motion::lerp_color(rest_body, vis.soft_fill, 0.35);
+    let body_fill = crate::motion::lerp_color(
+        crate::motion::lerp_color(rest_body, hover_body, active_t),
+        vis.soft_fill,
+        drag_t * 0.65,
+    );
+    let tab_fill =
+        crate::motion::lerp_color(body_fill, vis.icon, if t.is_dark { 0.16 } else { 0.12 });
+    let rest_outline =
+        crate::motion::lerp_color(t.border, vis.icon, if t.is_dark { 0.55 } else { 0.58 });
+    let rest_footer_border = crate::motion::lerp_color(
+        t.border.gamma_multiply(0.85),
+        vis.icon.gamma_multiply(0.45),
+        0.55,
+    );
+    let rest_arrow_bg =
+        crate::motion::lerp_color(vis.soft_fill, vis.icon, if t.is_dark { 0.16 } else { 0.12 });
+    let rest_title = crate::motion::lerp_color(t.text, vis.selected_text, 0.40);
+    let hover_title = crate::motion::lerp_color(t.text, vis.selected_text, 0.65);
+    FolderTilePalette {
+        body_fill,
+        tab_fill,
+        outline_border: crate::motion::lerp_color(rest_outline, vis.icon, active_t),
+        footer_border: crate::motion::lerp_color(
+            rest_footer_border,
+            vis.icon.gamma_multiply(0.55),
+            active_t,
+        ),
+        arrow_bg: crate::motion::lerp_color(rest_arrow_bg, vis.icon, active_t),
+        arrow_fg: crate::motion::lerp_color(vis.selected_text, t.on_accent, active_t),
+        title_color: crate::motion::lerp_color(rest_title, hover_title, active_t),
+    }
+}
+
 fn paint_folder_tile_footer(
     ui: &egui::Ui,
     footer_rect: Rect,
     node: &FolderNode,
-    active_t: f32,
-    vis: &FolderVisualColors,
+    palette: &FolderTilePalette,
     t: &Tokens,
 ) {
     let p = ui.painter();
@@ -2537,11 +2610,11 @@ fn paint_folder_tile_footer(
     p.rect_stroke(
         footer_rect,
         footer_radius,
-        Stroke::new(1.0, t.border.gamma_multiply(0.85)),
+        Stroke::new(1.0, palette.footer_border),
         StrokeKind::Inside,
     );
 
-    // Right circular open-arrow button (uses active theme accent colors at rest and shifts on hover)
+    // Right circular open-arrow button (uses folder tint when colored, or theme accent when neutral)
     let arrow_d = 32.0_f32;
     let arrow_rect = Rect::from_center_size(
         pos2(
@@ -2550,20 +2623,26 @@ fn paint_folder_tile_footer(
         ),
         Vec2::splat(arrow_d),
     );
-    let arrow_bg = crate::motion::lerp_color(t.accent_soft, vis.icon, active_t);
-    let arrow_fg = crate::motion::lerp_color(t.accent, t.on_accent, active_t);
-    p.circle_filled(arrow_rect.center(), arrow_d * 0.5, arrow_bg);
-    paint_icon(p, arrow_rect.shrink(8.5), Icon::ArrowShape, arrow_fg);
+    p.circle_filled(arrow_rect.center(), arrow_d * 0.5, palette.arrow_bg);
+    paint_icon(
+        p,
+        arrow_rect.shrink(8.5),
+        Icon::ArrowShape,
+        palette.arrow_fg,
+    );
 
     // Left folder title + count summary
     let text_left = footer_rect.left() + 14.0;
     let text_w = (arrow_rect.left() - 10.0 - text_left).max(32.0);
-    let title_color = crate::motion::lerp_color(t.text, vis.selected_text, active_t * 0.65);
-    let title_galley = truncated_galley(ui, node.name(), 14.5, title_color, text_w);
+    let title_galley = truncated_galley(ui, node.name(), 14.5, palette.title_color, text_w);
     let sub_galley = truncated_galley(ui, &node.summary(), 11.5, t.text_muted, text_w);
     let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
     let text_top = footer_rect.center().y - stack_h * 0.5;
-    p.galley(pos2(text_left, text_top), title_galley.clone(), title_color);
+    p.galley(
+        pos2(text_left, text_top),
+        title_galley.clone(),
+        palette.title_color,
+    );
     p.galley(
         pos2(text_left, text_top + title_galley.size().y + 3.0),
         sub_galley,
@@ -2619,32 +2698,16 @@ fn draw_folder_tile(
         let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("dnd"), drag_over);
         let active_t = hover_t.max(drag_t);
         let vis = folder_visual_colors(node.color, t);
+        let palette = folder_tile_palette(node.color.is_some(), active_t, drag_t, &vis, t);
 
-        let base_body = if t.is_dark {
-            crate::motion::lerp_color(t.field_bg, t.toolbar_bg, 0.35)
-        } else {
-            t.toolbar_bg
-        };
-        let tinted_body = if node.color.is_some() {
-            crate::motion::lerp_color(
-                base_body,
-                vis.soft_fill,
-                if t.is_dark { 0.25 } else { 0.30 },
-            )
-        } else {
-            base_body
-        };
-        let body_fill = crate::motion::lerp_color(tinted_body, vis.soft_fill, drag_t * 0.65);
-        let tab_fill = crate::motion::lerp_color(body_fill, t.panel_bg, 0.25);
-
-        paint_folder_silhouette_fill(p, shape, tab_fill, body_fill);
+        paint_folder_silhouette_fill(p, shape, palette.tab_fill, palette.body_fill);
         paint_folder_notebook_previews(p, body_rect, footer_rect, spec, t);
-        paint_folder_tile_footer(ui, footer_rect, node, active_t, &vis, t);
+        paint_folder_tile_footer(ui, footer_rect, node, &palette, t);
 
         let outline_pts = folder_silhouette_points(shape);
         let border_stroke = Stroke::new(
             crate::motion::lerp_f32(1.0, 1.5, active_t),
-            crate::motion::lerp_color(t.border, vis.icon, active_t),
+            palette.outline_border,
         );
         p.add(egui::Shape::closed_line(outline_pts, border_stroke));
 
@@ -3699,5 +3762,37 @@ mod tests {
         );
         assert!(find_rect(&popup_out.shapes, "Update available").is_none());
         popup_out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn custom_folder_tile_palette_tints_rest_state_while_neutral_uses_theme() {
+        let green = Color::from_rgba8(0x0D, 0x94, 0x88, 0xFF);
+        for t in [Tokens::light(), Tokens::dark()] {
+            let neutral_vis = folder_visual_colors(None, &t);
+            let neutral_rest = folder_tile_palette(false, 0.0, 0.0, &neutral_vis, &t);
+            assert_eq!(neutral_rest.outline_border, t.border);
+            assert_eq!(neutral_rest.arrow_bg, t.accent_soft);
+            assert_eq!(neutral_rest.arrow_fg, t.accent);
+            assert_eq!(neutral_rest.title_color, t.text);
+
+            let custom_vis = folder_visual_colors(Some(green), &t);
+            let custom_rest = folder_tile_palette(true, 0.0, 0.0, &custom_vis, &t);
+            let custom_hover = folder_tile_palette(true, 1.0, 0.0, &custom_vis, &t);
+
+            // Resting custom folder visibly displays its custom color (distinct from neutral theme)
+            // while remaining softer than full hover intensity.
+            assert_ne!(custom_rest.outline_border, t.border);
+            assert_ne!(custom_rest.outline_border, custom_hover.outline_border);
+            assert_eq!(custom_hover.outline_border, custom_vis.icon);
+
+            assert_ne!(custom_rest.arrow_bg, t.accent_soft);
+            assert_ne!(custom_rest.arrow_bg, custom_hover.arrow_bg);
+            assert_eq!(custom_hover.arrow_bg, custom_vis.icon);
+            assert_eq!(custom_hover.arrow_fg, t.on_accent);
+
+            assert_ne!(custom_rest.body_fill, neutral_rest.body_fill);
+            assert_ne!(custom_rest.title_color, t.text);
+            assert_ne!(custom_rest.title_color, custom_hover.title_color);
+        }
     }
 }
