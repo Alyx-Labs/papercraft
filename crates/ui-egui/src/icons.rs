@@ -922,7 +922,6 @@ pub enum SidebarEdgeSize {
 struct EdgeMetrics {
     height: f32,
     min_width: f32,
-    bar_w: f32,
     pad_outer: f32,
     icon_dim: f32,
     icon_gap: f32,
@@ -954,7 +953,6 @@ impl SidebarEdgeSize {
             Self::Standard => EdgeMetrics {
                 height: 28.0,
                 min_width: 36.0,
-                bar_w: 3.0,
                 pad_outer: 9.0,
                 icon_dim: 14.0,
                 icon_gap: 5.0,
@@ -967,7 +965,6 @@ impl SidebarEdgeSize {
             Self::Toolbar => EdgeMetrics {
                 height: TOOLBAR_CONTROL_HEIGHT,
                 min_width: 44.0,
-                bar_w: 3.0,
                 pad_outer: 11.0,
                 icon_dim: TOOLBAR_ICON_DIM,
                 icon_gap: 6.0,
@@ -980,7 +977,6 @@ impl SidebarEdgeSize {
             Self::ToolbarCompact => EdgeMetrics {
                 height: TOOLBAR_CONTROL_HEIGHT,
                 min_width: 44.0,
-                bar_w: 3.0,
                 pad_outer: 7.0,
                 icon_dim: 18.0,
                 icon_gap: 4.0,
@@ -1098,44 +1094,15 @@ fn paint_sidebar_edge_chrome(
     let hover_t = chrome.hover_t;
     let open_t = chrome.open_t;
     let m = chrome.m;
-    let (closed_fill, active_fill, closed_stroke, open_stroke, rest_rail, active_rail) =
-        if chrome.on_header {
-            let act_accent = if t.is_dark {
-                t.accent
-            } else {
-                t.header_active_fg
-            };
-            (
-                crate::motion::lerp_color(t.header_track_bg, t.header_control_hover, hover_t),
-                t.header_active_bg,
-                crate::motion::lerp_color(
-                    t.header_border,
-                    t.header_fg_muted.gamma_multiply(0.65),
-                    hover_t,
-                ),
-                crate::motion::lerp_color(act_accent, t.accent_hover, hover_t * 0.5),
-                t.header_fg_muted.gamma_multiply(0.45),
-                act_accent,
-            )
-        } else {
-            (
-                crate::motion::lerp_color(t.field_bg, t.accent_soft, hover_t * 0.55),
-                t.accent_soft,
-                crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.65), hover_t),
-                crate::motion::lerp_color(t.accent, t.accent_hover, hover_t * 0.5),
-                t.text_muted
-                    .gamma_multiply(if t.is_dark { 0.42 } else { 0.32 }),
-                t.accent,
-            )
-        };
+    let (hover_fill, active_fill) = if chrome.on_header {
+        (t.header_control_hover, t.header_active_bg)
+    } else {
+        (t.border.gamma_multiply(0.45), t.accent_soft)
+    };
+    let closed_fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t);
     let fill = crate::motion::lerp_color(closed_fill, active_fill, open_t);
-    let stroke_color = crate::motion::lerp_color(closed_stroke, open_stroke, open_t);
-    let stroke_w = crate::motion::lerp_f32(1.0, 1.35, open_t);
-    let closed_rail =
-        crate::motion::lerp_color(rest_rail, active_rail.gamma_multiply(0.85), hover_t);
-    let rail_color = crate::motion::lerp_color(closed_rail, active_rail, open_t);
 
-    let (draw_rect, radii, rail_rect) = match chrome.edge {
+    let (draw_rect, radii) = match chrome.edge {
         SidebarEdge::Left => (
             Rect::from_min_max(pos2(rect.left() - 2.0, rect.top()), rect.max),
             CornerRadius {
@@ -1144,7 +1111,6 @@ fn paint_sidebar_edge_chrome(
                 ne: m.inner_radius,
                 se: m.inner_radius,
             },
-            Rect::from_min_max(rect.min, pos2(rect.left() + m.bar_w, rect.bottom())),
         ),
         SidebarEdge::Right => (
             Rect::from_min_max(rect.min, pos2(rect.right() + 2.0, rect.bottom())),
@@ -1154,19 +1120,11 @@ fn paint_sidebar_edge_chrome(
                 ne: 0,
                 se: 0,
             },
-            Rect::from_min_max(pos2(rect.right() - m.bar_w, rect.top()), rect.max),
         ),
     };
 
     let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect));
     clipped.rect_filled(draw_rect, radii, fill);
-    clipped.rect_stroke(
-        draw_rect,
-        radii,
-        Stroke::new(stroke_w, stroke_color),
-        StrokeKind::Inside,
-    );
-    clipped.rect_filled(rail_rect, CornerRadius::ZERO, rail_color);
 }
 
 struct SidebarEdgeContentDraw<'a> {

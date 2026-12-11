@@ -5189,8 +5189,10 @@ fn draw_settings_edge_button_sized(
         };
         let ring_bg = if app.view.inspector_open {
             t.header_active_bg
+        } else if settings_resp.hovered() {
+            t.header_control_hover
         } else {
-            t.header_track_bg
+            t.header_bg
         };
         ui.painter().circle_filled(dot_c, 4.2, ring_bg);
         ui.painter().circle_filled(dot_c, 3.0, badge_dot);

@@ -565,8 +565,10 @@ fn draw_home_profile_button_for_edge(
     if ui.is_rect_visible(resp.rect) {
         let ring_bg = if app.view.inspector_open {
             t.header_active_bg
+        } else if resp.hovered() {
+            t.header_control_hover
         } else {
-            t.header_track_bg
+            t.header_bg
         };
         let dot_x = match edge {
             SidebarEdge::Right => resp.rect.right() - 8.5,
@@ -2757,36 +2759,43 @@ fn draw_card_open_pill(ui: &mut egui::Ui, hover_t: f32, t: &Tokens) -> egui::Res
     ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn rounded_rect_outline_points(rect: Rect, radius: f32) -> Vec<egui::Pos2> {
-    let r = radius
-        .min(rect.width() * 0.5)
-        .min(rect.height() * 0.5)
-        .max(0.0);
+fn rounded_rect_asym_outline_points(
+    rect: Rect,
+    left_radius: f32,
+    right_radius: f32,
+) -> Vec<egui::Pos2> {
+    let max_r = (rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
+    let rl = left_radius.clamp(0.0, max_r);
+    let rr = right_radius.clamp(0.0, max_r);
     let segments = 6usize;
     let corners = [
         (
-            pos2(rect.right() - r, rect.top() + r),
+            pos2(rect.right() - rr, rect.top() + rr),
+            rr,
             -0.5 * std::f32::consts::PI,
             0.0,
         ),
         (
-            pos2(rect.right() - r, rect.bottom() - r),
+            pos2(rect.right() - rr, rect.bottom() - rr),
+            rr,
             0.0,
             0.5 * std::f32::consts::PI,
         ),
         (
-            pos2(rect.left() + r, rect.bottom() - r),
+            pos2(rect.left() + rl, rect.bottom() - rl),
+            rl,
             0.5 * std::f32::consts::PI,
             std::f32::consts::PI,
         ),
         (
-            pos2(rect.left() + r, rect.top() + r),
+            pos2(rect.left() + rl, rect.top() + rl),
+            rl,
             std::f32::consts::PI,
             1.5 * std::f32::consts::PI,
         ),
     ];
     let mut pts = Vec::with_capacity(corners.len() * (segments + 1) + 1);
-    for (center, start_a, end_a) in corners {
+    for (center, r, start_a, end_a) in corners {
         for i in 0..=segments {
             let frac = i as f32 / segments as f32;
             let angle = start_a + (end_a - start_a) * frac;
@@ -2797,6 +2806,126 @@ fn rounded_rect_outline_points(rect: Rect, radius: f32) -> Vec<egui::Pos2> {
         pts.push(first);
     }
     pts
+}
+
+fn floating_showcase_rects(well_rect: Rect, hover_t: f32) -> (Rect, Rect) {
+    let avail_h = (well_rect.height() - 28.0).clamp(112.0, 166.0);
+    let max_book_w = ((well_rect.width() - 24.0) / 1.54).max(52.0);
+    let book_w = (avail_h * 0.72).min(max_book_w).round();
+    let book_h = (book_w / 0.72).min(avail_h).round();
+    let sheet_w = (book_w * 0.94).round();
+    let sheet_h = (book_h * 0.96).round();
+    let sheet_peek = (book_w * 0.54).round();
+    let group_w = sheet_peek + book_w;
+    let group_left = well_rect.center().x - group_w * 0.5;
+    let lift = hover_t * 3.0;
+    let bottom_y = well_rect.bottom() + 4.0 - lift;
+
+    let sheet_rect = Rect::from_min_size(
+        pos2(group_left, bottom_y - sheet_h + 2.0),
+        Vec2::new(sheet_w, sheet_h),
+    );
+    let cover_rect = Rect::from_min_size(
+        pos2(group_left + sheet_peek, bottom_y - book_h),
+        Vec2::new(book_w, book_h),
+    );
+    (sheet_rect, cover_rect)
+}
+
+fn paint_create_notebook_silhouette(
+    ui: &egui::Ui,
+    showcase_rect: Rect,
+    hover_t: f32,
+    fill: Color32,
+    dash_stroke: Stroke,
+    t: &Tokens,
+) {
+    let p = ui.painter().with_clip_rect(showcase_rect);
+    let (sheet_rect, cover_rect) = floating_showcase_rects(showcase_rect, hover_t);
+
+    // Peeking page silhouette behind the left edge of the notebook cover.
+    let sheet_rest = if t.is_dark {
+        crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.42)
+    } else {
+        crate::motion::lerp_color(t.panel_bg, t.toolbar_bg, 0.52)
+    };
+    let sheet_fill =
+        crate::motion::lerp_color(sheet_rest, t.accent_soft.gamma_multiply(0.35), hover_t);
+    let sheet_r = 4.0_f32;
+    p.rect_filled(sheet_rect, CornerRadius::same(sheet_r as u8), sheet_fill);
+    let sheet_pts = rounded_rect_asym_outline_points(sheet_rect.shrink(0.75), sheet_r, sheet_r);
+    p.add(egui::Shape::dashed_line(&sheet_pts, dash_stroke, 5.5, 4.0));
+
+    // Hardcover book silhouette in front, matching real notebook proportions.
+    let r_spine = (cover_rect.width() * 0.045).clamp(2.0, 4.0).round();
+    let r_outer = (cover_rect.width() * 0.085).clamp(3.0, 6.0).round();
+    let cover_radius = CornerRadius {
+        nw: r_spine as u8,
+        sw: r_spine as u8,
+        ne: r_outer as u8,
+        se: r_outer as u8,
+    };
+    p.rect_filled(cover_rect, cover_radius, fill);
+
+    let spine_w = (cover_rect.width() * 0.21).clamp(5.0, 16.0);
+    let spine_rect = Rect::from_min_size(cover_rect.min, Vec2::new(spine_w, cover_rect.height()));
+    let spine_fill = crate::motion::lerp_color(
+        fill,
+        if t.is_dark { t.field_bg } else { t.border },
+        if t.is_dark { 0.35 } else { 0.22 },
+    );
+    p.rect_filled(
+        spine_rect,
+        CornerRadius {
+            nw: r_spine as u8,
+            sw: r_spine as u8,
+            ne: 0,
+            se: 0,
+        },
+        spine_fill,
+    );
+    let seam_stroke = Stroke::new(
+        1.0,
+        crate::motion::lerp_color(
+            t.border.gamma_multiply(0.65),
+            t.accent.gamma_multiply(0.65),
+            hover_t,
+        ),
+    );
+    p.add(egui::Shape::dashed_line(
+        &[
+            pos2(spine_rect.right(), cover_rect.top() + 3.0),
+            pos2(spine_rect.right(), cover_rect.bottom() - 3.0),
+        ],
+        seam_stroke,
+        4.0,
+        3.5,
+    ));
+
+    let cover_pts = rounded_rect_asym_outline_points(cover_rect.shrink(0.75), r_spine, r_outer);
+    p.add(egui::Shape::dashed_line(&cover_pts, dash_stroke, 5.5, 4.0));
+
+    // Centered circular '+' badge on the front cover face (matching New Folder's badge).
+    let face_w = (cover_rect.right() - spine_rect.right()).max(24.0);
+    let badge_d = (face_w * 0.52).clamp(26.0, 38.0).round();
+    let visible_bottom = cover_rect.bottom().min(showcase_rect.bottom());
+    let badge_center = pos2(
+        (spine_rect.right() + cover_rect.right()) * 0.5,
+        (cover_rect.top() + visible_bottom) * 0.5,
+    );
+    let badge_fill = crate::motion::lerp_color(
+        if t.is_dark { t.field_bg } else { t.toolbar_bg },
+        t.accent_soft,
+        hover_t,
+    );
+    p.circle_filled(badge_center, badge_d * 0.5, badge_fill);
+    let icon_dim = (badge_d * 0.48).round();
+    paint_icon(
+        &p,
+        Rect::from_center_size(badge_center, Vec2::splat(icon_dim)),
+        Icon::Plus,
+        t.accent,
+    );
 }
 
 fn draw_create_notebook_card(
@@ -2820,22 +2949,25 @@ fn draw_create_notebook_card(
     );
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
+    let info_bar_rect = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
+        rect.max,
+    );
+    let showcase_rect = Rect::from_min_max(rect.min, pos2(rect.right(), info_bar_rect.top()));
 
     if ui.is_rect_visible(rect) {
+        paint_create_notebook_silhouette(ui, showcase_rect, hover_t, fill, dash_stroke, t);
+
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(12), fill);
-        let outline_pts = rounded_rect_outline_points(rect.shrink(0.75), 12.0);
-        p.add(egui::Shape::dashed_line(
-            &outline_pts,
-            dash_stroke,
-            6.0,
-            4.0,
-        ));
+        let bar_r = 14.0_f32;
+        p.rect_filled(info_bar_rect, CornerRadius::same(bar_r as u8), fill);
+        let bar_pts = rounded_rect_asym_outline_points(info_bar_rect.shrink(0.75), bar_r, bar_r);
+        p.add(egui::Shape::dashed_line(&bar_pts, dash_stroke, 5.5, 4.0));
     }
 
-    let inner_rect = rect.shrink(f32::from(CARD_MARGIN));
+    let inner_bar = info_bar_rect.shrink2(Vec2::new(14.0, f32::from(CARD_MARGIN)));
     let title_text = RichText::new("New Notebook")
-        .size(14.5)
+        .size(14.0)
         .strong()
         .color(crate::motion::lerp_color(t.text, t.accent, hover_t));
     let subtitle_text = RichText::new("Pick a cover, paper ruling, and sheet tint")
@@ -2843,45 +2975,30 @@ fn draw_create_notebook_card(
         .color(t.text_muted);
     let title_galley = egui::WidgetText::from(title_text.clone()).into_galley(
         ui,
-        Some(egui::TextWrapMode::Extend),
-        inner_rect.width(),
+        Some(egui::TextWrapMode::Truncate),
+        inner_bar.width(),
         egui::TextStyle::Body,
     );
     let sub_galley = egui::WidgetText::from(subtitle_text.clone()).into_galley(
         ui,
-        Some(egui::TextWrapMode::Wrap),
-        inner_rect.width(),
+        Some(egui::TextWrapMode::Truncate),
+        inner_bar.width(),
         egui::TextStyle::Body,
     );
-    let badge_d = 44.0_f32;
-    let stack_h = badge_d + 12.0 + title_galley.size().y + 6.0 + sub_galley.size().y;
-    let top_pad = ((inner_rect.height() - stack_h) * 0.5).max(8.0);
+    let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
+    let top_pad = ((inner_bar.height() - stack_h) * 0.5).max(0.0);
 
     {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(inner_rect)
+                .max_rect(inner_bar)
                 .layout(egui::Layout::top_down(egui::Align::Center)),
         );
         child.spacing_mut().item_spacing.y = 0.0;
         child.add_space(top_pad);
-        let (badge_rect, _) = child.allocate_exact_size(Vec2::splat(badge_d), Sense::hover());
-        child.painter().circle_filled(
-            badge_rect.center(),
-            badge_d * 0.5,
-            crate::motion::lerp_color(t.accent_soft, t.accent, hover_t),
-        );
-        paint_icon(
-            child.painter(),
-            badge_rect.shrink(11.0),
-            Icon::Plus,
-            crate::motion::lerp_color(t.accent, t.on_accent, hover_t),
-        );
-
-        child.add_space(12.0);
-        child.label(title_text);
-        child.add_space(6.0);
-        child.add(egui::Label::new(subtitle_text).wrap());
+        child.add(egui::Label::new(title_text).truncate());
+        child.add_space(3.0);
+        child.add(egui::Label::new(subtitle_text).truncate());
     }
 
     let resp = ui
@@ -3028,28 +3145,8 @@ fn paint_notebook_card_showcase(
     match layout {
         ShowcaseLayout::FloatingOnBar => {
             let p = ui.painter().with_clip_rect(well_rect);
-            let avail_h = (well_rect.height() - 28.0).clamp(112.0, 166.0);
-            let max_book_w = ((well_rect.width() - 24.0) / 1.54).max(52.0);
-            let book_w = (avail_h * 0.72).min(max_book_w).round();
-            let book_h = (book_w / 0.72).min(avail_h).round();
-            let sheet_w = (book_w * 0.94).round();
-            let sheet_h = (book_h * 0.96).round();
-            let sheet_peek = (book_w * 0.54).round();
-            let group_w = sheet_peek + book_w;
-            let group_left = well_rect.center().x - group_w * 0.5;
-            let lift = hover_t * 3.0;
-            let bottom_y = well_rect.bottom() + 4.0 - lift;
-
-            let sheet_rect = Rect::from_min_size(
-                pos2(group_left, bottom_y - sheet_h + 2.0),
-                Vec2::new(sheet_w, sheet_h),
-            );
+            let (sheet_rect, cover_rect) = floating_showcase_rects(well_rect, hover_t);
             paint_showcase_page_sheet(ui, &p, sheet_rect, doc, hover_t, &palette);
-
-            let cover_rect = Rect::from_min_size(
-                pos2(group_left + sheet_peek, bottom_y - book_h),
-                Vec2::new(book_w, book_h),
-            );
             p.rect_filled(
                 cover_rect.translate(Vec2::new(-3.0, 2.0)),
                 CornerRadius::same(7),
