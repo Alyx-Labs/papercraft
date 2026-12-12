@@ -2820,24 +2820,26 @@ fn paint_folder_tile_footer(
         palette.arrow_fg,
     );
 
-    // Left inline sync status dot + folder title + count summary
+    // Left inline bordered sync icon badge + folder title + count summary
     let text_left = footer_rect.left() + 14.0;
     let text_w = (arrow_rect.left() - 10.0 - text_left).max(32.0);
-    let dot_r = 3.5_f32;
-    let dot_slot = dot_r * 2.0 + 6.0;
-    let title_w = (text_w - dot_slot).max(20.0);
-    let (_, sync_fg, _, _) = crate::account_modal::notebook_status_badge_style(sync_status, t);
+    let badge_size = 18.0_f32;
+    let badge_slot = badge_size + 6.0;
+    let title_w = (text_w - badge_slot).max(20.0);
     let title_galley = truncated_galley(ui, node.name(), 14.5, palette.title_color, title_w);
     let sub_galley = truncated_galley(ui, &node.summary(), 11.5, t.text_muted, text_w);
     let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
     let text_top = footer_rect.center().y - stack_h * 0.5;
-    p.circle_filled(
-        pos2(text_left + dot_r, text_top + title_galley.size().y * 0.5),
-        dot_r,
-        sync_fg,
+    let badge_rect = Rect::from_center_size(
+        pos2(
+            text_left + badge_size * 0.5,
+            text_top + title_galley.size().y * 0.5,
+        ),
+        Vec2::splat(badge_size),
     );
+    crate::home::paint_notebook_sync_icon_badge(p, badge_rect, sync_status, t);
     p.galley(
-        pos2(text_left + dot_slot, text_top),
+        pos2(text_left + badge_slot, text_top),
         title_galley.clone(),
         palette.title_color,
     );
@@ -3210,26 +3212,28 @@ fn draw_folder_list_row(
 
         let text_left = badge_rect.right() + 12.0;
         let text_w = (text_right - text_left).max(40.0);
-        let dot_r = 3.5_f32;
-        let dot_slot = dot_r * 2.0 + 6.0;
-        let title_w = (text_w - dot_slot).max(20.0);
+        let sync_badge_size = 18.0_f32;
+        let sync_badge_slot = sync_badge_size + 6.0;
+        let title_w = (text_w - sync_badge_slot).max(20.0);
         let title_color = if has_color {
             crate::motion::lerp_color(t.text, vis.selected_text, 0.35 + 0.35 * active_t)
         } else {
             crate::motion::lerp_color(t.text, vis.selected_text, active_t * 0.65)
         };
-        let (_, sync_fg, _, _) = crate::account_modal::notebook_status_badge_style(sync_status, t);
         let title_galley = truncated_galley(ui, node.name(), 13.5, title_color, title_w);
         let sub_galley = truncated_galley(ui, &node.summary(), 11.0, t.text_muted, text_w);
         let stack_h = title_galley.size().y + 2.0 + sub_galley.size().y;
         let text_top = rect.center().y - stack_h * 0.5;
-        p.circle_filled(
-            pos2(text_left + dot_r, text_top + title_galley.size().y * 0.5),
-            dot_r,
-            sync_fg,
+        let sync_badge_rect = Rect::from_center_size(
+            pos2(
+                text_left + sync_badge_size * 0.5,
+                text_top + title_galley.size().y * 0.5,
+            ),
+            Vec2::splat(sync_badge_size),
         );
+        crate::home::paint_notebook_sync_icon_badge(p, sync_badge_rect, sync_status, t);
         p.galley(
-            pos2(text_left + dot_slot, text_top),
+            pos2(text_left + sync_badge_slot, text_top),
             title_galley.clone(),
             title_color,
         );
@@ -4487,6 +4491,114 @@ mod tests {
             assert!(folders_hdr_r.bottom() < projects_r.top());
             assert!(PRIMARY_ROW_HEIGHT >= 40.0);
             assert!(TREE_ROW_HEIGHT >= 34.0);
+        }
+    }
+
+    #[test]
+    fn folder_cards_and_rows_render_bordered_sync_icon_without_dot_or_theme_color_drift() {
+        use papercraft_color::Color;
+        use papercraft_doc::{InfiniteThemeConfig, UiTheme};
+        use papercraft_sync::EntitySyncStatus;
+
+        let pink = Color::from_hex("#E11D48").unwrap();
+        let node = FolderNode {
+            path: "test".to_string(),
+            depth: 0,
+            subfolders: 2,
+            direct_notebooks: 5,
+            total_notebooks: 5,
+            color: None,
+        };
+        let previews: [&Document; 0] = [];
+        let ctx = egui::Context::default();
+
+        for base_theme in [UiTheme::Light, UiTheme::Dark] {
+            let inf_cfg = InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(pink),
+                tint_intensity: 100.0,
+                ..InfiniteThemeConfig::default()
+            };
+            let t = Tokens::for_theme_with_infinite(base_theme, inf_cfg);
+            for status in [
+                EntitySyncStatus::LocalOnly,
+                EntitySyncStatus::PendingPush,
+                EntitySyncStatus::Synced,
+                EntitySyncStatus::SyncError,
+            ] {
+                let (_, expected_fg, expected_fill, expected_border) =
+                    crate::account_modal::notebook_status_badge_style(status, &t);
+
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            Vec2::new(360.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_visuals_with_infinite(ui.ctx(), base_theme, inf_cfg);
+                        let mut actions = Vec::new();
+                        let card_spec = FolderCardDrawSpec {
+                            node: &node,
+                            previews: &previews,
+                            sync_status: status,
+                            tile_w: 240.0,
+                            can_add: true,
+                            touch_ergonomics: false,
+                            theme: base_theme,
+                            auto_contrast: false,
+                        };
+                        draw_folder_tile(ui, &card_spec, &t, &mut actions);
+                        draw_folder_list_row(ui, &node, status, 300.0, true, false, &t, &mut actions);
+                    },
+                );
+
+                fn count_bordered_badges(
+                    shape: &egui::Shape,
+                    fill: Color32,
+                    border: Color32,
+                ) -> usize {
+                    match shape {
+                        egui::Shape::Rect(r)
+                            if r.fill == fill
+                                && r.stroke.color == border
+                                && r.stroke.width >= 0.9
+                                && (r.rect.width() - 18.0).abs() <= 0.5 =>
+                        {
+                            1
+                        }
+                        egui::Shape::Vec(items) => items
+                            .iter()
+                            .map(|item| count_bordered_badges(item, fill, border))
+                            .sum(),
+                        _ => 0,
+                    }
+                }
+                fn has_sync_dot(shape: &egui::Shape, fg: Color32) -> bool {
+                    match shape {
+                        egui::Shape::Circle(c) => c.fill == fg && (c.radius - 3.5).abs() <= 0.5,
+                        egui::Shape::Vec(items) => items.iter().any(|item| has_sync_dot(item, fg)),
+                        _ => false,
+                    }
+                }
+
+                let badge_count: usize = out
+                    .shapes
+                    .iter()
+                    .map(|c| count_bordered_badges(&c.shape, expected_fill, expected_border))
+                    .sum();
+                assert_eq!(
+                    badge_count, 2,
+                    "expected bordered sync icon badge on both folder tile and folder list row for {status:?}"
+                );
+                assert!(
+                    !out.shapes.iter().any(|c| has_sync_dot(&c.shape, expected_fg)),
+                    "folder tile and row must not render sync circle dot for {status:?}"
+                );
+                out.drop_without_applying_deltas();
+            }
         }
     }
 }

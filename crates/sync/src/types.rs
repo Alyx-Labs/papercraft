@@ -1,5 +1,8 @@
 use crate::merge::{DocumentMergeBase, PageElementFingerprints};
-use papercraft_doc::{Document, InfiniteThemeConfig, ToolbarPosition, UiTheme, UserStudioConfig};
+use papercraft_doc::{
+    Document, InfiniteThemeConfig, InfiniteThemePreset, ToolbarPosition, UiTheme, UserStudioConfig,
+    sanitize_infinite_theme_presets,
+};
 use papercraft_sync_protocol::{
     AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, LocalFolderChange,
     LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord, UserProfile,
@@ -677,6 +680,8 @@ pub struct SyncedAppearancePrefs {
     pub theme: UiTheme,
     #[serde(default)]
     pub infinite_theme: InfiniteThemeConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub infinite_theme_presets: Vec<InfiniteThemePreset>,
     #[serde(default)]
     pub auto_contrast_with_theme: bool,
 }
@@ -687,6 +692,7 @@ impl SyncedAppearancePrefs {
         Self {
             theme: prefs.theme,
             infinite_theme: prefs.infinite_theme.sanitized(),
+            infinite_theme_presets: sanitize_infinite_theme_presets(&prefs.infinite_theme_presets),
             auto_contrast_with_theme: prefs.auto_contrast_with_theme,
         }
     }
@@ -694,6 +700,8 @@ impl SyncedAppearancePrefs {
     pub fn apply_to(&self, prefs: &mut UserStudioConfig) {
         prefs.theme = self.theme;
         prefs.infinite_theme = self.infinite_theme.sanitized();
+        prefs.infinite_theme_presets =
+            sanitize_infinite_theme_presets(&self.infinite_theme_presets);
         prefs.auto_contrast_with_theme = self.auto_contrast_with_theme;
     }
 }
@@ -781,6 +789,8 @@ impl SyncManifest {
     pub fn migrate_if_needed(&mut self) -> bool {
         if let Some(ref mut app) = self.synced_appearance {
             app.infinite_theme = app.infinite_theme.sanitized();
+            app.infinite_theme_presets =
+                sanitize_infinite_theme_presets(&app.infinite_theme_presets);
         }
         if self.schema_version >= SYNC_MANIFEST_SCHEMA_VERSION {
             return false;

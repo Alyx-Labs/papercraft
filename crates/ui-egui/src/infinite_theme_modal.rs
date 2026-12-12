@@ -487,7 +487,7 @@ mod tests {
             sidebar_text = collect_text(&out.shapes);
             out.drop_without_applying_deltas();
         }
-        assert!(sidebar_text.contains("Infinite theme"));
+        assert!(sidebar_text.contains("Infinite"));
         assert!(sidebar_text.contains("Theme color"));
         assert!(sidebar_text.contains("Surface tint"));
     }

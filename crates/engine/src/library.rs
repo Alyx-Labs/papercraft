@@ -1363,6 +1363,149 @@ mod tests {
     }
 
     #[test]
+    fn infinite_theme_presets_save_update_delete_and_persist() {
+        let guard = temp_lib_dir("infinite_theme_presets");
+        let dir = guard.0.clone();
+
+        let (preset_a_id, preset_b_id) = {
+            let mut session = Session::open_library(dir.clone());
+            let before_doc_ts = session.doc.updated_at_ms;
+
+            let res_a = session
+                .execute(
+                    "theme.saveInfinitePreset",
+                    &json!({
+                        "name": "  Ocean Dusk  ",
+                        "color_hex": "#2563EB"
+                    }),
+                )
+                .unwrap();
+            let id_a = res_a["preset"]["id"].as_str().unwrap().to_string();
+            assert_eq!(res_a["preset"]["name"], "Ocean Dusk");
+            assert!(session.prefs.infinite_theme.enabled);
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .custom_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#2563EB".to_string())
+            );
+            assert_eq!(session.doc.updated_at_ms, before_doc_ts);
+
+            // Blank name falls back cleanly and apply:false preserves active custom_color.
+            let res_b = session
+                .execute(
+                    "theme.saveInfinitePreset",
+                    &json!({
+                        "name": "   ",
+                        "color_hex": "#16A34A",
+                        "apply": false
+                    }),
+                )
+                .unwrap();
+            let id_b = res_b["preset"]["id"].as_str().unwrap().to_string();
+            assert_eq!(res_b["preset"]["name"], "Color 2");
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .custom_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#2563EB".to_string())
+            );
+
+            // Edit existing preset in place.
+            let updated = session
+                .execute(
+                    "theme.saveInfinitePreset",
+                    &json!({
+                        "id": id_b,
+                        "name": "Forest Mint",
+                        "color_hex": "#059669"
+                    }),
+                )
+                .unwrap();
+            assert_eq!(updated["preset"]["name"], "Forest Mint");
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .custom_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#059669".to_string())
+            );
+
+            // Validation errors.
+            assert!(
+                session
+                    .execute("theme.saveInfinitePreset", &json!({ "name": "No Color" }))
+                    .is_err()
+            );
+            assert!(
+                session
+                    .execute(
+                        "theme.saveInfinitePreset",
+                        &json!({ "color_hex": "bad-hex" })
+                    )
+                    .is_err()
+            );
+            assert!(
+                session
+                    .execute("theme.deleteInfinitePreset", &json!({ "id": "missing" }))
+                    .is_err()
+            );
+
+            (id_a, id_b)
+        };
+
+        let mut reopened = Session::open_library(dir.clone());
+        assert_eq!(reopened.prefs.infinite_theme_presets.len(), 2);
+        assert_eq!(reopened.prefs.infinite_theme_presets[0].id, preset_a_id);
+        assert_eq!(reopened.prefs.infinite_theme_presets[0].name, "Ocean Dusk");
+        assert_eq!(reopened.prefs.infinite_theme_presets[1].id, preset_b_id);
+        assert_eq!(reopened.prefs.infinite_theme_presets[1].name, "Forest Mint");
+
+        reopened
+            .execute("theme.deleteInfinitePreset", &json!({ "id": preset_a_id }))
+            .unwrap();
+        assert_eq!(reopened.prefs.infinite_theme_presets.len(), 1);
+        assert_eq!(reopened.prefs.infinite_theme_presets[0].id, preset_b_id);
+
+        // Enforce MAX_INFINITE_THEME_PRESETS limit.
+        for i in 1..papercraft_doc::MAX_INFINITE_THEME_PRESETS {
+            reopened
+                .execute(
+                    "theme.saveInfinitePreset",
+                    &json!({
+                        "name": format!("Preset {i}"),
+                        "color_hex": "#334455",
+                        "apply": false
+                    }),
+                )
+                .unwrap();
+        }
+        assert!(
+            reopened
+                .execute(
+                    "theme.saveInfinitePreset",
+                    &json!({
+                        "name": "Overflow",
+                        "color_hex": "#112233",
+                        "apply": false
+                    }),
+                )
+                .is_err()
+        );
+
+        let after_delete = Session::open_library(dir);
+        assert_eq!(
+            after_delete.prefs.infinite_theme_presets.len(),
+            papercraft_doc::MAX_INFINITE_THEME_PRESETS
+        );
+    }
+
+    #[test]
     fn palette_presets_lifecycle_protection_and_persistence() {
         let guard = temp_lib_dir("palette_presets");
         let dir = guard.0.clone();

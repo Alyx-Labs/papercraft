@@ -1726,7 +1726,7 @@ fn apply_notebook_card_interaction(
 
 const NOTEBOOK_SYNC_BADGE_SIZE: f32 = 22.0;
 
-fn paint_notebook_sync_icon_badge(
+pub(crate) fn paint_notebook_sync_icon_badge(
     painter: &egui::Painter,
     badge_rect: Rect,
     status: EntitySyncStatus,
@@ -1738,11 +1738,11 @@ fn paint_notebook_sync_icon_badge(
     painter.rect(
         badge_rect,
         CornerRadius::same(radius),
-        fill.gamma_multiply(0.92),
+        fill,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
-    let icon_size = (badge_rect.height() - 9.0).max(12.0);
+    let icon_size = (badge_rect.height() - 7.0).clamp(10.5, 14.0);
     let icon_rect = Rect::from_center_size(badge_rect.center(), Vec2::splat(icon_size));
     paint_icon(painter, icon_rect, icon, fg);
 }
@@ -2422,7 +2422,7 @@ fn draw_notebook_card(
         return (Rect::NOTHING, Rect::NOTHING);
     };
     let status = app.session.notebook_sync_status(idx);
-    let (status_label, status_fg, _, _) =
+    let (status_label, _, _, _) =
         crate::account_modal::notebook_status_badge_style(status, t);
     let hover_id = ui.make_persistent_id(("papercraft_home_card_hover", idx));
     let open_id = ui.make_persistent_id(("papercraft_home_card_open", idx));
@@ -2514,9 +2514,12 @@ fn draw_notebook_card(
         let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
         info_ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = 6.0;
-            let (_, dot_rect) = row.allocate_space(Vec2::new(7.0, 16.0));
-            row.painter()
-                .circle_filled(dot_rect.center(), 3.5, status_fg);
+            let (badge_rect, badge_resp) =
+                row.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+            if row.is_rect_visible(badge_rect) {
+                paint_notebook_sync_icon_badge(row.painter(), badge_rect, status, t);
+            }
+            badge_resp.on_hover_text(format!("Sync status: {status_label}"));
             row.add(
                 egui::Label::new(
                     RichText::new(&doc.title)
@@ -5129,6 +5132,109 @@ mod tests {
                     "expected icon mesh tinted with {expected_fg:?} for {status:?} in {theme:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn notebook_cards_render_bordered_sync_icon_badge_with_theme_invariant_colors() {
+        use papercraft_color::Color;
+        use papercraft_doc::{InfiniteThemeConfig, UiTheme};
+
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        let folder_tree = Vec::new();
+        let pink = Color::from_hex("#E11D48").unwrap();
+        for base_theme in [UiTheme::Light, UiTheme::Dark] {
+            let base_t = Tokens::for_theme(base_theme);
+            let inf_t = Tokens::for_theme_with_infinite(
+                base_theme,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    custom_color: Some(pink),
+                    tint_intensity: 100.0,
+                    ..InfiniteThemeConfig::default()
+                },
+            );
+            let status = app.session.notebook_sync_status(0);
+            let (_, expected_fg, expected_fill, expected_border) =
+                crate::account_modal::notebook_status_badge_style(status, &base_t);
+            assert_eq!(
+                crate::account_modal::notebook_status_badge_style(status, &inf_t),
+                (
+                    crate::account_modal::notebook_status_badge_style(status, &base_t).0,
+                    expected_fg,
+                    expected_fill,
+                    expected_border
+                )
+            );
+
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 280.0))),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_visuals_with_infinite(
+                    ui.ctx(),
+                    base_theme,
+                    InfiniteThemeConfig {
+                        enabled: true,
+                        custom_color: Some(pink),
+                        tint_intensity: 100.0,
+                        ..InfiniteThemeConfig::default()
+                    },
+                );
+                draw_notebook_card(&mut app, ui, 0, 260.0, &folder_tree, &inf_t);
+            });
+
+            fn has_bordered_badge(
+                shape: &egui::Shape,
+                fill: Color32,
+                border: Color32,
+            ) -> bool {
+                match shape {
+                    egui::Shape::Rect(r) => {
+                        r.fill == fill
+                            && r.stroke.color == border
+                            && r.stroke.width >= 0.9
+                            && (r.rect.width() - 18.0).abs() <= 0.5
+                    }
+                    egui::Shape::Vec(items) => {
+                        items.iter().any(|item| has_bordered_badge(item, fill, border))
+                    }
+                    _ => false,
+                }
+            }
+            fn has_sync_dot(shape: &egui::Shape, fg: Color32) -> bool {
+                match shape {
+                    egui::Shape::Circle(c) => c.fill == fg && (c.radius - 3.5).abs() <= 0.5,
+                    egui::Shape::Vec(items) => items.iter().any(|item| has_sync_dot(item, fg)),
+                    _ => false,
+                }
+            }
+
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|c| has_bordered_badge(&c.shape, expected_fill, expected_border)),
+                "expected 18px bordered sync icon badge on notebook card in {base_theme:?}"
+            );
+            assert!(
+                !out.shapes.iter().any(|c| has_sync_dot(&c.shape, expected_fg)),
+                "notebook card must render bordered sync icon badge instead of sync circle dot"
+            );
+            let primitives = ctx.tessellate(out.shapes.clone(), 1.0);
+            out.drop_without_applying_deltas();
+            let has_icon_mesh = primitives.iter().any(|clipped| {
+                matches!(
+                    &clipped.primitive,
+                    egui::epaint::Primitive::Mesh(mesh)
+                        if mesh.vertices.iter().any(|v| v.color == expected_fg)
+                )
+            });
+            assert!(
+                has_icon_mesh,
+                "expected sync icon mesh tinted with fixed {expected_fg:?} on notebook card"
+            );
         }
     }
 

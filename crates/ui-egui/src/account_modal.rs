@@ -1240,11 +1240,15 @@ pub(crate) fn account_icon_and_colors(
             t.accent.gamma_multiply(0.45),
         )
     } else if server_online {
-        (Icon::Server, t.success_fg, t.success_bg, t.success_border)
+        let (fg, fill, border) = sync_status_colors(SyncConnectionState::Synced, t.is_dark);
+        (Icon::Server, fg, fill, border)
     } else {
+        let (synced_fg, _, _) = sync_status_colors(SyncConnectionState::Synced, t.is_dark);
+        let (muted_fg, fill, border) =
+            sync_status_colors(SyncConnectionState::SignedOut, t.is_dark);
         let disabled_green =
-            crate::motion::lerp_color(t.text_muted, t.success_fg, 0.22).gamma_multiply(0.68);
-        (Icon::Server, disabled_green, t.toolbar_bg, t.border)
+            crate::motion::lerp_color(muted_fg, synced_fg, 0.22).gamma_multiply(0.68);
+        (Icon::Server, disabled_green, fill, border)
     }
 }
 
@@ -7267,30 +7271,96 @@ pub(crate) fn draw_pill_badge(ui: &mut egui::Ui, style: PillStyle<'_>, label: &s
         });
 }
 
+/// Fixed, theme-invariant `(fg, fill, border)` palette for sync status indicators so changing
+/// studio themes or Infinite colors never washes out or recolors sync state.
+pub(crate) const fn sync_status_colors(
+    state: SyncConnectionState,
+    dark_surface: bool,
+) -> (Color32, Color32, Color32) {
+    if dark_surface {
+        match state {
+            SyncConnectionState::SignedOut => (
+                Color32::from_rgb(0xA3, 0xAC, 0xB9),
+                Color32::from_rgb(0x27, 0x2B, 0x32),
+                Color32::from_rgb(0x52, 0x5B, 0x6B),
+            ),
+            SyncConnectionState::Offline => (
+                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                Color32::from_rgb(0x2D, 0x22, 0x10),
+                Color32::from_rgb(0x92, 0x63, 0x20),
+            ),
+            SyncConnectionState::Syncing => (
+                Color32::from_rgb(0x38, 0xBD, 0xF8),
+                Color32::from_rgb(0x13, 0x2B, 0x3A),
+                Color32::from_rgb(0x2A, 0x6E, 0x94),
+            ),
+            SyncConnectionState::Synced => (
+                Color32::from_rgb(0x3E, 0xD0, 0x76),
+                Color32::from_rgb(0x14, 0x2B, 0x1E),
+                Color32::from_rgb(0x31, 0x82, 0x53),
+            ),
+            SyncConnectionState::Error => (
+                Color32::from_rgb(0xF0, 0x7A, 0x7A),
+                Color32::from_rgb(0x2D, 0x1C, 0x20),
+                Color32::from_rgb(0x96, 0x45, 0x4C),
+            ),
+        }
+    } else {
+        match state {
+            SyncConnectionState::SignedOut => (
+                Color32::from_rgb(0x5B, 0x66, 0x73),
+                Color32::from_rgb(0xF1, 0xF5, 0xF9),
+                Color32::from_rgb(0xCB, 0xD5, 0xE1),
+            ),
+            SyncConnectionState::Offline => (
+                Color32::from_rgb(0xB4, 0x53, 0x09),
+                Color32::from_rgb(0xFE, 0xF3, 0xC7),
+                Color32::from_rgb(0xF3, 0xC3, 0x63),
+            ),
+            SyncConnectionState::Syncing => (
+                Color32::from_rgb(0x02, 0x84, 0xC7),
+                Color32::from_rgb(0xE0, 0xF2, 0xFE),
+                Color32::from_rgb(0x7D, 0xD3, 0xFC),
+            ),
+            SyncConnectionState::Synced => (
+                Color32::from_rgb(0x15, 0x80, 0x3D),
+                Color32::from_rgb(0xEC, 0xFD, 0xF3),
+                Color32::from_rgb(0x86, 0xEF, 0xAC),
+            ),
+            SyncConnectionState::Error => (
+                Color32::from_rgb(0xB4, 0x28, 0x28),
+                Color32::from_rgb(0xFD, 0xF2, 0xF2),
+                Color32::from_rgb(0xF3, 0xB2, 0xB2),
+            ),
+        }
+    }
+}
+
 pub(crate) fn draw_sync_connection_pill(ui: &mut egui::Ui, state: SyncConnectionState, t: &Tokens) {
     let (label, fg) = status_badge_style(state, t);
+    let (_, fill, border) = sync_status_colors(state, t.is_dark);
     let style = match state {
         SyncConnectionState::Synced => PillStyle {
-            fill: t.success_bg,
-            border: t.success_border,
+            fill,
+            border,
             fg,
             icon: PillIcon::GreenCheck(t),
         },
         SyncConnectionState::Syncing => PillStyle {
-            fill: t.accent_soft,
-            border: t.accent,
+            fill,
+            border,
             fg,
             icon: PillIcon::Vector(Icon::Sync),
         },
         SyncConnectionState::Error => PillStyle {
-            fill: t.danger_bg,
-            border: t.danger_border,
+            fill,
+            border,
             fg,
             icon: PillIcon::Vector(Icon::AlertCircle),
         },
         SyncConnectionState::Offline | SyncConnectionState::SignedOut => PillStyle {
-            fill: t.toolbar_bg,
-            border: t.border,
+            fill,
+            border,
             fg,
             icon: PillIcon::Dot,
         },
@@ -7301,7 +7371,8 @@ pub(crate) fn draw_sync_connection_pill(ui: &mut egui::Ui, state: SyncConnection
 /// Paints a solid green circular status badge containing a crisp white checkmark.
 pub(crate) fn paint_green_check_badge(painter: &egui::Painter, rect: Rect, t: &Tokens) {
     let radius = rect.width().min(rect.height()) * 0.5;
-    painter.circle_filled(rect.center(), radius, t.success_fg);
+    let (green, _, _) = sync_status_colors(SyncConnectionState::Synced, t.is_dark);
+    painter.circle_filled(rect.center(), radius, green);
     paint_icon(
         painter,
         rect.shrink(radius * 0.28),
@@ -7314,47 +7385,57 @@ pub(crate) fn status_badge_style(
     state: SyncConnectionState,
     t: &Tokens,
 ) -> (&'static str, Color32) {
-    match state {
-        SyncConnectionState::SignedOut => ("Local Only", t.text_muted),
-        SyncConnectionState::Offline => ("Offline", t.warning_fg),
-        SyncConnectionState::Syncing => ("Syncing", t.accent),
-        SyncConnectionState::Synced => ("Synced", t.success_fg),
-        SyncConnectionState::Error => ("Sync Issue", t.danger_fg),
-    }
+    let label = match state {
+        SyncConnectionState::SignedOut => "Local Only",
+        SyncConnectionState::Offline => "Offline",
+        SyncConnectionState::Syncing => "Syncing",
+        SyncConnectionState::Synced => "Synced",
+        SyncConnectionState::Error => "Sync Issue",
+    };
+    let (fg, _, _) = sync_status_colors(state, t.is_dark);
+    (label, fg)
+}
+
+/// Fixed, theme-invariant `(fg, fill, border)` colors for top-bar sync icon buttons.
+pub(crate) fn header_sync_button_colors(
+    state: SyncConnectionState,
+    t: &Tokens,
+) -> (Color32, Color32, Color32) {
+    let dark_header = t.is_dark || crate::theme::wcag_contrast(Color32::WHITE, t.header_bg) >= 4.6;
+    sync_status_colors(state, dark_header)
 }
 
 /// High-contrast sync status dot color intended for top application headers.
 pub(crate) fn header_status_dot_color(state: SyncConnectionState, t: &Tokens) -> Color32 {
     if t.is_dark {
         status_badge_style(state, t).1
-    } else {
-        let base = match state {
-            SyncConnectionState::SignedOut => return t.header_fg_muted,
+    } else if crate::theme::wcag_contrast(Color32::WHITE, t.header_bg) >= 4.6 {
+        match state {
+            SyncConnectionState::SignedOut => t.header_fg_muted,
             SyncConnectionState::Offline => Color32::from_rgb(0xFB, 0xBF, 0x24),
             SyncConnectionState::Syncing => Color32::from_rgb(0x82, 0xCA, 0xF2),
             SyncConnectionState::Synced => Color32::from_rgb(0x4A, 0xDE, 0x80),
             SyncConnectionState::Error => Color32::from_rgb(0xF8, 0x71, 0x71),
-        };
-        crate::theme::ensure_contrast_against(base, &[t.header_bg], 3.0, None)
+        }
+    } else {
+        sync_status_colors(state, false).0
     }
 }
 
-/// Returns badge tooltip label and semantic color tokens for per-notebook sync indicators.
+/// Returns badge tooltip label and fixed semantic color tokens `(label, fg, fill, border)` for
+/// per-notebook and per-folder sync indicators (independent of theme accent or Infinite tints).
 pub(crate) fn notebook_status_badge_style(
     status: EntitySyncStatus,
     t: &Tokens,
 ) -> (&'static str, Color32, Color32, Color32) {
-    match status {
-        EntitySyncStatus::LocalOnly => ("On device", t.text_muted, t.toolbar_bg, t.border),
-        EntitySyncStatus::PendingPush => ("Pending sync", t.warning_fg, t.toolbar_bg, t.border),
-        EntitySyncStatus::Synced => (
-            "Synced to server",
-            t.success_fg,
-            t.success_bg,
-            t.success_border,
-        ),
-        EntitySyncStatus::SyncError => ("Sync issue", t.danger_fg, t.danger_bg, t.danger_border),
-    }
+    let (label, state) = match status {
+        EntitySyncStatus::LocalOnly => ("On device", SyncConnectionState::SignedOut),
+        EntitySyncStatus::PendingPush => ("Pending sync", SyncConnectionState::Offline),
+        EntitySyncStatus::Synced => ("Synced to server", SyncConnectionState::Synced),
+        EntitySyncStatus::SyncError => ("Sync issue", SyncConnectionState::Error),
+    };
+    let (fg, fill, border) = sync_status_colors(state, t.is_dark);
+    (label, fg, fill, border)
 }
 
 /// Returns the sync icon representing a notebook's sync state (slashed when sync is disabled).
@@ -9476,6 +9557,84 @@ mod tests {
                 has_rect_fill(&shapes, expected_inactive),
                 "{theme_name} drawer should paint inactive account card fill {expected_inactive:?}"
             );
+        }
+    }
+
+    #[test]
+    fn sync_status_colors_never_follow_theme_accent_or_infinite_tints() {
+        use papercraft_color::Color;
+        use papercraft_doc::{InfiniteThemeConfig, UiTheme};
+        use papercraft_sync::{EntitySyncStatus, SyncConnectionState};
+
+        let states = [
+            SyncConnectionState::SignedOut,
+            SyncConnectionState::Offline,
+            SyncConnectionState::Syncing,
+            SyncConnectionState::Synced,
+            SyncConnectionState::Error,
+        ];
+        let entity_statuses = [
+            EntitySyncStatus::LocalOnly,
+            EntitySyncStatus::PendingPush,
+            EntitySyncStatus::Synced,
+            EntitySyncStatus::SyncError,
+        ];
+        let infinite_variants = [
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#E11D48").unwrap()),
+                tint_intensity: 100.0,
+                ..InfiniteThemeConfig::default()
+            },
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#10B981").unwrap()),
+                tint_intensity: 100.0,
+                ..InfiniteThemeConfig::default()
+            },
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#FFF257").unwrap()),
+                tint_intensity: 100.0,
+                ..InfiniteThemeConfig::default()
+            },
+            InfiniteThemeConfig {
+                enabled: true,
+                hue_degrees: 150.0,
+                saturation_percent: 0.0,
+                ..InfiniteThemeConfig::default()
+            },
+        ];
+
+        for theme in [UiTheme::Light, UiTheme::Dark] {
+            let base = crate::theme::Tokens::for_theme(theme);
+            for cfg in &infinite_variants {
+                let shifted = crate::theme::Tokens::for_theme_with_infinite(theme, *cfg);
+                for state in states {
+                    assert_eq!(
+                        super::status_badge_style(state, &shifted),
+                        super::status_badge_style(state, &base),
+                        "{theme:?} {cfg:?} altered status_badge_style for {state:?}"
+                    );
+                }
+                for status in entity_statuses {
+                    assert_eq!(
+                        super::notebook_status_badge_style(status, &shifted),
+                        super::notebook_status_badge_style(status, &base),
+                        "{theme:?} {cfg:?} altered notebook_status_badge_style for {status:?}"
+                    );
+                }
+                let (_, syncing_fg) = super::status_badge_style(SyncConnectionState::Syncing, &shifted);
+                assert_ne!(
+                    syncing_fg, shifted.accent,
+                    "Syncing color must stay fixed sync blue rather than adopting theme accent"
+                );
+                let dot_pink = super::header_status_dot_color(SyncConnectionState::Synced, &shifted);
+                assert!(
+                    dot_pink.g() > dot_pink.r(),
+                    "Synced header status dot must remain distinctly green under {cfg:?}: {dot_pink:?}"
+                );
+            }
         }
     }
 }

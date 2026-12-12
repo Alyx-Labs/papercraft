@@ -3031,6 +3031,7 @@ impl Session {
                 let defaults = UserStudioConfig::default();
                 out.theme = defaults.theme;
                 out.infinite_theme = defaults.infinite_theme;
+                out.infinite_theme_presets = defaults.infinite_theme_presets;
                 out.auto_contrast_with_theme = defaults.auto_contrast_with_theme;
             }
         }
@@ -3050,6 +3051,7 @@ impl Session {
         if !self.sync.global.sync_theme {
             incoming.theme = self.prefs.theme;
             incoming.infinite_theme = self.prefs.infinite_theme.sanitized();
+            incoming.infinite_theme_presets = self.prefs.infinite_theme_presets.clone();
             incoming.auto_contrast_with_theme = self.prefs.auto_contrast_with_theme;
         }
         if !self.sync.global.sync_toolbar_position {
@@ -3831,6 +3833,7 @@ pub(crate) fn merge_studio_prefs(
     if overwrite_appearance {
         target.theme = incoming.theme;
         target.infinite_theme = incoming.infinite_theme;
+        target.infinite_theme_presets = incoming.infinite_theme_presets;
         target.auto_contrast_with_theme = incoming.auto_contrast_with_theme;
         target.ui_scale = incoming.ui_scale;
         target.toolbar_position = incoming.toolbar_position;
@@ -7353,6 +7356,45 @@ mod tests {
         assert_eq!(
             dev_c.prefs.toolbar_position,
             papercraft_doc::ToolbarPosition::Bottom
+        );
+
+        // Saving and deleting Infinite theme color presets follows sync_theme just like custom_color.
+        dev_c
+            .execute(
+                "theme.saveInfinitePreset",
+                &json!({ "name": "Berry Ink", "color_hex": "#9D174D" }),
+            )
+            .unwrap();
+        let dev_c_preset_push = dev_c
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("infinite preset push when sync_theme is enabled");
+        assert_eq!(dev_c_preset_push.prefs.infinite_theme_presets.len(), 1);
+        assert_eq!(
+            dev_c_preset_push.prefs.infinite_theme_presets[0].name,
+            "Berry Ink"
+        );
+        dev_c
+            .apply_sync_outcome(make_ack_prefs_outcome(
+                acct.user.clone(),
+                4,
+                dev_c_preset_push.content_hash,
+                4,
+            ))
+            .unwrap();
+
+        // Device B still has sync_theme = false, so local preset changes must NOT overwrite server presets.
+        dev_b
+            .execute(
+                "theme.saveInfinitePreset",
+                &json!({ "name": "Local Only", "color_hex": "#0F766E" }),
+            )
+            .unwrap();
+        let dev_b_local_push = dev_b.prepare_sync_batch().unwrap().prefs_push;
+        assert!(
+            dev_b_local_push.is_none(),
+            "preset save must not dirty sync when sync_theme is disabled"
         );
 
         // Device C turns OFF toolbar sync, moves its own toolbar to Right, and switches theme to Dark.

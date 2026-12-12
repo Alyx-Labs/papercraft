@@ -7899,6 +7899,49 @@ impl InfiniteThemeConfig {
     }
 }
 
+/// Maximum number of saved user Infinite theme color presets.
+pub const MAX_INFINITE_THEME_PRESETS: usize = 32;
+
+/// Maximum length for an Infinite theme color preset name.
+pub const MAX_INFINITE_PRESET_NAME_LEN: usize = 32;
+
+/// Sanitizes a user Infinite theme preset name.
+#[must_use]
+pub fn sanitize_infinite_preset_name(raw: &str) -> String {
+    sanitize_trimmed_text(raw, MAX_INFINITE_PRESET_NAME_LEN, "Custom Color")
+}
+
+/// Named user-saved Infinite theme color preset displayed as a square swatch tile.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InfiniteThemePreset {
+    pub id: String,
+    pub name: String,
+    pub color: Color,
+}
+
+impl Default for InfiniteThemePreset {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "Custom Color".to_string(),
+            color: Color::from_rgba8(0x24, 0x5F, 0x7C, 0xFF),
+        }
+    }
+}
+
+impl InfiniteThemePreset {
+    /// Returns a sanitized copy with clean ID, bounded name, and opaque finite sRGB color.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        Self {
+            id: sanitize_preset_id(&self.id),
+            name: sanitize_infinite_preset_name(&self.name),
+            color: InfiniteThemeConfig::sanitize_custom_color(self.color),
+        }
+    }
+}
+
 /// Concrete canvas paper background, ruling line, and margin colors for rendering.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResolvedPaperColors {
@@ -8578,6 +8621,8 @@ pub struct UserStudioConfig {
     pub theme: UiTheme,
     #[serde(default)]
     pub infinite_theme: InfiniteThemeConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub infinite_theme_presets: Vec<InfiniteThemePreset>,
     pub auto_contrast_with_theme: bool,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
@@ -8661,6 +8706,7 @@ impl Default for UserStudioConfig {
         Self {
             theme: UiTheme::default(),
             infinite_theme: InfiniteThemeConfig::default(),
+            infinite_theme_presets: Vec::new(),
             auto_contrast_with_theme: false,
             ui_scale: Self::DEFAULT_UI_SCALE,
             toolbar_position: ToolbarPosition::default(),
@@ -9125,9 +9171,12 @@ impl UserStudioConfig {
         let sticker_folders =
             normalize_sticker_folders_and_elements(&self.sticker_folders, &mut saved_elements);
 
+        let infinite_theme_presets = sanitize_infinite_theme_presets(&self.infinite_theme_presets);
+
         Self {
             theme: self.theme,
             infinite_theme: self.infinite_theme.sanitized(),
+            infinite_theme_presets,
             auto_contrast_with_theme: self.auto_contrast_with_theme,
             ui_scale: Self::sanitize_ui_scale(self.ui_scale),
             toolbar_position: self.toolbar_position,
@@ -9202,6 +9251,20 @@ fn sanitize_style_favorites(raw: &[StyleFavorite]) -> Vec<StyleFavorite> {
     for item in raw.iter().take(MAX_STYLE_FAVORITES) {
         let mut clean = item.sanitized();
         ensure_unique_item_id(&mut clean.id, &mut used, "fav", &mut seq);
+        out.push(clean);
+    }
+    out
+}
+
+/// Sanitizes and assigns unique IDs to saved Infinite theme color presets.
+#[must_use]
+pub fn sanitize_infinite_theme_presets(raw: &[InfiniteThemePreset]) -> Vec<InfiniteThemePreset> {
+    let mut used = std::collections::HashSet::new();
+    let mut seq = 1usize;
+    let mut out = Vec::with_capacity(raw.len().min(MAX_INFINITE_THEME_PRESETS));
+    for item in raw.iter().take(MAX_INFINITE_THEME_PRESETS) {
+        let mut clean = item.sanitized();
+        ensure_unique_item_id(&mut clean.id, &mut used, "inf_preset", &mut seq);
         out.push(clean);
     }
     out
@@ -10669,6 +10732,11 @@ mod tests {
                 custom_color: Some(rose),
                 tint_intensity: 75.0,
             },
+            infinite_theme_presets: vec![InfiniteThemePreset {
+                id: "inf_1".to_string(),
+                name: "  Sunset   Rose \n ".to_string(),
+                color: Color::new(2.0, 0.25, -0.4, 0.3),
+            }],
             ..UserStudioConfig::default()
         };
         let encoded = serde_json::to_string(&custom).expect("serialize infinite config");
@@ -10677,6 +10745,11 @@ mod tests {
         assert_eq!(decoded.infinite_theme, custom.infinite_theme);
         assert_eq!(decoded.sanitized().infinite_theme, custom.infinite_theme);
         assert!(!decoded.infinite_theme.is_identity());
+        let clean_presets = decoded.sanitized().infinite_theme_presets;
+        assert_eq!(clean_presets.len(), 1);
+        assert_eq!(clean_presets[0].id, "inf_1");
+        assert_eq!(clean_presets[0].name, "Sunset   Rose");
+        assert_eq!(clean_presets[0].color, Color::new(1.0, 0.25, 0.0, 1.0));
     }
 
     #[test]

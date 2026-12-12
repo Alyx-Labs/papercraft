@@ -16,10 +16,11 @@ use papercraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
     CustomPaperTemplate, CustomPenPreset, CustomTemplateKind, DEFAULT_TEXT_LETTER_SPACING,
     DEFAULT_TEXT_LINE_SPACING, Document, EmbeddedPdf, EraserMode, GeometricShape, HighlighterMode,
-    InkStroke, LibrarySortBy, LibraryViewMode, MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES,
-    MAX_CUSTOM_TEMPLATE_PDF_BYTES, MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN,
-    MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM,
-    MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS,
+    InkStroke, InfiniteThemeConfig, InfiniteThemePreset, LibrarySortBy, LibraryViewMode,
+    MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_CUSTOM_TEMPLATE_PDF_BYTES,
+    MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN, MAX_ELEMENT_SHAPES,
+    MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM, MAX_IMAGE_PNG_BYTES,
+    MAX_IMAGE_SVG_BYTES, MAX_INFINITE_THEME_PRESETS, MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS,
     MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS,
     MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS, MAX_PALETTE_PRESETS, MAX_POLYGON_VERTICES,
     MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, NotebookCover, NotebookPage,
@@ -30,9 +31,10 @@ use papercraft_doc::{
     StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme,
     UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
     folder_path_suffix, normalize_sticker_folders_and_elements, sanitize_folder_path,
-    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
-    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
-    sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
+    sanitize_infinite_preset_name, sanitize_library_folders, sanitize_link_url,
+    sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name,
+    sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id, sanitize_preset_name,
+    sanitize_template_id,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -527,7 +529,17 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "theme.set",
         label: "Set UI Theme, Infinite Tint, Scale, Contrast, Toolbar & Dock Preferences",
-        description: "Switch between Light and Dark studio themes, configure Infinite theme hue/saturation, adjust interface scale, toggle automatic canvas color contrast, dock the toolbar on any screen edge, or pin floating dock presets open",
+        description: "Switch between Light, Dark, and Infinite studio themes, configure Infinite theme color and tint intensity, adjust interface scale, toggle automatic canvas color contrast, dock the toolbar on any screen edge, or pin floating dock presets open",
+    },
+    CommandSpec {
+        id: "theme.saveInfinitePreset",
+        label: "Save Infinite Theme Color Preset",
+        description: "Create or update a named Infinite theme color preset square and optionally apply it",
+    },
+    CommandSpec {
+        id: "theme.deleteInfinitePreset",
+        label: "Delete Infinite Theme Color Preset",
+        description: "Remove a saved custom Infinite theme color preset",
     },
     CommandSpec {
         id: "stylus.setButtons",
@@ -1057,6 +1069,25 @@ struct SetThemeParams {
     persist: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct SaveInfiniteThemePresetParams {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    color: Option<Color>,
+    #[serde(default)]
+    color_hex: Option<String>,
+    #[serde(default)]
+    apply: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct DeleteInfiniteThemePresetParams {
+    id: String,
+}
+
 #[derive(Default, Deserialize)]
 struct AddPageParams {
     template: Option<PaperTemplate>,
@@ -1484,6 +1515,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "styleFavorite.apply" => cmd_style_favorite_apply(session, id, params),
         "styleFavorite.delete" => cmd_style_favorite_delete(session, id, params),
         "theme.set" => cmd_theme_set(session, id, params),
+        "theme.saveInfinitePreset" => cmd_theme_save_infinite_preset(session, id, params),
+        "theme.deleteInfinitePreset" => cmd_theme_delete_infinite_preset(session, id, params),
         "stylus.setButtons" => cmd_stylus_set_buttons(session, id, params),
         "stylus.setInputMode" => cmd_stylus_set_input_mode(session, id, params),
         "pen.setDrawAndHold" => cmd_pen_set_draw_and_hold(session, id, params),
@@ -1512,6 +1545,9 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
     if result.is_ok() {
         let mark_dirty = match id {
             "theme.set" => theme_set_touches_synced_prefs(session, params),
+            "theme.saveInfinitePreset" | "theme.deleteInfinitePreset" => {
+                session.is_sync_theme_enabled()
+            }
             "pen.setDrawAndHold" | "pen.setScribbleToErase" => params
                 .get("persist")
                 .and_then(Value::as_bool)
@@ -1533,6 +1569,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "styleFavorite.save"
                 || id == "styleFavorite.delete"
                 || id == "theme.set"
+                || id == "theme.saveInfinitePreset"
+                || id == "theme.deleteInfinitePreset"
                 || id == "stylus.setButtons"
                 || id == "stylus.setInputMode"
                 || id == "pen.setDrawAndHold"
@@ -1553,6 +1591,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "notebook.select"
                     | "editor.setReadOnly"
                     | "theme.set"
+                    | "theme.saveInfinitePreset"
+                    | "theme.deleteInfinitePreset"
                     | "stylus.setButtons"
                     | "stylus.setInputMode"
                     | "pen.setDrawAndHold"
@@ -6803,6 +6843,124 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "toolbar_position": session.prefs.toolbar_position,
         "toolbar_position_customized": session.prefs.toolbar_position_customized,
         "dock_presets_pinned": session.prefs.dock_presets_pinned,
+    }))
+}
+
+fn cmd_theme_save_infinite_preset(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SaveInfiniteThemePresetParams = parse_params(id, params)?;
+    let requested_id =
+        p.id.as_deref()
+            .map(sanitize_preset_id)
+            .filter(|s| !s.is_empty());
+    let existing_pos = requested_id.as_deref().and_then(|req| {
+        session
+            .prefs
+            .infinite_theme_presets
+            .iter()
+            .position(|preset| preset.id == req)
+    });
+
+    let requested_color = match (p.color, p.color_hex.as_deref()) {
+        (None, None) => None,
+        (c, hex) => Some(InfiniteThemeConfig::sanitize_custom_color(
+            parse_finite_opaque_color(id, c, hex)?,
+        )),
+    };
+
+    let clean_color = match (requested_color, existing_pos) {
+        (Some(c), _) => c,
+        (None, Some(pos)) => InfiniteThemeConfig::sanitize_custom_color(
+            session.prefs.infinite_theme_presets[pos].color,
+        ),
+        (None, None) => {
+            return Err(invalid(id, "provide `color` or `color_hex`"));
+        }
+    };
+
+    let non_empty_name = p
+        .name
+        .as_deref()
+        .filter(|raw| raw.trim().chars().any(|ch| !ch.is_control()))
+        .map(sanitize_infinite_preset_name);
+
+    let saved = if let Some(pos) = existing_pos {
+        let existing = &mut session.prefs.infinite_theme_presets[pos];
+        if let Some(name) = non_empty_name {
+            existing.name = name;
+        }
+        existing.color = clean_color;
+        existing.clone()
+    } else {
+        if session.prefs.infinite_theme_presets.len() >= MAX_INFINITE_THEME_PRESETS {
+            return Err(invalid(id, "infinite theme color preset limit reached"));
+        }
+        let existing_ids: Vec<&str> = session
+            .prefs
+            .infinite_theme_presets
+            .iter()
+            .map(|preset| preset.id.as_str())
+            .collect();
+        let new_id = allocate_unique_id(&existing_ids, requested_id.as_deref(), "inf_preset");
+        let name = non_empty_name.unwrap_or_else(|| {
+            format!(
+                "Color {}",
+                session.prefs.infinite_theme_presets.len().saturating_add(1)
+            )
+        });
+        let preset = InfiniteThemePreset {
+            id: new_id,
+            name,
+            color: clean_color,
+        };
+        session.prefs.infinite_theme_presets.push(preset.clone());
+        preset
+    };
+
+    if p.apply.unwrap_or(true) {
+        session.prefs.infinite_theme.enabled = true;
+        session.prefs.infinite_theme.custom_color = Some(saved.color);
+    }
+
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "preset": saved,
+        "count": session.prefs.infinite_theme_presets.len(),
+        "infinite_theme": session.prefs.infinite_theme,
+    }))
+}
+
+fn cmd_theme_delete_infinite_preset(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: DeleteInfiniteThemePresetParams = parse_params(id, params)?;
+    let req_id = sanitize_preset_id(&p.id);
+    if req_id.is_empty() {
+        return Err(invalid(id, "preset `id` must not be empty"));
+    }
+    let Some(pos) = session
+        .prefs
+        .infinite_theme_presets
+        .iter()
+        .position(|preset| preset.id == req_id)
+    else {
+        return Err(invalid(
+            id,
+            format!("unknown infinite theme preset `{req_id}`"),
+        ));
+    };
+    session.prefs.infinite_theme_presets.remove(pos);
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "deleted": req_id,
+        "count": session.prefs.infinite_theme_presets.len(),
     }))
 }
 

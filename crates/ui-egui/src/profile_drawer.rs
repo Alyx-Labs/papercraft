@@ -7,7 +7,7 @@ use crate::PaperCraftApp;
 use crate::account_modal::{
     AddAccountMode, BannerTone, ProfileSection, ServerProbeState, account_avatar_icon_and_colors,
     draw_active_pill, draw_hairline, draw_section_card, draw_status_banner, fixed_secondary_button,
-    format_notebook_count, header_status_dot_color, hollow_secondary_button, norm_probe_url_key,
+    format_notebook_count, header_sync_button_colors, hollow_secondary_button, norm_probe_url_key,
     probe_all_known_servers, render_account_email_card, render_accounts_switcher_section,
     render_auth_banners, render_change_password_card, render_expired_session_reauth_box,
     render_forget_server_account_confirmation, render_local_profile_identity_card,
@@ -391,7 +391,7 @@ pub(crate) fn draw_header_sync_button(
     if ui.is_rect_visible(rect) {
         let hover_t =
             crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), response.hovered());
-        let (fill, icon_fg) = if !summary.signed_in {
+        let (fill, border_stroke, icon_fg) = if !summary.signed_in {
             let rest_fg = if t.is_dark {
                 t.header_fg_muted.gamma_multiply(0.55)
             } else if t.header_fg_muted == Color32::WHITE {
@@ -401,6 +401,7 @@ pub(crate) fn draw_header_sync_button(
             };
             (
                 crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t),
+                Stroke::NONE,
                 crate::motion::lerp_color(rest_fg, t.header_fg, hover_t),
             )
         } else {
@@ -411,18 +412,21 @@ pub(crate) fn draw_header_sync_button(
             } else {
                 summary.connection
             };
-            let status_color = header_status_dot_color(effective_state, t);
+            let (fg, base_fill, base_border) = header_sync_button_colors(effective_state, t);
             (
-                crate::motion::lerp_color(
-                    status_color.gamma_multiply(0.14),
-                    status_color.gamma_multiply(0.24),
-                    hover_t,
-                ),
-                if t.is_dark { status_color } else { t.header_fg },
+                crate::motion::lerp_color(base_fill, fg.gamma_multiply(0.24), hover_t * 0.35),
+                Stroke::new(1.0, crate::motion::lerp_color(base_border, fg, hover_t * 0.45)),
+                fg,
             )
         };
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(9), fill);
+        p.rect(
+            rect,
+            CornerRadius::same(9),
+            fill,
+            border_stroke,
+            egui::StrokeKind::Inside,
+        );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(18.0));
         let sync_icon = if summary.signed_in {
             Icon::Sync
@@ -1277,7 +1281,7 @@ mod tests {
                 "Profile & Settings",
                 "Light",
                 "Dark",
-                "Infinite theme",
+                "Infinite",
                 "Auto-adapt canvas colors to theme",
                 "App Scale",
                 "100%",
@@ -2446,7 +2450,7 @@ mod tests {
         assert!(
             appearance_rects
                 .iter()
-                .any(|(text, _)| text == "Infinite theme")
+                .any(|(text, _)| text == "Infinite")
         );
         assert!(
             !appearance_rects
