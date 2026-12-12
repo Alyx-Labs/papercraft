@@ -1,4 +1,4 @@
-//! Semantic icon registry backed by the vendored Lucide outline SVG assets.
+//! Semantic icon registry backed by vendored Lucide outline SVGs and custom tool SVGs.
 
 use egui::{
     Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2, pos2,
@@ -8,7 +8,9 @@ use crate::theme::Tokens;
 
 /// Semantic icon names used throughout the interface.
 ///
-/// Each variant is mapped to a local Lucide outline SVG in [`icon_svg`].
+/// Primary canvas tools use line-art outline SVGs when inactive and switch to
+/// illustrated full-color SVGs when selected; chrome and navigation controls map
+/// to local Lucide outline SVGs in [`icon_svg`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     FountainPen,
@@ -124,16 +126,41 @@ pub enum Icon {
     Minus,
 }
 
-/// Load the local outline SVG assigned to a semantic icon.
+impl Icon {
+    /// Returns `true` for illustrated multi-color canvas tool icons whose custom
+    /// palette is preserved instead of monochrome theme-tinting.
+    #[must_use]
+    pub const fn is_multicolor(self) -> bool {
+        matches!(
+            self,
+            Self::Select
+                | Self::Lasso
+                | Self::FountainPen
+                | Self::BallPen
+                | Self::BrushPen
+                | Self::Pencil
+                | Self::Highlighter
+                | Self::Eraser
+                | Self::LaserPointer
+                | Self::Text
+                | Self::ShapeTool
+                | Self::Ruler
+                | Self::Image
+                | Self::Sticker
+        )
+    }
+}
+
+/// Load the local SVG asset assigned to a semantic icon.
 fn icon_svg(icon: Icon) -> &'static str {
     match icon {
-        Icon::FountainPen => include_str!("../assets/icons/lucide/pen-tool.svg"),
-        Icon::BallPen => include_str!("../assets/icons/lucide/pen-line.svg"),
-        Icon::BrushPen => include_str!("../assets/icons/lucide/brush.svg"),
-        Icon::Highlighter => include_str!("../assets/icons/lucide/highlighter.svg"),
+        Icon::FountainPen => include_str!("../assets/icons/tools/fountain-pen.svg"),
+        Icon::BallPen => include_str!("../assets/icons/tools/ball-pen.svg"),
+        Icon::BrushPen => include_str!("../assets/icons/tools/brush-pen.svg"),
+        Icon::Highlighter => include_str!("../assets/icons/tools/highlighter.svg"),
         Icon::HighlighterFreehand => include_str!("../assets/icons/lucide/signature.svg"),
         Icon::HighlighterStraight => include_str!("../assets/icons/lucide/ruler.svg"),
-        Icon::Eraser => include_str!("../assets/icons/lucide/eraser.svg"),
+        Icon::Eraser => include_str!("../assets/icons/tools/eraser.svg"),
         Icon::StrokeEraser => include_str!("../assets/icons/lucide/scissors.svg"),
         Icon::PrecisionEraser => include_str!("../assets/icons/lucide/crosshair.svg"),
         Icon::Undo => include_str!("../assets/icons/lucide/undo-2.svg"),
@@ -176,15 +203,15 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::Server => include_str!("../assets/icons/lucide/server.svg"),
         Icon::Eye => include_str!("../assets/icons/lucide/eye.svg"),
         Icon::EyeOff => include_str!("../assets/icons/lucide/eye-off.svg"),
-        Icon::ShapeTool => include_str!("../assets/icons/lucide/shapes.svg"),
+        Icon::ShapeTool => include_str!("../assets/icons/tools/shapes.svg"),
         Icon::LineShape => include_str!("../assets/icons/lucide/minus.svg"),
         Icon::RectangleShape => include_str!("../assets/icons/lucide/square.svg"),
         Icon::EllipseShape => include_str!("../assets/icons/lucide/circle.svg"),
         Icon::TriangleShape => include_str!("../assets/icons/lucide/triangle.svg"),
         Icon::ArrowShape => include_str!("../assets/icons/lucide/arrow-up-right.svg"),
-        Icon::Ruler => include_str!("../assets/icons/lucide/ruler.svg"),
-        Icon::Select => include_str!("../assets/icons/lucide/mouse-pointer-2.svg"),
-        Icon::Image => include_str!("../assets/icons/lucide/image.svg"),
+        Icon::Ruler => include_str!("../assets/icons/tools/ruler.svg"),
+        Icon::Select => include_str!("../assets/icons/tools/select.svg"),
+        Icon::Image => include_str!("../assets/icons/tools/image.svg"),
         Icon::Link => include_str!("../assets/icons/lucide/link.svg"),
         Icon::Folder => include_str!("../assets/icons/lucide/folder.svg"),
         Icon::FolderOpen => include_str!("../assets/icons/lucide/folder-open.svg"),
@@ -206,8 +233,8 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::RotateCw => include_str!("../assets/icons/lucide/rotate-cw.svg"),
         Icon::CheckSquare => include_str!("../assets/icons/lucide/square-check.svg"),
         Icon::Transfer => include_str!("../assets/icons/lucide/arrow-right-left.svg"),
-        Icon::Pencil => include_str!("../assets/icons/lucide/pencil-line.svg"),
-        Icon::Lasso => include_str!("../assets/icons/lucide/lasso.svg"),
+        Icon::Pencil => include_str!("../assets/icons/tools/pencil.svg"),
+        Icon::Lasso => include_str!("../assets/icons/tools/lasso.svg"),
         Icon::PolygonShape => include_str!("../assets/icons/lucide/pentagon.svg"),
         Icon::FillBucket => include_str!("../assets/icons/lucide/paint-bucket.svg"),
         Icon::Paste => include_str!("../assets/icons/lucide/clipboard-paste.svg"),
@@ -218,10 +245,10 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::AlignCenter => include_str!("../assets/icons/lucide/text-align-center.svg"),
         Icon::AlignRight => include_str!("../assets/icons/lucide/text-align-end.svg"),
         Icon::CheckList => include_str!("../assets/icons/lucide/list-todo.svg"),
-        Icon::Sticker => include_str!("../assets/icons/lucide/sticker.svg"),
-        Icon::LaserPointer => include_str!("../assets/icons/lucide/laser.svg"),
+        Icon::Sticker => include_str!("../assets/icons/tools/sticker.svg"),
+        Icon::LaserPointer => include_str!("../assets/icons/tools/laser-pointer.svg"),
         Icon::GripHorizontal => include_str!("../assets/icons/lucide/grip-horizontal.svg"),
-        Icon::Text => include_str!("../assets/icons/lucide/type.svg"),
+        Icon::Text => include_str!("../assets/icons/tools/text.svg"),
         Icon::Globe => include_str!("../assets/icons/lucide/globe.svg"),
         Icon::Home => include_str!("../assets/icons/lucide/house.svg"),
         Icon::Help => include_str!("../assets/icons/lucide/circle-question-mark.svg"),
@@ -241,14 +268,70 @@ fn icon_svg(icon: Icon) -> &'static str {
     }
 }
 
+fn icon_outline_svg(icon: Icon) -> Option<&'static str> {
+    match icon {
+        Icon::Select => Some(include_str!("../assets/icons/tools/outline/select.svg")),
+        Icon::Lasso => Some(include_str!("../assets/icons/tools/outline/lasso.svg")),
+        Icon::FountainPen => Some(include_str!("../assets/icons/tools/outline/fountain-pen.svg")),
+        Icon::BallPen => Some(include_str!("../assets/icons/tools/outline/ball-pen.svg")),
+        Icon::BrushPen => Some(include_str!("../assets/icons/tools/outline/brush-pen.svg")),
+        Icon::Pencil => Some(include_str!("../assets/icons/tools/outline/pencil.svg")),
+        Icon::Highlighter => Some(include_str!("../assets/icons/tools/outline/highlighter.svg")),
+        Icon::Eraser => Some(include_str!("../assets/icons/tools/outline/eraser.svg")),
+        Icon::LaserPointer => Some(include_str!("../assets/icons/tools/outline/laser-pointer.svg")),
+        Icon::Text => Some(include_str!("../assets/icons/tools/outline/text.svg")),
+        Icon::ShapeTool => Some(include_str!("../assets/icons/tools/outline/shapes.svg")),
+        Icon::Ruler => Some(include_str!("../assets/icons/tools/outline/ruler.svg")),
+        Icon::Image => Some(include_str!("../assets/icons/tools/outline/image.svg")),
+        Icon::Sticker => Some(include_str!("../assets/icons/tools/outline/sticker.svg")),
+        _ => None,
+    }
+}
+
 #[derive(Clone)]
 enum CachedIconTexture {
     Ready(egui::TextureHandle),
     Failed,
 }
 
-fn icon_texture(ctx: &egui::Context, icon: Icon) -> Option<egui::TextureHandle> {
-    let cache_id = egui::Id::unique(("papercraft-lucide", icon));
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum MulticolorOutline {
+    DarkInk,
+    LightInk,
+}
+
+impl MulticolorOutline {
+    fn from_foreground(color: Color32) -> Self {
+        let [r, g, b, _] = color.to_srgba_unmultiplied();
+        let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+        if luma >= 132.0 {
+            Self::LightInk
+        } else {
+            Self::DarkInk
+        }
+    }
+
+    const fn hex(self) -> &'static str {
+        match self {
+            Self::DarkInk => "#0F172A",
+            Self::LightInk => "#F1F5F9",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum IconAssetVariant {
+    Lucide,
+    ToolOutline,
+    ToolColor(MulticolorOutline),
+}
+
+fn icon_texture(
+    ctx: &egui::Context,
+    icon: Icon,
+    variant: IconAssetVariant,
+) -> Option<egui::TextureHandle> {
+    let cache_id = egui::Id::unique(("papercraft-svg", icon, variant));
     if let Some(cached) = ctx.data_mut(|data| data.get_temp::<CachedIconTexture>(cache_id)) {
         return match cached {
             CachedIconTexture::Ready(texture) => Some(texture),
@@ -256,43 +339,91 @@ fn icon_texture(ctx: &egui::Context, icon: Icon) -> Option<egui::TextureHandle> 
         };
     }
 
-    // Lucide's currentColor is replaced with white so Painter's tint can apply
-    // the active light/dark theme color without duplicating SVGs per theme.
-    let svg = icon_svg(icon).replace("currentColor", "#ffffff");
+    // Monochrome Lucide and inactive tool outline assets replace currentColor with white
+    // so Painter's tint applies the active theme color. Active multi-color tool SVGs
+    // replace currentColor with an adaptive light/dark ink while preserving colored fills.
+    let (raw_svg, current_hex, size_hint, tex_name) = match variant {
+        IconAssetVariant::ToolColor(mode) => (
+            icon_svg(icon),
+            mode.hex(),
+            egui::SizeHint::Width(96),
+            format!("papercraft-tool-{icon:?}-{mode:?}"),
+        ),
+        IconAssetVariant::ToolOutline => {
+            let outline_svg = match icon_outline_svg(icon) {
+                Some(svg) => svg,
+                None => icon_svg(icon),
+            };
+            (
+                outline_svg,
+                "#ffffff",
+                egui::SizeHint::Width(96),
+                format!("papercraft-tool-outline-{icon:?}"),
+            )
+        }
+        IconAssetVariant::Lucide => (
+            icon_svg(icon),
+            "#ffffff",
+            egui::SizeHint::Width(72),
+            format!("papercraft-lucide-{icon:?}"),
+        ),
+    };
+    let svg = raw_svg.replace("currentColor", current_hex);
     let image = match egui_extras::image::load_svg_bytes_with_size(
         svg.as_bytes(),
-        egui::SizeHint::Width(72),
+        size_hint,
         &Default::default(),
     ) {
         Ok(image) => image,
         Err(error) => {
-            log::warn!("Could not render embedded Lucide SVG {icon:?}: {error}");
+            log::warn!("Could not render embedded SVG {icon:?}: {error}");
             ctx.data_mut(|data| data.insert_temp(cache_id, CachedIconTexture::Failed));
             return None;
         }
     };
 
-    let texture = ctx.load_texture(
-        format!("papercraft-lucide-{icon:?}"),
-        image,
-        egui::TextureOptions::LINEAR,
-    );
+    let texture = ctx.load_texture(tex_name, image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|data| {
         data.insert_temp(cache_id, CachedIconTexture::Ready(texture.clone()));
     });
     Some(texture)
 }
 
-/// Paints a theme-tinted Lucide SVG centered inside `rect`.
-pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
-    if let Some(texture) = icon_texture(painter.ctx(), icon) {
+/// Paints an embedded SVG icon centered inside `rect`.
+///
+/// Primary tool icons render in clean monochrome outline at rest (`active = false`) and
+/// switch to their full-color illustrated SVG when selected (`active = true`).
+pub fn paint_icon_with_active(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: Icon,
+    color: Color32,
+    active: bool,
+) {
+    let (variant, tint) = if icon.is_multicolor() && active {
+        let [_, _, _, alpha] = color.to_srgba_unmultiplied();
+        (
+            IconAssetVariant::ToolColor(MulticolorOutline::from_foreground(color)),
+            Color32::from_white_alpha(alpha),
+        )
+    } else if icon.is_multicolor() {
+        (IconAssetVariant::ToolOutline, color)
+    } else {
+        (IconAssetVariant::Lucide, color)
+    };
+    if let Some(texture) = icon_texture(painter.ctx(), icon, variant) {
         painter.image(
             texture.id(),
             rect,
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            color,
+            tint,
         );
     }
+}
+
+/// Paints an embedded SVG icon centered inside `rect` in its default resting appearance.
+pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    paint_icon_with_active(painter, rect, icon, color, false);
 }
 
 struct ButtonStyle {
@@ -684,9 +815,9 @@ pub fn tray_icon_button(
 /// Outer height of every control in the main editor toolbar row.
 pub const TOOLBAR_CONTROL_HEIGHT: f32 = 36.0;
 /// Icon size used by main editor toolbar controls.
-pub const TOOLBAR_ICON_DIM: f32 = 20.0;
+pub const TOOLBAR_ICON_DIM: f32 = 25.0;
 
-/// Large tactile button (`36.0` px tall, `20.0` px icon) for the main editor toolbar row.
+/// Large tactile button (`36.0` px tall, `25.0` px icon) for the main editor toolbar row.
 pub fn toolbar_icon_button(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -846,14 +977,11 @@ fn draw_styled_icon_button_with_opts(
         let rest_stroke = crate::motion::lerp_color(rest_stroke_base, hover_stroke, hover_t);
         let base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
         let (base_foreground, base_icon_foreground) = if !enabled {
-            (
-                base_color,
-                if style.on_header {
-                    t.header_fg_muted.gamma_multiply(0.55)
-                } else {
-                    t.icon_fg_muted.gamma_multiply(0.55)
-                },
-            )
+            (base_color, if style.on_header {
+                t.header_fg_muted.gamma_multiply(0.55)
+            } else {
+                t.icon_fg_muted.gamma_multiply(0.55)
+            })
         } else if style.on_header && !t.is_dark && text_rest == Color32::WHITE {
             let quiet = text_rest.gamma_multiply(0.92);
             let hovered_fg = crate::motion::lerp_color(quiet, text_rest, hover_t);
@@ -918,7 +1046,7 @@ fn draw_styled_icon_button_with_opts(
             }
             None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
         };
-        paint_icon(painter, icon_rect, icon, icon_foreground);
+        paint_icon_with_active(painter, icon_rect, icon, icon_foreground, selected);
     }
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -987,7 +1115,7 @@ impl SidebarEdgeSize {
                 height: TOOLBAR_CONTROL_HEIGHT,
                 min_width: 44.0,
                 pad_outer: 11.0,
-                icon_dim: TOOLBAR_ICON_DIM,
+                icon_dim: 20.0,
                 icon_gap: 6.0,
                 chevron_gap: 4.0,
                 chevron_dim: 14.0,
@@ -1342,7 +1470,7 @@ pub enum SwitchLayout {
     Compact,
     /// Inline floating-tray switch (`32.0` px tall) proportionally scaled for the context tray.
     TrayCompact,
-    /// Inline main-toolbar switch (`36.0` px tall) with large `20.0` px icons.
+    /// Inline main-toolbar switch (`36.0` px tall) with large `25.0` px icons.
     Toolbar,
     /// Full-width switch dividing `ui.available_width()` equally across all segments (`32.0` px tall).
     EqualWidth,
@@ -1463,52 +1591,58 @@ fn measure_switch_segment(
     }
 }
 
-fn paint_switch_segment_content(
-    painter: &egui::Painter,
+struct SegmentContentDraw<'a> {
     seg_rect: Rect,
     icon: Option<Icon>,
-    galley: Option<&std::sync::Arc<egui::Galley>>,
-    metrics: &SwitchMetrics,
+    galley: Option<&'a std::sync::Arc<egui::Galley>>,
     fg: Color32,
     icon_fg: Color32,
+    active: bool,
+}
+
+fn paint_switch_segment_content(
+    painter: &egui::Painter,
+    draw: &SegmentContentDraw<'_>,
+    metrics: &SwitchMetrics,
 ) {
     let icon_dim = metrics.icon_dim;
     let gap = metrics.gap;
-    let cy = seg_rect.center().y;
-    let p = painter.with_clip_rect(seg_rect.shrink2(Vec2::new(2.0, 0.0)));
-    match (icon, galley) {
+    let cy = draw.seg_rect.center().y;
+    let p = painter.with_clip_rect(draw.seg_rect.shrink2(Vec2::new(2.0, 0.0)));
+    match (draw.icon, draw.galley) {
         (Some(icon), Some(g)) => {
             let total_w = icon_dim + gap + g.size().x;
-            if total_w <= seg_rect.width() - 4.0 {
-                let start_x = seg_rect.center().x - total_w * 0.5;
+            if total_w <= draw.seg_rect.width() - 4.0 {
+                let start_x = draw.seg_rect.center().x - total_w * 0.5;
                 let icon_rect = Rect::from_center_size(
                     pos2(start_x + icon_dim * 0.5, cy),
                     Vec2::splat(icon_dim),
                 );
-                paint_icon(&p, icon_rect, icon, icon_fg);
+                paint_icon_with_active(&p, icon_rect, icon, draw.icon_fg, draw.active);
                 let text_pos = pos2(start_x + icon_dim + gap, cy - g.size().y * 0.5);
-                p.galley_with_override_text_color(text_pos, g.clone(), fg);
-            } else if g.size().x <= seg_rect.width() - 4.0 {
+                p.galley_with_override_text_color(text_pos, g.clone(), draw.fg);
+            } else if g.size().x <= draw.seg_rect.width() - 4.0 {
                 let text_pos = pos2(
-                    seg_rect.center().x - g.size().x * 0.5,
+                    draw.seg_rect.center().x - g.size().x * 0.5,
                     cy - g.size().y * 0.5,
                 );
-                p.galley_with_override_text_color(text_pos, g.clone(), fg);
+                p.galley_with_override_text_color(text_pos, g.clone(), draw.fg);
             } else {
-                let icon_rect = Rect::from_center_size(seg_rect.center(), Vec2::splat(icon_dim));
-                paint_icon(&p, icon_rect, icon, icon_fg);
+                let icon_rect =
+                    Rect::from_center_size(draw.seg_rect.center(), Vec2::splat(icon_dim));
+                paint_icon_with_active(&p, icon_rect, icon, draw.icon_fg, draw.active);
             }
         }
         (Some(icon), None) => {
-            let icon_rect = Rect::from_center_size(seg_rect.center(), Vec2::splat(icon_dim));
-            paint_icon(&p, icon_rect, icon, icon_fg);
+            let icon_rect = Rect::from_center_size(draw.seg_rect.center(), Vec2::splat(icon_dim));
+            paint_icon_with_active(&p, icon_rect, icon, draw.icon_fg, draw.active);
         }
         (None, Some(g)) => {
             let text_pos = pos2(
-                seg_rect.center().x - g.size().x * 0.5,
+                draw.seg_rect.center().x - g.size().x * 0.5,
                 cy - g.size().y * 0.5,
             );
-            p.galley_with_override_text_color(text_pos, g.clone(), fg);
+            p.galley_with_override_text_color(text_pos, g.clone(), draw.fg);
         }
         (None, None) => {}
     }
@@ -1827,12 +1961,15 @@ fn paint_switch_track_and_segments(
         };
         paint_switch_segment_content(
             p,
-            paint.seg_rects[idx],
-            opt.icon,
-            paint.measured[idx].galley.as_ref(),
+            &SegmentContentDraw {
+                seg_rect: paint.seg_rects[idx],
+                icon: opt.icon,
+                galley: paint.measured[idx].galley.as_ref(),
+                fg,
+                icon_fg,
+                active: is_active,
+            },
             paint.metrics,
-            fg,
-            icon_fg,
         );
     }
 }
@@ -2189,8 +2326,9 @@ pub fn section_card_header(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle:
 #[cfg(test)]
 mod tests {
     use super::{
-        Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, SwitchLayout, SwitchOption,
-        TOOLBAR_CONTROL_HEIGHT, max_width_icon_button, max_width_icon_button_width, paint_icon,
+        Icon, MulticolorOutline, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize,
+        SwitchLayout, SwitchOption, TOOLBAR_CONTROL_HEIGHT, TOOLBAR_ICON_DIM,
+        max_width_icon_button, max_width_icon_button_width, paint_icon, paint_icon_with_active,
         segmented_switch, segmented_switch_grid, segmented_switch_grid_size, sidebar_edge_button,
         sidebar_edge_button_sized, sidebar_edge_button_sized_width, sidebar_edge_button_width,
         toggle_switch, toggle_switch_row, toggle_switch_row_enabled, toolbar_icon_button,
@@ -2318,37 +2456,49 @@ mod tests {
         let safe_bounds = icon_rect.expand(2.0);
         let moon_bounds = icon_rect.expand(0.5);
         for &(icon, name) in all_icons() {
-            let ctx = egui::Context::default();
-            let raw = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(80.0))),
-                ..Default::default()
-            };
-            let out = ctx.run_ui(raw, |ui| {
-                paint_icon(ui.painter(), icon_rect, icon, Color32::WHITE);
-            });
-            let primitives = ctx.tessellate(out.shapes.clone(), 1.0);
-            out.drop_without_applying_deltas();
+            for active in [false, true] {
+                if active && !icon.is_multicolor() {
+                    continue;
+                }
+                let ctx = egui::Context::default();
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(80.0))),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    if active {
+                        paint_icon_with_active(ui.painter(), icon_rect, icon, Color32::WHITE, true);
+                    } else {
+                        paint_icon(ui.painter(), icon_rect, icon, Color32::WHITE);
+                    }
+                });
+                let primitives = ctx.tessellate(out.shapes.clone(), 1.0);
+                out.drop_without_applying_deltas();
 
-            let bounds = if icon == Icon::Moon {
-                moon_bounds
-            } else {
-                safe_bounds
-            };
-            let mut vertex_count = 0usize;
-            for clipped in &primitives {
-                if let Primitive::Mesh(mesh) = &clipped.primitive {
-                    for vertex in &mesh.vertices {
-                        vertex_count += 1;
-                        assert!(
-                            bounds.contains(vertex.pos),
-                            "icon {name} emitted out-of-bounds vertex {:?} outside {:?}",
-                            vertex.pos,
-                            bounds
-                        );
+                let bounds = if icon == Icon::Moon {
+                    moon_bounds
+                } else {
+                    safe_bounds
+                };
+                let mut vertex_count = 0usize;
+                for clipped in &primitives {
+                    if let Primitive::Mesh(mesh) = &clipped.primitive {
+                        for vertex in &mesh.vertices {
+                            vertex_count += 1;
+                            assert!(
+                                bounds.contains(vertex.pos),
+                                "icon {name} (active={active}) emitted out-of-bounds vertex {:?} outside {:?}",
+                                vertex.pos,
+                                bounds
+                            );
+                        }
                     }
                 }
+                assert!(
+                    vertex_count > 0,
+                    "icon {name} (active={active}) emitted zero mesh vertices"
+                );
             }
-            assert!(vertex_count > 0, "icon {name} emitted zero mesh vertices");
         }
     }
 
@@ -3174,5 +3324,38 @@ mod tests {
             click_out.drop_without_applying_deltas();
         }
         assert_eq!(grid_2_click, Some(3));
+    }
+
+    #[test]
+    fn multicolor_tool_icons_adapt_outline_independently_of_alpha() {
+        assert!(Icon::FountainPen.is_multicolor());
+        assert!(Icon::Select.is_multicolor());
+        assert!(Icon::Sticker.is_multicolor());
+        assert!(!Icon::Undo.is_multicolor());
+        assert!(!Icon::Settings.is_multicolor());
+        assert!(!Icon::HighlighterStraight.is_multicolor());
+
+        let dark_fg = Color32::from_rgba_unmultiplied(24, 30, 38, 255);
+        let dark_disabled = Color32::from_rgba_unmultiplied(24, 30, 38, 96);
+        let light_fg = Color32::from_rgba_unmultiplied(240, 245, 252, 255);
+        let light_disabled = Color32::from_rgba_unmultiplied(240, 245, 252, 96);
+
+        assert_eq!(
+            MulticolorOutline::from_foreground(dark_fg),
+            MulticolorOutline::DarkInk
+        );
+        assert_eq!(
+            MulticolorOutline::from_foreground(dark_disabled),
+            MulticolorOutline::DarkInk
+        );
+        assert_eq!(
+            MulticolorOutline::from_foreground(light_fg),
+            MulticolorOutline::LightInk
+        );
+        assert!(TOOLBAR_ICON_DIM >= 24.0);
+        assert_eq!(
+            MulticolorOutline::from_foreground(light_disabled),
+            MulticolorOutline::LightInk
+        );
     }
 }

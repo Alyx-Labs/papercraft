@@ -16,7 +16,7 @@ use papercraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
     CustomPaperTemplate, CustomPenPreset, CustomTemplateKind, DEFAULT_TEXT_LETTER_SPACING,
     DEFAULT_TEXT_LINE_SPACING, Document, EmbeddedPdf, EraserMode, GeometricShape, HighlighterMode,
-    InfiniteThemeConfig, InfiniteThemePreset, InkStroke, LibrarySortBy, LibraryViewMode,
+    InkStroke, InfiniteThemeConfig, InfiniteThemePreset, LibrarySortBy, LibraryViewMode,
     MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_CUSTOM_TEMPLATE_PDF_BYTES,
     MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN, MAX_ELEMENT_SHAPES,
     MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM, MAX_IMAGE_PNG_BYTES,
@@ -529,7 +529,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "theme.set",
         label: "Set UI Theme, Infinite Tint, Scale, Contrast, Toolbar & Dock Preferences",
-        description: "Switch between Light, Dark, and Infinite studio themes, configure Infinite theme color and tint intensity, adjust interface scale, toggle automatic canvas color contrast, dock the toolbar on any screen edge, or pin floating dock presets open",
+        description: "Switch between Light, Dark, and Infinite studio themes, configure Infinite theme color and tint intensity, adjust interface scale, toggle automatic canvas color contrast, dock or auto-hide the toolbar on any screen edge, or pin floating dock presets open",
     },
     CommandSpec {
         id: "theme.saveInfinitePreset",
@@ -1083,6 +1083,8 @@ struct SetThemeParams {
     toolbar_position: Option<ToolbarPosition>,
     #[serde(default)]
     mark_toolbar_position_customized: Option<bool>,
+    #[serde(default)]
+    toolbar_auto_hide: Option<bool>,
     #[serde(default)]
     dock_presets_pinned: Option<bool>,
     persist: Option<bool>,
@@ -6769,6 +6771,7 @@ impl SetThemeParams {
         self.touches_appearance()
             || self.ui_scale.is_some()
             || self.toolbar_position.is_some()
+            || self.toolbar_auto_hide.is_some()
             || self.dock_presets_pinned.is_some()
     }
 }
@@ -6783,10 +6786,7 @@ fn validate_optional_theme_color(
     if let Some(c) = color
         && (!c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite())
     {
-        return Err(invalid(
-            id,
-            format!("{color_field} channels must be finite"),
-        ));
+        return Err(invalid(id, format!("{color_field} channels must be finite")));
     }
     if let Some(raw_hex) = hex {
         let Some(parsed) = Color::from_hex(raw_hex.trim()) else {
@@ -6810,6 +6810,7 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
     let touches_appearance = p.touches_appearance();
     let touches_toolbar = p.toolbar_position.is_some();
     p.ui_scale.is_some()
+        || p.toolbar_auto_hide.is_some()
         || p.dock_presets_pinned.is_some()
         || (session.is_sync_theme_enabled() && touches_appearance)
         || (session.is_sync_toolbar_position_enabled() && touches_toolbar)
@@ -6843,9 +6844,7 @@ fn apply_infinite_theme_updates(
         infinite.custom_color = None;
     }
     if let Some(c) = next_ui_color {
-        infinite.custom_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
-            c,
-        ));
+        infinite.custom_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
     }
     if let Some(raw_tint) = p.infinite_tint_intensity {
         infinite.tint_intensity =
@@ -6858,17 +6857,13 @@ fn apply_infinite_theme_updates(
         infinite.icon_color = None;
     }
     if let Some(c) = next_icon_color {
-        infinite.icon_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
-            c,
-        ));
+        infinite.icon_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
     }
     if p.clear_infinite_canvas_color == Some(true) {
         infinite.canvas_color = None;
     }
     if let Some(c) = next_canvas_color {
-        infinite.canvas_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
-            c,
-        ));
+        infinite.canvas_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
     }
 }
 
@@ -6894,7 +6889,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if !p.has_any_update() {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, or `dock_presets_pinned`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, or `dock_presets_pinned`",
         ));
     }
     for (field, val) in [
@@ -6953,6 +6948,9 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
             session.prefs.toolbar_position_customized = true;
         }
     }
+    if let Some(toolbar_auto_hide) = p.toolbar_auto_hide {
+        session.prefs.toolbar_auto_hide = toolbar_auto_hide;
+    }
     if let Some(dock_presets_pinned) = p.dock_presets_pinned {
         session.prefs.dock_presets_pinned = dock_presets_pinned;
     }
@@ -6967,6 +6965,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "infinite_theme": session.prefs.infinite_theme,
         "toolbar_position": session.prefs.toolbar_position,
         "toolbar_position_customized": session.prefs.toolbar_position_customized,
+        "toolbar_auto_hide": session.prefs.toolbar_auto_hide,
         "dock_presets_pinned": session.prefs.dock_presets_pinned,
     }))
 }
@@ -7006,12 +7005,8 @@ fn cmd_theme_save_infinite_preset(
         }
     };
 
-    let requested_icon_color = parse_optional_clearable_color(
-        id,
-        p.clear_icon_color,
-        p.icon_color,
-        p.icon_color_hex.as_deref(),
-    )?;
+    let requested_icon_color =
+        parse_optional_clearable_color(id, p.clear_icon_color, p.icon_color, p.icon_color_hex.as_deref())?;
     let requested_canvas_color = parse_optional_clearable_color(
         id,
         p.clear_canvas_color,

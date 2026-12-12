@@ -1196,6 +1196,30 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_auto_hide_persists_across_reopen() {
+        let guard = temp_lib_dir("toolbar_auto_hide");
+        let dir = guard.0.clone();
+
+        {
+            let mut session = Session::open_library(dir.clone());
+            assert!(!session.prefs.toolbar_auto_hide);
+            let res = session
+                .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+                .unwrap();
+            assert_eq!(res["toolbar_auto_hide"], true);
+            assert!(session.prefs.toolbar_auto_hide);
+        }
+
+        let mut reopened = Session::open_library(dir);
+        assert!(reopened.prefs.toolbar_auto_hide);
+        let res = reopened
+            .execute("theme.set", &json!({ "toolbar_auto_hide": false }))
+            .unwrap();
+        assert_eq!(res["toolbar_auto_hide"], false);
+        assert!(!reopened.prefs.toolbar_auto_hide);
+    }
+
+    #[test]
     fn show_sticker_names_persists_across_reopen() {
         let guard = temp_lib_dir("show_sticker_names");
         let dir = guard.0.clone();
@@ -1360,10 +1384,7 @@ mod tests {
         assert!(reopened.prefs.infinite_theme.canvas_color.is_none());
 
         reopened
-            .execute(
-                "theme.set",
-                &json!({ "infinite_canvas_color_hex": "#1E293B" }),
-            )
+            .execute("theme.set", &json!({ "infinite_canvas_color_hex": "#1E293B" }))
             .unwrap();
         assert!(reopened.prefs.infinite_theme.canvas_color.is_some());
 
@@ -1425,7 +1446,10 @@ mod tests {
         );
         assert!(
             reopened
-                .execute("theme.set", &json!({ "infinite_color_hex": "not-a-hex" }))
+                .execute(
+                    "theme.set",
+                    &json!({ "infinite_color_hex": "not-a-hex" })
+                )
                 .is_err()
         );
         assert!(
@@ -1652,11 +1676,7 @@ mod tests {
             reopened.prefs.infinite_theme_presets[1].base_theme,
             UiTheme::Dark
         );
-        assert!(
-            reopened.prefs.infinite_theme_presets[1]
-                .canvas_color
-                .is_none()
-        );
+        assert!(reopened.prefs.infinite_theme_presets[1].canvas_color.is_none());
 
         reopened
             .execute("theme.deleteInfinitePreset", &json!({ "id": preset_a_id }))

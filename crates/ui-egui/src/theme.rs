@@ -290,7 +290,12 @@ impl Tokens {
             raw
         };
         let icon_fg_muted = if auto_contrast {
-            ensure_contrast_against(lerp_c32(icon_fg, self.panel_bg, 0.25), &body_bgs, 3.0, None)
+            ensure_contrast_against(
+                lerp_c32(icon_fg, self.panel_bg, 0.25),
+                &body_bgs,
+                3.0,
+                None,
+            )
         } else {
             lerp_c32(icon_fg, self.panel_bg, 0.25)
         };
@@ -314,17 +319,16 @@ impl Tokens {
     ) -> Self {
         let clean_target = InfiniteThemeConfig::sanitize_custom_color(target);
         let picked_c32 = to_color32(clean_target);
-        let t_int =
-            (InfiniteThemeConfig::sanitize_tint_intensity(tint_intensity) / 100.0).clamp(0.0, 1.0);
+        let t_int = (InfiniteThemeConfig::sanitize_tint_intensity(tint_intensity) / 100.0)
+            .clamp(0.0, 1.0);
         let picked_ok_l = oklch_lightness(clean_target);
-        let maybe_contrast =
-            |fg: Color32, bgs: &[Color32], min_ratio: f32, prefer: Option<bool>| {
-                if auto_contrast {
-                    ensure_contrast_against(fg, bgs, min_ratio, prefer)
-                } else {
-                    fg
-                }
-            };
+        let maybe_contrast = |fg: Color32, bgs: &[Color32], min_ratio: f32, prefer: Option<bool>| {
+            if auto_contrast {
+                ensure_contrast_against(fg, bgs, min_ratio, prefer)
+            } else {
+                fg
+            }
+        };
 
         if !self.is_dark {
             let neutral_field = Color32::WHITE;
@@ -421,9 +425,7 @@ impl Tokens {
                 );
                 let active_fg = maybe_contrast(Color32::WHITE, &[active], 6.0, Some(true));
                 let craft = maybe_contrast(Color32::WHITE, &[header_bg], 4.5, Some(true));
-                (
-                    track, hover, active, h_border, fg, fg_muted, active_fg, craft,
-                )
+                (track, hover, active, h_border, fg, fg_muted, active_fg, craft)
             } else {
                 let dark_ink = ensure_contrast_against(
                     with_oklch_l(picked_c32, 0.16),
@@ -460,9 +462,7 @@ impl Tokens {
                 );
                 let active_fg = ensure_contrast_against(dark_ink, &[active], 6.0, Some(false));
                 let craft = ensure_contrast_against(picked_c32, &[header_bg], 4.5, Some(false));
-                (
-                    track, hover, active, h_border, fg, fg_muted, active_fg, craft,
-                )
+                (track, hover, active, h_border, fg, fg_muted, active_fg, craft)
             };
 
             let tab_strip_bg = if !auto_contrast {
@@ -611,13 +611,7 @@ impl Tokens {
             accent_soft_raw
         };
         let header_active_bg = lerp_c32(header_bg, prelim_accent, 0.18 + 0.10 * t_int);
-        let accent_bgs = [
-            panel_bg,
-            toolbar_bg,
-            field_bg,
-            accent_soft,
-            header_active_bg,
-        ];
+        let accent_bgs = [panel_bg, toolbar_bg, field_bg, accent_soft, header_active_bg];
         let accent = maybe_contrast(prelim_accent, &accent_bgs, 4.5, Some(true));
         let accent_ok_l = oklch_lightness(to_doc_color(accent));
         let body_bgs = [panel_bg, toolbar_bg, field_bg, accent_soft];
@@ -628,12 +622,13 @@ impl Tokens {
             Some(true),
         );
         let dark_on_accent = Color32::from_rgb(0x10, 0x13, 0x18);
-        let on_accent =
-            if wcag_contrast(dark_on_accent, accent) >= wcag_contrast(Color32::WHITE, accent) {
-                maybe_contrast(dark_on_accent, &[accent], 4.5, Some(false))
-            } else {
-                maybe_contrast(Color32::WHITE, &[accent], 4.5, Some(true))
-            };
+        let on_accent = if wcag_contrast(dark_on_accent, accent)
+            >= wcag_contrast(Color32::WHITE, accent)
+        {
+            maybe_contrast(dark_on_accent, &[accent], 4.5, Some(false))
+        } else {
+            maybe_contrast(Color32::WHITE, &[accent], 4.5, Some(true))
+        };
 
         let text = maybe_contrast(
             lerp_c32(neutral_text, with_oklch_l(picked_c32, 0.94), 0.14 * t_int),
@@ -1741,8 +1736,8 @@ mod tests {
         use papercraft_doc::InfiniteThemeConfig;
 
         for hex in [
-            "#807822", "#FFF257", "#78701E", "#6B7280", "#10B981", "#245F7C", "#E11D48", "#FFFFFF",
-            "#000000",
+            "#807822", "#FFF257", "#78701E", "#6B7280", "#10B981", "#245F7C", "#E11D48",
+            "#FFFFFF", "#000000",
         ] {
             let picked = Color::from_hex(hex).expect("valid swatch hex");
             for theme in [UiTheme::Light, UiTheme::Dark] {

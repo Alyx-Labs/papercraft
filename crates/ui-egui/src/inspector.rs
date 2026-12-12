@@ -459,11 +459,7 @@ fn draw_infinite_preset_row(
                                 if ui.is_rect_visible(sw_rect) {
                                     let p = ui.painter();
                                     let clean = preset.color.sanitized().with_alpha(1.0);
-                                    p.rect_filled(
-                                        sw_rect,
-                                        CornerRadius::same(6),
-                                        to_color32(clean),
-                                    );
+                                    p.rect_filled(sw_rect, CornerRadius::same(6), to_color32(clean));
                                     let rim = if t.is_dark {
                                         egui::Color32::from_white_alpha(44)
                                     } else {
@@ -483,10 +479,8 @@ fn draw_infinite_preset_row(
                                         } else {
                                             egui::Color32::WHITE
                                         };
-                                        let check_r = Rect::from_center_size(
-                                            sw_rect.center(),
-                                            Vec2::splat(12.0),
-                                        );
+                                        let check_r =
+                                            Rect::from_center_size(sw_rect.center(), Vec2::splat(12.0));
                                         paint_icon(p, check_r, Icon::Check, check_col);
                                     }
                                     // Subtle corner badge showing custom icon color or Light/Dark base
@@ -496,15 +490,16 @@ fn draw_infinite_preset_row(
                                         to_color32(ic.sanitized().with_alpha(1.0))
                                     } else {
                                         match preset.base_theme {
-                                            UiTheme::Light => {
-                                                egui::Color32::from_rgb(0xF8, 0xFA, 0xFC)
-                                            }
-                                            UiTheme::Dark => {
-                                                egui::Color32::from_rgb(0x1E, 0x22, 0x2A)
-                                            }
+                                            UiTheme::Light => egui::Color32::from_rgb(0xF8, 0xFA, 0xFC),
+                                            UiTheme::Dark => egui::Color32::from_rgb(0x1E, 0x22, 0x2A),
                                         }
                                     };
-                                    p.circle(badge_center, 4.0, badge_fill, Stroke::new(1.0, fill));
+                                    p.circle(
+                                        badge_center,
+                                        4.0,
+                                        badge_fill,
+                                        Stroke::new(1.0, fill),
+                                    );
                                 }
 
                                 let meta = format!(
@@ -1708,6 +1703,33 @@ fn draw_toolbar_position_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             )
             .wrap(),
         );
+
+        ui.add_space(10.0);
+        let mut auto_hide_toolbar = app.session.prefs.toolbar_auto_hide;
+        let auto_hide_resp = toggle_switch_row(
+            ui,
+            "settings_toolbar_auto_hide_switch",
+            "Auto-hide toolbar",
+            "Smoothly hide the editor toolbar while you work. Move your mouse, hover your stylus, or click near its edge to bring it back.",
+            &mut auto_hide_toolbar,
+            t,
+        );
+        if auto_hide_resp.changed() {
+            let _ = app.session.execute(
+                "theme.set",
+                &json!({ "toolbar_auto_hide": auto_hide_toolbar }),
+            );
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Smoothly hides the editor toolbar while writing; hover with a mouse or stylus, or click its edge handle, to reveal it.",
+                )
+                .size(11.0)
+                .color(t.text_muted),
+            )
+            .wrap(),
+        );
     });
 }
 
@@ -2368,11 +2390,7 @@ mod auto_contrast_ui_tests {
         for cs in shapes {
             visit(&cs.shape, needle, &mut out);
         }
-        out.sort_by(|a, b| {
-            a.top()
-                .total_cmp(&b.top())
-                .then(a.left().total_cmp(&b.left()))
-        });
+        out.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
         out
     }
 
@@ -3868,5 +3886,97 @@ mod tests {
                 "{theme} {hex}: Theme Presets label {presets_hdr_r:?} should sit to the left of New Preset button {new_preset_r:?}"
             );
         }
+    }
+
+    #[test]
+    fn auto_hide_toolbar_switch_renders_in_toolbar_position_card_and_toggles_pref() {
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Appearance;
+        assert!(!app.session.prefs.toolbar_auto_hide);
+
+        let ctx = egui::Context::default();
+        let mut time_s = 1.0_f64;
+        let run_frame = |ctx: &egui::Context,
+                         app: &mut PaperCraftApp,
+                         time_s: &mut f64,
+                         events: Vec<egui::Event>| {
+            auto_contrast_ui_tests::run_editor_frame(
+                ctx,
+                app,
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1280.0, 860.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                time_s,
+            )
+        };
+
+        let _ = run_frame(&ctx, &mut app, &mut time_s, Vec::new());
+        let shapes = run_frame(&ctx, &mut app, &mut time_s, Vec::new());
+
+        let pos_hdr = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Toolbar Position")
+            .expect("Toolbar Position card header");
+        let auto_hide_r =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Auto-hide toolbar")
+                .expect("Auto-hide toolbar switch label");
+        let scale_hdr = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "App Scale")
+            .expect("App Scale card header");
+
+        assert!(
+            auto_hide_r.top() > pos_hdr.bottom() && auto_hide_r.bottom() < scale_hdr.top(),
+            "Auto-hide toolbar switch must sit inside Toolbar Position card above App Scale (pos={pos_hdr:?}, switch={auto_hide_r:?}, scale={scale_hdr:?})"
+        );
+
+        let click_pos = auto_hide_r.center();
+        let _ = run_frame(
+            &ctx,
+            &mut app,
+            &mut time_s,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(app.session.prefs.toolbar_auto_hide);
+
+        let _ = run_frame(
+            &ctx,
+            &mut app,
+            &mut time_s,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!app.session.prefs.toolbar_auto_hide);
     }
 }

@@ -9624,14 +9624,12 @@ mod tests {
                         "{theme:?} {cfg:?} altered notebook_status_badge_style for {status:?}"
                     );
                 }
-                let (_, syncing_fg) =
-                    super::status_badge_style(SyncConnectionState::Syncing, &shifted);
+                let (_, syncing_fg) = super::status_badge_style(SyncConnectionState::Syncing, &shifted);
                 assert_ne!(
                     syncing_fg, shifted.accent,
                     "Syncing color must stay fixed sync blue rather than adopting theme accent"
                 );
-                let dot_pink =
-                    super::header_status_dot_color(SyncConnectionState::Synced, &shifted);
+                let dot_pink = super::header_status_dot_color(SyncConnectionState::Synced, &shifted);
                 assert!(
                     dot_pink.g() > dot_pink.r(),
                     "Synced header status dot must remain distinctly green under {cfg:?}: {dot_pink:?}"

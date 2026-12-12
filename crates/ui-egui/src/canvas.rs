@@ -2726,11 +2726,12 @@ fn screen_pos_hits_ruler_body_or_handle(app: &PaperCraftApp, screen_pos: Pos2) -
 }
 
 fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Response) {
-    let read_only = app.session.is_read_only();
-    let allow_finger_pan = (app.session.prefs.stylus_only_drawing || read_only)
+    let read_only_pan_mode =
+        app.session.is_read_only() && app.session.active_tool != ToolKind::LaserPointer;
+    let allow_finger_pan = (app.session.prefs.stylus_only_drawing || read_only_pan_mode)
         && !app.view.text_editing
         && !app.view.text_insert_mode
-        && (read_only || app.session.active_tool != ToolKind::Select)
+        && (read_only_pan_mode || app.session.active_tool != ToolKind::Select)
         && app.view.ruler_drag_mode.is_none()
         && !app.stylus.is_pen_in_proximity()
         && !has_active_live(app);
@@ -2827,7 +2828,9 @@ fn handle_pan_and_zoom(
             || resp.dragged_by(egui::PointerButton::Secondary)
             || resp.dragged_by(egui::PointerButton::Middle));
 
-    let read_only_pan = app.session.is_read_only() && resp.dragged_by(egui::PointerButton::Primary);
+    let read_only_pan = app.session.is_read_only()
+        && app.session.active_tool != ToolKind::LaserPointer
+        && resp.dragged_by(egui::PointerButton::Primary);
 
     if !ui.input(|i| i.focused) {
         app.view.pan_dragging = false;
@@ -3072,6 +3075,7 @@ fn can_start_on_canvas(
     pos: Pos2,
 ) -> bool {
     !crate::bottom_hud::blocks_canvas_at(app, pos)
+        && !crate::toolbar::blocks_canvas_at(app, pos)
         && resp.rect.contains(pos)
         && ui
             .ctx()
@@ -4285,19 +4289,23 @@ fn handle_drawing_input(
         app.view.shape_insert_mode = false;
         app.view.clear_shape_drag();
         app.view.clear_selection();
-        if has_active_live(app) {
-            cancel_active_stroke(app);
+        app.session.cancel_live_stroke();
+        app.session.cancel_live_eraser();
+        if app.session.active_tool != ToolKind::LaserPointer {
+            if has_active_live(app) {
+                cancel_active_stroke(app);
+            }
+            if resp.clicked()
+                && !app.view.pan_dragging
+                && let Some(screen_pos) = resp.interact_pointer_pos()
+                && can_start_on_canvas(app, ui, resp, screen_pos)
+                && let Some(url) =
+                    link_at_screen_pos(app, &ui.painter_at(resp.rect), screen_pos, page_affine(app))
+            {
+                let _ = crate::open_external_url(app, ui.ctx(), &url);
+            }
+            return;
         }
-        if resp.clicked()
-            && !app.view.pan_dragging
-            && let Some(screen_pos) = resp.interact_pointer_pos()
-            && can_start_on_canvas(app, ui, resp, screen_pos)
-            && let Some(url) =
-                link_at_screen_pos(app, &ui.painter_at(resp.rect), screen_pos, page_affine(app))
-        {
-            let _ = crate::open_external_url(app, ui.ctx(), &url);
-        }
-        return;
     }
 
     if app.view.text_editing || app.view.text_insert_mode {
@@ -5093,7 +5101,7 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
             .is_some_and(|screen_pos| screen_pos_hits_ruler_body_or_handle(app, screen_pos));
     let icon = if app.view.pan_dragging || app.view.finger_pan_engaged {
         egui::CursorIcon::Grabbing
-    } else if app.session.is_read_only() {
+    } else if app.session.is_read_only() && app.session.active_tool != ToolKind::LaserPointer {
         if ui
             .input(|i| i.pointer.hover_pos())
             .and_then(|pos| {
@@ -5639,12 +5647,8 @@ fn text_rotation_handle_center(
         let bounds = Rect::from_min_size(origin, box_size);
         return rotation_handle_center_in_clip(bounds, clip_rect);
     }
-    let bottom_handle = origin
-        + rot
-            * Vec2::new(
-                box_size.x * 0.5,
-                box_size.y + SELECTION_ROTATE_HANDLE_OFFSET,
-            );
+    let bottom_handle =
+        origin + rot * Vec2::new(box_size.x * 0.5, box_size.y + SELECTION_ROTATE_HANDLE_OFFSET);
     let top_handle = origin + rot * Vec2::new(box_size.x * 0.5, -SELECTION_ROTATE_HANDLE_OFFSET);
     let margin = SELECTION_ROTATE_HANDLE_RADIUS + 6.0;
     let fits_below =
@@ -6429,13 +6433,14 @@ fn handle_selection_input(
                 force,
                 ..
             } => {
-                let secondary_on_active_drag =
-                    app.view.selection_drag.as_ref().is_some_and(|drag| {
+                let secondary_on_active_drag = app.view.selection_drag.as_ref().is_some_and(
+                    |drag| {
                         drag.touch_id != Some(id)
                             && (app.view.touch_constraint_active
                                 || (matches!(drag.mode, crate::SelectionDragMode::Rotate { .. })
                                     && !app.stylus.is_pen_touch(id, force)))
-                    });
+                    },
+                );
                 if secondary_on_active_drag {
                     app.view.touch_constraint_active = true;
                     active_rotate_snap = true;
@@ -6965,10 +6970,10 @@ fn non_text_corner_handles(bounds: Rect) -> [Pos2; 4] {
 
 fn non_text_side_handles(bounds: Rect) -> [(Pos2, Vec2); 4] {
     let frame = bounds.expand(SELECTION_SIDE_HANDLE_OFFSET);
-    let pill_h =
-        (frame.height() - 18.0).clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
-    let pill_w =
-        (frame.width() - 18.0).clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
+    let pill_h = (frame.height() - 18.0)
+        .clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
+    let pill_w = (frame.width() - 18.0)
+        .clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
     let th = SELECTION_SIDE_HANDLE_THICKNESS;
     [
         (pos2(frame.left(), frame.center().y), Vec2::new(th, pill_h)),
@@ -8453,9 +8458,10 @@ fn update_selection_drag(
                     - std::f32::consts::PI;
                 let raw_delta_deg = f64::from(raw_delta_rad.to_degrees());
                 let target_delta_deg = if rotate_snap {
-                    let target_abs =
-                        ((*start_base_degrees + raw_delta_deg) / ROTATE_SNAP_STEP_DEGREES).round()
-                            * ROTATE_SNAP_STEP_DEGREES;
+                    let target_abs = ((*start_base_degrees + raw_delta_deg)
+                        / ROTATE_SNAP_STEP_DEGREES)
+                        .round()
+                        * ROTATE_SNAP_STEP_DEGREES;
                     normalize_signed_degrees(target_abs - *start_base_degrees)
                 } else {
                     raw_delta_deg
@@ -12520,7 +12526,7 @@ fn draw_cursor_and_tether(
     if app.view.pan_dragging
         || app.view.finger_pan_engaged
         || app.view.ruler_drag_mode.is_some()
-        || app.session.is_read_only()
+        || (app.session.is_read_only() && app.session.active_tool != ToolKind::LaserPointer)
         || (!app.view.text_editing
             && (ui.input(|i| i.key_down(egui::Key::Space)) || app.stylus.pan_held()))
     {
@@ -14939,12 +14945,8 @@ mod tests {
         let bounds = selected_objects_bounds(&app, &painter, xf).expect("shape bounds");
         let frame_rect = bounds.expand(SELECTION_FRAME_PAD);
 
-        let [
-            (left_mid, left_size),
-            (right_mid, _),
-            (top_mid, top_size),
-            (bottom_mid, _),
-        ] = non_text_side_handles(bounds);
+        let [(left_mid, left_size), (right_mid, _), (top_mid, top_size), (bottom_mid, _)] =
+            non_text_side_handles(bounds);
         let corner_handles = non_text_corner_handles(bounds);
         let rotate_pos = non_text_rotation_handle_center(bounds);
 
@@ -19202,6 +19204,143 @@ mod tests {
         assert!((app.view.pan[1] - (initial_pan[1] + 35.0)).abs() < 0.5);
         assert_eq!(app.session.doc.strokes.len(), 0);
         assert!(app.session.live_stroke.is_none());
+    }
+
+    #[test]
+    fn read_only_mode_allows_laser_pointer_without_panning_or_mutating_doc() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute(
+                "editor.setReadOnly",
+                &serde_json::json!({ "enabled": true }),
+            )
+            .unwrap();
+        let initial_pan = app.view.pan;
+        let rev_before = app.session.revision;
+
+        let run_frame_out = |app: &mut PaperCraftApp, time: f64, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                time: Some(time),
+                predicted_dt: 0.016,
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| app.show_ui(ui))
+        };
+
+        // Non-laser pen shortcuts remain blocked in Read-Only Mode.
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            0.016,
+            vec![egui::Event::Key {
+                key: egui::Key::Num2,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_ne!(app.session.active_tool, ToolKind::Pen(PenKind::BallPen));
+
+        // Pressing 7 selects LaserPointer even in Read-Only Mode.
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![egui::Event::Key {
+                key: egui::Key::Num7,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(app.session.active_tool, ToolKind::LaserPointer);
+
+        // Hovering over the canvas hides the OS cursor so the laser reticle is visible.
+        let out_hover = run_frame_out(
+            &mut app,
+            0.048,
+            vec![egui::Event::PointerMoved(pos2(600.0, 400.0))],
+        );
+        assert_eq!(out_hover.platform_output.cursor_icon, egui::CursorIcon::None);
+        out_hover.drop_without_applying_deltas();
+
+        // Primary drag draws ephemeral laser samples without panning or mutating the notebook.
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            1.0,
+            vec![
+                egui::Event::PointerButton {
+                    pos: pos2(600.0, 400.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(pos2(665.0, 445.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(665.0, 445.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!app.view.laser_points.is_empty());
+        assert!(!app.view.pan_dragging);
+        assert!((app.view.pan[0] - initial_pan[0]).abs() < 0.5);
+        assert!((app.view.pan[1] - initial_pan[1]).abs() < 0.5);
+        assert!(app.session.doc.strokes.is_empty());
+        assert!(!app.session.history.can_undo());
+        assert_eq!(app.session.revision, rev_before);
+
+        // Laser trail fades out cleanly in Read-Only Mode.
+        run_editor_frame(&ctx, &mut app, 4.5, Vec::new());
+        assert!(app.view.laser_points.is_empty());
+
+        // Pressing 7 again toggles LaserPointer back off to Read-Only pan mode.
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            4.55,
+            vec![egui::Event::Key {
+                key: egui::Key::Num7,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_ne!(app.session.active_tool, ToolKind::LaserPointer);
+
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            4.6,
+            vec![
+                egui::Event::PointerMoved(pos2(600.0, 400.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(600.0, 400.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(pos2(640.0, 425.0)),
+                egui::Event::PointerButton {
+                    pos: pos2(640.0, 425.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!((app.view.pan[0] - (initial_pan[0] + 40.0)).abs() < 0.5);
+        assert!((app.view.pan[1] - (initial_pan[1] + 25.0)).abs() < 0.5);
+        assert!(app.session.doc.strokes.is_empty());
     }
 
     #[test]

@@ -742,6 +742,8 @@ pub struct ViewState {
     pub last_home_rect: Option<egui::Rect>,
     pub last_tray_rect: Option<egui::Rect>,
     pub(crate) last_bottom_hud_rect: Option<egui::Rect>,
+    pub(crate) last_pages_rect: Option<egui::Rect>,
+    pub(crate) last_inspector_rect: Option<egui::Rect>,
     pub desktop_shortcut_feedback: Option<(bool, String)>,
     pub(crate) last_side_drawer: SideDrawerKind,
     pub safe_insets: SafeAreaInsets,
@@ -976,6 +978,8 @@ impl Default for ViewState {
             last_home_rect: None,
             last_tray_rect: None,
             last_bottom_hud_rect: None,
+            last_pages_rect: None,
+            last_inspector_rect: None,
             desktop_shortcut_feedback: None,
             last_side_drawer: SideDrawerKind::default(),
             safe_insets: SafeAreaInsets::ZERO,
@@ -4034,7 +4038,20 @@ impl PaperCraftApp {
                 }
             }
             KeyboardShortcutAction::SelectTool(tool) => {
-                if !editor_read_only {
+                if !editor_read_only || tool == "LaserPointer" {
+                    let target_tool = if editor_read_only
+                        && tool == "LaserPointer"
+                        && self.session.active_tool == papercraft_engine::ToolKind::LaserPointer
+                    {
+                        if self.view.color_picker.is_laser_wildcard_mode() {
+                            self.view.color_picker.close();
+                        }
+                        tool_command_name(papercraft_engine::ToolKind::Pen(
+                            self.session.last_pen_kind,
+                        ))
+                    } else {
+                        tool
+                    };
                     canvas::commit_pending_text(self);
                     self.view.text_insert_mode = false;
                     self.view.clear_selection();
@@ -4044,7 +4061,7 @@ impl PaperCraftApp {
                     self.view.snap_popover_open = false;
                     let _ = self
                         .session
-                        .execute("tool.select", &json!({ "tool": tool }));
+                        .execute("tool.select", &json!({ "tool": target_tool }));
                 }
             }
             KeyboardShortcutAction::AdjustPenSize(delta) => {
@@ -4452,6 +4469,10 @@ impl PaperCraftApp {
         match self.view.motion.screen.rendered {
             AppScreen::Home => {
                 self.view.last_tray_rect = None;
+                self.view.last_pages_rect = None;
+                self.view.last_inspector_rect = None;
+                self.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
+                self.view.motion.toolbar_auto_hide.last_toolbar_rect = egui::Rect::NOTHING;
                 home::show(self, ui);
                 tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
                 let home_rect = self
@@ -4462,33 +4483,62 @@ impl PaperCraftApp {
             }
             AppScreen::Editor => {
                 let toolbar_pos = self.session.prefs.toolbar_position;
-                let header_rect = toolbar::show_inner(self, ui);
-                tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
+                let header_rect = toolbar::show_inner_with_tab_strip(self, ui, &tab_out);
+                if !self.session.prefs.toolbar_auto_hide
+                    || self.view.motion.toolbar_auto_hide.reveal > 0.05
+                {
+                    tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
+                } else {
+                    toolbar::paint_hidden_tab_strip_seam(ui, &tab_out, &tokens);
+                }
                 let workspace_outer_w = ui.available_rect_before_wrap().width();
                 if !toolbar_pos.is_vertical() {
                     self.reconcile_responsive_drawers(workspace_outer_w);
                 }
+                let valid_rect = |r: egui::Rect| (r.is_finite() && r.is_positive()).then_some(r);
                 match toolbar_pos {
                     papercraft_doc::ToolbarPosition::Top
                     | papercraft_doc::ToolbarPosition::Bottom => {
-                        pages_sidebar::show(self, ui);
-                        inspector::show(self, ui);
+                        let pages_m = pages_sidebar::show_inner(self, ui);
+                        self.view.last_pages_rect = valid_rect(pages_m.panel_rect);
+                        let inspector_r = inspector::show_inner(self, ui);
+                        self.view.last_inspector_rect = valid_rect(inspector_r);
                     }
                     papercraft_doc::ToolbarPosition::Left => {
-                        let _ = show_unified_editor_side_drawer(
+                        let drawer_r = show_unified_editor_side_drawer(
                             self,
                             ui,
                             icons::SidebarEdge::Left,
                             workspace_outer_w,
                         );
+                        match self.view.last_side_drawer {
+                            SideDrawerKind::Pages => {
+                                self.view.last_pages_rect = valid_rect(drawer_r);
+                                self.view.last_inspector_rect = None;
+                            }
+                            SideDrawerKind::Settings => {
+                                self.view.last_inspector_rect = valid_rect(drawer_r);
+                                self.view.last_pages_rect = None;
+                            }
+                        }
                     }
                     papercraft_doc::ToolbarPosition::Right => {
-                        let _ = show_unified_editor_side_drawer(
+                        let drawer_r = show_unified_editor_side_drawer(
                             self,
                             ui,
                             icons::SidebarEdge::Right,
                             workspace_outer_w,
                         );
+                        match self.view.last_side_drawer {
+                            SideDrawerKind::Pages => {
+                                self.view.last_pages_rect = valid_rect(drawer_r);
+                                self.view.last_inspector_rect = None;
+                            }
+                            SideDrawerKind::Settings => {
+                                self.view.last_inspector_rect = valid_rect(drawer_r);
+                                self.view.last_pages_rect = None;
+                            }
+                        }
                     }
                 }
                 let canvas_rect = ui.available_rect_before_wrap();

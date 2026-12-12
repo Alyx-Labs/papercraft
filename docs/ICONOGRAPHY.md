@@ -1,28 +1,45 @@
 # Iconography
 
-PaperCraft uses a single outline icon set: [Lucide](https://lucide.dev/), vendored from the official `icons/` directory at release `1.72.0`.
+PaperCraft uses two complementary local SVG asset sets, both embedded at compile time through the semantic `Icon` registry in `crates/ui-egui/src/icons.rs`:
 
-Only the SVG files used by the app and the upstream ISC license are stored in `crates/ui-egui/assets/icons/lucide/`. The app embeds these assets at compile time and renders them through `egui_extras` as theme-tinted textures. Their 24×24 view box, 2 px outline, and rounded line caps and joins keep the controls visually consistent in light and dark themes.
+1. **Lucide Outline UI Icons (`crates/ui-egui/assets/icons/lucide/`)**: Vendored from the official `icons/` directory at release `1.72.0` (with ISC license preserved). Their `24×24` view box, `2 px` outline, `currentColor`, and rounded caps/joins keep chrome, navigation, and settings controls visually consistent across light and dark themes.
+2. **Custom Tool Line-Art & Active Color SVGs (`crates/ui-egui/assets/icons/tools/` and `outline/`)**: Bespoke `24×24` vector pairs (`1.35 px` stroke weight, symmetric 45° geometry, rounded caps/joins) for the 14 primary canvas tools (`select.svg`, `lasso.svg`, `fountain-pen.svg`, `ball-pen.svg`, `brush-pen.svg`, `pencil.svg`, `highlighter.svg`, `eraser.svg`, `laser-pointer.svg`, `text.svg`, `shapes.svg`, `ruler.svg`, `image.svg`, `sticker.svg`). Inactive tools render from `outline/*.svg` as crisp `currentColor` line-art; when clicked/selected, they switch to their matching two-tone colored SVGs while preserving identical geometry and adapting `currentColor` external linework to light or dark surfaces.
 
 ## Adding or changing an icon
 
-1. Add the official SVG from the pinned release to the local asset folder. Do not copy the full icon collection into the app.
-2. Keep `currentColor`, the 24×24 view box, the outline weight, and rounded line caps and joins. The shared renderer applies the current UI color.
-3. Add a semantic `Icon` variant or update its mapping in `crates/ui-egui/src/icons.rs`; UI code should use that registry instead of loading or drawing an icon itself.
-4. Update this document if an asset needs a local adjustment or if the pinned Lucide release changes. Keep the upstream ISC license with the SVG assets.
+1. For UI/chrome icons, add the official SVG from the pinned Lucide release to `crates/ui-egui/assets/icons/lucide/` (keep `currentColor`, `24×24` view box, `2 px` stroke weight, and rounded caps/joins). For primary canvas tool icons, provide matching `24×24` (`1.35 px` stroke) line-art pairs in `crates/ui-egui/assets/icons/tools/outline/` (`fill="none"`, `stroke="currentColor"`) and `crates/ui-egui/assets/icons/tools/` (active two-tone colored fills).
+2. Add or update the semantic `Icon` variant, `Icon::is_multicolor`, `icon_svg`, and `icon_outline_svg` mappings in `crates/ui-egui/src/icons.rs`; UI code should use that registry instead of loading or drawing an icon itself.
+3. Update this document if an asset needs a local adjustment or if the pinned Lucide release changes. Keep the upstream ISC license with the Lucide SVG assets.
 
-All upstream Lucide `1.72.0` SVG files are unmodified upstream assets. Local bespoke icons built to match Lucide's `24×24` view box, `2 px` stroke weight, `currentColor`, and rounded caps/joins (`page-lock.svg`, `page-lock-open.svg`) are listed below.
+All upstream Lucide `1.72.0` SVG files are unmodified upstream assets. Local bespoke Lucide-matching chrome icons (`page-lock.svg`, `page-lock-open.svg`) and custom tool SVG pairs (`crates/ui-egui/assets/icons/tools/*.svg` & `outline/*.svg`) are listed below.
 
-The `mouse-pointer-2.svg` asset supplies the Select arrow in the canvas toolbar.
-The `image.svg` asset supplies the Insert Image action button (`Icon::Image`) in the canvas toolbar.
+## Custom Canvas Tool SVGs (`crates/ui-egui/assets/icons/tools/` & `outline/`)
+
+- `select.svg` (`Icon::Select`) — dashed marquee box with two-tone sky-blue cursor arrow when selected
+- `lasso.svg` (`Icon::Lasso`) — organic dashed freeform lasso loop with highlighted knot circle
+- `fountain-pen.svg` (`Icon::FountainPen`) — diagonal fountain pen nib with gold split-tone tip, cobalt barrel, and ink stroke when selected
+- `ball-pen.svg` (`Icon::BallPen`) — diagonal retractable ballpoint pen with sky-blue barrel, silver cone, and ink stroke when selected
+- `brush-pen.svg` (`Icon::BrushPen`) — tapered brush pen with violet ferrule/tip, warm collar, and ink stroke when selected
+- `pencil.svg` (`Icon::Pencil`) — fluted wood pencil with coral-red barrel, cream cone, and graphite stroke when selected
+- `highlighter.svg` (`Icon::Highlighter`) — chisel-tip highlighter marker with translucent neon-yellow swipe when selected
+- `eraser.svg` (`Icon::Eraser`) — angled two-tone pastel-pink and white eraser block with sky-blue band and baseline
+- `laser-pointer.svg` (`Icon::LaserPointer`) — diagonal metallic pointer wand with glowing crimson laser burst when selected
+- `text.svg` (`Icon::Text`) — sky-tinted text box frame with side resize handles and centered serif `T`
+- `shapes.svg` (`Icon::ShapeTool`) — color-coded triangle, circle, and rounded square with smart-shape connector nodes
+- `ruler.svg` (`Icon::Ruler`) — diagonal graduated straightedge ruler with warm amber two-tone fill when selected
+- `image.svg` (`Icon::Image`) — framed sky, amber sun, and emerald mountain landscape card
+- `sticker.svg` (`Icon::Sticker`) — circular smiling yellow sticker with rosy cheeks and curled peel corner
+
+## Lucide `1.72.0` & Chrome SVG Notes (`crates/ui-egui/assets/icons/lucide/`)
+
 The `link.svg` asset supplies the Insert / Edit Link action (`Icon::Link`) in the floating text editing dock.
 The `folder.svg`, `folder-plus.svg`, `folder-input.svg`, `star.svg`, `tag.svg`, `list.svg`, `layout-grid.svg`, `arrow-up-down.svg`, `arrow-up.svg`, `arrow-down.svg`, `bookmark.svg`, `rotate-cw.svg`, `square-check.svg`, and `arrow-right-left.svg` assets supply Library organization (folders, favorites, tags, sorting, grid/list layout) and Page management (bookmarks, reordering, rotation, batch multi-select, page transfer/merge) controls.
 The `folder-open.svg`, `folder-pen.svg`, `inbox.svg`, `chevron-down.svg`, and `ellipsis.svg` assets (together with the existing `chevron-right.svg`) supply the Library sidebar folder tree: the open folder, Rename Folder, Unfiled notebooks, expand/collapse toggles, and per-folder action menus.
 
-Additional Lucide `1.72.0` outline assets for writing tools, shape styling, selection, rich text formatting, and stickers:
+Additional Lucide `1.72.0` outline assets for secondary tool modes, shape styling, rich text formatting, and workspace chrome:
 
-- `pencil-line.svg` (`Icon::Pencil`) — graphite Pencil writing tool
-- `lasso.svg` (`Icon::Lasso`) — freeform lasso selection mode
+- `signature.svg` / `ruler.svg` (`Icon::HighlighterFreehand` / `Icon::HighlighterStraight`) — freehand vs straight highlighter sub-mode toggle
+- `scissors.svg` / `crosshair.svg` (`Icon::StrokeEraser` / `Icon::PrecisionEraser`) — stroke vs pixel eraser sub-mode toggle
 - `pentagon.svg` (`Icon::PolygonShape`) — freeform/recognized polygon shape
 - `paint-bucket.svg` (`Icon::FillBucket`) — shape fill color and opacity toggle
 - `clipboard-paste.svg` (`Icon::Paste`) — paste selection across pages and notebooks
@@ -33,11 +50,8 @@ Additional Lucide `1.72.0` outline assets for writing tools, shape styling, sele
 - `text-align-center.svg` (`Icon::AlignCenter`) — center-aligned text paragraph
 - `text-align-end.svg` (`Icon::AlignRight`) — right-aligned text paragraph
 - `list-todo.svg` (`Icon::CheckList`) — interactive checkbox list toggle
-- `sticker.svg` (`Icon::Sticker`) — saved stickers & reusable elements library
-- `laser.svg` (`Icon::LaserPointer`) — ephemeral presentation laser pointer tool
 - `chevron-up.svg` (`Icon::ChevronUp`) — expand/collapse toggle for the Pages sidebar active-page footer card
 - `grip-horizontal.svg` (`Icon::GripHorizontal`) — top drag-handle grip on the floating color dock
-- `type.svg` (`Icon::Text`) — Text Box insertion tool in the primary canvas toolbar
 - `house.svg` (`Icon::Home`) — Home tab at the left edge of the open-notebook tab strip
 - `globe.svg` (`Icon::Globe`) — discreet website link icon (`papercraft.ink`) in the Home library sidebar footer
 - `circle-question-mark.svg` (`Icon::Help`) — minimalist bottom-right keyboard shortcuts modal trigger button
@@ -57,5 +71,6 @@ Additional Lucide `1.72.0` outline assets for writing tools, shape styling, sele
 - `panel-right.svg` (`Icon::PanelRight`) — Right toolbar docking option in Appearance settings
 - `printer.svg` (`Icon::Print`) — direct print action in toolbar, menus, shortcuts, and Print Notebook modal
 - `minus.svg` (`Icon::Minus`) — clean zoom-out button icon in the bottom canvas HUD (shared with `Icon::LineShape`)
+
 
 

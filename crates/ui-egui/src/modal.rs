@@ -977,7 +977,8 @@ fn show_dialog(
         spec.subtitle = "Name your new collection to save this sticker inside it.";
         spec.width = 460.0;
     }
-    if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing() {
+    if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing()
+    {
         spec.title = "Edit Theme Preset";
         spec.subtitle = "Update this preset's name, UI color, surface tint, or icon color.";
     }

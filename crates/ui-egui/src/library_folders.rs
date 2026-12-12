@@ -2018,49 +2018,6 @@ fn draw_folder_section(
     for (node, collapsed) in &snap.visible_folders {
         draw_folder_row(ui, snap, node, *collapsed, mode, t, actions);
     }
-    if can_add {
-        let drop = if mode == NavMode::Sidebar {
-            DropKind::Accept
-        } else {
-            DropKind::None
-        };
-        let spec = NavRowSpec {
-            id: ui.scope_id().with("nav_new_folder"),
-            tier: NavRowTier::Tree,
-            mode,
-            icon: Icon::FolderPlus,
-            label: "New Folder",
-            count: None,
-            depth: 0,
-            selected: false,
-            expander: Expander::None,
-            menu_tooltip: None,
-            drop,
-            muted: true,
-            item_color: None,
-            touch_ergonomics: snap.touch_ergonomics,
-        };
-        let resp = nav_row(ui, &spec, t);
-        if let Some(index) = resp.dropped {
-            actions.push(LibraryAction::NewFolder {
-                parent: String::new(),
-                move_notebook: Some(index),
-            });
-        }
-        if resp
-            .row
-            .on_hover_text("Create a folder. Drop a notebook here to put it in a new folder.")
-            .clicked()
-        {
-            actions.push(LibraryAction::NewFolder {
-                parent: String::new(),
-                move_notebook: None,
-            });
-            if mode == NavMode::Popup {
-                ui.close();
-            }
-        }
-    }
 }
 
 fn draw_folder_row(
@@ -3151,12 +3108,7 @@ fn draw_folder_list_row(
             crate::motion::lerp_color(rest_border, vis.icon, active_t),
         );
         p.rect_filled(rect, CornerRadius::same(10), row_fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            border_stroke,
-            StrokeKind::Inside,
-        );
+        p.rect_stroke(rect, CornerRadius::same(10), border_stroke, StrokeKind::Inside);
 
         // Left folder badge
         let badge_rect = Rect::from_center_size(
@@ -3167,11 +3119,7 @@ fn draw_folder_list_row(
             crate::motion::lerp_color(vis.soft_fill, vis.icon.gamma_multiply(0.24), active_t)
         } else {
             crate::motion::lerp_color(
-                if t.is_dark {
-                    t.toolbar_bg
-                } else {
-                    t.accent_soft
-                },
+                if t.is_dark { t.toolbar_bg } else { t.accent_soft },
                 vis.soft_fill,
                 active_t,
             )
@@ -3191,7 +3139,11 @@ fn draw_folder_list_row(
             let pill_fill = crate::motion::lerp_color(vis.soft_fill, vis.icon, active_t);
             let pill_fg = crate::motion::lerp_color(vis.selected_text, t.on_accent, active_t);
             p.rect_filled(open_rect, CornerRadius::same(7), pill_fill);
-            let open_g = p.layout_no_wrap("Open".to_string(), FontId::proportional(11.5), pill_fg);
+            let open_g = p.layout_no_wrap(
+                "Open".to_string(),
+                FontId::proportional(11.5),
+                pill_fg,
+            );
             p.galley(
                 pos2(
                     open_rect.center().x - open_g.size().x * 0.5,
@@ -3257,7 +3209,8 @@ fn draw_folder_list_row(
         .width(menu_w)
         .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
 
-    let (sync_label, _, _, _) = crate::account_modal::notebook_status_badge_style(sync_status, t);
+    let (sync_label, _, _, _) =
+        crate::account_modal::notebook_status_badge_style(sync_status, t);
     if !more.clicked()
         && resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3312,8 +3265,10 @@ fn draw_new_folder_list_row(
             ),
             StrokeKind::Inside,
         );
-        let ir =
-            Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(16.0));
+        let ir = Rect::from_center_size(
+            pos2(rect.left() + 24.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
         paint_icon(p, ir, Icon::FolderPlus, t.accent);
         let g = p.layout_no_wrap(
             "New Folder...".to_string(),
@@ -4123,7 +4078,7 @@ mod tests {
             shapes.iter().find_map(|c| visit(&c.shape, needle))
         };
 
-        // 1. Available notice renders in Sidebar below New Folder and above website footer, and opens modal on click.
+        // 1. Available notice renders in Sidebar below Folders and above website footer, and opens modal on click.
         let avail_spec =
             sidebar_update_notice_spec(&UpdateStatus::Available(Box::new(update.clone())))
                 .expect("Available status should build sidebar notice");
@@ -4151,7 +4106,7 @@ mod tests {
             shapes = std::mem::take(&mut out.shapes);
             out.drop_without_applying_deltas();
         }
-        let folders_r = find_rect(&shapes, "New Folder").expect("New Folder visible");
+        let folders_r = find_rect(&shapes, "Folders").expect("Folders header visible");
         let notice_title_r = find_rect(&shapes, "Update available").expect("Update notice title");
         let notice_badge_r = find_rect(&shapes, "v0.3.0").expect("Update notice badge");
         let site_r = find_rect(&shapes, "papercraft.ink").expect("Website footer visible");
@@ -4541,16 +4496,7 @@ mod tests {
                             auto_contrast: false,
                         };
                         draw_folder_tile(ui, &card_spec, &t, &mut actions);
-                        draw_folder_list_row(
-                            ui,
-                            &node,
-                            status,
-                            300.0,
-                            true,
-                            false,
-                            &t,
-                            &mut actions,
-                        );
+                        draw_folder_list_row(ui, &node, status, 300.0, true, false, &t, &mut actions);
                     },
                 );
 
@@ -4593,9 +4539,7 @@ mod tests {
                     "expected bordered sync icon badge on both folder tile and folder list row for {status:?}"
                 );
                 assert!(
-                    !out.shapes
-                        .iter()
-                        .any(|c| has_sync_dot(&c.shape, expected_fg)),
+                    !out.shapes.iter().any(|c| has_sync_dot(&c.shape, expected_fg)),
                     "folder tile and row must not render sync circle dot for {status:?}"
                 );
                 out.drop_without_applying_deltas();
@@ -4603,3 +4547,4 @@ mod tests {
         }
     }
 }
+

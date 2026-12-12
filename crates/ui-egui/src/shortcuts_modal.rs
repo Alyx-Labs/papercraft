@@ -345,11 +345,14 @@ pub(crate) fn render_footer(_app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
 }
 
 fn active_editor_tool(app: &PaperCraftApp) -> Option<ToolKind> {
-    if app.view.screen != AppScreen::Editor
-        || app.view.text_insert_mode
-        || app.view.text_editing
-        || app.view.shape_insert_mode
-    {
+    if app.view.screen != AppScreen::Editor {
+        return None;
+    }
+    if app.session.is_read_only() {
+        return (app.session.active_tool == ToolKind::LaserPointer)
+            .then_some(ToolKind::LaserPointer);
+    }
+    if app.view.text_insert_mode || app.view.text_editing || app.view.shape_insert_mode {
         return None;
     }
     Some(app.session.active_tool)

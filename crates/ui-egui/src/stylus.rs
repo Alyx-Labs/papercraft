@@ -441,6 +441,12 @@ impl Stylus {
         self.pen_in_proximity || self.os_pen_id.is_some()
     }
 
+    #[must_use]
+    pub fn last_pen_pos(&self) -> Option<egui::Pos2> {
+        self.last_pen_pos
+            .filter(|pos| pos.x.is_finite() && pos.y.is_finite())
+    }
+
     fn is_live_pen_touch(&self, id: egui::TouchId) -> bool {
         self.active_pen_touch_ids.contains(&id) && !self.ended_pen_touch_ids.contains(&id)
     }

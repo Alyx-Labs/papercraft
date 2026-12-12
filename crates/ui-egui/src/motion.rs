@@ -870,6 +870,38 @@ impl CameraGlide {
     }
 }
 
+/// Coordinates smooth slide/fade auto-hide and edge reveal for the Editor toolbar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolbarAutoHideState {
+    pub reveal: f32,
+    pub pinned_by_click: bool,
+    pub was_hovered_in_toolbar: bool,
+    pub linger_remaining_s: f32,
+    pub last_full_size: Option<f32>,
+    pub last_position: Option<papercraft_doc::ToolbarPosition>,
+    pub last_toolbar_rect: egui::Rect,
+    pub last_handle_rect: egui::Rect,
+    pub prev_enabled: bool,
+    pub initialized: bool,
+}
+
+impl Default for ToolbarAutoHideState {
+    fn default() -> Self {
+        Self {
+            reveal: 1.0,
+            pinned_by_click: false,
+            was_hovered_in_toolbar: false,
+            linger_remaining_s: 0.0,
+            last_full_size: None,
+            last_position: None,
+            last_toolbar_rect: egui::Rect::NOTHING,
+            last_handle_rect: egui::Rect::NOTHING,
+            prev_enabled: false,
+            initialized: false,
+        }
+    }
+}
+
 /// Consolidated UI transition state owned by [`crate::ViewState`].
 #[derive(Clone, Debug, Default)]
 pub struct MotionState {
@@ -889,6 +921,7 @@ pub struct MotionState {
     pub home_view: RevealFade<HomeViewKey>,
     pub camera_glide: Option<CameraGlide>,
     pub fit_glide_requested: bool,
+    pub toolbar_auto_hide: ToolbarAutoHideState,
 }
 
 #[cfg(test)]

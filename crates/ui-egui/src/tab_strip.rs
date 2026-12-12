@@ -821,11 +821,7 @@ fn paint_tab_drag_feedback(
             let cx = pointer_pos.x.clamp(min_cx, max_cx);
             let ghost_rect =
                 Rect::from_center_size(pos2(cx, area_rect.center().y), Vec2::new(ghost_w, ghost_h));
-            ghost_painter.rect_filled(
-                ghost_rect,
-                CornerRadius::same(HOVER_TAB_RADIUS),
-                t.header_bg,
-            );
+            ghost_painter.rect_filled(ghost_rect, CornerRadius::same(HOVER_TAB_RADIUS), t.header_bg);
             ghost_painter.rect_stroke(
                 ghost_rect,
                 CornerRadius::same(HOVER_TAB_RADIUS),
@@ -860,11 +856,7 @@ fn paint_tab_drag_feedback(
             let cy = pointer_pos.y.clamp(min_cy, max_cy);
             let ghost_rect =
                 Rect::from_center_size(pos2(area_rect.center().x, cy), Vec2::new(ghost_w, ghost_h));
-            ghost_painter.rect_filled(
-                ghost_rect,
-                CornerRadius::same(HOVER_TAB_RADIUS),
-                t.header_bg,
-            );
+            ghost_painter.rect_filled(ghost_rect, CornerRadius::same(HOVER_TAB_RADIUS), t.header_bg);
             ghost_painter.rect_stroke(
                 ghost_rect,
                 CornerRadius::same(HOVER_TAB_RADIUS),
@@ -2418,10 +2410,7 @@ mod tests {
         let area_left = 6.0 + HOME_TAB_WIDTH + TAB_GAP * 2.0;
         let cy = TAB_TOP_GAP + TAB_HEIGHT * 0.5;
         let tab0_center = pos2(area_left + TAB_MAX_WIDTH * 0.5, cy);
-        let past_tab2_center = pos2(
-            area_left + 2.0 * (TAB_MAX_WIDTH + TAB_GAP) + TAB_MAX_WIDTH * 0.8,
-            cy,
-        );
+        let past_tab2_center = pos2(area_left + 2.0 * (TAB_MAX_WIDTH + TAB_GAP) + TAB_MAX_WIDTH * 0.8, cy);
         drag_pointer(&mut app, &ctx, tab0_center, past_tab2_center, 0.2);
 
         let order = |a: &PaperCraftApp| -> Vec<usize> {
@@ -2439,10 +2428,7 @@ mod tests {
         let first_top = TAB_TOP_GAP + VERT_HOME_HEIGHT + TAB_GAP * 2.0;
         let cx = TAB_TOP_GAP + VERT_TAB_WIDTH * 0.5;
         let vtab0_center = pos2(cx, first_top + VERT_TAB_HEIGHT * 0.5);
-        let vtab1_lower = pos2(
-            cx,
-            first_top + VERT_TAB_HEIGHT + TAB_GAP + VERT_TAB_HEIGHT * 0.8,
-        );
+        let vtab1_lower = pos2(cx, first_top + VERT_TAB_HEIGHT + TAB_GAP + VERT_TAB_HEIGHT * 0.8);
         drag_pointer(&mut app, &ctx, vtab0_center, vtab1_lower, 0.6);
         assert_eq!(order(&app), vec![2, 1, 0]);
     }

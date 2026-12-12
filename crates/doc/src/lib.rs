@@ -8768,6 +8768,8 @@ pub struct UserStudioConfig {
     #[serde(default, skip_serializing_if = "is_false")]
     pub toolbar_position_customized: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub toolbar_auto_hide: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub dock_presets_pinned: bool,
     /// Last selected stroke size for fountain, ball, brush, highlighter, and pencil tools.
     #[serde(
@@ -8848,6 +8850,7 @@ impl Default for UserStudioConfig {
             ui_scale: Self::DEFAULT_UI_SCALE,
             toolbar_position: ToolbarPosition::default(),
             toolbar_position_customized: false,
+            toolbar_auto_hide: false,
             dock_presets_pinned: false,
             pen_sizes: Self::DEFAULT_PEN_SIZES,
             pen_smoothings: Self::default_pen_smoothings(),
@@ -9318,6 +9321,7 @@ impl UserStudioConfig {
             ui_scale: Self::sanitize_ui_scale(self.ui_scale),
             toolbar_position: self.toolbar_position,
             toolbar_position_customized: self.toolbar_position_customized,
+            toolbar_auto_hide: self.toolbar_auto_hide,
             dock_presets_pinned: self.dock_presets_pinned,
             pen_sizes,
             pen_smoothings,
@@ -11322,6 +11326,25 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize pinned config");
         assert!(decoded.dock_presets_pinned);
         assert!(decoded.sanitized().dock_presets_pinned);
+    }
+
+    #[test]
+    fn toolbar_auto_hide_defaults_false_and_roundtrips() {
+        let def = UserStudioConfig::default();
+        assert!(!def.toolbar_auto_hide);
+
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert!(!legacy.toolbar_auto_hide);
+
+        let enabled = UserStudioConfig {
+            toolbar_auto_hide: true,
+            ..UserStudioConfig::default()
+        };
+        let encoded = serde_json::to_string(&enabled).expect("serialize auto-hide config");
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&encoded).expect("deserialize auto-hide config");
+        assert!(decoded.toolbar_auto_hide);
+        assert!(decoded.sanitized().toolbar_auto_hide);
     }
 
     #[test]

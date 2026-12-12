@@ -21,10 +21,11 @@ use crate::color_picker::{
 use crate::icons::{
     Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, SquareButtonSpec, SwitchLayout,
     SwitchOption, TOOLBAR_CONTROL_HEIGHT, compact_icon_button, compact_pill_icon_button,
-    paint_icon, segmented_switch, segmented_switch_grid, segmented_switch_grid_size,
-    segmented_switch_width, segmented_switch_width_with_dividers, segmented_switch_with_dividers,
-    sidebar_edge_button_sized, sidebar_edge_button_sized_width, sized_borderless_icon_button,
-    toggle_switch_row, toolbar_icon_button, tray_icon_button, tray_icon_button_width,
+    paint_icon, paint_icon_with_active, segmented_switch, segmented_switch_grid,
+    segmented_switch_grid_size, segmented_switch_width, segmented_switch_width_with_dividers,
+    segmented_switch_with_dividers, sidebar_edge_button_sized, sidebar_edge_button_sized_width,
+    sized_borderless_icon_button, toggle_switch_row, toolbar_icon_button, tray_icon_button,
+    tray_icon_button_width,
 };
 use crate::theme::{Tokens, to_color32};
 
@@ -82,6 +83,14 @@ const PRESET_DOCK_TILE_SIZE: Vec2 = Vec2::new(52.0, 38.0);
 const PRESET_DOCK_ITEM_GAP: f32 = 4.0;
 const PRESET_DOCK_DIVIDER_H: f32 = 1.0;
 const PRESET_DOCK_ADD_BTN_SIZE: f32 = 26.0;
+const AUTO_HIDE_REVEAL_DURATION_S: f32 = crate::motion::STANDARD_DURATION_S;
+const AUTO_HIDE_HIDE_DURATION_S: f32 = 0.24;
+const AUTO_HIDE_LINGER_S: f32 = 0.35;
+const AUTO_HIDE_PEEK_LINGER_S: f32 = 0.85;
+const AUTO_HIDE_EDGE_STRIP_PX: f32 = 14.0;
+const AUTO_HIDE_HANDLE_THICKNESS: f32 = 14.0;
+const AUTO_HIDE_HANDLE_LENGTH: f32 = 56.0;
+const AUTO_HIDE_HANDLE_HIT_PAD: f32 = 10.0;
 const PRESET_DOCK_DELETE_ICON_SIZE: f32 = 18.0;
 
 #[derive(Clone, Debug)]
@@ -1054,7 +1063,12 @@ pub(crate) fn wildcard_dot_sized(
 
 /// Paints a subtle 1 px hairline divider separating the rainbow custom-color dot
 /// from preset color swatches in menus, dialogs, and docks.
-pub(crate) fn swatch_hairline_divider(ui: &mut egui::Ui, size: Vec2, horizontal: bool, t: &Tokens) {
+pub(crate) fn swatch_hairline_divider(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    horizontal: bool,
+    t: &Tokens,
+) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
@@ -1328,7 +1342,7 @@ fn tool_tip_text(read_only: bool, normal: &str) -> String {
 
 fn active_primary_tool_idx(app: &PaperCraftApp) -> Option<usize> {
     if app.session.is_read_only() {
-        return None;
+        return (app.session.active_tool == ToolKind::LaserPointer).then_some(7);
     }
     let text_active = app.view.text_insert_mode || app.view.text_editing;
     let overlay_tool = text_active || app.view.shape_insert_mode;
@@ -1373,10 +1387,13 @@ fn primary_tool_tips(read_only: bool) -> [String; 10] {
             read_only,
             "Eraser (Shortcut: 5)\nRemove whole strokes, slice paths, or filter to highlighter marks only.",
         ),
-        tool_tip_text(
-            read_only,
-            "Laser Pointer (Shortcut: 7)\nTemporary fading spotlight or trail for presentations (never saved to the page).",
-        ),
+        if read_only {
+            "Laser Pointer (Shortcut: 7)\nTemporary fading spotlight or trail for presentations — works in Read-Only Mode (click again to return to drag-to-pan)."
+                .to_string()
+        } else {
+            "Laser Pointer (Shortcut: 7)\nTemporary fading spotlight or trail for presentations (never saved to the page)."
+                .to_string()
+        },
         tool_tip_text(
             read_only,
             "Text Box\nClick anywhere on the page to write formatted rich text, lists, and links.",
@@ -1401,7 +1418,17 @@ fn apply_primary_tool_click(app: &mut PaperCraftApp, idx: usize) {
         4 => select_engine_tool(app, pen_tool_name(PenKind::Pencil)),
         5 => select_engine_tool(app, pen_tool_name(PenKind::Highlighter)),
         6 => select_engine_tool(app, "Eraser"),
-        7 => select_engine_tool(app, "LaserPointer"),
+        7 => {
+            if app.session.is_read_only() && app.session.active_tool == ToolKind::LaserPointer {
+                let fallback = pen_tool_name(app.session.last_pen_kind);
+                select_engine_tool(app, fallback);
+                if app.view.color_picker.is_laser_wildcard_mode() {
+                    app.view.color_picker.close();
+                }
+            } else {
+                select_engine_tool(app, "LaserPointer");
+            }
+        }
         8 => toggle_text_insert_tool(app),
         9 => {
             crate::canvas::commit_pending_text(app);
@@ -1471,7 +1498,7 @@ fn draw_primary_tool_switch(
             tools_enabled,
         ),
         SwitchOption::new(Some(Icon::Eraser), None, &tips[6], tools_enabled),
-        SwitchOption::new(Some(Icon::LaserPointer), None, &tips[7], tools_enabled),
+        SwitchOption::new(Some(Icon::LaserPointer), None, &tips[7], true),
         SwitchOption::new(Some(Icon::Text), None, &tips[8], tools_enabled),
         SwitchOption::new(Some(Icon::ShapeTool), None, &tips[9], tools_enabled),
     ];
@@ -1501,7 +1528,9 @@ fn draw_primary_tool_switch(
             .0
         }
     };
-    if !read_only && let Some(idx) = clicked {
+    if let Some(idx) = clicked
+        && (!read_only || idx == 7)
+    {
         apply_primary_tool_click(app, idx);
     }
 }
@@ -2544,7 +2573,8 @@ fn active_channel_color(info: ShapeChannelInfo) -> (Option<Color>, bool) {
 
 fn color_dock_mode(app: &PaperCraftApp) -> Option<ColorDockMode> {
     if app.session.is_read_only() {
-        return None;
+        return (app.session.active_tool == ToolKind::LaserPointer)
+            .then_some(ColorDockMode::LaserPointer);
     }
     if app.view.text_insert_mode || app.view.text_editing {
         return Some(ColorDockMode::TextInsert);
@@ -3142,7 +3172,7 @@ fn draw_shape_channel_switch(
                 egui::pos2(top_x + icon_dim * 0.5, top_cy),
                 Vec2::splat(icon_dim),
             );
-            paint_icon(p, icon_rect, *icon, fg);
+            paint_icon_with_active(p, icon_rect, *icon, fg, is_active);
 
             let dot_center = egui::pos2(top_x + icon_dim + h_gap + dot_d * 0.5, top_cy);
             draw_channel_indicator_dot(
@@ -3609,7 +3639,7 @@ fn draw_preset_dock_tile(
         } else {
             crate::motion::lerp_color(t.text, t.accent, select_t)
         };
-        paint_icon(p, icon_rect, pen_icon(clean.kind), icon_fg);
+        paint_icon_with_active(p, icon_rect, pen_icon(clean.kind), icon_fg, selected);
 
         let (_, min_s, max_s) = pen_path_size_range(clean.kind);
         let frac = ((clean.size - min_s) / (max_s - min_s).max(f32::EPSILON)).clamp(0.0, 1.0);
@@ -5832,7 +5862,8 @@ fn push_text_insert_controls(
 
 fn context_tray_mode(app: &PaperCraftApp) -> Option<ContextTrayMode> {
     if app.session.is_read_only() {
-        return None;
+        return (app.session.active_tool == ToolKind::LaserPointer)
+            .then_some(ContextTrayMode::LaserPointer);
     }
     if app.view.text_insert_mode || app.view.text_editing {
         return Some(ContextTrayMode::TextInsert);
@@ -6193,15 +6224,26 @@ fn show_top_context_tray_in_rect(
     } else {
         viewport.bottom()
     };
+    let auto_hide_clearance = if app.session.prefs.toolbar_auto_hide {
+        (1.0 - crate::motion::ease_out_cubic(app.view.motion.toolbar_auto_hide.reveal))
+            * (AUTO_HIDE_HANDLE_THICKNESS + 4.0)
+    } else {
+        0.0
+    };
     let y_offset = match toolbar_pos {
         ToolbarPosition::Top => {
             header_bottom.max(bounds.top().max(viewport.top()))
                 + 5.0
+                + auto_hide_clearance
                 + (1.0 - reveal) * CONTEXT_TRAY_SETTLE_OFFSET_Y
         }
         ToolbarPosition::Bottom => {
             let anchor_bottom = bounds.bottom().min(header_top.min(viewport.bottom()));
-            (anchor_bottom - tray_h - 5.0 - (1.0 - reveal) * CONTEXT_TRAY_SETTLE_OFFSET_Y)
+            (anchor_bottom
+                - tray_h
+                - 5.0
+                - auto_hide_clearance
+                - (1.0 - reveal) * CONTEXT_TRAY_SETTLE_OFFSET_Y)
                 .max(bounds.top().max(viewport.top()) + 5.0)
         }
         ToolbarPosition::Left | ToolbarPosition::Right => {
@@ -7805,9 +7847,12 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
 fn vertical_single_zone_heights() -> (f32, f32, f32, f32) {
     let top_h = TOOLBAR_ROW_HEIGHT * 2.0 + ZONE_ITEM_SPACING;
     let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
-    let center_h = switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 4.0 + TOOLBAR_ROW_HEIGHT * 3.0;
-    let bottom_h =
-        TOOLBAR_ROW_HEIGHT * 4.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 3.0 + EDGE_TAB_NEIGHBOR_GAP;
+    let center_h =
+        switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 4.0 + TOOLBAR_ROW_HEIGHT * 3.0;
+    let bottom_h = TOOLBAR_ROW_HEIGHT * 4.0
+        + DIVIDER_WIDTH
+        + ZONE_ITEM_SPACING * 3.0
+        + EDGE_TAB_NEIGHBOR_GAP;
     let min_non_scroll_h = top_h + 8.0 + center_h + 8.0 + bottom_h;
     (top_h, center_h, bottom_h, min_non_scroll_h)
 }
@@ -7983,43 +8028,83 @@ pub(crate) fn paint_header_outer_edge(
     ui.painter().line_segment(seg, stroke);
 }
 
-pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Rect {
-    let t = Tokens::for_prefs(&app.session.prefs);
-    let pos = app.session.prefs.toolbar_position;
-    let horiz_frame = egui::Frame::new()
-        .fill(t.header_bg)
-        .inner_margin(egui::Margin {
-            left: 0,
-            right: 0,
-            top: 5,
-            bottom: 5,
-        });
-    let vert_frame = egui::Frame::new()
-        .fill(t.header_bg)
-        .inner_margin(egui::Margin {
-            left: 0,
-            right: 0,
-            top: 8,
-            bottom: 8,
-        });
+/// Seals the workspace-facing edge of the tab strip when the toolbar is auto-hidden.
+pub(crate) fn paint_hidden_tab_strip_seam(
+    ui: &egui::Ui,
+    tab_out: &crate::tab_strip::TabStripOutput,
+    t: &Tokens,
+) {
+    paint_header_outer_edge(ui, tab_out.rect, tab_out.position, t);
+}
 
+/// Returns `true` when `pos` targets the auto-hide edge handle or an active toolbar surface,
+/// keeping canvas strokes from starting when revealing or tapping the toolbar.
+pub(crate) fn blocks_canvas_at(app: &PaperCraftApp, pos: Pos2) -> bool {
+    if app.view.screen != crate::AppScreen::Editor
+        || !app.session.prefs.toolbar_auto_hide
+        || !pos.x.is_finite()
+        || !pos.y.is_finite()
+    {
+        return false;
+    }
+    let state = &app.view.motion.toolbar_auto_hide;
+    let in_handle =
+        rect_is_valid(state.last_handle_rect) && state.last_handle_rect.expand(4.0).contains(pos);
+    let in_toolbar = state.reveal > 0.01
+        && rect_is_valid(state.last_toolbar_rect)
+        && state.last_toolbar_rect.contains(pos);
+    in_handle || in_toolbar
+}
+
+struct AutoHideGeometry {
+    pos: ToolbarPosition,
+    avail: egui::Rect,
+    tab_rect: egui::Rect,
+    handle_visual_rect: egui::Rect,
+    handle_hit_rect: egui::Rect,
+    edge_strip: egui::Rect,
+    edge_click_strip: egui::Rect,
+    full_size: f32,
+}
+
+fn horizontal_toolbar_frames(bg: Color32) -> (egui::Frame, egui::Frame) {
+    let horiz_frame = egui::Frame::new().fill(bg).inner_margin(egui::Margin {
+        left: 0,
+        right: 0,
+        top: 5,
+        bottom: 5,
+    });
+    let vert_frame = egui::Frame::new().fill(bg).inner_margin(egui::Margin {
+        left: 0,
+        right: 0,
+        top: 8,
+        bottom: 8,
+    });
+    (horiz_frame, vert_frame)
+}
+
+fn draw_static_toolbar_panel(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    pos: ToolbarPosition,
+    t: &Tokens,
+) -> egui::Rect {
+    let (horiz_frame, vert_frame) = horizontal_toolbar_frames(t.header_bg);
     let rect = match pos {
-        ToolbarPosition::Top => {
-            egui::Panel::top("papercraft_toolbar")
-                .show_separator_line(false)
-                .frame(horiz_frame)
-                .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
-                .response
-                .rect
-        }
-        ToolbarPosition::Bottom => {
-            egui::Panel::bottom("papercraft_toolbar_bottom")
-                .show_separator_line(false)
-                .frame(horiz_frame)
-                .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
-                .response
-                .rect
-        }
+        ToolbarPosition::Top => egui::Panel::top("papercraft_toolbar")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(horiz_frame)
+            .show(ui, |ui| draw_horizontal_toolbar(app, ui, t))
+            .response
+            .rect,
+        ToolbarPosition::Bottom => egui::Panel::bottom("papercraft_toolbar_bottom")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(horiz_frame)
+            .show(ui, |ui| draw_horizontal_toolbar(app, ui, t))
+            .response
+            .rect,
         ToolbarPosition::Left => {
             let avail_rect = ui.available_rect_before_wrap();
             let rail_w = vertical_toolbar_width(avail_rect.width(), avail_rect.height());
@@ -8029,7 +8114,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
                 .exact_size(rail_w)
                 .frame(vert_frame)
                 .show(ui, |ui| {
-                    draw_vertical_toolbar(app, ui, SidebarEdge::Left, rail_w, &t);
+                    draw_vertical_toolbar(app, ui, SidebarEdge::Left, rail_w, t);
                 })
                 .response
                 .rect
@@ -8043,13 +8128,726 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
                 .exact_size(rail_w)
                 .frame(vert_frame)
                 .show(ui, |ui| {
-                    draw_vertical_toolbar(app, ui, SidebarEdge::Right, rail_w, &t);
+                    draw_vertical_toolbar(app, ui, SidebarEdge::Right, rail_w, t);
                 })
                 .response
                 .rect
         }
     };
-    paint_header_outer_edge(ui, rect, pos, &t);
+    paint_header_outer_edge(ui, rect, pos, t);
+    rect
+}
+
+fn ordered_rect(min: Pos2, max: Pos2) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(min.x.min(max.x), min.y.min(max.y)),
+        egui::pos2(min.x.max(max.x), min.y.max(max.y)),
+    )
+}
+
+fn compute_auto_hide_geometry(
+    app: &PaperCraftApp,
+    avail: egui::Rect,
+    tab_out: &crate::tab_strip::TabStripOutput,
+) -> AutoHideGeometry {
+    let pos = app.session.prefs.toolbar_position;
+    let tab_rect = if rect_is_valid(tab_out.rect) {
+        tab_out.rect
+    } else {
+        egui::Rect::NOTHING
+    };
+    let full_size = match pos {
+        ToolbarPosition::Top | ToolbarPosition::Bottom => app
+            .view
+            .motion
+            .toolbar_auto_hide
+            .last_full_size
+            .filter(|s| s.is_finite() && *s >= 32.0)
+            .unwrap_or(TOOLBAR_ROW_HEIGHT + 10.0),
+        ToolbarPosition::Left | ToolbarPosition::Right => {
+            vertical_toolbar_width(avail.width(), avail.height())
+        }
+    };
+
+    let (handle_visual_rect, handle_hit_rect, edge_strip, edge_click_strip) = match pos {
+        ToolbarPosition::Top => {
+            let dock_y = avail.top();
+            let outer_y = if rect_is_valid(tab_rect) {
+                tab_rect.top().min(dock_y)
+            } else {
+                dock_y
+            };
+            let len = AUTO_HIDE_HANDLE_LENGTH.min((avail.width() - 24.0).max(24.0));
+            let left = (avail.center().x - len * 0.5)
+                .clamp(avail.left(), (avail.right() - len).max(avail.left()));
+            let vis_bottom = (dock_y + AUTO_HIDE_HANDLE_THICKNESS).min(avail.bottom());
+            let visual = ordered_rect(
+                egui::pos2(left, dock_y),
+                egui::pos2(left + len, vis_bottom),
+            );
+            let hit = ordered_rect(
+                egui::pos2(
+                    (left - AUTO_HIDE_HANDLE_HIT_PAD).max(avail.left()),
+                    dock_y.min(avail.bottom()),
+                ),
+                egui::pos2(
+                    (left + len + AUTO_HIDE_HANDLE_HIT_PAD).min(avail.right()),
+                    (dock_y + AUTO_HIDE_HANDLE_THICKNESS + AUTO_HIDE_HANDLE_HIT_PAD)
+                        .min(avail.bottom()),
+                ),
+            );
+            let inner_bottom = (dock_y + AUTO_HIDE_EDGE_STRIP_PX).min(avail.bottom());
+            let hover_strip = ordered_rect(
+                egui::pos2(avail.left(), outer_y),
+                egui::pos2(avail.right(), inner_bottom),
+            );
+            let click_strip = ordered_rect(
+                egui::pos2(avail.left(), dock_y),
+                egui::pos2(avail.right(), inner_bottom),
+            );
+            (visual, hit, hover_strip, click_strip)
+        }
+        ToolbarPosition::Bottom => {
+            let dock_y = avail.bottom();
+            let outer_y = if rect_is_valid(tab_rect) {
+                tab_rect.bottom().max(dock_y)
+            } else {
+                dock_y
+            };
+            let len = AUTO_HIDE_HANDLE_LENGTH.min((avail.width() - 24.0).max(24.0));
+            let mut left = (avail.center().x - len * 0.5)
+                .clamp(avail.left(), (avail.right() - len).max(avail.left()));
+            if let Some(hud) = app.view.last_bottom_hud_rect.filter(|r| rect_is_valid(*r)) {
+                let candidate = egui::Rect::from_min_size(
+                    egui::pos2(left, (dock_y - AUTO_HIDE_HANDLE_THICKNESS).max(avail.top())),
+                    Vec2::new(len, AUTO_HIDE_HANDLE_THICKNESS),
+                );
+                if candidate.expand(6.0).intersects(hud) {
+                    let shifted = (hud.left() - 8.0 - len).max(avail.left() + 8.0);
+                    if shifted + len <= hud.left() - 4.0 {
+                        left = shifted;
+                    }
+                }
+            }
+            let vis_top = (dock_y - AUTO_HIDE_HANDLE_THICKNESS).max(avail.top());
+            let visual = ordered_rect(
+                egui::pos2(left, vis_top),
+                egui::pos2(left + len, dock_y),
+            );
+            let hit = ordered_rect(
+                egui::pos2(
+                    (left - AUTO_HIDE_HANDLE_HIT_PAD).max(avail.left()),
+                    (dock_y - AUTO_HIDE_HANDLE_THICKNESS - AUTO_HIDE_HANDLE_HIT_PAD)
+                        .max(avail.top()),
+                ),
+                egui::pos2(
+                    (left + len + AUTO_HIDE_HANDLE_HIT_PAD).min(avail.right()),
+                    dock_y,
+                ),
+            );
+            let inner_top = (dock_y - AUTO_HIDE_EDGE_STRIP_PX).max(avail.top());
+            let hover_strip = ordered_rect(
+                egui::pos2(avail.left(), inner_top),
+                egui::pos2(avail.right(), outer_y),
+            );
+            let click_strip = ordered_rect(
+                egui::pos2(avail.left(), inner_top),
+                egui::pos2(avail.right(), dock_y),
+            );
+            (visual, hit, hover_strip, click_strip)
+        }
+        ToolbarPosition::Left => {
+            let dock_x = avail.left();
+            let outer_x = if rect_is_valid(tab_rect) {
+                tab_rect.left().min(dock_x)
+            } else {
+                dock_x
+            };
+            let len = AUTO_HIDE_HANDLE_LENGTH.min((avail.height() - 24.0).max(24.0));
+            let top = (avail.center().y - len * 0.5)
+                .clamp(avail.top(), (avail.bottom() - len).max(avail.top()));
+            let vis_right = (dock_x + AUTO_HIDE_HANDLE_THICKNESS).min(avail.right());
+            let visual = ordered_rect(
+                egui::pos2(dock_x, top),
+                egui::pos2(vis_right, top + len),
+            );
+            let hit = ordered_rect(
+                egui::pos2(dock_x, (top - AUTO_HIDE_HANDLE_HIT_PAD).max(avail.top())),
+                egui::pos2(
+                    (dock_x + AUTO_HIDE_HANDLE_THICKNESS + AUTO_HIDE_HANDLE_HIT_PAD)
+                        .min(avail.right()),
+                    (top + len + AUTO_HIDE_HANDLE_HIT_PAD).min(avail.bottom()),
+                ),
+            );
+            let inner_right = (dock_x + AUTO_HIDE_EDGE_STRIP_PX).min(avail.right());
+            let hover_strip = ordered_rect(
+                egui::pos2(outer_x, avail.top()),
+                egui::pos2(inner_right, avail.bottom()),
+            );
+            let click_strip = ordered_rect(
+                egui::pos2(dock_x, avail.top()),
+                egui::pos2(inner_right, avail.bottom()),
+            );
+            (visual, hit, hover_strip, click_strip)
+        }
+        ToolbarPosition::Right => {
+            let dock_x = avail.right();
+            let outer_x = if rect_is_valid(tab_rect) {
+                tab_rect.right().max(dock_x)
+            } else {
+                dock_x
+            };
+            let len = AUTO_HIDE_HANDLE_LENGTH.min((avail.height() - 24.0).max(24.0));
+            let top = (avail.center().y - len * 0.5)
+                .clamp(avail.top(), (avail.bottom() - len).max(avail.top()));
+            let vis_left = (dock_x - AUTO_HIDE_HANDLE_THICKNESS).max(avail.left());
+            let visual = ordered_rect(
+                egui::pos2(vis_left, top),
+                egui::pos2(dock_x, top + len),
+            );
+            let hit = ordered_rect(
+                egui::pos2(
+                    (dock_x - AUTO_HIDE_HANDLE_THICKNESS - AUTO_HIDE_HANDLE_HIT_PAD)
+                        .max(avail.left()),
+                    (top - AUTO_HIDE_HANDLE_HIT_PAD).max(avail.top()),
+                ),
+                egui::pos2(dock_x, (top + len + AUTO_HIDE_HANDLE_HIT_PAD).min(avail.bottom())),
+            );
+            let inner_left = (dock_x - AUTO_HIDE_EDGE_STRIP_PX).max(avail.left());
+            let hover_strip = ordered_rect(
+                egui::pos2(inner_left, avail.top()),
+                egui::pos2(outer_x, avail.bottom()),
+            );
+            let click_strip = ordered_rect(
+                egui::pos2(inner_left, avail.top()),
+                egui::pos2(dock_x, avail.bottom()),
+            );
+            (visual, hit, hover_strip, click_strip)
+        }
+    };
+
+    AutoHideGeometry {
+        pos,
+        avail,
+        tab_rect,
+        handle_visual_rect,
+        handle_hit_rect,
+        edge_strip,
+        edge_click_strip,
+        full_size,
+    }
+}
+
+fn point_in_excluded_chrome(app: &PaperCraftApp, pos: Pos2) -> bool {
+    let in_pages = app
+        .view
+        .last_pages_rect
+        .is_some_and(|r| rect_is_valid(r) && r.contains(pos));
+    let in_inspector = app
+        .view
+        .last_inspector_rect
+        .is_some_and(|r| rect_is_valid(r) && r.contains(pos));
+    let in_hud = app
+        .view
+        .last_bottom_hud_rect
+        .is_some_and(|r| rect_is_valid(r) && r.contains(pos));
+    in_pages || in_inspector || in_hud
+}
+
+fn point_in_floating_overlays(app: &PaperCraftApp, pos: Pos2) -> bool {
+    let in_tray = app
+        .view
+        .last_tray_rect
+        .is_some_and(|r| rect_is_valid(r) && r.contains(pos));
+    let in_dock = rect_is_valid(app.view.color_dock.last_rect)
+        && app.view.color_dock.last_rect.contains(pos);
+    in_tray || in_dock
+}
+
+fn primary_press_origin_in_frame(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.input(|i| {
+        let from_event = i.events.iter().find_map(|ev| match ev {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            egui::Event::Touch {
+                phase: egui::TouchPhase::Start,
+                pos,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        from_event.or_else(|| {
+            i.pointer
+                .button_pressed(egui::PointerButton::Primary)
+                .then(|| i.pointer.press_origin().or_else(|| i.pointer.interact_pos()))
+                .flatten()
+        })
+    })
+}
+
+fn step_toolbar_auto_hide(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    geom: &AutoHideGeometry,
+) -> bool {
+    let canvas_busy = app.session.live_stroke.is_some()
+        || app.session.live_eraser.is_some()
+        || app.view.pan_dragging
+        || app.view.shape_drag_start.is_some()
+        || app.view.selection_drag.is_some()
+        || app.view.ruler_drag_mode.is_some()
+        || app.view.color_dock.is_dragging;
+    let modal_open =
+        app.view.active_modal.is_some() || app.view.motion.modal.rendered.is_some();
+    let popover_holds_toolbar =
+        !modal_open && (app.view.elements_popover_open || egui::Popup::is_any_open(ctx));
+    let mouse_pos = ctx.input(|i| i.pointer.hover_pos());
+    let pen_pos = app
+        .stylus
+        .is_pen_in_proximity()
+        .then(|| app.stylus.last_pen_pos())
+        .flatten();
+    let press_pos = primary_press_origin_in_frame(ctx);
+    let excluded = [mouse_pos, pen_pos]
+        .into_iter()
+        .flatten()
+        .any(|p| point_in_excluded_chrome(app, p));
+    let dt = crate::motion::sanitize_dt(ctx.input(|i| i.stable_dt));
+
+    let in_toolbar_rect = |pos: Pos2| {
+        let state = &app.view.motion.toolbar_auto_hide;
+        state.reveal > 0.05
+            && rect_is_valid(state.last_toolbar_rect)
+            && state.last_toolbar_rect.expand(4.0).contains(pos)
+    };
+    let in_handle_area = |pos: Pos2| {
+        rect_is_valid(geom.handle_hit_rect)
+            && geom.handle_hit_rect.contains(pos)
+            && !point_in_excluded_chrome(app, pos)
+    };
+    let in_edge_area = |pos: Pos2| {
+        rect_is_valid(geom.edge_strip)
+            && geom.edge_strip.contains(pos)
+            && !point_in_excluded_chrome(app, pos)
+    };
+    let in_edge_click = |pos: Pos2| {
+        rect_is_valid(geom.edge_click_strip)
+            && geom.edge_click_strip.contains(pos)
+            && !point_in_excluded_chrome(app, pos)
+    };
+
+    let pointer_in_toolbar = [mouse_pos, pen_pos].into_iter().flatten().any(in_toolbar_rect);
+    let pointer_in_edge = [mouse_pos, pen_pos]
+        .into_iter()
+        .flatten()
+        .any(|p| in_handle_area(p) || in_edge_area(p));
+
+    let press_action = if modal_open {
+        PressAutoHideAction::Dismiss
+    } else if let Some(pos) = press_pos {
+        let reveal_now = app.view.motion.toolbar_auto_hide.reveal;
+        if (reveal_now < 0.95 && in_handle_area(pos)) || (!canvas_busy && in_edge_click(pos)) {
+            PressAutoHideAction::PinOpen
+        } else if in_toolbar_rect(pos) {
+            PressAutoHideAction::RefreshToolbar
+        } else if !geom.tab_rect.contains(pos)
+            && !point_in_excluded_chrome(app, pos)
+            && !point_in_floating_overlays(app, pos)
+            && !popover_holds_toolbar
+        {
+            PressAutoHideAction::Dismiss
+        } else {
+            PressAutoHideAction::None
+        }
+    } else {
+        PressAutoHideAction::None
+    };
+
+    let state = &mut app.view.motion.toolbar_auto_hide;
+    if !state.initialized {
+        state.initialized = true;
+        state.prev_enabled = true;
+        state.reveal = 0.0;
+        state.pinned_by_click = false;
+        state.was_hovered_in_toolbar = false;
+        state.linger_remaining_s = 0.0;
+        state.last_position = Some(geom.pos);
+    } else if !state.prev_enabled {
+        state.prev_enabled = true;
+        state.pinned_by_click = false;
+        state.was_hovered_in_toolbar = false;
+        state.linger_remaining_s = 0.0;
+        state.last_position = Some(geom.pos);
+    }
+
+    if state.last_position != Some(geom.pos) {
+        state.last_full_size = None;
+        state.last_position = Some(geom.pos);
+        state.linger_remaining_s = AUTO_HIDE_PEEK_LINGER_S;
+    }
+
+    if modal_open {
+        state.pinned_by_click = false;
+        state.was_hovered_in_toolbar = false;
+        state.linger_remaining_s = 0.0;
+    } else {
+        if pointer_in_toolbar {
+            state.was_hovered_in_toolbar = true;
+        }
+        match press_action {
+            PressAutoHideAction::PinOpen => {
+                state.pinned_by_click = true;
+                state.was_hovered_in_toolbar = false;
+                state.linger_remaining_s = AUTO_HIDE_LINGER_S;
+            }
+            PressAutoHideAction::RefreshToolbar => {
+                state.linger_remaining_s = state.linger_remaining_s.max(AUTO_HIDE_LINGER_S);
+            }
+            PressAutoHideAction::Dismiss => {
+                state.pinned_by_click = false;
+                state.was_hovered_in_toolbar = false;
+                state.linger_remaining_s = 0.0;
+            }
+            PressAutoHideAction::None => {}
+        }
+        if state.pinned_by_click
+            && state.was_hovered_in_toolbar
+            && !pointer_in_toolbar
+            && !pointer_in_edge
+            && !popover_holds_toolbar
+        {
+            state.pinned_by_click = false;
+            state.was_hovered_in_toolbar = false;
+            state.linger_remaining_s = AUTO_HIDE_LINGER_S.min(0.22);
+        }
+    }
+
+    let edge_hover_ok = !canvas_busy && !excluded && pointer_in_edge;
+    let active_hold = !modal_open && (popover_holds_toolbar || pointer_in_toolbar || edge_hover_ok);
+    if active_hold {
+        state.linger_remaining_s = state.linger_remaining_s.max(AUTO_HIDE_LINGER_S);
+    } else if state.linger_remaining_s > 0.0 {
+        state.linger_remaining_s = (state.linger_remaining_s - dt).max(0.0);
+    }
+
+    let target_visible =
+        !modal_open && (active_hold || state.pinned_by_click || state.linger_remaining_s > 0.0);
+    let target = if target_visible { 1.0 } else { 0.0 };
+    let dur = if target_visible {
+        AUTO_HIDE_REVEAL_DURATION_S
+    } else {
+        AUTO_HIDE_HIDE_DURATION_S
+    };
+    state.reveal = crate::motion::step_towards(state.reveal, target, dt, dur);
+    if (state.reveal - target).abs() > 0.001 {
+        ctx.request_repaint();
+    } else if state.linger_remaining_s > 0.0 && !active_hold {
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    target_visible
+}
+
+enum PressAutoHideAction {
+    None,
+    PinOpen,
+    RefreshToolbar,
+    Dismiss,
+}
+
+fn draw_sliding_toolbar_panel(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    geom: &AutoHideGeometry,
+    target_visible: bool,
+    t: &Tokens,
+) -> (egui::Rect, Option<f32>) {
+    let eased = crate::motion::ease_out_cubic(app.view.motion.toolbar_auto_hide.reveal);
+    let visible_size = (geom.full_size * eased).round().max(1.0);
+    let anim_frame = egui::Frame::NONE.fill(t.header_bg);
+    let (horiz_inner, vert_inner) = horizontal_toolbar_frames(Color32::TRANSPARENT);
+    let mut measured_horiz_h: Option<f32> = None;
+
+    let mut render_panel_child = |app: &mut PaperCraftApp, ui: &mut egui::Ui| {
+        let panel_rect = ui.max_rect();
+        let clip_rect = ui.clip_rect().intersect(panel_rect);
+        let child_max = match geom.pos {
+            ToolbarPosition::Top => egui::Rect::from_min_size(
+                egui::pos2(panel_rect.left(), panel_rect.bottom() - geom.full_size),
+                Vec2::new(panel_rect.width(), geom.full_size),
+            ),
+            ToolbarPosition::Bottom => egui::Rect::from_min_size(
+                egui::pos2(panel_rect.left(), panel_rect.top()),
+                Vec2::new(panel_rect.width(), geom.full_size),
+            ),
+            ToolbarPosition::Left => egui::Rect::from_min_size(
+                egui::pos2(panel_rect.right() - geom.full_size, panel_rect.top()),
+                Vec2::new(geom.full_size, panel_rect.height()),
+            ),
+            ToolbarPosition::Right => egui::Rect::from_min_size(
+                egui::pos2(panel_rect.left(), panel_rect.top()),
+                Vec2::new(geom.full_size, panel_rect.height()),
+            ),
+        };
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(ui.make_persistent_id("papercraft_toolbar_anim_content"))
+                .max_rect(child_max)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(clip_rect);
+        child.multiply_opacity(eased);
+        if !target_visible {
+            child.disable();
+        }
+        match geom.pos {
+            ToolbarPosition::Top | ToolbarPosition::Bottom => {
+                let frame_resp = horiz_inner.show(&mut child, |ui| {
+                    draw_horizontal_toolbar(app, ui, t);
+                });
+                let h = frame_resp.response.rect.height();
+                if h.is_finite() && h >= 32.0 {
+                    measured_horiz_h = Some(h);
+                }
+            }
+            ToolbarPosition::Left => {
+                vert_inner.show(&mut child, |ui| {
+                    draw_vertical_toolbar(app, ui, SidebarEdge::Left, geom.full_size, t);
+                });
+            }
+            ToolbarPosition::Right => {
+                vert_inner.show(&mut child, |ui| {
+                    draw_vertical_toolbar(app, ui, SidebarEdge::Right, geom.full_size, t);
+                });
+            }
+        }
+    };
+
+    let rect = match geom.pos {
+        ToolbarPosition::Top => egui::Panel::top("papercraft_toolbar_anim")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(visible_size)
+            .frame(anim_frame)
+            .show(ui, |ui| render_panel_child(app, ui))
+            .response
+            .rect,
+        ToolbarPosition::Bottom => egui::Panel::bottom("papercraft_toolbar_bottom_anim")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(visible_size)
+            .frame(anim_frame)
+            .show(ui, |ui| render_panel_child(app, ui))
+            .response
+            .rect,
+        ToolbarPosition::Left => egui::Panel::left("papercraft_toolbar_left_anim")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(visible_size)
+            .frame(anim_frame)
+            .show(ui, |ui| render_panel_child(app, ui))
+            .response
+            .rect,
+        ToolbarPosition::Right => egui::Panel::right("papercraft_toolbar_right_anim")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(visible_size)
+            .frame(anim_frame)
+            .show(ui, |ui| render_panel_child(app, ui))
+            .response
+            .rect,
+    };
+    paint_header_outer_edge(ui, rect, geom.pos, t);
+    (rect, measured_horiz_h)
+}
+
+fn draw_auto_hide_reveal_handle(
+    app: &mut PaperCraftApp,
+    ui: &egui::Ui,
+    geom: &AutoHideGeometry,
+    t: &Tokens,
+) {
+    let modal_open =
+        app.view.active_modal.is_some() || app.view.motion.modal.rendered.is_some();
+    let eased = crate::motion::ease_out_cubic(app.view.motion.toolbar_auto_hide.reveal);
+    let handle_alpha = crate::motion::clamp01(1.0 - eased * 1.35);
+    if modal_open
+        || handle_alpha <= 0.01
+        || !rect_is_valid(geom.handle_visual_rect)
+        || !rect_is_valid(geom.handle_hit_rect)
+    {
+        app.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
+        return;
+    }
+
+    let area_id = ui.make_persistent_id("papercraft_toolbar_reveal_handle");
+    let visual_offset = geom.handle_visual_rect.min - geom.handle_hit_rect.min;
+    let visual_size = geom.handle_visual_rect.size();
+    let corners = match geom.pos {
+        ToolbarPosition::Top => CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 8,
+            se: 8,
+        },
+        ToolbarPosition::Bottom => CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+        ToolbarPosition::Left => CornerRadius {
+            nw: 0,
+            ne: 8,
+            sw: 0,
+            se: 8,
+        },
+        ToolbarPosition::Right => CornerRadius {
+            nw: 8,
+            ne: 0,
+            sw: 8,
+            se: 0,
+        },
+    };
+    let icon = match geom.pos {
+        ToolbarPosition::Top => Icon::ChevronDown,
+        ToolbarPosition::Bottom => Icon::ChevronUp,
+        ToolbarPosition::Left => Icon::NextPage,
+        ToolbarPosition::Right => Icon::PrevPage,
+    };
+    let interactive = handle_alpha > 0.2;
+    let mut handle_clicked = false;
+    let mut handle_hovered = false;
+    let mut hit_rect = geom.handle_hit_rect;
+
+    egui::Area::new(area_id)
+        .order(egui::Order::Middle)
+        .fixed_pos(geom.handle_hit_rect.min)
+        .default_size(geom.handle_hit_rect.size())
+        .constrain_to(geom.avail)
+        .interactable(interactive)
+        .fade_in(false)
+        .show(ui.ctx(), |ui| {
+            let (_, resp) = ui.allocate_exact_size(geom.handle_hit_rect.size(), Sense::click());
+            let resp = resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Show toolbar (hover or click)");
+            hit_rect = resp.rect;
+            handle_clicked = resp.clicked();
+            handle_hovered = resp.hovered();
+
+            let visual_rect =
+                egui::Rect::from_min_size(resp.rect.min + visual_offset, visual_size);
+            let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+            let rest_fill = t.panel_bg.gamma_multiply(if t.is_dark { 0.90 } else { 0.94 });
+            let fill =
+                crate::motion::lerp_color(rest_fill, t.accent_soft, hov).gamma_multiply(handle_alpha);
+            let border = crate::motion::lerp_color(t.border, t.accent, hov * 0.65)
+                .gamma_multiply(handle_alpha);
+            let icon_color = crate::motion::lerp_color(t.text_muted, t.accent, hov)
+                .gamma_multiply(handle_alpha);
+            let shadow_alpha = if t.is_dark { 64.0 } else { 22.0 } * handle_alpha;
+            let shadow = egui::Shadow {
+                offset: [0, 2],
+                blur: 6,
+                spread: 0,
+                color: Color32::from_black_alpha(shadow_alpha.round() as u8),
+            };
+            let p = ui.painter();
+            p.add(shadow.as_shape(visual_rect, corners));
+            p.rect(
+                visual_rect,
+                corners,
+                fill,
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+            let icon_rect = egui::Rect::from_center_size(visual_rect.center(), Vec2::splat(11.0));
+            paint_icon(p, icon_rect, icon, icon_color);
+        });
+
+    let state = &mut app.view.motion.toolbar_auto_hide;
+    state.last_handle_rect = hit_rect;
+    if handle_clicked {
+        state.pinned_by_click = true;
+        state.was_hovered_in_toolbar = false;
+        state.linger_remaining_s = AUTO_HIDE_LINGER_S;
+        ui.ctx().request_repaint();
+    } else if handle_hovered {
+        state.linger_remaining_s = state.linger_remaining_s.max(AUTO_HIDE_LINGER_S);
+        ui.ctx().request_repaint();
+    }
+}
+
+pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Rect {
+    show_inner_with_tab_strip(app, ui, &crate::tab_strip::TabStripOutput::default())
+}
+
+pub(crate) fn show_inner_with_tab_strip(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    tab_out: &crate::tab_strip::TabStripOutput,
+) -> egui::Rect {
+    let t = Tokens::for_prefs(&app.session.prefs);
+    let pos = app.session.prefs.toolbar_position;
+    if !app.session.prefs.toolbar_auto_hide {
+        let rect = draw_static_toolbar_panel(app, ui, pos, &t);
+        let state = &mut app.view.motion.toolbar_auto_hide;
+        state.reveal = 1.0;
+        state.pinned_by_click = false;
+        state.was_hovered_in_toolbar = false;
+        state.linger_remaining_s = 0.0;
+        state.last_handle_rect = egui::Rect::NOTHING;
+        state.last_toolbar_rect = rect;
+        state.last_position = Some(pos);
+        state.prev_enabled = false;
+        state.initialized = true;
+        if rect_is_valid(rect) {
+            state.last_full_size = Some(match pos {
+                ToolbarPosition::Top | ToolbarPosition::Bottom => rect.height(),
+                ToolbarPosition::Left | ToolbarPosition::Right => rect.width(),
+            });
+        }
+        return rect;
+    }
+
+    let avail = ui.available_rect_before_wrap();
+    let mut geom = compute_auto_hide_geometry(app, avail, tab_out);
+    let target_visible = step_toolbar_auto_hide(app, ui.ctx(), &geom);
+    let reveal_now = app.view.motion.toolbar_auto_hide.reveal;
+
+    let rect = if reveal_now >= 0.999 && target_visible {
+        let rect = draw_static_toolbar_panel(app, ui, pos, &t);
+        if rect_is_valid(rect) {
+            let full = match pos {
+                ToolbarPosition::Top | ToolbarPosition::Bottom => rect.height(),
+                ToolbarPosition::Left | ToolbarPosition::Right => rect.width(),
+            };
+            app.view.motion.toolbar_auto_hide.last_full_size = Some(full);
+            geom.full_size = full;
+        }
+        rect
+    } else if reveal_now > 0.001 {
+        let (rect, measured_horiz) = draw_sliding_toolbar_panel(app, ui, &geom, target_visible, &t);
+        if let Some(full) = measured_horiz {
+            app.view.motion.toolbar_auto_hide.last_full_size = Some(full);
+        }
+        rect
+    } else if rect_is_valid(geom.tab_rect) {
+        geom.tab_rect
+    } else {
+        egui::Rect::NOTHING
+    };
+
+    app.view.motion.toolbar_auto_hide.last_toolbar_rect = if reveal_now > 0.001 {
+        rect
+    } else {
+        egui::Rect::NOTHING
+    };
+    draw_auto_hide_reveal_handle(app, ui, &geom, &t);
     rect
 }
 
@@ -15843,8 +16641,8 @@ mod tests {
                 if fill == Color32::TRANSPARENT {
                     return None;
                 }
-                let r =
-                    0.5 * (m.vertices[1].pos.distance(center) + m.vertices[2].pos.distance(center));
+                let r = 0.5
+                    * (m.vertices[1].pos.distance(center) + m.vertices[2].pos.distance(center));
                 Some((center, r, fill))
             }
             _ => None,
@@ -16414,32 +17212,31 @@ mod tests {
             }
         }
 
-        let primary_switch_on_row1 =
-            |s: &HeaderShapes, left_w: f32, right_limit: f32| -> egui::Rect {
-                let mut row1_icons: Vec<egui::Rect> = s
-                    .icon_quads
-                    .iter()
-                    .copied()
-                    .filter(|r| {
-                        !s.edge_tabs.iter().any(|tab| tab.contains(r.center()))
-                            && r.center().x > left_w
-                            && r.center().x < right_limit
-                    })
-                    .collect();
-                row1_icons.sort_by(|a, b| a.left().total_cmp(&b.left()));
-                assert!(
-                    row1_icons.len() >= 10,
-                    "expected at least 10 primary tool icons on row 1, got {}",
-                    row1_icons.len()
-                );
-                let pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
-                let first = row1_icons[0];
-                let tenth = row1_icons[9];
-                egui::Rect::from_min_max(
-                    egui::pos2(first.left() - pad, first.top() - pad),
-                    egui::pos2(tenth.right() + pad, first.bottom() + pad),
-                )
-            };
+        let primary_switch_on_row1 = |s: &HeaderShapes, left_w: f32, right_limit: f32| -> egui::Rect {
+            let mut row1_icons: Vec<egui::Rect> = s
+                .icon_quads
+                .iter()
+                .copied()
+                .filter(|r| {
+                    !s.edge_tabs.iter().any(|tab| tab.contains(r.center()))
+                        && r.center().x > left_w
+                        && r.center().x < right_limit
+                })
+                .collect();
+            row1_icons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            assert!(
+                row1_icons.len() >= 10,
+                "expected at least 10 primary tool icons on row 1, got {}",
+                row1_icons.len()
+            );
+            let pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
+            let first = row1_icons[0];
+            let tenth = row1_icons[9];
+            egui::Rect::from_min_max(
+                egui::pos2(first.left() - pad, first.top() - pad),
+                egui::pos2(tenth.right() + pad, first.bottom() + pad),
+            )
+        };
 
         let render_at =
             |width: f32, app: &mut PaperCraftApp| -> (egui::Rect, HeaderShapes, f32, f32, f32) {
@@ -17845,5 +18642,404 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn read_only_mode_exposes_laser_pointer_toolbar_color_dock_and_context_tray() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.session
+            .execute("editor.setReadOnly", &json!({ "enabled": true }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert_eq!(active_primary_tool_idx(&app), None);
+        assert!(color_dock_mode(&app).is_none());
+        assert!(context_tray_mode(&app).is_none());
+        assert!(!app.view.color_dock.last_rect.is_positive());
+
+        apply_primary_tool_click(&mut app, 7);
+        assert_eq!(app.session.active_tool, ToolKind::LaserPointer);
+        assert_eq!(active_primary_tool_idx(&app), Some(7));
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::LaserPointer)
+        ));
+        assert!(matches!(
+            context_tray_mode(&app),
+            Some(ContextTrayMode::LaserPointer)
+        ));
+
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            app.view.color_dock.last_rect.is_positive(),
+            "read-only laser pointer must show laser colors in floating color dock"
+        );
+        assert!(
+            app.view.last_tray_rect.is_some_and(|r| r.is_positive()),
+            "read-only laser pointer must show Trail/Dot context tray"
+        );
+
+        apply_primary_tool_click(&mut app, 7);
+        assert_ne!(app.session.active_tool, ToolKind::LaserPointer);
+        assert_eq!(active_primary_tool_idx(&app), None);
+        assert!(color_dock_mode(&app).is_none());
+        assert!(context_tray_mode(&app).is_none());
+    }
+
+    #[test]
+    fn auto_hide_toolbar_smoothly_collapses_and_leaves_home_screen_visible() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            !app.view.motion.toolbar_auto_hide.last_handle_rect.is_positive(),
+            "Home screen must never show the editor auto-hide handle"
+        );
+
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": false }))
+            .expect("disable auto-hide");
+        for _ in 0..2 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!((app.view.motion.toolbar_auto_hide.reveal - 1.0).abs() < 0.001);
+        let full_h = app.view.motion.toolbar_auto_hide.last_toolbar_rect.height();
+        assert!(full_h >= 36.0);
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("re-enable auto-hide");
+        time += 0.08;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.08,
+            vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+        );
+        let mid_reveal = app.view.motion.toolbar_auto_hide.reveal;
+        assert!(
+            mid_reveal > 0.05 && mid_reveal < 0.95,
+            "enabling auto-hide must collapse smoothly instead of snapping, got reveal={mid_reveal}"
+        );
+        assert!(
+            app.view.motion.toolbar_auto_hide.last_toolbar_rect.height() < full_h,
+            "sliding toolbar height should shrink progressively"
+        );
+
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        assert!(!app.view.motion.toolbar_auto_hide.last_toolbar_rect.is_positive());
+        assert!(app.view.motion.toolbar_auto_hide.last_handle_rect.is_positive());
+    }
+
+    #[test]
+    fn auto_hide_toolbar_reveals_smoothly_on_mouse_hover_across_all_edges_and_re_hides() {
+        let viewport = Vec2::new(1280.0, 800.0);
+        let canvas_center = egui::pos2(640.0, 400.0);
+
+        for pos in [
+            ToolbarPosition::Top,
+            ToolbarPosition::Bottom,
+            ToolbarPosition::Left,
+            ToolbarPosition::Right,
+        ] {
+            let mut app = PaperCraftApp::default();
+            crate::open_notebook_in_editor(&mut app, 0);
+            app.view.motion.screen =
+                crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+            app.view.pages_sidebar_open = false;
+            app.view.inspector_open = false;
+            crate::apply_toolbar_position(&mut app, pos);
+
+            let ctx = egui::Context::default();
+            let mut time = 0.1_f64;
+            for _ in 0..2 {
+                time += 0.08;
+                let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+            }
+
+            app.session
+                .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+                .expect("enable auto-hide");
+            for _ in 0..8 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(canvas_center)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "{pos:?}: toolbar should settle hidden"
+            );
+            let handle_rect = app.view.motion.toolbar_auto_hide.last_handle_rect;
+            assert!(
+                handle_rect.is_positive(),
+                "{pos:?}: reveal handle must be visible"
+            );
+
+            let handle_center = handle_rect.center();
+            for _ in 0..5 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(handle_center)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                "{pos:?}: hovering handle/edge must reveal toolbar smoothly"
+            );
+            assert!(
+                app.view.motion.toolbar_auto_hide.last_toolbar_rect.is_positive(),
+                "{pos:?}: revealed toolbar must occupy screen rect"
+            );
+
+            for _ in 0..12 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(canvas_center)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "{pos:?}: toolbar should smoothly hide again after returning to canvas"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_hide_toolbar_reveals_on_stylus_hover_and_hides_after_hover_exit() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        for _ in 0..2 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+
+        for _ in 0..5 {
+            time += 0.08;
+            app.stylus.set_platform_contact_state(false, None, true);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            app.stylus.apply_platform_stylus_point_events(
+                &mut raw,
+                1.0,
+                &[crate::stylus::PlatformStylusPointEvent::HoverMove {
+                    x_px: handle_center.x,
+                    y_px: handle_center.y,
+                }],
+            );
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        assert!(app.stylus.last_pen_pos().is_some());
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+            "stylus hover over the edge handle must reveal toolbar"
+        );
+
+        for _ in 0..12 {
+            time += 0.08;
+            app.stylus.set_platform_contact_state(false, None, false);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            app.stylus.apply_platform_stylus_point_events(
+                &mut raw,
+                1.0,
+                &[crate::stylus::PlatformStylusPointEvent::HoverExit],
+            );
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "stylus hover exit must allow toolbar to hide smoothly"
+        );
+    }
+
+    #[test]
+    fn auto_hide_toolbar_click_handle_pins_open_without_canvas_stroke_and_canvas_click_dismisses() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        for _ in 0..2 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        let strokes_before = app.session.doc.strokes.len();
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+        assert!(blocks_canvas_at(&app, handle_center));
+
+        time += 0.08;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.08,
+            vec![
+                egui::Event::PointerMoved(handle_center),
+                egui::Event::PointerButton {
+                    pos: handle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: handle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert!(app.view.motion.toolbar_auto_hide.pinned_by_click);
+        assert_eq!(app.session.doc.strokes.len(), strokes_before);
+
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerGone],
+            );
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+            "clicking edge handle must open and pin toolbar even when pointer leaves (e.g. touch)"
+        );
+
+        let canvas_click = egui::pos2(640.0, 420.0);
+        time += 0.08;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.08,
+            vec![
+                egui::Event::PointerMoved(canvas_click),
+                egui::Event::PointerButton {
+                    pos: canvas_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: canvas_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!app.view.motion.toolbar_auto_hide.pinned_by_click);
+
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "clicking on the canvas should smoothly dismiss the pinned toolbar"
+        );
     }
 }
