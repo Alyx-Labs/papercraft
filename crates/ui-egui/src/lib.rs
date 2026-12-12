@@ -580,6 +580,11 @@ pub struct ViewState {
     /// Notebook to move into the folder once the New Folder dialog creates it.
     pub folder_dialog_move_notebook: Option<usize>,
     pub folder_dialog_focus_pending: bool,
+    /// Notebook index targeted by the Rename Notebook dialog.
+    pub rename_notebook_index: Option<usize>,
+    /// Draft title typed into the Rename Notebook dialog.
+    pub rename_notebook_draft: String,
+    pub rename_notebook_focus_pending: bool,
     /// Optional custom color selected in the New / Rename / Color Folder dialogs.
     pub folder_dialog_color: Option<papercraft_color::Color>,
     pub folder_color_draft: folder_modals::FolderColorDraftState,
@@ -812,6 +817,9 @@ impl Default for ViewState {
             folder_dialog_parent: String::new(),
             folder_dialog_move_notebook: None,
             folder_dialog_focus_pending: false,
+            rename_notebook_index: None,
+            rename_notebook_draft: String::new(),
+            rename_notebook_focus_pending: false,
             folder_dialog_color: None,
             folder_color_draft: folder_modals::FolderColorDraftState::default(),
             tag_dialog_target: String::new(),

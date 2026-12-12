@@ -29,6 +29,7 @@ pub enum ActiveModal {
     TransferPages,
     NewFolder,
     RenameFolder,
+    RenameNotebook,
     DeleteFolder,
     FolderColor,
     TagColor,
@@ -89,6 +90,7 @@ impl ActiveModal {
             Self::TransferPages => 6,
             Self::NewFolder => 7,
             Self::RenameFolder => 8,
+            Self::RenameNotebook => 24,
             Self::DeleteFolder => 9,
             Self::ConfirmReorderPage => 11,
             Self::FolderColor => 12,
@@ -172,6 +174,13 @@ impl ActiveModal {
                 title: "Rename or Move Folder",
                 subtitle: "Change this folder's name or move it to another location.",
                 width: 440.0,
+                min_body_height: 0.0,
+            },
+            Self::RenameNotebook => DialogSpec {
+                icon: Icon::Edit,
+                title: "Rename Notebook",
+                subtitle: "Choose a new title for this notebook.",
+                width: 420.0,
                 min_body_height: 0.0,
             },
             Self::DeleteFolder => DialogSpec {
@@ -374,6 +383,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::ConfirmReorderPage
         | ActiveModal::NewFolder
         | ActiveModal::RenameFolder
+        | ActiveModal::RenameNotebook
         | ActiveModal::DeleteFolder
         | ActiveModal::FolderColor
         | ActiveModal::TagColor
@@ -738,6 +748,14 @@ fn show_inner_with_motion(
             folder_modals::render_rename_folder_body,
             folder_modals::render_rename_folder_footer,
         ),
+        ActiveModal::RenameNotebook => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            folder_modals::render_rename_notebook_body,
+            folder_modals::render_rename_notebook_footer,
+        ),
         ActiveModal::DeleteFolder => show_dialog(
             app,
             ui,
@@ -844,6 +862,7 @@ fn modal_steps(active: ActiveModal) -> Option<&'static [ModalStepSpec]> {
         | ActiveModal::TransferPages
         | ActiveModal::NewFolder
         | ActiveModal::RenameFolder
+        | ActiveModal::RenameNotebook
         | ActiveModal::DeleteFolder
         | ActiveModal::FolderColor
         | ActiveModal::TagColor
@@ -3057,6 +3076,7 @@ mod tests {
             ActiveModal::TransferPages,
             ActiveModal::NewFolder,
             ActiveModal::RenameFolder,
+            ActiveModal::RenameNotebook,
             ActiveModal::DeleteFolder,
             ActiveModal::FolderColor,
             ActiveModal::TagColor,

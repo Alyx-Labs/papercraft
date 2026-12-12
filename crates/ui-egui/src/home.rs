@@ -45,6 +45,7 @@ const SEARCH_INPUT_WIDTH: f32 = 220.0;
 pub(crate) struct HomeMetrics {
     pub(crate) header_rect: Rect,
     pub(crate) sidebar_rect: Option<Rect>,
+    pub(crate) drawer_rect: Option<Rect>,
     pub(crate) content_rect: Rect,
     pub(crate) folder_tile_rects: Vec<Rect>,
     pub(crate) card_rects: Vec<Rect>,
@@ -86,25 +87,8 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
     let avail_rect = ui.available_rect_before_wrap();
     let home_outer_w = avail_rect.width();
     let home_outer_h = avail_rect.height();
-    let min_viewport_for_sidebar = if app.view.inspector_open {
-        SIDEBAR_MIN_VIEWPORT
-            .max(crate::STANDARD_SIDEBAR_WIDTH + crate::inspector::DEFAULT_INSPECTOR_WIDTH + 280.0)
-    } else {
-        SIDEBAR_MIN_VIEWPORT
-    };
-    let show_sidebar = if inspector_edge == SidebarEdge::Left && app.view.inspector_open {
-        false
-    } else {
-        home_outer_w >= min_viewport_for_sidebar && home_outer_h >= 460.0
-    };
-    let sidebar_rect = if inspector_edge == SidebarEdge::Left {
-        crate::inspector::show_on_edge_with_outer_w(app, ui, inspector_edge, home_outer_w);
-        show_sidebar.then(|| show_sidebar_panel_in(app, ui, &t, home_outer_w))
-    } else {
-        let sb = show_sidebar.then(|| show_sidebar_panel_in(app, ui, &t, home_outer_w));
-        crate::inspector::show_on_edge_with_outer_w(app, ui, inspector_edge, home_outer_w);
-        sb
-    };
+    let show_sidebar = home_outer_w >= SIDEBAR_MIN_VIEWPORT && home_outer_h >= 460.0;
+    let sidebar_rect = show_sidebar.then(|| show_sidebar_panel_in(app, ui, &t, home_outer_w));
 
     let mut folder_tile_rects = Vec::new();
     let mut grid_metrics = (Vec::new(), None, Rect::NOTHING);
@@ -310,6 +294,9 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
             });
         });
 
+    let drawer_rect =
+        crate::inspector::show_home_overlay_on_edge(app, ui, inspector_edge, avail_rect);
+
     if let Some(payload) = egui::DragAndDrop::payload::<NotebookDragPayload>(ui.ctx())
         && let Some(doc) = app.session.notebooks.get(payload.index)
     {
@@ -320,6 +307,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
     HomeMetrics {
         header_rect,
         sidebar_rect,
+        drawer_rect,
         content_rect,
         folder_tile_rects,
         card_rects: grid_metrics.0,
@@ -1631,6 +1619,7 @@ fn draw_notebook_list(
 #[derive(Default)]
 struct CardInteraction {
     open: bool,
+    rename: bool,
     settings: bool,
     export: bool,
     favorite: bool,
@@ -1651,6 +1640,9 @@ fn draw_notebook_context_menu(
 ) {
     if menu_item(ui, Icon::Notebook, "Open Notebook", true, false, t).clicked() {
         out.open = true;
+    }
+    if menu_item(ui, Icon::Edit, "Rename...", true, false, t).clicked() {
+        out.rename = true;
     }
     if menu_item(ui, Icon::Settings, "Notebook Settings...", true, false, t).clicked() {
         out.settings = true;
@@ -1693,6 +1685,8 @@ fn apply_notebook_card_interaction(
             "notebook.setMetadata",
             &json!({ "index": idx, "favorite": !doc.favorite }),
         );
+    } else if action.rename {
+        crate::folder_modals::open_rename_notebook(app, idx);
     } else if action.settings {
         if app
             .session
@@ -2445,12 +2439,17 @@ fn draw_notebook_card_more_button(
         let hover_t =
             crate::motion::hover_factor(ui.ctx(), more_id.with("hov"), resp.hovered() || menu_open);
         let rest_fill = if t.is_dark {
-            crate::motion::lerp_color(t.toolbar_bg, t.border, 0.35)
+            crate::motion::lerp_color(t.border, t.text_muted, 0.12)
         } else {
             t.toolbar_bg
         };
         let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, hover_t);
-        let icon_color = crate::motion::lerp_color(t.text_muted, t.accent, hover_t);
+        let rest_icon = if t.is_dark {
+            crate::motion::lerp_color(t.text_muted, t.text, 0.35)
+        } else {
+            t.text_muted
+        };
+        let icon_color = crate::motion::lerp_color(rest_icon, t.accent, hover_t);
         ui.painter()
             .circle_filled(more_rect.center(), more_rect.width() * 0.5, fill);
         paint_icon(ui.painter(), more_rect.shrink(8.0), Icon::More, icon_color);
@@ -2842,33 +2841,58 @@ fn paint_create_notebook_silhouette(
 ) {
     let p = ui.painter().with_clip_rect(showcase_rect);
     let (sheet_rect, cover_rect) = floating_showcase_rects(showcase_rect, hover_t);
+    let tucked_bottom = showcase_rect.bottom() + 6.0;
 
-    // Peeking page silhouette behind the left edge of the notebook cover.
+    // Peeking page silhouette strictly clipped to the left of `cover_rect.left()`
+    // so it NEVER shows through the cover at rest or on hover.
+    let sheet_clip = Rect::from_min_max(
+        showcase_rect.min,
+        pos2(
+            cover_rect
+                .left()
+                .clamp(showcase_rect.left(), showcase_rect.right()),
+            showcase_rect.bottom(),
+        ),
+    );
+    let sheet_painter = ui.painter().with_clip_rect(sheet_clip);
     let sheet_rest = if t.is_dark {
         crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.42)
     } else {
         crate::motion::lerp_color(t.panel_bg, t.toolbar_bg, 0.52)
     };
-    let sheet_fill =
-        crate::motion::lerp_color(sheet_rest, t.accent_soft.gamma_multiply(0.35), hover_t);
+    let sheet_hover = crate::motion::lerp_color(sheet_rest, t.accent_soft, 0.35);
+    let sheet_fill = crate::motion::lerp_color(sheet_rest, sheet_hover, hover_t);
     let sheet_r = 4.0_f32;
-    p.rect_filled(sheet_rect, CornerRadius::same(sheet_r as u8), sheet_fill);
-    let sheet_pts = rounded_rect_asym_outline_points(sheet_rect.shrink(0.75), sheet_r, sheet_r);
-    p.add(egui::Shape::dashed_line(&sheet_pts, dash_stroke, 5.5, 4.0));
+    let sheet_draw_rect =
+        Rect::from_min_max(sheet_rect.min, pos2(sheet_rect.right(), tucked_bottom));
+    sheet_painter.rect_filled(
+        sheet_draw_rect,
+        CornerRadius::same(sheet_r as u8),
+        sheet_fill,
+    );
+    let sheet_pts =
+        rounded_rect_asym_outline_points(sheet_draw_rect.shrink(0.75), sheet_r, sheet_r);
+    sheet_painter.add(egui::Shape::dashed_line(&sheet_pts, dash_stroke, 5.5, 4.0));
 
-    // Hardcover book silhouette in front, matching real notebook proportions.
-    let r_spine = (cover_rect.width() * 0.045).clamp(2.0, 4.0).round();
-    let r_outer = (cover_rect.width() * 0.085).clamp(3.0, 6.0).round();
+    // Hardcover book silhouette in front, matching real notebook proportions and tucked
+    // cleanly into the bottom bar so no bottom dashed seam doubles up on hover.
+    let cover_draw_rect =
+        Rect::from_min_max(cover_rect.min, pos2(cover_rect.right(), tucked_bottom));
+    let r_spine = (cover_draw_rect.width() * 0.045).clamp(2.0, 4.0).round();
+    let r_outer = (cover_draw_rect.width() * 0.085).clamp(3.0, 6.0).round();
     let cover_radius = CornerRadius {
         nw: r_spine as u8,
         sw: r_spine as u8,
         ne: r_outer as u8,
         se: r_outer as u8,
     };
-    p.rect_filled(cover_rect, cover_radius, fill);
+    p.rect_filled(cover_draw_rect, cover_radius, fill);
 
-    let spine_w = (cover_rect.width() * 0.21).clamp(5.0, 16.0);
-    let spine_rect = Rect::from_min_size(cover_rect.min, Vec2::new(spine_w, cover_rect.height()));
+    let spine_w = (cover_draw_rect.width() * 0.21).clamp(5.0, 16.0);
+    let spine_rect = Rect::from_min_size(
+        cover_draw_rect.min,
+        Vec2::new(spine_w, cover_draw_rect.height()),
+    );
     let spine_fill = crate::motion::lerp_color(
         fill,
         if t.is_dark { t.field_bg } else { t.border },
@@ -2894,24 +2918,24 @@ fn paint_create_notebook_silhouette(
     );
     p.add(egui::Shape::dashed_line(
         &[
-            pos2(spine_rect.right(), cover_rect.top() + 3.0),
-            pos2(spine_rect.right(), cover_rect.bottom() - 3.0),
+            pos2(spine_rect.right(), cover_draw_rect.top() + 3.0),
+            pos2(spine_rect.right(), showcase_rect.bottom() - 1.0),
         ],
         seam_stroke,
         4.0,
         3.5,
     ));
 
-    let cover_pts = rounded_rect_asym_outline_points(cover_rect.shrink(0.75), r_spine, r_outer);
+    let cover_pts =
+        rounded_rect_asym_outline_points(cover_draw_rect.shrink(0.75), r_spine, r_outer);
     p.add(egui::Shape::dashed_line(&cover_pts, dash_stroke, 5.5, 4.0));
 
     // Centered circular '+' badge on the front cover face (matching New Folder's badge).
-    let face_w = (cover_rect.right() - spine_rect.right()).max(24.0);
+    let face_w = (cover_draw_rect.right() - spine_rect.right()).max(24.0);
     let badge_d = (face_w * 0.52).clamp(26.0, 38.0).round();
-    let visible_bottom = cover_rect.bottom().min(showcase_rect.bottom());
     let badge_center = pos2(
-        (spine_rect.right() + cover_rect.right()) * 0.5,
-        (cover_rect.top() + visible_bottom) * 0.5,
+        (spine_rect.right() + cover_draw_rect.right()) * 0.5,
+        (cover_draw_rect.top() + showcase_rect.bottom()) * 0.5,
     );
     let badge_fill = crate::motion::lerp_color(
         if t.is_dark { t.field_bg } else { t.toolbar_bg },
@@ -2942,7 +2966,8 @@ fn draw_create_notebook_card(
     } else {
         crate::motion::lerp_color(t.panel_bg, t.toolbar_bg, 0.35)
     };
-    let fill = crate::motion::lerp_color(base_fill, t.accent_soft.gamma_multiply(0.45), hover_t);
+    let hover_fill = crate::motion::lerp_color(base_fill, t.accent_soft, 0.45);
+    let fill = crate::motion::lerp_color(base_fill, hover_fill, hover_t);
     let dash_stroke = Stroke::new(
         crate::motion::lerp_f32(1.15, 1.5, hover_t),
         crate::motion::lerp_color(t.border, t.accent, hover_t),
@@ -3200,6 +3225,7 @@ mod tests {
         let mut metrics = HomeMetrics {
             header_rect: Rect::NOTHING,
             sidebar_rect: None,
+            drawer_rect: None,
             content_rect: Rect::NOTHING,
             folder_tile_rects: Vec::new(),
             card_rects: Vec::new(),
@@ -4055,6 +4081,7 @@ mod tests {
         let mut m = HomeMetrics {
             header_rect: Rect::NOTHING,
             sidebar_rect: None,
+            drawer_rect: None,
             content_rect: Rect::NOTHING,
             folder_tile_rects: Vec::new(),
             card_rects: Vec::new(),
@@ -4186,6 +4213,7 @@ mod tests {
         let mut metrics = HomeMetrics {
             header_rect: Rect::NOTHING,
             sidebar_rect: None,
+            drawer_rect: None,
             content_rect: Rect::NOTHING,
             folder_tile_rects: Vec::new(),
             card_rects: Vec::new(),
@@ -4531,6 +4559,7 @@ mod tests {
             let mut m = HomeMetrics {
                 header_rect: Rect::NOTHING,
                 sidebar_rect: None,
+                drawer_rect: None,
                 content_rect: Rect::NOTHING,
                 folder_tile_rects: Vec::new(),
                 card_rects: Vec::new(),
@@ -5284,6 +5313,7 @@ mod tests {
                 let mut metrics = HomeMetrics {
                     header_rect: Rect::NOTHING,
                     sidebar_rect: None,
+                    drawer_rect: None,
                     content_rect: Rect::NOTHING,
                     folder_tile_rects: Vec::new(),
                     card_rects: Vec::new(),
@@ -5953,20 +5983,22 @@ mod tests {
             "Home central area ({left_home_rect:?}) should start right of Library sidebar ({left_sb:?})"
         );
 
-        // Left + Profile & Settings drawer open: slides in from Left edge beside Left rail without stacking Library sidebar.
+        // Left + Profile & Settings drawer open: overlays cleanly from Left edge beside Left rail without squeezing Home layout.
         app.view.inspector_open = true;
         let ((_, _), left_open_m) = run_home(&mut app, &ctx_left, &mut t_left);
+        let left_drawer = left_open_m
+            .drawer_rect
+            .expect("expected overlay Profile drawer on Left edge");
         assert!(
-            left_open_m.sidebar_rect.is_none(),
-            "Library sidebar should collapse when Left Profile drawer is open: {:?}",
-            left_open_m.sidebar_rect
+            (left_drawer.left() - left_open_m.header_rect.right()).abs() <= 1.0
+                && left_drawer.width() >= 200.0,
+            "expected Profile drawer flush to Left rail ({:?}), got {left_drawer:?}",
+            left_open_m.header_rect
         );
         let left_open_home = app.view.last_home_rect.expect("expected last_home_rect");
         assert!(
-            left_open_home.left() >= left_open_m.header_rect.right() + 200.0
-                && left_open_home.right() >= 1279.0,
-            "expected Profile drawer on Left edge next to rail ({:?}), leaving home rect {left_open_home:?}",
-            left_open_m.header_rect
+            (left_open_home.width() - left_home_rect.width()).abs() <= 1.0,
+            "opening Left Profile overlay must not squeeze Home central area: before={left_home_rect:?}, after={left_open_home:?}"
         );
 
         // Right position: tab strip on Right + 52px vertical Home rail + Library sidebar on Left edge.
@@ -5998,15 +6030,23 @@ mod tests {
             right_m.header_rect
         );
 
-        // Right + Profile & Settings drawer open: slides in from Right directly beside Right rail while Library sidebar stays on Left.
+        // Right + Profile & Settings drawer open: overlays cleanly from Right beside Right rail without squeezing Home layout.
         app.view.inspector_open = true;
         let ((_, _), right_open_m) = run_home(&mut app, &ctx_right, &mut t_right);
         assert!(right_open_m.sidebar_rect.is_some());
+        let right_drawer = right_open_m
+            .drawer_rect
+            .expect("expected overlay Profile drawer on Right edge");
+        assert!(
+            (right_drawer.right() - right_open_m.header_rect.left()).abs() <= 1.0
+                && right_drawer.width() >= 200.0,
+            "expected Profile drawer flush to Right rail ({:?}), got {right_drawer:?}",
+            right_open_m.header_rect
+        );
         let right_open_home = app.view.last_home_rect.expect("expected last_home_rect");
         assert!(
-            right_open_home.right() <= right_open_m.header_rect.left() - 200.0,
-            "expected Profile drawer on Right directly beside Right rail ({:?}), leaving home rect {right_open_home:?}",
-            right_open_m.header_rect
+            (right_open_home.width() - right_home_rect.width()).abs() <= 1.0,
+            "opening Right Profile overlay must not squeeze Home central area: before={right_home_rect:?}, after={right_open_home:?}"
         );
     }
 
@@ -6042,6 +6082,7 @@ mod tests {
             let mut m = HomeMetrics {
                 header_rect: Rect::NOTHING,
                 sidebar_rect: None,
+                drawer_rect: None,
                 content_rect: Rect::NOTHING,
                 folder_tile_rects: Vec::new(),
                 card_rects: Vec::new(),
@@ -6587,6 +6628,7 @@ mod tests {
             let mut m = HomeMetrics {
                 header_rect: Rect::NOTHING,
                 sidebar_rect: None,
+                drawer_rect: None,
                 content_rect: Rect::NOTHING,
                 folder_tile_rects: Vec::new(),
                 card_rects: Vec::new(),
@@ -6623,6 +6665,7 @@ mod tests {
         let mut m = HomeMetrics {
             header_rect: Rect::NOTHING,
             sidebar_rect: None,
+            drawer_rect: None,
             content_rect: Rect::NOTHING,
             folder_tile_rects: Vec::new(),
             card_rects: Vec::new(),
@@ -6779,6 +6822,7 @@ mod tests {
         let mut m = HomeMetrics {
             header_rect: Rect::NOTHING,
             sidebar_rect: None,
+            drawer_rect: None,
             content_rect: Rect::NOTHING,
             folder_tile_rects: Vec::new(),
             card_rects: Vec::new(),
@@ -6923,6 +6967,7 @@ mod tests {
         let mut m = HomeMetrics {
             header_rect: Rect::NOTHING,
             sidebar_rect: None,
+            drawer_rect: None,
             content_rect: Rect::NOTHING,
             folder_tile_rects: Vec::new(),
             card_rects: Vec::new(),

@@ -105,6 +105,17 @@ pub(crate) fn open_rename_folder(app: &mut PaperCraftApp, path: &str) {
     modal::open(app, ActiveModal::RenameFolder);
 }
 
+/// Opens the Rename Notebook dialog for notebook `idx`.
+pub(crate) fn open_rename_notebook(app: &mut PaperCraftApp, idx: usize) {
+    let Some(doc) = app.session.notebooks.get(idx) else {
+        return;
+    };
+    app.view.rename_notebook_index = Some(idx);
+    app.view.rename_notebook_draft = doc.title.clone();
+    app.view.rename_notebook_focus_pending = true;
+    modal::open(app, ActiveModal::RenameNotebook);
+}
+
 /// Opens the Folder Color dialog for `path`.
 pub(crate) fn open_folder_color(app: &mut PaperCraftApp, path: &str) {
     let existing_color = app.session.prefs.folder_color(path);
@@ -796,6 +807,141 @@ pub(crate) fn render_rename_folder_footer(
             }
             if secondary_action_button(ui, "Cancel", true, t).clicked() {
                 crate::motion::clear_reject_shake(ui.ctx(), rename_folder_cta_id());
+                close = true;
+            }
+        });
+    });
+    close
+}
+
+fn rename_notebook_cta_id() -> egui::Id {
+    egui::Id::unique("papercraft_rename_notebook_cta")
+}
+
+fn submit_rename_notebook(app: &mut PaperCraftApp) -> bool {
+    let Some(idx) = app.view.rename_notebook_index else {
+        return false;
+    };
+    let trimmed = app.view.rename_notebook_draft.trim();
+    if trimmed.is_empty() || idx >= app.session.notebooks.len() {
+        return false;
+    }
+    let clean = trimmed.to_string();
+    let prev_active = app.session.active_notebook;
+    if app
+        .session
+        .execute("notebook.select", &json!({ "index": idx }))
+        .is_err()
+    {
+        return false;
+    }
+    let renamed = app
+        .session
+        .execute("notebook.rename", &json!({ "title": clean }))
+        .is_ok();
+    if prev_active != idx && prev_active < app.session.notebooks.len() {
+        let _ = app
+            .session
+            .execute("notebook.select", &json!({ "index": prev_active }));
+    }
+    if renamed {
+        crate::sync_view_to_active_notebook(app);
+    }
+    renamed
+}
+
+/// Renders the Rename Notebook dialog body. Returns `true` when Enter submitted.
+pub(crate) fn render_rename_notebook_body(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let current_title = app
+        .view
+        .rename_notebook_index
+        .and_then(|idx| app.session.notebooks.get(idx))
+        .map(|doc| doc.title.clone())
+        .unwrap_or_default();
+    section_title(
+        ui,
+        "Notebook title",
+        &format!("Currently \"{current_title}\"."),
+        t,
+    );
+    let id = ui.make_persistent_id("papercraft_rename_notebook_input");
+    let resp = ui.add_sized(
+        [ui.available_width(), 32.0],
+        egui::TextEdit::singleline(&mut app.view.rename_notebook_draft)
+            .id(id)
+            .hint_text("Notebook title...")
+            .char_limit(80)
+            .margin(Margin::symmetric(8, 2))
+            .align(egui::Align2::LEFT_CENTER),
+    );
+    if app.view.rename_notebook_focus_pending {
+        resp.request_focus();
+        app.view.rename_notebook_focus_pending = false;
+    }
+    crate::record_text_edit_snapshot(
+        ui.ctx(),
+        &resp,
+        &app.view.rename_notebook_draft,
+        false,
+        false,
+    );
+    let trimmed = app.view.rename_notebook_draft.trim();
+    if trimmed.is_empty() {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Enter a title for this notebook.")
+                .size(11.5)
+                .color(t.danger_fg),
+        );
+    }
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if enter {
+        if !trimmed.is_empty() && submit_rename_notebook(app) {
+            crate::motion::clear_reject_shake(ui.ctx(), rename_notebook_cta_id());
+            return true;
+        }
+        crate::motion::trigger_reject_shake(ui.ctx(), rename_notebook_cta_id());
+    }
+    false
+}
+
+/// Renders the Rename Notebook dialog footer. Returns `true` when the modal should close.
+pub(crate) fn render_rename_notebook_footer(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> bool {
+    let valid = !app.view.rename_notebook_draft.trim().is_empty()
+        && app
+            .view
+            .rename_notebook_index
+            .is_some_and(|idx| idx < app.session.notebooks.len());
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if crate::modal::primary_action_button_rejectable(
+                ui,
+                "Rename",
+                valid,
+                true,
+                Some(rename_notebook_cta_id()),
+                t,
+            )
+            .clicked()
+            {
+                if submit_rename_notebook(app) {
+                    crate::motion::clear_reject_shake(ui.ctx(), rename_notebook_cta_id());
+                    close = true;
+                } else {
+                    crate::motion::trigger_reject_shake(ui.ctx(), rename_notebook_cta_id());
+                }
+            }
+            if secondary_action_button(ui, "Cancel", true, t).clicked() {
+                crate::motion::clear_reject_shake(ui.ctx(), rename_notebook_cta_id());
                 close = true;
             }
         });

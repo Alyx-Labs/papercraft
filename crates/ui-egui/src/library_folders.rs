@@ -1342,7 +1342,7 @@ pub(crate) fn show_sidebar_panel_in(
             .drag_to_open(false)
             .show_separator_line(false),
         SIDEBAR_WIDTH,
-        app.view.inspector_open,
+        false,
         workspace_outer_w,
         frame,
     )

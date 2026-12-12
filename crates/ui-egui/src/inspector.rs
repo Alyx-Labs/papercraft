@@ -2102,6 +2102,125 @@ fn show_inner_with_outer_w(
     rect
 }
 
+/// Renders the Home Profile & Settings drawer as a sliding overlay flush to `edge`
+/// over `avail_rect`, so opening or closing it never squeezes or reflows the library
+/// cards behind it (on both desktop and mobile viewports).
+pub(crate) fn show_home_overlay_on_edge(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    edge: crate::icons::SidebarEdge,
+    avail_rect: Rect,
+) -> Option<Rect> {
+    let t = Tokens::for_prefs(&app.session.prefs);
+    let open = app.view.inspector_open;
+    let reveal_id = ui.make_persistent_id("papercraft_inspector_reveal");
+    let reveal = crate::motion::panel_reveal_factor(ui.ctx(), reveal_id, open);
+    if !open && reveal <= 0.001 {
+        return None;
+    }
+    let content_opacity = crate::motion::panel_content_opacity(reveal);
+    let drawer_w = DEFAULT_INSPECTOR_WIDTH.min(avail_rect.width().max(1.0));
+    let drawer_x = match edge {
+        crate::icons::SidebarEdge::Right => avail_rect.right() - drawer_w * reveal,
+        crate::icons::SidebarEdge::Left => avail_rect.left() - drawer_w * (1.0 - reveal),
+    };
+    let drawer_rect = Rect::from_min_size(
+        pos2(drawer_x, avail_rect.top()),
+        Vec2::new(drawer_w, avail_rect.height().max(1.0)),
+    );
+
+    if open
+        && app.view.active_modal.is_none()
+        && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape))
+    {
+        app.view.inspector_open = false;
+    }
+
+    // Subtle backdrop scrim only on the uncovered portion of `avail_rect` so it never
+    // fights with the drawer area's z-order and cleanly closes the drawer on click.
+    let scrim_rect = match edge {
+        crate::icons::SidebarEdge::Right => Rect::from_min_max(
+            avail_rect.min,
+            pos2(
+                drawer_rect
+                    .left()
+                    .clamp(avail_rect.left(), avail_rect.right()),
+                avail_rect.bottom(),
+            ),
+        ),
+        crate::icons::SidebarEdge::Left => Rect::from_min_max(
+            pos2(
+                drawer_rect
+                    .right()
+                    .clamp(avail_rect.left(), avail_rect.right()),
+                avail_rect.top(),
+            ),
+            avail_rect.max,
+        ),
+    };
+    let scrim_alpha = ((if t.is_dark { 84.0 } else { 44.0 }) * reveal).round() as u8;
+    if scrim_rect.width() > 0.5 && scrim_rect.height() > 0.5 {
+        let scrim_id = ui.make_persistent_id("papercraft_home_drawer_scrim");
+        egui::Area::new(scrim_id)
+            .order(egui::Order::Middle)
+            .interactable(open && app.view.active_modal.is_none())
+            .fixed_pos(scrim_rect.min)
+            .show(ui.ctx(), |ui| {
+                ui.set_clip_rect(scrim_rect);
+                let (rect, resp) = ui.allocate_exact_size(scrim_rect.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(scrim_alpha));
+                let shadow_alpha = ((if t.is_dark { 64.0 } else { 32.0 }) * reveal).round() as u8;
+                if shadow_alpha > 0 {
+                    let edge_shadow = match edge {
+                        crate::icons::SidebarEdge::Right => Rect::from_min_max(
+                            pos2((rect.right() - 6.0).max(rect.left()), rect.top()),
+                            rect.max,
+                        ),
+                        crate::icons::SidebarEdge::Left => Rect::from_min_max(
+                            rect.min,
+                            pos2((rect.left() + 6.0).min(rect.right()), rect.bottom()),
+                        ),
+                    };
+                    ui.painter().rect_filled(
+                        edge_shadow,
+                        0.0,
+                        egui::Color32::from_black_alpha(shadow_alpha),
+                    );
+                }
+                if resp.clicked() {
+                    app.view.inspector_open = false;
+                }
+            });
+    }
+
+    let area_id = match edge {
+        crate::icons::SidebarEdge::Left => ui.make_persistent_id("papercraft_inspector_left"),
+        crate::icons::SidebarEdge::Right => ui.make_persistent_id("papercraft_inspector"),
+    };
+    let frame = Frame::new()
+        .fill(t.panel_bg)
+        .inner_margin(Margin::same(12))
+        .stroke(Stroke::new(1.0, t.border));
+    egui::Area::new(area_id)
+        .order(egui::Order::Middle)
+        .interactable(open)
+        .fixed_pos(drawer_rect.min)
+        .show(ui.ctx(), |ui| {
+            ui.set_clip_rect(avail_rect);
+            frame.show(ui, |ui| {
+                let inner_w = (drawer_w - 24.0).max(1.0);
+                let inner_h = (avail_rect.height() - 24.0).max(1.0);
+                ui.set_min_size(Vec2::new(inner_w, inner_h));
+                ui.set_max_size(Vec2::new(inner_w, inner_h));
+                ui.multiply_opacity(content_opacity);
+                show_contents(app, ui, &t);
+            });
+        });
+
+    Some(drawer_rect.intersect(avail_rect))
+}
+
 pub(crate) fn show_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     if app.view.screen == crate::AppScreen::Home {
         crate::profile_drawer::show_drawer_contents(app, ui, t);
