@@ -420,25 +420,21 @@ struct TabSlot {
 
 fn inactive_tab_fg(hover_t: f32, muted_at_rest: bool, t: &Tokens) -> Color32 {
     let rest = if muted_at_rest {
-        if t.is_dark {
-            t.tab_strip_fg_muted
+        if !t.is_dark && t.tab_strip_fg_muted == Color32::WHITE {
+            t.tab_strip_fg_muted.gamma_multiply(0.78)
         } else {
-            t.tab_strip_fg_muted.gamma_multiply(0.76)
+            t.tab_strip_fg_muted
         }
     } else {
         t.tab_strip_fg
     };
-    let hover_target = if t.is_dark {
-        let hover_bg = crate::motion::lerp_color(t.tab_strip_bg, t.header_bg, 0.55);
-        if crate::theme::wcag_contrast(t.header_fg, hover_bg)
-            > crate::theme::wcag_contrast(t.tab_strip_fg, hover_bg)
-        {
-            t.header_fg
-        } else {
-            t.tab_strip_fg
-        }
+    let hover_bg = crate::motion::lerp_color(t.tab_strip_bg, t.header_bg, 0.55);
+    let hover_target = if crate::theme::wcag_contrast(t.header_fg, hover_bg)
+        > crate::theme::wcag_contrast(t.tab_strip_fg, hover_bg)
+    {
+        t.header_fg
     } else {
-        Color32::WHITE
+        t.tab_strip_fg
     };
     crate::motion::lerp_color(rest, hover_target, hover_t)
 }

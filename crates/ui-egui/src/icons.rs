@@ -847,7 +847,7 @@ fn draw_styled_icon_button_with_opts(
         let base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
         let base_foreground = if !enabled {
             base_color
-        } else if style.on_header && !t.is_dark {
+        } else if style.on_header && !t.is_dark && text_rest == Color32::WHITE {
             let quiet = text_rest.gamma_multiply(0.92);
             let hovered_fg = crate::motion::lerp_color(quiet, text_rest, hover_t);
             crate::motion::lerp_color(hovered_fg, active_fg, select_t)

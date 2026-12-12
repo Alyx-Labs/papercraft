@@ -392,14 +392,16 @@ pub(crate) fn draw_header_sync_button(
         let hover_t =
             crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), response.hovered());
         let (fill, icon_fg) = if !summary.signed_in {
-            let rest_alpha = if t.is_dark { 0.55 } else { 0.85 };
+            let rest_fg = if t.is_dark {
+                t.header_fg_muted.gamma_multiply(0.55)
+            } else if t.header_fg_muted == Color32::WHITE {
+                t.header_fg_muted.gamma_multiply(0.85)
+            } else {
+                t.header_fg_muted
+            };
             (
                 crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t),
-                crate::motion::lerp_color(
-                    t.header_fg_muted.gamma_multiply(rest_alpha),
-                    t.header_fg,
-                    hover_t,
-                ),
+                crate::motion::lerp_color(rest_fg, t.header_fg, hover_t),
             )
         } else {
             let effective_state = if in_flight {
@@ -416,11 +418,7 @@ pub(crate) fn draw_header_sync_button(
                     status_color.gamma_multiply(0.24),
                     hover_t,
                 ),
-                if t.is_dark {
-                    status_color
-                } else {
-                    Color32::WHITE
-                },
+                if t.is_dark { status_color } else { t.header_fg },
             )
         };
         let p = ui.painter();

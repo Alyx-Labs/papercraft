@@ -918,14 +918,14 @@ fn draw_appearance_controls(
                                         }),
                                 );
                             });
-                    });
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new("Theme color").size(12.0).color(t.text),
-                            )
-                            .truncate(),
-                        );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Theme color").size(12.0).color(t.text),
+                                )
+                                .truncate(),
+                            );
+                        });
                     });
                 });
 
@@ -984,7 +984,7 @@ fn draw_appearance_controls(
                 let mut picker_changed = false;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let sv_w = (ui.available_width() - 24.0).max(88.0);
+                    let sv_w = (ui.available_width() - 28.0).max(88.0);
                     picker_changed |=
                         paint_sv_square_picker(ui, Vec2::new(sv_w, 78.0), &mut draft.hsv, t);
                     picker_changed |=
@@ -1062,7 +1062,7 @@ fn draw_appearance_controls(
                         draft.hex_draft =
                             Color::from_hsv(draft.hsv[0], draft.hsv[1], draft.hsv[2], 1.0).to_hex();
                     }
-                    if ui.available_width() >= 64.0 {
+                    if ui.available_width() >= 72.0 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             crate::theme::studio_row_label(
                                 ui,
@@ -2330,6 +2330,7 @@ fn show_inner_with_outer_w(
         frame,
     )
     .show_collapsible(ui, &mut panel_open, |ui| {
+        ui.set_max_width(ui.available_width());
         ui.multiply_opacity(content_opacity);
         show_contents(app, ui, &t);
     })
@@ -2482,8 +2483,11 @@ pub(crate) fn show_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
 
     egui::ScrollArea::vertical()
         .id_salt("papercraft_inspector_settings_scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.scope(|ui| {
+                ui.set_max_width(ui.available_width());
                 ui.multiply_opacity(tab_opacity);
                 match app.view.settings_tab {
                     SettingsTab::Pen => {
@@ -4018,5 +4022,72 @@ mod tests {
             (0.0..=40.0).contains(&gap_reset_to_auto),
             "Auto-adapt switch must sit closely below Reset button (gap={gap_reset_to_auto:.1}, reset={reset_r:?}, auto={auto_r:?})"
         );
+    }
+
+    #[test]
+    fn infinite_color_picker_in_settings_sidebar_never_clips_left_edge() {
+        let ctx = egui::Context::default();
+        for (theme, hex) in [("Light", "#807822"), ("Dark", "#FFF257")] {
+            let mut app = PaperCraftApp::default();
+            app.view.screen = crate::AppScreen::Editor;
+            app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+            app.view.inspector_open = true;
+            app.view.settings_tab = SettingsTab::Appearance;
+            let picked = Color::from_hex(hex).expect("valid swatch hex");
+            app.session
+                .execute(
+                    "theme.set",
+                    &json!({
+                        "theme": theme,
+                        "infinite_enabled": true,
+                        "infinite_color": picked,
+                        "infinite_tint_intensity": 100.0,
+                    }),
+                )
+                .expect("apply infinite color");
+
+            let mut time_s = 1.0_f64;
+            let wide_input = || egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1440.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let _ =
+                auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, wide_input(), &mut time_s);
+            let shapes =
+                auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, wide_input(), &mut time_s);
+
+            let panel_left_min = 1440.0 - DEFAULT_INSPECTOR_WIDTH;
+            let settings_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Settings")
+                .expect("Settings title");
+            let subtitle_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
+                &shapes,
+                "Hardware stylus shortcuts, studio appearance, and system info.",
+            )
+            .expect("Settings subtitle");
+            let theme_color_r =
+                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Theme color")
+                    .expect("Theme color label must not truncate to ellipsis");
+            let hex_pill_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, hex)
+                .expect("Infinite hex readout pill");
+
+            for (label, rect) in [
+                ("Settings", settings_r),
+                ("subtitle", subtitle_r),
+                ("Theme color", theme_color_r),
+                ("hex pill", hex_pill_r),
+            ] {
+                assert!(
+                    rect.left() >= panel_left_min + 8.0 && rect.right() <= 1440.0 - 4.0,
+                    "{theme} {hex}: {label} rect {rect:?} overflowed right panel bounds [{panel_left_min}..1440]"
+                );
+            }
+            assert!(
+                theme_color_r.right() < hex_pill_r.left(),
+                "{theme} {hex}: Theme color label {theme_color_r:?} should sit to the left of hex pill {hex_pill_r:?}"
+            );
+        }
     }
 }

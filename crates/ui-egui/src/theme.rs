@@ -271,9 +271,12 @@ impl Tokens {
             } else {
                 with_oklch_l(picked_c32, (picked_ok_l - 0.06).max(0.55))
             };
-            let tab_strip_bg = lerp_c32(neutral_tab_strip, tab_tier_target, t_int);
+            let raw_tab_strip_bg = lerp_c32(neutral_tab_strip, tab_tier_target, t_int);
 
-            let header_fg_is_light = wcag_contrast(Color32::WHITE, header_bg) >= 4.2;
+            // Both white and dark ink exceed 4.58:1 contrast at the WCAG midpoint (L = 0.179).
+            // Require >= 4.6:1 for white header text and keep the companion tab strip in the exact
+            // same polarity so Home, tabs, '+', and toolbar icons always flip together.
+            let header_fg_is_light = wcag_contrast(Color32::WHITE, header_bg) >= 4.6;
             let (
                 header_track_bg,
                 header_control_hover,
@@ -284,8 +287,18 @@ impl Tokens {
                 header_active_fg,
                 brand_craft,
             ) = if header_fg_is_light {
-                let track = lerp_c32(header_bg, Color32::WHITE, 0.08);
-                let hover = lerp_c32(header_bg, Color32::WHITE, 0.16);
+                let track = ensure_contrast_against(
+                    lerp_c32(header_bg, Color32::WHITE, 0.08),
+                    &[Color32::WHITE],
+                    4.55,
+                    Some(false),
+                );
+                let hover = ensure_contrast_against(
+                    lerp_c32(header_bg, Color32::WHITE, 0.16),
+                    &[Color32::WHITE],
+                    4.5,
+                    Some(false),
+                );
                 let active = lerp_c32(header_bg, Color32::from_rgb(0x0C, 0x10, 0x16), 0.22);
                 let h_border = lerp_c32(header_bg, Color32::WHITE, 0.18);
                 let h_bgs = [header_bg, track, hover];
@@ -302,19 +315,34 @@ impl Tokens {
                 (track, hover, active, h_border, fg, fg_muted, active_fg, craft)
             } else {
                 let dark_ink = ensure_contrast_against(
-                    with_oklch_l(picked_c32, 0.22),
+                    with_oklch_l(picked_c32, 0.16),
                     &[header_bg],
                     6.5,
                     Some(false),
                 );
-                let track = lerp_c32(header_bg, dark_ink, 0.06);
-                let hover = lerp_c32(header_bg, dark_ink, 0.12);
-                let active = lerp_c32(header_bg, dark_ink, 0.18);
+                let track = ensure_contrast_against(
+                    lerp_c32(header_bg, dark_ink, 0.06),
+                    &[dark_ink],
+                    4.6,
+                    Some(true),
+                );
+                let hover = ensure_contrast_against(
+                    lerp_c32(header_bg, dark_ink, 0.12),
+                    &[dark_ink],
+                    4.5,
+                    Some(true),
+                );
+                let active = ensure_contrast_against(
+                    lerp_c32(header_bg, dark_ink, 0.18),
+                    &[dark_ink],
+                    4.5,
+                    Some(true),
+                );
                 let h_border = lerp_c32(header_bg, dark_ink, 0.16);
                 let h_bgs = [header_bg, track, hover];
                 let fg = ensure_contrast_against(dark_ink, &h_bgs, 6.0, Some(false));
                 let fg_muted = ensure_contrast_against(
-                    lerp_c32(dark_ink, header_bg, 0.28),
+                    lerp_c32(dark_ink, header_bg, 0.24),
                     &h_bgs,
                     4.5,
                     Some(false),
@@ -325,8 +353,23 @@ impl Tokens {
                 (track, hover, active, h_border, fg, fg_muted, active_fg, craft)
             };
 
-            let tab_fg_is_light = wcag_contrast(Color32::WHITE, tab_strip_bg) >= 4.2;
-            let (tab_strip_fg, tab_strip_fg_muted) = if tab_fg_is_light {
+            let tab_strip_bg = if header_fg_is_light {
+                if wcag_contrast(Color32::WHITE, raw_tab_strip_bg) >= 4.55 {
+                    raw_tab_strip_bg
+                } else {
+                    let hdr_ok_l = oklch_lightness(to_doc_color(header_bg));
+                    ensure_contrast_against(
+                        with_oklch_l(header_bg, (hdr_ok_l - 0.06).max(0.14)),
+                        &[Color32::WHITE],
+                        4.6,
+                        Some(false),
+                    )
+                }
+            } else {
+                ensure_contrast_against(raw_tab_strip_bg, &[header_fg], 5.0, Some(true))
+            };
+
+            let (tab_strip_fg, tab_strip_fg_muted) = if header_fg_is_light {
                 let fg =
                     ensure_contrast_against(Color32::WHITE, &[tab_strip_bg], 6.0, Some(true));
                 let muted = ensure_contrast_against(
@@ -338,13 +381,13 @@ impl Tokens {
                 (fg, muted)
             } else {
                 let dark_tab = ensure_contrast_against(
-                    with_oklch_l(picked_c32, 0.22),
+                    with_oklch_l(picked_c32, 0.16),
                     &[tab_strip_bg],
                     7.0,
                     Some(false),
                 );
                 let muted = ensure_contrast_against(
-                    lerp_c32(dark_tab, tab_strip_bg, 0.28),
+                    lerp_c32(dark_tab, tab_strip_bg, 0.24),
                     &[tab_strip_bg],
                     4.5,
                     Some(false),
@@ -1548,6 +1591,60 @@ mod tests {
                     assert!(
                         contrast_ratio(t.on_accent, t.accent) >= 4.45,
                         "{theme:?} {hex} tint={tint_intensity}: low on_accent contrast"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chrome_foregrounds_unify_polarity_across_mid_luminance_and_bright_infinite_colors() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        for hex in [
+            "#807822", "#FFF257", "#78701E", "#6B7280", "#10B981", "#245F7C", "#E11D48",
+            "#FFFFFF", "#000000",
+        ] {
+            let picked = Color::from_hex(hex).expect("valid swatch hex");
+            for theme in [UiTheme::Light, UiTheme::Dark] {
+                for tint_intensity in [25.0_f32, 50.0, 75.0, 100.0] {
+                    let cfg = InfiniteThemeConfig {
+                        enabled: true,
+                        custom_color: Some(picked),
+                        tint_intensity,
+                        ..InfiniteThemeConfig::default()
+                    };
+                    let t = Tokens::for_theme_with_infinite(theme, cfg);
+                    let header_is_light =
+                        relative_luminance(t.header_fg) > relative_luminance(t.header_bg);
+                    let tab_is_light =
+                        relative_luminance(t.tab_strip_fg) > relative_luminance(t.tab_strip_bg);
+                    assert_eq!(
+                        header_is_light, tab_is_light,
+                        "{theme:?} {hex} tint={tint_intensity}: header_fg and tab_strip_fg polarity diverged"
+                    );
+                    assert_eq!(
+                        relative_luminance(t.tab_strip_fg_muted)
+                            > relative_luminance(t.tab_strip_bg),
+                        tab_is_light,
+                        "{theme:?} {hex} tint={tint_intensity}: tab_strip_fg_muted polarity diverged"
+                    );
+                    assert!(
+                        contrast_ratio(t.tab_strip_fg, t.tab_strip_bg) >= 4.45,
+                        "{theme:?} {hex} tint={tint_intensity}: low tab_strip_fg contrast"
+                    );
+                    assert!(
+                        contrast_ratio(t.tab_strip_fg_muted, t.tab_strip_bg) >= 4.45,
+                        "{theme:?} {hex} tint={tint_intensity}: low tab_strip_fg_muted contrast"
+                    );
+                    assert!(
+                        contrast_ratio(t.header_active_fg, t.header_active_bg) >= 4.45,
+                        "{theme:?} {hex} tint={tint_intensity}: low header_active_fg contrast"
+                    );
+                    assert!(
+                        contrast_ratio(t.brand_craft, t.header_bg) >= 4.45,
+                        "{theme:?} {hex} tint={tint_intensity}: low brand_craft contrast"
                     );
                 }
             }

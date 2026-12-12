@@ -2954,10 +2954,15 @@ fn draw_folder_list_row(
         pos2(rect.right() - 12.0 - 13.0, rect.center().y),
         Vec2::splat(26.0),
     );
+    let more_hit = if touch_ergonomics {
+        more_rect.expand(6.0).intersect(rect)
+    } else {
+        more_rect
+    };
     let more_id = id.with("more");
     let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
     let more = ui
-        .interact(more_rect, more_id, Sense::click())
+        .interact(more_hit, more_id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Folder actions");
     let hovered = resp.contains_pointer() || more.hovered() || menu_open;

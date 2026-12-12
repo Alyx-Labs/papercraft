@@ -125,7 +125,7 @@ pub(crate) fn paint_checkerboard_circle(
         return;
     }
     let (light_c, dark_c) = checkerboard_colors(t);
-    p.circle_filled(center, radius, light_c);
+    crate::toolbar::paint_aa_disc(p, center, radius, light_c);
 
     let mut mesh = Mesh::default();
     let center_idx = mesh.vertices.len() as u32;
@@ -134,7 +134,7 @@ pub(crate) fn paint_checkerboard_circle(
         uv: WHITE_UV,
         color: dark_c,
     });
-    const STEPS: usize = 6;
+    const STEPS: usize = 16;
     for base_angle in [0.0_f32, std::f32::consts::PI] {
         let start_idx = mesh.vertices.len() as u32;
         for step in 0..=STEPS {
@@ -1056,8 +1056,8 @@ fn draw_palette_row(
             if clean.a < 0.99 {
                 paint_checkerboard_circle(p, c_pos, 3.2, t);
             }
-            p.circle_filled(c_pos, 3.2, to_color32(clean));
-            p.circle_stroke(c_pos, 3.2, Stroke::new(0.6, rim));
+            crate::toolbar::paint_aa_disc(p, c_pos, 3.2, to_color32(clean));
+            crate::toolbar::paint_aa_ring(p, c_pos, 3.2, 0.75, rim);
             dot_x -= 8.0;
         }
 
@@ -1575,8 +1575,8 @@ pub(crate) fn paint_sv_square_picker(
         } else {
             Color32::from_rgb(0x14, 0x19, 0x23)
         };
-        p.circle_filled(handle_pos, 5.5, to_color32(current));
-        p.circle_stroke(handle_pos, 6.0, Stroke::new(1.8, ring_color));
+        crate::toolbar::paint_aa_disc(p, handle_pos, 5.5, to_color32(current));
+        crate::toolbar::paint_aa_ring(p, handle_pos, 6.0, 1.8, ring_color);
     }
 
     if (resp.clicked() || resp.dragged())
@@ -1913,25 +1913,27 @@ fn paint_editor_swatch(
         let hov_t =
             crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
         if selected {
-            p.circle_stroke(center, 9.5, Stroke::new(1.8, t.accent));
+            crate::toolbar::paint_aa_ring(p, center, 9.5, 1.75, t.accent);
         } else if hov_t > 0.01 {
-            p.circle_stroke(
+            crate::toolbar::paint_aa_ring(
+                p,
                 center,
                 8.8,
-                Stroke::new(1.1, t.text_muted.gamma_multiply(0.5 * hov_t)),
+                1.2,
+                t.text_muted.gamma_multiply(0.5 * hov_t),
             );
         }
         let clean = color.sanitized();
         if clean.a < 0.99 {
             paint_checkerboard_circle(p, center, 7.2, t);
         }
-        p.circle_filled(center, 7.2, to_color32(clean));
+        crate::toolbar::paint_aa_disc(p, center, 7.2, to_color32(clean));
         let rim = if t.is_dark {
             Color32::from_white_alpha(48)
         } else {
             Color32::from_black_alpha(36)
         };
-        p.circle_stroke(center, 7.2, Stroke::new(0.9, rim));
+        crate::toolbar::paint_aa_ring(p, center, 7.2, 1.0, rim);
     }
     resp
 }
@@ -1949,8 +1951,8 @@ fn paint_add_swatch_cell(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
         let base_icon = crate::motion::lerp_color(t.text_muted, t.text, hov_t);
         let (fill, stroke_c, icon_c) =
             crate::motion::lerp_reject_colors(base_fill, base_stroke, base_icon, t, reject_t);
-        p.circle_filled(center, 8.5, fill);
-        p.circle_stroke(center, 8.5, Stroke::new(1.0, stroke_c));
+        crate::toolbar::paint_aa_disc(p, center, 8.5, fill);
+        crate::toolbar::paint_aa_ring(p, center, 8.5, 1.05, stroke_c);
         paint_icon(
             p,
             Rect::from_center_size(center, Vec2::splat(11.0)),

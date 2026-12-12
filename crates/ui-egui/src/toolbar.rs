@@ -1,6 +1,7 @@
 //! Compact 3-zone header with a floating context tray for tool and selection settings.
 
-use egui::{Color32, CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2};
+use egui::epaint::{Vertex, WHITE_UV};
+use egui::{Color32, CornerRadius, FontId, Mesh, Pos2, Sense, Stroke, StrokeKind, Vec2};
 use papercraft_color::Color;
 use papercraft_doc::{
     CustomPenPreset, EraserMode, HighlighterMode, ListItemKind, MAX_CUSTOM_PRESETS,
@@ -739,6 +740,204 @@ fn push_path_size_controls<'a>(
     });
 }
 
+#[inline]
+fn aa_feather_for_painter(p: &egui::Painter) -> f32 {
+    let ppp = p.pixels_per_point();
+    let safe_ppp = if ppp.is_finite() && ppp > 0.1 {
+        ppp
+    } else {
+        1.0
+    };
+    (1.0 / safe_ppp).clamp(0.35, 1.0)
+}
+
+/// Paints a smooth 64-segment anti-aliased filled disc with 1px physical feathering.
+pub(crate) fn paint_aa_disc(p: &egui::Painter, center: Pos2, radius: f32, fill: Color32) {
+    if !center.x.is_finite()
+        || !center.y.is_finite()
+        || !radius.is_finite()
+        || radius <= 0.0
+        || fill == Color32::TRANSPARENT
+    {
+        return;
+    }
+    const SEGMENTS: usize = 64;
+    let aa = aa_feather_for_painter(p);
+    let r_in = (radius - 0.5 * aa).max(0.0);
+    let r_out = radius + 0.5 * aa;
+
+    let mut mesh = Mesh::default();
+    mesh.vertices.reserve(1 + SEGMENTS * 2);
+    mesh.indices.reserve(SEGMENTS * 9);
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: WHITE_UV,
+        color: fill,
+    });
+    for i in 0..SEGMENTS {
+        let angle = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+        let dir = Vec2::new(angle.cos(), angle.sin());
+        mesh.vertices.push(Vertex {
+            pos: center + dir * r_in,
+            uv: WHITE_UV,
+            color: fill,
+        });
+        mesh.vertices.push(Vertex {
+            pos: center + dir * r_out,
+            uv: WHITE_UV,
+            color: Color32::TRANSPARENT,
+        });
+    }
+    for i in 0..SEGMENTS {
+        let next = (i + 1) % SEGMENTS;
+        let in_a = 1 + (i as u32) * 2;
+        let out_a = in_a + 1;
+        let in_b = 1 + (next as u32) * 2;
+        let out_b = in_b + 1;
+        mesh.add_triangle(0, in_a, in_b);
+        mesh.add_triangle(in_a, out_a, out_b);
+        mesh.add_triangle(in_a, out_b, in_b);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_aa_ring_with(
+    p: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    width: f32,
+    segments: usize,
+    color_at: impl Fn(f32) -> Color32,
+) {
+    if !center.x.is_finite()
+        || !center.y.is_finite()
+        || !radius.is_finite()
+        || radius <= 0.0
+        || !width.is_finite()
+        || width <= 0.0
+        || segments < 8
+    {
+        return;
+    }
+    let aa = aa_feather_for_painter(p);
+    let half = width * 0.5;
+    let core_half = (half - 0.35 * aa).max(0.0);
+    let mut mesh = Mesh::default();
+
+    if core_half > 0.04 {
+        let r0 = (radius - half - 0.5 * aa).max(0.0);
+        let r1 = (radius - core_half).max(r0);
+        let r2 = radius + core_half;
+        let r3 = radius + half + 0.5 * aa;
+        mesh.vertices.reserve(segments * 4);
+        mesh.indices.reserve(segments * 18);
+        for i in 0..segments {
+            let frac = i as f32 / segments as f32;
+            let angle = frac * std::f32::consts::TAU;
+            let dir = Vec2::new(angle.cos(), angle.sin());
+            let col = color_at(frac);
+            mesh.vertices.push(Vertex {
+                pos: center + dir * r0,
+                uv: WHITE_UV,
+                color: Color32::TRANSPARENT,
+            });
+            mesh.vertices.push(Vertex {
+                pos: center + dir * r1,
+                uv: WHITE_UV,
+                color: col,
+            });
+            mesh.vertices.push(Vertex {
+                pos: center + dir * r2,
+                uv: WHITE_UV,
+                color: col,
+            });
+            mesh.vertices.push(Vertex {
+                pos: center + dir * r3,
+                uv: WHITE_UV,
+                color: Color32::TRANSPARENT,
+            });
+        }
+        for i in 0..segments {
+            let next = (i + 1) % segments;
+            let a = (i as u32) * 4;
+            let b = (next as u32) * 4;
+            for band in 0..3 {
+                let a0 = a + band;
+                let a1 = a0 + 1;
+                let b0 = b + band;
+                let b1 = b0 + 1;
+                mesh.add_triangle(a0, a1, b1);
+                mesh.add_triangle(a0, b1, b0);
+            }
+        }
+    } else {
+        let alpha_scale = (width / (0.7 * aa)).clamp(0.0, 1.0);
+        if alpha_scale <= 0.01 {
+            return;
+        }
+        let r0 = (radius - 0.7 * aa).max(0.0);
+        let r1 = radius;
+        let r2 = radius + 0.7 * aa;
+        mesh.vertices.reserve(segments * 3);
+        mesh.indices.reserve(segments * 12);
+        for i in 0..segments {
+            let frac = i as f32 / segments as f32;
+            let angle = frac * std::f32::consts::TAU;
+            let dir = Vec2::new(angle.cos(), angle.sin());
+            let col = color_at(frac).gamma_multiply(alpha_scale);
+            mesh.vertices.push(Vertex {
+                pos: center + dir * r0,
+                uv: WHITE_UV,
+                color: Color32::TRANSPARENT,
+            });
+            mesh.vertices.push(Vertex {
+                pos: center + dir * r1,
+                uv: WHITE_UV,
+                color: col,
+            });
+            mesh.vertices.push(Vertex {
+                pos: center + dir * r2,
+                uv: WHITE_UV,
+                color: Color32::TRANSPARENT,
+            });
+        }
+        for i in 0..segments {
+            let next = (i + 1) % segments;
+            let a = (i as u32) * 3;
+            let b = (next as u32) * 3;
+            for band in 0..2 {
+                let a0 = a + band;
+                let a1 = a0 + 1;
+                let b0 = b + band;
+                let b1 = b0 + 1;
+                mesh.add_triangle(a0, a1, b1);
+                mesh.add_triangle(a0, b1, b0);
+            }
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// Paints a smooth 64-segment anti-aliased ring with 1px physical feathering.
+pub(crate) fn paint_aa_ring(
+    p: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    width: f32,
+    color: Color32,
+) {
+    if color == Color32::TRANSPARENT {
+        return;
+    }
+    paint_aa_ring_with(p, center, radius, width, 64, |_| color);
+}
+
+fn paint_aa_rainbow_ring(p: &egui::Painter, center: Pos2, radius: f32, width: f32) {
+    paint_aa_ring_with(p, center, radius, width, 72, |frac| {
+        to_color32(Color::from_hsv(frac, 0.90, 0.95, 1.0))
+    });
+}
+
 pub(crate) fn color_dot_sized(
     ui: &mut egui::Ui,
     size: Vec2,
@@ -761,21 +960,8 @@ pub(crate) fn color_dot_sized(
     let hover_t =
         crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
     let select_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), selected);
-    let dot_r = 6.5 * scale;
-    let rest_r = crate::motion::lerp_f32(dot_r, 7.9 * scale, hover_t);
-    let ring_r = crate::motion::lerp_f32(rest_r, 8.3 * scale, select_t);
-    let rest_c = if t.is_dark {
-        crate::motion::lerp_color(
-            Color32::from_rgba_unmultiplied(255, 255, 255, 52),
-            t.text,
-            hover_t,
-        )
-    } else {
-        crate::motion::lerp_color(t.border, t.text_muted, hover_t)
-    };
-    let ring_c = crate::motion::lerp_color(rest_c, t.accent, select_t);
-    let rest_w = crate::motion::lerp_f32(0.9 * scale, 1.4 * scale, hover_t);
-    let ring_w = crate::motion::lerp_f32(rest_w, 1.8 * scale, select_t);
+    let dot_r = 6.7 * scale;
+    let active_t = hover_t.max(select_t);
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -784,8 +970,30 @@ pub(crate) fn color_dot_sized(
         if clean.a < 0.99 {
             paint_checkerboard_circle(p, center, dot_r, t);
         }
-        p.circle_filled(center, dot_r, to_color32(clean));
-        p.circle_stroke(center, ring_r, Stroke::new(ring_w, ring_c));
+        paint_aa_disc(p, center, dot_r, to_color32(clean));
+
+        let rim_alpha = (1.0 - active_t).clamp(0.0, 1.0);
+        if rim_alpha > 0.01 {
+            let rim = if t.is_dark {
+                Color32::from_white_alpha(40)
+            } else {
+                Color32::from_black_alpha(32)
+            };
+            paint_aa_ring(p, center, dot_r, 1.0 * scale, rim.gamma_multiply(rim_alpha));
+        }
+
+        if active_t > 0.01 {
+            let hover_c = if t.is_dark { t.text } else { t.text_muted };
+            let outer_c =
+                crate::motion::lerp_color(hover_c, t.accent, select_t).gamma_multiply(active_t);
+            let outer_r = crate::motion::lerp_f32(
+                crate::motion::lerp_f32(dot_r + 0.5 * scale, 8.6 * scale, hover_t),
+                9.0 * scale,
+                select_t,
+            );
+            let outer_w = crate::motion::lerp_f32(1.3 * scale, 1.75 * scale, select_t);
+            paint_aa_ring(p, center, outer_r, outer_w, outer_c);
+        }
     }
     resp.on_hover_text(tooltip)
 }
@@ -812,39 +1020,31 @@ pub(crate) fn wildcard_dot_sized(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let center = rect.center();
-        let ring_r = crate::motion::lerp_f32(7.6 * scale, 8.0 * scale, hover_t.max(select_t));
-        let ring_w = crate::motion::lerp_f32(1.4 * scale, 1.7 * scale, hover_t.max(select_t));
+        let ring_r = crate::motion::lerp_f32(7.7 * scale, 8.1 * scale, hover_t.max(select_t));
+        let ring_w = crate::motion::lerp_f32(1.7 * scale, 1.9 * scale, hover_t.max(select_t));
+        paint_aa_rainbow_ring(p, center, ring_r, ring_w);
 
-        const SEGMENTS: usize = 18;
-        for i in 0..SEGMENTS {
-            let a0 = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-            let a1 = ((i + 1) as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-            let hue = (i as f32 + 0.5) / SEGMENTS as f32;
-            let seg_col = to_color32(Color::from_hsv(hue, 0.90, 0.95, 1.0));
-            let p0 = center + Vec2::new(a0.cos(), a0.sin()) * ring_r;
-            let p1 = center + Vec2::new(a1.cos(), a1.sin()) * ring_r;
-            p.line_segment([p0, p1], Stroke::new(ring_w, seg_col));
-        }
-
-        let fill_r = 5.8 * scale;
+        let fill_r = 5.4 * scale;
         let clean = c.sanitized();
         if clean.a < 0.99 {
             paint_checkerboard_circle(p, center, fill_r, t);
         }
-        p.circle_filled(center, fill_r, to_color32(clean));
+        paint_aa_disc(p, center, fill_r, to_color32(clean));
         let inner_rim = if t.is_dark {
             Color32::from_white_alpha(44)
         } else {
             Color32::from_black_alpha(36)
         };
-        p.circle_stroke(center, fill_r, Stroke::new(0.6 * scale, inner_rim));
+        paint_aa_ring(p, center, fill_r, 0.85 * scale, inner_rim);
 
         if select_t > 0.01 {
-            let sel_r = crate::motion::lerp_f32(9.2 * scale, 10.0 * scale, select_t);
-            p.circle_stroke(
+            let sel_r = crate::motion::lerp_f32(9.4 * scale, 10.1 * scale, select_t);
+            paint_aa_ring(
+                p,
                 center,
                 sel_r,
-                Stroke::new(1.6 * scale, t.accent.gamma_multiply(select_t)),
+                1.65 * scale,
+                t.accent.gamma_multiply(select_t),
             );
         }
     }
@@ -921,8 +1121,8 @@ fn no_color_dot_sized(
             t.border
         };
         let rim_c = crate::motion::lerp_color(rim_rest, t.text_muted, hover_t);
-        p.circle_filled(center, disc_r, neutral_fill);
-        p.circle_stroke(center, disc_r, Stroke::new(1.1 * scale, rim_c));
+        paint_aa_disc(p, center, disc_r, neutral_fill);
+        paint_aa_ring(p, center, disc_r, 1.15 * scale, rim_c);
 
         let slash_c = if t.is_dark {
             Color32::from_rgb(0xEF, 0x44, 0x44)
@@ -937,10 +1137,12 @@ fn no_color_dot_sized(
 
         if select_t > 0.01 {
             let sel_r = crate::motion::lerp_f32(9.2 * scale, 10.0 * scale, select_t);
-            p.circle_stroke(
+            paint_aa_ring(
+                p,
                 center,
                 sel_r,
-                Stroke::new(1.6 * scale, t.accent.gamma_multiply(select_t)),
+                1.65 * scale,
+                t.accent.gamma_multiply(select_t),
             );
         }
     }
@@ -2761,13 +2963,13 @@ fn draw_channel_indicator_dot(
             if resolved.a < 0.99 {
                 paint_checkerboard_circle(painter, center, r, t);
             }
-            painter.circle_filled(center, r, to_color32(resolved));
+            paint_aa_disc(painter, center, r, to_color32(resolved));
             let rim = if t.is_dark {
                 Color32::from_white_alpha(44)
             } else {
                 Color32::from_black_alpha(36)
             };
-            painter.circle_stroke(center, r, Stroke::new(0.7, rim));
+            paint_aa_ring(painter, center, r, 0.85, rim);
         }
         ChannelPreview::None => {
             let neutral_fill = if t.is_dark {
@@ -2785,8 +2987,8 @@ fn draw_channel_indicator_dot(
             } else {
                 Color32::from_rgb(0xDC, 0x26, 0x26)
             };
-            painter.circle_filled(center, r, neutral_fill);
-            painter.circle_stroke(center, r, Stroke::new(0.8, rim));
+            paint_aa_disc(painter, center, r, neutral_fill);
+            paint_aa_ring(painter, center, r, 0.9, rim);
             let d = (r - 0.8) * std::f32::consts::FRAC_1_SQRT_2;
             painter.line_segment(
                 [center + Vec2::new(-d, d), center + Vec2::new(d, -d)],
@@ -2794,7 +2996,7 @@ fn draw_channel_indicator_dot(
             );
         }
         ChannelPreview::Mixed => {
-            painter.circle_stroke(center, r - 0.4, Stroke::new(1.2, t.text_muted));
+            paint_aa_ring(painter, center, r - 0.4, 1.2, t.text_muted);
         }
     }
 }
