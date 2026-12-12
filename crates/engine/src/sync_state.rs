@@ -7275,6 +7275,7 @@ mod tests {
                 enabled: true,
                 hue_degrees: 140.0,
                 saturation_percent: 165.0,
+                ..Default::default()
             },
             auto_contrast_with_theme: true,
             ui_scale: 1.25,

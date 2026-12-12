@@ -24,7 +24,7 @@ const CTA_HOVER: Color32 = Color32::from_rgb(0x6D, 0x47, 0xD4);
 const FEATURES: [FeatureItem; 4] = [
     FeatureItem {
         icon: Icon::Palette,
-        label: "Rotate hue 0°–360° &\nscale saturation 0%–250%",
+        label: "Pick any exact color\nvia swatches, picker, or hex",
     },
     FeatureItem {
         icon: Icon::Sun,
@@ -32,7 +32,7 @@ const FEATURES: [FeatureItem; 4] = [
     },
     FeatureItem {
         icon: Icon::Eye,
-        label: "Protects body text contrast\nat every tint",
+        label: "Protects text contrast\nat every color & tint",
     },
     FeatureItem {
         icon: Icon::Notebook,
@@ -44,7 +44,7 @@ const fn build_spec(cta_label: &'static str) -> IllustratedModalSpec {
     IllustratedModalSpec {
         modal: ActiveModal::InfiniteTheme,
         title: "Color your studio with Infinite",
-        body_heading: "How the hue & saturation matrix adapts your UI:",
+        body_heading: "How custom color theming adapts your UI:",
         cta_label,
         illustration_cache_key: "papercraft-infinite-theme-illustration",
         illustration_png: INFINITE_THEME_PNG,
@@ -123,7 +123,7 @@ pub(crate) fn show(
     interactive: bool,
 ) -> ModalMetrics {
     let cta_label = if app.session.prefs.infinite_theme.enabled {
-        "Customize Hue & Saturation"
+        "Customize Studio Color"
     } else {
         "Enable Infinite Theme"
     };
@@ -287,10 +287,10 @@ mod tests {
 
         assert_eq!(bottom_fill, Some(BOTTOM_BG));
         assert!(rendered_text.contains("Color your studio with Infinite"));
-        assert!(rendered_text.contains("How the hue & saturation matrix adapts your UI:"));
-        assert!(rendered_text.contains("Rotate hue 0°–360° &"));
+        assert!(rendered_text.contains("How custom color theming adapts your UI:"));
+        assert!(rendered_text.contains("Pick any exact color"));
         assert!(rendered_text.contains("Layers smoothly atop"));
-        assert!(rendered_text.contains("Protects body text contrast"));
+        assert!(rendered_text.contains("Protects text contrast"));
         assert!(rendered_text.contains("UI only — paper, ink,"));
         assert!(rendered_text.contains(expected_cta));
 
@@ -396,9 +396,9 @@ mod tests {
             &mut app,
             viewport,
             &mut time,
-            "Customize Hue & Saturation",
+            "Customize Studio Color",
         );
-        let spec = build_spec("Customize Hue & Saturation");
+        let spec = build_spec("Customize Studio Color");
         let mut close_center = Pos2::ZERO;
         let out = ctx.run_ui(
             egui::RawInput {
@@ -488,8 +488,8 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(sidebar_text.contains("Infinite theme"));
-        assert!(sidebar_text.contains("Hue"));
-        assert!(sidebar_text.contains("Saturation"));
+        assert!(sidebar_text.contains("Theme color"));
+        assert!(sidebar_text.contains("Surface tint"));
     }
 
     fn verify_infinite_theme_stays_hidden_across_normal_updates(dir: &std::path::Path) {

@@ -467,7 +467,6 @@ pub(crate) enum LibraryAction {
         move_notebook: Option<usize>,
     },
     RenameFolder(String),
-    OpenFolderColor(String),
     OpenFolderColorCustom(String),
     SetFolderColor {
         path: String,
@@ -506,9 +505,6 @@ pub(crate) fn apply_library_action(app: &mut PaperCraftApp, action: LibraryActio
             move_notebook,
         } => crate::folder_modals::open_new_folder(app, &parent, move_notebook),
         LibraryAction::RenameFolder(path) => crate::folder_modals::open_rename_folder(app, &path),
-        LibraryAction::OpenFolderColor(path) => {
-            crate::folder_modals::open_folder_color(app, &path);
-        }
         LibraryAction::OpenFolderColorCustom(path) => {
             crate::folder_modals::open_folder_color_custom(app, &path);
         }
@@ -836,20 +832,6 @@ pub(crate) fn folder_menu_contents(
     }
     if menu_item(ui, Icon::FolderPen, "Rename or Move...", true, false, t).clicked() {
         actions.push(LibraryAction::RenameFolder(node.path.clone()));
-        ui.close();
-    }
-    if menu_item_tinted(
-        ui,
-        Icon::Palette,
-        node.color.map(|c| folder_visual_colors(Some(c), t).icon),
-        "Folder Color...",
-        true,
-        false,
-        t,
-    )
-    .clicked()
-    {
-        actions.push(LibraryAction::OpenFolderColor(node.path.clone()));
         ui.close();
     }
     menu_separator(ui, t);
@@ -2201,6 +2183,14 @@ pub(crate) struct FolderGridSpec<'a> {
     pub(crate) gap: f32,
 }
 
+/// Layout specification for folder list rows in the Home library when List view is active.
+pub(crate) struct FolderListSpec<'a> {
+    pub(crate) nodes: &'a [FolderNode],
+    pub(crate) parent_path: &'a str,
+    pub(crate) show_new_folder_row: bool,
+    pub(crate) list_w: f32,
+}
+
 #[derive(Clone, Copy)]
 enum FolderGridSlot<'a> {
     Folder(&'a FolderNode),
@@ -2882,6 +2872,300 @@ fn draw_new_folder_card(
         );
     }
 
+    if resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Create a new folder. Drop a notebook here to file it in a new folder.")
+        .clicked()
+    {
+        actions.push(LibraryAction::NewFolder {
+            parent: parent_path.to_string(),
+            move_notebook: None,
+        });
+    }
+}
+
+/// Lays out folder rows (plus an optional New Folder list row) in List view.
+pub(crate) fn draw_subfolder_list(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    spec: &FolderListSpec<'_>,
+    t: &Tokens,
+) -> Vec<Rect> {
+    let can_add = known_library_folders(app).len() < MAX_LIBRARY_FOLDERS
+        && folder_depth(spec.parent_path) < MAX_FOLDER_DEPTH;
+    let touch_ergonomics = app.view.touch_ergonomics_active;
+    let mut actions = Vec::new();
+    let mut rects = Vec::new();
+
+    for (idx, node) in spec.nodes.iter().enumerate() {
+        if idx > 0 {
+            ui.add_space(8.0);
+        }
+        let sync_status = app.session.folder_sync_status(&node.path);
+        rects.push(draw_folder_list_row(
+            ui,
+            node,
+            sync_status,
+            spec.list_w,
+            can_add,
+            touch_ergonomics,
+            t,
+            &mut actions,
+        ));
+    }
+    if spec.show_new_folder_row && can_add {
+        if !spec.nodes.is_empty() {
+            ui.add_space(8.0);
+        }
+        draw_new_folder_list_row(ui, spec.list_w, spec.parent_path, t, &mut actions);
+    }
+
+    for action in actions {
+        apply_library_action(app, action);
+    }
+    rects
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_folder_list_row(
+    ui: &mut egui::Ui,
+    node: &FolderNode,
+    sync_status: papercraft_sync::EntitySyncStatus,
+    list_w: f32,
+    can_add: bool,
+    touch_ergonomics: bool,
+    t: &Tokens,
+    actions: &mut Vec<LibraryAction>,
+) -> Rect {
+    let row_h = 56.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(list_w, row_h), Sense::click());
+    let id = ui
+        .scope_id()
+        .with(("folder_list_row", node.path.to_lowercase()));
+    let drag_over = resp.dnd_hover_payload::<NotebookDragPayload>().is_some();
+    if let Some(payload) = resp.dnd_release_payload::<NotebookDragPayload>() {
+        actions.push(LibraryAction::MoveNotebook {
+            index: payload.index,
+            folder: node.path.clone(),
+        });
+    }
+
+    let more_rect = Rect::from_center_size(
+        pos2(rect.right() - 12.0 - 13.0, rect.center().y),
+        Vec2::splat(26.0),
+    );
+    let more_id = id.with("more");
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
+    let more = ui
+        .interact(more_rect, more_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Folder actions");
+    let hovered = resp.contains_pointer() || more.hovered() || menu_open;
+
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hover_t = crate::motion::hover_factor(ui.ctx(), id.with("hov"), hovered);
+        let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("dnd"), drag_over);
+        let active_t = hover_t.max(drag_t);
+        let vis = folder_visual_colors(node.color, t);
+        let has_color = node.color.is_some();
+
+        let row_fill = if has_color {
+            let rest = crate::motion::lerp_color(
+                t.field_bg,
+                vis.soft_fill,
+                if t.is_dark { 0.55 } else { 0.65 },
+            );
+            let hov = crate::motion::lerp_color(rest, vis.soft_fill, 0.45);
+            crate::motion::lerp_color(
+                crate::motion::lerp_color(rest, hov, hover_t),
+                vis.soft_fill,
+                drag_t * 0.5,
+            )
+        } else {
+            crate::motion::lerp_color(t.field_bg, vis.soft_fill, active_t * 0.45)
+        };
+        let rest_border = if has_color {
+            crate::motion::lerp_color(t.border, vis.icon, if t.is_dark { 0.50 } else { 0.52 })
+        } else {
+            t.border
+        };
+        let border_stroke = Stroke::new(
+            crate::motion::lerp_f32(1.0, 1.4, active_t),
+            crate::motion::lerp_color(rest_border, vis.icon, active_t),
+        );
+        p.rect_filled(rect, CornerRadius::same(10), row_fill);
+        p.rect_stroke(rect, CornerRadius::same(10), border_stroke, StrokeKind::Inside);
+
+        // Left folder badge
+        let badge_rect = Rect::from_center_size(
+            pos2(rect.left() + 12.0 + 17.0, rect.center().y),
+            Vec2::splat(34.0),
+        );
+        let badge_fill = if has_color {
+            crate::motion::lerp_color(vis.soft_fill, vis.icon.gamma_multiply(0.24), active_t)
+        } else {
+            crate::motion::lerp_color(
+                if t.is_dark { t.toolbar_bg } else { t.accent_soft },
+                vis.soft_fill,
+                active_t,
+            )
+        };
+        p.rect_filled(badge_rect, CornerRadius::same(8), badge_fill);
+        paint_icon(p, badge_rect.shrink(8.0), Icon::Folder, vis.icon);
+
+        // Right Open indicator on non-compact widths + More menu button
+        let compact_list = list_w < 460.0;
+        let text_right = if compact_list {
+            more_rect.left() - 8.0
+        } else {
+            let open_rect = Rect::from_center_size(
+                pos2(more_rect.left() - 8.0 - 25.0, rect.center().y),
+                Vec2::new(50.0, 26.0),
+            );
+            let pill_fill = crate::motion::lerp_color(vis.soft_fill, vis.icon, active_t);
+            let pill_fg = crate::motion::lerp_color(vis.selected_text, t.on_accent, active_t);
+            p.rect_filled(open_rect, CornerRadius::same(7), pill_fill);
+            let open_g = p.layout_no_wrap(
+                "Open".to_string(),
+                FontId::proportional(11.5),
+                pill_fg,
+            );
+            p.galley(
+                pos2(
+                    open_rect.center().x - open_g.size().x * 0.5,
+                    open_rect.center().y - open_g.size().y * 0.5,
+                ),
+                open_g,
+                pill_fg,
+            );
+            open_rect.left() - 10.0
+        };
+
+        let text_left = badge_rect.right() + 12.0;
+        let text_w = (text_right - text_left).max(40.0);
+        let dot_r = 3.5_f32;
+        let dot_slot = dot_r * 2.0 + 6.0;
+        let title_w = (text_w - dot_slot).max(20.0);
+        let title_color = if has_color {
+            crate::motion::lerp_color(t.text, vis.selected_text, 0.35 + 0.35 * active_t)
+        } else {
+            crate::motion::lerp_color(t.text, vis.selected_text, active_t * 0.65)
+        };
+        let (_, sync_fg, _, _) = crate::account_modal::notebook_status_badge_style(sync_status, t);
+        let title_galley = truncated_galley(ui, node.name(), 13.5, title_color, title_w);
+        let sub_galley = truncated_galley(ui, &node.summary(), 11.0, t.text_muted, text_w);
+        let stack_h = title_galley.size().y + 2.0 + sub_galley.size().y;
+        let text_top = rect.center().y - stack_h * 0.5;
+        p.circle_filled(
+            pos2(text_left + dot_r, text_top + title_galley.size().y * 0.5),
+            dot_r,
+            sync_fg,
+        );
+        p.galley(
+            pos2(text_left + dot_slot, text_top),
+            title_galley.clone(),
+            title_color,
+        );
+        p.galley(
+            pos2(text_left, text_top + title_galley.size().y + 2.0),
+            sub_galley,
+            t.text_muted,
+        );
+
+        let _ = paint_more_slot(
+            ui,
+            MoreSlot {
+                rect: more_rect,
+                radius: 6,
+                id: more_id,
+                visible: true,
+                hovered: more.hovered() || menu_open,
+            },
+            t,
+        );
+    }
+
+    let menu_w = 252.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
+    egui::Popup::menu(&more)
+        .width(menu_w)
+        .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
+    egui::Popup::context_menu(&resp)
+        .width(menu_w)
+        .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
+
+    let (sync_label, _, _, _) =
+        crate::account_modal::notebook_status_badge_style(sync_status, t);
+    if !more.clicked()
+        && resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "Open {}\nSync status: {sync_label}",
+                display_folder_path(&node.path)
+            ))
+            .clicked()
+    {
+        actions.push(LibraryAction::Navigate(LibraryScope::Folder(
+            node.path.clone(),
+        )));
+    }
+    rect
+}
+
+fn draw_new_folder_list_row(
+    ui: &mut egui::Ui,
+    list_w: f32,
+    parent_path: &str,
+    t: &Tokens,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(list_w, 46.0), Sense::click());
+    let id = ui
+        .scope_id()
+        .with(("new_folder_list_row", parent_path.to_lowercase()));
+    let drag_over = resp.dnd_hover_payload::<NotebookDragPayload>().is_some();
+    if let Some(payload) = resp.dnd_release_payload::<NotebookDragPayload>() {
+        actions.push(LibraryAction::NewFolder {
+            parent: parent_path.to_string(),
+            move_notebook: Some(payload.index),
+        });
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hover_t = crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered());
+        let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("dnd"), drag_over);
+        let active_t = hover_t.max(drag_t);
+        let p = ui.painter();
+        p.rect_filled(
+            rect,
+            CornerRadius::same(10),
+            crate::motion::lerp_color(t.panel_bg, t.accent_soft, active_t),
+        );
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(
+                crate::motion::lerp_f32(1.0, 1.4, active_t),
+                crate::motion::lerp_color(t.border, t.accent, active_t),
+            ),
+            StrokeKind::Inside,
+        );
+        let ir = Rect::from_center_size(
+            pos2(rect.left() + 24.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        paint_icon(p, ir, Icon::FolderPlus, t.accent);
+        let g = p.layout_no_wrap(
+            "New Folder...".to_string(),
+            FontId::proportional(13.0),
+            t.accent,
+        );
+        p.galley(
+            pos2(ir.right() + 10.0, rect.center().y - g.size().y * 0.5),
+            g,
+            t.accent,
+        );
+    }
     if resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Create a new folder. Drop a notebook here to file it in a new folder.")
@@ -3846,5 +4130,92 @@ mod tests {
             assert_ne!(custom_rest.title_color, t.text);
             assert_ne!(custom_rest.title_color, custom_hover.title_color);
         }
+    }
+
+    #[test]
+    fn folder_context_menu_uses_quick_color_without_folder_color_button() {
+        let mut app = PaperCraftApp::new(
+            papercraft_engine::Session::default(),
+            crate::PlatformHooks::default(),
+        );
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Studies" }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(320.0, 600.0);
+        let t = Tokens::light();
+        let mut folder_pos = None;
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    draw_library_nav(&mut app, ui, &t, NavMode::Sidebar);
+                },
+            );
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && text.galley.text() == "Studies"
+                {
+                    folder_pos = Some(text.visual_bounding_rect().center());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        let pos = folder_pos.expect("expected 'Studies' folder row in sidebar");
+
+        let mut popup_texts = Vec::new();
+        for (pressed, time) in [(true, 0.05), (false, 0.10), (false, 0.15)] {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if time < 0.12 {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    draw_library_nav(&mut app, ui, &t, NavMode::Sidebar);
+                },
+            );
+            popup_texts.clear();
+            fn visit_text(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(txt) => {
+                        out.push((txt.galley.text().to_string(), txt.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit_text(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &out.shapes {
+                visit_text(&clipped.shape, &mut popup_texts);
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(popup_texts.iter().any(|(txt, _)| txt == "Open"));
+        assert!(popup_texts.iter().any(|(txt, _)| txt == "Quick Color"));
+        assert!(popup_texts.iter().any(|(txt, _)| txt == "Delete Folder..."));
+        assert!(
+            !popup_texts.iter().any(|(txt, _)| txt == "Folder Color..."),
+            "redundant Folder Color... button should not appear alongside Quick Color"
+        );
     }
 }

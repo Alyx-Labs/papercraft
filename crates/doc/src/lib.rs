@@ -7770,18 +7770,29 @@ fn default_infinite_saturation_percent() -> f32 {
     InfiniteThemeConfig::DEFAULT_SATURATION_PERCENT
 }
 
-/// Continuous hue-rotation and saturation modifier layered atop [`UiTheme::Light`] or
-/// [`UiTheme::Dark`] for studio UI surfaces only (never affecting document paper, ink, or exports).
+fn default_infinite_tint_intensity() -> f32 {
+    InfiniteThemeConfig::DEFAULT_TINT_INTENSITY
+}
+
+/// Studio UI appearance modifier layered atop [`UiTheme::Light`] or [`UiTheme::Dark`]
+/// (never affecting document paper, ink, or exports). Supports both exact custom color
+/// theming (`custom_color` + `tint_intensity`) and legacy hue/saturation adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfiniteThemeConfig {
     pub enabled: bool,
-    /// Hue rotation angle in degrees (`0.0..=360.0`, default `0.0`).
+    /// Legacy hue rotation angle in degrees (`0.0..=360.0`, default `0.0`).
     #[serde(default = "default_infinite_hue_degrees")]
     pub hue_degrees: f32,
-    /// Color saturation percentage (`0.0..=250.0`, default `100.0`).
+    /// Legacy color saturation percentage (`0.0..=250.0`, default `100.0`).
     #[serde(default = "default_infinite_saturation_percent")]
     pub saturation_percent: f32,
+    /// Optional exact target color chosen by the user for studio UI theming.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_color: Option<Color>,
+    /// Surface tint intensity percentage (`0.0..=100.0`, default `100.0`) when using `custom_color`.
+    #[serde(default = "default_infinite_tint_intensity")]
+    pub tint_intensity: f32,
 }
 
 impl Default for InfiniteThemeConfig {
@@ -7790,6 +7801,8 @@ impl Default for InfiniteThemeConfig {
             enabled: false,
             hue_degrees: Self::DEFAULT_HUE_DEGREES,
             saturation_percent: Self::DEFAULT_SATURATION_PERCENT,
+            custom_color: None,
+            tint_intensity: Self::DEFAULT_TINT_INTENSITY,
         }
     }
 }
@@ -7801,6 +7814,9 @@ impl InfiniteThemeConfig {
     pub const MIN_SATURATION_PERCENT: f32 = 0.0;
     pub const MAX_SATURATION_PERCENT: f32 = 250.0;
     pub const DEFAULT_SATURATION_PERCENT: f32 = 100.0;
+    pub const MIN_TINT_INTENSITY: f32 = 0.0;
+    pub const MAX_TINT_INTENSITY: f32 = 100.0;
+    pub const DEFAULT_TINT_INTENSITY: f32 = 100.0;
 
     /// Clamps and rounds `hue` to deterministic whole degrees (`0.0..=360.0`).
     #[must_use]
@@ -7825,13 +7841,33 @@ impl InfiniteThemeConfig {
         }
     }
 
-    /// Returns a sanitized copy with finite, bounded hue and saturation values.
+    /// Clamps and rounds `intensity` to deterministic whole percentages (`0.0..=100.0`).
+    #[must_use]
+    pub fn sanitize_tint_intensity(intensity: f32) -> f32 {
+        if intensity.is_finite() {
+            intensity
+                .round()
+                .clamp(Self::MIN_TINT_INTENSITY, Self::MAX_TINT_INTENSITY)
+        } else {
+            Self::DEFAULT_TINT_INTENSITY
+        }
+    }
+
+    /// Sanitizes a user-picked exact theme color to opaque finite sRGB channels.
+    #[must_use]
+    pub fn sanitize_custom_color(color: Color) -> Color {
+        color.sanitized().with_alpha(1.0)
+    }
+
+    /// Returns a sanitized copy with finite, bounded hue, saturation, custom color, and intensity values.
     #[must_use]
     pub fn sanitized(self) -> Self {
         Self {
             enabled: self.enabled,
             hue_degrees: Self::sanitize_hue_degrees(self.hue_degrees),
             saturation_percent: Self::sanitize_saturation_percent(self.saturation_percent),
+            custom_color: self.custom_color.map(Self::sanitize_custom_color),
+            tint_intensity: Self::sanitize_tint_intensity(self.tint_intensity),
         }
     }
 
@@ -7842,6 +7878,9 @@ impl InfiniteThemeConfig {
             return true;
         }
         let clean = self.sanitized();
+        if clean.custom_color.is_some() {
+            return false;
+        }
         let hue_is_zero = (clean.hue_degrees - Self::DEFAULT_HUE_DEGREES).abs() < 0.5
             || (clean.hue_degrees - Self::MAX_HUE_DEGREES).abs() < 0.5;
         let sat_is_default =
@@ -7849,12 +7888,14 @@ impl InfiniteThemeConfig {
         hue_is_zero && sat_is_default
     }
 
-    /// True when either hue or saturation differs from the `0° / 100%` baseline.
+    /// True when custom color, intensity, or legacy hue/saturation differs from baseline defaults.
     #[must_use]
     pub fn is_customized(self) -> bool {
         let clean = self.sanitized();
-        (clean.hue_degrees - Self::DEFAULT_HUE_DEGREES).abs() >= 0.5
+        clean.custom_color.is_some()
+            || (clean.hue_degrees - Self::DEFAULT_HUE_DEGREES).abs() >= 0.5
             || (clean.saturation_percent - Self::DEFAULT_SATURATION_PERCENT).abs() >= 0.5
+            || (clean.tint_intensity - Self::DEFAULT_TINT_INTENSITY).abs() >= 0.5
     }
 }
 
@@ -10583,6 +10624,8 @@ mod tests {
         assert!(!def.infinite_theme.enabled);
         assert!((def.infinite_theme.hue_degrees - 0.0).abs() < 1e-6);
         assert!((def.infinite_theme.saturation_percent - 100.0).abs() < 1e-6);
+        assert!(def.infinite_theme.custom_color.is_none());
+        assert!((def.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
         assert!(def.infinite_theme.is_identity());
         assert!(!def.infinite_theme.is_customized());
 
@@ -10593,28 +10636,38 @@ mod tests {
             enabled: true,
             hue_degrees: f32::NAN,
             saturation_percent: f32::INFINITY,
+            custom_color: Some(Color::new(2.0, f32::NAN, -0.5, 0.25)),
+            tint_intensity: f32::NAN,
         };
         let cleaned = hostile.sanitized();
         assert!(cleaned.enabled);
         assert!((cleaned.hue_degrees - 0.0).abs() < 1e-6);
         assert!((cleaned.saturation_percent - 100.0).abs() < 1e-6);
+        assert!((cleaned.tint_intensity - 100.0).abs() < 1e-6);
+        assert_eq!(cleaned.custom_color, Some(Color::new(1.0, 0.0, 0.0, 1.0)));
 
         let clamped = InfiniteThemeConfig {
             enabled: true,
             hue_degrees: 999.0,
             saturation_percent: -50.0,
+            custom_color: None,
+            tint_intensity: 240.0,
         }
         .sanitized();
         assert!((clamped.hue_degrees - 360.0).abs() < 1e-6);
         assert!((clamped.saturation_percent - 0.0).abs() < 1e-6);
+        assert!((clamped.tint_intensity - 100.0).abs() < 1e-6);
         assert!(clamped.is_customized());
 
+        let rose = Color::from_hex("#E11D48").expect("rose hex");
         let custom = UserStudioConfig {
             theme: UiTheme::Light,
             infinite_theme: InfiniteThemeConfig {
                 enabled: true,
                 hue_degrees: 145.0,
                 saturation_percent: 185.0,
+                custom_color: Some(rose),
+                tint_intensity: 75.0,
             },
             ..UserStudioConfig::default()
         };

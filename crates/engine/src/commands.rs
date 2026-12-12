@@ -1039,6 +1039,16 @@ struct SetThemeParams {
     infinite_enabled: Option<bool>,
     infinite_hue: Option<f32>,
     infinite_saturation: Option<f32>,
+    #[serde(default)]
+    infinite_color: Option<Color>,
+    #[serde(default)]
+    infinite_color_hex: Option<String>,
+    #[serde(default)]
+    clear_infinite_color: Option<bool>,
+    #[serde(default)]
+    infinite_tint_intensity: Option<f32>,
+    #[serde(default)]
+    reset_infinite: Option<bool>,
     toolbar_position: Option<ToolbarPosition>,
     #[serde(default)]
     mark_toolbar_position_customized: Option<bool>,
@@ -6660,7 +6670,12 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
         || p.auto_contrast_with_theme.is_some()
         || p.infinite_enabled.is_some()
         || p.infinite_hue.is_some()
-        || p.infinite_saturation.is_some();
+        || p.infinite_saturation.is_some()
+        || p.infinite_color.is_some()
+        || p.infinite_color_hex.is_some()
+        || p.clear_infinite_color.is_some()
+        || p.infinite_tint_intensity.is_some()
+        || p.reset_infinite.is_some();
     let touches_toolbar = p.toolbar_position.is_some();
     p.ui_scale.is_some()
         || p.dock_presets_pinned.is_some()
@@ -6676,12 +6691,17 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         && p.infinite_enabled.is_none()
         && p.infinite_hue.is_none()
         && p.infinite_saturation.is_none()
+        && p.infinite_color.is_none()
+        && p.infinite_color_hex.is_none()
+        && p.clear_infinite_color.is_none()
+        && p.infinite_tint_intensity.is_none()
+        && p.reset_infinite.is_none()
         && p.toolbar_position.is_none()
         && p.dock_presets_pinned.is_none()
     {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `toolbar_position`, or `dock_presets_pinned`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `reset_infinite`, `toolbar_position`, or `dock_presets_pinned`",
         ));
     }
     if let Some(raw_scale) = p.ui_scale
@@ -6699,6 +6719,31 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     {
         return Err(invalid(id, "infinite_saturation must be a finite number"));
     }
+    if let Some(raw_tint) = p.infinite_tint_intensity
+        && !raw_tint.is_finite()
+    {
+        return Err(invalid(
+            id,
+            "infinite_tint_intensity must be a finite number",
+        ));
+    }
+    if let Some(c) = p.infinite_color
+        && (!c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite())
+    {
+        return Err(invalid(id, "infinite_color channels must be finite"));
+    }
+    let parsed_hex_color = if let Some(ref hex) = p.infinite_color_hex {
+        let Some(parsed) = Color::from_hex(hex.trim()) else {
+            return Err(invalid(
+                id,
+                format!("invalid infinite_color_hex `{hex}` (expected #RRGGBB)"),
+            ));
+        };
+        Some(parsed)
+    } else {
+        None
+    };
+
     if let Some(theme) = p.theme {
         session.prefs.theme = theme;
     }
@@ -6711,6 +6756,13 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if let Some(enabled) = p.infinite_enabled {
         session.prefs.infinite_theme.enabled = enabled;
     }
+    if p.reset_infinite == Some(true) {
+        let was_enabled = session.prefs.infinite_theme.enabled;
+        session.prefs.infinite_theme = papercraft_doc::InfiniteThemeConfig {
+            enabled: was_enabled,
+            ..papercraft_doc::InfiniteThemeConfig::default()
+        };
+    }
     if let Some(raw_hue) = p.infinite_hue {
         session.prefs.infinite_theme.hue_degrees =
             papercraft_doc::InfiniteThemeConfig::sanitize_hue_degrees(raw_hue);
@@ -6718,6 +6770,17 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if let Some(raw_sat) = p.infinite_saturation {
         session.prefs.infinite_theme.saturation_percent =
             papercraft_doc::InfiniteThemeConfig::sanitize_saturation_percent(raw_sat);
+    }
+    if p.clear_infinite_color == Some(true) {
+        session.prefs.infinite_theme.custom_color = None;
+    }
+    if let Some(c) = parsed_hex_color.or(p.infinite_color) {
+        session.prefs.infinite_theme.custom_color =
+            Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
+    }
+    if let Some(raw_tint) = p.infinite_tint_intensity {
+        session.prefs.infinite_theme.tint_intensity =
+            papercraft_doc::InfiniteThemeConfig::sanitize_tint_intensity(raw_tint);
     }
     if let Some(toolbar_position) = p.toolbar_position {
         session.prefs.toolbar_position = toolbar_position;

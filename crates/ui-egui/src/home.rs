@@ -17,11 +17,11 @@ use crate::icons::{
     sidebar_edge_button_sized, toolbar_icon_button,
 };
 use crate::library_folders::{
-    FolderGridSpec, FolderNode, LibraryAction, LibraryScope, NotebookDragPayload,
+    FolderGridSpec, FolderListSpec, FolderNode, LibraryAction, LibraryScope, NotebookDragPayload,
     SIDEBAR_MIN_VIEWPORT, apply_library_action, current_scope, display_folder_path,
-    draw_browse_button, draw_scope_breadcrumb, draw_subfolder_tiles, folder_depth, folder_leaf,
-    folder_tree, folder_visual_colors, menu_item, move_to_folder_menu_contents, path_within,
-    plural, show_sidebar_panel_in, subfolders_of,
+    draw_browse_button, draw_scope_breadcrumb, draw_subfolder_list, draw_subfolder_tiles,
+    folder_depth, folder_leaf, folder_tree, folder_visual_colors, menu_item,
+    move_to_folder_menu_contents, path_within, plural, show_sidebar_panel_in, subfolders_of,
 };
 use crate::modal::{self, ActiveModal};
 use crate::pages_sidebar::paint_thumbnail_strokes_cached;
@@ -245,19 +245,35 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         if show_folders_section {
                             draw_folders_section_heading(ui, &t);
                             ui.add_space(10.0);
-                            folder_tile_rects = draw_subfolder_tiles(
-                                app,
-                                ui,
-                                &FolderGridSpec {
-                                    nodes: &subfolders,
-                                    parent_path: folder_parent_path,
-                                    show_new_folder_card: can_add_folder_here,
-                                    cols: layout.cols,
-                                    tile_w: layout.card_w,
-                                    gap: CARD_GAP,
-                                },
-                                &t,
-                            );
+                            folder_tile_rects = if app.session.prefs.library_view_mode
+                                == LibraryViewMode::List
+                            {
+                                draw_subfolder_list(
+                                    app,
+                                    ui,
+                                    &FolderListSpec {
+                                        nodes: &subfolders,
+                                        parent_path: folder_parent_path,
+                                        show_new_folder_row: can_add_folder_here,
+                                        list_w: layout.content_w,
+                                    },
+                                    &t,
+                                )
+                            } else {
+                                draw_subfolder_tiles(
+                                    app,
+                                    ui,
+                                    &FolderGridSpec {
+                                        nodes: &subfolders,
+                                        parent_path: folder_parent_path,
+                                        show_new_folder_card: can_add_folder_here,
+                                        cols: layout.cols,
+                                        tile_w: layout.card_w,
+                                        gap: CARD_GAP,
+                                    },
+                                    &t,
+                                )
+                            };
                             if !matching.is_empty() || show_create_card {
                                 ui.add_space(22.0);
                                 draw_notebooks_section_heading(ui, layout.content_w, &t);
@@ -5662,6 +5678,7 @@ mod tests {
                     enabled: true,
                     hue_degrees: 140.0,
                     saturation_percent: 175.0,
+                    ..InfiniteThemeConfig::default()
                 },
             ),
             (
@@ -5670,6 +5687,7 @@ mod tests {
                     enabled: true,
                     hue_degrees: 140.0,
                     saturation_percent: 175.0,
+                    ..InfiniteThemeConfig::default()
                 },
             ),
         ];
@@ -6885,6 +6903,148 @@ mod tests {
         assert_eq!(
             current_scope(&app),
             LibraryScope::Folder("test".to_string())
+        );
+    }
+
+    #[test]
+    fn home_library_list_view_renders_folders_and_new_folder_as_list_rows() {
+        let mut app = PaperCraftApp::new(
+            papercraft_engine::Session::default(),
+            crate::PlatformHooks::default(),
+        );
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Projects" }))
+            .unwrap();
+        app.session.prefs.library_view_mode = LibraryViewMode::List;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 900.0);
+        fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        let mut m = HomeMetrics {
+            header_rect: Rect::NOTHING,
+            sidebar_rect: None,
+            drawer_rect: None,
+            content_rect: Rect::NOTHING,
+            folder_tile_rects: Vec::new(),
+            card_rects: Vec::new(),
+            create_card_rect: None,
+            first_card_actions_rect: Rect::NOTHING,
+        };
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    m = show_inner(&mut app, ui);
+                },
+            );
+            texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+
+        let in_content = |r: Rect| r.left() >= m.content_rect.left() - 4.0;
+        let new_folder_lbl = texts
+            .iter()
+            .find(|(t, r)| t == "New Folder..." && in_content(*r))
+            .expect("New Folder... list row in Folders list section")
+            .1;
+        let notebooks_hdr = texts
+            .iter()
+            .find(|(t, r)| t == "Notebooks" && in_content(*r))
+            .expect("Notebooks heading below Folders")
+            .1;
+
+        assert_eq!(m.folder_tile_rects.len(), 1);
+        let folder_row = m.folder_tile_rects[0];
+        assert!(folder_row.height() < 72.0, "folder must render as a compact list row");
+        assert!(
+            folder_row.width() > 600.0,
+            "folder list row must span full list width (got {})",
+            folder_row.width()
+        );
+        assert!(new_folder_lbl.top() > folder_row.bottom());
+        assert!(new_folder_lbl.bottom() < notebooks_hdr.top());
+
+        // Clicking the New Folder... list row opens NewFolder modal.
+        let click_new = new_folder_lbl.center();
+        for (pressed, time) in [(true, 0.10), (false, 0.15)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(click_new),
+                        egui::Event::PointerButton {
+                            pos: click_new,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(app.view.active_modal, Some(ActiveModal::NewFolder));
+
+        // Clicking the folder list row navigates into that folder.
+        app.view.active_modal = None;
+        let click_folder = pos2(folder_row.left() + 120.0, folder_row.center().y);
+        for (pressed, time) in [(true, 0.25), (false, 0.30)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(click_folder),
+                        egui::Event::PointerButton {
+                            pos: click_folder,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            current_scope(&app),
+            LibraryScope::Folder("Projects".to_string())
         );
     }
 

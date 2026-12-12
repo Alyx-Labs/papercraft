@@ -1326,6 +1326,40 @@ mod tests {
                 .execute("theme.set", &json!({ "infinite_hue": f64::NAN }))
                 .is_err()
         );
+        assert!(
+            reopened
+                .execute(
+                    "theme.set",
+                    &json!({ "infinite_color_hex": "not-a-hex" })
+                )
+                .is_err()
+        );
+
+        reopened
+            .execute(
+                "theme.set",
+                &json!({
+                    "infinite_color_hex": "#E11D48",
+                    "infinite_tint_intensity": 64.0
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            reopened
+                .prefs
+                .infinite_theme
+                .custom_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#E11D48".to_string())
+        );
+        assert!((reopened.prefs.infinite_theme.tint_intensity - 64.0).abs() < 1e-6);
+
+        reopened
+            .execute("theme.set", &json!({ "reset_infinite": true }))
+            .unwrap();
+        assert!(reopened.prefs.infinite_theme.enabled);
+        assert!(reopened.prefs.infinite_theme.custom_color.is_none());
+        assert!((reopened.prefs.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
     }
 
     #[test]

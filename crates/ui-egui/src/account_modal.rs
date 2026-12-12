@@ -9406,6 +9406,7 @@ mod tests {
                         enabled: true,
                         hue_degrees: hue,
                         saturation_percent: sat,
+                        ..InfiniteThemeConfig::default()
                     };
                     let it = crate::theme::Tokens::for_theme_with_infinite(theme, cfg);
                     for active in [false, true] {

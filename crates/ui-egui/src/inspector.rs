@@ -4,17 +4,20 @@ use egui::{
     CornerRadius, FontId, Frame, Margin, Mesh, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     Vec2, pos2,
 };
+use papercraft_color::Color;
 use papercraft_doc::{
     InfiniteThemeConfig, PenKind, PenSettings, StylusButtonAction, StylusButtonConfig,
     ToolbarPosition, UserStudioConfig,
 };
 use serde_json::json;
 
+use crate::color_picker::{paint_hue_bar_picker, paint_sv_square_picker};
 use crate::icons::{
     Icon, SwitchLayout, SwitchOption, compact_icon_button, icon_button, paint_icon,
     section_card_header, segmented_switch, toggle_switch_row,
 };
-use crate::theme::Tokens;
+use crate::theme::{Tokens, to_color32};
+use crate::toolbar::{color_dot_sized, swatch_hairline_divider, wildcard_dot_sized};
 use crate::{PaperCraftApp, SettingsTab};
 
 pub(crate) fn card_frame(t: &Tokens) -> Frame {
@@ -411,13 +414,9 @@ struct InfiniteSliderDragState {
 
 #[derive(Clone, Copy)]
 enum InfiniteSliderKind {
-    Hue {
+    TintIntensity {
         base_theme: papercraft_doc::UiTheme,
-        saturation_percent: f32,
-    },
-    Saturation {
-        base_theme: papercraft_doc::UiTheme,
-        hue_degrees: f32,
+        target_color: Color,
     },
 }
 
@@ -436,24 +435,70 @@ struct InfiniteSliderSpec<'a> {
 
 impl InfiniteSliderSpec<'_> {
     fn sample_color(&self, value: f32) -> egui::Color32 {
-        let (base_theme, hue, sat) = match self.kind {
-            InfiniteSliderKind::Hue {
-                base_theme,
-                saturation_percent,
-            } => (base_theme, value, saturation_percent),
-            InfiniteSliderKind::Saturation {
-                base_theme,
-                hue_degrees,
-            } => (base_theme, hue_degrees, value),
+        let InfiniteSliderKind::TintIntensity {
+            base_theme,
+            target_color,
+        } = self.kind;
+        let frac = ((value - self.min) / (self.max - self.min).max(1.0)).clamp(0.0, 1.0);
+        let neutral = match base_theme {
+            papercraft_doc::UiTheme::Light => egui::Color32::from_rgb(0xE6, 0xE9, 0xEE),
+            papercraft_doc::UiTheme::Dark => egui::Color32::from_rgb(0x26, 0x29, 0x2E),
         };
-        let base = Tokens::for_theme(base_theme);
-        let seed = if base.is_dark {
-            base.accent
-        } else {
-            base.header_bg
-        };
-        crate::theme::apply_hue_saturation(seed, hue, sat)
+        crate::motion::lerp_color(neutral, to_color32(target_color), frac)
     }
+}
+
+const INFINITE_THEME_PRESETS: &[(&str, &str)] = &[
+    ("Ocean Teal", "#245F7C"),
+    ("Cobalt Blue", "#2563EB"),
+    ("Indigo", "#6366F1"),
+    ("Orchid Plum", "#9333EA"),
+    ("Crimson Rose", "#E11D48"),
+    ("Terracotta", "#D97706"),
+    ("Emerald", "#059669"),
+    ("Slate Graphite", "#475569"),
+];
+
+#[derive(Clone, Debug)]
+struct InfiniteColorDraftState {
+    hsv: [f32; 3],
+    hex_draft: String,
+    synced_rgb: [u8; 3],
+    needs_persist: bool,
+}
+
+fn color_same_rgb(a: Color, b: Color) -> bool {
+    (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02
+}
+
+fn is_preset_infinite_color(color: Color) -> bool {
+    INFINITE_THEME_PRESETS
+        .iter()
+        .filter_map(|&(_, hex)| Color::from_hex(hex))
+        .any(|swatch| color_same_rgb(color, swatch))
+}
+
+fn active_infinite_seed_color(
+    theme: papercraft_doc::UiTheme,
+    infinite: InfiniteThemeConfig,
+) -> Color {
+    let clean = infinite.sanitized();
+    if let Some(c) = clean.custom_color {
+        return c;
+    }
+    let base = Tokens::for_theme(theme);
+    let base_c32 = if base.is_dark {
+        base.accent
+    } else {
+        base.header_bg
+    };
+    let shifted = if clean.is_customized() {
+        crate::theme::apply_hue_saturation(base_c32, clean.hue_degrees, clean.saturation_percent)
+    } else {
+        base_c32
+    };
+    let [r, g, b, _] = shifted.to_srgba_unmultiplied();
+    Color::from_rgba8(r, g, b, 255)
 }
 
 fn update_infinite_slider_drag(
@@ -773,7 +818,7 @@ fn draw_appearance_controls(
         ui,
         "inspector_infinite_theme_switch",
         "Infinite theme",
-        "Customize the app interface with any hue and saturation across Light or Dark mode. Document paper, ink, and exports stay unchanged.",
+        "Personalize the studio chrome with any exact color across Light or Dark mode. Document paper, ink, and exports stay unchanged.",
         &mut infinite_enabled,
         t,
     );
@@ -786,7 +831,7 @@ fn draw_appearance_controls(
     ui.add(
         egui::Label::new(
             RichText::new(
-                "Shift interface hue and saturation across Light or Dark mode. Document paper, ink, and exports stay unchanged.",
+                "Personalize the studio chrome with any exact color across Light or Dark mode. Document paper, ink, and exports stay unchanged.",
             )
             .size(11.0)
             .color(t.text_muted),
@@ -801,7 +846,7 @@ fn draw_appearance_controls(
     };
     if compact_icon_button(ui, Icon::Info, Some(guide_label), false, true, t)
         .on_hover_text(
-            "Open the Infinite theme guide explaining the hue and saturation color matrix",
+            "Open the Infinite theme guide explaining how custom theme colors adapt your UI",
         )
         .clicked()
     {
@@ -811,8 +856,29 @@ fn draw_appearance_controls(
     if infinite_enabled {
         ui.add_space(8.0);
         let is_customized = infinite.is_customized();
-        let mut next_hue: Option<(f32, bool)> = None;
-        let mut next_sat: Option<(f32, bool)> = None;
+        let active_seed = active_infinite_seed_color(current, infinite);
+        let [sr, sg, sb, _] = active_seed.to_rgba8();
+        let seed_rgb = [sr, sg, sb];
+        let draft_id = ui.make_persistent_id("papercraft_infinite_color_draft");
+        let hex_input_id = ui.make_persistent_id("papercraft_infinite_color_hex_input");
+
+        let mut draft = ui
+            .ctx()
+            .data(|d| d.get_temp::<InfiniteColorDraftState>(draft_id))
+            .unwrap_or_else(|| InfiniteColorDraftState {
+                hsv: active_seed.to_hsv(),
+                hex_draft: active_seed.to_hex(),
+                synced_rgb: seed_rgb,
+                needs_persist: false,
+            });
+        if draft.synced_rgb != seed_rgb && !draft.needs_persist {
+            draft.hsv = active_seed.to_hsv();
+            draft.hex_draft = active_seed.to_hex();
+            draft.synced_rgb = seed_rgb;
+        }
+
+        let mut next_color: Option<(Color, bool)> = None;
+        let mut next_tint: Option<(f32, bool)> = None;
         let mut reset_requested = false;
 
         Frame::new()
@@ -822,42 +888,210 @@ fn draw_appearance_controls(
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                next_hue = draw_infinite_slider(
-                    ui,
-                    &InfiniteSliderSpec {
-                        id_salt: "inspector_infinite_hue_slider",
-                        label: "Hue",
-                        min: InfiniteThemeConfig::MIN_HUE_DEGREES,
-                        max: InfiniteThemeConfig::MAX_HUE_DEGREES,
-                        default_value: InfiniteThemeConfig::DEFAULT_HUE_DEGREES,
-                        current: infinite.hue_degrees,
-                        unit_suffix: "°",
-                        baseline_mark: None,
-                        tooltip_prefix: "Shift interface hue",
-                        kind: InfiniteSliderKind::Hue {
-                            base_theme: current,
-                            saturation_percent: infinite.saturation_percent,
-                        },
-                    },
-                    t,
-                );
+                let preview_col = Color::from_hsv(draft.hsv[0], draft.hsv[1], draft.hsv[2], 1.0);
+                let [pr, pg, pb, _] = preview_col.to_rgba8();
+
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        Frame::new()
+                            .fill(if is_customized {
+                                t.accent_soft
+                            } else {
+                                t.toolbar_bg
+                            })
+                            .stroke(Stroke::new(
+                                1.0,
+                                if is_customized { t.accent } else { t.border },
+                            ))
+                            .corner_radius(CornerRadius::same(5))
+                            .inner_margin(Margin::symmetric(7, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(preview_col.to_hex())
+                                        .size(11.0)
+                                        .strong()
+                                        .monospace()
+                                        .color(if is_customized {
+                                            t.accent
+                                        } else {
+                                            t.text_muted
+                                        }),
+                                );
+                            });
+                    });
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Theme color").size(12.0).color(t.text),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
 
                 ui.add_space(6.0);
-                next_sat = draw_infinite_slider(
+                let dot_target = if ui.available_width() < 230.0 {
+                    24.0
+                } else {
+                    21.0
+                };
+                let dot_size = Vec2::splat(dot_target);
+                let is_custom_selected =
+                    infinite.custom_color.is_some() && !is_preset_infinite_color(preview_col);
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 5.0);
+                    let custom_tip =
+                        "Custom color — use the picker or enter any #RRGGBB hex code below";
+                    if wildcard_dot_sized(
+                        ui,
+                        dot_size,
+                        preview_col,
+                        is_custom_selected,
+                        custom_tip,
+                        t,
+                    )
+                    .clicked()
+                    {
+                        ui.ctx().memory_mut(|m| m.request_focus(hex_input_id));
+                    }
+
+                    swatch_hairline_divider(ui, Vec2::new(8.0, dot_target), false, t);
+
+                    for &(name, hex) in INFINITE_THEME_PRESETS {
+                        let Some(swatch) = Color::from_hex(hex) else {
+                            continue;
+                        };
+                        let selected = infinite
+                            .custom_color
+                            .is_some_and(|c| color_same_rgb(c, swatch));
+                        let tip = format!("{name} ({hex})");
+                        if color_dot_sized(ui, dot_size, swatch, selected, &tip, t)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            let [r, g, b, _] = swatch.to_rgba8();
+                            draft.hsv = swatch.to_hsv();
+                            draft.hex_draft = swatch.to_hex();
+                            draft.synced_rgb = [r, g, b];
+                            draft.needs_persist = false;
+                            next_color = Some((swatch, true));
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                let mut picker_changed = false;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let sv_w = (ui.available_width() - 24.0).max(88.0);
+                    picker_changed |=
+                        paint_sv_square_picker(ui, Vec2::new(sv_w, 78.0), &mut draft.hsv, t);
+                    picker_changed |=
+                        paint_hue_bar_picker(ui, Vec2::new(16.0, 78.0), true, &mut draft.hsv[0], t);
+                });
+                let pointer_down = ui.input(|i| i.pointer.primary_down());
+                if picker_changed {
+                    let picked = Color::from_hsv(draft.hsv[0], draft.hsv[1], draft.hsv[2], 1.0);
+                    let [r, g, b, _] = picked.to_rgba8();
+                    draft.hex_draft = picked.to_hex();
+                    draft.synced_rgb = [r, g, b];
+                    if pointer_down {
+                        draft.needs_persist = true;
+                        next_color = Some((picked, false));
+                    } else {
+                        draft.needs_persist = false;
+                        next_color = Some((picked, true));
+                    }
+                } else if draft.needs_persist && !pointer_down {
+                    let picked = Color::from_hsv(draft.hsv[0], draft.hsv[1], draft.hsv[2], 1.0);
+                    draft.needs_persist = false;
+                    next_color = Some((picked, true));
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.set_height(26.0);
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let swatch_now =
+                        Color::from_hsv(draft.hsv[0], draft.hsv[1], draft.hsv[2], 1.0);
+                    let (swatch_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(24.0, 22.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(swatch_rect, 5.0, to_color32(swatch_now));
+                    ui.painter().rect_stroke(
+                        swatch_rect,
+                        5.0,
+                        Stroke::new(1.0, t.border),
+                        StrokeKind::Inside,
+                    );
+
+                    crate::theme::studio_row_label(
+                        ui,
+                        RichText::new("Hex").size(11.5).color(t.text_muted),
+                        24.0,
+                    );
+                    let hex_resp = ui.add_sized(
+                        [76.0, 24.0],
+                        egui::TextEdit::singleline(&mut draft.hex_draft)
+                            .id(hex_input_id)
+                            .desired_width(72.0)
+                            .char_limit(7)
+                            .font(egui::TextStyle::Monospace)
+                            .margin(Margin::symmetric(6, 2))
+                            .align(egui::Align2::LEFT_CENTER),
+                    );
+                    crate::record_text_edit_snapshot(
+                        ui.ctx(),
+                        &hex_resp,
+                        &draft.hex_draft,
+                        false,
+                        false,
+                    );
+                    if hex_resp.changed()
+                        && let Some(parsed) = Color::from_hex(draft.hex_draft.trim())
+                    {
+                        let opaque = parsed.with_alpha(1.0);
+                        let [r, g, b, _] = opaque.to_rgba8();
+                        draft.hsv = opaque.to_hsv();
+                        draft.synced_rgb = [r, g, b];
+                        draft.needs_persist = false;
+                        next_color = Some((opaque, true));
+                    }
+                    if hex_resp.lost_focus() {
+                        draft.hex_draft =
+                            Color::from_hsv(draft.hsv[0], draft.hsv[1], draft.hsv[2], 1.0).to_hex();
+                    }
+                    if ui.available_width() >= 64.0 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::theme::studio_row_label(
+                                ui,
+                                RichText::new(format!("{pr}, {pg}, {pb}"))
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(t.text_muted),
+                                24.0,
+                            );
+                        });
+                    }
+                });
+
+                ui.add_space(8.0);
+                next_tint = draw_infinite_slider(
                     ui,
                     &InfiniteSliderSpec {
-                        id_salt: "inspector_infinite_saturation_slider",
-                        label: "Saturation",
-                        min: InfiniteThemeConfig::MIN_SATURATION_PERCENT,
-                        max: InfiniteThemeConfig::MAX_SATURATION_PERCENT,
-                        default_value: InfiniteThemeConfig::DEFAULT_SATURATION_PERCENT,
-                        current: infinite.saturation_percent,
+                        id_salt: "inspector_infinite_tint_slider",
+                        label: "Surface tint",
+                        min: InfiniteThemeConfig::MIN_TINT_INTENSITY,
+                        max: InfiniteThemeConfig::MAX_TINT_INTENSITY,
+                        default_value: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
+                        current: infinite.tint_intensity,
                         unit_suffix: "%",
-                        baseline_mark: Some(InfiniteThemeConfig::DEFAULT_SATURATION_PERCENT),
-                        tooltip_prefix: "Adjust interface saturation",
-                        kind: InfiniteSliderKind::Saturation {
+                        baseline_mark: None,
+                        tooltip_prefix: "Adjust how strongly studio chrome surfaces absorb your chosen color",
+                        kind: InfiniteSliderKind::TintIntensity {
                             base_theme: current,
-                            hue_degrees: infinite.hue_degrees,
+                            target_color: preview_col,
                         },
                     },
                     t,
@@ -884,7 +1118,7 @@ fn draw_appearance_controls(
                                 is_customized,
                                 t,
                             )
-                            .on_hover_text("Restore default hue (0°) and saturation (100%)")
+                            .on_hover_text("Restore the default Light or Dark studio appearance")
                             .clicked()
                             {
                                 reset_requested = true;
@@ -907,7 +1141,7 @@ fn draw_appearance_controls(
                                 is_customized,
                                 t,
                             )
-                            .on_hover_text("Restore default hue (0°) and saturation (100%)")
+                            .on_hover_text("Restore the default Light or Dark studio appearance")
                             .clicked()
                             {
                                 reset_requested = true;
@@ -917,26 +1151,30 @@ fn draw_appearance_controls(
                 }
             });
 
+        ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
+
         if reset_requested {
-            let _ = app.session.execute(
-                "theme.set",
-                &json!({
-                    "infinite_hue": InfiniteThemeConfig::DEFAULT_HUE_DEGREES,
-                    "infinite_saturation": InfiniteThemeConfig::DEFAULT_SATURATION_PERCENT,
-                }),
-            );
+            ui.ctx()
+                .data_mut(|d| d.remove::<InfiniteColorDraftState>(draft_id));
+            let _ = app
+                .session
+                .execute("theme.set", &json!({ "reset_infinite": true }));
         } else {
-            if let Some((hue, persist)) = next_hue {
+            if let Some((color, persist)) = next_color {
                 let _ = app.session.execute(
                     "theme.set",
-                    &json!({ "infinite_hue": hue, "persist": persist }),
+                    &json!({ "infinite_color": color, "persist": persist }),
                 );
             }
-            if let Some((sat, persist)) = next_sat {
-                let _ = app.session.execute(
-                    "theme.set",
-                    &json!({ "infinite_saturation": sat, "persist": persist }),
-                );
+            if let Some((tint, persist)) = next_tint {
+                let mut payload = json!({
+                    "infinite_tint_intensity": tint,
+                    "persist": persist,
+                });
+                if infinite.custom_color.is_none() && next_color.is_none() {
+                    payload["infinite_color"] = json!(active_seed);
+                }
+                let _ = app.session.execute("theme.set", &payload);
             }
         }
     }
@@ -2569,42 +2807,41 @@ mod auto_contrast_ui_tests {
                 && infinite_r.bottom() < auto_contrast_r.top(),
             "Infinite theme must appear below Light/Dark switch and above Auto-adapt switch"
         );
-        assert!(find_text_rect_in_shapes(&shapes_off, "Hue").is_none());
-        assert!(find_text_rect_in_shapes(&shapes_off, "Saturation").is_none());
+        assert!(find_text_rect_in_shapes(&shapes_off, "Theme color").is_none());
+        assert!(find_text_rect_in_shapes(&shapes_off, "Surface tint").is_none());
         assert!(find_infinite_slider_tracks(&shapes_off).is_empty());
 
-        // Turn Infinite theme ON -> Hue and Saturation sliders appear above Auto-adapt.
+        // Turn Infinite theme ON -> Theme color picker and Surface tint slider appear above Auto-adapt.
         let shapes_on = click_at(&ctx, &mut app, infinite_r.center(), &mut time_s);
         assert!(app.session.prefs.infinite_theme.enabled);
-        let hue_r = find_text_rect_in_shapes(&shapes_on, "Hue").expect("Hue label visible");
-        let sat_r =
-            find_text_rect_in_shapes(&shapes_on, "Saturation").expect("Saturation label visible");
+        let color_r =
+            find_text_rect_in_shapes(&shapes_on, "Theme color").expect("Theme color label visible");
+        let tint_r = find_text_rect_in_shapes(&shapes_on, "Surface tint")
+            .expect("Surface tint label visible");
         let auto_after_r =
             find_text_rect_in_shapes(&shapes_on, "Auto-adapt canvas colors to theme")
                 .expect("Auto-adapt switch still visible");
-        assert!(hue_r.top() > infinite_r.bottom() && sat_r.bottom() < auto_after_r.top());
+        assert!(color_r.top() > infinite_r.bottom() && tint_r.bottom() < auto_after_r.top());
 
         let tracks = find_infinite_slider_tracks(&shapes_on);
-        assert_eq!(tracks.len(), 2, "expected Hue and Saturation slider tracks");
-        let hue_track = tracks[0];
-        let sat_track = tracks[1];
-        assert!(sat_track.top() > hue_track.bottom());
+        assert_eq!(tracks.len(), 1, "expected Surface tint slider track");
+        let tint_track = tracks[0];
 
-        // Click Hue at ~65% (~234°) and Saturation at ~80% (~200%).
-        let hue_click = Pos2::new(
-            hue_track.left() + hue_track.width() * 0.65,
-            hue_track.center().y,
-        );
-        let shapes_hue = click_at(&ctx, &mut app, hue_click, &mut time_s);
-        assert!(app.session.prefs.infinite_theme.hue_degrees > 180.0);
+        // Pick an exact custom color via theme.set / hex & verify Dark UI updates immediately.
+        let rose = Color::from_hex("#E11D48").unwrap();
+        app.session
+            .execute("theme.set", &json!({ "infinite_color": rose }))
+            .unwrap();
+        let shapes_tinted = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
+        assert!(find_text_rect_in_shapes(&shapes_tinted, "#E11D48").is_some());
 
-        let sat_track_after = find_infinite_slider_tracks(&shapes_hue)[1];
-        let sat_click = Pos2::new(
-            sat_track_after.left() + sat_track_after.width() * 0.80,
-            sat_track_after.center().y,
+        // Adjust Surface tint to ~40% by clicking the Surface tint slider track.
+        let tint_click = Pos2::new(
+            tint_track.left() + tint_track.width() * 0.40,
+            tint_track.center().y,
         );
-        let shapes_sat = click_at(&ctx, &mut app, sat_click, &mut time_s);
-        assert!(app.session.prefs.infinite_theme.saturation_percent > 150.0);
+        let shapes_tint_adj = click_at(&ctx, &mut app, tint_click, &mut time_s);
+        assert!(app.session.prefs.infinite_theme.tint_intensity < 60.0);
 
         let dark_tokens = Tokens::for_prefs(&app.session.prefs);
         assert_ne!(dark_tokens.accent, Tokens::dark().accent);
@@ -2617,8 +2854,9 @@ mod auto_contrast_ui_tests {
             dark_tokens.accent
         );
 
-        // Switch to Light theme -> Infinite tint remains active and shifts Light UI too.
-        let light_btn = find_text_rect_in_shapes(&shapes_sat, "Light").expect("Light theme button");
+        // Switch to Light theme -> Infinite custom color remains active and tints Light UI too.
+        let light_btn =
+            find_text_rect_in_shapes(&shapes_tint_adj, "Light").expect("Light theme button");
         let shapes_light = click_at(&ctx, &mut app, light_btn.center(), &mut time_s);
         assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(app.session.prefs.infinite_theme.enabled);
@@ -2646,24 +2884,24 @@ mod auto_contrast_ui_tests {
             app.session.doc.paper_color.background_color()
         );
 
-        // Click Reset -> restores 0° and 100%.
+        // Click Reset -> restores default appearance (custom_color None, tint_intensity 100%).
         let reset_r = find_text_rect_in_shapes(&shapes_light, "Reset")
             .expect("Reset button inside Infinite panel");
         let shapes_reset = click_at(&ctx, &mut app, reset_r.center(), &mut time_s);
-        assert!((app.session.prefs.infinite_theme.hue_degrees - 0.0).abs() < 0.5);
-        assert!((app.session.prefs.infinite_theme.saturation_percent - 100.0).abs() < 0.5);
+        assert!(app.session.prefs.infinite_theme.custom_color.is_none());
+        assert!((app.session.prefs.infinite_theme.tint_intensity - 100.0).abs() < 0.5);
         assert_eq!(
             Tokens::for_prefs(&app.session.prefs).header_bg,
             Tokens::light().header_bg
         );
 
-        // Toggle Infinite theme OFF -> hides sliders cleanly.
+        // Toggle Infinite theme OFF -> hides picker and slider cleanly.
         let inf_off_r = find_text_rect_in_shapes(&shapes_reset, "Infinite theme")
             .expect("Infinite theme switch");
         let shapes_closed = click_at(&ctx, &mut app, inf_off_r.center(), &mut time_s);
         assert!(!app.session.prefs.infinite_theme.enabled);
-        assert!(find_text_rect_in_shapes(&shapes_closed, "Hue").is_none());
-        assert!(find_text_rect_in_shapes(&shapes_closed, "Saturation").is_none());
+        assert!(find_text_rect_in_shapes(&shapes_closed, "Theme color").is_none());
+        assert!(find_text_rect_in_shapes(&shapes_closed, "Surface tint").is_none());
     }
 }
 
