@@ -1467,6 +1467,7 @@ fn paint_switch_segment_content(
     galley: Option<&std::sync::Arc<egui::Galley>>,
     metrics: &SwitchMetrics,
     fg: Color32,
+    icon_fg: Color32,
 ) {
     let icon_dim = metrics.icon_dim;
     let gap = metrics.gap;
@@ -1481,7 +1482,7 @@ fn paint_switch_segment_content(
                     pos2(start_x + icon_dim * 0.5, cy),
                     Vec2::splat(icon_dim),
                 );
-                paint_icon(&p, icon_rect, icon, fg);
+                paint_icon(&p, icon_rect, icon, icon_fg);
                 let text_pos = pos2(start_x + icon_dim + gap, cy - g.size().y * 0.5);
                 p.galley_with_override_text_color(text_pos, g.clone(), fg);
             } else if g.size().x <= seg_rect.width() - 4.0 {
@@ -1492,12 +1493,12 @@ fn paint_switch_segment_content(
                 p.galley_with_override_text_color(text_pos, g.clone(), fg);
             } else {
                 let icon_rect = Rect::from_center_size(seg_rect.center(), Vec2::splat(icon_dim));
-                paint_icon(&p, icon_rect, icon, fg);
+                paint_icon(&p, icon_rect, icon, icon_fg);
             }
         }
         (Some(icon), None) => {
             let icon_rect = Rect::from_center_size(seg_rect.center(), Vec2::splat(icon_dim));
-            paint_icon(&p, icon_rect, icon, fg);
+            paint_icon(&p, icon_rect, icon, icon_fg);
         }
         (None, Some(g)) => {
             let text_pos = pos2(
@@ -1812,6 +1813,15 @@ fn paint_switch_track_and_segments(
             let hovered_fg = crate::motion::lerp_color(rest_fg, pal.fg_rest, hover_t);
             crate::motion::lerp_color(hovered_fg, pal.active_fg, select_t)
         };
+        let icon_fg = if !pal.on_header && t.has_custom_icon_color {
+            if !opt.enabled {
+                t.icon_fg_muted.gamma_multiply(0.55)
+            } else {
+                t.icon_fg
+            }
+        } else {
+            fg
+        };
         paint_switch_segment_content(
             p,
             paint.seg_rects[idx],
@@ -1819,6 +1829,7 @@ fn paint_switch_track_and_segments(
             paint.measured[idx].galley.as_ref(),
             paint.metrics,
             fg,
+            icon_fg,
         );
     }
 }

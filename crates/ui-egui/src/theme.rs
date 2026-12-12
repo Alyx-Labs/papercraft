@@ -800,6 +800,8 @@ impl Tokens {
         self.text = ensure_contrast_against(self.text, &body_bgs, 7.0, Some(body_fg_is_light));
         self.text_muted =
             ensure_contrast_against(self.text_muted, &body_bgs, 4.5, Some(body_fg_is_light));
+        self.icon_fg = self.text;
+        self.icon_fg_muted = self.text_muted;
         self.accent =
             ensure_contrast_against(self.accent, &accent_bgs, 4.5, Some(body_fg_is_light));
         self.accent_hover =
@@ -837,6 +839,8 @@ impl Tokens {
         ];
         self.text = ensure_contrast_against(self.text, &body_bgs, 7.0, Some(false));
         self.text_muted = ensure_contrast_against(self.text_muted, &body_bgs, 4.5, Some(false));
+        self.icon_fg = self.text;
+        self.icon_fg_muted = self.text_muted;
         self.accent = ensure_contrast_against(self.accent, &accent_bgs, 4.5, Some(false));
         self.accent_hover = ensure_contrast_against(self.accent_hover, &body_bgs, 4.5, Some(false));
         self.on_accent = if wcag_contrast(Color32::WHITE, self.accent) >= 4.5 {
@@ -968,6 +972,7 @@ pub fn apply_visuals_with_infinite(
         || active_style.visuals.override_text_color != Some(t.text)
         || active_style.visuals.selection.bg_fill != t.accent_soft
         || active_style.visuals.selection.stroke.color != t.accent
+        || active_style.visuals.widgets.active.fg_stroke.color != t.on_accent
         || active_style.visuals.widgets.noninteractive.bg_stroke.color != t.border
         || active_style.interaction.selectable_labels
         || (active_style.animation_time - crate::motion::STANDARD_DURATION_S).abs() > 1e-4;

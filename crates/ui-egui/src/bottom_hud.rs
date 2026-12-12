@@ -737,10 +737,19 @@ fn draw_help_pill(
         );
         let active_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("act"), modal_open);
         let (fill, border_c, shadow) = pill_surface_style(hover_t, active_t, t);
-        let rest_fg = crate::motion::lerp_color(t.text_muted, t.text, 0.16);
+        let rest_fg = crate::motion::lerp_color(
+            t.icon_fg_muted,
+            t.icon_fg,
+            if t.has_custom_icon_color { 1.0 } else { 0.16 },
+        );
+        let active_fg = if t.has_custom_icon_color {
+            t.icon_fg
+        } else {
+            t.accent
+        };
         let fg = crate::motion::lerp_color(
-            crate::motion::lerp_color(rest_fg, t.text, hover_t),
-            t.accent,
+            crate::motion::lerp_color(rest_fg, t.icon_fg, hover_t),
+            active_fg,
             active_t,
         );
         let radius = CornerRadius::same(m.pill_radius);

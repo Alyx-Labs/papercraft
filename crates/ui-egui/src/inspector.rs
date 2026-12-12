@@ -561,7 +561,7 @@ fn infinite_chip_button(
             text_left += swatch_w;
         }
         let draw_col = crate::motion::lerp_color(text_col, t.text, hover_t * 0.45);
-        p.galley(
+        p.galley_with_override_text_color(
             pos2(text_left, rect.center().y - galley.size().y * 0.5),
             galley,
             draw_col,
@@ -1163,21 +1163,23 @@ fn draw_appearance_controls(
         t,
     );
     match clicked {
-        Some(0) => {
+        Some(idx @ (0 | 1)) => {
+            let next_theme = if idx == 0 { "Light" } else { "Dark" };
+            let prev_preview = ui
+                .ctx()
+                .data(|d| d.get_temp::<InfiniteColorDraftState>(draft_id))
+                .filter(|d| matches!(d.picker_mode, InfinitePickerMode::PresetEditor { .. }))
+                .map(|d| d.previous_custom_color);
             ui.ctx()
                 .data_mut(|d| d.remove::<InfiniteColorDraftState>(draft_id));
-            let _ = app.session.execute(
-                "theme.set",
-                &json!({ "theme": "Light", "infinite_enabled": false }),
-            );
-        }
-        Some(1) => {
-            ui.ctx()
-                .data_mut(|d| d.remove::<InfiniteColorDraftState>(draft_id));
-            let _ = app.session.execute(
-                "theme.set",
-                &json!({ "theme": "Dark", "infinite_enabled": false }),
-            );
+            let mut payload = json!({ "theme": next_theme, "infinite_enabled": false });
+            if let Some(prev) = prev_preview {
+                match prev {
+                    Some(c) => payload["infinite_color"] = json!(c),
+                    None => payload["clear_infinite_color"] = json!(true),
+                }
+            }
+            let _ = app.session.execute("theme.set", &payload);
         }
         Some(2) => {
             let _ = app
@@ -1627,13 +1629,26 @@ fn draw_appearance_controls(
                                                 )
                                                 .clicked()
                                             {
+                                                if draft.direct_drag_pending_persist {
+                                                    let picked = Color::from_hsv(
+                                                        draft.hsv[0],
+                                                        draft.hsv[1],
+                                                        draft.hsv[2],
+                                                        1.0,
+                                                    );
+                                                    next_color = Some((picked, true));
+                                                    draft.previous_custom_color = Some(picked);
+                                                    draft.direct_drag_pending_persist = false;
+                                                } else {
+                                                    draft.previous_custom_color =
+                                                        infinite.custom_color;
+                                                }
                                                 draft.picker_mode =
                                                     InfinitePickerMode::PresetEditor {
                                                         editing_id: None,
                                                     };
                                                 draft.name_draft.clear();
                                                 draft.focus_name_pending = true;
-                                                draft.direct_drag_pending_persist = false;
                                             }
                                         },
                                     );
@@ -1801,7 +1816,7 @@ fn draw_appearance_controls(
                 };
                 let white_icon = Color::WHITE;
                 let dark_icon = Color::from_rgba8(0x1B, 0x20, 0x28, 255);
-                let draw_icon_controls = |ui: &mut egui::Ui| {
+                let mut draw_icon_controls = |ui: &mut egui::Ui| {
                     let custom_active =
                         draft.icon_picker_open || infinite.icon_color.is_some();
                     let custom_label = if custom_active {
