@@ -387,24 +387,12 @@ impl LibraryScope {
         }
     }
 
-    pub(crate) fn description(&self) -> &'static str {
+    pub(crate) fn description(&self) -> Option<&'static str> {
         match self {
-            Self::All => {
-                "Select a notebook to open, or drag it onto a folder in the sidebar to file it."
-            }
-            Self::Favorites => {
-                "Notebooks you starred. Click the star on any notebook to pin it here."
-            }
-            Self::Unfiled => {
-                "Notebooks that are not in a folder yet. Drag one onto a folder to organize it."
-            }
-            Self::Trash => {
-                "Deleted notebooks stay in Trash for 30 days and are removed automatically when they expire. Restore a notebook any time before then."
-            }
-            Self::Folder(_) => {
-                "Open a subfolder or notebook below. Drag notebooks onto any folder to move them."
-            }
-            Self::Tag(_) => "Notebooks labeled with this tag, from every folder.",
+            Self::Trash => Some(
+                "Deleted notebooks stay in Trash for 30 days and are removed automatically when they expire. Restore a notebook any time before then.",
+            ),
+            Self::All | Self::Favorites | Self::Unfiled | Self::Folder(_) | Self::Tag(_) => None,
         }
     }
 }
@@ -2269,7 +2257,7 @@ pub(crate) fn draw_scope_breadcrumb(
     actions: &mut Vec<LibraryAction>,
 ) {
     ui.horizontal(|ui| {
-        ui.set_min_height(BREADCRUMB_ROW_HEIGHT);
+        ui.set_height(BREADCRUMB_ROW_HEIGHT);
         ui.spacing_mut().item_spacing.x = 2.0;
         match scope {
             LibraryScope::All => {

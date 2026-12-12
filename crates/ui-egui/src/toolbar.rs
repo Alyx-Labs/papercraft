@@ -7807,6 +7807,19 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
     });
 }
 
+fn vertical_single_zone_heights() -> (f32, f32, f32, f32) {
+    let top_h = TOOLBAR_ROW_HEIGHT * 2.0 + ZONE_ITEM_SPACING;
+    let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
+    let center_h =
+        switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 4.0 + TOOLBAR_ROW_HEIGHT * 3.0;
+    let bottom_h = TOOLBAR_ROW_HEIGHT * 4.0
+        + DIVIDER_WIDTH
+        + ZONE_ITEM_SPACING * 3.0
+        + EDGE_TAB_NEIGHBOR_GAP;
+    let min_non_scroll_h = top_h + 8.0 + center_h + 8.0 + bottom_h;
+    (top_h, center_h, bottom_h, min_non_scroll_h)
+}
+
 fn draw_vertical_toolbar_single(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -7824,10 +7837,10 @@ fn draw_vertical_toolbar_single(
         draw_read_only_lock_button(app, ui, t);
     });
 
-    if rail_rect.height() < VERTICAL_SINGLE_COL_MIN_H {
-        let bottom_edge_h =
-            (EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0) + TOOLBAR_ROW_HEIGHT + 6.0;
-        let body_h = (rail_rect.bottom() - ui.cursor().top() - bottom_edge_h).max(0.0);
+    let (top_h, center_h, bottom_h, min_non_scroll_h) = vertical_single_zone_heights();
+    if rail_rect.height() < min_non_scroll_h {
+        let bottom_reserve = EDGE_TAB_NEIGHBOR_GAP + TOOLBAR_ROW_HEIGHT;
+        let body_h = (rail_rect.bottom() - ui.cursor().top() - bottom_reserve).max(0.0);
         if body_h > 0.0 {
             ui.style_mut().spacing.scroll.floating = true;
             egui::ScrollArea::vertical()
@@ -7837,31 +7850,30 @@ fn draw_vertical_toolbar_single(
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
                     draw_vertical_single_center_controls(app, ui, t);
-                    horizontal_hairline_divider(ui, 24.0, t);
+                    ui.vertical_centered(|ui| {
+                        ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
+                        horizontal_hairline_divider(ui, 24.0, t);
+                    });
                     draw_vertical_single_bottom_controls(app, ui, t);
                 });
+            ui.add_space((EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0));
         }
-        ui.add_space((EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0));
         draw_vertical_single_edge_row(ui, edge, |ui| {
             draw_settings_edge_button_sized(app, ui, edge, SidebarEdgeSize::ToolbarCompact, t);
         });
         return;
     }
 
-    let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
-    let center_h =
-        switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING + 3.0 * (TOOLBAR_ROW_HEIGHT + ZONE_ITEM_SPACING);
-    let bottom_h = TOOLBAR_ROW_HEIGHT * 3.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 3.0 + 12.0;
     let top_end_y = ui.cursor().top();
     let ideal_center_y = rail_rect.center().y - center_h * 0.5;
-    let min_center_y = top_end_y + 8.0;
+    let min_center_y = (rail_rect.top() + top_h + 8.0).max(top_end_y);
     let max_center_y = (rail_rect.bottom() - bottom_h - center_h - 8.0).max(min_center_y);
     let target_center_y = ideal_center_y.clamp(min_center_y, max_center_y);
     ui.add_space((target_center_y - top_end_y).max(0.0));
 
     draw_vertical_single_center_controls(app, ui, t);
 
-    let rem_h = (rail_rect.bottom() - bottom_h - ui.cursor().top()).max(6.0);
+    let rem_h = (rail_rect.bottom() - bottom_h - ui.cursor().top()).max(0.0);
     ui.add_space(rem_h);
 
     draw_vertical_single_bottom_controls(app, ui, t);
@@ -7904,14 +7916,16 @@ fn draw_vertical_toolbar_dual(
 
     let body_h = (rail_rect.height() - TOOLBAR_ROW_HEIGHT * 2.0 - 12.0).max(0.0);
     if body_h < VERTICAL_DUAL_BODY_MIN_H {
-        ui.style_mut().spacing.scroll.floating = true;
-        egui::ScrollArea::vertical()
-            .id_salt("papercraft_vtoolbar_scroll")
-            .max_height(body_h)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                draw_vertical_dual_body(app, ui, t);
-            });
+        if body_h > 0.0 {
+            ui.style_mut().spacing.scroll.floating = true;
+            egui::ScrollArea::vertical()
+                .id_salt("papercraft_vtoolbar_scroll")
+                .max_height(body_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    draw_vertical_dual_body(app, ui, t);
+                });
+        }
     } else {
         ui.allocate_ui_with_layout(
             Vec2::new(VERTICAL_DUAL_CONTENT_WIDTH, body_h),
@@ -17628,5 +17642,120 @@ mod tests {
         assert!(app.session.prefs.lock_proportions_on_resize);
         click(0.48, &ctx, &mut app);
         assert!(!app.session.prefs.lock_proportions_on_resize);
+    }
+
+    #[test]
+    fn vertical_toolbar_never_clips_bottom_settings_across_desktop_and_mobile() {
+        let viewports = [
+            Vec2::new(1920.0, 1080.0),
+            Vec2::new(1440.0, 1000.0),
+            Vec2::new(1280.0, 800.0),
+            Vec2::new(640.0, 480.0),
+            Vec2::new(390.0, 844.0),
+            Vec2::new(360.0, 800.0),
+            Vec2::new(800.0, 360.0),
+        ];
+
+        for pos in [ToolbarPosition::Left, ToolbarPosition::Right] {
+            for viewport in viewports {
+                let mut app = PaperCraftApp::default();
+                crate::open_notebook_in_editor(&mut app, 0);
+                app.view.motion.screen =
+                    crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+                app.view.pages_sidebar_open = false;
+                app.view.inspector_open = false;
+                crate::apply_toolbar_position(&mut app, pos);
+
+                let ctx = egui::Context::default();
+                let mut toolbar_rect = egui::Rect::NOTHING;
+                let mut time = 0.05_f64;
+
+                for _ in 0..2 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                viewport,
+                            )),
+                            time: Some(time),
+                            predicted_dt: 0.04,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            crate::theme::apply_light_visuals(ui.ctx());
+                            toolbar_rect = show_inner(&mut app, ui);
+                        },
+                    );
+                    assert!(
+                        toolbar_rect.bottom() <= viewport.y + 0.5,
+                        "vertical toolbar ({pos:?} at {viewport:?}) overflowed bottom: {toolbar_rect:?}"
+                    );
+                    for clipped in &out.shapes {
+                        let bounds = clipped.shape.visual_bounding_rect();
+                        let visible = bounds.intersect(clipped.clip_rect);
+                        if visible.is_positive() {
+                            assert!(
+                                visible.bottom() <= viewport.y + 1.5,
+                                "visible vertical toolbar shape clipped below viewport ({pos:?} at {viewport:?}): visible={visible:?}"
+                            );
+                        }
+                        if bounds.is_positive() && clipped.clip_rect.bottom() >= viewport.y - 1.0 {
+                            assert!(
+                                bounds.bottom() <= viewport.y + 1.5,
+                                "unclipped vertical toolbar shape overflowed viewport bottom ({pos:?} at {viewport:?}): shape={bounds:?}"
+                            );
+                        }
+                    }
+                    out.drop_without_applying_deltas();
+                    time += 0.05;
+                }
+
+                let settings_x = match pos {
+                    ToolbarPosition::Left => toolbar_rect.left() + 18.0,
+                    ToolbarPosition::Right => toolbar_rect.right() - 18.0,
+                    ToolbarPosition::Top | ToolbarPosition::Bottom => toolbar_rect.center().x,
+                };
+                let settings_y = toolbar_rect.bottom() - 8.0 - TOOLBAR_ROW_HEIGHT * 0.5;
+                let click_pos = egui::pos2(settings_x, settings_y);
+                assert!(
+                    toolbar_rect.contains(click_pos),
+                    "Settings click target {click_pos:?} outside toolbar {toolbar_rect:?} ({pos:?} at {viewport:?})"
+                );
+
+                for pressed in [true, false] {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                viewport,
+                            )),
+                            time: Some(time),
+                            predicted_dt: 0.04,
+                            events: vec![
+                                egui::Event::PointerMoved(click_pos),
+                                egui::Event::PointerButton {
+                                    pos: click_pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        |ui| {
+                            crate::theme::apply_light_visuals(ui.ctx());
+                            let _ = show_inner(&mut app, ui);
+                        },
+                    );
+                    out.drop_without_applying_deltas();
+                    time += 0.05;
+                }
+
+                assert!(
+                    app.view.inspector_open,
+                    "clicking bottom Settings edge button at {click_pos:?} should open Settings ({pos:?} at {viewport:?})"
+                );
+            }
+        }
     }
 }

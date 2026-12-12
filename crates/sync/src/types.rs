@@ -680,7 +680,7 @@ pub struct SyncedAppearancePrefs {
     pub theme: UiTheme,
     #[serde(default)]
     pub infinite_theme: InfiniteThemeConfig,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default = "papercraft_doc::default_infinite_theme_presets")]
     pub infinite_theme_presets: Vec<InfiniteThemePreset>,
     #[serde(default)]
     pub auto_contrast_with_theme: bool,

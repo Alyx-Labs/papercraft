@@ -488,8 +488,8 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(sidebar_text.contains("Infinite"));
-        assert!(sidebar_text.contains("Theme color"));
-        assert!(sidebar_text.contains("Surface tint"));
+        assert!(sidebar_text.contains("Theme Presets"));
+        assert!(sidebar_text.contains("New Preset"));
     }
 
     fn verify_infinite_theme_stays_hidden_across_normal_updates(dir: &std::path::Path) {

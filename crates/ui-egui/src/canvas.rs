@@ -20,6 +20,7 @@ use papercraft_paint::{
     build_stroke_ribbon, evaluate_spine, resample_centripetal_catmull_rom,
 };
 
+use crate::icons::{Icon, paint_icon};
 use crate::theme::{Tokens, to_color32};
 use crate::{PaperCraftApp, SelectedObject};
 
@@ -2329,8 +2330,11 @@ fn eligible_secondary_constraint_drag(
     now_s: f64,
     slop_scale: f32,
 ) -> Option<Option<egui::TouchId>> {
-    if let Some(drag) = app.view.selection_drag.as_ref()
-        && let crate::SelectionDragMode::Resize {
+    if let Some(drag) = app.view.selection_drag.as_ref() {
+        if matches!(drag.mode, crate::SelectionDragMode::Rotate { .. }) {
+            return Some(drag.touch_id);
+        }
+        if let crate::SelectionDragMode::Resize {
             resize_x,
             resize_y,
             start_last,
@@ -2338,19 +2342,20 @@ fn eligible_secondary_constraint_drag(
             applied_scale,
             ..
         } = &drag.mode
-        && *resize_x
-        && *resize_y
-    {
-        let dragged_far = (applied_scale[0] - 1.0).abs() > 1e-4
-            || (applied_scale[1] - 1.0).abs() > 1e-4
-            || pos2(start_last[0], start_last[1])
-                .distance_sq(pos2(last_pointer[0], last_pointer[1]))
-                >= 36.0;
-        let engaged = drag.touch_id.is_none()
-            || app.view.live_action_is_pen
-            || dragged_far
-            || !is_newborn_single_finger_action(app, now_s, None, slop_scale);
-        return engaged.then_some(drag.touch_id);
+            && *resize_x
+            && *resize_y
+        {
+            let dragged_far = (applied_scale[0] - 1.0).abs() > 1e-4
+                || (applied_scale[1] - 1.0).abs() > 1e-4
+                || pos2(start_last[0], start_last[1])
+                    .distance_sq(pos2(last_pointer[0], last_pointer[1]))
+                    >= 36.0;
+            let engaged = drag.touch_id.is_none()
+                || app.view.live_action_is_pen
+                || dragged_far
+                || !is_newborn_single_finger_action(app, now_s, None, slop_scale);
+            return engaged.then_some(drag.touch_id);
+        }
     }
 
     if app.view.shape_insert_mode
@@ -5068,11 +5073,11 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
                 Some(resize_cursor_for_angle(*angle_degrees))
             }
             Some(crate::SelectionDragMode::Resize { cursor, .. }) => Some(*cursor),
-            Some(crate::SelectionDragMode::Rotate { .. }) => Some(egui::CursorIcon::Crosshair),
+            Some(crate::SelectionDragMode::Rotate { .. }) => Some(egui::CursorIcon::Grabbing),
             _ => ui.input(|i| i.pointer.hover_pos()).and_then(|pos| {
                 selection_handle_for_app(app, &ui.painter_at(resp.rect), page_affine(app), pos).map(
                     |handle| match handle {
-                        SelectionHandle::Rotate { .. } => egui::CursorIcon::Crosshair,
+                        SelectionHandle::Rotate { .. } => egui::CursorIcon::Grab,
                         SelectionHandle::Resize { cursor, .. }
                         | SelectionHandle::ResizeTextWidth { cursor, .. } => cursor,
                     },
@@ -5596,7 +5601,6 @@ struct TextSelectionGeometry {
     handle_corners: [Pos2; 4],
     left_mid: Pos2,
     right_mid: Pos2,
-    rotate_anchor: Pos2,
     rotate_handle: Pos2,
     center: Pos2,
     content_width_page: f64,
@@ -5624,11 +5628,37 @@ impl TextSelectionGeometry {
     }
 }
 
-fn text_selection_geometry_from_galley(
+fn text_rotation_handle_center(
+    origin: Pos2,
+    box_size: Vec2,
+    rot: egui::emath::Rot2,
+    angle: f32,
+    clip_rect: Rect,
+) -> Pos2 {
+    if angle.abs() <= f32::EPSILON {
+        let bounds = Rect::from_min_size(origin, box_size);
+        return rotation_handle_center_in_clip(bounds, clip_rect);
+    }
+    let bottom_handle =
+        origin + rot * Vec2::new(box_size.x * 0.5, box_size.y + SELECTION_ROTATE_HANDLE_OFFSET);
+    let top_handle = origin + rot * Vec2::new(box_size.x * 0.5, -SELECTION_ROTATE_HANDLE_OFFSET);
+    let margin = SELECTION_ROTATE_HANDLE_RADIUS + 6.0;
+    let fits_below =
+        !clip_rect.bottom().is_finite() || bottom_handle.y + margin <= clip_rect.bottom();
+    let fits_above = !clip_rect.top().is_finite() || top_handle.y - margin >= clip_rect.top();
+    if fits_below || !fits_above {
+        bottom_handle
+    } else {
+        top_handle
+    }
+}
+
+fn text_selection_geometry_from_galley_in_clip(
     item: &TextItem,
     xf: Affine2,
     zoom: f32,
     galley: &egui::Galley,
+    clip_rect: Rect,
 ) -> TextSelectionGeometry {
     let safe_zoom = zoom.max(0.05);
     let size_px = (item.size * zoom).clamp(1.0, 400.0);
@@ -5654,45 +5684,17 @@ fn text_selection_geometry_from_galley(
         origin + rot * Vec2::new(box_w, box_h),
     ];
     let pad = SELECTION_FRAME_PAD;
-    let c_off = SELECTION_CORNER_HANDLE_OFFSET;
-    let s_off = SELECTION_SIDE_HANDLE_OFFSET;
     let outer_corners = [
         origin + rot * Vec2::new(-pad, -pad),
         origin + rot * Vec2::new(box_w + pad, -pad),
         origin + rot * Vec2::new(-pad, box_h + pad),
         origin + rot * Vec2::new(box_w + pad, box_h + pad),
     ];
-    let handle_corners = [
-        origin + rot * Vec2::new(-c_off, -c_off),
-        origin + rot * Vec2::new(box_w + c_off, -c_off),
-        origin + rot * Vec2::new(-c_off, box_h + c_off),
-        origin + rot * Vec2::new(box_w + c_off, box_h + c_off),
-    ];
-    let left_mid = origin + rot * Vec2::new(-s_off, box_h * 0.5);
-    let right_mid = origin + rot * Vec2::new(box_w + s_off, box_h * 0.5);
+    let handle_corners = outer_corners;
+    let left_mid = origin + rot * Vec2::new(-pad, box_h * 0.5);
+    let right_mid = origin + rot * Vec2::new(box_w + pad, box_h * 0.5);
     let center = origin + rot * (box_size * 0.5);
-    let (rotate_anchor, rotate_handle) = if angle.abs() <= f32::EPSILON {
-        let bounds = Rect::from_min_size(origin, box_size);
-        let handle = rotation_handle_center(bounds);
-        let anchor = if handle.y < bounds.top() {
-            pos2(bounds.center().x, bounds.top() - pad)
-        } else {
-            pos2(bounds.center().x, bounds.bottom() + pad)
-        };
-        (anchor, handle)
-    } else {
-        let top_anchor = origin + rot * Vec2::new(box_w * 0.5, -pad);
-        let top_handle = top_anchor + rot * Vec2::new(0.0, -(SELECTION_ROTATE_HANDLE_OFFSET - pad));
-        if top_handle.y >= 8.0 {
-            (top_anchor, top_handle)
-        } else {
-            let bottom_anchor = origin + rot * Vec2::new(box_w * 0.5, box_h + pad);
-            (
-                bottom_anchor,
-                bottom_anchor + rot * Vec2::new(0.0, SELECTION_ROTATE_HANDLE_OFFSET - pad),
-            )
-        }
-    };
+    let rotate_handle = text_rotation_handle_center(origin, box_size, rot, angle, clip_rect);
     let content_width_page = match item.max_width {
         Some(width) => f64::from(width).max(f64::from(galley.size().x) / f64::from(safe_zoom)),
         None => f64::from(galley.size().x.max(8.0)) / f64::from(safe_zoom),
@@ -5708,11 +5710,19 @@ fn text_selection_geometry_from_galley(
         handle_corners,
         left_mid,
         right_mid,
-        rotate_anchor,
         rotate_handle,
         center,
         content_width_page,
     }
+}
+
+fn text_selection_geometry_from_galley(
+    item: &TextItem,
+    xf: Affine2,
+    zoom: f32,
+    galley: &egui::Galley,
+) -> TextSelectionGeometry {
+    text_selection_geometry_from_galley_in_clip(item, xf, zoom, galley, Rect::EVERYTHING)
 }
 
 fn text_selection_geometry(
@@ -5723,7 +5733,7 @@ fn text_selection_geometry(
     zoom: f32,
 ) -> TextSelectionGeometry {
     let galley = layout_text_item_galley(p, doc_width, item, zoom, Color32::WHITE, None);
-    text_selection_geometry_from_galley(item, xf, zoom, &galley)
+    text_selection_geometry_from_galley_in_clip(item, xf, zoom, &galley, p.clip_rect())
 }
 
 fn text_item_bounds(
@@ -6283,20 +6293,23 @@ fn handle_selection_input(
     resp: &egui::Response,
     events: &[egui::Event],
 ) {
-    let ui_constrain = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl)
-        || app.view.touch_constraint_active
-        || app.session.prefs.lock_proportions_on_resize;
+    let ui_rotate_snap = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command)
+        || app.view.touch_constraint_active;
+    let ui_constrain = ui_rotate_snap || app.session.prefs.lock_proportions_on_resize;
     let ui_bypass_snap = ui.input(|i| i.modifiers.alt);
+    let mut active_rotate_snap = ui_rotate_snap;
     let mut active_constrain = ui_constrain;
     let mut active_bypass_snap = ui_bypass_snap;
     let mut saw_touch_start = false;
     for (index, event) in events.iter().enumerate() {
         match *event {
             egui::Event::ModifiersChanged(modifiers) => {
-                active_constrain = modifiers.shift
+                active_rotate_snap = modifiers.shift
                     || modifiers.ctrl
-                    || app.view.touch_constraint_active
-                    || app.session.prefs.lock_proportions_on_resize;
+                    || modifiers.command
+                    || app.view.touch_constraint_active;
+                active_constrain =
+                    active_rotate_snap || app.session.prefs.lock_proportions_on_resize;
                 active_bypass_snap = modifiers.alt;
             }
             egui::Event::PointerButton {
@@ -6305,7 +6318,10 @@ fn handle_selection_input(
                 pressed: true,
                 modifiers,
             } => {
-                active_constrain = ui_constrain || modifiers.shift || modifiers.ctrl;
+                active_rotate_snap =
+                    ui_rotate_snap || modifiers.shift || modifiers.ctrl || modifiers.command;
+                active_constrain =
+                    active_rotate_snap || app.session.prefs.lock_proportions_on_resize;
                 active_bypass_snap = ui_bypass_snap || modifiers.alt;
                 if pointer_press_is_hover_phantom(app)
                     || pointer_press_superseded_by_following_touch(app, events, index, pos)
@@ -6337,7 +6353,13 @@ fn handle_selection_input(
                     .as_ref()
                     .is_some_and(|drag| drag.touch_id.is_none())
                 {
-                    update_selection_drag(app, pos, active_constrain, active_bypass_snap);
+                    update_selection_drag(
+                        app,
+                        pos,
+                        active_constrain,
+                        active_rotate_snap,
+                        active_bypass_snap,
+                    );
                 }
             }
             egui::Event::PointerButton {
@@ -6351,7 +6373,10 @@ fn handle_selection_input(
                 .as_ref()
                 .is_some_and(|drag| drag.touch_id.is_none()) =>
             {
-                active_constrain = ui_constrain || modifiers.shift || modifiers.ctrl;
+                active_rotate_snap =
+                    ui_rotate_snap || modifiers.shift || modifiers.ctrl || modifiers.command;
+                active_constrain =
+                    active_rotate_snap || app.session.prefs.lock_proportions_on_resize;
                 active_bypass_snap = ui_bypass_snap || modifiers.alt;
                 let dragged_far = match app.view.selection_drag.as_ref().map(|d| &d.mode) {
                     Some(crate::SelectionDragMode::Lasso { dragged, .. }) => *dragged,
@@ -6360,7 +6385,13 @@ fn handle_selection_input(
                     }
                     _ => false,
                 };
-                update_selection_drag(app, pos, active_constrain, active_bypass_snap);
+                update_selection_drag(
+                    app,
+                    pos,
+                    active_constrain,
+                    active_rotate_snap,
+                    active_bypass_snap,
+                );
                 let painter = ui.painter_at(resp.rect);
                 let xf = page_affine(app);
                 finish_selection_drag(app, &painter, xf);
@@ -6394,13 +6425,18 @@ fn handle_selection_input(
                 force,
                 ..
             } => {
-                if app.view.touch_constraint_active
-                    && app
-                        .view
-                        .selection_drag
-                        .as_ref()
-                        .is_some_and(|drag| drag.touch_id != Some(id))
-                {
+                let secondary_on_active_drag = app.view.selection_drag.as_ref().is_some_and(
+                    |drag| {
+                        drag.touch_id != Some(id)
+                            && (app.view.touch_constraint_active
+                                || (matches!(drag.mode, crate::SelectionDragMode::Rotate { .. })
+                                    && !app.stylus.is_pen_touch(id, force)))
+                    },
+                );
+                if secondary_on_active_drag {
+                    app.view.touch_constraint_active = true;
+                    active_rotate_snap = true;
+                    active_constrain = true;
                     continue;
                 }
                 saw_touch_start = true;
@@ -6430,7 +6466,13 @@ fn handle_selection_input(
                 .as_ref()
                 .is_some_and(|drag| drag.touch_id == Some(id)) =>
             {
-                update_selection_drag(app, pos, active_constrain, active_bypass_snap);
+                update_selection_drag(
+                    app,
+                    pos,
+                    active_constrain,
+                    active_rotate_snap,
+                    active_bypass_snap,
+                );
             }
             egui::Event::Touch {
                 id,
@@ -6443,7 +6485,13 @@ fn handle_selection_input(
                 .as_ref()
                 .is_some_and(|drag| drag.touch_id == Some(id)) =>
             {
-                update_selection_drag(app, pos, active_constrain, active_bypass_snap);
+                update_selection_drag(
+                    app,
+                    pos,
+                    active_constrain,
+                    active_rotate_snap,
+                    active_bypass_snap,
+                );
                 finish_selection_drag(app, &ui.painter_at(resp.rect), page_affine(app));
             }
             _ => {}
@@ -6474,6 +6522,11 @@ fn handle_selection_input(
                 last_bypass_snap,
                 ..
             } if active_bypass_snap != *last_bypass_snap => Some(*last_pointer),
+            crate::SelectionDragMode::Rotate {
+                last_pointer,
+                last_snapped,
+                ..
+            } if active_rotate_snap != *last_snapped => Some(*last_pointer),
             _ => None,
         });
     if let Some(last_ptr) = reeval {
@@ -6481,6 +6534,7 @@ fn handle_selection_input(
             app,
             pos2(last_ptr[0], last_ptr[1]),
             active_constrain,
+            active_rotate_snap,
             active_bypass_snap,
         );
     }
@@ -6870,11 +6924,15 @@ fn collect_alignment_targets(
     targets
 }
 
-const SELECTION_FRAME_PAD: f32 = 6.0;
-const SELECTION_CORNER_HANDLE_SIZE: f32 = 9.0;
-const SELECTION_CORNER_HANDLE_OFFSET: f32 = 10.5;
-const SELECTION_SIDE_HANDLE_THICKNESS: f32 = 5.5;
-const SELECTION_SIDE_HANDLE_OFFSET: f32 = 8.5;
+const SELECTION_FRAME_PAD: f32 = 4.0;
+const SELECTION_CORNER_HANDLE_RADIUS: f32 = 5.5;
+const SELECTION_CORNER_HANDLE_OFFSET: f32 = SELECTION_FRAME_PAD;
+const SELECTION_SIDE_HANDLE_THICKNESS: f32 = 6.5;
+const SELECTION_SIDE_HANDLE_MIN_LEN: f32 = 8.0;
+const SELECTION_SIDE_HANDLE_MAX_LEN: f32 = 20.0;
+const SELECTION_SIDE_HANDLE_MIN_EDGE: f32 = 24.0;
+const SELECTION_SIDE_HANDLE_OFFSET: f32 = SELECTION_FRAME_PAD;
+const SELECTION_ROTATE_HANDLE_RADIUS: f32 = 12.0;
 const SELECTION_ROTATE_HANDLE_OFFSET: f32 = 34.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -6893,51 +6951,59 @@ struct HandleStyle<'a> {
 }
 
 fn non_text_corner_handles(bounds: Rect) -> [Pos2; 4] {
-    let outer = bounds.expand(SELECTION_CORNER_HANDLE_OFFSET);
+    let frame = bounds.expand(SELECTION_CORNER_HANDLE_OFFSET);
     [
-        outer.left_top(),
-        outer.right_top(),
-        outer.left_bottom(),
-        outer.right_bottom(),
+        frame.left_top(),
+        frame.right_top(),
+        frame.left_bottom(),
+        frame.right_bottom(),
     ]
 }
 
 fn non_text_side_handles(bounds: Rect) -> [(Pos2, Vec2); 4] {
-    let pill_h = (bounds.height() - 4.0).clamp(8.0, 16.0);
-    let pill_w = (bounds.width() - 4.0).clamp(8.0, 16.0);
-    let off = SELECTION_SIDE_HANDLE_OFFSET;
+    let frame = bounds.expand(SELECTION_SIDE_HANDLE_OFFSET);
+    let pill_h = (frame.height() - 18.0)
+        .clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
+    let pill_w = (frame.width() - 18.0)
+        .clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
     let th = SELECTION_SIDE_HANDLE_THICKNESS;
     [
+        (pos2(frame.left(), frame.center().y), Vec2::new(th, pill_h)),
+        (pos2(frame.right(), frame.center().y), Vec2::new(th, pill_h)),
+        (pos2(frame.center().x, frame.top()), Vec2::new(pill_w, th)),
         (
-            pos2(bounds.left() - off, bounds.center().y),
-            Vec2::new(th, pill_h),
-        ),
-        (
-            pos2(bounds.right() + off, bounds.center().y),
-            Vec2::new(th, pill_h),
-        ),
-        (
-            pos2(bounds.center().x, bounds.top() - off),
-            Vec2::new(pill_w, th),
-        ),
-        (
-            pos2(bounds.center().x, bounds.bottom() + off),
+            pos2(frame.center().x, frame.bottom()),
             Vec2::new(pill_w, th),
         ),
     ]
 }
 
-fn rotation_handle_center(bounds: Rect) -> Pos2 {
-    let y = if bounds.top() >= 42.0 {
-        bounds.top() - SELECTION_ROTATE_HANDLE_OFFSET
+fn non_text_side_handle_visible(bounds: Rect, idx: usize) -> bool {
+    let frame = bounds.expand(SELECTION_SIDE_HANDLE_OFFSET);
+    if idx < 2 {
+        frame.height() >= SELECTION_SIDE_HANDLE_MIN_EDGE
     } else {
-        bounds.bottom() + SELECTION_ROTATE_HANDLE_OFFSET
+        frame.width() >= SELECTION_SIDE_HANDLE_MIN_EDGE
+    }
+}
+
+fn rotation_handle_center_in_clip(bounds: Rect, clip_rect: Rect) -> Pos2 {
+    let below_y = bounds.bottom() + SELECTION_ROTATE_HANDLE_OFFSET;
+    let above_y = bounds.top() - SELECTION_ROTATE_HANDLE_OFFSET;
+    let margin = SELECTION_ROTATE_HANDLE_RADIUS + 6.0;
+    let fits_below = !clip_rect.bottom().is_finite() || below_y + margin <= clip_rect.bottom();
+    let fits_above = !clip_rect.top().is_finite() || above_y - margin >= clip_rect.top();
+    let y = if fits_below || !fits_above {
+        below_y
+    } else {
+        above_y
     };
     pos2(bounds.center().x, y)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn non_text_rotation_handle_center(bounds: Rect) -> Pos2 {
-    rotation_handle_center(bounds)
+    rotation_handle_center_in_clip(bounds, Rect::EVERYTHING)
 }
 
 fn resize_cursor_for_angle(angle_degrees: f64) -> egui::CursorIcon {
@@ -6953,58 +7019,68 @@ fn resize_cursor_for_angle(angle_degrees: f64) -> egui::CursorIcon {
     }
 }
 
-fn rotated_box_points(center: Pos2, size: Vec2, rot: egui::emath::Rot2) -> Vec<Pos2> {
-    let hw = size.x * 0.5;
-    let hh = size.y * 0.5;
-    [
-        center + rot * Vec2::new(-hw, -hh),
-        center + rot * Vec2::new(hw, -hh),
-        center + rot * Vec2::new(hw, hh),
-        center + rot * Vec2::new(-hw, hh),
-    ]
-    .to_vec()
+fn rotated_capsule_points(center: Pos2, size: Vec2, rot: egui::emath::Rot2) -> Vec<Pos2> {
+    let w = if size.x.is_finite() {
+        size.x.max(1.0)
+    } else {
+        1.0
+    };
+    let h = if size.y.is_finite() {
+        size.y.max(1.0)
+    } else {
+        1.0
+    };
+    let radius = (w.min(h) * 0.5).max(0.5);
+    const ARC_STEPS: usize = 6;
+    let mut pts = Vec::with_capacity((ARC_STEPS + 1) * 2);
+    if h >= w {
+        let half_spine = ((h - w) * 0.5).max(0.0);
+        for step in 0..=ARC_STEPS {
+            let frac = step as f32 / ARC_STEPS as f32;
+            let theta = std::f32::consts::PI + frac * std::f32::consts::PI;
+            let local = Vec2::new(radius * theta.cos(), -half_spine + radius * theta.sin());
+            pts.push(center + rot * local);
+        }
+        for step in 0..=ARC_STEPS {
+            let frac = step as f32 / ARC_STEPS as f32;
+            let theta = frac * std::f32::consts::PI;
+            let local = Vec2::new(radius * theta.cos(), half_spine + radius * theta.sin());
+            pts.push(center + rot * local);
+        }
+    } else {
+        let half_spine = ((w - h) * 0.5).max(0.0);
+        for step in 0..=ARC_STEPS {
+            let frac = step as f32 / ARC_STEPS as f32;
+            let theta = -std::f32::consts::FRAC_PI_2 + frac * std::f32::consts::PI;
+            let local = Vec2::new(half_spine + radius * theta.cos(), radius * theta.sin());
+            pts.push(center + rot * local);
+        }
+        for step in 0..=ARC_STEPS {
+            let frac = step as f32 / ARC_STEPS as f32;
+            let theta = std::f32::consts::FRAC_PI_2 + frac * std::f32::consts::PI;
+            let local = Vec2::new(-half_spine + radius * theta.cos(), radius * theta.sin());
+            pts.push(center + rot * local);
+        }
+    }
+    pts
 }
 
 fn paint_corner_handle(painter: &egui::Painter, center: Pos2, style: HandleStyle<'_>) {
-    let size_px = if style.active {
-        SELECTION_CORNER_HANDLE_SIZE + 1.5
+    let radius = if style.active {
+        SELECTION_CORNER_HANDLE_RADIUS + 1.0
     } else {
-        SELECTION_CORNER_HANDLE_SIZE
+        SELECTION_CORNER_HANDLE_RADIUS
     };
     let fill = if style.active {
         style.t.accent_soft
     } else {
         style.t.field_bg
     };
-    let stroke_w = if style.active { 1.7 } else { 1.35 };
-    let halo = style.t.panel_bg.gamma_multiply(0.65);
-    if style.angle.abs() <= f32::EPSILON {
-        let handle = Rect::from_center_size(center, Vec2::splat(size_px));
-        painter.rect_stroke(
-            handle.expand(0.9),
-            CornerRadius::same(3),
-            Stroke::new(1.5, halo),
-            StrokeKind::Inside,
-        );
-        painter.rect_filled(handle, CornerRadius::same(2), fill);
-        painter.rect_stroke(
-            handle,
-            CornerRadius::same(2),
-            Stroke::new(stroke_w, style.t.accent),
-            StrokeKind::Inside,
-        );
-    } else {
-        painter.add(egui::Shape::convex_polygon(
-            rotated_box_points(center, Vec2::splat(size_px + 1.8), style.rot),
-            Color32::TRANSPARENT,
-            Stroke::new(1.5, halo),
-        ));
-        painter.add(egui::Shape::convex_polygon(
-            rotated_box_points(center, Vec2::splat(size_px), style.rot),
-            fill,
-            Stroke::new(stroke_w, style.t.accent),
-        ));
-    }
+    let stroke_w = if style.active { 1.85 } else { 1.5 };
+    let halo = style.t.panel_bg.gamma_multiply(0.7);
+    painter.circle_stroke(center, radius + 0.9, Stroke::new(1.3, halo));
+    painter.circle_filled(center, radius, fill);
+    painter.circle_stroke(center, radius, Stroke::new(stroke_w, style.t.accent));
 }
 
 fn paint_edge_pill_handle(
@@ -7014,7 +7090,11 @@ fn paint_edge_pill_handle(
     style: HandleStyle<'_>,
 ) {
     let adj_size = if style.active {
-        size + Vec2::splat(1.2)
+        if size.x >= size.y {
+            Vec2::new(size.x + 2.0, size.y + 1.2)
+        } else {
+            Vec2::new(size.x + 1.2, size.y + 2.0)
+        }
     } else {
         size
     };
@@ -7023,35 +7103,41 @@ fn paint_edge_pill_handle(
     } else {
         style.t.field_bg
     };
-    let stroke_w = if style.active { 1.7 } else { 1.35 };
-    let halo = style.t.panel_bg.gamma_multiply(0.65);
+    let stroke_w = if style.active { 1.85 } else { 1.5 };
+    let halo = style.t.panel_bg.gamma_multiply(0.7);
     if style.angle.abs() <= f32::EPSILON {
         let handle = Rect::from_center_size(center, adj_size);
-        painter.rect_stroke(
-            handle.expand(0.9),
-            CornerRadius::same(4),
-            Stroke::new(1.5, halo),
-            StrokeKind::Inside,
-        );
-        painter.rect_filled(handle, CornerRadius::same(3), fill);
+        let full_pill = CornerRadius::same(255);
         painter.rect_stroke(
             handle,
-            CornerRadius::same(3),
+            full_pill,
+            Stroke::new(stroke_w + 1.8, halo),
+            StrokeKind::Middle,
+        );
+        painter.rect_filled(handle, full_pill, fill);
+        painter.rect_stroke(
+            handle,
+            full_pill,
             Stroke::new(stroke_w, style.t.accent),
-            StrokeKind::Inside,
+            StrokeKind::Middle,
         );
     } else {
         painter.add(egui::Shape::convex_polygon(
-            rotated_box_points(center, adj_size + Vec2::splat(1.6), style.rot),
+            rotated_capsule_points(center, adj_size + Vec2::splat(1.8), style.rot),
             Color32::TRANSPARENT,
-            Stroke::new(1.5, halo),
+            Stroke::new(1.3, halo),
         ));
         painter.add(egui::Shape::convex_polygon(
-            rotated_box_points(center, adj_size, style.rot),
+            rotated_capsule_points(center, adj_size, style.rot),
             fill,
             Stroke::new(stroke_w, style.t.accent),
         ));
     }
+}
+
+fn text_width_pill_len(box_height: f32) -> f32 {
+    let frame_h = box_height + SELECTION_FRAME_PAD * 2.0;
+    (frame_h - 18.0).clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN)
 }
 
 fn paint_width_pill_handle(
@@ -7060,7 +7146,7 @@ fn paint_width_pill_handle(
     box_height: f32,
     style: HandleStyle<'_>,
 ) {
-    let pill_len = (box_height - 4.0).clamp(8.0, 16.0);
+    let pill_len = text_width_pill_len(box_height);
     paint_edge_pill_handle(
         painter,
         center,
@@ -7069,45 +7155,169 @@ fn paint_width_pill_handle(
     );
 }
 
-fn paint_rotation_handle(
-    painter: &egui::Painter,
-    anchor: Pos2,
-    handle: Pos2,
-    t: &Tokens,
-    active: bool,
-) {
-    let halo = t.panel_bg.gamma_multiply(0.65);
-    let radius = if active { 6.6 } else { 5.8 };
+fn paint_rotation_handle(painter: &egui::Painter, handle: Pos2, t: &Tokens, active: bool) {
+    let halo = t.panel_bg.gamma_multiply(0.72);
+    let shadow = Color32::from_black_alpha(if t.is_dark { 64 } else { 22 });
+    let radius = if active {
+        SELECTION_ROTATE_HANDLE_RADIUS + 1.0
+    } else {
+        SELECTION_ROTATE_HANDLE_RADIUS
+    };
     let fill = if active { t.accent_soft } else { t.field_bg };
-    let stroke_w = if active { 1.8 } else { 1.4 };
-    painter.line_segment([anchor, handle], Stroke::new(2.4, halo));
-    painter.line_segment([anchor, handle], Stroke::new(1.3, t.accent));
-    painter.circle_stroke(handle, radius + 0.9, Stroke::new(1.5, halo));
+    let stroke_w = if active { 1.85 } else { 1.5 };
+    let icon_dim = if active { 13.5 } else { 12.5 };
+    let icon_color = if active { t.accent_hover } else { t.accent };
+
+    painter.circle_filled(handle + Vec2::new(0.0, 1.0), radius + 1.0, shadow);
+    painter.circle_stroke(handle, radius + 0.9, Stroke::new(1.3, halo));
     painter.circle_filled(handle, radius, fill);
     painter.circle_stroke(handle, radius, Stroke::new(stroke_w, t.accent));
-    painter.circle_filled(handle, 1.9, t.accent);
+    paint_icon(
+        painter,
+        Rect::from_center_size(handle, Vec2::splat(icon_dim)),
+        Icon::Sync,
+        icon_color,
+    );
+}
+
+const ROTATE_SNAP_STEP_DEGREES: f64 = 15.0;
+
+fn normalize_signed_degrees(deg: f64) -> f64 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let norm = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if norm.abs() < 1e-6 { 0.0 } else { norm }
+}
+
+fn selected_rotation_base_degrees(app: &PaperCraftApp) -> f64 {
+    let single = if app.view.selected_objects.len() == 1 {
+        app.view.selected_objects.first().copied()
+    } else if app.view.selected_objects.is_empty() {
+        app.view.selected_object
+    } else {
+        None
+    };
+    let deg = match single {
+        Some(SelectedObject::Shape(idx)) => app.session.doc.shapes.get(idx).map_or(0.0, |shape| {
+            let clean = shape.as_ref().sanitized();
+            if matches!(clean.kind, ShapeKind::Line | ShapeKind::Arrow) {
+                let dx = clean.x2 - clean.x1;
+                let dy = clean.y2 - clean.y1;
+                if dx.hypot(dy) > 1e-6 {
+                    dy.atan2(dx).to_degrees() + clean.angle_degrees
+                } else {
+                    clean.angle_degrees
+                }
+            } else {
+                clean.angle_degrees
+            }
+        }),
+        Some(SelectedObject::Text(idx)) => app
+            .session
+            .doc
+            .texts
+            .get(idx)
+            .map_or(0.0, |item| item.as_ref().sanitized().angle_degrees),
+        Some(SelectedObject::Image(idx)) => app
+            .session
+            .doc
+            .images
+            .get(idx)
+            .map_or(0.0, |item| item.as_ref().sanitized().angle_degrees),
+        _ => 0.0,
+    };
+    normalize_signed_degrees(deg)
+}
+
+fn paint_rotation_angle_badge(
+    painter: &egui::Painter,
+    handle: Pos2,
+    angle_degrees: f64,
+    snapped: bool,
+    prefer_below: bool,
+    t: &Tokens,
+) {
+    if !handle.x.is_finite() || !handle.y.is_finite() || !angle_degrees.is_finite() {
+        return;
+    }
+    let mut rounded = normalize_signed_degrees(angle_degrees).round() as i32;
+    if rounded == -180 {
+        rounded = 180;
+    }
+    let label = format!("{rounded}°");
+    let text_col = if snapped { t.on_accent } else { t.text };
+    let galley = painter.layout_no_wrap(label, FontId::monospace(11.0), text_col);
+    let pad = Vec2::new(7.0, 3.0);
+    let size = galley.size() + pad * 2.0;
+    let clip = painter.clip_rect();
+    let offset_y = SELECTION_ROTATE_HANDLE_RADIUS + 8.0 + size.y * 0.5;
+    let below_y = handle.y + offset_y;
+    let above_y = handle.y - offset_y;
+    let fits_below = !clip.bottom().is_finite() || below_y + size.y * 0.5 <= clip.bottom() - 4.0;
+    let fits_above = !clip.top().is_finite() || above_y - size.y * 0.5 >= clip.top() + 4.0;
+    let center_y = if prefer_below {
+        if fits_below || !fits_above {
+            below_y
+        } else {
+            above_y
+        }
+    } else if fits_above || !fits_below {
+        above_y
+    } else {
+        below_y
+    };
+    let min_x = clip.left() + 4.0 + size.x * 0.5;
+    let max_x = (clip.right() - 4.0 - size.x * 0.5).max(min_x);
+    let badge_rect = Rect::from_center_size(pos2(handle.x.clamp(min_x, max_x), center_y), size);
+    let fill = if snapped { t.accent } else { t.panel_bg };
+    let border = if snapped { t.accent } else { t.border };
+    painter.rect_filled(badge_rect, CornerRadius::same(5), fill);
+    painter.rect_stroke(
+        badge_rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    painter.galley(badge_rect.min + pad, galley, text_col);
+}
+
+fn active_drag_handle_visual(app: &PaperCraftApp) -> Option<SelectionHandleVisual> {
+    match app.view.selection_drag.as_ref().map(|d| &d.mode) {
+        Some(crate::SelectionDragMode::Rotate { .. }) => Some(SelectionHandleVisual::Rotate),
+        Some(crate::SelectionDragMode::ResizeTextWidth { from_left, .. }) => {
+            Some(SelectionHandleVisual::Side(usize::from(!*from_left)))
+        }
+        Some(crate::SelectionDragMode::Resize {
+            resize_x,
+            resize_y,
+            sign,
+            ..
+        }) => match (*resize_x, *resize_y) {
+            (true, true) => {
+                let idx = usize::from(sign[0] > 0.0) + usize::from(sign[1] > 0.0) * 2;
+                Some(SelectionHandleVisual::Corner(idx))
+            }
+            (true, false) => Some(SelectionHandleVisual::Side(usize::from(sign[0] > 0.0))),
+            (false, true) => Some(SelectionHandleVisual::Side(2 + usize::from(sign[1] > 0.0))),
+            (false, false) => None,
+        },
+        _ => None,
+    }
 }
 
 fn paint_selection_handles(
     painter: &egui::Painter,
     bounds: Rect,
+    rotate_handle: Pos2,
     t: &Tokens,
     active_handle: Option<SelectionHandleVisual>,
 ) {
     let identity = egui::emath::Rot2::IDENTITY;
-    for (idx, corner) in non_text_corner_handles(bounds).into_iter().enumerate() {
-        paint_corner_handle(
-            painter,
-            corner,
-            HandleStyle {
-                angle: 0.0,
-                rot: identity,
-                t,
-                active: active_handle == Some(SelectionHandleVisual::Corner(idx)),
-            },
-        );
-    }
     for (idx, (center, size)) in non_text_side_handles(bounds).into_iter().enumerate() {
+        if !non_text_side_handle_visible(bounds, idx) {
+            continue;
+        }
         paint_edge_pill_handle(
             painter,
             center,
@@ -7120,16 +7330,20 @@ fn paint_selection_handles(
             },
         );
     }
-    let rotate_handle = non_text_rotation_handle_center(bounds);
-    let stem_pad = SELECTION_SIDE_HANDLE_OFFSET + SELECTION_SIDE_HANDLE_THICKNESS * 0.5;
-    let rotate_anchor = if rotate_handle.y < bounds.top() {
-        pos2(bounds.center().x, bounds.top() - stem_pad)
-    } else {
-        pos2(bounds.center().x, bounds.bottom() + stem_pad)
-    };
+    for (idx, corner) in non_text_corner_handles(bounds).into_iter().enumerate() {
+        paint_corner_handle(
+            painter,
+            corner,
+            HandleStyle {
+                angle: 0.0,
+                rot: identity,
+                t,
+                active: active_handle == Some(SelectionHandleVisual::Corner(idx)),
+            },
+        );
+    }
     paint_rotation_handle(
         painter,
-        rotate_anchor,
         rotate_handle,
         t,
         active_handle == Some(SelectionHandleVisual::Rotate),
@@ -7142,18 +7356,6 @@ fn paint_text_selection_handles(
     t: &Tokens,
     active_handle: Option<SelectionHandleVisual>,
 ) {
-    for (idx, corner) in geom.handle_corners.into_iter().enumerate() {
-        paint_corner_handle(
-            painter,
-            corner,
-            HandleStyle {
-                angle: geom.angle,
-                rot: geom.rot,
-                t,
-                active: active_handle == Some(SelectionHandleVisual::Corner(idx)),
-            },
-        );
-    }
     paint_width_pill_handle(
         painter,
         geom.left_mid,
@@ -7176,9 +7378,20 @@ fn paint_text_selection_handles(
             active: active_handle == Some(SelectionHandleVisual::Side(1)),
         },
     );
+    for (idx, corner) in geom.handle_corners.into_iter().enumerate() {
+        paint_corner_handle(
+            painter,
+            corner,
+            HandleStyle {
+                angle: geom.angle,
+                rot: geom.rot,
+                t,
+                active: active_handle == Some(SelectionHandleVisual::Corner(idx)),
+            },
+        );
+    }
     paint_rotation_handle(
         painter,
-        geom.rotate_anchor,
         geom.rotate_handle,
         t,
         active_handle == Some(SelectionHandleVisual::Rotate),
@@ -7225,12 +7438,63 @@ fn selected_single_text(app: &PaperCraftApp) -> Option<(usize, TextItem)> {
         .map(|item| (index, item.as_ref().sanitized()))
 }
 
-fn selection_handle_hit_radius_sq(app: &PaperCraftApp) -> f32 {
+#[derive(Clone, Copy)]
+struct SelectionHandleHitRadii {
+    corner_sq: f32,
+    corner_priority_sq: f32,
+    side_sq: f32,
+    rotate_sq: f32,
+}
+
+fn selection_handle_hit_radii(app: &PaperCraftApp) -> SelectionHandleHitRadii {
     if app.view.touch_ergonomics_active {
-        18.0 * 18.0
+        SelectionHandleHitRadii {
+            corner_sq: 18.0 * 18.0,
+            corner_priority_sq: 12.0 * 12.0,
+            side_sq: 16.0 * 16.0,
+            rotate_sq: (SELECTION_ROTATE_HANDLE_RADIUS + 9.0).powi(2),
+        }
     } else {
-        100.0
+        SelectionHandleHitRadii {
+            corner_sq: 11.0 * 11.0,
+            corner_priority_sq: (SELECTION_CORNER_HANDLE_RADIUS + 2.5).powi(2),
+            side_sq: 9.5 * 9.5,
+            rotate_sq: (SELECTION_ROTATE_HANDLE_RADIUS + 4.0).powi(2),
+        }
     }
+}
+
+fn point_to_segment_dist_sq(pos: Pos2, a: Pos2, b: Pos2) -> f32 {
+    if !pos.x.is_finite()
+        || !pos.y.is_finite()
+        || !a.x.is_finite()
+        || !a.y.is_finite()
+        || !b.x.is_finite()
+        || !b.y.is_finite()
+    {
+        return f32::INFINITY;
+    }
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq <= f32::EPSILON {
+        return pos.distance_sq(a);
+    }
+    let t = ((pos - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    let closest = a + ab * t;
+    pos.distance_sq(closest)
+}
+
+fn pill_handle_dist_sq(center: Pos2, size: Vec2, rot: egui::emath::Rot2, pos: Pos2) -> f32 {
+    let w = size.x.max(0.0);
+    let h = size.y.max(0.0);
+    let (half_spine, axis) = if w >= h {
+        (((w - h) * 0.5).max(0.0), rot * Vec2::new(1.0, 0.0))
+    } else {
+        (((h - w) * 0.5).max(0.0), rot * Vec2::new(0.0, 1.0))
+    };
+    let a = center - axis * half_spine;
+    let b = center + axis * half_spine;
+    point_to_segment_dist_sq(pos, a, b)
 }
 
 fn pick_closest_handle(
@@ -7247,11 +7511,12 @@ fn pick_closest_handle(
 
 fn non_text_handle_hit(
     bounds: Rect,
+    clip_rect: Rect,
     pos: Pos2,
-    max_dist_sq: f32,
+    radii: SelectionHandleHitRadii,
 ) -> Option<(SelectionHandleVisual, SelectionHandle)> {
-    let rotate_handle = non_text_rotation_handle_center(bounds);
-    if rotate_handle.distance_sq(pos) <= max_dist_sq {
+    let rotate_handle = rotation_handle_center_in_clip(bounds, clip_rect);
+    if rotate_handle.distance_sq(pos) <= radii.rotate_sq {
         return Some((
             SelectionHandleVisual::Rotate,
             SelectionHandle::Rotate {
@@ -7285,7 +7550,7 @@ fn non_text_handle_hit(
         pick_closest_handle(
             &mut best,
             corner.distance_sq(pos),
-            max_dist_sq,
+            radii.corner_sq,
             SelectionHandleVisual::Corner(idx),
             SelectionHandle::Resize {
                 pivot,
@@ -7296,6 +7561,12 @@ fn non_text_handle_hit(
                 cursor,
             },
         );
+    }
+    if best
+        .as_ref()
+        .is_some_and(|(dist_sq, _, _)| *dist_sq <= radii.corner_priority_sq)
+    {
+        return best.map(|(_, visual, handle)| (visual, handle));
     }
     let sides = non_text_side_handles(bounds);
     let side_pivots = [
@@ -7328,13 +7599,17 @@ fn non_text_handle_hit(
             egui::CursorIcon::ResizeVertical,
         ),
     ];
-    for (idx, ((handle_pos, _), (pivot, sign, resize_x, resize_y, cursor))) in
+    let identity = egui::emath::Rot2::IDENTITY;
+    for (idx, ((handle_pos, handle_size), (pivot, sign, resize_x, resize_y, cursor))) in
         sides.into_iter().zip(side_pivots).enumerate()
     {
+        if !non_text_side_handle_visible(bounds, idx) {
+            continue;
+        }
         pick_closest_handle(
             &mut best,
-            handle_pos.distance_sq(pos),
-            max_dist_sq,
+            pill_handle_dist_sq(handle_pos, handle_size, identity, pos),
+            radii.side_sq,
             SelectionHandleVisual::Side(idx),
             SelectionHandle::Resize {
                 pivot,
@@ -7353,9 +7628,9 @@ fn text_handle_hit(
     index: usize,
     geom: &TextSelectionGeometry,
     pos: Pos2,
-    max_dist_sq: f32,
+    radii: SelectionHandleHitRadii,
 ) -> Option<(SelectionHandleVisual, SelectionHandle)> {
-    if geom.rotate_handle.distance_sq(pos) <= max_dist_sq {
+    if geom.rotate_handle.distance_sq(pos) <= radii.rotate_sq {
         return Some((
             SelectionHandleVisual::Rotate,
             SelectionHandle::Rotate { pivot: geom.center },
@@ -7379,7 +7654,7 @@ fn text_handle_hit(
         pick_closest_handle(
             &mut best,
             corner.distance_sq(pos),
-            max_dist_sq,
+            radii.corner_sq,
             SelectionHandleVisual::Corner(corner_idx),
             SelectionHandle::Resize {
                 pivot,
@@ -7391,15 +7666,25 @@ fn text_handle_hit(
             },
         );
     }
+    if best
+        .as_ref()
+        .is_some_and(|(dist_sq, _, _)| *dist_sq <= radii.corner_priority_sq)
+    {
+        return best.map(|(_, visual, handle)| (visual, handle));
+    }
     let width_cursor = resize_cursor_for_angle(geom.angle_degrees);
+    let pill_size = Vec2::new(
+        SELECTION_SIDE_HANDLE_THICKNESS,
+        text_width_pill_len(geom.box_size.y),
+    );
     for (idx, (mid, from_left)) in [(geom.left_mid, true), (geom.right_mid, false)]
         .into_iter()
         .enumerate()
     {
         pick_closest_handle(
             &mut best,
-            mid.distance_sq(pos),
-            max_dist_sq,
+            pill_handle_dist_sq(mid, pill_size, geom.rot, pos),
+            radii.side_sq,
             SelectionHandleVisual::Side(idx),
             SelectionHandle::ResizeTextWidth {
                 index,
@@ -7417,14 +7702,15 @@ fn selection_handle_for_app(
     xf: Affine2,
     pos: Pos2,
 ) -> Option<SelectionHandle> {
-    let max_dist_sq = selection_handle_hit_radius_sq(app);
+    let radii = selection_handle_hit_radii(app);
     if let Some((index, item)) = selected_single_text(app) {
         let geom =
             text_selection_geometry(painter, app.session.doc.width, &item, xf, app.view.zoom);
-        return text_handle_hit(index, &geom, pos, max_dist_sq).map(|(_, h)| h);
+        return text_handle_hit(index, &geom, pos, radii).map(|(_, h)| h);
     }
+    let clip_rect = painter.clip_rect();
     selected_objects_bounds(app, painter, xf)
-        .and_then(|bounds| non_text_handle_hit(bounds, pos, max_dist_sq).map(|(_, h)| h))
+        .and_then(|bounds| non_text_handle_hit(bounds, clip_rect, pos, radii).map(|(_, h)| h))
 }
 
 fn set_selection(app: &mut PaperCraftApp, objects: Vec<SelectedObject>) {
@@ -7521,11 +7807,22 @@ fn begin_selection_drag(
             crate::snap::AlignmentTargets::default()
         };
         let mode = match handle {
-            SelectionHandle::Rotate { pivot } => crate::SelectionDragMode::Rotate {
-                pivot: [pivot.x, pivot.y],
-                last_angle: (pos.y - pivot.y).atan2(pos.x - pivot.x),
-                record_history: true,
-            },
+            SelectionHandle::Rotate { pivot } => {
+                app.view.constraint_arm_touch_seq = Some(app.stylus.frame_start_contact_seq());
+                let initial_snap = modifiers.shift
+                    || modifiers.ctrl
+                    || modifiers.command
+                    || app.view.touch_constraint_active;
+                crate::SelectionDragMode::Rotate {
+                    pivot: [pivot.x, pivot.y],
+                    start_angle: (pos.y - pivot.y).atan2(pos.x - pivot.x),
+                    start_base_degrees: selected_rotation_base_degrees(app),
+                    applied_delta_degrees: 0.0,
+                    last_pointer: [pos.x, pos.y],
+                    last_snapped: initial_snap,
+                    record_history: true,
+                }
+            }
             SelectionHandle::Resize {
                 pivot,
                 sign,
@@ -7847,6 +8144,7 @@ fn update_selection_drag(
     app: &mut PaperCraftApp,
     pos: Pos2,
     constrain_held: bool,
+    rotate_snap: bool,
     bypass_snap: bool,
 ) {
     if !pos.x.is_finite() || !pos.y.is_finite() {
@@ -8133,28 +8431,50 @@ fn update_selection_drag(
         }
         crate::SelectionDragMode::Rotate {
             pivot,
-            last_angle,
+            start_angle,
+            start_base_degrees,
+            applied_delta_degrees,
+            last_pointer,
+            last_snapped,
             record_history,
         } => {
+            *last_pointer = [pos.x, pos.y];
+            *last_snapped = rotate_snap;
             let pivot_screen = Point::new(f64::from(pivot[0]), f64::from(pivot[1]));
-            let angle =
-                (f64::from(pos.y) - pivot_screen.y).atan2(f64::from(pos.x) - pivot_screen.x) as f32;
-            let delta = (angle - *last_angle + std::f32::consts::PI)
-                .rem_euclid(std::f32::consts::TAU)
-                - std::f32::consts::PI;
-            if delta.abs() > 1e-4
-                && apply_selection_transform(
-                    app,
-                    xf.to_page(pivot_screen),
-                    Point::ZERO,
-                    1.0,
-                    f64::from(delta.to_degrees()),
-                    *record_history,
-                )
-            {
-                *record_history = false;
+            let dx = f64::from(pos.x) - pivot_screen.x;
+            let dy = f64::from(pos.y) - pivot_screen.y;
+            if dx.hypot(dy) > 1.0 {
+                let curr_angle = dy.atan2(dx) as f32;
+                let raw_delta_rad = (curr_angle - *start_angle + std::f32::consts::PI)
+                    .rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                let raw_delta_deg = f64::from(raw_delta_rad.to_degrees());
+                let target_delta_deg = if rotate_snap {
+                    let target_abs = ((*start_base_degrees + raw_delta_deg)
+                        / ROTATE_SNAP_STEP_DEGREES)
+                        .round()
+                        * ROTATE_SNAP_STEP_DEGREES;
+                    normalize_signed_degrees(target_abs - *start_base_degrees)
+                } else {
+                    raw_delta_deg
+                };
+                let step_delta =
+                    normalize_signed_degrees(target_delta_deg - *applied_delta_degrees);
+                if step_delta.abs() > 1e-3
+                    && apply_selection_transform(
+                        app,
+                        xf.to_page(pivot_screen),
+                        Point::ZERO,
+                        1.0,
+                        step_delta,
+                        *record_history,
+                    )
+                {
+                    *applied_delta_degrees =
+                        normalize_signed_degrees(*applied_delta_degrees + step_delta);
+                    *record_history = false;
+                }
             }
-            *last_angle = angle;
         }
     }
     app.view.selection_drag = Some(drag);
@@ -8712,8 +9032,8 @@ fn render_selected_object_outline(
             painter.add(Shape::Rect(
                 egui::epaint::RectShape::stroke(
                     frame_rect,
-                    CornerRadius::same(3),
-                    Stroke::new(2.8, halo),
+                    CornerRadius::ZERO,
+                    Stroke::new(2.6, halo),
                     StrokeKind::Middle,
                 )
                 .with_round_to_pixels(false),
@@ -8721,7 +9041,7 @@ fn render_selected_object_outline(
             painter.add(Shape::Rect(
                 egui::epaint::RectShape::stroke(
                     frame_rect,
-                    CornerRadius::same(3),
+                    CornerRadius::ZERO,
                     Stroke::new(1.5, t.accent),
                     StrokeKind::Middle,
                 )
@@ -8730,29 +9050,51 @@ fn render_selected_object_outline(
         } else {
             let [lt, rt, lb, rb] = geom.outer_corners;
             let loop_pts = vec![lt, rt, rb, lb, lt];
-            painter.add(Shape::line(loop_pts.clone(), Stroke::new(2.8, halo)));
+            painter.add(Shape::line(loop_pts.clone(), Stroke::new(2.6, halo)));
             painter.add(Shape::line(loop_pts, Stroke::new(1.5, t.accent)));
         }
         if app.session.active_tool != ToolKind::Select {
             return;
         }
-        let max_dist_sq = selection_handle_hit_radius_sq(app);
-        let active_handle = pointer_pos
-            .and_then(|pos| text_handle_hit(index, &geom, pos, max_dist_sq).map(|(v, _)| v));
+        let radii = selection_handle_hit_radii(app);
+        let active_handle = active_drag_handle_visual(app).or_else(|| {
+            pointer_pos.and_then(|pos| text_handle_hit(index, &geom, pos, radii).map(|(v, _)| v))
+        });
         paint_text_selection_handles(painter, &geom, t, active_handle);
+        if let Some(crate::SelectionDragMode::Rotate {
+            start_base_degrees,
+            applied_delta_degrees,
+            last_snapped,
+            ..
+        }) = app.view.selection_drag.as_ref().map(|d| &d.mode)
+        {
+            paint_rotation_angle_badge(
+                painter,
+                geom.rotate_handle,
+                *start_base_degrees + *applied_delta_degrees,
+                *last_snapped,
+                geom.rotate_handle.y > geom.center.y,
+                t,
+            );
+        }
         let box_rect = geom.aabb();
-        let mut top_y = box_rect.top() - SELECTION_FRAME_PAD;
-        let mut bottom_y = box_rect.bottom() + SELECTION_FRAME_PAD;
+        let handle_pad = SELECTION_CORNER_HANDLE_RADIUS + 2.0;
+        let rotate_pad = SELECTION_ROTATE_HANDLE_RADIUS + 2.0;
+        let mut top_y = box_rect.top() - SELECTION_FRAME_PAD - handle_pad;
+        let mut bottom_y = box_rect.bottom() + SELECTION_FRAME_PAD + handle_pad;
         for pt in geom
             .outer_corners
             .iter()
-            .chain(geom.handle_corners.iter())
-            .chain([&geom.left_mid, &geom.right_mid, &geom.rotate_handle])
+            .chain([&geom.left_mid, &geom.right_mid])
         {
             if pt.y.is_finite() {
-                top_y = top_y.min(pt.y - 8.0);
-                bottom_y = bottom_y.max(pt.y + 8.0);
+                top_y = top_y.min(pt.y - handle_pad);
+                bottom_y = bottom_y.max(pt.y + handle_pad);
             }
+        }
+        if geom.rotate_handle.y.is_finite() {
+            top_y = top_y.min(geom.rotate_handle.y - rotate_pad);
+            bottom_y = bottom_y.max(geom.rotate_handle.y + rotate_pad);
         }
         app.view.last_selection_anchor = Some(crate::selection_popup::SelectionAnchorGeometry {
             box_rect,
@@ -8775,8 +9117,8 @@ fn render_selected_object_outline(
     painter.add(Shape::Rect(
         egui::epaint::RectShape::stroke(
             frame_rect,
-            CornerRadius::same(3),
-            Stroke::new(2.8, halo),
+            CornerRadius::ZERO,
+            Stroke::new(2.6, halo),
             StrokeKind::Middle,
         )
         .with_round_to_pixels(false),
@@ -8784,7 +9126,7 @@ fn render_selected_object_outline(
     painter.add(Shape::Rect(
         egui::epaint::RectShape::stroke(
             frame_rect,
-            CornerRadius::same(3),
+            CornerRadius::ZERO,
             Stroke::new(1.5, t.accent),
             StrokeKind::Middle,
         )
@@ -8793,17 +9135,36 @@ fn render_selected_object_outline(
     if app.session.active_tool != ToolKind::Select {
         return;
     }
-    let max_dist_sq = selection_handle_hit_radius_sq(app);
-    let active_handle =
-        pointer_pos.and_then(|pos| non_text_handle_hit(bounds, pos, max_dist_sq).map(|(v, _)| v));
-    paint_selection_handles(painter, bounds, t, active_handle);
-    let rotate_handle = non_text_rotation_handle_center(bounds);
+    let clip_rect = painter.clip_rect();
+    let radii = selection_handle_hit_radii(app);
+    let active_handle = active_drag_handle_visual(app).or_else(|| {
+        pointer_pos
+            .and_then(|pos| non_text_handle_hit(bounds, clip_rect, pos, radii).map(|(v, _)| v))
+    });
+    let rotate_handle = rotation_handle_center_in_clip(bounds, clip_rect);
+    paint_selection_handles(painter, bounds, rotate_handle, t, active_handle);
+    if let Some(crate::SelectionDragMode::Rotate {
+        start_base_degrees,
+        applied_delta_degrees,
+        last_snapped,
+        ..
+    }) = app.view.selection_drag.as_ref().map(|d| &d.mode)
+    {
+        paint_rotation_angle_badge(
+            painter,
+            rotate_handle,
+            *start_base_degrees + *applied_delta_degrees,
+            *last_snapped,
+            rotate_handle.y > bounds.center().y,
+            t,
+        );
+    }
+    let handle_pad = SELECTION_CORNER_HANDLE_RADIUS + 2.0;
+    let rotate_pad = SELECTION_ROTATE_HANDLE_RADIUS + 2.0;
     app.view.last_selection_anchor = Some(crate::selection_popup::SelectionAnchorGeometry {
         box_rect: bounds,
-        top_clearance_y: (bounds.top() - SELECTION_CORNER_HANDLE_OFFSET - 6.0)
-            .min(rotate_handle.y - 9.0),
-        bottom_clearance_y: (bounds.bottom() + SELECTION_CORNER_HANDLE_OFFSET + 6.0)
-            .max(rotate_handle.y + 9.0),
+        top_clearance_y: (frame_rect.top() - handle_pad).min(rotate_handle.y - rotate_pad),
+        bottom_clearance_y: (frame_rect.bottom() + handle_pad).max(rotate_handle.y + rotate_pad),
     });
 }
 
@@ -14576,20 +14937,36 @@ mod tests {
         let bounds = selected_objects_bounds(&app, &painter, xf).expect("shape bounds");
         let frame_rect = bounds.expand(SELECTION_FRAME_PAD);
 
-        let [(left_mid, _), (right_mid, _), (top_mid, _), (bottom_mid, _)] =
+        let [(left_mid, left_size), (right_mid, _), (top_mid, top_size), (bottom_mid, _)] =
             non_text_side_handles(bounds);
         let corner_handles = non_text_corner_handles(bounds);
         let rotate_pos = non_text_rotation_handle_center(bounds);
 
-        // Every corner square handle must sit strictly outside the selection frame (never inside bounds).
-        for corner_center in corner_handles {
-            let corner_rect =
-                Rect::from_center_size(corner_center, Vec2::splat(SELECTION_CORNER_HANDLE_SIZE));
+        // Corner circular handles sit directly on the 4 corners of the selection frame.
+        let expected_corners = [
+            frame_rect.left_top(),
+            frame_rect.right_top(),
+            frame_rect.left_bottom(),
+            frame_rect.right_bottom(),
+        ];
+        for (corner_center, expected) in corner_handles.into_iter().zip(expected_corners) {
             assert!(
-                !frame_rect.shrink(0.5).intersects(corner_rect),
-                "corner handle {corner_rect:?} must sit outside frame {frame_rect:?}"
+                corner_center.distance(expected) < 0.5,
+                "corner handle {corner_center:?} must sit directly on frame corner {expected:?}"
             );
         }
+
+        // Side pill handles sit directly on the 4 edge midpoints of the selection frame.
+        assert!(left_mid.distance(pos2(frame_rect.left(), frame_rect.center().y)) < 0.5);
+        assert!(right_mid.distance(pos2(frame_rect.right(), frame_rect.center().y)) < 0.5);
+        assert!(top_mid.distance(pos2(frame_rect.center().x, frame_rect.top())) < 0.5);
+        assert!(bottom_mid.distance(pos2(frame_rect.center().x, frame_rect.bottom())) < 0.5);
+
+        // Detached rotation button sits cleanly below the bottom edge of the frame.
+        assert!(
+            rotate_pos.y - SELECTION_ROTATE_HANDLE_RADIUS > frame_rect.bottom() + 8.0,
+            "rotation handle {rotate_pos:?} must sit cleanly below frame {frame_rect:?}"
+        );
 
         assert!(matches!(
             selection_handle_for_app(&app, &painter, xf, right_mid),
@@ -14601,8 +14978,14 @@ mod tests {
                 ..
             })
         ));
+        // Clicking near the end of a vertical side pill still hits the pill via capsule distance.
         assert!(matches!(
-            selection_handle_for_app(&app, &painter, xf, left_mid),
+            selection_handle_for_app(
+                &app,
+                &painter,
+                xf,
+                pos2(left_mid.x, left_mid.y + left_size.y * 0.45)
+            ),
             Some(SelectionHandle::Resize {
                 resize_x: true,
                 resize_y: false,
@@ -14611,8 +14994,14 @@ mod tests {
                 ..
             })
         ));
+        // Clicking near the end of a horizontal side pill still hits the pill via capsule distance.
         assert!(matches!(
-            selection_handle_for_app(&app, &painter, xf, top_mid),
+            selection_handle_for_app(
+                &app,
+                &painter,
+                xf,
+                pos2(top_mid.x + top_size.x * 0.45, top_mid.y)
+            ),
             Some(SelectionHandle::Resize {
                 resize_x: false,
                 resize_y: true,
@@ -14641,8 +15030,14 @@ mod tests {
                 ..
             })
         ));
+        // Clicking near the rim of the circular rotation button hits Rotate.
         assert!(matches!(
-            selection_handle_for_app(&app, &painter, xf, rotate_pos),
+            selection_handle_for_app(
+                &app,
+                &painter,
+                xf,
+                pos2(rotate_pos.x + SELECTION_ROTATE_HANDLE_RADIUS, rotate_pos.y)
+            ),
             Some(SelectionHandle::Rotate { .. })
         ));
     }
@@ -17024,7 +17419,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_stroke_renders_corner_and_side_handles_outside_selection_frame() {
+    fn selected_stroke_renders_on_frame_circular_corner_pill_side_and_detached_rotation_handles() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         crate::activate_select_tool(&mut app);
@@ -17048,8 +17443,10 @@ mod tests {
 
         let out = run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new());
         let mut rect_strokes = Vec::new();
+        let mut circles = Vec::new();
         for cs in &out.shapes {
             collect_rect_strokes(&cs.shape, &mut rect_strokes);
+            collect_circles(&cs.shape, &mut circles);
         }
         out.drop_without_applying_deltas();
 
@@ -17059,22 +17456,52 @@ mod tests {
         let frame_rect = bounds.expand(SELECTION_FRAME_PAD);
         let accent = crate::theme::Tokens::for_theme(app.session.prefs.theme).accent;
 
-        for corner_center in non_text_corner_handles(bounds) {
-            let corner_rect =
-                Rect::from_center_size(corner_center, Vec2::splat(SELECTION_CORNER_HANDLE_SIZE));
+        let expected_corners = [
+            frame_rect.left_top(),
+            frame_rect.right_top(),
+            frame_rect.left_bottom(),
+            frame_rect.right_bottom(),
+        ];
+        for (corner_center, expected) in non_text_corner_handles(bounds)
+            .into_iter()
+            .zip(expected_corners)
+        {
             assert!(
-                !frame_rect.shrink(0.5).intersects(corner_rect),
-                "corner handle {corner_rect:?} must stay outside {frame_rect:?}"
+                corner_center.distance(expected) < 0.5,
+                "corner handle {corner_center:?} must sit on frame corner {expected:?}"
             );
+            assert!(
+                circles.iter().any(|c| {
+                    c.stroke.color == accent
+                        && (c.center - corner_center).length() < 1.0
+                        && (c.radius - SELECTION_CORNER_HANDLE_RADIUS).abs() < 1.0
+                }),
+                "expected rendered circular corner handle at {corner_center:?}"
+            );
+        }
+
+        for (side_center, side_size) in non_text_side_handles(bounds) {
             assert!(
                 rect_strokes.iter().any(|r| {
                     r.stroke.color == accent
-                        && (r.rect.center() - corner_center).length() < 1.0
-                        && (r.rect.width() - SELECTION_CORNER_HANDLE_SIZE).abs() < 1.0
+                        && (r.rect.center() - side_center).length() < 1.0
+                        && (r.rect.width() - side_size.x).abs() < 1.5
+                        && (r.rect.height() - side_size.y).abs() < 1.5
                 }),
-                "expected rendered corner square handle at {corner_center:?}"
+                "expected rendered capsule side handle at {side_center:?}"
             );
         }
+
+        let rotate_pos = non_text_rotation_handle_center(bounds);
+        assert!(rotate_pos.y > frame_rect.bottom() + SELECTION_ROTATE_HANDLE_RADIUS);
+        assert!(
+            circles.iter().any(|c| {
+                c.stroke.color == accent
+                    && (c.center - rotate_pos).length() < 1.0
+                    && (c.radius - SELECTION_ROTATE_HANDLE_RADIUS).abs() < 1.0
+            }),
+            "expected rendered circular rotation button at {rotate_pos:?}"
+        );
     }
 
     #[test]
@@ -24584,18 +25011,18 @@ mod tests {
         );
     }
 
+    fn collect_leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        if let egui::Shape::Vec(children) = shape {
+            for ch in children {
+                collect_leaf_shapes(ch, out);
+            }
+        } else {
+            out.push(shape);
+        }
+    }
+
     #[test]
     fn highlighter_draw_and_hold_live_and_committed_render_behind_foreground_ink() {
-        fn collect_leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
-            if let egui::Shape::Vec(children) = shape {
-                for ch in children {
-                    collect_leaf_shapes(ch, out);
-                }
-            } else {
-                out.push(shape);
-            }
-        }
-
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         app.wgpu_enabled = false;
@@ -24782,5 +25209,279 @@ mod tests {
             commit_hl_idx < commit_orange_idx,
             "committed Band 1 highlighter image ({commit_hl_idx}) must render before orange ink ({commit_orange_idx})"
         );
+    }
+
+    #[test]
+    fn shape_rotation_handle_snaps_to_15_degree_increments_with_shift_ctrl_and_second_finger() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+        app.session.prefs.snap_to_grid = false;
+        app.session.prefs.snap_to_alignment_guides = false;
+        app.session.prefs.lock_proportions_on_resize = true;
+        crate::activate_select_tool(&mut app);
+
+        let mut next = (*app.session.doc).clone();
+        next.shapes.push(Arc::new(GeometricShape {
+            kind: papercraft_doc::ShapeKind::Rectangle,
+            x1: 220.0,
+            y1: 200.0,
+            x2: 380.0,
+            y2: 300.0,
+            angle_degrees: 0.0,
+            curve: 0.0,
+            color: papercraft_color::Color::from_rgba8(32, 82, 160, 255),
+            width: 2.0,
+            fill_color: None,
+            line_style: papercraft_doc::ShapeLineStyle::Solid,
+            points: Vec::new(),
+            open: false,
+            is_highlighter: false,
+            z_order: 0,
+            group_id: 0,
+        }));
+        next.sync_active_to_pages();
+        app.session.doc = std::sync::Arc::new(next);
+        set_selection(&mut app, vec![SelectedObject::Shape(0)]);
+
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let orbit_point = |pivot: Pos2, handle: Pos2, delta_deg: f32| -> Pos2 {
+            let base = (handle.y - pivot.y).atan2(handle.x - pivot.x);
+            let r = handle.distance(pivot).max(40.0);
+            let angle = base + delta_deg.to_radians();
+            pos2(pivot.x + r * angle.cos(), pivot.y + r * angle.sin())
+        };
+
+        // 1. Free drag without Shift/Ctrl rotates smoothly (NOT snapped) even while lock_proportions_on_resize is ON.
+        let b0 = selected_objects_bounds(&app, &painter, page_affine(&app)).unwrap();
+        let pivot0 = b0.center();
+        let handle0 = non_text_rotation_handle_center(b0);
+        let free_target = orbit_point(pivot0, handle0, 22.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::PointerMoved(handle0),
+                egui::Event::PointerButton {
+                    pos: handle0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(free_target),
+                egui::Event::PointerButton {
+                    pos: free_target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        let free_angle = normalize_signed_degrees(app.session.doc.shapes[0].angle_degrees);
+        assert!(
+            (free_angle - 22.0).abs() < 1.5,
+            "free drag without Shift/Ctrl should land near 22 deg, got {free_angle}"
+        );
+
+        // 2. Shift snaps rotation from the crooked ~22 deg angle onto a true global 15 deg multiple (45 deg)
+        //    and displays the live "45°" angle badge while dragging.
+        let b1 = selected_objects_bounds(&app, &painter, page_affine(&app)).unwrap();
+        let pivot1 = b1.center();
+        let handle1 = non_text_rotation_handle_center(b1);
+        let shift_target = orbit_point(pivot1, handle1, 21.0); // ~22 + 21 = 43 -> snaps to 45 deg
+        let mut out_shift = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.064,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::PointerMoved(handle1),
+                egui::Event::PointerButton {
+                    pos: handle1,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::SHIFT,
+                },
+                egui::Event::PointerMoved(shift_target),
+            ],
+        );
+        let shift_shapes = std::mem::take(&mut out_shift.shapes);
+        out_shift.drop_without_applying_deltas();
+        let shift_angle = normalize_signed_degrees(app.session.doc.shapes[0].angle_degrees);
+        assert!(
+            (shift_angle - 45.0).abs() < 0.25,
+            "Shift rotation must snap to exact global 45 deg, got {shift_angle}"
+        );
+        let mut shift_leaves = Vec::new();
+        for cs in &shift_shapes {
+            collect_leaf_shapes(&cs.shape, &mut shift_leaves);
+        }
+        assert!(
+            shift_leaves
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "45°")),
+            "expected live 45° angle badge during snapped rotation"
+        );
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.080,
+            vec![
+                egui::Event::PointerButton {
+                    pos: shift_target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::SHIFT,
+                },
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ],
+        )
+        .drop_without_applying_deltas();
+
+        // 3. Ctrl snaps rotation to exact 15 deg multiples as well (45 + 42 = 87 -> snaps to 90 deg).
+        let b2 = selected_objects_bounds(&app, &painter, page_affine(&app)).unwrap();
+        let pivot2 = b2.center();
+        let handle2 = non_text_rotation_handle_center(b2);
+        let ctrl_target = orbit_point(pivot2, handle2, 42.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.112,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                egui::Event::PointerMoved(handle2),
+                egui::Event::PointerButton {
+                    pos: handle2,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+                egui::Event::PointerMoved(ctrl_target),
+                egui::Event::PointerButton {
+                    pos: ctrl_target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ],
+        )
+        .drop_without_applying_deltas();
+        let ctrl_angle = normalize_signed_degrees(app.session.doc.shapes[0].angle_degrees);
+        assert!(
+            (ctrl_angle - 90.0).abs() < 0.25,
+            "Ctrl rotation must snap to exact global 90 deg, got {ctrl_angle}"
+        );
+
+        // 4. Mobile two-finger touch: Finger 1 drags rotation handle; holding Finger 2 anywhere on screen
+        //    snaps to 15 deg multiples without zooming/panning, and lifting Finger 2 returns to free rotation.
+        let zoom_0 = app.view.zoom;
+        let pan_0 = app.view.pan;
+        let b3 = selected_objects_bounds(&app, &painter, page_affine(&app)).unwrap();
+        let pivot3 = b3.center();
+        let handle3 = non_text_rotation_handle_center(b3);
+        let touch_free_target = orbit_point(pivot3, handle3, 22.0); // 90 + 22 = 112 deg
+        let touch_second_target = orbit_point(pivot3, handle3, 38.0); // 90 + 38 = 128 -> snaps to 135 deg
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.140,
+            vec![test_touch(70, egui::TouchPhase::Start, handle3)],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.160,
+            vec![test_touch(70, egui::TouchPhase::Move, touch_free_target)],
+        )
+        .drop_without_applying_deltas();
+        let touch_free_angle = normalize_signed_degrees(app.session.doc.shapes[0].angle_degrees);
+        assert!(
+            (touch_free_angle - 112.0).abs() < 1.5,
+            "single-finger touch rotation should stay free (~112 deg), got {touch_free_angle}"
+        );
+
+        // Place Finger 2 anywhere on screen -> snaps immediately to 105 deg without moving Finger 1 or camera.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.180,
+            vec![test_touch(71, egui::TouchPhase::Start, pos2(110.0, 420.0))],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.selection_drag.is_some());
+        assert!(app.view.touch_constraint_active);
+        let touch_snapped_1 = normalize_signed_degrees(app.session.doc.shapes[0].angle_degrees);
+        assert!(
+            (touch_snapped_1 - 105.0).abs() < 0.25,
+            "holding 2nd finger mid-drag must snap 112 deg to 105 deg, got {touch_snapped_1}"
+        );
+
+        // Drag Finger 1 while Finger 2 stays held -> snaps to 135 deg, camera stays untouched.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.200,
+            vec![test_touch(70, egui::TouchPhase::Move, touch_second_target)],
+        )
+        .drop_without_applying_deltas();
+        let touch_snapped_2 = normalize_signed_degrees(app.session.doc.shapes[0].angle_degrees);
+        assert!(
+            (touch_snapped_2 - 135.0).abs() < 0.25,
+            "dragging with 2nd finger held must snap 128 deg to 135 deg, got {touch_snapped_2}"
+        );
+
+        // Lift Finger 2 while Finger 1 stays down -> returns to free ~128 deg without ending drag.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.220,
+            vec![test_touch(71, egui::TouchPhase::End, pos2(110.0, 420.0))],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.selection_drag.is_some());
+        let touch_unsnapped = normalize_signed_degrees(app.session.doc.shapes[0].angle_degrees);
+        assert!(
+            (touch_unsnapped - 128.0).abs() < 1.5,
+            "lifting 2nd finger should return to free ~128 deg, got {touch_unsnapped}"
+        );
+
+        // Hold Finger 2 again and release Finger 1 -> commits snapped 135 deg with zero camera drift.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.240,
+            vec![test_touch(72, egui::TouchPhase::Start, pos2(110.0, 420.0))],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.260,
+            vec![test_touch(70, egui::TouchPhase::End, touch_second_target)],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.280,
+            vec![test_touch(72, egui::TouchPhase::End, pos2(110.0, 420.0))],
+        )
+        .drop_without_applying_deltas();
+        let final_angle = normalize_signed_degrees(app.session.doc.shapes[0].angle_degrees);
+        assert!(
+            (final_angle - 135.0).abs() < 0.25,
+            "releasing rotation while 2nd finger is held must commit 135 deg, got {final_angle}"
+        );
+        assert!((app.view.zoom - zoom_0).abs() < 1e-6);
+        assert!((app.view.pan[0] - pan_0[0]).abs() < 1e-6);
+        assert!((app.view.pan[1] - pan_0[1]).abs() < 1e-6);
     }
 }

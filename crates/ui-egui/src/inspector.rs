@@ -1,24 +1,18 @@
 //! Dedicated minimalist Settings drawer: Pen stylus shortcuts, studio appearance, and system info.
 
-use egui::{
-    CornerRadius, FontId, Frame, Margin, Mesh, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
-    Vec2, pos2,
-};
-use papercraft_color::Color;
+use egui::{CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
 use papercraft_doc::{
-    InfiniteThemeConfig, MAX_INFINITE_PRESET_NAME_LEN, MAX_INFINITE_THEME_PRESETS, PenKind,
-    PenSettings, StylusButtonAction, StylusButtonConfig, ToolbarPosition, UserStudioConfig,
+    InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, PenKind, PenSettings, StylusButtonAction,
+    StylusButtonConfig, ToolbarPosition, UiTheme, UserStudioConfig,
 };
 use serde_json::json;
 
-use crate::color_picker::{paint_hue_bar_picker, paint_sv_square_picker};
 use crate::icons::{
     Icon, SquareButtonSpec, SwitchLayout, SwitchOption, compact_icon_button, icon_button,
     paint_icon, section_card_header, segmented_switch, sized_borderless_icon_button,
     toggle_switch_row,
 };
 use crate::theme::{Tokens, to_color32};
-use crate::toolbar::swatch_hairline_divider;
 use crate::{PaperCraftApp, SettingsTab};
 
 pub(crate) fn card_frame(t: &Tokens) -> Frame {
@@ -407,712 +401,173 @@ fn draw_stylus_shortcuts_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct InfiniteSliderDragState {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresetRowAction {
+    None,
+    Apply,
+    Edit,
+    Delete,
+}
+
+fn draw_infinite_preset_row(
+    ui: &mut egui::Ui,
+    preset: &InfiniteThemePreset,
     active: bool,
-    needs_persist: bool,
-}
-
-#[derive(Clone, Copy)]
-enum InfiniteSliderKind {
-    TintIntensity {
-        base_theme: papercraft_doc::UiTheme,
-        target_color: Color,
-    },
-}
-
-struct InfiniteSliderSpec<'a> {
-    id_salt: &'a str,
-    label: &'a str,
-    min: f32,
-    max: f32,
-    default_value: f32,
-    current: f32,
-    unit_suffix: &'a str,
-    baseline_mark: Option<f32>,
-    tooltip_prefix: &'a str,
-    kind: InfiniteSliderKind,
-}
-
-impl InfiniteSliderSpec<'_> {
-    fn sample_color(&self, value: f32) -> egui::Color32 {
-        let InfiniteSliderKind::TintIntensity {
-            base_theme,
-            target_color,
-        } = self.kind;
-        let frac = ((value - self.min) / (self.max - self.min).max(1.0)).clamp(0.0, 1.0);
-        let neutral = match base_theme {
-            papercraft_doc::UiTheme::Light => egui::Color32::from_rgb(0xE6, 0xE9, 0xEE),
-            papercraft_doc::UiTheme::Dark => egui::Color32::from_rgb(0x26, 0x29, 0x2E),
-        };
-        crate::motion::lerp_color(neutral, to_color32(target_color), frac)
-    }
-}
-
-const INFINITE_THEME_PRESETS: &[(&str, &str)] = &[
-    ("Ocean Teal", "#245F7C"),
-    ("Cobalt Blue", "#2563EB"),
-    ("Indigo", "#6366F1"),
-    ("Orchid Plum", "#9333EA"),
-    ("Crimson Rose", "#E11D48"),
-    ("Terracotta", "#D97706"),
-    ("Emerald", "#059669"),
-    ("Slate Graphite", "#475569"),
-];
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum InfinitePickerMode {
-    Closed,
-    DirectColor,
-    PresetEditor { editing_id: Option<String> },
-}
-
-#[derive(Clone, Debug)]
-struct InfiniteColorDraftState {
-    hsv: [f32; 3],
-    hex_draft: String,
-    name_draft: String,
-    picker_mode: InfinitePickerMode,
-    previous_custom_color: Option<Color>,
-    focus_name_pending: bool,
-    synced_rgb: [u8; 3],
-    direct_drag_pending_persist: bool,
-    icon_picker_open: bool,
-    icon_hsv: [f32; 3],
-    icon_hex_draft: String,
-    icon_synced_rgb: [u8; 3],
-    icon_drag_pending_persist: bool,
-}
-
-impl InfiniteColorDraftState {
-    fn sync_theme_color(&mut self, c: Color) {
-        let opaque = c.sanitized().with_alpha(1.0);
-        let [r, g, b, _] = opaque.to_rgba8();
-        self.hsv = opaque.to_hsv();
-        self.hex_draft = opaque.to_hex();
-        self.synced_rgb = [r, g, b];
-    }
-
-    fn sync_icon_color(&mut self, c: Color) {
-        let opaque = c.sanitized().with_alpha(1.0);
-        let [r, g, b, _] = opaque.to_rgba8();
-        self.icon_hsv = opaque.to_hsv();
-        self.icon_hex_draft = opaque.to_hex();
-        self.icon_synced_rgb = [r, g, b];
-    }
-}
-
-fn color_same_rgb(a: Color, b: Color) -> bool {
-    (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02
-}
-
-fn infinite_chip_button(
-    ui: &mut egui::Ui,
-    swatch: Option<Color>,
-    label: &str,
-    active: bool,
-    monospace: bool,
-    tooltip: &str,
     t: &Tokens,
-) -> egui::Response {
-    let font = if monospace {
-        FontId::monospace(11.0)
-    } else {
-        FontId::proportional(11.0)
-    };
-    let text_col = if active { t.accent } else { t.text_muted };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, text_col);
-    let pad_x = 7.0;
-    let swatch_w = if swatch.is_some() { 13.0 } else { 0.0 };
-    let size = Vec2::new(
-        (galley.size().x + pad_x * 2.0 + swatch_w).ceil().max(26.0),
-        22.0,
-    );
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+) -> PresetRowAction {
+    let mut action = PresetRowAction::None;
+    let fill = if active { t.accent_soft } else { t.field_bg };
+    let border = if active { t.accent } else { t.border };
+    let stroke_w = if active { 1.3 } else { 1.0 };
 
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let base_fill = if active { t.accent_soft } else { t.toolbar_bg };
-        let fill = crate::motion::lerp_color(base_fill, t.field_bg, hover_t * 0.65);
-        let base_border = if active { t.accent } else { t.border };
-        let border = crate::motion::lerp_color(base_border, t.accent, hover_t * 0.55);
-        p.rect(
-            rect,
-            CornerRadius::same(5),
-            fill,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
-        let mut text_left = rect.left() + pad_x;
-        if let Some(col) = swatch {
-            let clean = col.sanitized().with_alpha(1.0);
-            let dot = Rect::from_min_size(
-                pos2(text_left, rect.center().y - 4.5),
-                Vec2::splat(9.0),
-            );
-            p.rect_filled(dot, CornerRadius::same(2), to_color32(clean));
-            p.rect_stroke(
-                dot,
-                CornerRadius::same(2),
-                Stroke::new(0.8, t.border),
-                StrokeKind::Inside,
-            );
-            text_left += swatch_w;
-        }
-        let draw_col = crate::motion::lerp_color(text_col, t.text, hover_t * 0.45);
-        p.galley_with_override_text_color(
-            pos2(text_left, rect.center().y - galley.size().y * 0.5),
-            galley,
-            draw_col,
-        );
-    }
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(stroke_w, border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let btn_spec = SquareButtonSpec {
+                        size: 24.0,
+                        icon_dim: 13.5,
+                        corner_radius: 5,
+                    };
+                    if sized_borderless_icon_button(ui, Icon::Trash, btn_spec, false, true, t)
+                        .on_hover_text("Delete this theme preset")
+                        .clicked()
+                    {
+                        action = PresetRowAction::Delete;
+                    }
+                    if sized_borderless_icon_button(ui, Icon::Edit, btn_spec, false, true, t)
+                        .on_hover_text("Edit this theme preset")
+                        .clicked()
+                    {
+                        action = PresetRowAction::Edit;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let row_w = ui.available_width().max(48.0);
+                        let inner = ui.allocate_ui_with_layout(
+                            Vec2::new(row_w, 30.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let (sw_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                                if ui.is_rect_visible(sw_rect) {
+                                    let p = ui.painter();
+                                    let clean = preset.color.sanitized().with_alpha(1.0);
+                                    p.rect_filled(sw_rect, CornerRadius::same(6), to_color32(clean));
+                                    let rim = if t.is_dark {
+                                        egui::Color32::from_white_alpha(44)
+                                    } else {
+                                        egui::Color32::from_black_alpha(32)
+                                    };
+                                    p.rect_stroke(
+                                        sw_rect,
+                                        CornerRadius::same(6),
+                                        Stroke::new(1.0, rim),
+                                        StrokeKind::Inside,
+                                    );
+                                    if active {
+                                        let lum =
+                                            0.2126 * clean.r + 0.7152 * clean.g + 0.0722 * clean.b;
+                                        let check_col = if lum > 0.52 {
+                                            egui::Color32::from_rgb(0x14, 0x19, 0x23)
+                                        } else {
+                                            egui::Color32::WHITE
+                                        };
+                                        let check_r =
+                                            Rect::from_center_size(sw_rect.center(), Vec2::splat(12.0));
+                                        paint_icon(p, check_r, Icon::Check, check_col);
+                                    }
+                                    // Subtle corner badge showing custom icon color or Light/Dark base
+                                    let badge_center =
+                                        pos2(sw_rect.right() - 2.5, sw_rect.bottom() - 2.5);
+                                    let badge_fill = if let Some(ic) = preset.icon_color {
+                                        to_color32(ic.sanitized().with_alpha(1.0))
+                                    } else {
+                                        match preset.base_theme {
+                                            UiTheme::Light => egui::Color32::from_rgb(0xF8, 0xFA, 0xFC),
+                                            UiTheme::Dark => egui::Color32::from_rgb(0x1E, 0x22, 0x2A),
+                                        }
+                                    };
+                                    p.circle(
+                                        badge_center,
+                                        4.0,
+                                        badge_fill,
+                                        Stroke::new(1.0, fill),
+                                    );
+                                }
 
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip)
-}
+                                let meta = format!(
+                                    "{} · {:.0}%",
+                                    preset.base_theme.label(),
+                                    preset.tint_intensity
+                                );
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    let mut title = RichText::new(&preset.name)
+                                        .size(12.0)
+                                        .color(if active { t.accent } else { t.text });
+                                    if active {
+                                        title = title.strong();
+                                    }
+                                    ui.add(egui::Label::new(title).truncate().selectable(false));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(meta).size(10.5).color(t.text_muted),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                });
+                            },
+                        );
 
-fn draw_sv_hue_hex_picker(
-    ui: &mut egui::Ui,
-    hex_input_id: egui::Id,
-    hsv: &mut [f32; 3],
-    hex_draft: &mut String,
-    synced_rgb: &mut [u8; 3],
-    t: &Tokens,
-) -> (Option<Color>, bool) {
-    let mut sv_hue_changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let sv_w = (ui.available_width() - 28.0).max(88.0);
-        sv_hue_changed |= paint_sv_square_picker(ui, Vec2::new(sv_w, 74.0), hsv, t);
-        sv_hue_changed |= paint_hue_bar_picker(ui, Vec2::new(16.0, 74.0), true, &mut hsv[0], t);
-    });
-
-    let mut picked_out = None;
-    if sv_hue_changed {
-        let picked = Color::from_hsv(hsv[0], hsv[1], hsv[2], 1.0);
-        let [r, g, b, _] = picked.to_rgba8();
-        *hex_draft = picked.to_hex();
-        *synced_rgb = [r, g, b];
-        picked_out = Some(picked);
-    }
-
-    ui.add_space(6.0);
-    let mut hex_changed = false;
-    ui.horizontal(|ui| {
-        ui.set_height(24.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let swatch_now = Color::from_hsv(hsv[0], hsv[1], hsv[2], 1.0);
-        let (swatch_rect, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::hover());
-        ui.painter()
-            .rect_filled(swatch_rect, CornerRadius::same(5), to_color32(swatch_now));
-        ui.painter().rect_stroke(
-            swatch_rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0, t.border),
-            StrokeKind::Inside,
-        );
-
-        crate::theme::studio_row_label(
-            ui,
-            RichText::new("Hex").size(11.5).color(t.text_muted),
-            24.0,
-        );
-        let hex_resp = ui.add_sized(
-            [76.0, 24.0],
-            egui::TextEdit::singleline(hex_draft)
-                .id(hex_input_id)
-                .desired_width(72.0)
-                .char_limit(7)
-                .font(egui::TextStyle::Monospace)
-                .margin(Margin::symmetric(6, 2))
-                .align(egui::Align2::LEFT_CENTER),
-        );
-        crate::record_text_edit_snapshot(ui.ctx(), &hex_resp, hex_draft, false, false);
-        if hex_resp.changed()
-            && let Some(parsed) = Color::from_hex(hex_draft.trim())
-        {
-            let opaque = parsed.with_alpha(1.0);
-            let [r, g, b, _] = opaque.to_rgba8();
-            *hsv = opaque.to_hsv();
-            *synced_rgb = [r, g, b];
-            picked_out = Some(opaque);
-            hex_changed = true;
-        }
-        if hex_resp.lost_focus() {
-            *hex_draft = Color::from_hsv(hsv[0], hsv[1], hsv[2], 1.0).to_hex();
-        }
-    });
-
-    (picked_out, hex_changed)
-}
-
-fn infinite_checkbox_row(
-    ui: &mut egui::Ui,
-    checked: bool,
-    label: &str,
-    subtitle: &str,
-    t: &Tokens,
-) -> egui::Response {
-    let outer = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        let (box_rect, box_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-        let hover_t = crate::motion::hover_factor(
-            ui.ctx(),
-            box_resp.id.with("hov"),
-            box_resp.hovered(),
-        );
-        if ui.is_rect_visible(box_rect) {
-            let p = ui.painter();
-            let fill = if checked {
-                crate::motion::lerp_color(t.accent, t.accent_hover, hover_t)
-            } else {
-                crate::motion::lerp_color(t.field_bg, t.toolbar_bg, hover_t)
-            };
-            let border = if checked {
-                t.accent
-            } else {
-                crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), hover_t)
-            };
-            p.rect(
-                box_rect,
-                CornerRadius::same(4),
-                fill,
-                Stroke::new(1.0, border),
-                StrokeKind::Inside,
-            );
-            if checked {
-                let check_rect = Rect::from_center_size(box_rect.center(), Vec2::splat(11.5));
-                paint_icon(p, check_rect, Icon::Check, t.on_accent);
-            }
-        }
-        let lbl_resp = ui.add(
-            egui::Label::new(RichText::new(label).size(11.8).color(t.text))
-                .sense(Sense::click())
-                .wrap(),
-        );
-        box_resp.union(lbl_resp)
-    });
-    let resp = outer
-        .inner
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(subtitle);
-    ui.add(egui::Label::new(RichText::new(subtitle).size(10.2).color(t.text_muted)).wrap());
-    resp
-}
-
-fn infinite_preset_square_tile(
-    ui: &mut egui::Ui,
-    size: Vec2,
-    c: Color,
-    selected: bool,
-    tooltip: &str,
-    t: &Tokens,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hover_t =
-        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
-    let select_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), selected);
-    let active_t = hover_t.max(select_t);
-
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let clean = c.sanitized().with_alpha(1.0);
-        let tile_rect = rect.shrink(2.0);
-        p.rect_filled(tile_rect, CornerRadius::same(6), to_color32(clean));
-
-        let rim = if t.is_dark {
-            egui::Color32::from_white_alpha(44)
-        } else {
-            egui::Color32::from_black_alpha(32)
-        };
-        p.rect_stroke(
-            tile_rect,
-            CornerRadius::same(6),
-            Stroke::new(1.0, rim),
-            StrokeKind::Inside,
-        );
-
-        if active_t > 0.01 {
-            let hover_c = if t.is_dark { t.text } else { t.text_muted };
-            let outer_c =
-                crate::motion::lerp_color(hover_c, t.accent, select_t).gamma_multiply(active_t);
-            let outer_w = crate::motion::lerp_f32(1.3, 2.0, select_t);
-            p.rect_stroke(
-                rect.shrink(0.5),
-                CornerRadius::same(7),
-                Stroke::new(outer_w, outer_c),
-                StrokeKind::Inside,
-            );
-        }
-
-        if select_t > 0.05 {
-            let lum = 0.2126 * clean.r + 0.7152 * clean.g + 0.0722 * clean.b;
-            let dot_col = if lum > 0.52 {
-                egui::Color32::from_rgba_unmultiplied(0x14, 0x19, 0x23, (220.0 * select_t) as u8)
-            } else {
-                egui::Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, (235.0 * select_t) as u8)
-            };
-            p.circle_filled(tile_rect.center(), 2.5, dot_col);
-        }
-    }
-
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip)
-}
-
-fn add_infinite_preset_square_tile(
-    ui: &mut egui::Ui,
-    size: Vec2,
-    enabled: bool,
-    open: bool,
-    tooltip: &str,
-    t: &Tokens,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hover_t =
-        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && enabled);
-
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let tile_rect = rect.shrink(2.0);
-        let fill = if open {
-            t.accent_soft
-        } else if enabled {
-            crate::motion::lerp_color(t.toolbar_bg, t.field_bg, hover_t)
-        } else {
-            t.toolbar_bg.gamma_multiply(0.6)
-        };
-        let border_col = if open {
-            t.accent
-        } else if enabled {
-            crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), hover_t)
-        } else {
-            t.border.gamma_multiply(0.5)
-        };
-        let icon_col = if open {
-            t.accent
-        } else if enabled {
-            crate::motion::lerp_color(t.text_muted, t.text, hover_t)
-        } else {
-            t.text_muted.gamma_multiply(0.45)
-        };
-        p.rect(
-            tile_rect,
-            CornerRadius::same(6),
-            fill,
-            Stroke::new(if open { 1.5 } else { 1.0 }, border_col),
-            StrokeKind::Inside,
-        );
-        let icon_rect = Rect::from_center_size(tile_rect.center(), Vec2::splat(13.0));
-        paint_icon(p, icon_rect, Icon::Plus, icon_col);
-    }
-
-    let resp = if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    };
-    resp.on_hover_text(tooltip)
-}
-
-fn active_infinite_seed_color(
-    theme: papercraft_doc::UiTheme,
-    infinite: InfiniteThemeConfig,
-) -> Color {
-    let clean = infinite.sanitized();
-    if let Some(c) = clean.custom_color {
-        return c;
-    }
-    let base = Tokens::for_theme(theme);
-    let base_c32 = if base.is_dark {
-        base.accent
-    } else {
-        base.header_bg
-    };
-    let shifted = if clean.is_customized() {
-        crate::theme::apply_hue_saturation(base_c32, clean.hue_degrees, clean.saturation_percent)
-    } else {
-        base_c32
-    };
-    let [r, g, b, _] = shifted.to_srgba_unmultiplied();
-    Color::from_rgba8(r, g, b, 255)
-}
-
-fn update_infinite_slider_drag(
-    ui: &egui::Ui,
-    resp: &egui::Response,
-    drag_id: egui::Id,
-    clean_cur: f32,
-    spec: &InfiniteSliderSpec<'_>,
-    travel_x: (f32, f32),
-) -> Option<(f32, bool)> {
-    let (travel_min_x, travel_w) = travel_x;
-    let span = (spec.max - spec.min).max(1.0);
-    let pos_to_val = |pos: Pos2| -> f32 {
-        let frac = ((pos.x - travel_min_x) / travel_w).clamp(0.0, 1.0);
-        (spec.min + frac * span).round().clamp(spec.min, spec.max)
-    };
-    let mut state = ui
-        .ctx()
-        .data(|d| d.get_temp::<InfiniteSliderDragState>(drag_id))
-        .unwrap_or_default();
-    let pointer_pos = resp
-        .interact_pointer_pos()
-        .or_else(|| ui.input(|i| i.pointer.interact_pos()));
-    let mut emission = None;
-
-    if resp.dragged_by(egui::PointerButton::Primary) {
-        state.active = true;
-        if let Some(pos) = pointer_pos {
-            let next = pos_to_val(pos);
-            if (next - clean_cur).abs() >= 0.5 {
-                state.needs_persist = true;
-                emission = Some((next, false));
-            }
-        }
-    } else if state.active {
-        let final_val = pointer_pos.map(pos_to_val).unwrap_or(clean_cur);
-        if state.needs_persist || (final_val - clean_cur).abs() >= 0.5 {
-            emission = Some((final_val, true));
-        }
-        state = InfiniteSliderDragState::default();
-    } else if resp.clicked_by(egui::PointerButton::Primary)
-        && let Some(pos) = pointer_pos
-    {
-        let next = pos_to_val(pos);
-        if (next - clean_cur).abs() >= 0.5 {
-            emission = Some((next, true));
-        }
-    }
-    ui.ctx().data_mut(|d| d.insert_temp(drag_id, state));
-    emission
-}
-
-fn paint_infinite_slider_readout(
-    ctx: &egui::Context,
-    id: egui::Id,
-    thumb_center: Pos2,
-    label: &str,
-    t: &Tokens,
-) {
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
-    let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.0), t.text);
-    let pill_size = galley.size() + Vec2::new(12.0, 6.0);
-    let screen = crate::context_safe_viewport(ctx).shrink(4.0);
-    let left = (thumb_center.x - pill_size.x * 0.5).clamp(
-        screen.left(),
-        (screen.right() - pill_size.x).max(screen.left()),
-    );
-    let top = (thumb_center.y + 14.0).clamp(
-        screen.top(),
-        (screen.bottom() - pill_size.y).max(screen.top()),
-    );
-    let pill_rect = Rect::from_min_size(pos2(left, top), pill_size);
-    painter.rect(
-        pill_rect,
-        CornerRadius::same(6),
-        t.field_bg,
-        Stroke::new(1.0, t.border),
-        StrokeKind::Inside,
-    );
-    painter.galley(
-        pos2(
-            pill_rect.center().x - galley.size().x * 0.5,
-            pill_rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        t.text,
-    );
-}
-
-fn draw_infinite_slider(
-    ui: &mut egui::Ui,
-    spec: &InfiniteSliderSpec<'_>,
-    t: &Tokens,
-) -> Option<(f32, bool)> {
-    const TRACK_H: f32 = 10.0;
-    const THUMB_R: f32 = 7.0;
-    const THUMB_HOVER_R: f32 = 8.0;
-    const GRADIENT_STEPS: usize = 24;
-
-    let span = (spec.max - spec.min).max(1.0);
-    let clean_cur = if spec.current.is_finite() {
-        spec.current.round().clamp(spec.min, spec.max)
-    } else {
-        spec.default_value
-    };
-    let is_default = (clean_cur - spec.default_value).abs() < 0.5;
-    let value_text = format!("{clean_cur:.0}{}", spec.unit_suffix);
-
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            Frame::new()
-                .fill(if is_default {
-                    t.toolbar_bg
-                } else {
-                    t.accent_soft
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    if is_default { t.border } else { t.accent },
-                ))
-                .corner_radius(CornerRadius::same(5))
-                .inner_margin(Margin::symmetric(7, 2))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(&value_text)
-                            .size(11.0)
-                            .strong()
-                            .monospace()
-                            .color(if is_default { t.text_muted } else { t.accent }),
-                    );
+                        let click_rect = Rect::from_min_size(
+                            inner.response.rect.min,
+                            Vec2::new(row_w, inner.response.rect.height().max(30.0)),
+                        );
+                        let tip = format!(
+                            "{} ({}, {}) — Click to apply",
+                            preset.name,
+                            preset.base_theme.label(),
+                            preset.color.to_hex()
+                        );
+                        let click_resp = ui
+                            .interact(
+                                click_rect,
+                                ui.make_persistent_id(("infinite_preset_row", &preset.id)),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(tip);
+                        if click_resp.clicked() {
+                            action = PresetRowAction::Apply;
+                        }
+                        click_resp.context_menu(|ui| {
+                            if ui.button("Apply").clicked() {
+                                action = PresetRowAction::Apply;
+                                ui.close();
+                            }
+                            if ui.button("Edit preset").clicked() {
+                                action = PresetRowAction::Edit;
+                                ui.close();
+                            }
+                            if ui.button("Delete preset").clicked() {
+                                action = PresetRowAction::Delete;
+                                ui.close();
+                            }
+                        });
+                    });
                 });
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(spec.label).size(12.0).color(t.text)).truncate(),
-                );
             });
         });
-    });
 
-    let slider_w = ui.available_width().max(80.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(slider_w, 24.0), Sense::click_and_drag());
-    let track_rect = Rect::from_min_max(
-        pos2(rect.left() + 4.0, rect.center().y - TRACK_H * 0.5),
-        pos2(rect.right() - 4.0, rect.center().y + TRACK_H * 0.5),
-    );
-    let cap_pad = TRACK_H * 0.5;
-    let travel_min_x = track_rect.left() + cap_pad;
-    let travel_max_x = (track_rect.right() - cap_pad).max(travel_min_x + 1.0);
-    let travel_w = (travel_max_x - travel_min_x).max(1.0);
-
-    let drag_id = ui.make_persistent_id(spec.id_salt);
-    let emission = update_infinite_slider_drag(
-        ui,
-        &resp,
-        drag_id,
-        clean_cur,
-        spec,
-        (travel_min_x, travel_w),
-    );
-    let display_val = emission.map_or(clean_cur, |(v, _)| v);
-    let is_dragging = resp.dragged_by(egui::PointerButton::Primary);
-    let target_frac = ((display_val - spec.min) / span).clamp(0.0, 1.0);
-    let anim_frac = ui
-        .ctx()
-        .animate_value_with_time(
-            drag_id.with("frac"),
-            target_frac,
-            if is_dragging {
-                0.0
-            } else {
-                crate::motion::MICRO_DURATION_S
-            },
-        )
-        .clamp(0.0, 1.0);
-    let hover_t = crate::motion::hover_factor(
-        ui.ctx(),
-        drag_id.with("hov"),
-        resp.hovered() && !is_dragging,
-    );
-    let drag_t = crate::motion::hover_factor(ui.ctx(), drag_id.with("act"), is_dragging);
-    let active_t = hover_t.max(drag_t);
-
-    let thumb_cx = travel_min_x + anim_frac * travel_w;
-    let thumb_center = pos2(thumb_cx, track_rect.center().y);
-    if ui.is_rect_visible(track_rect) {
-        let p = ui.painter();
-        let left_cap_col = spec.sample_color(spec.min);
-        let right_cap_col = spec.sample_color(spec.max);
-        p.circle_filled(
-            pos2(travel_min_x, track_rect.center().y),
-            cap_pad,
-            left_cap_col,
-        );
-        p.circle_filled(
-            pos2(travel_max_x, track_rect.center().y),
-            cap_pad,
-            right_cap_col,
-        );
-
-        let mut mesh = Mesh::default();
-        for idx in 0..=GRADIENT_STEPS {
-            let frac = idx as f32 / GRADIENT_STEPS as f32;
-            let x = travel_min_x + frac * travel_w;
-            let col = spec.sample_color(spec.min + frac * span);
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: pos2(x, track_rect.top()),
-                uv: egui::epaint::WHITE_UV,
-                color: col,
-            });
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: pos2(x, track_rect.bottom()),
-                uv: egui::epaint::WHITE_UV,
-                color: col,
-            });
-            if idx > 0 {
-                let base = (idx as u32 - 1) * 2;
-                mesh.add_triangle(base, base + 2, base + 3);
-                mesh.add_triangle(base, base + 3, base + 1);
-            }
-        }
-        p.add(egui::Shape::mesh(mesh));
-
-        if let Some(mark_val) = spec.baseline_mark {
-            let mark_frac = ((mark_val - spec.min) / span).clamp(0.0, 1.0);
-            let mark_x = travel_min_x + mark_frac * travel_w;
-            p.line_segment(
-                [
-                    pos2(mark_x, track_rect.top() + 1.5),
-                    pos2(mark_x, track_rect.bottom() - 1.5),
-                ],
-                Stroke::new(1.5, t.field_bg.gamma_multiply(0.85)),
-            );
-        }
-
-        let track_border =
-            crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.7), active_t);
-        p.rect_stroke(
-            track_rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0, track_border),
-            StrokeKind::Inside,
-        );
-
-        let thumb_r = crate::motion::lerp_f32(THUMB_R, THUMB_HOVER_R, active_t);
-        if active_t > 0.01 {
-            p.circle_filled(
-                thumb_center,
-                thumb_r + 2.5 * active_t,
-                t.accent.gamma_multiply(0.20 * active_t),
-            );
-        }
-        let preview_col = spec.sample_color(display_val);
-        p.circle(
-            thumb_center,
-            thumb_r,
-            t.field_bg,
-            Stroke::new(2.2, t.accent),
-        );
-        p.circle_filled(thumb_center, 3.0, preview_col);
-    }
-
-    let resp = resp.on_hover_cursor(if is_dragging {
-        egui::CursorIcon::Grabbing
-    } else {
-        egui::CursorIcon::PointingHand
-    });
-    let readout = format!("{display_val:.0}{}", spec.unit_suffix);
-    if is_dragging {
-        paint_infinite_slider_readout(ui.ctx(), drag_id.with("readout"), thumb_center, &readout, t);
-    } else {
-        resp.on_hover_text(format!(
-            "{} ({readout}) — drag or click to adjust",
-            spec.tooltip_prefix
-        ));
-    }
-    emission
+    action
 }
 
 fn draw_appearance_controls(
@@ -1124,14 +579,14 @@ fn draw_appearance_controls(
     let current = app.session.prefs.theme;
     let infinite = app.session.prefs.infinite_theme.sanitized();
     let infinite_enabled = infinite.enabled;
-    let draft_id = ui.make_persistent_id("papercraft_infinite_color_draft");
+    let user_presets = app.session.prefs.infinite_theme_presets.clone();
 
     let active_idx = if infinite_enabled {
         Some(2)
     } else {
         match current {
-            papercraft_doc::UiTheme::Light => Some(0),
-            papercraft_doc::UiTheme::Dark => Some(1),
+            UiTheme::Light => Some(0),
+            UiTheme::Dark => Some(1),
         }
     };
     let options = [
@@ -1150,7 +605,7 @@ fn draw_appearance_controls(
         SwitchOption::new(
             Some(Icon::Palette),
             Some("Infinite"),
-            "Personalize the studio chrome with custom color presets across Light or Dark surfaces",
+            "Switch between your custom studio theme presets",
             true,
         ),
     ];
@@ -1165,26 +620,24 @@ fn draw_appearance_controls(
     match clicked {
         Some(idx @ (0 | 1)) => {
             let next_theme = if idx == 0 { "Light" } else { "Dark" };
-            let prev_preview = ui
-                .ctx()
-                .data(|d| d.get_temp::<InfiniteColorDraftState>(draft_id))
-                .filter(|d| matches!(d.picker_mode, InfinitePickerMode::PresetEditor { .. }))
-                .map(|d| d.previous_custom_color);
-            ui.ctx()
-                .data_mut(|d| d.remove::<InfiniteColorDraftState>(draft_id));
-            let mut payload = json!({ "theme": next_theme, "infinite_enabled": false });
-            if let Some(prev) = prev_preview {
-                match prev {
-                    Some(c) => payload["infinite_color"] = json!(c),
-                    None => payload["clear_infinite_color"] = json!(true),
-                }
-            }
-            let _ = app.session.execute("theme.set", &payload);
+            let _ = app.session.execute(
+                "theme.set",
+                &json!({ "theme": next_theme, "infinite_enabled": false }),
+            );
         }
         Some(2) => {
-            let _ = app
-                .session
-                .execute("theme.set", &json!({ "infinite_enabled": true }));
+            if !infinite_enabled
+                && !infinite.is_customized()
+                && let Some(first) = user_presets.first()
+            {
+                let _ = app
+                    .session
+                    .execute("theme.applyInfinitePreset", &json!({ "id": first.id }));
+            } else {
+                let _ = app
+                    .session
+                    .execute("theme.set", &json!({ "infinite_enabled": true }));
+            }
         }
         _ => {}
     }
@@ -1193,7 +646,7 @@ fn draw_appearance_controls(
     ui.add(
         egui::Label::new(
             RichText::new(
-                "Switch between Light, Dark, or Infinite custom color presets. Document paper, ink, and exports stay unchanged.",
+                "Switch between Light, Dark, or your Infinite theme presets. Document paper, ink, and exports stay unchanged.",
             )
             .size(11.0)
             .color(t.text_muted),
@@ -1208,7 +661,7 @@ fn draw_appearance_controls(
     };
     if compact_icon_button(ui, Icon::Info, Some(guide_label), false, true, t)
         .on_hover_text(
-            "Open the Infinite theme guide explaining how custom theme colors adapt your UI",
+            "Open the Infinite theme guide explaining how custom theme presets adapt your UI",
         )
         .clicked()
     {
@@ -1217,952 +670,101 @@ fn draw_appearance_controls(
 
     if infinite_enabled {
         ui.add_space(8.0);
-        let is_customized = infinite.is_customized();
-        let active_seed = active_infinite_seed_color(current, infinite);
-        let [sr, sg, sb, _] = active_seed.to_rgba8();
-        let seed_rgb = [sr, sg, sb];
-        let active_icon_seed = infinite.icon_color.unwrap_or_else(|| {
-            Color::from_rgba8(
-                t.header_fg.r(),
-                t.header_fg.g(),
-                t.header_fg.b(),
-                255,
-            )
-        });
-        let [ir, ig, ib, _] = active_icon_seed.to_rgba8();
-        let icon_seed_rgb = [ir, ig, ib];
-
-        let hex_input_id = ui.make_persistent_id("papercraft_infinite_color_hex_input");
-        let name_input_id = ui.make_persistent_id("papercraft_infinite_preset_name_input");
-        let icon_hex_input_id = ui.make_persistent_id("papercraft_infinite_icon_hex_input");
-
-        let mut draft = ui
-            .ctx()
-            .data(|d| d.get_temp::<InfiniteColorDraftState>(draft_id))
-            .unwrap_or_else(|| InfiniteColorDraftState {
-                hsv: active_seed.to_hsv(),
-                hex_draft: active_seed.to_hex(),
-                name_draft: String::new(),
-                picker_mode: InfinitePickerMode::Closed,
-                previous_custom_color: infinite.custom_color,
-                focus_name_pending: false,
-                synced_rgb: seed_rgb,
-                direct_drag_pending_persist: false,
-                icon_picker_open: false,
-                icon_hsv: active_icon_seed.to_hsv(),
-                icon_hex_draft: active_icon_seed.to_hex(),
-                icon_synced_rgb: icon_seed_rgb,
-                icon_drag_pending_persist: false,
-            });
-        if draft.picker_mode == InfinitePickerMode::Closed && draft.synced_rgb != seed_rgb {
-            draft.sync_theme_color(active_seed);
-        }
-        if !draft.icon_picker_open && draft.icon_synced_rgb != icon_seed_rgb {
-            draft.sync_icon_color(active_icon_seed);
-        }
-
-        let user_presets = app.session.prefs.infinite_theme_presets.clone();
         let can_add_preset = user_presets.len() < MAX_INFINITE_THEME_PRESETS;
-        let pointer_down = ui.input(|i| i.pointer.primary_down());
-
-        let mut next_color: Option<(Color, bool)> = None;
-        let mut next_tint: Option<(f32, bool)> = None;
-        let mut next_icon_color: Option<(Option<Color>, bool)> = None;
-        let mut next_auto_contrast: Option<bool> = None;
-        let mut base_theme_change: Option<papercraft_doc::UiTheme> = None;
-        let mut reset_requested = false;
-        let mut save_preset_requested = false;
-        let mut cancel_creator_requested = false;
+        let mut open_new_modal = false;
+        let mut apply_preset_id: Option<String> = None;
+        let mut edit_preset: Option<InfiniteThemePreset> = None;
         let mut delete_preset_id: Option<String> = None;
 
         Frame::new()
             .fill(t.panel_bg)
             .stroke(Stroke::new(1.0, t.border))
             .corner_radius(CornerRadius::same(7))
-            .inner_margin(Margin::symmetric(10, 8))
+            .inner_margin(Margin::symmetric(10, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let preview_col = if draft.picker_mode != InfinitePickerMode::Closed {
-                    Color::from_hsv(draft.hsv[0], draft.hsv[1], draft.hsv[2], 1.0)
-                } else {
-                    active_seed
-                };
-
                 ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Theme Presets")
+                            .size(12.0)
+                            .strong()
+                            .color(t.text),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let direct_open = draft.picker_mode == InfinitePickerMode::DirectColor;
-                        if infinite_chip_button(
+                        let add_tip = if can_add_preset {
+                            "Create a new custom Infinite theme preset"
+                        } else {
+                            "Preset limit reached (32 max)"
+                        };
+                        if compact_icon_button(
                             ui,
-                            Some(preview_col),
-                            &preview_col.to_hex(),
-                            is_customized || direct_open,
-                            true,
-                            "Click to pick any custom theme color directly",
+                            Icon::Plus,
+                            Some("New Preset"),
+                            user_presets.is_empty(),
+                            can_add_preset,
                             t,
                         )
+                        .on_hover_text(add_tip)
                         .clicked()
                         {
-                            if direct_open {
-                                if draft.direct_drag_pending_persist {
-                                    let picked = Color::from_hsv(
-                                        draft.hsv[0],
-                                        draft.hsv[1],
-                                        draft.hsv[2],
-                                        1.0,
-                                    );
-                                    next_color = Some((picked, true));
-                                    draft.direct_drag_pending_persist = false;
-                                }
-                                draft.picker_mode = InfinitePickerMode::Closed;
-                            } else {
-                                draft.picker_mode = InfinitePickerMode::DirectColor;
-                                draft.previous_custom_color = infinite.custom_color;
-                                draft.name_draft.clear();
-                                draft.sync_theme_color(active_seed);
-                            }
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new("Theme color").size(12.0).color(t.text),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    });
-                });
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Base mode").size(11.0).color(t.text_muted));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let base_options = [
-                            SwitchOption::new(
-                                Some(Icon::Sun),
-                                Some("Light"),
-                                "Apply custom color tint atop Light surfaces",
-                                true,
-                            ),
-                            SwitchOption::new(
-                                Some(Icon::Moon),
-                                Some("Dark"),
-                                "Apply custom color tint atop Dark surfaces",
-                                true,
-                            ),
-                        ];
-                        let base_active = Some(match current {
-                            papercraft_doc::UiTheme::Light => 0,
-                            papercraft_doc::UiTheme::Dark => 1,
-                        });
-                        let (base_clicked, _) = segmented_switch(
-                            ui,
-                            format!("{switch_id_salt}_infinite_base"),
-                            &base_options,
-                            base_active,
-                            SwitchLayout::Compact,
-                            t,
-                        );
-                        match base_clicked {
-                            Some(0) => base_theme_change = Some(papercraft_doc::UiTheme::Light),
-                            Some(1) => base_theme_change = Some(papercraft_doc::UiTheme::Dark),
-                            _ => {}
+                            open_new_modal = true;
                         }
                     });
                 });
-
-                ui.add_space(6.0);
-                let square_target = if ui.available_width() < 230.0 {
-                    25.0
-                } else {
-                    23.0
-                };
-                let square_size = Vec2::splat(square_target);
-                let picker_is_open = draft.picker_mode != InfinitePickerMode::Closed;
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 5.0);
-
-                    for &(name, hex) in INFINITE_THEME_PRESETS {
-                        let Some(swatch) = Color::from_hex(hex) else {
-                            continue;
-                        };
-                        let selected = !picker_is_open
-                            && infinite
-                                .custom_color
-                                .is_some_and(|c| color_same_rgb(c, swatch));
-                        let tip = format!("{name} ({hex})");
-                        if infinite_preset_square_tile(ui, square_size, swatch, selected, &tip, t)
-                            .clicked()
-                        {
-                            draft.sync_theme_color(swatch);
-                            draft.picker_mode = InfinitePickerMode::Closed;
-                            draft.name_draft.clear();
-                            draft.direct_drag_pending_persist = false;
-                            next_color = Some((swatch, true));
-                        }
-                    }
-
-                    if !user_presets.is_empty() {
-                        swatch_hairline_divider(ui, Vec2::new(8.0, square_target), false, t);
-                        for preset in &user_presets {
-                            let selected = !picker_is_open
-                                && infinite
-                                    .custom_color
-                                    .is_some_and(|c| color_same_rgb(c, preset.color));
-                            let tip = format!(
-                                "{} ({}) — Click to apply · Right-click to edit or delete",
-                                preset.name,
-                                preset.color.to_hex()
-                            );
-                            let tile_resp = infinite_preset_square_tile(
-                                ui,
-                                square_size,
-                                preset.color,
-                                selected,
-                                &tip,
-                                t,
-                            );
-                            if tile_resp.clicked() {
-                                draft.sync_theme_color(preset.color);
-                                draft.picker_mode = InfinitePickerMode::Closed;
-                                draft.name_draft.clear();
-                                draft.direct_drag_pending_persist = false;
-                                next_color = Some((preset.color, true));
-                            }
-                            tile_resp.context_menu(|ui| {
-                                if ui.button("Apply").clicked() {
-                                    draft.sync_theme_color(preset.color);
-                                    draft.picker_mode = InfinitePickerMode::Closed;
-                                    draft.direct_drag_pending_persist = false;
-                                    next_color = Some((preset.color, true));
-                                    ui.close();
-                                }
-                                if ui.button("Edit preset").clicked() {
-                                    draft.picker_mode = InfinitePickerMode::PresetEditor {
-                                        editing_id: Some(preset.id.clone()),
-                                    };
-                                    draft.previous_custom_color = infinite.custom_color;
-                                    draft.name_draft = preset.name.clone();
-                                    draft.sync_theme_color(preset.color);
-                                    draft.focus_name_pending = true;
-                                    draft.direct_drag_pending_persist = false;
-                                    next_color = Some((preset.color, false));
-                                    ui.close();
-                                }
-                                if ui.button("Delete preset").clicked() {
-                                    delete_preset_id = Some(preset.id.clone());
-                                    if matches!(
-                                        &draft.picker_mode,
-                                        InfinitePickerMode::PresetEditor { editing_id: Some(id) }
-                                            if id == &preset.id
-                                    ) {
-                                        draft.picker_mode = InfinitePickerMode::Closed;
-                                    }
-                                    ui.close();
-                                }
-                            });
-                        }
-                    }
-
-                    let creating_new = matches!(
-                        draft.picker_mode,
-                        InfinitePickerMode::PresetEditor { editing_id: None }
-                    );
-                    let add_tip = if can_add_preset {
-                        "Save a new color preset square"
-                    } else {
-                        "Preset limit reached (32 max)"
-                    };
-                    let add_resp = add_infinite_preset_square_tile(
-                        ui,
-                        square_size,
-                        can_add_preset,
-                        creating_new,
-                        add_tip,
-                        t,
-                    );
-                    if can_add_preset && add_resp.clicked() {
-                        if creating_new {
-                            cancel_creator_requested = true;
-                        } else {
-                            draft.picker_mode =
-                                InfinitePickerMode::PresetEditor { editing_id: None };
-                            draft.previous_custom_color = infinite.custom_color;
-                            draft.name_draft.clear();
-                            draft.sync_theme_color(active_seed);
-                            draft.focus_name_pending = true;
-                            draft.direct_drag_pending_persist = false;
-                        }
-                    }
-                });
-
-                if !picker_is_open
-                    && let Some(active_preset) = user_presets.iter().find(|preset| {
-                        infinite
-                            .custom_color
-                            .is_some_and(|c| color_same_rgb(c, preset.color))
-                    })
-                {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let (swatch_r, _) =
-                            ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().rect_filled(
-                            swatch_r,
-                            CornerRadius::same(3),
-                            to_color32(active_preset.color),
-                        );
-                        ui.painter().rect_stroke(
-                            swatch_r,
-                            CornerRadius::same(3),
-                            Stroke::new(0.8, t.border),
-                            StrokeKind::Inside,
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let icon_spec = SquareButtonSpec {
-                                size: 22.0,
-                                icon_dim: 13.0,
-                                corner_radius: 5,
-                            };
-                            if sized_borderless_icon_button(
-                                ui,
-                                Icon::Trash,
-                                icon_spec,
-                                false,
-                                true,
-                                t,
-                            )
-                            .on_hover_text("Delete this color preset")
-                            .clicked()
-                            {
-                                delete_preset_id = Some(active_preset.id.clone());
-                            }
-                            if sized_borderless_icon_button(
-                                ui,
-                                Icon::Edit,
-                                icon_spec,
-                                false,
-                                true,
-                                t,
-                            )
-                            .on_hover_text("Rename or recolor this preset")
-                            .clicked()
-                            {
-                                draft.picker_mode = InfinitePickerMode::PresetEditor {
-                                    editing_id: Some(active_preset.id.clone()),
-                                };
-                                draft.previous_custom_color = infinite.custom_color;
-                                draft.name_draft = active_preset.name.clone();
-                                draft.sync_theme_color(active_preset.color);
-                                draft.focus_name_pending = true;
-                                draft.direct_drag_pending_persist = false;
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&active_preset.name)
-                                            .size(11.2)
-                                            .color(t.text_muted),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        });
-                    });
-                }
-
-                match draft.picker_mode.clone() {
-                    InfinitePickerMode::Closed => {}
-                    InfinitePickerMode::DirectColor => {
-                        ui.add_space(6.0);
-                        Frame::new()
-                            .fill(t.toolbar_bg)
-                            .stroke(Stroke::new(1.0, t.accent.gamma_multiply(0.55)))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Custom color")
-                                            .size(11.5)
-                                            .strong()
-                                            .color(t.text),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if compact_icon_button(
-                                                ui,
-                                                Icon::Check,
-                                                Some("Done"),
-                                                false,
-                                                true,
-                                                t,
-                                            )
-                                            .on_hover_text("Close custom color picker")
-                                            .clicked()
-                                            {
-                                                if draft.direct_drag_pending_persist {
-                                                    let picked = Color::from_hsv(
-                                                        draft.hsv[0],
-                                                        draft.hsv[1],
-                                                        draft.hsv[2],
-                                                        1.0,
-                                                    );
-                                                    next_color = Some((picked, true));
-                                                    draft.direct_drag_pending_persist = false;
-                                                }
-                                                draft.picker_mode = InfinitePickerMode::Closed;
-                                            }
-                                            if can_add_preset
-                                                && compact_icon_button(
-                                                    ui,
-                                                    Icon::Plus,
-                                                    Some("Save preset"),
-                                                    false,
-                                                    true,
-                                                    t,
-                                                )
-                                                .on_hover_text(
-                                                    "Save this color as a reusable preset square",
-                                                )
-                                                .clicked()
-                                            {
-                                                if draft.direct_drag_pending_persist {
-                                                    let picked = Color::from_hsv(
-                                                        draft.hsv[0],
-                                                        draft.hsv[1],
-                                                        draft.hsv[2],
-                                                        1.0,
-                                                    );
-                                                    next_color = Some((picked, true));
-                                                    draft.previous_custom_color = Some(picked);
-                                                    draft.direct_drag_pending_persist = false;
-                                                } else {
-                                                    draft.previous_custom_color =
-                                                        infinite.custom_color;
-                                                }
-                                                draft.picker_mode =
-                                                    InfinitePickerMode::PresetEditor {
-                                                        editing_id: None,
-                                                    };
-                                                draft.name_draft.clear();
-                                                draft.focus_name_pending = true;
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(6.0);
-                                let (picked, hex_edited) = draw_sv_hue_hex_picker(
-                                    ui,
-                                    hex_input_id,
-                                    &mut draft.hsv,
-                                    &mut draft.hex_draft,
-                                    &mut draft.synced_rgb,
-                                    t,
-                                );
-                                if let Some(col) = picked {
-                                    let persist = hex_edited || !pointer_down;
-                                    draft.direct_drag_pending_persist = !persist;
-                                    next_color = Some((col, persist));
-                                } else if draft.direct_drag_pending_persist && !pointer_down {
-                                    let col = Color::from_hsv(
-                                        draft.hsv[0],
-                                        draft.hsv[1],
-                                        draft.hsv[2],
-                                        1.0,
-                                    );
-                                    draft.direct_drag_pending_persist = false;
-                                    next_color = Some((col, true));
-                                }
-                            });
-                    }
-                    InfinitePickerMode::PresetEditor { editing_id } => {
-                        ui.add_space(6.0);
-                        Frame::new()
-                            .fill(t.toolbar_bg)
-                            .stroke(Stroke::new(1.0, t.accent.gamma_multiply(0.55)))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let creator_title = if editing_id.is_some() {
-                                    "Edit color preset"
-                                } else {
-                                    "New color preset"
-                                };
-                                ui.label(
-                                    RichText::new(creator_title)
-                                        .size(11.5)
-                                        .strong()
-                                        .color(t.text),
-                                );
-                                ui.add_space(6.0);
-
-                                ui.horizontal(|ui| {
-                                    crate::theme::studio_row_label(
-                                        ui,
-                                        RichText::new("Name").size(11.5).color(t.text_muted),
-                                        24.0,
-                                    );
-                                    let name_w = (ui.available_width() - 4.0).max(84.0);
-                                    let name_resp = ui.add_sized(
-                                        [name_w, 24.0],
-                                        egui::TextEdit::singleline(&mut draft.name_draft)
-                                            .id(name_input_id)
-                                            .desired_width(name_w)
-                                            .char_limit(MAX_INFINITE_PRESET_NAME_LEN)
-                                            .hint_text("Preset name (optional)")
-                                            .margin(Margin::symmetric(6, 3))
-                                            .align(egui::Align2::LEFT_CENTER),
-                                    );
-                                    if draft.focus_name_pending {
-                                        name_resp.request_focus();
-                                        draft.focus_name_pending = false;
-                                    }
-                                    crate::record_text_edit_snapshot(
-                                        ui.ctx(),
-                                        &name_resp,
-                                        &draft.name_draft,
-                                        false,
-                                        false,
-                                    );
-                                    if name_resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                    {
-                                        save_preset_requested = true;
-                                    }
-                                });
-
-                                ui.add_space(6.0);
-                                let (picked, _) = draw_sv_hue_hex_picker(
-                                    ui,
-                                    hex_input_id,
-                                    &mut draft.hsv,
-                                    &mut draft.hex_draft,
-                                    &mut draft.synced_rgb,
-                                    t,
-                                );
-                                if let Some(col) = picked {
-                                    next_color = Some((col, false));
-                                }
-
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if compact_icon_button(
-                                                ui,
-                                                Icon::Check,
-                                                Some("Save"),
-                                                true,
-                                                true,
-                                                t,
-                                            )
-                                            .on_hover_text("Save color preset square")
-                                            .clicked()
-                                            {
-                                                save_preset_requested = true;
-                                            }
-                                            if compact_icon_button(
-                                                ui,
-                                                Icon::Close,
-                                                Some("Cancel"),
-                                                false,
-                                                true,
-                                                t,
-                                            )
-                                            .on_hover_text("Cancel without saving")
-                                            .clicked()
-                                            {
-                                                cancel_creator_requested = true;
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-                    }
-                }
 
                 ui.add_space(8.0);
-                next_tint = draw_infinite_slider(
-                    ui,
-                    &InfiniteSliderSpec {
-                        id_salt: "inspector_infinite_tint_slider",
-                        label: "Surface tint",
-                        min: InfiniteThemeConfig::MIN_TINT_INTENSITY,
-                        max: InfiniteThemeConfig::MAX_TINT_INTENSITY,
-                        default_value: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
-                        current: infinite.tint_intensity,
-                        unit_suffix: "%",
-                        baseline_mark: None,
-                        tooltip_prefix:
-                            "Adjust how strongly studio chrome surfaces absorb your chosen color",
-                        kind: InfiniteSliderKind::TintIntensity {
-                            base_theme: current,
-                            target_color: preview_col,
-                        },
-                    },
-                    t,
-                );
-
-                ui.add_space(8.0);
-                let icon_preview_col = if draft.icon_picker_open {
-                    Color::from_hsv(draft.icon_hsv[0], draft.icon_hsv[1], draft.icon_hsv[2], 1.0)
-                } else {
-                    active_icon_seed
-                };
-                let white_icon = Color::WHITE;
-                let dark_icon = Color::from_rgba8(0x1B, 0x20, 0x28, 255);
-                let mut draw_icon_controls = |ui: &mut egui::Ui| {
-                    let custom_active =
-                        draft.icon_picker_open || infinite.icon_color.is_some();
-                    let custom_label = if custom_active {
-                        icon_preview_col.to_hex()
-                    } else {
-                        "Custom".to_string()
-                    };
-                    if infinite_chip_button(
-                        ui,
-                        Some(icon_preview_col),
-                        &custom_label,
-                        custom_active,
-                        custom_active,
-                        "Pick any manual color for UI icons",
-                        t,
-                    )
-                    .clicked()
-                    {
-                        if draft.icon_picker_open {
-                            if draft.icon_drag_pending_persist {
-                                let picked = Color::from_hsv(
-                                    draft.icon_hsv[0],
-                                    draft.icon_hsv[1],
-                                    draft.icon_hsv[2],
-                                    1.0,
-                                );
-                                next_icon_color = Some((Some(picked), true));
-                                draft.icon_drag_pending_persist = false;
-                            }
-                            draft.icon_picker_open = false;
-                        } else {
-                            draft.icon_picker_open = true;
-                            draft.sync_icon_color(active_icon_seed);
-                        }
-                    }
-                    let icon_sq = Vec2::splat(20.0);
-                    let dark_sel = !draft.icon_picker_open
-                        && infinite
-                            .icon_color
-                            .is_some_and(|c| color_same_rgb(c, dark_icon));
-                    if infinite_preset_square_tile(
-                        ui,
-                        icon_sq,
-                        dark_icon,
-                        dark_sel,
-                        "Dark icons (#1B2028)",
-                        t,
-                    )
-                    .clicked()
-                    {
-                        draft.icon_picker_open = false;
-                        draft.icon_drag_pending_persist = false;
-                        draft.sync_icon_color(dark_icon);
-                        next_icon_color = Some((Some(dark_icon), true));
-                    }
-                    let white_sel = !draft.icon_picker_open
-                        && infinite
-                            .icon_color
-                            .is_some_and(|c| color_same_rgb(c, white_icon));
-                    if infinite_preset_square_tile(
-                        ui,
-                        icon_sq,
-                        white_icon,
-                        white_sel,
-                        "White icons (#FFFFFF)",
-                        t,
-                    )
-                    .clicked()
-                    {
-                        draft.icon_picker_open = false;
-                        draft.icon_drag_pending_persist = false;
-                        draft.sync_icon_color(white_icon);
-                        next_icon_color = Some((Some(white_icon), true));
-                    }
-                    if infinite_chip_button(
-                        ui,
-                        None,
-                        "Auto",
-                        infinite.icon_color.is_none() && !draft.icon_picker_open,
-                        false,
-                        "Use automatic icon color derived from the theme",
-                        t,
-                    )
-                    .clicked()
-                    {
-                        draft.icon_picker_open = false;
-                        draft.icon_drag_pending_persist = false;
-                        next_icon_color = Some((None, true));
-                    }
-                };
-                if ui.available_width() < 235.0 {
-                    ui.label(RichText::new("Icon color").size(12.0).color(t.text));
-                    ui.add_space(3.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            draw_icon_controls(ui);
-                        });
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            draw_icon_controls(ui);
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new("Icon color").size(12.0).color(t.text),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        });
-                    });
-                }
-
-                if draft.icon_picker_open {
-                    ui.add_space(6.0);
-                    Frame::new()
-                        .fill(t.toolbar_bg)
-                        .stroke(Stroke::new(1.0, t.accent.gamma_multiply(0.55)))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Custom icon color")
-                                        .size(11.5)
-                                        .strong()
-                                        .color(t.text),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if compact_icon_button(
-                                            ui,
-                                            Icon::Check,
-                                            Some("Done"),
-                                            false,
-                                            true,
-                                            t,
-                                        )
-                                        .on_hover_text("Close icon color picker")
-                                        .clicked()
-                                        {
-                                            if draft.icon_drag_pending_persist {
-                                                let picked = Color::from_hsv(
-                                                    draft.icon_hsv[0],
-                                                    draft.icon_hsv[1],
-                                                    draft.icon_hsv[2],
-                                                    1.0,
-                                                );
-                                                next_icon_color = Some((Some(picked), true));
-                                                draft.icon_drag_pending_persist = false;
-                                            }
-                                            draft.icon_picker_open = false;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(6.0);
-                            let (picked, hex_edited) = draw_sv_hue_hex_picker(
-                                ui,
-                                icon_hex_input_id,
-                                &mut draft.icon_hsv,
-                                &mut draft.icon_hex_draft,
-                                &mut draft.icon_synced_rgb,
-                                t,
-                            );
-                            if let Some(col) = picked {
-                                let persist = hex_edited || !pointer_down;
-                                draft.icon_drag_pending_persist = !persist;
-                                next_icon_color = Some((Some(col), persist));
-                            } else if draft.icon_drag_pending_persist && !pointer_down {
-                                let col = Color::from_hsv(
-                                    draft.icon_hsv[0],
-                                    draft.icon_hsv[1],
-                                    draft.icon_hsv[2],
-                                    1.0,
-                                );
-                                draft.icon_drag_pending_persist = false;
-                                next_icon_color = Some((Some(col), true));
-                            }
-                        });
-                }
-
-                ui.add_space(7.0);
-                if infinite_checkbox_row(
-                    ui,
-                    infinite.auto_contrast,
-                    "Auto-contrast",
-                    "Automatically adjust icon, border, and accent contrast against the theme color.",
-                    t,
-                )
-                .clicked()
-                {
-                    next_auto_contrast = Some(!infinite.auto_contrast);
-                }
-
-                ui.add_space(6.0);
-                if ui.available_width() < 235.0 {
+                if user_presets.is_empty() {
                     ui.add(
                         egui::Label::new(
-                            RichText::new("UI only · documents unchanged")
-                                .size(10.5)
-                                .color(t.text_muted),
+                            RichText::new(
+                                "No presets created yet. Click New Preset to pick your UI color, surface tint, and icon color.",
+                            )
+                            .size(11.0)
+                            .color(t.text_muted),
                         )
                         .wrap(),
                     );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if compact_icon_button(
-                                ui,
-                                Icon::Reset,
-                                Some("Reset"),
-                                false,
-                                is_customized,
-                                t,
-                            )
-                            .on_hover_text("Restore the default Light or Dark studio appearance")
-                            .clicked()
-                            {
-                                reset_requested = true;
-                            }
-                        });
-                    });
                 } else {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("UI only · documents unchanged")
-                                .size(10.5)
-                                .color(t.text_muted),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if compact_icon_button(
-                                ui,
-                                Icon::Reset,
-                                Some("Reset"),
-                                false,
-                                is_customized,
-                                t,
-                            )
-                            .on_hover_text("Restore the default Light or Dark studio appearance")
-                            .clicked()
-                            {
-                                reset_requested = true;
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        for preset in &user_presets {
+                            let is_active = preset.matches_active(current, infinite);
+                            match draw_infinite_preset_row(ui, preset, is_active, t) {
+                                PresetRowAction::Apply => {
+                                    apply_preset_id = Some(preset.id.clone());
+                                }
+                                PresetRowAction::Edit => {
+                                    edit_preset = Some(preset.clone());
+                                }
+                                PresetRowAction::Delete => {
+                                    delete_preset_id = Some(preset.id.clone());
+                                }
+                                PresetRowAction::None => {}
                             }
-                        });
+                        }
                     });
                 }
+
+                ui.add_space(7.0);
+                ui.label(
+                    RichText::new("UI only · documents unchanged")
+                        .size(10.5)
+                        .color(t.text_muted),
+                );
             });
 
-        if reset_requested {
-            ui.ctx()
-                .data_mut(|d| d.remove::<InfiniteColorDraftState>(draft_id));
+        if open_new_modal {
+            crate::infinite_preset_modal::open_new(app);
+        } else if let Some(preset) = edit_preset {
+            crate::infinite_preset_modal::open_edit(app, &preset);
+        } else if let Some(del_id) = delete_preset_id {
             let _ = app
                 .session
-                .execute("theme.set", &json!({ "reset_infinite": true }));
-        } else if cancel_creator_requested {
-            let prev = draft.previous_custom_color;
-            draft.picker_mode = InfinitePickerMode::Closed;
-            draft.name_draft.clear();
-            draft.direct_drag_pending_persist = false;
-            let payload = match prev {
-                Some(c) => json!({ "infinite_color": c, "persist": false }),
-                None => json!({ "clear_infinite_color": true, "persist": false }),
-            };
-            let _ = app.session.execute("theme.set", &payload);
-            let restored = active_infinite_seed_color(
-                app.session.prefs.theme,
-                app.session.prefs.infinite_theme.sanitized(),
-            );
-            draft.sync_theme_color(restored);
-            ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
-        } else if save_preset_requested {
-            let picked = Color::from_hsv(draft.hsv[0], draft.hsv[1], draft.hsv[2], 1.0)
-                .sanitized()
-                .with_alpha(1.0);
-            let mut payload = serde_json::Map::new();
-            if let InfinitePickerMode::PresetEditor {
-                editing_id: Some(ref edit_id),
-            } = draft.picker_mode
-            {
-                payload.insert("id".to_string(), json!(edit_id));
-            }
-            payload.insert("name".to_string(), json!(draft.name_draft.trim()));
-            payload.insert("color".to_string(), json!(picked));
-            payload.insert("apply".to_string(), json!(true));
-            if app
+                .execute("theme.deleteInfinitePreset", &json!({ "id": del_id }));
+        } else if let Some(apply_id) = apply_preset_id {
+            let _ = app
                 .session
-                .execute(
-                    "theme.saveInfinitePreset",
-                    &serde_json::Value::Object(payload),
-                )
-                .is_ok()
-            {
-                draft.picker_mode = InfinitePickerMode::Closed;
-                draft.name_draft.clear();
-                draft.direct_drag_pending_persist = false;
-                draft.sync_theme_color(picked);
-            }
-            ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
-        } else {
-            if let Some(del_id) = delete_preset_id {
-                let _ = app
-                    .session
-                    .execute("theme.deleteInfinitePreset", &json!({ "id": del_id }));
-            }
-            if let Some(base_theme) = base_theme_change {
-                let _ = app.session.execute(
-                    "theme.set",
-                    &json!({ "theme": base_theme, "infinite_enabled": true }),
-                );
-            }
-            if let Some((color, persist)) = next_color {
-                let _ = app.session.execute(
-                    "theme.set",
-                    &json!({ "infinite_color": color, "persist": persist }),
-                );
-            }
-            if let Some((tint, persist)) = next_tint {
-                let mut payload = json!({
-                    "infinite_tint_intensity": tint,
-                    "persist": persist,
-                });
-                if infinite.custom_color.is_none() && next_color.is_none() {
-                    payload["infinite_color"] = json!(active_seed);
-                }
-                let _ = app.session.execute("theme.set", &payload);
-            }
-            if let Some((icon_col, persist)) = next_icon_color {
-                let payload = match icon_col {
-                    Some(c) => json!({ "infinite_icon_color": c, "persist": persist }),
-                    None => json!({ "clear_infinite_icon_color": true, "persist": persist }),
-                };
-                let _ = app.session.execute("theme.set", &payload);
-            }
-            if let Some(auto_c) = next_auto_contrast {
-                let _ = app.session.execute(
-                    "theme.set",
-                    &json!({ "infinite_auto_contrast": auto_c }),
-                );
-            }
-            ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
+                .execute("theme.applyInfinitePreset", &json!({ "id": apply_id }));
         }
     }
 
@@ -3724,31 +2326,6 @@ mod auto_contrast_ui_tests {
         assert!(find_text_rect_in_shapes(&shapes_back, "Stylus detection").is_some());
     }
 
-    fn find_infinite_slider_tracks(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
-        fn visit(shape: &Shape, out: &mut Vec<Rect>) {
-            match shape {
-                Shape::Mesh(mesh) if mesh.vertices.len() >= 20 => {
-                    let rect = mesh.calc_bounds();
-                    if (rect.height() - 10.0).abs() <= 1.5 && rect.width() >= 100.0 {
-                        out.push(rect);
-                    }
-                }
-                Shape::Vec(items) => {
-                    for s in items {
-                        visit(s, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        for cs in shapes {
-            visit(&cs.shape, &mut out);
-        }
-        out.sort_by(|a, b| a.top().total_cmp(&b.top()));
-        out
-    }
-
     fn find_all_text_rects_in_shapes(
         shapes: &[egui::epaint::ClippedShape],
         needle: &str,
@@ -3774,44 +2351,8 @@ mod auto_contrast_ui_tests {
         out
     }
 
-    fn find_preset_square_rects_in_band(
-        shapes: &[egui::epaint::ClippedShape],
-        min_y: f32,
-        max_y: f32,
-    ) -> Vec<(Rect, egui::Color32)> {
-        fn visit(
-            shape: &Shape,
-            min_y: f32,
-            max_y: f32,
-            out: &mut Vec<(Rect, egui::Color32)>,
-        ) {
-            match shape {
-                Shape::Rect(r)
-                    if r.rect.top() >= min_y
-                        && r.rect.bottom() <= max_y
-                        && (r.rect.width() - r.rect.height()).abs() <= 0.5
-                        && (17.0..=25.0).contains(&r.rect.width())
-                        && r.fill != egui::Color32::TRANSPARENT =>
-                {
-                    out.push((r.rect, r.fill));
-                }
-                Shape::Vec(list) => {
-                    for s in list {
-                        visit(s, min_y, max_y, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        for cs in shapes {
-            visit(&cs.shape, min_y, max_y, &mut out);
-        }
-        out
-    }
-
     #[test]
-    fn infinite_theme_switch_and_sliders_tint_light_and_dark_ui_without_altering_document_colors() {
+    fn infinite_sidebar_stays_clean_and_centered_modal_creates_and_switches_presets() {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
         app.view.screen = AppScreen::Editor;
@@ -3856,7 +2397,7 @@ mod auto_contrast_ui_tests {
             .expect("3-way switch should render Dark label");
         let infinite_r = find_text_rect_in_shapes(&shapes_off, "Infinite")
             .expect("3-way switch should render Infinite label");
-        let auto_contrast_r =
+        let auto_adapt_r =
             find_text_rect_in_shapes(&shapes_off, "Auto-adapt canvas colors to theme")
                 .expect("Auto-adapt switch should render on Appearance tab");
 
@@ -3865,75 +2406,141 @@ mod auto_contrast_ui_tests {
                 && (dark_switch_r.center().y - infinite_r.center().y).abs() <= 2.5
                 && light_switch_r.right() < dark_switch_r.left()
                 && dark_switch_r.right() < infinite_r.left()
-                && infinite_r.bottom() < auto_contrast_r.top(),
-            "Light / Dark / Infinite must share a single 3-way switch above Auto-adapt"
+                && infinite_r.bottom() < auto_adapt_r.top()
         );
-        assert!(find_text_rect_in_shapes(&shapes_off, "Theme color").is_none());
-        assert!(find_text_rect_in_shapes(&shapes_off, "Surface tint").is_none());
-        assert!(find_infinite_slider_tracks(&shapes_off).is_empty());
+        assert!(find_text_rect_in_shapes(&shapes_off, "Theme Presets").is_none());
 
-        // Select Infinite (3rd mode) -> Theme color square presets, +, and Surface tint appear above Auto-adapt.
-        let shapes_on = click_at(&ctx, &mut app, infinite_r.center(), &mut time_s);
+        // Select Infinite -> sidebar shows the 3 starter presets + New Preset button (no inline sliders).
+        let shapes_inf = click_at(&ctx, &mut app, infinite_r.center(), &mut time_s);
         assert!(app.session.prefs.infinite_theme.enabled);
-        let color_r =
-            find_text_rect_in_shapes(&shapes_on, "Theme color").expect("Theme color label visible");
-        let tint_r = find_text_rect_in_shapes(&shapes_on, "Surface tint")
-            .expect("Surface tint label visible");
-        let auto_after_r =
-            find_text_rect_in_shapes(&shapes_on, "Auto-adapt canvas colors to theme")
-                .expect("Auto-adapt switch still visible");
-        assert!(color_r.top() > infinite_r.bottom() && tint_r.bottom() < auto_after_r.top());
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 3);
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Theme Presets").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Ocean Dusk").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Rose Paper").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Forest Study").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Surface tint").is_none());
+        let new_preset_r = find_text_rect_in_shapes(&shapes_inf, "New Preset")
+            .expect("New Preset button inside Infinite sidebar");
 
-        let tracks = find_infinite_slider_tracks(&shapes_on);
-        assert_eq!(tracks.len(), 1, "expected Surface tint slider track");
-        let tint_track = tracks[0];
-
-        // Pick an exact custom color via theme.set & verify Dark UI updates immediately.
-        let rose = Color::from_hex("#E11D48").unwrap();
-        app.session
-            .execute("theme.set", &json!({ "infinite_color": rose }))
-            .unwrap();
-        let shapes_tinted = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-        assert!(find_text_rect_in_shapes(&shapes_tinted, "#E11D48").is_some());
-
-        // Adjust Surface tint to ~40% by clicking the Surface tint slider track.
-        let tint_click = Pos2::new(
-            tint_track.left() + tint_track.width() * 0.40,
-            tint_track.center().y,
-        );
-        let shapes_tint_adj = click_at(&ctx, &mut app, tint_click, &mut time_s);
-        assert!(app.session.prefs.infinite_theme.tint_intensity < 60.0);
-
-        let dark_tokens = Tokens::for_prefs(&app.session.prefs);
-        assert_ne!(dark_tokens.accent, Tokens::dark().accent);
+        // Clicking New Preset opens the centered InfinitePresetEditor modal with UI Color, direct Icon Color, and Auto-contrast.
+        let shapes_modal = click_at(&ctx, &mut app, new_preset_r.center(), &mut time_s);
         assert_eq!(
-            ctx.style_of(egui::Theme::Dark)
-                .visuals
-                .selection
-                .stroke
-                .color,
-            dark_tokens.accent
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::InfinitePresetEditor)
+        );
+        assert!(find_text_rect_in_shapes(&shapes_modal, "New Theme Preset").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "UI Color").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Icon Color").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Canvas").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Surface tint").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Auto-contrast").is_some());
+
+        // Type preset name, toggle Base mode to Light, switch to Icon Color tab (direct picker, no Auto toggle),
+        // customize the Canvas backdrop color, turn Auto-contrast off, and click Save Preset.
+        let mut type_input = base_input();
+        type_input
+            .events
+            .push(egui::Event::Text("Ocean Daylight".to_string()));
+        let _ = run_editor_frame(&ctx, &mut app, type_input, &mut time_s);
+        let shapes_typed = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
+
+        let modal_lights = find_all_text_rects_in_shapes(&shapes_typed, "Light");
+        let modal_light = modal_lights
+            .iter()
+            .find(|r| r.center().x < 900.0)
+            .expect("Light base mode button inside centered modal");
+        let shapes_light_mode = click_at(&ctx, &mut app, modal_light.center(), &mut time_s);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
+
+        let icon_tab_r = find_text_rect_in_shapes(&shapes_light_mode, "Icon Color")
+            .expect("Icon Color tab in centered modal");
+        let shapes_icon_tab = click_at(&ctx, &mut app, icon_tab_r.center(), &mut time_s);
+        assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Hex").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Custom").is_none());
+
+        let canvas_tab_r = find_text_rect_in_shapes(&shapes_icon_tab, "Canvas")
+            .expect("Canvas tab in centered modal");
+        let shapes_canvas_tab = click_at(&ctx, &mut app, canvas_tab_r.center(), &mut time_s);
+        assert!(find_text_rect_in_shapes(&shapes_canvas_tab, "Hex").is_some());
+        assert!(
+            find_text_rect_in_shapes(&shapes_canvas_tab, "Matching UI theme automatically")
+                .is_some()
+        );
+        let find_swatch_rect = |shapes: &[egui::epaint::ClippedShape],
+                                target: egui::Color32|
+         -> Option<egui::Rect> {
+            fn visit(shape: &egui::Shape, target: egui::Color32) -> Option<egui::Rect> {
+                match shape {
+                    egui::Shape::Rect(r) if r.fill == target && r.rect.width() < 40.0 => {
+                        Some(r.rect)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, target)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, target))
+        };
+        let forest_backdrop = egui::Color32::from_rgb(0x14, 0x22, 0x1C);
+        let forest_swatch_r = find_swatch_rect(&shapes_canvas_tab, forest_backdrop)
+            .expect("Deep Forest canvas starter swatch");
+        let shapes_canvas_picked =
+            click_at(&ctx, &mut app, forest_swatch_r.center(), &mut time_s);
+        assert!(app.view.infinite_preset_editor.canvas_color_custom);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#14221C".to_string())
+        );
+        let match_ui_r = find_text_rect_in_shapes(&shapes_canvas_picked, "Match UI")
+            .expect("Match UI reset button on Canvas tab");
+        let shapes_canvas_reset = click_at(&ctx, &mut app, match_ui_r.center(), &mut time_s);
+        assert!(!app.view.infinite_preset_editor.canvas_color_custom);
+        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
+
+        // Pick Deep Forest backdrop again so it is saved with the preset.
+        let forest_swatch_r2 = find_swatch_rect(&shapes_canvas_reset, forest_backdrop)
+            .expect("Deep Forest canvas starter swatch after reset");
+        let shapes_canvas_final =
+            click_at(&ctx, &mut app, forest_swatch_r2.center(), &mut time_s);
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).canvas_bg,
+            forest_backdrop
         );
 
-        // Switch Base mode inside Infinite to Light -> Infinite custom color remains active and tints Light UI too.
-        let light_rects = find_all_text_rects_in_shapes(&shapes_tint_adj, "Light");
-        let base_light_btn = light_rects
-            .last()
-            .expect("Base mode Light button inside Infinite panel");
-        let shapes_light = click_at(&ctx, &mut app, base_light_btn.center(), &mut time_s);
-        assert_eq!(app.session.prefs.theme, UiTheme::Light);
-        assert!(app.session.prefs.infinite_theme.enabled);
-        let light_tokens = Tokens::for_prefs(&app.session.prefs);
-        assert_ne!(light_tokens.header_bg, Tokens::light().header_bg);
-        assert_ne!(light_tokens.accent, Tokens::light().accent);
+        let ac_r = find_text_rect_in_shapes(&shapes_canvas_final, "Auto-contrast")
+            .expect("Auto-contrast checkbox in centered modal");
+        let shapes_ac = click_at(&ctx, &mut app, ac_r.center(), &mut time_s);
+        assert!(!app.session.prefs.infinite_theme.auto_contrast);
 
-        // Document stroke and paper remain 100% untouched by Infinite theme!
+        let save_r = find_text_rect_in_shapes(&shapes_ac, "Save Preset")
+            .expect("Save Preset CTA in modal footer");
+        let shapes_saved = click_at(&ctx, &mut app, save_r.center(), &mut time_s);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 4);
+        let saved = app.session.prefs.infinite_theme_presets.last().unwrap();
+        assert_eq!(saved.name, "Ocean Daylight");
+        assert_eq!(saved.base_theme, UiTheme::Light);
+        assert!(!saved.auto_contrast);
+        assert!(saved.icon_color.is_some());
+        assert_eq!(
+            saved.canvas_color.map(papercraft_color::Color::to_hex),
+            Some("#14221C".to_string())
+        );
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).canvas_bg,
+            forest_backdrop
+        );
+        assert!(find_text_rect_in_shapes(&shapes_saved, "Ocean Daylight").is_some());
+
+        // Document ink and paper remain 100% untouched.
         let stroke_col = sample_opaque_stroke_color(&app, stroke_id);
         assert!(
             (stroke_col.r - green.r).abs() < 0.02
                 && (stroke_col.g - green.g).abs() < 0.02
-                && (stroke_col.b - green.b).abs() < 0.02,
-            "document ink must stay canonical green with Infinite theme active, got {stroke_col:?}"
+                && (stroke_col.b - green.b).abs() < 0.02
         );
         assert_eq!(
             app.session
@@ -3947,282 +2554,49 @@ mod auto_contrast_ui_tests {
             app.session.doc.paper_color.background_color()
         );
 
-        // Click Reset -> restores default appearance (custom_color None, tint_intensity 100%).
-        let reset_r = find_text_rect_in_shapes(&shapes_light, "Reset")
-            .expect("Reset button inside Infinite panel");
-        let shapes_reset = click_at(&ctx, &mut app, reset_r.center(), &mut time_s);
-        assert!(app.session.prefs.infinite_theme.custom_color.is_none());
-        assert!((app.session.prefs.infinite_theme.tint_intensity - 100.0).abs() < 0.5);
-        assert_eq!(
-            Tokens::for_prefs(&app.session.prefs).header_bg,
-            Tokens::light().header_bg
-        );
-
-        // Click Dark on the top 3-way switch -> exits Infinite cleanly and hides panel.
-        let top_dark_r =
-            find_text_rect_in_shapes(&shapes_reset, "Dark").expect("top 3-way Dark segment");
-        let shapes_closed = click_at(&ctx, &mut app, top_dark_r.center(), &mut time_s);
+        // Click starter preset "Ocean Dusk" in the sidebar to switch back to Dark + Auto-contrast ON.
+        let starter_row_r = find_text_rect_in_shapes(&shapes_saved, "Ocean Dusk")
+            .expect("Ocean Dusk starter preset row");
+        let shapes_switched = click_at(&ctx, &mut app, starter_row_r.center(), &mut time_s);
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
-        assert!(!app.session.prefs.infinite_theme.enabled);
-        assert!(find_text_rect_in_shapes(&shapes_closed, "Theme color").is_none());
-        assert!(find_text_rect_in_shapes(&shapes_closed, "Surface tint").is_none());
-    }
+        assert!(app.session.prefs.infinite_theme.auto_contrast);
+        assert!(app.session.prefs.infinite_theme.icon_color.is_some());
+        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
 
-    #[test]
-    fn infinite_theme_three_way_switch_and_plus_preset_creator_workflow() {
-        let ctx = egui::Context::default();
-        let mut app = PaperCraftApp::default();
-        app.view.screen = AppScreen::Editor;
-        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
-        app.view.inspector_open = true;
-        app.view.settings_tab = SettingsTab::Appearance;
+        // Open New Preset modal, change live preview to Light + custom canvas backdrop, then click Cancel -> cleanly rolls back.
+        let new_btn2 = find_text_rect_in_shapes(&shapes_switched, "New Preset").unwrap();
+        let shapes_modal2 = click_at(&ctx, &mut app, new_btn2.center(), &mut time_s);
+        let modal_lights2 = find_all_text_rects_in_shapes(&shapes_modal2, "Light");
+        let modal_light2 = modal_lights2
+            .iter()
+            .find(|r| r.center().x < 900.0)
+            .expect("Light base mode button inside centered modal");
+        let shapes_preview_light = click_at(&ctx, &mut app, modal_light2.center(), &mut time_s);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
 
-        let mut time_s = 1.0_f64;
-        let _ = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-        let shapes_init = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
+        let canvas_tab_r2 = find_text_rect_in_shapes(&shapes_preview_light, "Canvas")
+            .expect("Canvas tab inside second modal open");
+        let shapes_canvas_tab2 = click_at(&ctx, &mut app, canvas_tab_r2.center(), &mut time_s);
+        let forest_swatch_r3 = find_swatch_rect(&shapes_canvas_tab2, forest_backdrop)
+            .expect("Deep Forest canvas swatch on second modal open");
+        let shapes_preview_canvas =
+            click_at(&ctx, &mut app, forest_swatch_r3.center(), &mut time_s);
+        assert!(app.session.prefs.infinite_theme.canvas_color.is_some());
 
-        // Select Infinite in the 3-way switch.
-        let infinite_r =
-            find_text_rect_in_shapes(&shapes_init, "Infinite").expect("Infinite switch segment");
-        let shapes_inf = click_at(&ctx, &mut app, infinite_r.center(), &mut time_s);
-        assert!(app.session.prefs.infinite_theme.enabled);
+        let cancel_r = find_text_rect_in_shapes(&shapes_preview_canvas, "Cancel")
+            .expect("Cancel button in modal footer");
+        let shapes_canceled = click_at(&ctx, &mut app, cancel_r.center(), &mut time_s);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 4);
 
-        let color_hdr =
-            find_text_rect_in_shapes(&shapes_inf, "Theme color").expect("Theme color header");
-        let tint_hdr =
-            find_text_rect_in_shapes(&shapes_inf, "Surface tint").expect("Surface tint label");
-        let squares =
-            find_preset_square_rects_in_band(&shapes_inf, color_hdr.bottom(), tint_hdr.top());
-        assert_eq!(
-            squares.len(),
-            INFINITE_THEME_PRESETS.len() + 1,
-            "expected built-in preset squares plus the + creator square"
-        );
-        let (plus_rect, _) = *squares.last().expect("+ square");
-
-        // Click + -> opens Color Picker & Name input with Save and Cancel.
-        let shapes_creator = click_at(&ctx, &mut app, plus_rect.center(), &mut time_s);
-        assert!(find_text_rect_in_shapes(&shapes_creator, "New color preset").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_creator, "Name").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_creator, "Save").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_creator, "Cancel").is_some());
-
-        // Type a preset name, adjust color in the picker / SV square, and click Save.
-        let mut type_input = base_input();
-        type_input
-            .events
-            .push(egui::Event::Text("Ocean Mint".to_string()));
-        let _ = run_editor_frame(&ctx, &mut app, type_input, &mut time_s);
-        let shapes_typed = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-
-        let name_r = find_text_rect_in_shapes(&shapes_typed, "Name").expect("Name label");
-        let hex_r = find_text_rect_in_shapes(&shapes_typed, "Hex").expect("Hex label");
-        let sv_target = Pos2::new(name_r.right() + 70.0, (name_r.bottom() + hex_r.top()) * 0.5);
-        let shapes_picked = click_at(&ctx, &mut app, sv_target, &mut time_s);
-
-        // Saving creates a named square preset, applies it, and closes the creator.
-        let save_r = find_text_rect_in_shapes(&shapes_picked, "Save").expect("Save button");
-        let shapes_saved = click_at(&ctx, &mut app, save_r.center(), &mut time_s);
-        assert!(find_text_rect_in_shapes(&shapes_saved, "New color preset").is_none());
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 1);
-        let saved_preset = app.session.prefs.infinite_theme_presets[0].clone();
-        assert_eq!(saved_preset.name, "Ocean Mint");
-        assert_eq!(
-            app.session.prefs.infinite_theme.custom_color,
-            Some(saved_preset.color)
-        );
-        assert!(find_text_rect_in_shapes(&shapes_saved, "Ocean Mint").is_some());
-
-        let new_color_hdr = find_text_rect_in_shapes(&shapes_saved, "Theme color").unwrap();
-        let new_tint_hdr = find_text_rect_in_shapes(&shapes_saved, "Surface tint").unwrap();
-        let squares_after = find_preset_square_rects_in_band(
-            &shapes_saved,
-            new_color_hdr.bottom(),
-            new_tint_hdr.top(),
-        );
-        assert_eq!(
-            squares_after.len(),
-            INFINITE_THEME_PRESETS.len() + 2,
-            "expected built-in squares + new user preset square + + square"
-        );
+        // Auto-adapt and Sync theme toggles remain visible below.
         assert!(
-            squares_after
-                .iter()
-                .any(|(_, fill)| *fill == to_color32(saved_preset.color)),
-            "saved color square should render in the preset grid"
-        );
-
-        // Verify Auto-adapt and Sync theme switches remain visible and intact.
-        assert!(
-            find_text_rect_in_shapes(&shapes_saved, "Auto-adapt canvas colors to theme")
+            find_text_rect_in_shapes(&shapes_canceled, "Auto-adapt canvas colors to theme")
                 .is_some()
         );
-        assert!(find_text_rect_in_shapes(&shapes_saved, "Sync theme across devices").is_some());
-
-        // Clicking + again and clicking Cancel leaves saved presets unchanged and restores color.
-        let (plus_rect2, _) = *squares_after.last().unwrap();
-        let shapes_reopen = click_at(&ctx, &mut app, plus_rect2.center(), &mut time_s);
-        let cancel_r = find_text_rect_in_shapes(&shapes_reopen, "Cancel").expect("Cancel button");
-        let shapes_canceled = click_at(&ctx, &mut app, cancel_r.center(), &mut time_s);
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 1);
-        assert_eq!(
-            app.session.prefs.infinite_theme.custom_color,
-            Some(saved_preset.color)
-        );
-        assert!(find_text_rect_in_shapes(&shapes_canceled, "New color preset").is_none());
-    }
-
-    #[test]
-    fn infinite_direct_hex_chip_picks_color_and_offers_optional_preset_save() {
-        let ctx = egui::Context::default();
-        let mut app = PaperCraftApp::default();
-        app.view.screen = AppScreen::Editor;
-        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
-        app.view.inspector_open = true;
-        app.view.settings_tab = SettingsTab::Appearance;
-        app.session
-            .execute(
-                "theme.set",
-                &json!({
-                    "theme": "Light",
-                    "infinite_enabled": true,
-                    "infinite_color": "#2563EB",
-                }),
-            )
-            .unwrap();
-
-        let mut time_s = 1.0_f64;
-        let _ = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-        let shapes = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-
-        let hex_chip_r =
-            find_text_rect_in_shapes(&shapes, "#2563EB").expect("clickable Theme color #HEX chip");
-        let shapes_direct = click_at(&ctx, &mut app, hex_chip_r.center(), &mut time_s);
-        assert!(find_text_rect_in_shapes(&shapes_direct, "Custom color").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_direct, "Save preset").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_direct, "Done").is_some());
-
-        // Clicking inside the direct SV square updates custom_color immediately without requiring a preset name.
-        let custom_hdr = find_text_rect_in_shapes(&shapes_direct, "Custom color").unwrap();
-        let hex_lbl = find_text_rect_in_shapes(&shapes_direct, "Hex").unwrap();
-        let sv_pt = Pos2::new(custom_hdr.left() + 36.0, (custom_hdr.bottom() + hex_lbl.top()) * 0.5);
-        let shapes_picked = click_at(&ctx, &mut app, sv_pt, &mut time_s);
-        let picked_col = app
-            .session
-            .prefs
-            .infinite_theme
-            .custom_color
-            .expect("direct picker should persist custom theme color");
-        assert_ne!(picked_col, Color::from_hex("#2563EB").unwrap());
-
-        // Optional Save preset promotes the active custom pick into PresetEditor while preserving color.
-        let save_preset_r =
-            find_text_rect_in_shapes(&shapes_picked, "Save preset").expect("Save preset action");
-        let shapes_editor = click_at(&ctx, &mut app, save_preset_r.center(), &mut time_s);
-        assert!(find_text_rect_in_shapes(&shapes_editor, "New color preset").is_some());
-
-        let save_r = find_text_rect_in_shapes(&shapes_editor, "Save").expect("Save button");
-        let shapes_saved = click_at(&ctx, &mut app, save_r.center(), &mut time_s);
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 1);
-        assert!(find_text_rect_in_shapes(&shapes_saved, "New color preset").is_none());
-    }
-
-    #[test]
-    fn infinite_icon_color_controls_and_auto_contrast_checkbox_work_together() {
-        let ctx = egui::Context::default();
-        let mut app = PaperCraftApp::default();
-        app.view.screen = AppScreen::Editor;
-        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
-        app.view.inspector_open = true;
-        app.view.settings_tab = SettingsTab::Appearance;
-        app.session
-            .execute(
-                "theme.set",
-                &json!({
-                    "theme": "Dark",
-                    "infinite_enabled": true,
-                    "infinite_color": "#2563EB",
-                    "infinite_tint_intensity": 100.0,
-                }),
-            )
-            .unwrap();
-
-        let tall_input = || RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1100.0))),
-            ..Default::default()
-        };
-        let click_tall = |ctx: &egui::Context, app: &mut PaperCraftApp, pos: Pos2, time_s: &mut f64| {
-            let mut down = tall_input();
-            down.events.push(egui::Event::PointerMoved(pos));
-            down.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let _ = run_editor_frame(ctx, app, down, time_s);
-            let mut up = tall_input();
-            up.events.push(egui::Event::PointerMoved(pos));
-            up.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let _ = run_editor_frame(ctx, app, up, time_s);
-            run_editor_frame(ctx, app, tall_input(), time_s)
-        };
-
-        let mut time_s = 1.0_f64;
-        let _ = run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
-        let shapes = run_editor_frame(&ctx, &mut app, tall_input(), &mut time_s);
-
-        assert!(app.session.prefs.infinite_theme.auto_contrast);
-        assert!(app.session.prefs.infinite_theme.icon_color.is_none());
-
-        // Toggle Auto-contrast off via the checkbox row.
-        let ac_r =
-            find_text_rect_in_shapes(&shapes, "Auto-contrast").expect("Auto-contrast checkbox");
-        let shapes_ac_off = click_tall(&ctx, &mut app, ac_r.center(), &mut time_s);
-        assert!(!app.session.prefs.infinite_theme.auto_contrast);
-
-        let tint_hdr = find_text_rect_in_shapes(&shapes_ac_off, "Surface tint").unwrap();
-        let ac_r2 = find_text_rect_in_shapes(&shapes_ac_off, "Auto-contrast").unwrap();
-        let icon_squares =
-            find_preset_square_rects_in_band(&shapes_ac_off, tint_hdr.bottom(), ac_r2.top());
-        assert_eq!(
-            icon_squares.len(),
-            2,
-            "expected White and Dark icon quick squares"
-        );
-
-        // Open manual Icon color picker via Custom chip.
-        let custom_r =
-            find_text_rect_in_shapes(&shapes_ac_off, "Custom").expect("Custom icon color chip");
-        let shapes_icon_picker = click_tall(&ctx, &mut app, custom_r.center(), &mut time_s);
-        assert!(find_text_rect_in_shapes(&shapes_icon_picker, "Custom icon color").is_some());
-
-        // Click White quick square (#FFFFFF) and confirm verbatim header/icon foregrounds apply.
-        let white_rect = icon_squares
-            .iter()
-            .find(|(_, fill)| *fill == egui::Color32::WHITE)
-            .map(|(r, _)| *r)
-            .expect("White icon square");
-        let shapes_white = click_tall(&ctx, &mut app, white_rect.center(), &mut time_s);
-        assert_eq!(app.session.prefs.infinite_theme.icon_color, Some(Color::WHITE));
-        let white_tokens = Tokens::for_prefs(&app.session.prefs);
-        assert_eq!(white_tokens.header_fg, egui::Color32::WHITE);
-        assert_eq!(white_tokens.icon_fg, egui::Color32::WHITE);
-
-        // Click Auto to restore automatic icon color, then Reset to restore Auto-contrast ON too.
-        let auto_r = find_text_rect_in_shapes(&shapes_white, "Auto").expect("Auto icon color chip");
-        let shapes_auto_icon = click_tall(&ctx, &mut app, auto_r.center(), &mut time_s);
-        assert!(app.session.prefs.infinite_theme.icon_color.is_none());
-
-        let reset_r = find_text_rect_in_shapes(&shapes_auto_icon, "Reset").expect("Reset button");
-        let _ = click_tall(&ctx, &mut app, reset_r.center(), &mut time_s);
-        assert!(app.session.prefs.infinite_theme.auto_contrast);
-        assert!(app.session.prefs.infinite_theme.icon_color.is_none());
+        assert!(find_text_rect_in_shapes(&shapes_canceled, "Sync theme across devices").is_some());
     }
 }
 
@@ -4230,6 +2604,7 @@ mod auto_contrast_ui_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use papercraft_color::Color;
 
     fn collect_text_shapes(shapes: &[egui::epaint::ClippedShape]) -> String {
         let mut out = String::new();

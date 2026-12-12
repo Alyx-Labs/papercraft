@@ -7370,10 +7370,14 @@ mod tests {
             .unwrap()
             .prefs_push
             .expect("infinite preset push when sync_theme is enabled");
-        assert_eq!(dev_c_preset_push.prefs.infinite_theme_presets.len(), 1);
+        assert_eq!(dev_c_preset_push.prefs.infinite_theme_presets.len(), 4);
         assert_eq!(
-            dev_c_preset_push.prefs.infinite_theme_presets[0].name,
-            "Berry Ink"
+            dev_c_preset_push
+                .prefs
+                .infinite_theme_presets
+                .last()
+                .map(|p| p.name.as_str()),
+            Some("Berry Ink")
         );
         dev_c
             .apply_sync_outcome(make_ack_prefs_outcome(

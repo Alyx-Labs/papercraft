@@ -29,6 +29,8 @@ use crate::theme::Tokens;
 
 const HEADER_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
 const UTILITY_BAR_ROW_HEIGHT: f32 = 28.0;
+const UNIFIED_HEADER_MIN_W: f32 = 820.0;
+const UNIFIED_RIGHT_CONTROLS_W: f32 = 504.0;
 const BRAND_BADGE_SIZE: f32 = HEADER_ROW_HEIGHT;
 const VERTICAL_HOME_HEADER_WIDTH: f32 = 52.0;
 const MIN_CARD_WIDTH: f32 = 232.0;
@@ -178,6 +180,8 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
                 ui.multiply_opacity(scope_opacity);
+                let unified_header =
+                    show_sidebar && !searching && layout.content_w >= UNIFIED_HEADER_MIN_W;
                 let draw_top_chrome = |app: &mut PaperCraftApp, ui: &mut egui::Ui| {
                     ui.allocate_ui_with_layout(
                         Vec2::new(layout.content_w, 0.0),
@@ -191,11 +195,12 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                 app,
                                 ui,
                                 &header_info,
+                                unified_header,
                                 !compact_vertical,
                                 &t,
                             );
-                            ui.add_space(if compact_vertical { 6.0 } else { 10.0 });
-                            if !show_trash || !show_sidebar || searching {
+                            if !unified_header && (!show_trash || !show_sidebar || searching) {
+                                ui.add_space(if compact_vertical { 6.0 } else { 8.0 });
                                 draw_library_utility_bar(
                                     app,
                                     ui,
@@ -203,11 +208,6 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                     show_trash,
                                     searching,
                                     &t,
-                                );
-                            } else {
-                                let _ = ui.allocate_exact_size(
-                                    Vec2::new(layout.content_w, UTILITY_BAR_ROW_HEIGHT),
-                                    Sense::hover(),
                                 );
                             }
                         },
@@ -1281,66 +1281,132 @@ fn draw_import_pdf_header_button(
     }
 }
 
+fn draw_header_controls_divider(ui: &mut egui::Ui, t: &Tokens) {
+    let (slot, _) = ui.allocate_exact_size(Vec2::new(5.0, UTILITY_BAR_ROW_HEIGHT), Sense::hover());
+    if ui.is_rect_visible(slot) {
+        let x = slot.center().x.round();
+        let half_h = 8.0;
+        ui.painter().vline(
+            x,
+            (slot.center().y - half_h)..=(slot.center().y + half_h),
+            Stroke::new(1.0, t.border),
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SectionTitleLayout {
+    max_group_w: f32,
+    allow_badge_wrap: bool,
+}
+
 fn draw_section_header_title(
     ui: &mut egui::Ui,
     scope: &LibraryScope,
     badge_text: &str,
     folder_color: Option<papercraft_color::Color>,
+    title_layout: SectionTitleLayout,
     t: &Tokens,
 ) {
     let vis = folder_visual_colors(folder_color, t);
-    let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+    let row_h = UTILITY_BAR_ROW_HEIGHT;
+    let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(row_h), Sense::hover());
     ui.painter()
         .rect_filled(icon_box, CornerRadius::same(8), vis.soft_fill);
     paint_icon(ui.painter(), icon_box.shrink(6.0), scope.icon(), vis.icon);
 
-    if ui.available_width() < 340.0 {
-        let title_max_w = (ui.available_width() - 96.0).max(48.0);
-        ui.scope(|ui| {
-            ui.set_max_width(title_max_w);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(scope.title())
-                        .size(20.0)
-                        .strong()
-                        .color(t.text),
-                )
-                .truncate(),
-            );
-        });
+    let badge_galley = egui::WidgetText::from(
+        RichText::new(badge_text)
+            .size(11.0)
+            .strong()
+            .color(vis.selected_text),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let badge_w = (badge_galley.size().x + 18.0).ceil();
+
+    let spacing_x = ui.spacing().item_spacing.x;
+    let safe_group_w = if title_layout.max_group_w.is_finite() {
+        title_layout.max_group_w
     } else {
-        ui.label(
+        0.0
+    };
+    let single_line_title_w = (safe_group_w - row_h - badge_w - spacing_x * 2.0).max(56.0);
+    let title_max_w = if title_layout.allow_badge_wrap {
+        let natural_w = egui::WidgetText::from(
             RichText::new(scope.title())
                 .size(20.0)
                 .strong()
                 .color(t.text),
+        )
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x
+        .ceil();
+        if row_h + spacing_x + natural_w + spacing_x + badge_w <= safe_group_w {
+            single_line_title_w
+        } else {
+            (safe_group_w - row_h - spacing_x).max(56.0)
+        }
+    } else {
+        single_line_title_w
+    };
+    let title_galley = egui::WidgetText::from(
+        RichText::new(scope.title())
+            .size(20.0)
+            .strong()
+            .color(t.text),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        title_max_w,
+        egui::TextStyle::Body,
+    );
+    let title_w = title_galley.size().x.min(title_max_w).ceil();
+    let (title_rect, _) = ui.allocate_exact_size(Vec2::new(title_w, row_h), Sense::hover());
+    if ui.is_rect_visible(title_rect) {
+        let title_pos = pos2(
+            title_rect.min.x,
+            (title_rect.center().y - title_galley.size().y * 0.5).round(),
         );
+        ui.painter().galley(title_pos, title_galley, t.text);
     }
 
-    egui::Frame::NONE
-        .fill(vis.soft_fill)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(9, 3))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(badge_text)
-                    .size(11.0)
-                    .strong()
-                    .color(vis.selected_text),
-            );
-        });
+    let (badge_slot, _) = ui.allocate_exact_size(Vec2::new(badge_w, row_h), Sense::hover());
+    if ui.is_rect_visible(badge_slot) {
+        let pill_rect = Rect::from_center_size(badge_slot.center(), Vec2::new(badge_w, 22.0));
+        ui.painter()
+            .rect_filled(pill_rect, CornerRadius::same(11), vis.soft_fill);
+        let text_pos = pos2(
+            (pill_rect.center().x - badge_galley.size().x * 0.5).round(),
+            (pill_rect.center().y - badge_galley.size().y * 0.5).round(),
+        );
+        ui.painter()
+            .galley(text_pos, badge_galley, vis.selected_text);
+    }
 }
 
 fn draw_library_section_header(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     info: &SectionHeaderInfo<'_>,
-    show_description: bool,
+    unified_controls: bool,
+    show_notice: bool,
     t: &Tokens,
 ) {
     let mut clicks = SectionHeaderClicks::default();
     draw_scope_breadcrumb(ui, info.scope, t, &mut clicks.actions);
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     let scope_color = match info.scope {
         LibraryScope::Folder(path) => app.session.prefs.folder_color(path),
         LibraryScope::Tag(tag) => app.session.prefs.tag_color(tag),
@@ -1350,13 +1416,58 @@ fn draw_library_section_header(
     let badge_text = scope_badge_text(app, info);
     let show_import_pdf = !matches!(info.scope, LibraryScope::Trash);
     let can_create = app.session.notebooks.len() < papercraft_engine::MAX_NOTEBOOKS;
-    let wide_row = ui.available_width() >= 480.0;
+    let avail_w = ui.available_width();
+    let wide_row = avail_w >= 480.0;
 
-    if wide_row || !show_import_pdf {
+    if unified_controls {
+        let max_group_w = if show_import_pdf {
+            (avail_w - UNIFIED_RIGHT_CONTROLS_W - 16.0).max(160.0)
+        } else {
+            avail_w
+        };
         ui.horizontal(|ui| {
-            ui.set_min_height(28.0);
-            ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
-            draw_section_header_title(ui, info.scope, &badge_text, scope_color, t);
+            ui.set_height(UTILITY_BAR_ROW_HEIGHT);
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+            draw_section_header_title(
+                ui,
+                info.scope,
+                &badge_text,
+                scope_color,
+                SectionTitleLayout {
+                    max_group_w,
+                    allow_badge_wrap: false,
+                },
+                t,
+            );
+            if show_import_pdf {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    draw_import_pdf_header_button(ui, can_create, t, &mut clicks);
+                    draw_header_controls_divider(ui, t);
+                    draw_library_view_controls_rtl(app, ui, false, t);
+                });
+            }
+        });
+    } else if wide_row || !show_import_pdf {
+        let max_group_w = if show_import_pdf {
+            (avail_w - 132.0).max(160.0)
+        } else {
+            avail_w
+        };
+        ui.horizontal(|ui| {
+            ui.set_height(UTILITY_BAR_ROW_HEIGHT);
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+            draw_section_header_title(
+                ui,
+                info.scope,
+                &badge_text,
+                scope_color,
+                SectionTitleLayout {
+                    max_group_w,
+                    allow_badge_wrap: false,
+                },
+                t,
+            );
             if show_import_pdf {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_import_pdf_header_button(ui, can_create, t, &mut clicks);
@@ -1364,24 +1475,29 @@ fn draw_library_section_header(
             }
         });
     } else {
-        crate::theme::studio_wrapped_row(ui, Vec2::new(10.0, 4.0), 0.0, |ui| {
-            draw_section_header_title(ui, info.scope, &badge_text, scope_color, t);
+        crate::theme::studio_wrapped_row(ui, Vec2::new(8.0, 4.0), UTILITY_BAR_ROW_HEIGHT, |ui| {
+            draw_section_header_title(
+                ui,
+                info.scope,
+                &badge_text,
+                scope_color,
+                SectionTitleLayout {
+                    max_group_w: avail_w,
+                    allow_badge_wrap: true,
+                },
+                t,
+            );
         });
         ui.add_space(6.0);
-        crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), 28.0, |ui| {
+        crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), UTILITY_BAR_ROW_HEIGHT, |ui| {
             draw_import_pdf_header_button(ui, can_create, t, &mut clicks);
         });
     }
 
-    if show_description {
-        ui.add_space(4.0);
+    if show_notice && let Some(description) = info.scope.description() {
+        ui.add_space(6.0);
         ui.add(
-            egui::Label::new(
-                RichText::new(info.scope.description())
-                    .size(12.0)
-                    .color(t.text_muted),
-            )
-            .wrap(),
+            egui::Label::new(RichText::new(description).size(12.0).color(t.text_muted)).wrap(),
         );
     }
 
@@ -1440,7 +1556,12 @@ fn draw_library_utility_bar(
     } else {
         386.0
     };
-    if !has_left || avail_w >= est_left_w + est_right_w + 16.0 {
+    let single_row_fits = if has_left {
+        avail_w >= est_left_w + est_right_w + 16.0
+    } else {
+        avail_w >= est_right_w
+    };
+    if single_row_fits {
         ui.horizontal(|ui| {
             ui.set_height(UTILITY_BAR_ROW_HEIGHT);
             if has_left {
@@ -1453,14 +1574,28 @@ fn draw_library_utility_bar(
             }
         });
     } else {
-        crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), 0.0, |ui| {
-            draw_left(app, ui);
-        });
+        if has_left {
+            crate::theme::studio_wrapped_row(
+                ui,
+                Vec2::new(6.0, 4.0),
+                UTILITY_BAR_ROW_HEIGHT,
+                |ui| {
+                    draw_left(app, ui);
+                },
+            );
+        }
         if !show_trash {
-            ui.add_space(6.0);
-            crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), 0.0, |ui| {
-                draw_library_view_controls_ltr(app, ui, compact_controls, t);
-            });
+            if has_left {
+                ui.add_space(6.0);
+            }
+            crate::theme::studio_wrapped_row(
+                ui,
+                Vec2::new(6.0, 4.0),
+                UTILITY_BAR_ROW_HEIGHT,
+                |ui| {
+                    draw_library_view_controls_ltr(app, ui, compact_controls, t);
+                },
+            );
         }
     }
 }
@@ -7383,6 +7518,162 @@ mod tests {
         assert!(
             !row_texts.iter().any(|s| s.contains("Science / Physics")),
             "list row must not display the folder badge pill, got {row_texts:?}"
+        );
+    }
+
+    #[test]
+    fn folder_header_aligns_title_and_controls_on_one_row_without_subtitle() {
+        fn collect_all_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({ "title": "Algebra", "folder_path": "Math" }),
+            )
+            .unwrap();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Math/Geometry" }))
+            .unwrap();
+        crate::library_folders::set_scope(&mut app, LibraryScope::Folder("Math".to_string()));
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 900.0);
+        let mut metrics = HomeMetrics {
+            header_rect: Rect::NOTHING,
+            sidebar_rect: None,
+            drawer_rect: None,
+            content_rect: Rect::NOTHING,
+            folder_tile_rects: Vec::new(),
+            card_rects: Vec::new(),
+            create_card_rect: None,
+            first_card_actions_rect: Rect::NOTHING,
+        };
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    metrics = show_inner(&mut app, ui);
+                },
+            );
+            texts = collect_all_texts(&out.shapes)
+                .into_iter()
+                .filter(|(_, r)| metrics.content_rect.contains(r.center()))
+                .collect();
+            out.drop_without_applying_deltas();
+        }
+
+        assert!(
+            !texts
+                .iter()
+                .any(|(s, _)| s.contains("Open a subfolder") || s.contains("Drag notebooks")),
+            "folder header must not render the cluttered instructional description, got {texts:?}"
+        );
+
+        let import_r = texts
+            .iter()
+            .find(|(s, _)| s == "Import PDF")
+            .expect("expected Import PDF button in folder header")
+            .1;
+        let title_r = texts
+            .iter()
+            .filter(|(s, _)| s == "Math")
+            .min_by(|(_, a), (_, b)| {
+                (a.center().y - import_r.center().y)
+                    .abs()
+                    .total_cmp(&(b.center().y - import_r.center().y).abs())
+            })
+            .expect("expected Math folder title")
+            .1;
+        let badge_r = texts
+            .iter()
+            .find(|(s, _)| s.contains("1 notebook") && s.contains("1 folder"))
+            .expect("expected folder count badge")
+            .1;
+        let sort_r = texts
+            .iter()
+            .find(|(s, _)| s == "Modified Date")
+            .expect("expected Modified Date selector")
+            .1;
+        let newest_r = texts
+            .iter()
+            .find(|(s, _)| s == "Newest")
+            .expect("expected Newest sort switch")
+            .1;
+        let grid_r = texts
+            .iter()
+            .find(|(s, _)| s == "Grid")
+            .expect("expected Grid view switch")
+            .1;
+
+        for (name, rect) in [
+            ("title", title_r),
+            ("badge", badge_r),
+            ("Modified Date", sort_r),
+            ("Newest", newest_r),
+            ("Grid", grid_r),
+            ("Import PDF", import_r),
+        ] {
+            assert!(
+                (rect.center().y - import_r.center().y).abs() <= 3.0,
+                "expected {name} ({rect:?}) to share the same centerline as Import PDF ({import_r:?})"
+            );
+        }
+        assert!(title_r.right() < badge_r.left());
+        assert!(badge_r.right() < sort_r.left());
+        assert!(sort_r.right() < newest_r.left());
+        assert!(newest_r.right() < grid_r.left());
+        assert!(grid_r.right() < import_r.left());
+
+        // Trash keeps its 30-day retention notice while non-Trash scopes omit descriptions.
+        crate::library_folders::set_scope(&mut app, LibraryScope::Trash);
+        let mut trash_texts = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    metrics = show_inner(&mut app, ui);
+                },
+            );
+            trash_texts = collect_all_texts(&out.shapes)
+                .into_iter()
+                .filter(|(_, r)| metrics.content_rect.contains(r.center()))
+                .collect();
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            trash_texts
+                .iter()
+                .any(|(s, _)| s.contains("30 days")),
+            "expected Trash scope to keep its 30-day expiry notice, got {trash_texts:?}"
         );
     }
 }

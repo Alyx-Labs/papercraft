@@ -22,6 +22,7 @@ pub mod folder_modals;
 pub(crate) mod gpu_ink;
 pub mod home;
 pub mod icons;
+pub mod infinite_preset_modal;
 pub mod infinite_theme_modal;
 pub mod inspector;
 pub mod library_folders;
@@ -348,7 +349,11 @@ pub enum SelectionDragMode {
     },
     Rotate {
         pivot: [f32; 2],
-        last_angle: f32,
+        start_angle: f32,
+        start_base_degrees: f64,
+        applied_delta_degrees: f64,
+        last_pointer: [f32; 2],
+        last_snapped: bool,
         record_history: bool,
     },
 }
@@ -742,6 +747,7 @@ pub struct ViewState {
     pub safe_insets: SafeAreaInsets,
     pub last_viewport_width: f32,
     pub touch_ergonomics_active: bool,
+    pub infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft,
 }
 
 impl Default for ViewState {
@@ -975,6 +981,7 @@ impl Default for ViewState {
             safe_insets: SafeAreaInsets::ZERO,
             last_viewport_width: 0.0,
             touch_ergonomics_active: false,
+            infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft::default(),
         }
     }
 }
@@ -11396,6 +11403,7 @@ mod tests {
             (modal::ActiveModal::KeyboardShortcuts, 0),
             (modal::ActiveModal::WelcomeBanner, 0),
             (modal::ActiveModal::InfiniteTheme, 0),
+            (modal::ActiveModal::InfinitePresetEditor, 0),
             (modal::ActiveModal::SaveSticker, 0),
         ];
         for (size, insets, label) in [

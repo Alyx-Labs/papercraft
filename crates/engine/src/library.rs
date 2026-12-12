@@ -1343,6 +1343,14 @@ mod tests {
                 )
                 .is_err()
         );
+        assert!(
+            reopened
+                .execute(
+                    "theme.set",
+                    &json!({ "infinite_canvas_color_hex": "bad-hex" })
+                )
+                .is_err()
+        );
 
         reopened
             .execute(
@@ -1351,7 +1359,8 @@ mod tests {
                     "infinite_color_hex": "#E11D48",
                     "infinite_tint_intensity": 64.0,
                     "infinite_auto_contrast": false,
-                    "infinite_icon_color_hex": "#FACC15"
+                    "infinite_icon_color_hex": "#FACC15",
+                    "infinite_canvas_color_hex": "#14221C"
                 }),
             )
             .unwrap();
@@ -1373,6 +1382,14 @@ mod tests {
                 .map(papercraft_color::Color::to_hex),
             Some("#FACC15".to_string())
         );
+        assert_eq!(
+            reopened
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#14221C".to_string())
+        );
 
         let reopened_again = Session::open_library(dir.clone());
         assert!(!reopened_again.prefs.infinite_theme.auto_contrast);
@@ -1384,12 +1401,38 @@ mod tests {
                 .map(papercraft_color::Color::to_hex),
             Some("#FACC15".to_string())
         );
+        assert_eq!(
+            reopened_again
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#14221C".to_string())
+        );
         let mut reopened = reopened_again;
         reopened
             .execute("theme.set", &json!({ "clear_infinite_icon_color": true }))
             .unwrap();
         assert!(reopened.prefs.infinite_theme.icon_color.is_none());
         assert!(!reopened.prefs.infinite_theme.auto_contrast);
+        assert_eq!(
+            reopened
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#14221C".to_string())
+        );
+
+        reopened
+            .execute("theme.set", &json!({ "clear_infinite_canvas_color": true }))
+            .unwrap();
+        assert!(reopened.prefs.infinite_theme.canvas_color.is_none());
+
+        reopened
+            .execute("theme.set", &json!({ "infinite_canvas_color_hex": "#1E293B" }))
+            .unwrap();
+        assert!(reopened.prefs.infinite_theme.canvas_color.is_some());
 
         reopened
             .execute("theme.set", &json!({ "reset_infinite": true }))
@@ -1399,6 +1442,7 @@ mod tests {
         assert!((reopened.prefs.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
         assert!(reopened.prefs.infinite_theme.auto_contrast);
         assert!(reopened.prefs.infinite_theme.icon_color.is_none());
+        assert!(reopened.prefs.infinite_theme.canvas_color.is_none());
     }
 
     #[test]
@@ -1408,6 +1452,19 @@ mod tests {
 
         let (preset_a_id, preset_b_id) = {
             let mut session = Session::open_library(dir.clone());
+            assert_eq!(session.prefs.infinite_theme_presets.len(), 3);
+            let starter_ids: Vec<String> = session
+                .prefs
+                .infinite_theme_presets
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            for starter_id in starter_ids {
+                session
+                    .execute("theme.deleteInfinitePreset", &json!({ "id": starter_id }))
+                    .unwrap();
+            }
+            assert!(session.prefs.infinite_theme_presets.is_empty());
             let before_doc_ts = session.doc.updated_at_ms;
 
             let res_a = session
@@ -1415,12 +1472,18 @@ mod tests {
                     "theme.saveInfinitePreset",
                     &json!({
                         "name": "  Ocean Dusk  ",
-                        "color_hex": "#2563EB"
+                        "base_theme": "Light",
+                        "color_hex": "#2563EB",
+                        "tint_intensity": 80.0,
+                        "auto_contrast": false,
+                        "icon_color_hex": "#FFFFFF",
+                        "canvas_color_hex": "#1E293B"
                     }),
                 )
                 .unwrap();
             let id_a = res_a["preset"]["id"].as_str().unwrap().to_string();
             assert_eq!(res_a["preset"]["name"], "Ocean Dusk");
+            assert_eq!(session.prefs.theme, UiTheme::Light);
             assert!(session.prefs.infinite_theme.enabled);
             assert_eq!(
                 session
@@ -1430,21 +1493,45 @@ mod tests {
                     .map(papercraft_color::Color::to_hex),
                 Some("#2563EB".to_string())
             );
+            assert!((session.prefs.infinite_theme.tint_intensity - 80.0).abs() < 0.5);
+            assert!(!session.prefs.infinite_theme.auto_contrast);
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .icon_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#FFFFFF".to_string())
+            );
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .canvas_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#1E293B".to_string())
+            );
             assert_eq!(session.doc.updated_at_ms, before_doc_ts);
 
-            // Blank name falls back cleanly and apply:false preserves active custom_color.
+            // Blank name falls back cleanly and apply:false preserves active theme/custom_color.
             let res_b = session
                 .execute(
                     "theme.saveInfinitePreset",
                     &json!({
                         "name": "   ",
+                        "base_theme": "Dark",
                         "color_hex": "#16A34A",
+                        "tint_intensity": 65.0,
+                        "auto_contrast": true,
+                        "clear_icon_color": true,
+                        "clear_canvas_color": true,
                         "apply": false
                     }),
                 )
                 .unwrap();
             let id_b = res_b["preset"]["id"].as_str().unwrap().to_string();
             assert_eq!(res_b["preset"]["name"], "Color 2");
+            assert_eq!(session.prefs.theme, UiTheme::Light);
             assert_eq!(
                 session
                     .prefs
@@ -1466,6 +1553,7 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(updated["preset"]["name"], "Forest Mint");
+            assert_eq!(session.prefs.theme, UiTheme::Dark);
             assert_eq!(
                 session
                     .prefs
@@ -1473,6 +1561,42 @@ mod tests {
                     .custom_color
                     .map(papercraft_color::Color::to_hex),
                 Some("#059669".to_string())
+            );
+            assert!((session.prefs.infinite_theme.tint_intensity - 65.0).abs() < 0.5);
+            assert!(session.prefs.infinite_theme.auto_contrast);
+            assert!(session.prefs.infinite_theme.icon_color.is_none());
+            assert!(session.prefs.infinite_theme.canvas_color.is_none());
+
+            // Switching back to preset A via theme.applyInfinitePreset restores every field atomically.
+            session
+                .execute("theme.applyInfinitePreset", &json!({ "id": id_a }))
+                .unwrap();
+            assert_eq!(session.prefs.theme, UiTheme::Light);
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .custom_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#2563EB".to_string())
+            );
+            assert!((session.prefs.infinite_theme.tint_intensity - 80.0).abs() < 0.5);
+            assert!(!session.prefs.infinite_theme.auto_contrast);
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .icon_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#FFFFFF".to_string())
+            );
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .canvas_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#1E293B".to_string())
             );
 
             // Validation errors.
@@ -1491,6 +1615,19 @@ mod tests {
             );
             assert!(
                 session
+                    .execute(
+                        "theme.saveInfinitePreset",
+                        &json!({ "color_hex": "#2563EB", "canvas_color_hex": "bad-hex" })
+                    )
+                    .is_err()
+            );
+            assert!(
+                session
+                    .execute("theme.applyInfinitePreset", &json!({ "id": "missing" }))
+                    .is_err()
+            );
+            assert!(
+                session
                     .execute("theme.deleteInfinitePreset", &json!({ "id": "missing" }))
                     .is_err()
             );
@@ -1502,8 +1639,29 @@ mod tests {
         assert_eq!(reopened.prefs.infinite_theme_presets.len(), 2);
         assert_eq!(reopened.prefs.infinite_theme_presets[0].id, preset_a_id);
         assert_eq!(reopened.prefs.infinite_theme_presets[0].name, "Ocean Dusk");
+        assert_eq!(
+            reopened.prefs.infinite_theme_presets[0].base_theme,
+            UiTheme::Light
+        );
+        assert_eq!(
+            reopened.prefs.infinite_theme_presets[0]
+                .icon_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FFFFFF".to_string())
+        );
+        assert_eq!(
+            reopened.prefs.infinite_theme_presets[0]
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#1E293B".to_string())
+        );
         assert_eq!(reopened.prefs.infinite_theme_presets[1].id, preset_b_id);
         assert_eq!(reopened.prefs.infinite_theme_presets[1].name, "Forest Mint");
+        assert_eq!(
+            reopened.prefs.infinite_theme_presets[1].base_theme,
+            UiTheme::Dark
+        );
+        assert!(reopened.prefs.infinite_theme_presets[1].canvas_color.is_none());
 
         reopened
             .execute("theme.deleteInfinitePreset", &json!({ "id": preset_a_id }))

@@ -38,6 +38,7 @@ pub enum ActiveModal {
     WelcomeBanner,
     FirstNotebookDataNotice,
     InfiniteTheme,
+    InfinitePresetEditor,
     SaveSticker,
 }
 
@@ -100,6 +101,7 @@ impl ActiveModal {
             Self::WelcomeBanner => 18,
             Self::FirstNotebookDataNotice => 19,
             Self::InfiniteTheme => 22,
+            Self::InfinitePresetEditor => 25,
             Self::SaveSticker => 23,
         }
     }
@@ -260,6 +262,13 @@ impl ActiveModal {
                 width: 700.0,
                 min_body_height: 0.0,
             },
+            Self::InfinitePresetEditor => DialogSpec {
+                icon: Icon::Palette,
+                title: "New Theme Preset",
+                subtitle: "Customize studio UI colors, icons, and canvas backdrop.",
+                width: 560.0,
+                min_body_height: 0.0,
+            },
             Self::SaveSticker => DialogSpec {
                 icon: Icon::Sticker,
                 title: "Add 1 element to...",
@@ -392,6 +401,9 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::WelcomeBanner
         | ActiveModal::FirstNotebookDataNotice
         | ActiveModal::InfiniteTheme => {}
+        ActiveModal::InfinitePresetEditor => {
+            crate::infinite_preset_modal::ensure_initialized_from_session(app);
+        }
         ActiveModal::FirstAccessNickname => {
             app.view.account.select_local_new_name.clear();
             app.view.account.select_local_error = None;
@@ -540,6 +552,7 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.save_sticker_error = None;
     app.view.save_sticker_step = crate::SaveStickerStep::ChooseCollection;
     app.view.sticker_collection_name_draft.clear();
+    crate::infinite_preset_modal::restore_snapshot_if_pending(app);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -817,6 +830,14 @@ fn show_inner_with_motion(
             motion.backdrop_eased,
             motion.interactive,
         ),
+        ActiveModal::InfinitePresetEditor => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::infinite_preset_modal::render_body,
+            crate::infinite_preset_modal::render_footer,
+        ),
         ActiveModal::SaveSticker => show_dialog(
             app,
             ui,
@@ -871,6 +892,7 @@ fn modal_steps(active: ActiveModal) -> Option<&'static [ModalStepSpec]> {
         | ActiveModal::WelcomeBanner
         | ActiveModal::FirstNotebookDataNotice
         | ActiveModal::InfiniteTheme
+        | ActiveModal::InfinitePresetEditor
         | ActiveModal::SaveSticker => None,
     }
 }
@@ -954,6 +976,11 @@ fn show_dialog(
         spec.title = "Create new collection";
         spec.subtitle = "Name your new collection to save this sticker inside it.";
         spec.width = 460.0;
+    }
+    if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing()
+    {
+        spec.title = "Edit Theme Preset";
+        spec.subtitle = "Update this preset's name, UI color, surface tint, or icon color.";
     }
     let subtitle_override = dialog_subtitle_override(app, active);
     let tag = active.id_tag();
@@ -3085,6 +3112,7 @@ mod tests {
             ActiveModal::WelcomeBanner,
             ActiveModal::FirstNotebookDataNotice,
             ActiveModal::InfiniteTheme,
+            ActiveModal::InfinitePresetEditor,
             ActiveModal::SaveSticker,
         ];
         for (vp_name, vp, ppp) in viewports {

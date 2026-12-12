@@ -533,13 +533,18 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "theme.saveInfinitePreset",
-        label: "Save Infinite Theme Color Preset",
-        description: "Create or update a named Infinite theme color preset square and optionally apply it",
+        label: "Save Infinite Theme Preset",
+        description: "Create or update a named Infinite theme preset (UI color, base mode, tint, icon color, auto-contrast) and optionally apply it",
+    },
+    CommandSpec {
+        id: "theme.applyInfinitePreset",
+        label: "Apply Infinite Theme Preset",
+        description: "Switch the studio UI to a saved Infinite theme preset",
     },
     CommandSpec {
         id: "theme.deleteInfinitePreset",
-        label: "Delete Infinite Theme Color Preset",
-        description: "Remove a saved custom Infinite theme color preset",
+        label: "Delete Infinite Theme Preset",
+        description: "Remove a saved custom Infinite theme preset",
     },
     CommandSpec {
         id: "stylus.setButtons",
@@ -1068,6 +1073,12 @@ struct SetThemeParams {
     #[serde(default)]
     clear_infinite_icon_color: Option<bool>,
     #[serde(default)]
+    infinite_canvas_color: Option<Color>,
+    #[serde(default)]
+    infinite_canvas_color_hex: Option<String>,
+    #[serde(default)]
+    clear_infinite_canvas_color: Option<bool>,
+    #[serde(default)]
     reset_infinite: Option<bool>,
     toolbar_position: Option<ToolbarPosition>,
     #[serde(default)]
@@ -1084,11 +1095,34 @@ struct SaveInfiniteThemePresetParams {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    base_theme: Option<UiTheme>,
+    #[serde(default)]
     color: Option<Color>,
     #[serde(default)]
     color_hex: Option<String>,
     #[serde(default)]
+    tint_intensity: Option<f32>,
+    #[serde(default)]
+    auto_contrast: Option<bool>,
+    #[serde(default)]
+    icon_color: Option<Color>,
+    #[serde(default)]
+    icon_color_hex: Option<String>,
+    #[serde(default)]
+    clear_icon_color: Option<bool>,
+    #[serde(default)]
+    canvas_color: Option<Color>,
+    #[serde(default)]
+    canvas_color_hex: Option<String>,
+    #[serde(default)]
+    clear_canvas_color: Option<bool>,
+    #[serde(default)]
     apply: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ApplyInfiniteThemePresetParams {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -1524,6 +1558,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "styleFavorite.delete" => cmd_style_favorite_delete(session, id, params),
         "theme.set" => cmd_theme_set(session, id, params),
         "theme.saveInfinitePreset" => cmd_theme_save_infinite_preset(session, id, params),
+        "theme.applyInfinitePreset" => cmd_theme_apply_infinite_preset(session, id, params),
         "theme.deleteInfinitePreset" => cmd_theme_delete_infinite_preset(session, id, params),
         "stylus.setButtons" => cmd_stylus_set_buttons(session, id, params),
         "stylus.setInputMode" => cmd_stylus_set_input_mode(session, id, params),
@@ -1553,9 +1588,9 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
     if result.is_ok() {
         let mark_dirty = match id {
             "theme.set" => theme_set_touches_synced_prefs(session, params),
-            "theme.saveInfinitePreset" | "theme.deleteInfinitePreset" => {
-                session.is_sync_theme_enabled()
-            }
+            "theme.saveInfinitePreset"
+            | "theme.applyInfinitePreset"
+            | "theme.deleteInfinitePreset" => session.is_sync_theme_enabled(),
             "pen.setDrawAndHold" | "pen.setScribbleToErase" => params
                 .get("persist")
                 .and_then(Value::as_bool)
@@ -1578,6 +1613,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "styleFavorite.delete"
                 || id == "theme.set"
                 || id == "theme.saveInfinitePreset"
+                || id == "theme.applyInfinitePreset"
                 || id == "theme.deleteInfinitePreset"
                 || id == "stylus.setButtons"
                 || id == "stylus.setInputMode"
@@ -1600,6 +1636,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "editor.setReadOnly"
                     | "theme.set"
                     | "theme.saveInfinitePreset"
+                    | "theme.applyInfinitePreset"
                     | "theme.deleteInfinitePreset"
                     | "stylus.setButtons"
                     | "stylus.setInputMode"
@@ -6707,6 +6744,59 @@ fn cmd_preset_delete(
     }))
 }
 
+impl SetThemeParams {
+    fn touches_appearance(&self) -> bool {
+        self.theme.is_some()
+            || self.auto_contrast_with_theme.is_some()
+            || self.infinite_enabled.is_some()
+            || self.infinite_hue.is_some()
+            || self.infinite_saturation.is_some()
+            || self.infinite_color.is_some()
+            || self.infinite_color_hex.is_some()
+            || self.clear_infinite_color.is_some()
+            || self.infinite_tint_intensity.is_some()
+            || self.infinite_auto_contrast.is_some()
+            || self.infinite_icon_color.is_some()
+            || self.infinite_icon_color_hex.is_some()
+            || self.clear_infinite_icon_color.is_some()
+            || self.infinite_canvas_color.is_some()
+            || self.infinite_canvas_color_hex.is_some()
+            || self.clear_infinite_canvas_color.is_some()
+            || self.reset_infinite.is_some()
+    }
+
+    fn has_any_update(&self) -> bool {
+        self.touches_appearance()
+            || self.ui_scale.is_some()
+            || self.toolbar_position.is_some()
+            || self.dock_presets_pinned.is_some()
+    }
+}
+
+fn validate_optional_theme_color(
+    id: &str,
+    color_field: &str,
+    hex_field: &str,
+    color: Option<Color>,
+    hex: Option<&str>,
+) -> Result<Option<Color>, EngineError> {
+    if let Some(c) = color
+        && (!c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite())
+    {
+        return Err(invalid(id, format!("{color_field} channels must be finite")));
+    }
+    if let Some(raw_hex) = hex {
+        let Some(parsed) = Color::from_hex(raw_hex.trim()) else {
+            return Err(invalid(
+                id,
+                format!("invalid {hex_field} `{raw_hex}` (expected #RRGGBB)"),
+            ));
+        };
+        return Ok(Some(parsed));
+    }
+    Ok(color)
+}
+
 fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
     let Ok(p) = serde_json::from_value::<SetThemeParams>(params.clone()) else {
         return false;
@@ -6714,20 +6804,7 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
     if !p.persist.unwrap_or(true) {
         return false;
     }
-    let touches_appearance = p.theme.is_some()
-        || p.auto_contrast_with_theme.is_some()
-        || p.infinite_enabled.is_some()
-        || p.infinite_hue.is_some()
-        || p.infinite_saturation.is_some()
-        || p.infinite_color.is_some()
-        || p.infinite_color_hex.is_some()
-        || p.clear_infinite_color.is_some()
-        || p.infinite_tint_intensity.is_some()
-        || p.infinite_auto_contrast.is_some()
-        || p.infinite_icon_color.is_some()
-        || p.infinite_icon_color_hex.is_some()
-        || p.clear_infinite_icon_color.is_some()
-        || p.reset_infinite.is_some();
+    let touches_appearance = p.touches_appearance();
     let touches_toolbar = p.toolbar_position.is_some();
     p.ui_scale.is_some()
         || p.dock_presets_pinned.is_some()
@@ -6737,84 +6814,45 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
 
 fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SetThemeParams = parse_params(id, params)?;
-    if p.theme.is_none()
-        && p.auto_contrast_with_theme.is_none()
-        && p.ui_scale.is_none()
-        && p.infinite_enabled.is_none()
-        && p.infinite_hue.is_none()
-        && p.infinite_saturation.is_none()
-        && p.infinite_color.is_none()
-        && p.infinite_color_hex.is_none()
-        && p.clear_infinite_color.is_none()
-        && p.infinite_tint_intensity.is_none()
-        && p.infinite_auto_contrast.is_none()
-        && p.infinite_icon_color.is_none()
-        && p.infinite_icon_color_hex.is_none()
-        && p.clear_infinite_icon_color.is_none()
-        && p.reset_infinite.is_none()
-        && p.toolbar_position.is_none()
-        && p.dock_presets_pinned.is_none()
-    {
+    if !p.has_any_update() {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `reset_infinite`, `toolbar_position`, or `dock_presets_pinned`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, or `dock_presets_pinned`",
         ));
     }
-    if let Some(raw_scale) = p.ui_scale
-        && !raw_scale.is_finite()
-    {
-        return Err(invalid(id, "ui_scale must be a finite number"));
+    for (field, val) in [
+        ("ui_scale", p.ui_scale),
+        ("infinite_hue", p.infinite_hue),
+        ("infinite_saturation", p.infinite_saturation),
+        ("infinite_tint_intensity", p.infinite_tint_intensity),
+    ] {
+        if let Some(raw) = val
+            && !raw.is_finite()
+        {
+            return Err(invalid(id, format!("{field} must be a finite number")));
+        }
     }
-    if let Some(raw_hue) = p.infinite_hue
-        && !raw_hue.is_finite()
-    {
-        return Err(invalid(id, "infinite_hue must be a finite number"));
-    }
-    if let Some(raw_sat) = p.infinite_saturation
-        && !raw_sat.is_finite()
-    {
-        return Err(invalid(id, "infinite_saturation must be a finite number"));
-    }
-    if let Some(raw_tint) = p.infinite_tint_intensity
-        && !raw_tint.is_finite()
-    {
-        return Err(invalid(
-            id,
-            "infinite_tint_intensity must be a finite number",
-        ));
-    }
-    if let Some(c) = p.infinite_color
-        && (!c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite())
-    {
-        return Err(invalid(id, "infinite_color channels must be finite"));
-    }
-    let parsed_hex_color = if let Some(ref hex) = p.infinite_color_hex {
-        let Some(parsed) = Color::from_hex(hex.trim()) else {
-            return Err(invalid(
-                id,
-                format!("invalid infinite_color_hex `{hex}` (expected #RRGGBB)"),
-            ));
-        };
-        Some(parsed)
-    } else {
-        None
-    };
-    if let Some(c) = p.infinite_icon_color
-        && (!c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite())
-    {
-        return Err(invalid(id, "infinite_icon_color channels must be finite"));
-    }
-    let parsed_icon_hex_color = if let Some(ref hex) = p.infinite_icon_color_hex {
-        let Some(parsed) = Color::from_hex(hex.trim()) else {
-            return Err(invalid(
-                id,
-                format!("invalid infinite_icon_color_hex `{hex}` (expected #RRGGBB)"),
-            ));
-        };
-        Some(parsed)
-    } else {
-        None
-    };
+    let next_ui_color = validate_optional_theme_color(
+        id,
+        "infinite_color",
+        "infinite_color_hex",
+        p.infinite_color,
+        p.infinite_color_hex.as_deref(),
+    )?;
+    let next_icon_color = validate_optional_theme_color(
+        id,
+        "infinite_icon_color",
+        "infinite_icon_color_hex",
+        p.infinite_icon_color,
+        p.infinite_icon_color_hex.as_deref(),
+    )?;
+    let next_canvas_color = validate_optional_theme_color(
+        id,
+        "infinite_canvas_color",
+        "infinite_canvas_color_hex",
+        p.infinite_canvas_color,
+        p.infinite_canvas_color_hex.as_deref(),
+    )?;
 
     if let Some(theme) = p.theme {
         session.prefs.theme = theme;
@@ -6846,7 +6884,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if p.clear_infinite_color == Some(true) {
         session.prefs.infinite_theme.custom_color = None;
     }
-    if let Some(c) = parsed_hex_color.or(p.infinite_color) {
+    if let Some(c) = next_ui_color {
         session.prefs.infinite_theme.custom_color =
             Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
     }
@@ -6860,8 +6898,15 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if p.clear_infinite_icon_color == Some(true) {
         session.prefs.infinite_theme.icon_color = None;
     }
-    if let Some(c) = parsed_icon_hex_color.or(p.infinite_icon_color) {
+    if let Some(c) = next_icon_color {
         session.prefs.infinite_theme.icon_color =
+            Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
+    }
+    if p.clear_infinite_canvas_color == Some(true) {
+        session.prefs.infinite_theme.canvas_color = None;
+    }
+    if let Some(c) = next_canvas_color {
+        session.prefs.infinite_theme.canvas_color =
             Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
     }
     if let Some(toolbar_position) = p.toolbar_position {
@@ -6923,6 +6968,28 @@ fn cmd_theme_save_infinite_preset(
         }
     };
 
+    let requested_icon_color: Option<Option<Color>> = if p.clear_icon_color == Some(true) {
+        Some(None)
+    } else {
+        match (p.icon_color, p.icon_color_hex.as_deref()) {
+            (None, None) => None,
+            (c, hex) => Some(Some(InfiniteThemeConfig::sanitize_custom_color(
+                parse_finite_opaque_color(id, c, hex)?,
+            ))),
+        }
+    };
+
+    let requested_canvas_color: Option<Option<Color>> = if p.clear_canvas_color == Some(true) {
+        Some(None)
+    } else {
+        match (p.canvas_color, p.canvas_color_hex.as_deref()) {
+            (None, None) => None,
+            (c, hex) => Some(Some(InfiniteThemeConfig::sanitize_custom_color(
+                parse_finite_opaque_color(id, c, hex)?,
+            ))),
+        }
+    };
+
     let non_empty_name = p
         .name
         .as_deref()
@@ -6934,7 +7001,22 @@ fn cmd_theme_save_infinite_preset(
         if let Some(name) = non_empty_name {
             existing.name = name;
         }
+        if let Some(base_theme) = p.base_theme {
+            existing.base_theme = base_theme;
+        }
         existing.color = clean_color;
+        if let Some(tint) = p.tint_intensity {
+            existing.tint_intensity = InfiniteThemeConfig::sanitize_tint_intensity(tint);
+        }
+        if let Some(auto_c) = p.auto_contrast {
+            existing.auto_contrast = auto_c;
+        }
+        if let Some(icon_col) = requested_icon_color {
+            existing.icon_color = icon_col;
+        }
+        if let Some(canvas_col) = requested_canvas_color {
+            existing.canvas_color = canvas_col;
+        }
         existing.clone()
     } else {
         if session.prefs.infinite_theme_presets.len() >= MAX_INFINITE_THEME_PRESETS {
@@ -6953,18 +7035,26 @@ fn cmd_theme_save_infinite_preset(
                 session.prefs.infinite_theme_presets.len().saturating_add(1)
             )
         });
+        let cur_inf = session.prefs.infinite_theme.sanitized();
         let preset = InfiniteThemePreset {
             id: new_id,
             name,
+            base_theme: p.base_theme.unwrap_or(session.prefs.theme),
             color: clean_color,
+            tint_intensity: InfiniteThemeConfig::sanitize_tint_intensity(
+                p.tint_intensity.unwrap_or(cur_inf.tint_intensity),
+            ),
+            auto_contrast: p.auto_contrast.unwrap_or(cur_inf.auto_contrast),
+            icon_color: requested_icon_color.unwrap_or(cur_inf.icon_color),
+            canvas_color: requested_canvas_color.unwrap_or(cur_inf.canvas_color),
         };
         session.prefs.infinite_theme_presets.push(preset.clone());
         preset
     };
 
     if p.apply.unwrap_or(true) {
-        session.prefs.infinite_theme.enabled = true;
-        session.prefs.infinite_theme.custom_color = Some(saved.color);
+        session.prefs.theme = saved.base_theme;
+        session.prefs.infinite_theme = saved.to_infinite_config();
     }
 
     let _ = session.save_prefs();
@@ -6972,6 +7062,40 @@ fn cmd_theme_save_infinite_preset(
     Ok(json!({
         "preset": saved,
         "count": session.prefs.infinite_theme_presets.len(),
+        "theme": session.prefs.theme,
+        "infinite_theme": session.prefs.infinite_theme,
+    }))
+}
+
+fn cmd_theme_apply_infinite_preset(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ApplyInfiniteThemePresetParams = parse_params(id, params)?;
+    let req_id = sanitize_preset_id(&p.id);
+    if req_id.is_empty() {
+        return Err(invalid(id, "preset `id` must not be empty"));
+    }
+    let Some(preset) = session
+        .prefs
+        .infinite_theme_presets
+        .iter()
+        .find(|preset| preset.id == req_id)
+        .cloned()
+    else {
+        return Err(invalid(
+            id,
+            format!("unknown infinite theme preset `{req_id}`"),
+        ));
+    };
+    session.prefs.theme = preset.base_theme;
+    session.prefs.infinite_theme = preset.to_infinite_config();
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({
+        "preset": preset,
+        "theme": session.prefs.theme,
         "infinite_theme": session.prefs.infinite_theme,
     }))
 }

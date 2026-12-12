@@ -229,6 +229,9 @@ impl Tokens {
         if let Some(icon_color) = clean.icon_color {
             out.apply_manual_icon_color(icon_color, clean.auto_contrast);
         }
+        if let Some(canvas_color) = clean.canvas_color {
+            out.canvas_bg = to_color32(InfiniteThemeConfig::sanitize_custom_color(canvas_color));
+        }
         out
     }
 
@@ -1830,5 +1833,41 @@ mod tests {
         let t_white_on = Tokens::for_theme_with_infinite(UiTheme::Light, cfg_white_on);
         assert!(contrast_ratio(t_white_on.header_fg, t_white_on.header_bg) >= 4.45);
         assert!(contrast_ratio(t_white_on.icon_fg, t_white_on.panel_bg) >= 3.45);
+    }
+
+    #[test]
+    fn manual_canvas_color_overrides_canvas_bg_without_altering_chrome() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let ui_blue = Color::from_hex("#245F7C").unwrap();
+        let backdrop_forest = Color::from_hex("#14221C").unwrap();
+        let backdrop_warm = Color::from_hex("#E8E4DC").unwrap();
+
+        for (theme, backdrop) in [
+            (UiTheme::Dark, backdrop_forest),
+            (UiTheme::Light, backdrop_warm),
+        ] {
+            let base_cfg = InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(ui_blue),
+                tint_intensity: 60.0,
+                ..InfiniteThemeConfig::default()
+            };
+            let base_tokens = Tokens::for_theme_with_infinite(theme, base_cfg);
+
+            let custom_cfg = InfiniteThemeConfig {
+                canvas_color: Some(backdrop),
+                ..base_cfg
+            };
+            let custom_tokens = Tokens::for_theme_with_infinite(theme, custom_cfg);
+
+            assert_eq!(custom_tokens.canvas_bg, super::to_color32(backdrop));
+            assert_ne!(custom_tokens.canvas_bg, base_tokens.canvas_bg);
+            assert_eq!(custom_tokens.header_bg, base_tokens.header_bg);
+            assert_eq!(custom_tokens.panel_bg, base_tokens.panel_bg);
+            assert_eq!(custom_tokens.toolbar_bg, base_tokens.toolbar_bg);
+            assert_eq!(custom_tokens.accent, base_tokens.accent);
+        }
     }
 }
