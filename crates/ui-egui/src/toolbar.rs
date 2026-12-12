@@ -21,11 +21,11 @@ use crate::color_picker::{
 use crate::icons::{
     Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, SquareButtonSpec, SwitchLayout,
     SwitchOption, TOOLBAR_CONTROL_HEIGHT, compact_icon_button, compact_pill_icon_button,
-    paint_icon, paint_icon_with_active, segmented_switch, segmented_switch_grid,
+    paint_icon, paint_icon_styled, paint_icon_with_active, segmented_switch, segmented_switch_grid,
     segmented_switch_grid_size, segmented_switch_width, segmented_switch_width_with_dividers,
     segmented_switch_with_dividers, sidebar_edge_button_sized, sidebar_edge_button_sized_width,
-    sized_borderless_icon_button, toggle_switch_row, toolbar_icon_button, tray_icon_button,
-    tray_icon_button_width,
+    sized_borderless_icon_button, sized_borderless_icon_button_with_color, toggle_switch_row,
+    toolbar_icon_button, tray_icon_button, tray_icon_button_width,
 };
 use crate::theme::{Tokens, to_color32};
 
@@ -1448,6 +1448,54 @@ fn apply_primary_tool_click(app: &mut PaperCraftApp, idx: usize) {
     }
 }
 
+fn primary_tool_dynamic_color(app: &PaperCraftApp, idx: usize) -> Option<Color32> {
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
+    let resolve_ink = |raw: Color, is_highlighter: bool| -> Color32 {
+        to_color32(
+            paper_color
+                .resolve_ink_color(theme, auto_contrast, raw, is_highlighter)
+                .sanitized(),
+        )
+    };
+    match idx {
+        1 => Some(resolve_ink(
+            app.session.pen(PenKind::FountainPen).color,
+            false,
+        )),
+        2 => Some(resolve_ink(app.session.pen(PenKind::BallPen).color, false)),
+        3 => Some(resolve_ink(app.session.pen(PenKind::BrushPen).color, false)),
+        4 => Some(resolve_ink(app.session.pen(PenKind::Pencil).color, false)),
+        5 => Some(resolve_ink(
+            app.session.pen(PenKind::Highlighter).color,
+            true,
+        )),
+        7 => Some(to_color32(app.view.laser_color.sanitized())),
+        8 => {
+            let raw = if app.view.text_editing {
+                let (_, range_start, range_end) = draft_text_range(app);
+                let snapshot = draft_text_snapshot(app);
+                snapshot
+                    .effective_color_across(range_start, range_end)
+                    .unwrap_or(app.view.text_color_draft)
+            } else {
+                app.view.text_color_draft
+            };
+            Some(resolve_ink(raw, false))
+        }
+        9 => {
+            let border = effective_shape_insert_border(app);
+            let fill = effective_shape_insert_fill(app);
+            let raw = match app.view.shape_color_target {
+                crate::ShapeColorTarget::Border => border.or(fill),
+                crate::ShapeColorTarget::Fill => fill.or(border),
+            };
+            raw.map(|c| resolve_ink(c, false))
+        }
+        _ => None,
+    }
+}
+
 fn draw_primary_tool_switch(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -1472,35 +1520,43 @@ fn draw_primary_tool_switch(
             None,
             &tips[1],
             tools_enabled,
-        ),
+        )
+        .with_dynamic_color(primary_tool_dynamic_color(app, 1)),
         SwitchOption::new(
             Some(pen_icon(PenKind::BallPen)),
             None,
             &tips[2],
             tools_enabled,
-        ),
+        )
+        .with_dynamic_color(primary_tool_dynamic_color(app, 2)),
         SwitchOption::new(
             Some(pen_icon(PenKind::BrushPen)),
             None,
             &tips[3],
             tools_enabled,
-        ),
+        )
+        .with_dynamic_color(primary_tool_dynamic_color(app, 3)),
         SwitchOption::new(
             Some(pen_icon(PenKind::Pencil)),
             None,
             &tips[4],
             tools_enabled,
-        ),
+        )
+        .with_dynamic_color(primary_tool_dynamic_color(app, 4)),
         SwitchOption::new(
             Some(pen_icon(PenKind::Highlighter)),
             None,
             &tips[5],
             tools_enabled,
-        ),
+        )
+        .with_dynamic_color(primary_tool_dynamic_color(app, 5)),
         SwitchOption::new(Some(Icon::Eraser), None, &tips[6], tools_enabled),
-        SwitchOption::new(Some(Icon::LaserPointer), None, &tips[7], true),
-        SwitchOption::new(Some(Icon::Text), None, &tips[8], tools_enabled),
-        SwitchOption::new(Some(Icon::ShapeTool), None, &tips[9], tools_enabled),
+        SwitchOption::new(Some(Icon::LaserPointer), None, &tips[7], true)
+            .with_dynamic_color(primary_tool_dynamic_color(app, 7)),
+        SwitchOption::new(Some(Icon::Text), None, &tips[8], tools_enabled)
+            .with_dynamic_color(primary_tool_dynamic_color(app, 8)),
+        SwitchOption::new(Some(Icon::ShapeTool), None, &tips[9], tools_enabled)
+            .with_dynamic_color(primary_tool_dynamic_color(app, 9)),
     ];
     let clicked = match cols {
         Some(c) => {
@@ -3201,6 +3257,7 @@ fn draw_color_dock_preset_toggle_button(
     inner_w: f32,
     pen_kind: PenKind,
     presets_pinned: bool,
+    dynamic_color: Option<Color32>,
     t: &Tokens,
 ) -> egui::Response {
     draw_color_dock_divider(ui, inner_w, t);
@@ -3215,7 +3272,7 @@ fn draw_color_dock_preset_toggle_button(
             pen_kind.label()
         )
     };
-    sized_borderless_icon_button(
+    sized_borderless_icon_button_with_color(
         ui,
         pen_icon(pen_kind),
         SquareButtonSpec {
@@ -3225,6 +3282,7 @@ fn draw_color_dock_preset_toggle_button(
         },
         presets_pinned,
         true,
+        dynamic_color,
         t,
     )
     .on_hover_text(tip)
@@ -3513,8 +3571,22 @@ fn draw_palette_dock_controls(
         }
     }
 
+    let preset_toggle_color = spec.color.map(|c| {
+        to_color32(
+            paper_color
+                .resolve_ink_color(theme, auto_contrast, c, is_highlighter)
+                .sanitized(),
+        )
+    });
     preset_toggle_kind.map(|pen_kind| {
-        draw_color_dock_preset_toggle_button(ui, layout.color_inner_w, pen_kind, presets_pinned, t)
+        draw_color_dock_preset_toggle_button(
+            ui,
+            layout.color_inner_w,
+            pen_kind,
+            presets_pinned,
+            preset_toggle_color,
+            t,
+        )
     })
 }
 
@@ -3639,7 +3711,17 @@ fn draw_preset_dock_tile(
         } else {
             crate::motion::lerp_color(t.text, t.accent, select_t)
         };
-        paint_icon_with_active(p, icon_rect, pen_icon(clean.kind), icon_fg, selected);
+        let dyn_pen_color = preset
+            .include_color
+            .then(|| to_color32(display_color.sanitized()));
+        paint_icon_styled(
+            p,
+            icon_rect,
+            pen_icon(clean.kind),
+            icon_fg,
+            selected,
+            dyn_pen_color,
+        );
 
         let (_, min_s, max_s) = pen_path_size_range(clean.kind);
         let frac = ((clean.size - min_s) / (max_s - min_s).max(f32::EPSILON)).clamp(0.0, 1.0);
@@ -19527,5 +19609,46 @@ mod tests {
             handle_rect.center().x,
             tray_rect.center().x
         );
+    }
+
+    #[test]
+    fn primary_tool_dynamic_color_tracks_live_selected_colors() {
+        let mut app = PaperCraftApp::default();
+        app.session.prefs.theme = papercraft_doc::UiTheme::Light;
+        let emerald = Color::from_rgba8(0x10, 0xB9, 0x81, 255);
+        let orange = Color::from_rgba8(0xF9, 0x73, 0x16, 255);
+        let cyan = Color::from_rgba8(0x06, 0xB6, 0xD4, 255);
+        let violet = Color::from_rgba8(0x8B, 0x5C, 0xF6, 255);
+
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": PenKind::FountainPen, "color": emerald }),
+            )
+            .expect("set fountain pen color");
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": PenKind::Highlighter, "color": orange }),
+            )
+            .expect("set highlighter color");
+        app.view.laser_color = cyan;
+        app.view.text_color_draft = violet;
+        app.view.shape_border_enabled = true;
+        app.view.shape_border_color = Some(emerald);
+        app.view.shape_fill_enabled = true;
+        app.view.shape_fill_color = Some(orange);
+        app.view.shape_color_target = crate::ShapeColorTarget::Border;
+
+        assert_eq!(primary_tool_dynamic_color(&app, 0), None);
+        assert_eq!(primary_tool_dynamic_color(&app, 6), None);
+        assert_eq!(primary_tool_dynamic_color(&app, 1), Some(to_color32(emerald)));
+        assert_eq!(primary_tool_dynamic_color(&app, 5), Some(to_color32(orange)));
+        assert_eq!(primary_tool_dynamic_color(&app, 7), Some(to_color32(cyan)));
+        assert_eq!(primary_tool_dynamic_color(&app, 8), Some(to_color32(violet)));
+        assert_eq!(primary_tool_dynamic_color(&app, 9), Some(to_color32(emerald)));
+
+        app.view.shape_color_target = crate::ShapeColorTarget::Fill;
+        assert_eq!(primary_tool_dynamic_color(&app, 9), Some(to_color32(orange)));
     }
 }

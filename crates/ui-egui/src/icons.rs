@@ -149,6 +149,23 @@ impl Icon {
                 | Self::Sticker
         )
     }
+
+    /// Returns `true` for canvas tool icons whose primary color dynamically reflects
+    /// the currently selected color from the color picker / dock.
+    #[must_use]
+    pub const fn supports_dynamic_color(self) -> bool {
+        matches!(
+            self,
+            Self::FountainPen
+                | Self::BallPen
+                | Self::BrushPen
+                | Self::Pencil
+                | Self::Highlighter
+                | Self::LaserPointer
+                | Self::Text
+                | Self::ShapeTool
+        )
+    }
 }
 
 /// Load the local SVG asset assigned to a semantic icon.
@@ -319,11 +336,123 @@ impl MulticolorOutline {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DynamicToolPalette {
+    primary: [u8; 3],
+    light: [u8; 3],
+    deep: [u8; 3],
+    soft_core: [u8; 3],
+    text_card_bg: [u8; 3],
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| -> u8 {
+        (f32::from(x) + (f32::from(y) - f32::from(x)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [ch(a[0], b[0]), ch(a[1], b[1]), ch(a[2], b[2])]
+}
+
+fn rgb_luma(rgb: [u8; 3]) -> f32 {
+    0.2126 * f32::from(rgb[0]) + 0.7152 * f32::from(rgb[1]) + 0.0722 * f32::from(rgb[2])
+}
+
+fn rgb_hex(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+}
+
+impl DynamicToolPalette {
+    fn from_rgb(rgb: [u8; 3]) -> Self {
+        let luma = rgb_luma(rgb);
+        let light = if luma > 228.0 {
+            mix_rgb(rgb, [226, 232, 240], 0.45)
+        } else if luma < 32.0 {
+            mix_rgb(rgb, [148, 163, 184], 0.42)
+        } else {
+            mix_rgb(rgb, [255, 255, 255], 0.36)
+        };
+        let deep = if luma < 32.0 {
+            rgb
+        } else {
+            mix_rgb(rgb, [0, 0, 0], 0.18)
+        };
+        let soft_core = mix_rgb(rgb, [255, 255, 255], 0.78);
+        let text_card_bg = if luma > 195.0 {
+            [51, 65, 85]
+        } else {
+            mix_rgb(rgb, [255, 255, 255], 0.84)
+        };
+        Self {
+            primary: rgb,
+            light,
+            deep,
+            soft_core,
+            text_card_bg,
+        }
+    }
+}
+
+fn apply_dynamic_tool_color(icon: Icon, raw_svg: &str, rgb: [u8; 3]) -> String {
+    let pal = DynamicToolPalette::from_rgb(rgb);
+    let tagged = match icon {
+        Icon::FountainPen => raw_svg
+            .replace("#60A5FA", "__PC_LIGHT__")
+            .replace("#2563EB", "__PC_PRIMARY__"),
+        Icon::BallPen => raw_svg
+            .replace("#38BDF8", "__PC_LIGHT__")
+            .replace("#0284C7", "__PC_PRIMARY__"),
+        Icon::BrushPen => raw_svg
+            .replace("#A78BFA", "__PC_LIGHT__")
+            .replace("#7C3AED", "__PC_PRIMARY__"),
+        Icon::Pencil => raw_svg
+            .replace("#FB7185", "__PC_LIGHT__")
+            .replace("#E11D48", "__PC_PRIMARY__"),
+        Icon::Highlighter => raw_svg
+            .replace("#FEF9C3", "__PC_LIGHT__")
+            .replace("#FDE047", "__PC_PRIMARY__")
+            .replace("#FACC15", "__PC_PRIMARY__")
+            .replace("#EAB308", "__PC_DEEP__"),
+        Icon::LaserPointer => raw_svg
+            .replace("#EF4444", "__PC_PRIMARY__")
+            .replace("#FEE2E2", "__PC_SOFT__"),
+        Icon::Text => raw_svg
+            .replace("#E0F2FE", "__PC_CARD__")
+            .replace("#38BDF8", "__PC_PRIMARY__")
+            .replace("#1E293B", "__PC_PRIMARY__"),
+        Icon::ShapeTool => raw_svg
+            .replace("#FCD34D", "__PC_LIGHT__")
+            .replace("#FB7185", "__PC_PRIMARY__")
+            .replace("#FFE4E6", "__PC_SOFT__")
+            .replace("#34D399", "__PC_DEEP__")
+            .replace("#38BDF8", "__PC_PRIMARY__"),
+        _ => return raw_svg.to_string(),
+    };
+    tagged
+        .replace("__PC_PRIMARY__", &rgb_hex(pal.primary))
+        .replace("__PC_LIGHT__", &rgb_hex(pal.light))
+        .replace("__PC_DEEP__", &rgb_hex(pal.deep))
+        .replace("__PC_SOFT__", &rgb_hex(pal.soft_core))
+        .replace("__PC_CARD__", &rgb_hex(pal.text_card_bg))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum IconAssetVariant {
     Lucide,
     ToolOutline,
     ToolColor(MulticolorOutline),
+    ToolColorDynamic {
+        outline: MulticolorOutline,
+        rgb: [u8; 3],
+    },
+}
+
+const DYNAMIC_ICON_CACHE_CAPACITY: usize = 8;
+
+#[derive(Clone, Default)]
+struct DynamicIconLru {
+    entries: Vec<([u8; 3], egui::TextureHandle)>,
 }
 
 fn icon_texture(
@@ -331,6 +460,45 @@ fn icon_texture(
     icon: Icon,
     variant: IconAssetVariant,
 ) -> Option<egui::TextureHandle> {
+    if let IconAssetVariant::ToolColorDynamic { outline, rgb } = variant {
+        let lru_id = egui::Id::unique(("papercraft-svg-dyn", icon, outline));
+        let mut lru = ctx
+            .data_mut(|data| data.get_temp::<DynamicIconLru>(lru_id))
+            .unwrap_or_default();
+        if let Some(pos) = lru.entries.iter().position(|(c, _)| *c == rgb) {
+            let entry = lru.entries.remove(pos);
+            let tex = entry.1.clone();
+            lru.entries.push(entry);
+            ctx.data_mut(|data| data.insert_temp(lru_id, lru));
+            return Some(tex);
+        }
+
+        let recolored = apply_dynamic_tool_color(icon, icon_svg(icon), rgb);
+        let svg = recolored.replace("currentColor", outline.hex());
+        let image = match egui_extras::image::load_svg_bytes_with_size(
+            svg.as_bytes(),
+            egui::SizeHint::Width(96),
+            &Default::default(),
+        ) {
+            Ok(image) => image,
+            Err(error) => {
+                log::warn!("Could not render dynamic embedded SVG {icon:?}: {error}");
+                return None;
+            }
+        };
+        let tex_name = format!(
+            "papercraft-tool-{icon:?}-{outline:?}-{:02x}{:02x}{:02x}",
+            rgb[0], rgb[1], rgb[2]
+        );
+        let texture = ctx.load_texture(tex_name, image, egui::TextureOptions::LINEAR);
+        if lru.entries.len() >= DYNAMIC_ICON_CACHE_CAPACITY {
+            lru.entries.remove(0);
+        }
+        lru.entries.push((rgb, texture.clone()));
+        ctx.data_mut(|data| data.insert_temp(lru_id, lru));
+        return Some(texture);
+    }
+
     let cache_id = egui::Id::unique(("papercraft-svg", icon, variant));
     if let Some(cached) = ctx.data_mut(|data| data.get_temp::<CachedIconTexture>(cache_id)) {
         return match cached {
@@ -367,6 +535,7 @@ fn icon_texture(
             egui::SizeHint::Width(72),
             format!("papercraft-lucide-{icon:?}"),
         ),
+        IconAssetVariant::ToolColorDynamic { .. } => unreachable!(),
     };
     let svg = raw_svg.replace("currentColor", current_hex);
     let image = match egui_extras::image::load_svg_bytes_with_size(
@@ -389,23 +558,30 @@ fn icon_texture(
     Some(texture)
 }
 
-/// Paints an embedded SVG icon centered inside `rect`.
-///
-/// Primary tool icons render in clean monochrome outline at rest (`active = false`) and
-/// switch to their full-color illustrated SVG when selected (`active = true`).
-pub fn paint_icon_with_active(
+/// Paints an embedded SVG icon centered inside `rect`, optionally recoloring the primary
+/// color of active multi-color tool icons to reflect the currently selected color.
+pub fn paint_icon_styled(
     painter: &egui::Painter,
     rect: Rect,
     icon: Icon,
     color: Color32,
     active: bool,
+    dynamic_color: Option<Color32>,
 ) {
     let (variant, tint) = if icon.is_multicolor() && active {
         let [_, _, _, alpha] = color.to_srgba_unmultiplied();
-        (
-            IconAssetVariant::ToolColor(MulticolorOutline::from_foreground(color)),
-            Color32::from_white_alpha(alpha),
-        )
+        let outline = MulticolorOutline::from_foreground(color);
+        let variant = match dynamic_color {
+            Some(dyn_c) if icon.supports_dynamic_color() => {
+                let [r, g, b, _] = dyn_c.to_srgba_unmultiplied();
+                IconAssetVariant::ToolColorDynamic {
+                    outline,
+                    rgb: [r, g, b],
+                }
+            }
+            _ => IconAssetVariant::ToolColor(outline),
+        };
+        (variant, Color32::from_white_alpha(alpha))
     } else if icon.is_multicolor() {
         (IconAssetVariant::ToolOutline, color)
     } else {
@@ -419,6 +595,20 @@ pub fn paint_icon_with_active(
             tint,
         );
     }
+}
+
+/// Paints an embedded SVG icon centered inside `rect`.
+///
+/// Primary tool icons render in clean monochrome outline at rest (`active = false`) and
+/// switch to their full-color illustrated SVG when selected (`active = true`).
+pub fn paint_icon_with_active(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: Icon,
+    color: Color32,
+    active: bool,
+) {
+    paint_icon_styled(painter, rect, icon, color, active, None);
 }
 
 /// Paints an embedded SVG icon centered inside `rect` in its default resting appearance.
@@ -674,6 +864,7 @@ pub fn icon_button_rejectable(
             selected,
             enabled,
             opts,
+            dynamic_color: None,
         },
         &style,
         t,
@@ -717,12 +908,29 @@ pub fn sized_borderless_icon_button(
     enabled: bool,
     t: &Tokens,
 ) -> Response {
-    draw_styled_icon_button(
+    sized_borderless_icon_button_with_color(ui, icon, spec, selected, enabled, None, t)
+}
+
+/// [`sized_borderless_icon_button`] with an optional dynamic primary color for active tool icons.
+pub fn sized_borderless_icon_button_with_color(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    spec: SquareButtonSpec,
+    selected: bool,
+    enabled: bool,
+    dynamic_color: Option<Color32>,
+    t: &Tokens,
+) -> Response {
+    draw_styled_icon_button_with_opts(
         ui,
         icon,
         None,
-        selected,
-        enabled,
+        ButtonInteractState {
+            selected,
+            enabled,
+            opts: RejectClickOptions::default(),
+            dynamic_color,
+        },
         &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, true),
         t,
     )
@@ -786,6 +994,7 @@ pub fn compact_icon_button_rejectable(
             selected,
             enabled,
             opts,
+            dynamic_color: None,
         },
         &ButtonStyle::compact(),
         t,
@@ -864,6 +1073,7 @@ struct ButtonInteractState {
     selected: bool,
     enabled: bool,
     opts: RejectClickOptions,
+    dynamic_color: Option<Color32>,
 }
 
 fn draw_styled_icon_button(
@@ -883,6 +1093,7 @@ fn draw_styled_icon_button(
             selected,
             enabled,
             opts: RejectClickOptions::default(),
+            dynamic_color: None,
         },
         style,
         t,
@@ -1046,7 +1257,14 @@ fn draw_styled_icon_button_with_opts(
             }
             None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
         };
-        paint_icon_with_active(painter, icon_rect, icon, icon_foreground, selected);
+        paint_icon_styled(
+            painter,
+            icon_rect,
+            icon,
+            icon_foreground,
+            selected,
+            state.dynamic_color,
+        );
     }
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1541,6 +1759,7 @@ pub struct SwitchOption<'a> {
     pub label: Option<&'a str>,
     pub tooltip: &'a str,
     pub enabled: bool,
+    pub dynamic_color: Option<Color32>,
 }
 
 impl<'a> SwitchOption<'a> {
@@ -1555,7 +1774,15 @@ impl<'a> SwitchOption<'a> {
             label,
             tooltip,
             enabled,
+            dynamic_color: None,
         }
+    }
+
+    /// Attaches a live color used to tint the primary color of color-capable tool icons.
+    #[must_use]
+    pub const fn with_dynamic_color(mut self, color: Option<Color32>) -> Self {
+        self.dynamic_color = color;
+        self
     }
 }
 
@@ -1598,6 +1825,7 @@ struct SegmentContentDraw<'a> {
     fg: Color32,
     icon_fg: Color32,
     active: bool,
+    dynamic_color: Option<Color32>,
 }
 
 fn paint_switch_segment_content(
@@ -1618,7 +1846,14 @@ fn paint_switch_segment_content(
                     pos2(start_x + icon_dim * 0.5, cy),
                     Vec2::splat(icon_dim),
                 );
-                paint_icon_with_active(&p, icon_rect, icon, draw.icon_fg, draw.active);
+                paint_icon_styled(
+                    &p,
+                    icon_rect,
+                    icon,
+                    draw.icon_fg,
+                    draw.active,
+                    draw.dynamic_color,
+                );
                 let text_pos = pos2(start_x + icon_dim + gap, cy - g.size().y * 0.5);
                 p.galley_with_override_text_color(text_pos, g.clone(), draw.fg);
             } else if g.size().x <= draw.seg_rect.width() - 4.0 {
@@ -1630,12 +1865,26 @@ fn paint_switch_segment_content(
             } else {
                 let icon_rect =
                     Rect::from_center_size(draw.seg_rect.center(), Vec2::splat(icon_dim));
-                paint_icon_with_active(&p, icon_rect, icon, draw.icon_fg, draw.active);
+                paint_icon_styled(
+                    &p,
+                    icon_rect,
+                    icon,
+                    draw.icon_fg,
+                    draw.active,
+                    draw.dynamic_color,
+                );
             }
         }
         (Some(icon), None) => {
             let icon_rect = Rect::from_center_size(draw.seg_rect.center(), Vec2::splat(icon_dim));
-            paint_icon_with_active(&p, icon_rect, icon, draw.icon_fg, draw.active);
+            paint_icon_styled(
+                &p,
+                icon_rect,
+                icon,
+                draw.icon_fg,
+                draw.active,
+                draw.dynamic_color,
+            );
         }
         (None, Some(g)) => {
             let text_pos = pos2(
@@ -1968,6 +2217,7 @@ fn paint_switch_track_and_segments(
                 fg,
                 icon_fg,
                 active: is_active,
+                dynamic_color: opt.dynamic_color,
             },
             paint.metrics,
         );
@@ -3357,5 +3607,135 @@ mod tests {
             MulticolorOutline::from_foreground(light_disabled),
             MulticolorOutline::LightInk
         );
+    }
+
+    #[test]
+    fn dynamic_tool_colors_recolor_primary_swatches_and_preserve_secondary_parts() {
+        use super::{DynamicToolPalette, apply_dynamic_tool_color, icon_outline_svg, icon_svg, paint_icon_styled};
+
+        let dynamic_tools = [
+            Icon::FountainPen,
+            Icon::BallPen,
+            Icon::BrushPen,
+            Icon::Pencil,
+            Icon::Highlighter,
+            Icon::LaserPointer,
+            Icon::Text,
+            Icon::ShapeTool,
+        ];
+        let static_tools = [
+            Icon::Select,
+            Icon::Lasso,
+            Icon::Eraser,
+            Icon::Ruler,
+            Icon::Image,
+            Icon::Sticker,
+            Icon::Undo,
+            Icon::Settings,
+        ];
+        for icon in dynamic_tools {
+            assert!(
+                icon.supports_dynamic_color(),
+                "{icon:?} should support dynamic primary color"
+            );
+        }
+        for icon in static_tools {
+            assert!(
+                !icon.supports_dynamic_color(),
+                "{icon:?} should not support dynamic primary color"
+            );
+        }
+
+        // Verify color replacement works without sentinel leaks even when selecting a
+        // color that matches one of the SVG's default hex values (e.g. #FDE047, #2563EB).
+        for rgb in [
+            [0x22_u8, 0xC5, 0x5E], // vibrant green
+            [0xFD, 0xE0, 0x47],    // default highlighter yellow
+            [0x25, 0x63, 0xEB],    // default fountain pen blue
+            [0x00, 0x00, 0x00],    // pure black
+            [0xFF, 0xFF, 0xFF],    // pure white
+        ] {
+            let hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            for icon in dynamic_tools {
+                let recolored = apply_dynamic_tool_color(icon, icon_svg(icon), rgb);
+                assert!(
+                    !recolored.contains("__PC_"),
+                    "unresolved sentinel in {icon:?}: {recolored}"
+                );
+                assert!(
+                    recolored.contains(&hex),
+                    "expected primary hex {hex} in dynamic {icon:?} SVG"
+                );
+                // Structural outline ink remains intact.
+                assert!(
+                    recolored.contains("#18181B"),
+                    "expected #18181B outline preserved in {icon:?}"
+                );
+            }
+        }
+
+        // High-luma text color uses dark slate card background for legibility.
+        let white_pal = DynamicToolPalette::from_rgb([255, 255, 255]);
+        assert_eq!(white_pal.text_card_bg, [51, 65, 85]);
+        let black_pal = DynamicToolPalette::from_rgb([0, 0, 0]);
+        assert!(black_pal.light[0] > 40 && black_pal.text_card_bg[0] > 200);
+
+        // Every tool SVG pair shares an identical normalized viewBox tighter than 0 0 24 24
+        // so visual dimensions match the side toolbar Lucide icons.
+        for icon in [
+            Icon::Select,
+            Icon::Lasso,
+            Icon::FountainPen,
+            Icon::BallPen,
+            Icon::BrushPen,
+            Icon::Pencil,
+            Icon::Highlighter,
+            Icon::Eraser,
+            Icon::LaserPointer,
+            Icon::Text,
+            Icon::ShapeTool,
+            Icon::Ruler,
+            Icon::Image,
+            Icon::Sticker,
+        ] {
+            let color_svg = icon_svg(icon);
+            let outline_svg = icon_outline_svg(icon).expect("tool outline svg");
+            let extract_vb = |s: &str| -> &str {
+                let start = s.find("viewBox=\"").expect("viewBox") + 9;
+                let end = start + s[start..].find('"').expect("viewBox end");
+                &s[start..end]
+            };
+            let vb_c = extract_vb(color_svg);
+            let vb_o = extract_vb(outline_svg);
+            assert_eq!(vb_c, vb_o, "mismatched viewBox for {icon:?}");
+            assert_ne!(vb_c, "0 0 24 24", "expected tightened viewBox for {icon:?}");
+        }
+
+        // Dynamic SVGs rasterize and tessellate cleanly inside bounds.
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(16.0, 16.0), Vec2::splat(TOOLBAR_ICON_DIM));
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(96.0))),
+                ..Default::default()
+            },
+            |ui| {
+                for icon in dynamic_tools {
+                    paint_icon_styled(
+                        ui.painter(),
+                        rect,
+                        icon,
+                        Color32::WHITE,
+                        true,
+                        Some(Color32::from_rgb(0x22, 0xC5, 0x5E)),
+                    );
+                }
+            },
+        );
+        assert!(
+            out.shapes.len() >= dynamic_tools.len(),
+            "expected painted mesh for every dynamic tool icon"
+        );
+        out.drop_without_applying_deltas();
     }
 }
