@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, FontId, Rect, Sense, Stroke, Vec2, pos2};
+use egui::{Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2};
 use papercraft_doc::{Document, ToolbarPosition};
 
 use crate::icons::{Icon, paint_icon};
@@ -43,6 +43,7 @@ const TAB_FONT_SIZE: f32 = 13.5;
 const TAB_ICON_DIM: f32 = 19.0;
 const NEW_TAB_SIZE: f32 = 32.0;
 const SEPARATOR_HALF_H: f32 = 10.0;
+const TAB_DRAG_THRESHOLD: f32 = 6.0;
 /// Upper bound on simultaneously open notebook tabs.
 pub(crate) const MAX_OPEN_TABS: usize = 32;
 
@@ -58,6 +59,8 @@ enum TabAction {
     Home,
     Activate(usize),
     Close(usize),
+    CloseOthers(usize),
+    Move { from: usize, to: usize },
     NewNotebook,
 }
 
@@ -171,6 +174,28 @@ pub(crate) fn close_active_tab(app: &mut PaperCraftApp) {
     }
 }
 
+/// Reorders the open tab at `from` to position `to` in the strip.
+pub(crate) fn move_tab(app: &mut PaperCraftApp, from: usize, to: usize) {
+    let len = app.view.open_tabs.len();
+    if len < 2 || from >= len || to >= len || from == to {
+        return;
+    }
+    let tab = app.view.open_tabs.remove(from);
+    app.view.open_tabs.insert(to, tab);
+}
+
+/// Closes every open tab except the one at `keep_pos`, activating the kept tab if needed.
+pub(crate) fn close_other_tabs(app: &mut PaperCraftApp, keep_pos: usize) {
+    let Some(kept) = app.view.open_tabs.get(keep_pos).cloned() else {
+        return;
+    };
+    let keep_index = kept.index;
+    app.view.open_tabs = vec![kept];
+    if app.view.screen == AppScreen::Editor && app.session.active_notebook != keep_index {
+        crate::open_notebook_in_editor(app, keep_index);
+    }
+}
+
 fn apply_action(app: &mut PaperCraftApp, action: TabAction) {
     match action {
         TabAction::Home => {
@@ -184,6 +209,8 @@ fn apply_action(app: &mut PaperCraftApp, action: TabAction) {
             }
         }
         TabAction::Close(pos) => close_tab(app, pos),
+        TabAction::CloseOthers(keep_pos) => close_other_tabs(app, keep_pos),
+        TabAction::Move { from, to } => move_tab(app, from, to),
         TabAction::NewNotebook => {
             crate::modal::open(app, crate::modal::ActiveModal::NewNotebook);
         }
@@ -335,10 +362,29 @@ struct TabChromeStyle {
     active: bool,
     hover_t: f32,
     pos: ToolbarPosition,
+    drag_source: bool,
 }
 
 fn paint_tab_chrome(painter: &egui::Painter, rect: Rect, style: TabChromeStyle, t: &Tokens) {
-    if style.active {
+    if style.drag_source {
+        let shrink = if style.pos.is_vertical() {
+            Vec2::new(2.0, 1.0)
+        } else {
+            Vec2::new(1.0, 2.0)
+        };
+        let slot_rect = rect.shrink2(shrink);
+        painter.rect_filled(
+            slot_rect,
+            CornerRadius::same(HOVER_TAB_RADIUS),
+            t.tab_strip_fg.gamma_multiply(0.08),
+        );
+        painter.rect_stroke(
+            slot_rect,
+            CornerRadius::same(HOVER_TAB_RADIUS),
+            Stroke::new(1.0, t.tab_strip_fg.gamma_multiply(0.24)),
+            StrokeKind::Inside,
+        );
+    } else if style.active {
         painter.rect_filled(rect, tab_corner_radius(style.pos), t.header_bg);
     } else if style.hover_t > 0.01 {
         let fill = crate::motion::lerp_color(
@@ -359,13 +405,18 @@ fn paint_tab_chrome(painter: &egui::Painter, rect: Rect, style: TabChromeStyle, 
     }
 }
 
+fn tab_separator_color(t: &Tokens) -> Color32 {
+    t.tab_strip_fg
+        .gamma_multiply(if t.is_dark { 0.18 } else { 0.22 })
+}
+
 fn paint_separator(painter: &egui::Painter, x: f32, cy: f32, t: &Tokens) {
     painter.line_segment(
         [
             pos2(x, cy - SEPARATOR_HALF_H),
             pos2(x, cy + SEPARATOR_HALF_H),
         ],
-        Stroke::new(1.0, crate::theme::header_hairline(t)),
+        Stroke::new(1.0, tab_separator_color(t)),
     );
 }
 
@@ -375,7 +426,7 @@ fn paint_horizontal_separator(painter: &egui::Painter, cx: f32, y: f32, t: &Toke
             pos2(cx - VERT_SEPARATOR_HALF_W, y),
             pos2(cx + VERT_SEPARATOR_HALF_W, y),
         ],
-        Stroke::new(1.0, crate::theme::header_hairline(t)),
+        Stroke::new(1.0, tab_separator_color(t)),
     );
 }
 
@@ -467,6 +518,7 @@ fn draw_home_tab(
             active: style.on_home,
             hover_t: home_hover_t,
             pos: style.pos,
+            drag_source: false,
         },
         t,
     );
@@ -519,14 +571,368 @@ fn draw_new_tab_button(
 
 struct NotebookTabDraw<'a> {
     pos_idx: usize,
+    tab_count: usize,
     tab: &'a OpenTab,
     rect: Rect,
     active: bool,
     bold_title: bool,
     touch_ergonomics: bool,
+    is_drag_source: bool,
+    suppress_click: bool,
     title: &'a str,
     cover: papercraft_doc::NotebookCover,
     toolbar_pos: ToolbarPosition,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TabDragState {
+    from_pos: usize,
+    tab_index: usize,
+    start_pos: egui::Pos2,
+    active: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DragInputSnapshot {
+    primary_pressed: bool,
+    primary_down: bool,
+    primary_released: bool,
+    escape_pressed: bool,
+    pointer_pos: Option<egui::Pos2>,
+    press_origin: Option<egui::Pos2>,
+}
+
+fn read_drag_snapshot(ui: &egui::Ui) -> DragInputSnapshot {
+    ui.input(|i| DragInputSnapshot {
+        primary_pressed: i.pointer.primary_pressed(),
+        primary_down: i.pointer.primary_down(),
+        primary_released: i.pointer.primary_released(),
+        escape_pressed: i.key_pressed(egui::Key::Escape),
+        pointer_pos: i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
+        press_origin: i.pointer.press_origin(),
+    })
+}
+
+fn load_tab_drag_state(
+    ctx: &egui::Context,
+    drag_id: egui::Id,
+    tabs: &[OpenTab],
+    snap: &DragInputSnapshot,
+) -> Option<TabDragState> {
+    if tabs.len() < 2
+        || snap.escape_pressed
+        || snap.primary_pressed
+        || (!snap.primary_down && !snap.primary_released)
+    {
+        ctx.data_mut(|d| d.remove::<TabDragState>(drag_id));
+        return None;
+    }
+    let mut ds = ctx.data(|d| d.get_temp::<TabDragState>(drag_id))?;
+    if tabs
+        .get(ds.from_pos)
+        .is_none_or(|tab| tab.index != ds.tab_index)
+    {
+        let Some(new_pos) = tabs.iter().position(|tab| tab.index == ds.tab_index) else {
+            ctx.data_mut(|d| d.remove::<TabDragState>(drag_id));
+            return None;
+        };
+        ds.from_pos = new_pos;
+    }
+    if !ds.active
+        && (snap.primary_down || snap.primary_released)
+        && let Some(pos) = snap.pointer_pos
+        && pos.distance(ds.start_pos) >= TAB_DRAG_THRESHOLD
+    {
+        ds.active = true;
+    }
+    ctx.data_mut(|d| d.insert_temp(drag_id, ds));
+    Some(ds)
+}
+
+fn maybe_begin_tab_drag(
+    ctx: &egui::Context,
+    drag_id: egui::Id,
+    drag_state: &mut Option<TabDragState>,
+    spec: &NotebookTabDraw<'_>,
+    resp: &egui::Response,
+    close_resp: Option<&egui::Response>,
+    snap: &DragInputSnapshot,
+) {
+    if spec.tab_count < 2 || drag_state.is_some() || !snap.primary_down {
+        return;
+    }
+    let close_down = close_resp.is_some_and(egui::Response::is_pointer_button_down_on);
+    if close_down {
+        return;
+    }
+    if !(resp.drag_started() || resp.is_pointer_button_down_on()) {
+        return;
+    }
+    let start_pos = snap
+        .press_origin
+        .or(snap.pointer_pos)
+        .unwrap_or_else(|| spec.rect.center());
+    let active = snap
+        .pointer_pos
+        .is_some_and(|pos| pos.distance(start_pos) >= TAB_DRAG_THRESHOLD);
+    let next = TabDragState {
+        from_pos: spec.pos_idx,
+        tab_index: spec.tab.index,
+        start_pos,
+        active,
+    };
+    ctx.data_mut(|d| d.insert_temp(drag_id, next));
+    *drag_state = Some(next);
+}
+
+struct TabDropTarget {
+    target_pos: usize,
+    indicator_coord: f32,
+}
+
+fn compute_tab_drop_target(
+    slots: &[TabSlot],
+    from_pos: usize,
+    pointer_pos: egui::Pos2,
+    horizontal: bool,
+) -> Option<TabDropTarget> {
+    let first_slot = slots.first()?;
+    let last_slot = slots.last()?;
+    let axis = if horizontal {
+        pointer_pos.x
+    } else {
+        pointer_pos.y
+    };
+
+    let mut insert_pos = first_slot.pos;
+    let mut indicator_coord = if horizontal {
+        first_slot.rect.left()
+    } else {
+        first_slot.rect.top()
+    };
+
+    for slot in slots {
+        let center = if horizontal {
+            slot.rect.center().x
+        } else {
+            slot.rect.center().y
+        };
+        if axis < center {
+            insert_pos = slot.pos;
+            indicator_coord = if slot.pos == first_slot.pos {
+                if horizontal {
+                    slot.rect.left()
+                } else {
+                    slot.rect.top()
+                }
+            } else if horizontal {
+                slot.rect.left() - TAB_GAP * 0.5
+            } else {
+                slot.rect.top() - TAB_GAP * 0.5
+            };
+            break;
+        }
+        insert_pos = slot.pos + 1;
+        indicator_coord = if horizontal {
+            slot.rect.right() + TAB_GAP * 0.5
+        } else {
+            slot.rect.bottom() + TAB_GAP * 0.5
+        };
+    }
+
+    if insert_pos > last_slot.pos {
+        indicator_coord = if horizontal {
+            last_slot.rect.right() + TAB_GAP * 0.5
+        } else {
+            last_slot.rect.bottom() + TAB_GAP * 0.5
+        };
+    }
+
+    let target_pos = if insert_pos > from_pos + 1 {
+        insert_pos - 1
+    } else if insert_pos < from_pos {
+        insert_pos
+    } else {
+        from_pos
+    };
+
+    Some(TabDropTarget {
+        target_pos,
+        indicator_coord,
+    })
+}
+
+fn drag_indicator_color(t: &Tokens) -> Color32 {
+    if crate::theme::wcag_contrast(t.accent, t.tab_strip_bg) >= 3.0 {
+        t.accent
+    } else {
+        t.tab_strip_fg
+    }
+}
+
+fn paint_tab_drag_feedback(
+    app: &PaperCraftApp,
+    ui: &egui::Ui,
+    base_id: egui::Id,
+    area_rect: Rect,
+    slots: &[TabSlot],
+    ds: TabDragState,
+    pointer_pos: egui::Pos2,
+    horizontal: bool,
+    t: &Tokens,
+) {
+    let accent = drag_indicator_color(t);
+    if let Some(drop) = compute_tab_drop_target(slots, ds.from_pos, pointer_pos, horizontal)
+        && drop.target_pos != ds.from_pos
+    {
+        let painter = ui.painter();
+        if horizontal {
+            let x = drop.indicator_coord;
+            let top = area_rect.top() + 5.0;
+            let bottom = area_rect.bottom() - 5.0;
+            painter.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(2.5, accent));
+            painter.circle_filled(pos2(x, top), 3.0, accent);
+            painter.circle_filled(pos2(x, bottom), 3.0, accent);
+        } else {
+            let y = drop.indicator_coord;
+            let left = area_rect.left() + 5.0;
+            let right = area_rect.right() - 5.0;
+            painter.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(2.5, accent));
+            painter.circle_filled(pos2(left, y), 3.0, accent);
+            painter.circle_filled(pos2(right, y), 3.0, accent);
+        }
+    }
+
+    if let Some((title, cover)) = tab_display_info(app, ds.tab_index) {
+        let ghost_painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            base_id.with("drag_ghost"),
+        ));
+        if horizontal {
+            let ghost_w = 172.0_f32.min(area_rect.width().max(84.0));
+            let ghost_h = (area_rect.height() - 6.0).max(26.0);
+            let half_w = ghost_w * 0.5;
+            let min_cx = (area_rect.left() + half_w).min(area_rect.center().x);
+            let max_cx = (area_rect.right() - half_w).max(area_rect.center().x);
+            let cx = pointer_pos.x.clamp(min_cx, max_cx);
+            let ghost_rect =
+                Rect::from_center_size(pos2(cx, area_rect.center().y), Vec2::new(ghost_w, ghost_h));
+            ghost_painter.rect_filled(ghost_rect, CornerRadius::same(HOVER_TAB_RADIUS), t.header_bg);
+            ghost_painter.rect_stroke(
+                ghost_rect,
+                CornerRadius::same(HOVER_TAB_RADIUS),
+                Stroke::new(1.2, accent.gamma_multiply(0.75)),
+                StrokeKind::Inside,
+            );
+            let cover_rect = Rect::from_min_size(
+                pos2(
+                    ghost_rect.left() + 10.0,
+                    ghost_rect.center().y - TAB_COVER_SIZE.y * 0.5,
+                ),
+                TAB_COVER_SIZE,
+            );
+            crate::customization_modals::paint_hardcover_book_cover(
+                &ghost_painter,
+                cover_rect,
+                cover,
+                None,
+                crate::theme::header_hairline(t),
+            );
+            let text_left = cover_rect.right() + 7.0;
+            let text_w = (ghost_rect.right() - 10.0 - text_left).max(16.0);
+            let galley = tab_title_galley(ui, title, text_w, t.header_fg, false);
+            let text_pos = pos2(text_left, ghost_rect.center().y - galley.size().y * 0.5);
+            ghost_painter.galley_with_override_text_color(text_pos, galley, t.header_fg);
+        } else {
+            let ghost_w = (area_rect.width() - 6.0).max(28.0);
+            let ghost_h = VERT_TAB_HEIGHT.min(area_rect.height().max(28.0));
+            let half_h = ghost_h * 0.5;
+            let min_cy = (area_rect.top() + half_h).min(area_rect.center().y);
+            let max_cy = (area_rect.bottom() - half_h).max(area_rect.center().y);
+            let cy = pointer_pos.y.clamp(min_cy, max_cy);
+            let ghost_rect =
+                Rect::from_center_size(pos2(area_rect.center().x, cy), Vec2::new(ghost_w, ghost_h));
+            ghost_painter.rect_filled(ghost_rect, CornerRadius::same(HOVER_TAB_RADIUS), t.header_bg);
+            ghost_painter.rect_stroke(
+                ghost_rect,
+                CornerRadius::same(HOVER_TAB_RADIUS),
+                Stroke::new(1.2, accent.gamma_multiply(0.75)),
+                StrokeKind::Inside,
+            );
+            let cover_rect = Rect::from_center_size(ghost_rect.center(), VERT_COVER_SIZE);
+            crate::customization_modals::paint_hardcover_book_cover(
+                &ghost_painter,
+                cover_rect,
+                cover,
+                None,
+                crate::theme::header_hairline(t),
+            );
+        }
+    }
+}
+
+fn attach_tab_context_menu(
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    pos_idx: usize,
+    tab_count: usize,
+    horizontal: bool,
+    t: &Tokens,
+) -> Option<TabAction> {
+    let mut menu_action = None;
+    let (prev_icon, prev_label, next_icon, next_label) = if horizontal {
+        (Icon::PrevPage, "Move Left", Icon::NextPage, "Move Right")
+    } else {
+        (Icon::MoveUp, "Move Up", Icon::MoveDown, "Move Down")
+    };
+    let _ = ui;
+    egui::Popup::context_menu(resp).width(176.0).show(|ui| {
+        if crate::library_folders::menu_item(ui, prev_icon, prev_label, pos_idx > 0, false, t)
+            .clicked()
+        {
+            menu_action = Some(TabAction::Move {
+                from: pos_idx,
+                to: pos_idx.saturating_sub(1),
+            });
+            ui.close();
+        }
+        if crate::library_folders::menu_item(
+            ui,
+            next_icon,
+            next_label,
+            pos_idx + 1 < tab_count,
+            false,
+            t,
+        )
+        .clicked()
+        {
+            menu_action = Some(TabAction::Move {
+                from: pos_idx,
+                to: pos_idx + 1,
+            });
+            ui.close();
+        }
+        ui.separator();
+        if crate::library_folders::menu_item(ui, Icon::Close, "Close Tab", true, false, t).clicked()
+        {
+            menu_action = Some(TabAction::Close(pos_idx));
+            ui.close();
+        }
+        if crate::library_folders::menu_item(
+            ui,
+            Icon::Close,
+            "Close Other Tabs",
+            tab_count > 1,
+            false,
+            t,
+        )
+        .clicked()
+        {
+            menu_action = Some(TabAction::CloseOthers(pos_idx));
+            ui.close();
+        }
+    });
+    menu_action
 }
 
 fn tab_display_info(
@@ -549,7 +955,6 @@ struct CloseBadgeArgs {
     close_rect: Rect,
     icon_dim: f32,
     active: bool,
-    hovered: bool,
     hover_t: f32,
 }
 
@@ -562,16 +967,15 @@ fn paint_tab_close_badge(
     let Some(close_resp) = close_resp else {
         return;
     };
-    if !args.active && !args.hovered {
-        return;
-    }
     let close_hovered = close_resp.hovered();
     if close_hovered {
-        ui.painter().rect_filled(
-            args.close_rect,
-            CornerRadius::same(6),
-            t.header_fg.gamma_multiply(0.16),
-        );
+        let hover_pill = if args.active {
+            t.header_fg.gamma_multiply(0.16)
+        } else {
+            t.tab_strip_fg.gamma_multiply(0.16)
+        };
+        ui.painter()
+            .rect_filled(args.close_rect, CornerRadius::same(6), hover_pill);
     }
     let close_fg = if args.active {
         if close_hovered {
@@ -596,24 +1000,31 @@ fn tab_tooltip(title: &str) -> String {
     } else {
         title
     };
-    format!("{display_title}\nClick to switch notebooks. Middle-click or press × to close the tab.")
+    format!("{display_title}\nClick to switch, drag to reorder, or press × to close.")
 }
 
 fn draw_notebook_tab(
     ui: &mut egui::Ui,
     base_id: egui::Id,
+    drag_id: egui::Id,
+    drag_state: &mut Option<TabDragState>,
+    snap: &DragInputSnapshot,
     spec: NotebookTabDraw<'_>,
     t: &Tokens,
 ) -> (TabSlot, Option<TabAction>) {
     let rect = spec.rect;
     let active = spec.active;
     let tab_id = base_id.with(("tab", spec.tab.id.as_str(), spec.tab.index));
+    let cursor = if spec.is_drag_source {
+        egui::CursorIcon::Grabbing
+    } else {
+        egui::CursorIcon::PointingHand
+    };
     let resp = ui
-        .interact(rect, tab_id, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .interact(rect, tab_id, Sense::click_and_drag())
+        .on_hover_cursor(cursor)
         .on_hover_text(tab_tooltip(spec.title));
-    let hovered = resp.contains_pointer();
-    let allow_close = active || (!spec.touch_ergonomics && rect.width() >= TAB_CLOSE_MIN_WIDTH);
+    let allow_close = active || rect.width() >= TAB_CLOSE_MIN_WIDTH;
     let close_rect = Rect::from_center_size(
         pos2(
             rect.right() - TAB_PAD_X * 0.5 - TAB_CLOSE_SIZE * 0.5,
@@ -621,8 +1032,8 @@ fn draw_notebook_tab(
         ),
         Vec2::splat(TAB_CLOSE_SIZE),
     );
-    let close_hit_rect = if spec.touch_ergonomics && active {
-        close_rect.expand(6.0).intersect(rect)
+    let close_hit_rect = if spec.touch_ergonomics {
+        close_rect.expand(4.0).intersect(rect)
     } else {
         close_rect
     };
@@ -631,6 +1042,27 @@ fn draw_notebook_tab(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Close tab")
     });
+    maybe_begin_tab_drag(
+        ui.ctx(),
+        drag_id,
+        drag_state,
+        &spec,
+        &resp,
+        close_resp.as_ref(),
+        snap,
+    );
+    let menu_action = attach_tab_context_menu(
+        ui,
+        &resp,
+        spec.pos_idx,
+        spec.tab_count,
+        spec.toolbar_pos.is_horizontal(),
+        t,
+    );
+    let close_hovered = close_resp
+        .as_ref()
+        .is_some_and(egui::Response::contains_pointer);
+    let hovered = resp.contains_pointer() || close_hovered;
 
     let hover_t = crate::motion::hover_factor(ui.ctx(), tab_id.with("hov"), hovered && !active);
     let painter = ui.painter();
@@ -641,6 +1073,7 @@ fn draw_notebook_tab(
             active,
             hover_t,
             pos: spec.toolbar_pos,
+            drag_source: spec.is_drag_source,
         },
         t,
     );
@@ -670,11 +1103,14 @@ fn draw_notebook_tab(
         rect.right() - TAB_PAD_X
     };
     if text_right - text_left >= 16.0 {
-        let text_color = if active {
+        let mut text_color = if active && !spec.is_drag_source {
             t.header_fg
         } else {
             inactive_tab_fg(hover_t, true, t)
         };
+        if spec.is_drag_source {
+            text_color = text_color.gamma_multiply(0.55);
+        }
         let galley = tab_title_galley(
             ui,
             spec.title,
@@ -692,17 +1128,18 @@ fn draw_notebook_tab(
         &CloseBadgeArgs {
             close_rect,
             icon_dim: TAB_CLOSE_ICON_DIM,
-            active,
-            hovered,
+            active: active && !spec.is_drag_source,
             hover_t,
         },
         t,
     );
 
     let close_clicked = close_resp.as_ref().is_some_and(|r| r.clicked());
-    let action = if close_clicked || resp.middle_clicked() {
+    let action = if menu_action.is_some() {
+        menu_action
+    } else if close_clicked || resp.middle_clicked() {
         Some(TabAction::Close(spec.pos_idx))
-    } else if resp.clicked() && !active {
+    } else if resp.clicked() && !active && !spec.suppress_click {
         Some(TabAction::Activate(spec.tab.index))
     } else {
         None
@@ -710,7 +1147,7 @@ fn draw_notebook_tab(
     let slot = TabSlot {
         pos: spec.pos_idx,
         rect,
-        active,
+        active: active && !spec.is_drag_source,
         hovered,
     };
     (slot, action)
@@ -719,25 +1156,32 @@ fn draw_notebook_tab(
 fn draw_vertical_notebook_tab(
     ui: &mut egui::Ui,
     base_id: egui::Id,
+    drag_id: egui::Id,
+    drag_state: &mut Option<TabDragState>,
+    snap: &DragInputSnapshot,
     spec: NotebookTabDraw<'_>,
     t: &Tokens,
 ) -> (TabSlot, Option<TabAction>) {
     let rect = spec.rect;
     let active = spec.active;
     let tab_id = base_id.with(("vtab", spec.tab.id.as_str(), spec.tab.index));
+    let cursor = if spec.is_drag_source {
+        egui::CursorIcon::Grabbing
+    } else {
+        egui::CursorIcon::PointingHand
+    };
     let resp = ui
-        .interact(rect, tab_id, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .interact(rect, tab_id, Sense::click_and_drag())
+        .on_hover_cursor(cursor)
         .on_hover_text(tab_tooltip(spec.title));
-    let hovered = resp.contains_pointer();
-    let allow_close = active || !spec.touch_ergonomics;
+    let allow_close = active || rect.height() >= 34.0;
     let close_rect = Rect::from_center_size(
         pos2(rect.right() - 8.5, rect.top() + 8.5),
         Vec2::splat(VERT_CLOSE_SIZE),
     );
     let close_resp = allow_close.then(|| {
-        let close_hit_rect = if spec.touch_ergonomics && active {
-            close_rect.expand(6.0).intersect(rect)
+        let close_hit_rect = if spec.touch_ergonomics {
+            close_rect.expand(4.0).intersect(rect)
         } else {
             close_rect
         };
@@ -745,6 +1189,27 @@ fn draw_vertical_notebook_tab(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Close tab")
     });
+    maybe_begin_tab_drag(
+        ui.ctx(),
+        drag_id,
+        drag_state,
+        &spec,
+        &resp,
+        close_resp.as_ref(),
+        snap,
+    );
+    let menu_action = attach_tab_context_menu(
+        ui,
+        &resp,
+        spec.pos_idx,
+        spec.tab_count,
+        spec.toolbar_pos.is_horizontal(),
+        t,
+    );
+    let close_hovered = close_resp
+        .as_ref()
+        .is_some_and(egui::Response::contains_pointer);
+    let hovered = resp.contains_pointer() || close_hovered;
 
     let hover_t = crate::motion::hover_factor(ui.ctx(), tab_id.with("hov"), hovered && !active);
     let painter = ui.painter();
@@ -755,6 +1220,7 @@ fn draw_vertical_notebook_tab(
             active,
             hover_t,
             pos: spec.toolbar_pos,
+            drag_source: spec.is_drag_source,
         },
         t,
     );
@@ -777,25 +1243,26 @@ fn draw_vertical_notebook_tab(
         &CloseBadgeArgs {
             close_rect,
             icon_dim: VERT_CLOSE_ICON_DIM,
-            active,
-            hovered,
+            active: active && !spec.is_drag_source,
             hover_t,
         },
         t,
     );
 
-    let action =
-        if close_resp.as_ref().is_some_and(egui::Response::clicked) || resp.middle_clicked() {
-            Some(TabAction::Close(spec.pos_idx))
-        } else if resp.clicked() && !active {
-            Some(TabAction::Activate(spec.tab.index))
-        } else {
-            None
-        };
+    let close_clicked = close_resp.as_ref().is_some_and(egui::Response::clicked);
+    let action = if menu_action.is_some() {
+        menu_action
+    } else if close_clicked || resp.middle_clicked() {
+        Some(TabAction::Close(spec.pos_idx))
+    } else if resp.clicked() && !active && !spec.suppress_click {
+        Some(TabAction::Activate(spec.tab.index))
+    } else {
+        None
+    };
     let slot = TabSlot {
         pos: spec.pos_idx,
         rect,
-        active,
+        active: active && !spec.is_drag_source,
         hovered,
     };
     (slot, action)
@@ -821,6 +1288,12 @@ fn draw_tab_separators(
             paint_separator(painter, a.rect.right() + TAB_GAP * 0.5, cy, t);
         }
     }
+    if let Some(last_slot) = slots.last()
+        && !last_slot.active
+        && !last_slot.hovered
+    {
+        paint_separator(painter, last_slot.rect.right() + TAB_GAP * 0.5, cy, t);
+    }
 }
 
 fn draw_vertical_tab_separators(
@@ -843,6 +1316,12 @@ fn draw_vertical_tab_separators(
             paint_horizontal_separator(painter, cx, a.rect.bottom() + TAB_GAP * 0.5, t);
         }
     }
+    if let Some(last_slot) = slots.last()
+        && !last_slot.active
+        && !last_slot.hovered
+    {
+        paint_horizontal_separator(painter, cx, last_slot.rect.bottom() + TAB_GAP * 0.5, t);
+    }
 }
 
 struct TabScrollWindowSpec<'a> {
@@ -853,6 +1332,7 @@ struct TabScrollWindowSpec<'a> {
     visible: usize,
     active_pos: Option<usize>,
     horizontal: bool,
+    suppress_pointer_drag: bool,
 }
 
 fn update_tab_scroll_window(ui: &egui::Ui, spec: TabScrollWindowSpec<'_>) -> usize {
@@ -864,6 +1344,7 @@ fn update_tab_scroll_window(ui: &egui::Ui, spec: TabScrollWindowSpec<'_>) -> usi
         visible,
         active_pos,
         horizontal,
+        suppress_pointer_drag,
     } = spec;
     let max_first = n.saturating_sub(visible);
     let first_id = base_id.with((prefix, "first"));
@@ -907,7 +1388,8 @@ fn update_tab_scroll_window(ui: &egui::Ui, spec: TabScrollWindowSpec<'_>) -> usi
                     step_delta += d;
                 }
             }
-            if i.pointer.primary_down()
+            if !suppress_pointer_drag
+                && i.pointer.primary_down()
                 && i.pointer
                     .press_origin()
                     .is_some_and(|p| area_rect.contains(p))
@@ -961,6 +1443,7 @@ fn draw_strip(
     active_span: &mut Option<(f32, f32)>,
 ) -> Option<TabAction> {
     let base_id = egui::Id::unique("papercraft_tab_strip");
+    let drag_id = base_id.with("drag_state");
     let screen = if app.view.motion.screen.is_animating() {
         app.view.motion.screen.rendered
     } else {
@@ -994,6 +1477,10 @@ fn draw_strip(
     }
 
     let tabs = &app.view.open_tabs;
+    let snap = read_drag_snapshot(ui);
+    let mut drag_state = load_tab_drag_state(ui.ctx(), drag_id, tabs, &snap);
+    let active_drag_pos = drag_state.filter(|ds| ds.active).map(|ds| ds.from_pos);
+
     let area_left = home_rect.right() + TAB_GAP * 2.0;
     let area_right = (new_rect.left() - 6.0).max(area_left);
     let area_w = area_right - area_left;
@@ -1029,6 +1516,7 @@ fn draw_strip(
                 visible,
                 active_pos,
                 horizontal: true,
+                suppress_pointer_drag: drag_state.is_some(),
             },
         );
         let gaps = TAB_GAP * visible.saturating_sub(1) as f32;
@@ -1042,17 +1530,25 @@ fn draw_strip(
             let Some((title, cover)) = tab_display_info(app, tab.index) else {
                 continue;
             };
+            let is_drag_source = active_drag_pos == Some(pos_idx);
+            let suppress_click = active_drag_pos.is_some();
 
             let (slot, tab_action) = draw_notebook_tab(
                 ui,
                 base_id,
+                drag_id,
+                &mut drag_state,
+                &snap,
                 NotebookTabDraw {
                     pos_idx,
+                    tab_count: n,
                     tab,
                     rect,
                     active,
                     bold_title: active && app.view.rich_fonts_installed,
                     touch_ergonomics: app.view.touch_ergonomics_active,
+                    is_drag_source,
+                    suppress_click,
                     title,
                     cover,
                     toolbar_pos,
@@ -1062,7 +1558,7 @@ fn draw_strip(
             if let Some(tab_action) = tab_action {
                 action = Some(tab_action);
             }
-            if active {
+            if active && !is_drag_source {
                 *active_span = Some((rect.left(), rect.right()));
             }
             slots.push(slot);
@@ -1071,6 +1567,28 @@ fn draw_strip(
 
     let home_quiet = !on_home && !home_resp.contains_pointer();
     draw_tab_separators(ui.painter(), &slots, home_quiet, cy, t);
+
+    if let Some(ds) = drag_state
+        && ds.active
+    {
+        if snap.primary_released {
+            if let Some(pos) = snap.pointer_pos
+                && let Some(drop) = compute_tab_drop_target(&slots, ds.from_pos, pos, true)
+                && drop.target_pos != ds.from_pos
+            {
+                action = Some(TabAction::Move {
+                    from: ds.from_pos,
+                    to: drop.target_pos,
+                });
+            }
+            ui.ctx().data_mut(|d| d.remove::<TabDragState>(drag_id));
+        } else if let Some(pos) = snap.pointer_pos {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            paint_tab_drag_feedback(app, ui, base_id, area_rect, &slots, ds, pos, true, t);
+        }
+    } else if snap.primary_released || !snap.primary_down {
+        ui.ctx().data_mut(|d| d.remove::<TabDragState>(drag_id));
+    }
 
     action
 }
@@ -1084,6 +1602,7 @@ fn draw_vertical_strip(
     active_span: &mut Option<(f32, f32)>,
 ) -> Option<TabAction> {
     let base_id = egui::Id::unique("papercraft_tab_strip_vert");
+    let drag_id = base_id.with("drag_state");
     let screen = if app.view.motion.screen.is_animating() {
         app.view.motion.screen.rendered
     } else {
@@ -1120,6 +1639,10 @@ fn draw_vertical_strip(
     }
 
     let tabs = &app.view.open_tabs;
+    let snap = read_drag_snapshot(ui);
+    let mut drag_state = load_tab_drag_state(ui.ctx(), drag_id, tabs, &snap);
+    let active_drag_pos = drag_state.filter(|ds| ds.active).map(|ds| ds.from_pos);
+
     let area_top = home_rect.bottom() + TAB_GAP * 2.0;
     let area_bottom = (new_rect.top() - 6.0).max(area_top);
     let area_h = area_bottom - area_top;
@@ -1151,6 +1674,7 @@ fn draw_vertical_strip(
                 visible,
                 active_pos,
                 horizontal: false,
+                suppress_pointer_drag: drag_state.is_some(),
             },
         );
 
@@ -1163,17 +1687,25 @@ fn draw_vertical_strip(
             let Some((title, cover)) = tab_display_info(app, tab.index) else {
                 continue;
             };
+            let is_drag_source = active_drag_pos == Some(pos_idx);
+            let suppress_click = active_drag_pos.is_some();
 
             let (slot, tab_action) = draw_vertical_notebook_tab(
                 ui,
                 base_id,
+                drag_id,
+                &mut drag_state,
+                &snap,
                 NotebookTabDraw {
                     pos_idx,
+                    tab_count: n,
                     tab,
                     rect,
                     active,
                     bold_title: false,
                     touch_ergonomics: app.view.touch_ergonomics_active,
+                    is_drag_source,
+                    suppress_click,
                     title,
                     cover,
                     toolbar_pos,
@@ -1183,7 +1715,7 @@ fn draw_vertical_strip(
             if let Some(tab_action) = tab_action {
                 action = Some(tab_action);
             }
-            if active {
+            if active && !is_drag_source {
                 *active_span = Some((rect.top(), rect.bottom()));
             }
             slots.push(slot);
@@ -1192,6 +1724,28 @@ fn draw_vertical_strip(
 
     let home_quiet = !on_home && !home_resp.contains_pointer();
     draw_vertical_tab_separators(ui.painter(), &slots, home_quiet, cx, t);
+
+    if let Some(ds) = drag_state
+        && ds.active
+    {
+        if snap.primary_released {
+            if let Some(pos) = snap.pointer_pos
+                && let Some(drop) = compute_tab_drop_target(&slots, ds.from_pos, pos, false)
+                && drop.target_pos != ds.from_pos
+            {
+                action = Some(TabAction::Move {
+                    from: ds.from_pos,
+                    to: drop.target_pos,
+                });
+            }
+            ui.ctx().data_mut(|d| d.remove::<TabDragState>(drag_id));
+        } else if let Some(pos) = snap.pointer_pos {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            paint_tab_drag_feedback(app, ui, base_id, area_rect, &slots, ds, pos, false, t);
+        }
+    } else if snap.primary_released || !snap.primary_down {
+        ui.ctx().data_mut(|d| d.remove::<TabDragState>(drag_id));
+    }
 
     action
 }
@@ -1694,5 +2248,184 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn drag_pointer(
+        app: &mut PaperCraftApp,
+        ctx: &egui::Context,
+        from: egui::Pos2,
+        to: egui::Pos2,
+        time: f64,
+    ) {
+        let mid = pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+        run_frame(
+            app,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            time,
+        );
+        run_frame(app, ctx, vec![egui::Event::PointerMoved(mid)], time + 0.03);
+        run_frame(app, ctx, vec![egui::Event::PointerMoved(to)], time + 0.06);
+        run_frame(
+            app,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(to),
+                egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            time + 0.09,
+        );
+    }
+
+    #[test]
+    fn inactive_tabs_always_render_close_button_even_when_unhovered_and_in_touch_mode() {
+        let mut app = app_with_three_notebooks();
+        crate::open_notebook_in_editor(&mut app, 0);
+        crate::open_notebook_in_editor(&mut app, 1);
+        sync_open_tabs(&mut app);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(AppScreen::Editor);
+        app.view.touch_ergonomics_active = true;
+
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1280.0, 800.0),
+                )),
+                time: Some(0.1),
+                events: vec![egui::Event::PointerMoved(pos2(640.0, 400.0))],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show(&mut app, ui);
+            },
+        );
+
+        let area_left = 6.0 + HOME_TAB_WIDTH + TAB_GAP * 2.0;
+        let inactive_tab_right = area_left + TAB_MAX_WIDTH;
+        let inactive_close_rect = Rect::from_center_size(
+            pos2(
+                inactive_tab_right - TAB_PAD_X * 0.5 - TAB_CLOSE_SIZE * 0.5,
+                TAB_TOP_GAP + TAB_HEIGHT * 0.5,
+            ),
+            Vec2::splat(TAB_CLOSE_SIZE),
+        );
+
+        fn has_mesh_inside(shape: &egui::Shape, target: Rect) -> bool {
+            match shape {
+                egui::Shape::Mesh(mesh) => {
+                    if mesh.vertices.is_empty() {
+                        return false;
+                    }
+                    let mut min_x = f32::INFINITY;
+                    let mut min_y = f32::INFINITY;
+                    let mut max_x = f32::NEG_INFINITY;
+                    let mut max_y = f32::NEG_INFINITY;
+                    for v in &mesh.vertices {
+                        min_x = min_x.min(v.pos.x);
+                        min_y = min_y.min(v.pos.y);
+                        max_x = max_x.max(v.pos.x);
+                        max_y = max_y.max(v.pos.y);
+                    }
+                    let bounds = Rect::from_min_max(pos2(min_x, min_y), pos2(max_x, max_y));
+                    target.contains_rect(bounds.shrink(0.5))
+                }
+                egui::Shape::Vec(items) => items.iter().any(|s| has_mesh_inside(s, target)),
+                _ => false,
+            }
+        }
+
+        let rendered_inactive_close = out
+            .shapes
+            .iter()
+            .any(|c| has_mesh_inside(&c.shape, inactive_close_rect));
+        out.drop_without_applying_deltas();
+        assert!(
+            rendered_inactive_close,
+            "expected unhovered inactive tab to render close × icon inside {inactive_close_rect:?}"
+        );
+    }
+
+    #[test]
+    fn move_tab_and_close_other_tabs_handle_bounds_and_active_notebook() {
+        let mut app = app_with_three_notebooks();
+        for index in 0..3 {
+            crate::open_notebook_in_editor(&mut app, index);
+            sync_open_tabs(&mut app);
+        }
+        let order = |a: &PaperCraftApp| -> Vec<usize> {
+            a.view.open_tabs.iter().map(|t| t.index).collect()
+        };
+        assert_eq!(order(&app), vec![0, 1, 2]);
+
+        move_tab(&mut app, 0, 2);
+        assert_eq!(order(&app), vec![1, 2, 0]);
+        assert_eq!(app.session.active_notebook, 2);
+
+        move_tab(&mut app, 2, 0);
+        assert_eq!(order(&app), vec![0, 1, 2]);
+
+        // Out-of-bounds and same-index moves are safely ignored.
+        move_tab(&mut app, 1, 1);
+        move_tab(&mut app, 99, 0);
+        move_tab(&mut app, 0, 99);
+        assert_eq!(order(&app), vec![0, 1, 2]);
+
+        close_other_tabs(&mut app, 1);
+        assert_eq!(order(&app), vec![1]);
+        assert_eq!(app.session.active_notebook, 1);
+    }
+
+    #[test]
+    fn dragging_horizontal_and_vertical_tabs_reorders_open_tabs_without_changing_active() {
+        let mut app = app_with_three_notebooks();
+        for index in 0..3 {
+            crate::open_notebook_in_editor(&mut app, index);
+            sync_open_tabs(&mut app);
+        }
+        app.view.motion.screen = crate::motion::ScreenTransition::new(AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        run_frame(&mut app, &ctx, Vec::new(), 0.0);
+        run_frame(&mut app, &ctx, Vec::new(), 0.05);
+
+        let area_left = 6.0 + HOME_TAB_WIDTH + TAB_GAP * 2.0;
+        let cy = TAB_TOP_GAP + TAB_HEIGHT * 0.5;
+        let tab0_center = pos2(area_left + TAB_MAX_WIDTH * 0.5, cy);
+        let past_tab2_center = pos2(area_left + 2.0 * (TAB_MAX_WIDTH + TAB_GAP) + TAB_MAX_WIDTH * 0.8, cy);
+        drag_pointer(&mut app, &ctx, tab0_center, past_tab2_center, 0.2);
+
+        let order = |a: &PaperCraftApp| -> Vec<usize> {
+            a.view.open_tabs.iter().map(|t| t.index).collect()
+        };
+        assert_eq!(order(&app), vec![1, 2, 0]);
+        assert_eq!(
+            app.session.active_notebook, 2,
+            "reordering tabs must keep active notebook unchanged"
+        );
+
+        // Dragging vertical tabs when docked Left reorders vertically too.
+        app.session.prefs.toolbar_position = ToolbarPosition::Left;
+        run_frame(&mut app, &ctx, Vec::new(), 0.5);
+        let first_top = TAB_TOP_GAP + VERT_HOME_HEIGHT + TAB_GAP * 2.0;
+        let cx = TAB_TOP_GAP + VERT_TAB_WIDTH * 0.5;
+        let vtab0_center = pos2(cx, first_top + VERT_TAB_HEIGHT * 0.5);
+        let vtab1_lower = pos2(cx, first_top + VERT_TAB_HEIGHT + TAB_GAP + VERT_TAB_HEIGHT * 0.8);
+        drag_pointer(&mut app, &ctx, vtab0_center, vtab1_lower, 0.6);
+        assert_eq!(order(&app), vec![2, 1, 0]);
     }
 }

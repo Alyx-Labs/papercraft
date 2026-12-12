@@ -35,8 +35,11 @@ pub(crate) const SIDEBAR_MIN_VIEWPORT: f32 = 760.0;
 /// Maximum characters allowed in a single folder name.
 pub(crate) const MAX_FOLDER_NAME_CHARS: usize = 48;
 
-const ROW_HEIGHT: f32 = 30.0;
-const INDENT: f32 = 14.0;
+const PRIMARY_ROW_HEIGHT: f32 = 42.0;
+const PRIMARY_POPUP_ROW_HEIGHT: f32 = 34.0;
+const TREE_ROW_HEIGHT: f32 = 36.0;
+const TREE_POPUP_ROW_HEIGHT: f32 = 32.0;
+const INDENT: f32 = 16.0;
 const FOLDER_CARD_HEIGHT: f32 = 188.0;
 const SIDEBAR_FOOTER_HEIGHT: f32 = 28.0;
 
@@ -1014,8 +1017,78 @@ enum DropKind {
     Accept,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavRowTier {
+    Primary,
+    Tree,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NavRowMetrics {
+    height: f32,
+    icon_size: f32,
+    font_size: f32,
+    left_pad: f32,
+    icon_gap: f32,
+    corner_radius: u8,
+    chevron_size: f32,
+    count_font_size: f32,
+    slot_width: f32,
+}
+
+fn nav_row_metrics(tier: NavRowTier, mode: NavMode) -> NavRowMetrics {
+    match (tier, mode) {
+        (NavRowTier::Primary, NavMode::Sidebar) => NavRowMetrics {
+            height: PRIMARY_ROW_HEIGHT,
+            icon_size: 20.0,
+            font_size: 14.5,
+            left_pad: 12.0,
+            icon_gap: 12.0,
+            corner_radius: 10,
+            chevron_size: 15.0,
+            count_font_size: 12.0,
+            slot_width: 28.0,
+        },
+        (NavRowTier::Primary, NavMode::Popup) => NavRowMetrics {
+            height: PRIMARY_POPUP_ROW_HEIGHT,
+            icon_size: 17.5,
+            font_size: 13.5,
+            left_pad: 10.0,
+            icon_gap: 10.0,
+            corner_radius: 8,
+            chevron_size: 14.0,
+            count_font_size: 11.5,
+            slot_width: 26.0,
+        },
+        (NavRowTier::Tree, NavMode::Sidebar) => NavRowMetrics {
+            height: TREE_ROW_HEIGHT,
+            icon_size: 18.0,
+            font_size: 13.5,
+            left_pad: 10.0,
+            icon_gap: 10.0,
+            corner_radius: 9,
+            chevron_size: 15.0,
+            count_font_size: 11.5,
+            slot_width: 28.0,
+        },
+        (NavRowTier::Tree, NavMode::Popup) => NavRowMetrics {
+            height: TREE_POPUP_ROW_HEIGHT,
+            icon_size: 16.0,
+            font_size: 12.5,
+            left_pad: 8.0,
+            icon_gap: 8.0,
+            corner_radius: 8,
+            chevron_size: 14.0,
+            count_font_size: 11.0,
+            slot_width: 26.0,
+        },
+    }
+}
+
 struct NavRowSpec<'a> {
     id: egui::Id,
+    tier: NavRowTier,
+    mode: NavMode,
     icon: Icon,
     label: &'a str,
     count: Option<usize>,
@@ -1058,7 +1131,7 @@ fn paint_more_slot(ui: &egui::Ui, slot: MoreSlot, t: &Tokens) -> f32 {
         }
         paint_icon(
             p,
-            Rect::from_center_size(slot.rect.center(), Vec2::splat(15.0)),
+            Rect::from_center_size(slot.rect.center(), Vec2::splat(16.0)),
             Icon::More,
             t.text.gamma_multiply(vis_t),
         );
@@ -1067,8 +1140,9 @@ fn paint_more_slot(ui: &egui::Ui, slot: MoreSlot, t: &Tokens) -> f32 {
 }
 
 fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowResponse {
+    let m = nav_row_metrics(spec.tier, spec.mode);
     let width = ui.available_width().max(1.0);
-    let (rect, row) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
+    let (rect, row) = ui.allocate_exact_size(Vec2::new(width, m.height), Sense::click());
     let accepts_drop = spec.drop == DropKind::Accept;
     let drag_over = accepts_drop && row.dnd_hover_payload::<NotebookDragPayload>().is_some();
     let dropped = if accepts_drop {
@@ -1081,7 +1155,7 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
 
     let compact_indent = rect.width() < 220.0;
     let indent_step = if compact_indent {
-        INDENT.min(10.0)
+        INDENT.min(11.0)
     } else {
         INDENT
     };
@@ -1090,17 +1164,23 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
     } else {
         spec.depth
     };
-    let mut x = rect.left() + 6.0 + effective_depth as f32 * indent_step;
+    let mut x = rect.left() + m.left_pad + effective_depth as f32 * indent_step;
     let chevron_rect = (spec.expander != Expander::None).then(|| {
-        let r = Rect::from_center_size(pos2(x + 7.0, rect.center().y), Vec2::splat(14.0));
-        x += 16.0;
+        let r = Rect::from_center_size(
+            pos2(x + m.chevron_size * 0.5, rect.center().y),
+            Vec2::splat(m.chevron_size),
+        );
+        x += m.chevron_size + 4.0;
         r
     });
-    let icon_rect = Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(15.0));
-    x += 22.0;
+    let icon_rect = Rect::from_center_size(
+        pos2(x + m.icon_size * 0.5, rect.center().y),
+        Vec2::splat(m.icon_size),
+    );
+    x += m.icon_size + m.icon_gap;
     let slot_rect = Rect::from_min_max(
-        pos2(rect.right() - 28.0, rect.top() + 3.0),
-        pos2(rect.right() - 3.0, rect.bottom() - 3.0),
+        pos2(rect.right() - m.slot_width - 4.0, rect.top() + 4.0),
+        pos2(rect.right() - 4.0, rect.bottom() - 4.0),
     );
 
     let chevron_clicked = match (chevron_rect, spec.expander) {
@@ -1141,21 +1221,26 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
         let rest_fill =
             crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hover_t);
         let fill = crate::motion::lerp_color(rest_fill, vis.soft_fill, select_t);
-        p.rect_filled(rect, CornerRadius::same(7), fill);
+        p.rect_filled(rect, CornerRadius::same(m.corner_radius), fill);
         if drag_t > 0.02 {
             p.rect_stroke(
                 rect,
-                CornerRadius::same(7),
+                CornerRadius::same(m.corner_radius),
                 Stroke::new(1.5, vis.icon.gamma_multiply(drag_t)),
                 StrokeKind::Inside,
             );
         }
         let rest_fg = if spec.muted { t.text_muted } else { t.text };
-        let fg = crate::motion::lerp_color(rest_fg, vis.selected_text, select_t);
-        let icon_fg = if spec.item_color.is_some() {
-            crate::motion::lerp_color(vis.icon, vis.selected_text, select_t * 0.5)
+        let active_label_fg = if spec.item_color.is_some() {
+            vis.selected_text
         } else {
-            fg
+            t.text
+        };
+        let fg = crate::motion::lerp_color(rest_fg, active_label_fg, select_t);
+        let icon_fg = if spec.item_color.is_some() {
+            crate::motion::lerp_color(vis.icon, vis.selected_text, select_t * 0.35)
+        } else {
+            crate::motion::lerp_color(rest_fg, vis.icon, select_t)
         };
         if let Some(r) = chevron_rect {
             let chevron_icon = match spec.expander {
@@ -1169,8 +1254,8 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
         }
         paint_icon(p, icon_rect, spec.icon, icon_fg);
 
-        let label_right = slot_rect.left() - 4.0;
-        let galley = truncated_galley(ui, spec.label, 12.5, fg, label_right - x);
+        let label_right = rect.right() - m.slot_width - 10.0;
+        let galley = truncated_galley(ui, spec.label, m.font_size, fg, label_right - x);
         p.galley(pos2(x, rect.center().y - galley.size().y * 0.5), galley, fg);
 
         let more_hovered = more.as_ref().is_some_and(egui::Response::hovered) || menu_open;
@@ -1178,7 +1263,7 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
             ui,
             MoreSlot {
                 rect: slot_rect,
-                radius: 5,
+                radius: 6,
                 id: more_id,
                 visible: show_more,
                 hovered: more_hovered,
@@ -1191,12 +1276,12 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
             let count_color = t.text_muted.gamma_multiply(1.0 - more_vis_t);
             let galley = ui.painter().layout_no_wrap(
                 count.to_string(),
-                FontId::proportional(11.0),
+                FontId::proportional(m.count_font_size),
                 count_color,
             );
             p.galley(
                 pos2(
-                    slot_rect.right() - 4.0 - galley.size().x,
+                    rect.right() - 12.0 - galley.size().x,
                     rect.center().y - galley.size().y * 0.5,
                 ),
                 galley,
@@ -1213,14 +1298,43 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
     }
 }
 
+fn sidebar_hairline_divider(ui: &mut egui::Ui, v_pad: f32, t: &Tokens) {
+    ui.add_space(v_pad);
+    let width = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let inset = 8.0_f32.min(width * 0.1);
+        ui.painter().hline(
+            (rect.left() + inset)..=(rect.right() - inset),
+            rect.center().y,
+            Stroke::new(1.0, t.border.gamma_multiply(0.55)),
+        );
+    }
+    ui.add_space(v_pad);
+}
+
+fn sidebar_primary_heading(ui: &mut egui::Ui, title: &str, t: &Tokens) {
+    let width = ui.available_width().max(1.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 32.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(12.0);
+            ui.add(
+                egui::Label::new(RichText::new(title).size(22.0).strong().color(t.text)).truncate(),
+            );
+        },
+    );
+}
+
 fn section_header(ui: &mut egui::Ui, title: &str, add_tooltip: Option<&str>, t: &Tokens) -> bool {
     let width = ui.available_width().max(1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
     let galley =
         ui.painter()
-            .layout_no_wrap(title.to_string(), FontId::proportional(10.5), t.text_muted);
+            .layout_no_wrap(title.to_string(), FontId::proportional(12.0), t.text_muted);
     ui.painter().galley(
-        pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
+        pos2(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
         galley,
         t.text_muted,
     );
@@ -1229,7 +1343,7 @@ fn section_header(ui: &mut egui::Ui, title: &str, add_tooltip: Option<&str>, t: 
     };
     let btn_rect = Rect::from_center_size(
         pos2(rect.right() - 14.0, rect.center().y),
-        Vec2::splat(22.0),
+        Vec2::splat(26.0),
     );
     let resp = ui
         .interact(
@@ -1243,13 +1357,13 @@ fn section_header(ui: &mut egui::Ui, title: &str, add_tooltip: Option<&str>, t: 
     if hover_t > 0.02 {
         ui.painter().rect_filled(
             btn_rect,
-            CornerRadius::same(5),
+            CornerRadius::same(6),
             t.border.gamma_multiply(0.7 * hover_t),
         );
     }
     paint_icon(
         ui.painter(),
-        btn_rect.shrink(4.0),
+        btn_rect.shrink(5.5),
         Icon::Plus,
         crate::motion::lerp_color(t.text_muted, t.text, hover_t),
     );
@@ -1352,7 +1466,7 @@ pub(crate) fn show_sidebar_panel_in(
     let frame = egui::Frame::NONE
         .fill(t.toolbar_bg)
         .stroke(Stroke::new(1.0, t.border))
-        .inner_margin(Margin::symmetric(10, 12));
+        .inner_margin(Margin::symmetric(14, 14));
     crate::fixed_side_panel_with_peer_in(
         ui,
         egui::Panel::left("papercraft_home_library_sidebar")
@@ -1530,15 +1644,15 @@ fn draw_library_nav_with_notice(
         ),
     };
     scroll.show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = if mode == NavMode::Sidebar { 4.0 } else { 2.0 };
         draw_library_views(ui, &snapshot, mode, t, &mut actions);
-        ui.add_space(14.0);
+        sidebar_hairline_divider(ui, 6.0, t);
         draw_folder_section(ui, &snapshot, mode, t, &mut actions);
         if !snapshot.tags.is_empty() {
-            ui.add_space(14.0);
+            sidebar_hairline_divider(ui, 6.0, t);
             draw_tag_section(ui, &snapshot, mode, t, &mut actions);
         }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
     });
     for action in actions {
         apply_library_action(app, action);
@@ -1759,6 +1873,58 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> bool {
     link_resp.clicked()
 }
 
+struct PrimaryNavEntry<'a> {
+    scope: LibraryScope,
+    icon: Icon,
+    label: &'a str,
+    count: usize,
+    tooltip: &'a str,
+    drop: DropKind,
+}
+
+fn draw_primary_nav_entry(
+    ui: &mut egui::Ui,
+    snap: &NavSnapshot,
+    mode: NavMode,
+    entry: PrimaryNavEntry<'_>,
+    t: &Tokens,
+    actions: &mut Vec<LibraryAction>,
+) {
+    let spec = NavRowSpec {
+        id: ui.scope_id().with(("nav_view", entry.label)),
+        tier: NavRowTier::Primary,
+        mode,
+        icon: entry.icon,
+        label: entry.label,
+        count: Some(entry.count),
+        depth: 0,
+        selected: snap.scope == entry.scope,
+        expander: Expander::None,
+        menu_tooltip: None,
+        drop: entry.drop,
+        muted: false,
+        item_color: None,
+        touch_ergonomics: snap.touch_ergonomics,
+    };
+    let resp = nav_row(ui, &spec, t);
+    if let Some(index) = resp.dropped {
+        actions.push(match entry.scope {
+            LibraryScope::Favorites => LibraryAction::FavoriteNotebook(index),
+            LibraryScope::Trash => LibraryAction::TrashNotebook(index),
+            _ => LibraryAction::MoveNotebook {
+                index,
+                folder: String::new(),
+            },
+        });
+    }
+    if resp.row.on_hover_text(entry.tooltip).clicked() {
+        actions.push(LibraryAction::Navigate(entry.scope));
+        if mode == NavMode::Popup {
+            ui.close();
+        }
+    }
+}
+
 fn draw_library_views(
     ui: &mut egui::Ui,
     snap: &NavSnapshot,
@@ -1771,74 +1937,57 @@ fn draw_library_views(
     } else {
         DropKind::None
     };
-    let _ = section_header(ui, "LIBRARY", None, t);
-    let entries = [
-        (
-            LibraryScope::All,
-            Icon::Library,
-            "Library",
-            snap.all,
-            "Browse your folders and root notebooks",
-            DropKind::None,
-        ),
-        (
-            LibraryScope::Favorites,
-            Icon::Star,
-            "Favorites",
-            snap.favorites,
-            "Starred notebooks. Drop a notebook here to star it.",
-            drop,
-        ),
-        (
-            LibraryScope::Unfiled,
-            Icon::Inbox,
-            "Unfiled",
-            snap.unfiled,
-            "Notebooks that are not in any folder. Drop a notebook here to take it out of its folder.",
-            drop,
-        ),
-        (
-            LibraryScope::Trash,
-            Icon::Trash,
-            "Trash",
-            snap.trash,
-            "Deleted notebooks, kept for 30 days. Drop a notebook here to delete it.",
-            drop,
-        ),
-    ];
-    for (scope, icon, label, count, tooltip, drop_kind) in entries {
-        let spec = NavRowSpec {
-            id: ui.scope_id().with(("nav_view", label)),
-            icon,
-            label,
-            count: Some(count),
-            depth: 0,
-            selected: snap.scope == scope,
-            expander: Expander::None,
-            menu_tooltip: None,
-            drop: drop_kind,
-            muted: false,
-            item_color: None,
-            touch_ergonomics: snap.touch_ergonomics,
-        };
-        let resp = nav_row(ui, &spec, t);
-        if let Some(index) = resp.dropped {
-            actions.push(match scope {
-                LibraryScope::Favorites => LibraryAction::FavoriteNotebook(index),
-                LibraryScope::Trash => LibraryAction::TrashNotebook(index),
-                _ => LibraryAction::MoveNotebook {
-                    index,
-                    folder: String::new(),
-                },
-            });
-        }
-        if resp.row.on_hover_text(tooltip).clicked() {
-            actions.push(LibraryAction::Navigate(scope));
-            if mode == NavMode::Popup {
-                ui.close();
-            }
-        }
+    if mode == NavMode::Sidebar {
+        sidebar_primary_heading(ui, "Library", t);
+        ui.add_space(6.0);
+    } else {
+        let _ = section_header(ui, "LIBRARY", None, t);
     }
+    let primary_entries = [
+        PrimaryNavEntry {
+            scope: LibraryScope::All,
+            icon: Icon::Library,
+            label: "Library",
+            count: snap.all,
+            tooltip: "Browse your folders and root notebooks",
+            drop: DropKind::None,
+        },
+        PrimaryNavEntry {
+            scope: LibraryScope::Favorites,
+            icon: Icon::Star,
+            label: "Favorites",
+            count: snap.favorites,
+            tooltip: "Starred notebooks. Drop a notebook here to star it.",
+            drop,
+        },
+        PrimaryNavEntry {
+            scope: LibraryScope::Unfiled,
+            icon: Icon::Inbox,
+            label: "Unfiled",
+            count: snap.unfiled,
+            tooltip: "Notebooks that are not in any folder. Drop a notebook here to take it out of its folder.",
+            drop,
+        },
+    ];
+    for entry in primary_entries {
+        draw_primary_nav_entry(ui, snap, mode, entry, t, actions);
+    }
+    sidebar_hairline_divider(ui, 4.0, t);
+    draw_primary_nav_entry(
+        ui,
+        snap,
+        mode,
+        PrimaryNavEntry {
+            scope: LibraryScope::Trash,
+            icon: Icon::Trash,
+            label: "Trash",
+            count: snap.trash,
+            tooltip: "Deleted notebooks, kept for 30 days. Drop a notebook here to delete it.",
+            drop,
+        },
+        t,
+        actions,
+    );
 }
 
 fn draw_folder_section(
@@ -1850,7 +1999,7 @@ fn draw_folder_section(
 ) {
     let can_add = snap.folder_count < MAX_LIBRARY_FOLDERS;
     let add_tip = can_add.then_some("New folder");
-    if section_header(ui, "FOLDERS", add_tip, t) {
+    if section_header(ui, "Folders", add_tip, t) {
         actions.push(LibraryAction::NewFolder {
             parent: String::new(),
             move_notebook: None,
@@ -1860,16 +2009,22 @@ fn draw_folder_section(
         }
     }
     if snap.visible_folders.is_empty() {
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Group notebooks into folders to keep classes, projects, and journals apart.",
-                )
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
+        ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - 10.0).max(40.0));
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Group notebooks into folders to keep classes, projects, and journals apart.",
+                        )
+                        .size(11.5)
+                        .color(t.text_muted),
+                    )
+                    .wrap(),
+                );
+            });
+        });
         ui.add_space(4.0);
     }
     for (node, collapsed) in &snap.visible_folders {
@@ -1883,6 +2038,8 @@ fn draw_folder_section(
         };
         let spec = NavRowSpec {
             id: ui.scope_id().with("nav_new_folder"),
+            tier: NavRowTier::Tree,
+            mode,
             icon: Icon::FolderPlus,
             label: "New Folder",
             count: None,
@@ -1937,6 +2094,8 @@ fn draw_folder_row(
     let sidebar = mode == NavMode::Sidebar;
     let spec = NavRowSpec {
         id: ui.scope_id().with(("nav_folder", node.path.to_lowercase())),
+        tier: NavRowTier::Tree,
+        mode,
         icon: if selected {
             Icon::FolderOpen
         } else {
@@ -2007,7 +2166,7 @@ fn draw_tag_section(
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) {
-    let _ = section_header(ui, "TAGS", None, t);
+    let _ = section_header(ui, "Tags", None, t);
     for entry in &snap.tags {
         draw_tag_row(ui, snap, entry, mode, t, actions);
     }
@@ -2026,6 +2185,8 @@ fn draw_tag_row(
     let sidebar = mode == NavMode::Sidebar;
     let spec = NavRowSpec {
         id: ui.scope_id().with(("nav_tag", entry.name.to_lowercase())),
+        tier: NavRowTier::Tree,
+        mode,
         icon: Icon::Tag,
         label: &entry.name,
         count: Some(entry.count),
@@ -4223,4 +4384,110 @@ mod tests {
             "redundant Folder Color... button should not appear alongside Quick Color"
         );
     }
+
+    #[test]
+    fn home_sidebar_uses_larger_grouped_structure_and_trash_divider() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Projects" }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        for t in [Tokens::light(), Tokens::dark()] {
+            let mut shapes = Vec::new();
+            let mut sidebar_rect = Rect::NOTHING;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_visuals(
+                            ui.ctx(),
+                            if t.is_dark {
+                                papercraft_doc::UiTheme::Dark
+                            } else {
+                                papercraft_doc::UiTheme::Light
+                            },
+                        );
+                        sidebar_rect = show_sidebar_panel_in(&mut app, ui, &t, viewport.x);
+                    },
+                );
+                shapes = std::mem::take(&mut out.shapes);
+                out.drop_without_applying_deltas();
+            }
+
+            let mut label_rects: Vec<(String, Rect, f32)> = Vec::new();
+            fn collect_labels(shape: &egui::Shape, out: &mut Vec<(String, Rect, f32)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        let font_size = text
+                            .galley
+                            .job
+                            .sections
+                            .first()
+                            .map_or(0.0, |s| s.format.font_id.size);
+                        out.push((
+                            text.galley.text().to_string(),
+                            text.visual_bounding_rect(),
+                            font_size,
+                        ));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            collect_labels(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &shapes {
+                collect_labels(&clipped.shape, &mut label_rects);
+            }
+
+            let find_top = |needle: &str| -> (Rect, f32) {
+                label_rects
+                    .iter()
+                    .find(|(txt, r, _)| txt == needle && sidebar_rect.contains(r.center()))
+                    .map(|(_, r, sz)| (*r, *sz))
+                    .unwrap_or_else(|| panic!("missing sidebar text '{needle}'"))
+            };
+            let mut library_matches: Vec<(Rect, f32)> = label_rects
+                .iter()
+                .filter(|(txt, r, _)| txt == "Library" && sidebar_rect.contains(r.center()))
+                .map(|(_, r, sz)| (*r, *sz))
+                .collect();
+            library_matches.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+            assert!(
+                library_matches.len() >= 2,
+                "expected both bold sidebar heading 'Library' and primary nav item 'Library'"
+            );
+            let (heading_r, heading_sz) = library_matches[0];
+            let (lib_row_r, lib_row_sz) = library_matches[1];
+            let (fav_r, _) = find_top("Favorites");
+            let (unfiled_r, _) = find_top("Unfiled");
+            let (trash_r, _) = find_top("Trash");
+            let (folders_hdr_r, _) = find_top("Folders");
+            let (projects_r, projects_sz) = find_top("Projects");
+
+            assert!(heading_sz >= 20.0, "expected prominent sidebar heading");
+            assert!(lib_row_sz >= 14.0, "expected larger primary nav font");
+            assert!(projects_sz >= 13.0, "expected larger tree item font");
+            assert!(heading_r.bottom() < lib_row_r.top());
+            assert!(lib_row_r.bottom() < fav_r.top());
+            assert!(fav_r.bottom() < unfiled_r.top());
+            // Hairline divider creates extra visual gap between Unfiled and Trash
+            assert!(
+                trash_r.top() - unfiled_r.bottom() > fav_r.top() - lib_row_r.bottom(),
+                "expected divider spacing separating Trash from Unfiled"
+            );
+            assert!(trash_r.bottom() < folders_hdr_r.top());
+            assert!(folders_hdr_r.bottom() < projects_r.top());
+            assert!(PRIMARY_ROW_HEIGHT >= 40.0);
+            assert!(TREE_ROW_HEIGHT >= 34.0);
+        }
+    }
 }
+

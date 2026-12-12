@@ -1810,14 +1810,6 @@ fn update_rect_hover(ui: &egui::Ui, id: egui::Id, rect: Rect, was_hovered: bool)
     }
 }
 
-fn folder_icon_color_for_path(folder_tree: &[FolderNode], path: &str, t: &Tokens) -> Color32 {
-    let custom = folder_tree
-        .iter()
-        .find(|n| n.path.eq_ignore_ascii_case(path))
-        .and_then(|n| n.color);
-    folder_visual_colors(custom, t).icon
-}
-
 struct NotebookDragVisual {
     fill: Color32,
     border: Stroke,
@@ -1950,7 +1942,7 @@ fn draw_notebook_list_row(
             ui.set_width(info_w);
             ui.horizontal(|ui| {
                 ui.set_min_height(20.0);
-                let has_chips = show_chips && (!doc.folder_path.is_empty() || !doc.tags.is_empty());
+                let has_chips = show_chips && !doc.tags.is_empty();
                 let title_max_w = if has_chips {
                     (info_w * 0.6).max(60.0)
                 } else {
@@ -1968,34 +1960,6 @@ fn draw_notebook_list_row(
                         .truncate(),
                     );
                 });
-                if show_chips && !doc.folder_path.is_empty() {
-                    egui::Frame::NONE
-                        .fill(t.panel_bg)
-                        .stroke(Stroke::new(1.0, t.border))
-                        .corner_radius(CornerRadius::same(5))
-                        .inner_margin(Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let (ir, _) =
-                                    ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
-                                paint_icon(
-                                    ui.painter(),
-                                    ir,
-                                    Icon::Folder,
-                                    folder_icon_color_for_path(folder_tree, &doc.folder_path, t),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(display_folder_path(&doc.folder_path))
-                                            .size(10.0)
-                                            .color(t.text_muted),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        });
-                }
                 if show_chips {
                     for tag in doc.tags.iter().take(3) {
                         let vis = folder_visual_colors(app.session.prefs.tag_color(tag), t);
@@ -7240,6 +7204,79 @@ mod tests {
         assert!(
             (root_y - fav_y).abs() <= 0.5,
             "switching from Library ({root_y}) to Favorites ({fav_y}) must not shift header vertically"
+        );
+    }
+
+    #[test]
+    fn notebook_list_row_omits_folder_badge_pill() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({
+                    "title": "Physics Notes",
+                    "folder_path": "Science/Physics",
+                    "tags": ["lab"]
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute("library.setViewPrefs", &json!({ "view_mode": "list" }))
+            .unwrap();
+        crate::library_folders::set_scope(
+            &mut app,
+            LibraryScope::Folder("Science/Physics".to_string()),
+        );
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut list_row_rect = Rect::NOTHING;
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let m = show_inner(&mut app, ui);
+                    list_row_rect = *m
+                        .card_rects
+                        .first()
+                        .expect("expected notebook list row rect");
+                },
+            );
+            texts.clear();
+            fn visit_text(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit_text(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &out.shapes {
+                visit_text(&clipped.shape, &mut texts);
+            }
+            out.drop_without_applying_deltas();
+        }
+
+        let row_texts: Vec<&str> = texts
+            .iter()
+            .filter(|(_, r)| list_row_rect.contains(r.center()))
+            .map(|(s, _)| s.as_str())
+            .collect();
+        assert!(row_texts.contains(&"Physics Notes"));
+        assert!(row_texts.contains(&"#lab"));
+        assert!(
+            !row_texts.iter().any(|s| s.contains("Science / Physics")),
+            "list row must not display the folder badge pill, got {row_texts:?}"
         );
     }
 }
