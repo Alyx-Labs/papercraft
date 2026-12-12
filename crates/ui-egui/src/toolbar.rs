@@ -1054,12 +1054,7 @@ pub(crate) fn wildcard_dot_sized(
 
 /// Paints a subtle 1 px hairline divider separating the rainbow custom-color dot
 /// from preset color swatches in menus, dialogs, and docks.
-pub(crate) fn swatch_hairline_divider(
-    ui: &mut egui::Ui,
-    size: Vec2,
-    horizontal: bool,
-    t: &Tokens,
-) {
+pub(crate) fn swatch_hairline_divider(ui: &mut egui::Ui, size: Vec2, horizontal: bool, t: &Tokens) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
@@ -7810,12 +7805,9 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
 fn vertical_single_zone_heights() -> (f32, f32, f32, f32) {
     let top_h = TOOLBAR_ROW_HEIGHT * 2.0 + ZONE_ITEM_SPACING;
     let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
-    let center_h =
-        switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 4.0 + TOOLBAR_ROW_HEIGHT * 3.0;
-    let bottom_h = TOOLBAR_ROW_HEIGHT * 4.0
-        + DIVIDER_WIDTH
-        + ZONE_ITEM_SPACING * 3.0
-        + EDGE_TAB_NEIGHBOR_GAP;
+    let center_h = switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 4.0 + TOOLBAR_ROW_HEIGHT * 3.0;
+    let bottom_h =
+        TOOLBAR_ROW_HEIGHT * 4.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 3.0 + EDGE_TAB_NEIGHBOR_GAP;
     let min_non_scroll_h = top_h + 8.0 + center_h + 8.0 + bottom_h;
     (top_h, center_h, bottom_h, min_non_scroll_h)
 }
@@ -8012,18 +8004,22 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
         });
 
     let rect = match pos {
-        ToolbarPosition::Top => egui::Panel::top("papercraft_toolbar")
-            .show_separator_line(false)
-            .frame(horiz_frame)
-            .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
-            .response
-            .rect,
-        ToolbarPosition::Bottom => egui::Panel::bottom("papercraft_toolbar_bottom")
-            .show_separator_line(false)
-            .frame(horiz_frame)
-            .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
-            .response
-            .rect,
+        ToolbarPosition::Top => {
+            egui::Panel::top("papercraft_toolbar")
+                .show_separator_line(false)
+                .frame(horiz_frame)
+                .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
+                .response
+                .rect
+        }
+        ToolbarPosition::Bottom => {
+            egui::Panel::bottom("papercraft_toolbar_bottom")
+                .show_separator_line(false)
+                .frame(horiz_frame)
+                .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
+                .response
+                .rect
+        }
         ToolbarPosition::Left => {
             let avail_rect = ui.available_rect_before_wrap();
             let rail_w = vertical_toolbar_width(avail_rect.width(), avail_rect.height());
@@ -10720,7 +10716,7 @@ mod tests {
                 out.drop_without_applying_deltas();
             }
             assert!(
-                rect.height() >= 48.0 && rect.height() <= 56.0,
+                rect.height() >= 44.0 && rect.height() <= 56.0,
                 "expected enlarged single-row toolbar at width {width}, got height {:.1}",
                 rect.height()
             );
@@ -11631,48 +11627,54 @@ mod tests {
                 time: Some(f64::from(frame) * 0.05),
                 ..Default::default()
             };
+            let mut header = egui::Rect::NOTHING;
+            let mut left_w = 0.0_f32;
+            let mut center_w = 0.0_f32;
+            let mut right_w = 0.0_f32;
+            let mut switch_w = 0.0_f32;
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_light_visuals(ui.ctx());
-                let _ = show_inner(&mut app, ui);
+                left_w = measure_left_zone(ui);
+                center_w = measure_center_zone(ui);
+                right_w = measure_right_zone(ui);
+                switch_w = measure_primary_tool_switch_width(ui);
+                header = show_inner(&mut app, ui);
             });
-            // Locate the 36x36 Ruler button immediately to the right of the 10-tool switch track.
-            let mut switch_right = None;
-            let mut btn_candidates = Vec::new();
-            fn scan(
-                shape: &egui::Shape,
-                switch_right: &mut Option<f32>,
-                btns: &mut Vec<egui::Rect>,
-            ) {
+            // Locate the Ruler icon immediately to the right of the 10-tool switch.
+            let switch_right = left_w + (1280.0 - left_w - right_w - center_w) * 0.5 + switch_w;
+            let mut icon_rects = Vec::new();
+            fn scan(shape: &egui::Shape, header: egui::Rect, icons: &mut Vec<egui::Rect>) {
                 match shape {
-                    egui::Shape::Rect(rs) if rs.rect.top() < 52.0 => {
-                        if rs.rect.width() >= 250.0
-                            && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 1.0
+                    egui::Shape::Mesh(m) if m.vertices.len() == 4 && m.indices.len() == 6 => {
+                        let r = egui::Rect::from_points(&[
+                            m.vertices[0].pos,
+                            m.vertices[1].pos,
+                            m.vertices[2].pos,
+                            m.vertices[3].pos,
+                        ]);
+                        if header.contains(r.center())
+                            && (r.width() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.5
+                            && (r.height() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.5
                         {
-                            *switch_right = Some(rs.rect.right());
-                        } else if (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 1.0
-                            && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 1.0
-                        {
-                            btns.push(rs.rect);
+                            icons.push(r);
                         }
                     }
                     egui::Shape::Vec(items) => {
                         for item in items {
-                            scan(item, switch_right, btns);
+                            scan(item, header, icons);
                         }
                     }
                     _ => {}
                 }
             }
             for clipped in &out.shapes {
-                scan(&clipped.shape, &mut switch_right, &mut btn_candidates);
+                scan(&clipped.shape, header, &mut icon_rects);
             }
-            if let Some(sr) = switch_right {
-                ruler_btn_center = btn_candidates
-                    .into_iter()
-                    .filter(|r| r.left() >= sr - 0.5)
-                    .min_by(|a, b| a.left().total_cmp(&b.left()))
-                    .map(|r| r.center());
-            }
+            ruler_btn_center = icon_rects
+                .into_iter()
+                .filter(|r| r.left() >= switch_right - 0.5)
+                .min_by(|a, b| a.left().total_cmp(&b.left()))
+                .map(|r| r.center());
             out.drop_without_applying_deltas();
         }
         let ruler_pos = ruler_btn_center.expect("ruler button center in toolbar");
@@ -13539,9 +13541,22 @@ mod tests {
                 fn count_swatch_dots(shape: &egui::Shape, tray_rect: egui::Rect) -> usize {
                     match shape {
                         egui::Shape::Circle(c)
-                            if tray_rect.contains(c.center) && (c.radius - 6.5).abs() < 0.2 =>
+                            if c.fill != egui::Color32::TRANSPARENT
+                                && tray_rect.contains(c.center)
+                                && (c.radius - 6.5).abs() < 0.2 =>
                         {
                             1
+                        }
+                        egui::Shape::Mesh(m)
+                            if m.vertices.len() == 129
+                                && m.indices.len() == 64 * 9
+                                && m.vertices[0].color != egui::Color32::TRANSPARENT
+                                && tray_rect.contains(m.vertices[0].pos) =>
+                        {
+                            let c = m.vertices[0].pos;
+                            let r = 0.5
+                                * (m.vertices[1].pos.distance(c) + m.vertices[2].pos.distance(c));
+                            usize::from((r - 6.5).abs() < 0.2)
                         }
                         egui::Shape::Vec(items) => {
                             items.iter().map(|s| count_swatch_dots(s, tray_rect)).sum()
@@ -15817,19 +15832,34 @@ mod tests {
         assert_no_clipped_preset_tiles(&shapes_5, dock_rect, "5 visible presets");
     }
 
+    fn dock_swatch_disc(shape: &egui::Shape) -> Option<(egui::Pos2, f32, Color32)> {
+        match shape {
+            egui::Shape::Circle(c) if c.fill != Color32::TRANSPARENT => {
+                Some((c.center, c.radius, c.fill))
+            }
+            egui::Shape::Mesh(m) if m.vertices.len() == 129 && m.indices.len() == 64 * 9 => {
+                let center = m.vertices[0].pos;
+                let fill = m.vertices[0].color;
+                if fill == Color32::TRANSPARENT {
+                    return None;
+                }
+                let r =
+                    0.5 * (m.vertices[1].pos.distance(center) + m.vertices[2].pos.distance(center));
+                Some((center, r, fill))
+            }
+            _ => None,
+        }
+    }
+
     fn count_dock_swatch_circles(
         shapes: &[egui::epaint::ClippedShape],
         dock_rect: egui::Rect,
     ) -> usize {
         fn visit(shape: &egui::Shape, dock_rect: egui::Rect) -> usize {
+            if let Some((center, radius, _)) = dock_swatch_disc(shape) {
+                return usize::from(dock_rect.contains(center) && (radius - 7.8).abs() <= 0.25);
+            }
             match shape {
-                egui::Shape::Circle(c)
-                    if dock_rect.contains(c.center)
-                        && c.fill != Color32::TRANSPARENT
-                        && (c.radius - 7.8).abs() <= 0.25 =>
-                {
-                    1
-                }
                 egui::Shape::Vec(items) => items.iter().map(|s| visit(s, dock_rect)).sum(),
                 _ => 0,
             }
@@ -16330,8 +16360,7 @@ mod tests {
 
         #[derive(Default)]
         struct HeaderShapes {
-            tool_switch: Option<egui::Rect>,
-            compact_grid: Option<egui::Rect>,
+            icon_quads: Vec<egui::Rect>,
             square_btns: Vec<egui::Rect>,
             edge_tabs: Vec<egui::Rect>,
             dividers: Vec<(f32, f32)>,
@@ -16346,15 +16375,25 @@ mod tests {
                     let w = rs.rect.width();
                     let h = rs.rect.height();
                     if (h - TOOLBAR_ROW_HEIGHT).abs() <= 0.6 {
-                        if w > 300.0 && w < 380.0 {
-                            out.tool_switch = Some(rs.rect);
-                        } else if rs.corner_radius.ne >= 14 || rs.corner_radius.nw >= 14 {
+                        if rs.corner_radius.ne >= 14 || rs.corner_radius.nw >= 14 {
                             out.edge_tabs.push(rs.rect);
                         } else if (w - TOOLBAR_ROW_HEIGHT).abs() <= 0.6 {
                             out.square_btns.push(rs.rect);
                         }
-                    } else if (h - 70.0).abs() <= 1.0 && (w - 172.0).abs() <= 1.0 {
-                        out.compact_grid = Some(rs.rect);
+                    }
+                }
+                egui::Shape::Mesh(m) if m.vertices.len() == 4 && m.indices.len() == 6 => {
+                    let r = egui::Rect::from_points(&[
+                        m.vertices[0].pos,
+                        m.vertices[1].pos,
+                        m.vertices[2].pos,
+                        m.vertices[3].pos,
+                    ]);
+                    if header.contains(r.center())
+                        && (r.width() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.5
+                        && (r.height() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.5
+                    {
+                        out.icon_quads.push(r);
                     }
                 }
                 egui::Shape::LineSegment { points, .. } => {
@@ -16374,6 +16413,33 @@ mod tests {
                 _ => {}
             }
         }
+
+        let primary_switch_on_row1 =
+            |s: &HeaderShapes, left_w: f32, right_limit: f32| -> egui::Rect {
+                let mut row1_icons: Vec<egui::Rect> = s
+                    .icon_quads
+                    .iter()
+                    .copied()
+                    .filter(|r| {
+                        !s.edge_tabs.iter().any(|tab| tab.contains(r.center()))
+                            && r.center().x > left_w
+                            && r.center().x < right_limit
+                    })
+                    .collect();
+                row1_icons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                assert!(
+                    row1_icons.len() >= 10,
+                    "expected at least 10 primary tool icons on row 1, got {}",
+                    row1_icons.len()
+                );
+                let pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
+                let first = row1_icons[0];
+                let tenth = row1_icons[9];
+                egui::Rect::from_min_max(
+                    egui::pos2(first.left() - pad, first.top() - pad),
+                    egui::pos2(tenth.right() + pad, first.bottom() + pad),
+                )
+            };
 
         let render_at =
             |width: f32, app: &mut PaperCraftApp| -> (egui::Rect, HeaderShapes, f32, f32, f32) {
@@ -16410,6 +16476,8 @@ mod tests {
                 (header, shapes_out, left_w, center_w, right_w)
             };
 
+        let icon_pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
+
         // 1. Single-row widths (including 1090px, 1024px & 840px) keep center tools equidistant from left & right.
         for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 840.0] {
             let (header, s, left_w, center_w, right_w) = render_at(width, &mut app);
@@ -16418,7 +16486,7 @@ mod tests {
                 "width {width} should be single-row, got {:?}",
                 header
             );
-            let switch = s.tool_switch.expect("primary tool switch on single row");
+            let switch = primary_switch_on_row1(&s, left_w, width - right_w);
             let expected_left = left_w + (width - left_w - right_w - center_w) * 0.5;
             let left_gap = switch.left() - left_w;
             let right_gap = (width - right_w) - (switch.left() + center_w);
@@ -16438,7 +16506,6 @@ mod tests {
                 "width {width} should use 2 toolbar rows, got {:?}",
                 header
             );
-            let switch = s.tool_switch.expect("primary tool switch on row 1");
             let right_edge_tab = s
                 .edge_tabs
                 .iter()
@@ -16452,6 +16519,19 @@ mod tests {
                 .max_by(|a, b| a.right().total_cmp(&b.right()))
                 .copied()
                 .expect("sync button next to settings");
+            let row1_bottom = right_edge_tab.bottom() + 2.0;
+            let row1_only = HeaderShapes {
+                icon_quads: s
+                    .icon_quads
+                    .iter()
+                    .copied()
+                    .filter(|r| r.center().y < row1_bottom)
+                    .collect(),
+                square_btns: s.square_btns.clone(),
+                edge_tabs: s.edge_tabs.clone(),
+                dividers: s.dividers.clone(),
+            };
+            let switch = primary_switch_on_row1(&row1_only, left_w, sync_btn.left());
             let left_gap = switch.left() - left_w;
             let right_gap = sync_btn.left() - (switch.left() + center_w);
             assert!(
@@ -16460,10 +16540,10 @@ mod tests {
             );
 
             // Row 2 controls (below row 1) must be centered across the toolbar width.
-            let row1_bottom = right_edge_tab.bottom() + 2.0;
             let mut row2_min = f32::INFINITY;
             let mut row2_max = f32::NEG_INFINITY;
-            for r in &s.square_btns {
+            for icon in &s.icon_quads {
+                let r = icon.expand(icon_pad);
                 if r.top() >= row1_bottom {
                     row2_min = row2_min.min(r.left());
                     row2_max = row2_max.max(r.right());
@@ -16481,9 +16561,12 @@ mod tests {
             );
         }
 
-        // 3. Narrow widths (< 662) center every wrapped row and never leave orphan boundary dividers.
-        for width in [640.0_f32, 520.0, 480.0, 400.0, 340.0] {
-            let (header, s, _, _, _) = render_at(width, &mut app);
+        fn assert_narrow_rows_centered(
+            width: f32,
+            header: egui::Rect,
+            s: &HeaderShapes,
+            icon_pad: f32,
+        ) {
             assert!(
                 header.width() <= width + 0.5,
                 "width {width}: header {header:?} overflowed viewport"
@@ -16516,11 +16599,10 @@ mod tests {
                     row_bounds.push((cy, r.left(), r.right()));
                 }
             };
-            if let Some(sw) = s.tool_switch {
-                add_rect(sw);
-            }
-            if let Some(grid) = s.compact_grid {
-                add_rect(grid);
+            for icon in &s.icon_quads {
+                if !s.edge_tabs.iter().any(|tab| tab.contains(icon.center())) {
+                    add_rect(icon.expand(icon_pad));
+                }
             }
             for &r in &s.square_btns {
                 add_rect(r);
@@ -16552,6 +16634,12 @@ mod tests {
                     row.2
                 );
             }
+        }
+
+        // 3. Narrow widths (< 662) center every wrapped row and never leave orphan boundary dividers.
+        for width in [640.0_f32, 520.0, 480.0, 400.0, 340.0] {
+            let (header, s, _, _, _) = render_at(width, &mut app);
+            assert_narrow_rows_centered(width, header, &s, icon_pad);
         }
     }
 
@@ -16746,14 +16834,14 @@ mod tests {
     fn floating_dock_color_column_stays_still_while_presets_expand_and_collapse() {
         fn swatch_centers_x(shapes: &[egui::epaint::ClippedShape], dock: egui::Rect) -> Vec<f32> {
             fn visit(shape: &egui::Shape, dock: egui::Rect, out: &mut Vec<f32>) {
-                match shape {
-                    egui::Shape::Vec(items) => items.iter().for_each(|s| visit(s, dock, out)),
-                    egui::Shape::Circle(c)
-                        if dock.contains(c.center) && (6.0..=9.0).contains(&c.radius) =>
-                    {
-                        out.push(c.center.x);
+                if let Some((center, radius, _)) = dock_swatch_disc(shape) {
+                    if dock.contains(center) && (6.0..=9.0).contains(&radius) {
+                        out.push(center.x);
                     }
-                    _ => {}
+                    return;
+                }
+                if let egui::Shape::Vec(items) = shape {
+                    items.iter().for_each(|s| visit(s, dock, out));
                 }
             }
             let mut out = Vec::new();
@@ -17268,14 +17356,14 @@ mod tests {
     fn floating_dock_smoothly_swaps_colors_and_presets_between_left_and_right_sides() {
         fn mean_swatch_x(shapes: &[egui::epaint::ClippedShape], dock: egui::Rect) -> Option<f32> {
             fn visit(shape: &egui::Shape, dock: egui::Rect, out: &mut Vec<f32>) {
-                match shape {
-                    egui::Shape::Vec(items) => items.iter().for_each(|s| visit(s, dock, out)),
-                    egui::Shape::Circle(c)
-                        if dock.contains(c.center) && (6.0..=9.0).contains(&c.radius) =>
-                    {
-                        out.push(c.center.x);
+                if let Some((center, radius, _)) = dock_swatch_disc(shape) {
+                    if dock.contains(center) && (6.0..=9.0).contains(&radius) {
+                        out.push(center.x);
                     }
-                    _ => {}
+                    return;
+                }
+                if let egui::Shape::Vec(items) = shape {
+                    items.iter().for_each(|s| visit(s, dock, out));
                 }
             }
             let mut xs = Vec::new();

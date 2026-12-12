@@ -432,19 +432,18 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                         .color(t.text),
                 );
                 ui.add_space(4.0);
-                if draw_name_input(ui, name_input_id, left_w, &mut app.view.infinite_preset_editor)
-                {
+                if draw_name_input(
+                    ui,
+                    name_input_id,
+                    left_w,
+                    &mut app.view.infinite_preset_editor,
+                ) {
                     should_submit = true;
                 }
             });
             ui.vertical(|ui| {
                 ui.set_width(right_w);
-                ui.label(
-                    RichText::new("Base mode")
-                        .size(11.5)
-                        .strong()
-                        .color(t.text),
-                );
+                ui.label(RichText::new("Base mode").size(11.5).strong().color(t.text));
                 ui.add_space(4.0);
                 if draw_base_mode_switch(ui, &mut app.view.infinite_preset_editor.base_theme, t) {
                     base_mode_changed = true;
@@ -465,12 +464,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Base mode")
-                    .size(11.5)
-                    .strong()
-                    .color(t.text),
-            );
+            ui.label(RichText::new("Base mode").size(11.5).strong().color(t.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if draw_base_mode_switch(ui, &mut app.view.infinite_preset_editor.base_theme, t) {
                     base_mode_changed = true;
@@ -486,7 +480,9 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 .infinite_preset_editor
                 .sync_icon_picker(next_default_icon);
         }
-        app.view.infinite_preset_editor.sync_derived_canvas_if_auto();
+        app.view
+            .infinite_preset_editor
+            .sync_derived_canvas_if_auto();
         draft_changed = true;
     }
 
@@ -565,7 +561,9 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     {
         app.view.infinite_preset_editor.auto_contrast =
             !app.view.infinite_preset_editor.auto_contrast;
-        app.view.infinite_preset_editor.sync_derived_canvas_if_auto();
+        app.view
+            .infinite_preset_editor
+            .sync_derived_canvas_if_auto();
         draft_changed = true;
     }
 
@@ -759,9 +757,7 @@ fn render_canvas_color_tab(
 fn draw_match_ui_button(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     let label = "Match UI";
     let font = FontId::proportional(11.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, t.text);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, t.text);
     let icon_sz = 12.0;
     let gap = 5.0;
     let pad_x = 8.0;
@@ -1276,11 +1272,8 @@ fn draw_tint_slider(
             },
         )
         .clamp(0.0, 1.0);
-    let hover_t = crate::motion::hover_factor(
-        ui.ctx(),
-        id.with("hov"),
-        resp.hovered() && !is_dragging,
-    );
+    let hover_t =
+        crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered() && !is_dragging);
     let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("act"), is_dragging);
     let active_t = hover_t.max(drag_t);
 
@@ -1369,11 +1362,8 @@ fn checkbox_row(
     let outer = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let (box_rect, box_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-        let hover_t = crate::motion::hover_factor(
-            ui.ctx(),
-            box_resp.id.with("hov"),
-            box_resp.hovered(),
-        );
+        let hover_t =
+            crate::motion::hover_factor(ui.ctx(), box_resp.id.with("hov"), box_resp.hovered());
         if ui.is_rect_visible(box_rect) {
             let p = ui.painter();
             let fill = if checked {

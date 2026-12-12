@@ -5639,8 +5639,12 @@ fn text_rotation_handle_center(
         let bounds = Rect::from_min_size(origin, box_size);
         return rotation_handle_center_in_clip(bounds, clip_rect);
     }
-    let bottom_handle =
-        origin + rot * Vec2::new(box_size.x * 0.5, box_size.y + SELECTION_ROTATE_HANDLE_OFFSET);
+    let bottom_handle = origin
+        + rot
+            * Vec2::new(
+                box_size.x * 0.5,
+                box_size.y + SELECTION_ROTATE_HANDLE_OFFSET,
+            );
     let top_handle = origin + rot * Vec2::new(box_size.x * 0.5, -SELECTION_ROTATE_HANDLE_OFFSET);
     let margin = SELECTION_ROTATE_HANDLE_RADIUS + 6.0;
     let fits_below =
@@ -6425,14 +6429,13 @@ fn handle_selection_input(
                 force,
                 ..
             } => {
-                let secondary_on_active_drag = app.view.selection_drag.as_ref().is_some_and(
-                    |drag| {
+                let secondary_on_active_drag =
+                    app.view.selection_drag.as_ref().is_some_and(|drag| {
                         drag.touch_id != Some(id)
                             && (app.view.touch_constraint_active
                                 || (matches!(drag.mode, crate::SelectionDragMode::Rotate { .. })
                                     && !app.stylus.is_pen_touch(id, force)))
-                    },
-                );
+                    });
                 if secondary_on_active_drag {
                     app.view.touch_constraint_active = true;
                     active_rotate_snap = true;
@@ -6962,10 +6965,10 @@ fn non_text_corner_handles(bounds: Rect) -> [Pos2; 4] {
 
 fn non_text_side_handles(bounds: Rect) -> [(Pos2, Vec2); 4] {
     let frame = bounds.expand(SELECTION_SIDE_HANDLE_OFFSET);
-    let pill_h = (frame.height() - 18.0)
-        .clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
-    let pill_w = (frame.width() - 18.0)
-        .clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
+    let pill_h =
+        (frame.height() - 18.0).clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
+    let pill_w =
+        (frame.width() - 18.0).clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
     let th = SELECTION_SIDE_HANDLE_THICKNESS;
     [
         (pos2(frame.left(), frame.center().y), Vec2::new(th, pill_h)),
@@ -8450,10 +8453,9 @@ fn update_selection_drag(
                     - std::f32::consts::PI;
                 let raw_delta_deg = f64::from(raw_delta_rad.to_degrees());
                 let target_delta_deg = if rotate_snap {
-                    let target_abs = ((*start_base_degrees + raw_delta_deg)
-                        / ROTATE_SNAP_STEP_DEGREES)
-                        .round()
-                        * ROTATE_SNAP_STEP_DEGREES;
+                    let target_abs =
+                        ((*start_base_degrees + raw_delta_deg) / ROTATE_SNAP_STEP_DEGREES).round()
+                            * ROTATE_SNAP_STEP_DEGREES;
                     normalize_signed_degrees(target_abs - *start_base_degrees)
                 } else {
                     raw_delta_deg
@@ -14937,8 +14939,12 @@ mod tests {
         let bounds = selected_objects_bounds(&app, &painter, xf).expect("shape bounds");
         let frame_rect = bounds.expand(SELECTION_FRAME_PAD);
 
-        let [(left_mid, left_size), (right_mid, _), (top_mid, top_size), (bottom_mid, _)] =
-            non_text_side_handles(bounds);
+        let [
+            (left_mid, left_size),
+            (right_mid, _),
+            (top_mid, top_size),
+            (bottom_mid, _),
+        ] = non_text_side_handles(bounds);
         let corner_handles = non_text_corner_handles(bounds);
         let rotate_pos = non_text_rotation_handle_center(bounds);
 
@@ -17660,7 +17666,7 @@ mod tests {
                     "x1": 140.0,
                     "y1": 140.0,
                     "x2": 380.0,
-                    "y2": 280.0,
+                    "y2": 330.0,
                     "curve": 8.0,
                 }),
             )
@@ -17700,8 +17706,8 @@ mod tests {
         // Small ink stroke inside the rectangle below the text.
         let ink_id = doc_mut.alloc_stroke_id();
         let ink_pts = vec![
-            StrokeSample::from_xy_pressure(190.0, 255.0, 0.7),
-            StrokeSample::from_xy_pressure(280.0, 255.0, 0.7),
+            StrokeSample::from_xy_pressure(190.0, 305.0, 0.7),
+            StrokeSample::from_xy_pressure(280.0, 305.0, 0.7),
         ];
         doc_mut.strokes.push(std::sync::Arc::new(InkStroke::new(
             ink_id,
@@ -17749,7 +17755,7 @@ mod tests {
         assert_eq!(app.view.selected_object, Some(SelectedObject::Text(0)));
 
         // 2. Clicking on the ink stroke inside the unfilled rectangle & over image selects Stroke(ink_id).
-        click(&ctx, &mut app, 0.048, to_scr(235.0, 255.0));
+        click(&ctx, &mut app, 0.048, to_scr(235.0, 305.0));
         assert_eq!(
             app.view.selected_object,
             Some(SelectedObject::Stroke(ink_id))
@@ -25136,13 +25142,18 @@ mod tests {
             live_hl_idx < orange_idx,
             "live Draw & Hold highlighter shape ({live_hl_idx}) must render strictly BEFORE foreground orange ink ({orange_idx})"
         );
+        let dock_rect = app.view.color_dock.last_rect;
         let has_fg_yellow_after_ink = leaves.iter().skip(orange_idx + 1).any(|s| {
             matches!(
                 s,
                 egui::Shape::Mesh(m)
                     if m.texture_id == egui::TextureId::Managed(0)
                         && m.vertices.iter().any(|v| {
-                            v.color.a() > 20 && v.color.r() > 230 && v.color.g() > 200 && v.color.b() < 100
+                            !dock_rect.contains(v.pos)
+                                && v.color.a() > 20
+                                && v.color.r() > 230
+                                && v.color.g() > 200
+                                && v.color.b() < 100
                         })
             )
         });

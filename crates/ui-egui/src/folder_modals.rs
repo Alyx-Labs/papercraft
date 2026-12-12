@@ -345,7 +345,8 @@ fn draw_color_section(
         let custom_preview = selected
             .filter(|c| !is_preset_folder_color(*c))
             .unwrap_or_else(|| draft.current_color());
-        let custom_tip = "Custom color — Click to pick any color using HSV sliders or a #RRGGBB hex code";
+        let custom_tip =
+            "Custom color — Click to pick any color using HSV sliders or a #RRGGBB hex code";
         if crate::toolbar::wildcard_dot_sized(
             ui,
             dot_size,

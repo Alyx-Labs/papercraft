@@ -10818,8 +10818,7 @@ mod tests {
         assert!(!decoded.sanitized().auto_create_desktop_shortcut);
     }
 
-    #[test]
-    fn infinite_theme_defaults_sanitizes_hostile_values_and_roundtrips() {
+    fn assert_infinite_theme_defaults() {
         let def = UserStudioConfig::default();
         assert!(!def.infinite_theme.enabled);
         assert!((def.infinite_theme.hue_degrees - 0.0).abs() < 1e-6);
@@ -10837,7 +10836,9 @@ mod tests {
         assert!(legacy.infinite_theme.auto_contrast);
         assert!(legacy.infinite_theme.icon_color.is_none());
         assert!(legacy.infinite_theme.canvas_color.is_none());
+    }
 
+    fn assert_infinite_theme_sanitization() {
         let hostile = InfiniteThemeConfig {
             enabled: true,
             hue_degrees: f32::NAN,
@@ -10883,7 +10884,9 @@ mod tests {
         };
         assert!(!canvas_only.is_identity());
         assert!(canvas_only.is_customized());
+    }
 
+    fn assert_infinite_theme_roundtrip_and_presets() {
         let rose = Color::from_hex("#E11D48").expect("rose hex");
         let icon_indigo = Color::from_hex("#312E81").expect("indigo hex");
         let canvas_slate = Color::from_hex("#1E293B").expect("slate hex");
@@ -10938,6 +10941,13 @@ mod tests {
         let mut mismatched_canvas = active_cfg;
         mismatched_canvas.canvas_color = None;
         assert!(!clean_presets[0].matches_active(UiTheme::Light, mismatched_canvas));
+    }
+
+    #[test]
+    fn infinite_theme_defaults_sanitizes_hostile_values_and_roundtrips() {
+        assert_infinite_theme_defaults();
+        assert_infinite_theme_sanitization();
+        assert_infinite_theme_roundtrip_and_presets();
     }
 
     #[test]

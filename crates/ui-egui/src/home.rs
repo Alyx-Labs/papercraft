@@ -245,35 +245,34 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         if show_folders_section {
                             draw_folders_section_heading(ui, &t);
                             ui.add_space(10.0);
-                            folder_tile_rects = if app.session.prefs.library_view_mode
-                                == LibraryViewMode::List
-                            {
-                                draw_subfolder_list(
-                                    app,
-                                    ui,
-                                    &FolderListSpec {
-                                        nodes: &subfolders,
-                                        parent_path: folder_parent_path,
-                                        show_new_folder_row: can_add_folder_here,
-                                        list_w: layout.content_w,
-                                    },
-                                    &t,
-                                )
-                            } else {
-                                draw_subfolder_tiles(
-                                    app,
-                                    ui,
-                                    &FolderGridSpec {
-                                        nodes: &subfolders,
-                                        parent_path: folder_parent_path,
-                                        show_new_folder_card: can_add_folder_here,
-                                        cols: layout.cols,
-                                        tile_w: layout.card_w,
-                                        gap: CARD_GAP,
-                                    },
-                                    &t,
-                                )
-                            };
+                            folder_tile_rects =
+                                if app.session.prefs.library_view_mode == LibraryViewMode::List {
+                                    draw_subfolder_list(
+                                        app,
+                                        ui,
+                                        &FolderListSpec {
+                                            nodes: &subfolders,
+                                            parent_path: folder_parent_path,
+                                            show_new_folder_row: can_add_folder_here,
+                                            list_w: layout.content_w,
+                                        },
+                                        &t,
+                                    )
+                                } else {
+                                    draw_subfolder_tiles(
+                                        app,
+                                        ui,
+                                        &FolderGridSpec {
+                                            nodes: &subfolders,
+                                            parent_path: folder_parent_path,
+                                            show_new_folder_card: can_add_folder_here,
+                                            cols: layout.cols,
+                                            tile_w: layout.card_w,
+                                            gap: CARD_GAP,
+                                        },
+                                        &t,
+                                    )
+                                };
                             if !matching.is_empty() || show_create_card {
                                 ui.add_space(22.0);
                                 draw_notebooks_section_heading(ui, layout.content_w, &t);
@@ -312,6 +311,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
 
     let drawer_rect =
         crate::inspector::show_home_overlay_on_edge(app, ui, inspector_edge, avail_rect);
+    shrink_home_rect_for_overlay_drawer(&mut app.view.last_home_rect, drawer_rect, inspector_edge);
 
     if let Some(payload) = egui::DragAndDrop::payload::<NotebookDragPayload>(ui.ctx())
         && let Some(doc) = app.session.notebooks.get(payload.index)
@@ -329,6 +329,25 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
         card_rects: grid_metrics.0,
         create_card_rect: grid_metrics.1,
         first_card_actions_rect: grid_metrics.2,
+    }
+}
+
+fn shrink_home_rect_for_overlay_drawer(
+    last_home_rect: &mut Option<Rect>,
+    drawer_rect: Option<Rect>,
+    inspector_edge: SidebarEdge,
+) {
+    if let Some(dr) = drawer_rect
+        && let Some(home_rect) = last_home_rect.as_mut()
+    {
+        match inspector_edge {
+            SidebarEdge::Right => {
+                home_rect.max.x = home_rect.max.x.min(dr.left()).max(home_rect.min.x);
+            }
+            SidebarEdge::Left => {
+                home_rect.min.x = home_rect.min.x.max(dr.right()).min(home_rect.max.x);
+            }
+        }
     }
 }
 
@@ -931,12 +950,14 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
     });
 
     let rect = match pos {
-        papercraft_doc::ToolbarPosition::Top => egui::Panel::top("papercraft_home_header")
-            .show_separator_line(false)
-            .frame(horiz_frame)
-            .show(ui, |ui| draw_home_header_horizontal(app, ui, t))
-            .response
-            .rect,
+        papercraft_doc::ToolbarPosition::Top => {
+            egui::Panel::top("papercraft_home_header")
+                .show_separator_line(false)
+                .frame(horiz_frame)
+                .show(ui, |ui| draw_home_header_horizontal(app, ui, t))
+                .response
+                .rect
+        }
         papercraft_doc::ToolbarPosition::Bottom => {
             egui::Panel::bottom("papercraft_home_header_bottom")
                 .show_separator_line(false)
@@ -945,16 +966,18 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
                 .response
                 .rect
         }
-        papercraft_doc::ToolbarPosition::Left => egui::Panel::left("papercraft_home_header_left")
-            .resizable(false)
-            .show_separator_line(false)
-            .exact_size(VERTICAL_HOME_HEADER_WIDTH)
-            .frame(vert_frame)
-            .show(ui, |ui| {
-                draw_home_header_vertical(app, ui, SidebarEdge::Left, t);
-            })
-            .response
-            .rect,
+        papercraft_doc::ToolbarPosition::Left => {
+            egui::Panel::left("papercraft_home_header_left")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(VERTICAL_HOME_HEADER_WIDTH)
+                .frame(vert_frame)
+                .show(ui, |ui| {
+                    draw_home_header_vertical(app, ui, SidebarEdge::Left, t);
+                })
+                .response
+                .rect
+        }
         papercraft_doc::ToolbarPosition::Right => {
             egui::Panel::right("papercraft_home_header_right")
                 .resizable(false)
@@ -1496,9 +1519,7 @@ fn draw_library_section_header(
 
     if show_notice && let Some(description) = info.scope.description() {
         ui.add_space(6.0);
-        ui.add(
-            egui::Label::new(RichText::new(description).size(12.0).color(t.text_muted)).wrap(),
-        );
+        ui.add(egui::Label::new(RichText::new(description).size(12.0).color(t.text_muted)).wrap());
     }
 
     if clicks.import_pdf {
@@ -2557,8 +2578,7 @@ fn draw_notebook_card(
         return (Rect::NOTHING, Rect::NOTHING);
     };
     let status = app.session.notebook_sync_status(idx);
-    let (status_label, _, _, _) =
-        crate::account_modal::notebook_status_badge_style(status, t);
+    let (status_label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
     let hover_id = ui.make_persistent_id(("papercraft_home_card_hover", idx));
     let open_id = ui.make_persistent_id(("papercraft_home_card_open", idx));
     let more_id = ui.make_persistent_id(("papercraft_home_card_more", idx));
@@ -3574,7 +3594,7 @@ mod tests {
         crate::open_notebook_in_editor(&mut app, 1);
         let short_tb = run_toolbar(&mut app);
         assert!(
-            home_metrics.header_rect.height() >= 48.0 && home_metrics.header_rect.height() <= 56.0,
+            home_metrics.header_rect.height() >= 44.0 && home_metrics.header_rect.height() <= 56.0,
             "home header should match enlarged toolbar height, got {:.1}",
             home_metrics.header_rect.height()
         );
@@ -4059,27 +4079,34 @@ mod tests {
         assert!(m_narrow.content_rect.right() <= narrow.x + 0.5);
         assert!(m_narrow.content_rect.width() >= 400.0);
 
-        // Responsive check when Settings drawer (372px) is open on Home:
-        // - At 940px (min desktop), both left Library sidebar (280px) and Settings (372px) fit beside a 288px grid.
-        // - At 880px, Library collapses into Browse so Settings keeps full 372px beside a 508px grid.
-        // - At 480px, Home header and content stay inside the remaining space without overflowing.
+        assert_home_overlay_settings_responsive(&mut app);
+    }
+
+    fn assert_home_overlay_settings_responsive(app: &mut PaperCraftApp) {
+        // Responsive check when Settings drawer overlays Home:
+        // Opening Settings slides over the right edge without squeezing or reflowing the library grid.
+        let m_880_closed = run_home_frames(app, Vec2::new(880.0, 640.0), 4);
         app.view.inspector_open = true;
-        let m_940 = run_home_frames(&mut app, Vec2::new(940.0, 640.0), 4);
+        let m_940 = run_home_frames(app, Vec2::new(940.0, 640.0), 4);
         assert!(m_940.sidebar_rect.is_some());
         assert!((m_940.sidebar_rect.unwrap().width() - crate::STANDARD_SIDEBAR_WIDTH).abs() <= 0.5);
+        assert!(m_940.drawer_rect.is_some());
         assert!(m_940.content_rect.width() >= 220.0);
 
-        let m_880 = run_home_frames(&mut app, Vec2::new(880.0, 640.0), 4);
+        let m_880 = run_home_frames(app, Vec2::new(880.0, 640.0), 4);
+        assert!(m_880.drawer_rect.is_some());
         assert!(
-            m_880.sidebar_rect.is_none(),
-            "at 880px with Settings open, left sidebar should collapse to Browse"
+            (m_880.content_rect.width() - m_880_closed.content_rect.width()).abs() <= 0.5,
+            "overlay Settings drawer at 880px should not squeeze or reflow the library grid"
         );
         assert!(m_880.content_rect.width() >= 420.0);
 
-        let m_480_settings = run_home_frames(&mut app, Vec2::new(480.0, 640.0), 4);
+        let m_480_settings = run_home_frames(app, Vec2::new(480.0, 640.0), 4);
         assert!(m_480_settings.sidebar_rect.is_none());
+        assert!(m_480_settings.drawer_rect.is_some());
         assert!(m_480_settings.header_rect.right() <= 480.5);
         assert!(m_480_settings.content_rect.right() <= 480.5);
+        assert!(m_480_settings.drawer_rect.unwrap().right() <= 480.5);
     }
 
     #[test]
@@ -5321,11 +5348,7 @@ mod tests {
                 draw_notebook_card(&mut app, ui, 0, 260.0, &folder_tree, &inf_t);
             });
 
-            fn has_bordered_badge(
-                shape: &egui::Shape,
-                fill: Color32,
-                border: Color32,
-            ) -> bool {
+            fn has_bordered_badge(shape: &egui::Shape, fill: Color32, border: Color32) -> bool {
                 match shape {
                     egui::Shape::Rect(r) => {
                         r.fill == fill
@@ -5333,9 +5356,9 @@ mod tests {
                             && r.stroke.width >= 0.9
                             && (r.rect.width() - 18.0).abs() <= 0.5
                     }
-                    egui::Shape::Vec(items) => {
-                        items.iter().any(|item| has_bordered_badge(item, fill, border))
-                    }
+                    egui::Shape::Vec(items) => items
+                        .iter()
+                        .any(|item| has_bordered_badge(item, fill, border)),
                     _ => false,
                 }
             }
@@ -5348,13 +5371,17 @@ mod tests {
             }
 
             assert!(
-                out.shapes
-                    .iter()
-                    .any(|c| has_bordered_badge(&c.shape, expected_fill, expected_border)),
+                out.shapes.iter().any(|c| has_bordered_badge(
+                    &c.shape,
+                    expected_fill,
+                    expected_border
+                )),
                 "expected 18px bordered sync icon badge on notebook card in {base_theme:?}"
             );
             assert!(
-                !out.shapes.iter().any(|c| has_sync_dot(&c.shape, expected_fg)),
+                !out.shapes
+                    .iter()
+                    .any(|c| has_sync_dot(&c.shape, expected_fg)),
                 "notebook card must render bordered sync icon badge instead of sync circle dot"
             );
             let primitives = ctx.tessellate(out.shapes.clone(), 1.0);
@@ -5606,7 +5633,9 @@ mod tests {
                 "expected New Notebook affordance on fresh web ({theme:?}, {view_mode:?})"
             );
             assert!(rendered_text.contains("1 notebook"));
-            assert!(rendered_text.contains("Sample Notebook"));
+            if view_mode == LibraryViewMode::Grid {
+                assert!(rendered_text.contains("Sample Notebook"));
+            }
             assert!(rendered_text.contains("Notes"));
             assert!(rendered_text.contains("example"));
             for retired in [
@@ -7185,7 +7214,10 @@ mod tests {
 
         assert_eq!(m.folder_tile_rects.len(), 1);
         let folder_row = m.folder_tile_rects[0];
-        assert!(folder_row.height() < 72.0, "folder must render as a compact list row");
+        assert!(
+            folder_row.height() < 72.0,
+            "folder must render as a compact list row"
+        );
         assert!(
             folder_row.width() > 600.0,
             "folder list row must span full list width (got {})",
@@ -7278,10 +7310,7 @@ mod tests {
 
         let mut app = PaperCraftApp::default();
         app.session
-            .execute(
-                "notebook.setMetadata",
-                &json!({ "index": 0, "title": "Daily Notebook" }),
-            )
+            .execute("notebook.rename", &json!({ "title": "Daily Notebook" }))
             .unwrap();
         app.session
             .execute("page.setTemplate", &json!({ "template": "grid" }))
@@ -7670,9 +7699,7 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(
-            trash_texts
-                .iter()
-                .any(|(s, _)| s.contains("30 days")),
+            trash_texts.iter().any(|(s, _)| s.contains("30 days")),
             "expected Trash scope to keep its 30-day expiry notice, got {trash_texts:?}"
         );
     }

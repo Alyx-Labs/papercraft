@@ -459,7 +459,11 @@ fn draw_infinite_preset_row(
                                 if ui.is_rect_visible(sw_rect) {
                                     let p = ui.painter();
                                     let clean = preset.color.sanitized().with_alpha(1.0);
-                                    p.rect_filled(sw_rect, CornerRadius::same(6), to_color32(clean));
+                                    p.rect_filled(
+                                        sw_rect,
+                                        CornerRadius::same(6),
+                                        to_color32(clean),
+                                    );
                                     let rim = if t.is_dark {
                                         egui::Color32::from_white_alpha(44)
                                     } else {
@@ -479,8 +483,10 @@ fn draw_infinite_preset_row(
                                         } else {
                                             egui::Color32::WHITE
                                         };
-                                        let check_r =
-                                            Rect::from_center_size(sw_rect.center(), Vec2::splat(12.0));
+                                        let check_r = Rect::from_center_size(
+                                            sw_rect.center(),
+                                            Vec2::splat(12.0),
+                                        );
                                         paint_icon(p, check_r, Icon::Check, check_col);
                                     }
                                     // Subtle corner badge showing custom icon color or Light/Dark base
@@ -490,16 +496,15 @@ fn draw_infinite_preset_row(
                                         to_color32(ic.sanitized().with_alpha(1.0))
                                     } else {
                                         match preset.base_theme {
-                                            UiTheme::Light => egui::Color32::from_rgb(0xF8, 0xFA, 0xFC),
-                                            UiTheme::Dark => egui::Color32::from_rgb(0x1E, 0x22, 0x2A),
+                                            UiTheme::Light => {
+                                                egui::Color32::from_rgb(0xF8, 0xFA, 0xFC)
+                                            }
+                                            UiTheme::Dark => {
+                                                egui::Color32::from_rgb(0x1E, 0x22, 0x2A)
+                                            }
                                         }
                                     };
-                                    p.circle(
-                                        badge_center,
-                                        4.0,
-                                        badge_fill,
-                                        Stroke::new(1.0, fill),
-                                    );
+                                    p.circle(badge_center, 4.0, badge_fill, Stroke::new(1.0, fill));
                                 }
 
                                 let meta = format!(
@@ -2131,6 +2136,22 @@ mod auto_contrast_ui_tests {
         shapes.iter().find_map(|cs| visit(&cs.shape, needle))
     }
 
+    pub(super) fn find_exact_text_rect_in_shapes(
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Option<Rect> {
+        fn visit(shape: &Shape, needle: &str) -> Option<Rect> {
+            match shape {
+                Shape::Text(t) if t.galley.text().trim() == needle => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                Shape::Vec(list) => list.iter().find_map(|s| visit(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| visit(&cs.shape, needle))
+    }
+
     pub(super) fn run_editor_frame(
         ctx: &egui::Context,
         app: &mut PaperCraftApp,
@@ -2347,8 +2368,248 @@ mod auto_contrast_ui_tests {
         for cs in shapes {
             visit(&cs.shape, needle, &mut out);
         }
-        out.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+        out.sort_by(|a, b| {
+            a.top()
+                .total_cmp(&b.top())
+                .then(a.left().total_cmp(&b.left()))
+        });
         out
+    }
+
+    fn find_modal_swatch_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        target: egui::Color32,
+    ) -> Option<egui::Rect> {
+        fn visit(shape: &egui::Shape, target: egui::Color32) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Rect(r) if r.fill == target && r.rect.width() < 40.0 => Some(r.rect),
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, target)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| visit(&c.shape, target))
+    }
+
+    fn assert_infinite_sidebar_opens_preset_modal(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time_s: &mut f64,
+    ) {
+        let _ = run_editor_frame(ctx, app, base_input(), time_s);
+        let shapes_off = run_editor_frame(ctx, app, base_input(), time_s);
+
+        let light_switch_r = find_exact_text_rect_in_shapes(&shapes_off, "Light")
+            .expect("3-way switch should render Light label");
+        let dark_switch_r = find_exact_text_rect_in_shapes(&shapes_off, "Dark")
+            .expect("3-way switch should render Dark label");
+        let infinite_r = find_exact_text_rect_in_shapes(&shapes_off, "Infinite")
+            .expect("3-way switch should render Infinite label");
+        let auto_adapt_r =
+            find_text_rect_in_shapes(&shapes_off, "Auto-adapt canvas colors to theme")
+                .expect("Auto-adapt switch should render on Appearance tab");
+
+        assert!(
+            (light_switch_r.center().y - dark_switch_r.center().y).abs() <= 2.5
+                && (dark_switch_r.center().y - infinite_r.center().y).abs() <= 2.5
+                && light_switch_r.right() < dark_switch_r.left()
+                && dark_switch_r.right() < infinite_r.left()
+                && infinite_r.bottom() < auto_adapt_r.top()
+        );
+        assert!(find_text_rect_in_shapes(&shapes_off, "Theme Presets").is_none());
+
+        // Select Infinite -> sidebar shows the 3 starter presets + New Preset button (no inline sliders).
+        let shapes_inf = click_at(ctx, app, infinite_r.center(), time_s);
+        assert!(app.session.prefs.infinite_theme.enabled);
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 3);
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Theme Presets").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Ocean Dusk").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Rose Paper").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Forest Study").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Surface tint").is_none());
+        let new_preset_r = find_text_rect_in_shapes(&shapes_inf, "New Preset")
+            .expect("New Preset button inside Infinite sidebar");
+
+        // Clicking New Preset opens the centered InfinitePresetEditor modal with UI Color, direct Icon Color, and Auto-contrast.
+        let shapes_modal = click_at(ctx, app, new_preset_r.center(), time_s);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::InfinitePresetEditor)
+        );
+        assert!(find_text_rect_in_shapes(&shapes_modal, "New Theme Preset").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "UI Color").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Icon Color").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Canvas").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Surface tint").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Auto-contrast").is_some());
+    }
+
+    fn assert_modal_saves_custom_canvas_preset(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time_s: &mut f64,
+        forest_backdrop: egui::Color32,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        // Type preset name, toggle Base mode to Light, switch to Icon Color tab (direct picker, no Auto toggle),
+        // customize the Canvas backdrop color, turn Auto-contrast off, and click Save Preset.
+        let mut type_input = base_input();
+        type_input
+            .events
+            .push(egui::Event::Text("Ocean Daylight".to_string()));
+        let _ = run_editor_frame(ctx, app, type_input, time_s);
+        let shapes_typed = run_editor_frame(ctx, app, base_input(), time_s);
+
+        let modal_lights = find_all_text_rects_in_shapes(&shapes_typed, "Light");
+        let modal_light = modal_lights
+            .iter()
+            .find(|r| r.center().x < 900.0)
+            .expect("Light base mode button inside centered modal");
+        let shapes_light_mode = click_at(ctx, app, modal_light.center(), time_s);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
+
+        let icon_tab_r = find_text_rect_in_shapes(&shapes_light_mode, "Icon Color")
+            .expect("Icon Color tab in centered modal");
+        let shapes_icon_tab = click_at(ctx, app, icon_tab_r.center(), time_s);
+        assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Hex").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Custom").is_none());
+
+        let canvas_tab_r = find_text_rect_in_shapes(&shapes_icon_tab, "Canvas")
+            .expect("Canvas tab in centered modal");
+        let shapes_canvas_tab = click_at(ctx, app, canvas_tab_r.center(), time_s);
+        assert!(find_text_rect_in_shapes(&shapes_canvas_tab, "Hex").is_some());
+        assert!(
+            find_text_rect_in_shapes(&shapes_canvas_tab, "Matching UI theme automatically")
+                .is_some()
+        );
+        let forest_swatch_r = find_modal_swatch_rect(&shapes_canvas_tab, forest_backdrop)
+            .expect("Deep Forest canvas starter swatch");
+        let shapes_canvas_picked = click_at(ctx, app, forest_swatch_r.center(), time_s);
+        assert!(app.view.infinite_preset_editor.canvas_color_custom);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#14221C".to_string())
+        );
+        let match_ui_r = find_text_rect_in_shapes(&shapes_canvas_picked, "Match UI")
+            .expect("Match UI reset button on Canvas tab");
+        let shapes_canvas_reset = click_at(ctx, app, match_ui_r.center(), time_s);
+        assert!(!app.view.infinite_preset_editor.canvas_color_custom);
+        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
+
+        // Pick Deep Forest backdrop again so it is saved with the preset.
+        let forest_swatch_r2 = find_modal_swatch_rect(&shapes_canvas_reset, forest_backdrop)
+            .expect("Deep Forest canvas starter swatch after reset");
+        let shapes_canvas_final = click_at(ctx, app, forest_swatch_r2.center(), time_s);
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).canvas_bg,
+            forest_backdrop
+        );
+
+        let ac_r = find_text_rect_in_shapes(&shapes_canvas_final, "Auto-contrast")
+            .expect("Auto-contrast checkbox in centered modal");
+        let shapes_ac = click_at(ctx, app, ac_r.center(), time_s);
+        assert!(!app.session.prefs.infinite_theme.auto_contrast);
+
+        let save_r = find_text_rect_in_shapes(&shapes_ac, "Save Preset")
+            .expect("Save Preset CTA in modal footer");
+        click_at(ctx, app, save_r.center(), time_s)
+    }
+
+    fn assert_saved_preset_preserves_ink(
+        app: &PaperCraftApp,
+        shapes_saved: &[egui::epaint::ClippedShape],
+        forest_backdrop: egui::Color32,
+        stroke_id: papercraft_doc::StrokeId,
+        green: Color,
+    ) {
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 4);
+        let saved = app.session.prefs.infinite_theme_presets.last().unwrap();
+        assert_eq!(saved.name, "Ocean Daylight");
+        assert_eq!(saved.base_theme, UiTheme::Light);
+        assert!(!saved.auto_contrast);
+        assert!(saved.icon_color.is_some());
+        assert_eq!(
+            saved.canvas_color.map(papercraft_color::Color::to_hex),
+            Some("#14221C".to_string())
+        );
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).canvas_bg,
+            forest_backdrop
+        );
+        assert!(find_text_rect_in_shapes(shapes_saved, "Ocean Daylight").is_some());
+
+        // Document ink and paper remain 100% untouched.
+        let stroke_col = sample_opaque_stroke_color(app, stroke_id);
+        assert!(
+            (stroke_col.r - green.r).abs() < 0.02
+                && (stroke_col.g - green.g).abs() < 0.02
+                && (stroke_col.b - green.b).abs() < 0.02
+        );
+        assert_eq!(
+            app.session
+                .doc
+                .paper_color
+                .resolved_colors(
+                    app.session.prefs.theme,
+                    app.session.prefs.auto_contrast_with_theme
+                )
+                .background,
+            app.session.doc.paper_color.background_color()
+        );
+    }
+
+    fn assert_preset_switch_and_cancel_rollback(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        shapes_saved: &[egui::epaint::ClippedShape],
+        time_s: &mut f64,
+        forest_backdrop: egui::Color32,
+    ) {
+        // Click starter preset "Ocean Dusk" in the sidebar to switch back to Dark + Auto-contrast ON.
+        let starter_row_r = find_text_rect_in_shapes(shapes_saved, "Ocean Dusk")
+            .expect("Ocean Dusk starter preset row");
+        let shapes_switched = click_at(ctx, app, starter_row_r.center(), time_s);
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert!(app.session.prefs.infinite_theme.auto_contrast);
+        assert!(app.session.prefs.infinite_theme.icon_color.is_some());
+        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
+
+        // Open New Preset modal, change live preview to Light + custom canvas backdrop, then click Cancel -> cleanly rolls back.
+        let new_btn2 = find_text_rect_in_shapes(&shapes_switched, "New Preset").unwrap();
+        let shapes_modal2 = click_at(ctx, app, new_btn2.center(), time_s);
+        let modal_lights2 = find_all_text_rects_in_shapes(&shapes_modal2, "Light");
+        let modal_light2 = modal_lights2
+            .iter()
+            .find(|r| r.center().x < 900.0)
+            .expect("Light base mode button inside centered modal");
+        let shapes_preview_light = click_at(ctx, app, modal_light2.center(), time_s);
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
+
+        let canvas_tab_r2 = find_text_rect_in_shapes(&shapes_preview_light, "Canvas")
+            .expect("Canvas tab inside second modal open");
+        let shapes_canvas_tab2 = click_at(ctx, app, canvas_tab_r2.center(), time_s);
+        let forest_swatch_r3 = find_modal_swatch_rect(&shapes_canvas_tab2, forest_backdrop)
+            .expect("Deep Forest canvas swatch on second modal open");
+        let shapes_preview_canvas = click_at(ctx, app, forest_swatch_r3.center(), time_s);
+        assert!(app.session.prefs.infinite_theme.canvas_color.is_some());
+
+        let cancel_r = find_text_rect_in_shapes(&shapes_preview_canvas, "Cancel")
+            .expect("Cancel button in modal footer");
+        let shapes_canceled = click_at(ctx, app, cancel_r.center(), time_s);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 4);
+
+        // Auto-adapt and Sync theme toggles remain visible below.
+        assert!(
+            find_text_rect_in_shapes(&shapes_canceled, "Auto-adapt canvas colors to theme")
+                .is_some()
+        );
+        assert!(find_text_rect_in_shapes(&shapes_canceled, "Sync theme across devices").is_some());
     }
 
     #[test]
@@ -2388,215 +2649,18 @@ mod auto_contrast_ui_tests {
         let stroke_id = papercraft_doc::StrokeId(draw_res["strokeId"].as_u64().unwrap());
 
         let mut time_s = 1.0_f64;
-        let _ = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-        let shapes_off = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-
-        let light_switch_r = find_text_rect_in_shapes(&shapes_off, "Light")
-            .expect("3-way switch should render Light label");
-        let dark_switch_r = find_text_rect_in_shapes(&shapes_off, "Dark")
-            .expect("3-way switch should render Dark label");
-        let infinite_r = find_text_rect_in_shapes(&shapes_off, "Infinite")
-            .expect("3-way switch should render Infinite label");
-        let auto_adapt_r =
-            find_text_rect_in_shapes(&shapes_off, "Auto-adapt canvas colors to theme")
-                .expect("Auto-adapt switch should render on Appearance tab");
-
-        assert!(
-            (light_switch_r.center().y - dark_switch_r.center().y).abs() <= 2.5
-                && (dark_switch_r.center().y - infinite_r.center().y).abs() <= 2.5
-                && light_switch_r.right() < dark_switch_r.left()
-                && dark_switch_r.right() < infinite_r.left()
-                && infinite_r.bottom() < auto_adapt_r.top()
-        );
-        assert!(find_text_rect_in_shapes(&shapes_off, "Theme Presets").is_none());
-
-        // Select Infinite -> sidebar shows the 3 starter presets + New Preset button (no inline sliders).
-        let shapes_inf = click_at(&ctx, &mut app, infinite_r.center(), &mut time_s);
-        assert!(app.session.prefs.infinite_theme.enabled);
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 3);
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Theme Presets").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Ocean Dusk").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Rose Paper").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Forest Study").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Surface tint").is_none());
-        let new_preset_r = find_text_rect_in_shapes(&shapes_inf, "New Preset")
-            .expect("New Preset button inside Infinite sidebar");
-
-        // Clicking New Preset opens the centered InfinitePresetEditor modal with UI Color, direct Icon Color, and Auto-contrast.
-        let shapes_modal = click_at(&ctx, &mut app, new_preset_r.center(), &mut time_s);
-        assert_eq!(
-            app.view.active_modal,
-            Some(crate::modal::ActiveModal::InfinitePresetEditor)
-        );
-        assert!(find_text_rect_in_shapes(&shapes_modal, "New Theme Preset").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "UI Color").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Icon Color").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Canvas").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Surface tint").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Auto-contrast").is_some());
-
-        // Type preset name, toggle Base mode to Light, switch to Icon Color tab (direct picker, no Auto toggle),
-        // customize the Canvas backdrop color, turn Auto-contrast off, and click Save Preset.
-        let mut type_input = base_input();
-        type_input
-            .events
-            .push(egui::Event::Text("Ocean Daylight".to_string()));
-        let _ = run_editor_frame(&ctx, &mut app, type_input, &mut time_s);
-        let shapes_typed = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-
-        let modal_lights = find_all_text_rects_in_shapes(&shapes_typed, "Light");
-        let modal_light = modal_lights
-            .iter()
-            .find(|r| r.center().x < 900.0)
-            .expect("Light base mode button inside centered modal");
-        let shapes_light_mode = click_at(&ctx, &mut app, modal_light.center(), &mut time_s);
-        assert_eq!(app.session.prefs.theme, UiTheme::Light);
-
-        let icon_tab_r = find_text_rect_in_shapes(&shapes_light_mode, "Icon Color")
-            .expect("Icon Color tab in centered modal");
-        let shapes_icon_tab = click_at(&ctx, &mut app, icon_tab_r.center(), &mut time_s);
-        assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Hex").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Custom").is_none());
-
-        let canvas_tab_r = find_text_rect_in_shapes(&shapes_icon_tab, "Canvas")
-            .expect("Canvas tab in centered modal");
-        let shapes_canvas_tab = click_at(&ctx, &mut app, canvas_tab_r.center(), &mut time_s);
-        assert!(find_text_rect_in_shapes(&shapes_canvas_tab, "Hex").is_some());
-        assert!(
-            find_text_rect_in_shapes(&shapes_canvas_tab, "Matching UI theme automatically")
-                .is_some()
-        );
-        let find_swatch_rect = |shapes: &[egui::epaint::ClippedShape],
-                                target: egui::Color32|
-         -> Option<egui::Rect> {
-            fn visit(shape: &egui::Shape, target: egui::Color32) -> Option<egui::Rect> {
-                match shape {
-                    egui::Shape::Rect(r) if r.fill == target && r.rect.width() < 40.0 => {
-                        Some(r.rect)
-                    }
-                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, target)),
-                    _ => None,
-                }
-            }
-            shapes.iter().find_map(|c| visit(&c.shape, target))
-        };
         let forest_backdrop = egui::Color32::from_rgb(0x14, 0x22, 0x1C);
-        let forest_swatch_r = find_swatch_rect(&shapes_canvas_tab, forest_backdrop)
-            .expect("Deep Forest canvas starter swatch");
-        let shapes_canvas_picked =
-            click_at(&ctx, &mut app, forest_swatch_r.center(), &mut time_s);
-        assert!(app.view.infinite_preset_editor.canvas_color_custom);
-        assert_eq!(
-            app.session
-                .prefs
-                .infinite_theme
-                .canvas_color
-                .map(papercraft_color::Color::to_hex),
-            Some("#14221C".to_string())
+        assert_infinite_sidebar_opens_preset_modal(&ctx, &mut app, &mut time_s);
+        let shapes_saved =
+            assert_modal_saves_custom_canvas_preset(&ctx, &mut app, &mut time_s, forest_backdrop);
+        assert_saved_preset_preserves_ink(&app, &shapes_saved, forest_backdrop, stroke_id, green);
+        assert_preset_switch_and_cancel_rollback(
+            &ctx,
+            &mut app,
+            &shapes_saved,
+            &mut time_s,
+            forest_backdrop,
         );
-        let match_ui_r = find_text_rect_in_shapes(&shapes_canvas_picked, "Match UI")
-            .expect("Match UI reset button on Canvas tab");
-        let shapes_canvas_reset = click_at(&ctx, &mut app, match_ui_r.center(), &mut time_s);
-        assert!(!app.view.infinite_preset_editor.canvas_color_custom);
-        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
-
-        // Pick Deep Forest backdrop again so it is saved with the preset.
-        let forest_swatch_r2 = find_swatch_rect(&shapes_canvas_reset, forest_backdrop)
-            .expect("Deep Forest canvas starter swatch after reset");
-        let shapes_canvas_final =
-            click_at(&ctx, &mut app, forest_swatch_r2.center(), &mut time_s);
-        assert_eq!(
-            Tokens::for_prefs(&app.session.prefs).canvas_bg,
-            forest_backdrop
-        );
-
-        let ac_r = find_text_rect_in_shapes(&shapes_canvas_final, "Auto-contrast")
-            .expect("Auto-contrast checkbox in centered modal");
-        let shapes_ac = click_at(&ctx, &mut app, ac_r.center(), &mut time_s);
-        assert!(!app.session.prefs.infinite_theme.auto_contrast);
-
-        let save_r = find_text_rect_in_shapes(&shapes_ac, "Save Preset")
-            .expect("Save Preset CTA in modal footer");
-        let shapes_saved = click_at(&ctx, &mut app, save_r.center(), &mut time_s);
-        assert_eq!(app.view.active_modal, None);
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 4);
-        let saved = app.session.prefs.infinite_theme_presets.last().unwrap();
-        assert_eq!(saved.name, "Ocean Daylight");
-        assert_eq!(saved.base_theme, UiTheme::Light);
-        assert!(!saved.auto_contrast);
-        assert!(saved.icon_color.is_some());
-        assert_eq!(
-            saved.canvas_color.map(papercraft_color::Color::to_hex),
-            Some("#14221C".to_string())
-        );
-        assert_eq!(
-            Tokens::for_prefs(&app.session.prefs).canvas_bg,
-            forest_backdrop
-        );
-        assert!(find_text_rect_in_shapes(&shapes_saved, "Ocean Daylight").is_some());
-
-        // Document ink and paper remain 100% untouched.
-        let stroke_col = sample_opaque_stroke_color(&app, stroke_id);
-        assert!(
-            (stroke_col.r - green.r).abs() < 0.02
-                && (stroke_col.g - green.g).abs() < 0.02
-                && (stroke_col.b - green.b).abs() < 0.02
-        );
-        assert_eq!(
-            app.session
-                .doc
-                .paper_color
-                .resolved_colors(
-                    app.session.prefs.theme,
-                    app.session.prefs.auto_contrast_with_theme
-                )
-                .background,
-            app.session.doc.paper_color.background_color()
-        );
-
-        // Click starter preset "Ocean Dusk" in the sidebar to switch back to Dark + Auto-contrast ON.
-        let starter_row_r = find_text_rect_in_shapes(&shapes_saved, "Ocean Dusk")
-            .expect("Ocean Dusk starter preset row");
-        let shapes_switched = click_at(&ctx, &mut app, starter_row_r.center(), &mut time_s);
-        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
-        assert!(app.session.prefs.infinite_theme.auto_contrast);
-        assert!(app.session.prefs.infinite_theme.icon_color.is_some());
-        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
-
-        // Open New Preset modal, change live preview to Light + custom canvas backdrop, then click Cancel -> cleanly rolls back.
-        let new_btn2 = find_text_rect_in_shapes(&shapes_switched, "New Preset").unwrap();
-        let shapes_modal2 = click_at(&ctx, &mut app, new_btn2.center(), &mut time_s);
-        let modal_lights2 = find_all_text_rects_in_shapes(&shapes_modal2, "Light");
-        let modal_light2 = modal_lights2
-            .iter()
-            .find(|r| r.center().x < 900.0)
-            .expect("Light base mode button inside centered modal");
-        let shapes_preview_light = click_at(&ctx, &mut app, modal_light2.center(), &mut time_s);
-        assert_eq!(app.session.prefs.theme, UiTheme::Light);
-
-        let canvas_tab_r2 = find_text_rect_in_shapes(&shapes_preview_light, "Canvas")
-            .expect("Canvas tab inside second modal open");
-        let shapes_canvas_tab2 = click_at(&ctx, &mut app, canvas_tab_r2.center(), &mut time_s);
-        let forest_swatch_r3 = find_swatch_rect(&shapes_canvas_tab2, forest_backdrop)
-            .expect("Deep Forest canvas swatch on second modal open");
-        let shapes_preview_canvas =
-            click_at(&ctx, &mut app, forest_swatch_r3.center(), &mut time_s);
-        assert!(app.session.prefs.infinite_theme.canvas_color.is_some());
-
-        let cancel_r = find_text_rect_in_shapes(&shapes_preview_canvas, "Cancel")
-            .expect("Cancel button in modal footer");
-        let shapes_canceled = click_at(&ctx, &mut app, cancel_r.center(), &mut time_s);
-        assert_eq!(app.view.active_modal, None);
-        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
-        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 4);
-
-        // Auto-adapt and Sync theme toggles remain visible below.
-        assert!(
-            find_text_rect_in_shapes(&shapes_canceled, "Auto-adapt canvas colors to theme")
-                .is_some()
-        );
-        assert!(find_text_rect_in_shapes(&shapes_canceled, "Sync theme across devices").is_some());
     }
 }
 
@@ -3691,28 +3755,35 @@ mod tests {
         let shapes =
             auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, phone_input(), &mut time_s);
 
+        let presets_hdr_r =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Theme Presets")
+                .expect("Infinite Theme Presets header");
+        let new_preset_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "New Preset")
+            .expect("Infinite New Preset button");
         let hint_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
             &shapes,
             "UI only · documents unchanged",
         )
         .expect("Infinite hint text");
-        let reset_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Reset")
-            .expect("Infinite Reset button");
         let auto_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
             &shapes,
             "Auto-adapt canvas colors to theme",
         )
         .expect("Auto-adapt switch");
 
-        let gap_hint_to_reset = reset_r.top() - hint_r.bottom();
-        let gap_reset_to_auto = auto_r.top() - reset_r.bottom();
+        let gap_hint_to_auto = auto_r.top() - hint_r.bottom();
+        let panel_span = hint_r.bottom() - presets_hdr_r.top();
         assert!(
-            (0.0..=24.0).contains(&gap_hint_to_reset),
-            "Reset button must sit directly below hint without stretching vertically (gap={gap_hint_to_reset:.1}, hint={hint_r:?}, reset={reset_r:?})"
+            (presets_hdr_r.center().y - new_preset_r.center().y).abs() <= 8.0,
+            "Theme Presets header and New Preset button should align on the same row"
         );
         assert!(
-            (0.0..=40.0).contains(&gap_reset_to_auto),
-            "Auto-adapt switch must sit closely below Reset button (gap={gap_reset_to_auto:.1}, reset={reset_r:?}, auto={auto_r:?})"
+            panel_span <= 260.0,
+            "Infinite preset panel must stay compact vertically at 360px (span={panel_span:.1})"
+        );
+        assert!(
+            (0.0..=48.0).contains(&gap_hint_to_auto),
+            "Auto-adapt switch must sit closely below Infinite hint (gap={gap_hint_to_auto:.1}, hint={hint_r:?}, auto={auto_r:?})"
         );
     }
 
@@ -3759,29 +3830,33 @@ mod tests {
                 "Hardware stylus shortcuts, studio appearance, and system info.",
             )
             .expect("Settings subtitle");
-            let theme_color_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Theme color")
-                    .expect("Theme color label must not truncate to ellipsis");
-            let hex_pill_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, hex)
-                .expect("Infinite hex readout pill");
-            let icon_color_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Icon color")
-                    .expect("Icon color label must fit cleanly");
-            let custom_icon_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Custom")
-                    .expect("Custom icon chip");
-            let auto_contrast_r =
-                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Auto-contrast")
-                    .expect("Auto-contrast checkbox");
+            let presets_hdr_r =
+                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Theme Presets")
+                    .expect("Theme Presets header must not truncate to ellipsis");
+            let new_preset_r =
+                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "New Preset")
+                    .expect("New Preset button must fit cleanly");
+            let ocean_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Ocean Dusk")
+                .expect("Starter preset Ocean Dusk");
+            let hint_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
+                &shapes,
+                "UI only · documents unchanged",
+            )
+            .expect("Infinite hint text");
+            let auto_adapt_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
+                &shapes,
+                "Auto-adapt canvas colors to theme",
+            )
+            .expect("Auto-adapt toggle");
 
             for (label, rect) in [
                 ("Settings", settings_r),
                 ("subtitle", subtitle_r),
-                ("Theme color", theme_color_r),
-                ("hex pill", hex_pill_r),
-                ("Icon color", icon_color_r),
-                ("Custom icon chip", custom_icon_r),
-                ("Auto-contrast", auto_contrast_r),
+                ("Theme Presets", presets_hdr_r),
+                ("New Preset", new_preset_r),
+                ("Ocean Dusk", ocean_r),
+                ("Infinite hint", hint_r),
+                ("Auto-adapt", auto_adapt_r),
             ] {
                 assert!(
                     rect.left() >= panel_left_min + 8.0 && rect.right() <= 1440.0 - 4.0,
@@ -3789,12 +3864,8 @@ mod tests {
                 );
             }
             assert!(
-                theme_color_r.right() < hex_pill_r.left(),
-                "{theme} {hex}: Theme color label {theme_color_r:?} should sit to the left of hex pill {hex_pill_r:?}"
-            );
-            assert!(
-                icon_color_r.right() < custom_icon_r.left(),
-                "{theme} {hex}: Icon color label {icon_color_r:?} should sit to the left of icon controls {custom_icon_r:?}"
+                presets_hdr_r.right() < new_preset_r.left(),
+                "{theme} {hex}: Theme Presets label {presets_hdr_r:?} should sit to the left of New Preset button {new_preset_r:?}"
             );
         }
     }

@@ -16,7 +16,7 @@ use papercraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
     CustomPaperTemplate, CustomPenPreset, CustomTemplateKind, DEFAULT_TEXT_LETTER_SPACING,
     DEFAULT_TEXT_LINE_SPACING, Document, EmbeddedPdf, EraserMode, GeometricShape, HighlighterMode,
-    InkStroke, InfiniteThemeConfig, InfiniteThemePreset, LibrarySortBy, LibraryViewMode,
+    InfiniteThemeConfig, InfiniteThemePreset, InkStroke, LibrarySortBy, LibraryViewMode,
     MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_CUSTOM_TEMPLATE_PDF_BYTES,
     MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN, MAX_ELEMENT_SHAPES,
     MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM, MAX_IMAGE_PNG_BYTES,
@@ -6783,7 +6783,10 @@ fn validate_optional_theme_color(
     if let Some(c) = color
         && (!c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite())
     {
-        return Err(invalid(id, format!("{color_field} channels must be finite")));
+        return Err(invalid(
+            id,
+            format!("{color_field} channels must be finite"),
+        ));
     }
     if let Some(raw_hex) = hex {
         let Some(parsed) = Color::from_hex(raw_hex.trim()) else {
@@ -6810,6 +6813,80 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
         || p.dock_presets_pinned.is_some()
         || (session.is_sync_theme_enabled() && touches_appearance)
         || (session.is_sync_toolbar_position_enabled() && touches_toolbar)
+}
+
+fn apply_infinite_theme_updates(
+    infinite: &mut papercraft_doc::InfiniteThemeConfig,
+    p: &SetThemeParams,
+    next_ui_color: Option<Color>,
+    next_icon_color: Option<Color>,
+    next_canvas_color: Option<Color>,
+) {
+    if let Some(enabled) = p.infinite_enabled {
+        infinite.enabled = enabled;
+    }
+    if p.reset_infinite == Some(true) {
+        let was_enabled = infinite.enabled;
+        *infinite = papercraft_doc::InfiniteThemeConfig {
+            enabled: was_enabled,
+            ..papercraft_doc::InfiniteThemeConfig::default()
+        };
+    }
+    if let Some(raw_hue) = p.infinite_hue {
+        infinite.hue_degrees = papercraft_doc::InfiniteThemeConfig::sanitize_hue_degrees(raw_hue);
+    }
+    if let Some(raw_sat) = p.infinite_saturation {
+        infinite.saturation_percent =
+            papercraft_doc::InfiniteThemeConfig::sanitize_saturation_percent(raw_sat);
+    }
+    if p.clear_infinite_color == Some(true) {
+        infinite.custom_color = None;
+    }
+    if let Some(c) = next_ui_color {
+        infinite.custom_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
+            c,
+        ));
+    }
+    if let Some(raw_tint) = p.infinite_tint_intensity {
+        infinite.tint_intensity =
+            papercraft_doc::InfiniteThemeConfig::sanitize_tint_intensity(raw_tint);
+    }
+    if let Some(auto_contrast) = p.infinite_auto_contrast {
+        infinite.auto_contrast = auto_contrast;
+    }
+    if p.clear_infinite_icon_color == Some(true) {
+        infinite.icon_color = None;
+    }
+    if let Some(c) = next_icon_color {
+        infinite.icon_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
+            c,
+        ));
+    }
+    if p.clear_infinite_canvas_color == Some(true) {
+        infinite.canvas_color = None;
+    }
+    if let Some(c) = next_canvas_color {
+        infinite.canvas_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
+            c,
+        ));
+    }
+}
+
+fn parse_optional_clearable_color(
+    id: &str,
+    clear: Option<bool>,
+    color: Option<Color>,
+    color_hex: Option<&str>,
+) -> Result<Option<Option<Color>>, EngineError> {
+    if clear == Some(true) {
+        return Ok(Some(None));
+    }
+    match (color, color_hex) {
+        (None, None) => Ok(None),
+        (c, hex) => Ok(Some(Some(InfiniteThemeConfig::sanitize_custom_color(
+            parse_finite_opaque_color(id, c, hex)?,
+        )))),
+    }
 }
 
 fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
@@ -6863,52 +6940,13 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if let Some(raw_scale) = p.ui_scale {
         session.prefs.ui_scale = papercraft_doc::UserStudioConfig::sanitize_ui_scale(raw_scale);
     }
-    if let Some(enabled) = p.infinite_enabled {
-        session.prefs.infinite_theme.enabled = enabled;
-    }
-    if p.reset_infinite == Some(true) {
-        let was_enabled = session.prefs.infinite_theme.enabled;
-        session.prefs.infinite_theme = papercraft_doc::InfiniteThemeConfig {
-            enabled: was_enabled,
-            ..papercraft_doc::InfiniteThemeConfig::default()
-        };
-    }
-    if let Some(raw_hue) = p.infinite_hue {
-        session.prefs.infinite_theme.hue_degrees =
-            papercraft_doc::InfiniteThemeConfig::sanitize_hue_degrees(raw_hue);
-    }
-    if let Some(raw_sat) = p.infinite_saturation {
-        session.prefs.infinite_theme.saturation_percent =
-            papercraft_doc::InfiniteThemeConfig::sanitize_saturation_percent(raw_sat);
-    }
-    if p.clear_infinite_color == Some(true) {
-        session.prefs.infinite_theme.custom_color = None;
-    }
-    if let Some(c) = next_ui_color {
-        session.prefs.infinite_theme.custom_color =
-            Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
-    }
-    if let Some(raw_tint) = p.infinite_tint_intensity {
-        session.prefs.infinite_theme.tint_intensity =
-            papercraft_doc::InfiniteThemeConfig::sanitize_tint_intensity(raw_tint);
-    }
-    if let Some(auto_contrast) = p.infinite_auto_contrast {
-        session.prefs.infinite_theme.auto_contrast = auto_contrast;
-    }
-    if p.clear_infinite_icon_color == Some(true) {
-        session.prefs.infinite_theme.icon_color = None;
-    }
-    if let Some(c) = next_icon_color {
-        session.prefs.infinite_theme.icon_color =
-            Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
-    }
-    if p.clear_infinite_canvas_color == Some(true) {
-        session.prefs.infinite_theme.canvas_color = None;
-    }
-    if let Some(c) = next_canvas_color {
-        session.prefs.infinite_theme.canvas_color =
-            Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
-    }
+    apply_infinite_theme_updates(
+        &mut session.prefs.infinite_theme,
+        &p,
+        next_ui_color,
+        next_icon_color,
+        next_canvas_color,
+    );
     if let Some(toolbar_position) = p.toolbar_position {
         session.prefs.toolbar_position = toolbar_position;
         if p.mark_toolbar_position_customized.unwrap_or(true) {
@@ -6968,27 +7006,18 @@ fn cmd_theme_save_infinite_preset(
         }
     };
 
-    let requested_icon_color: Option<Option<Color>> = if p.clear_icon_color == Some(true) {
-        Some(None)
-    } else {
-        match (p.icon_color, p.icon_color_hex.as_deref()) {
-            (None, None) => None,
-            (c, hex) => Some(Some(InfiniteThemeConfig::sanitize_custom_color(
-                parse_finite_opaque_color(id, c, hex)?,
-            ))),
-        }
-    };
-
-    let requested_canvas_color: Option<Option<Color>> = if p.clear_canvas_color == Some(true) {
-        Some(None)
-    } else {
-        match (p.canvas_color, p.canvas_color_hex.as_deref()) {
-            (None, None) => None,
-            (c, hex) => Some(Some(InfiniteThemeConfig::sanitize_custom_color(
-                parse_finite_opaque_color(id, c, hex)?,
-            ))),
-        }
-    };
+    let requested_icon_color = parse_optional_clearable_color(
+        id,
+        p.clear_icon_color,
+        p.icon_color,
+        p.icon_color_hex.as_deref(),
+    )?;
+    let requested_canvas_color = parse_optional_clearable_color(
+        id,
+        p.clear_canvas_color,
+        p.canvas_color,
+        p.canvas_color_hex.as_deref(),
+    )?;
 
     let non_empty_name = p
         .name

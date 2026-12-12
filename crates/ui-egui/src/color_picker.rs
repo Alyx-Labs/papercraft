@@ -2594,6 +2594,15 @@ mod tests {
                     egui::epaint::Shape::Circle(c) if (c.radius - target_r).abs() < 0.05 => {
                         Some(c.center)
                     }
+                    egui::epaint::Shape::Mesh(m)
+                        if m.vertices.len() == 129 && m.indices.len() == 64 * 9 =>
+                    {
+                        let center = m.vertices[0].pos;
+                        let r_mid = 0.5
+                            * (m.vertices[1].pos.distance(center)
+                                + m.vertices[2].pos.distance(center));
+                        ((r_mid - target_r).abs() < 0.15).then_some(center)
+                    }
                     egui::epaint::Shape::Vec(children) => {
                         children.iter().find_map(|child| visit(child, target_r))
                     }
