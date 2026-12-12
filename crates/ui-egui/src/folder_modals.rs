@@ -127,6 +127,12 @@ pub(crate) fn open_folder_color(app: &mut PaperCraftApp, path: &str) {
     modal::open(app, ActiveModal::FolderColor);
 }
 
+/// Opens the Folder Color dialog for `path` with the custom HSV/Hex picker expanded.
+pub(crate) fn open_folder_color_custom(app: &mut PaperCraftApp, path: &str) {
+    open_folder_color(app, path);
+    app.view.folder_color_draft.custom_open = true;
+}
+
 /// Opens the Tag Color dialog for `tag`.
 pub(crate) fn open_tag_color(app: &mut PaperCraftApp, tag: &str) {
     let clean = papercraft_doc::sanitize_notebook_tag(tag).unwrap_or_else(|| tag.to_string());
@@ -135,6 +141,12 @@ pub(crate) fn open_tag_color(app: &mut PaperCraftApp, tag: &str) {
     app.view.tag_dialog_color = existing_color;
     app.view.tag_color_draft.sync_from_color(existing_color);
     modal::open(app, ActiveModal::TagColor);
+}
+
+/// Opens the Tag Color dialog for `tag` with the custom HSV/Hex picker expanded.
+pub(crate) fn open_tag_color_custom(app: &mut PaperCraftApp, tag: &str) {
+    open_tag_color(app, tag);
+    app.view.tag_color_draft.custom_open = true;
 }
 
 /// Opens the Delete Folder confirmation for `path`.
@@ -322,70 +334,92 @@ fn draw_color_section(
     );
     let is_custom = selected.is_some_and(|c| !is_preset_folder_color(c));
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-        if compact_icon_button(
-            ui,
-            Icon::Reset,
-            Some("Default"),
-            selected.is_none(),
-            true,
-            t,
-        )
-        .on_hover_text(format!("Use the default theme {target_noun} color"))
-        .clicked()
-        {
-            *selected = None;
-            draft.custom_open = false;
-        }
-        let rim = if t.is_dark {
-            Color32::from_white_alpha(48)
-        } else {
-            Color32::from_black_alpha(38)
-        };
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
         let dot_target = if ui.available_width() < 420.0 {
             28.0
         } else {
-            22.0
+            24.0
         };
-        for &(name, hex) in FOLDER_COLOR_PRESETS {
-            let Some(swatch) = Color::from_hex(hex) else {
-                continue;
-            };
-            let active = selected.is_some_and(|c| same_rgb(c, swatch));
-            let (dot_rect, dot_resp) =
-                ui.allocate_exact_size(Vec2::splat(dot_target), Sense::click());
-            if ui.is_rect_visible(dot_rect) {
-                let p = ui.painter();
-                if active {
-                    p.circle_stroke(dot_rect.center(), 9.8, Stroke::new(1.8, t.accent));
-                }
-                p.circle_filled(dot_rect.center(), 7.6, to_color32(swatch));
-                p.circle_stroke(dot_rect.center(), 7.6, Stroke::new(0.9, rim));
-            }
-            if dot_resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{name} ({hex})"))
-                .clicked()
-            {
-                *selected = Some(swatch);
-                draft.set_color(swatch);
-                draft.custom_open = false;
-            }
-        }
-        if compact_icon_button(
+        let dot_size = Vec2::splat(dot_target);
+
+        let custom_preview = selected
+            .filter(|c| !is_preset_folder_color(*c))
+            .unwrap_or_else(|| draft.current_color());
+        let custom_tip = "Custom color — Click to pick any color using HSV sliders or a #RRGGBB hex code";
+        if crate::toolbar::wildcard_dot_sized(
             ui,
-            Icon::Palette,
-            Some("Custom"),
+            dot_size,
+            custom_preview,
             is_custom || draft.custom_open,
-            true,
+            custom_tip,
             t,
         )
-        .on_hover_text("Pick any custom color using HSV sliders or a #RRGGBB hex code")
         .clicked()
         {
             draft.custom_open = !draft.custom_open;
             if draft.custom_open && selected.is_none() {
                 *selected = Some(draft.current_color());
+            }
+        }
+
+        crate::toolbar::swatch_hairline_divider(ui, Vec2::new(8.0, dot_target), false, t);
+
+        let (def_rect, def_resp) = ui.allocate_exact_size(dot_size, Sense::click());
+        if ui.is_rect_visible(def_rect) {
+            let p = ui.painter();
+            let center = def_rect.center();
+            let scale = (dot_target / 20.0).clamp(1.0, 1.4);
+            let def_selected = selected.is_none();
+            let hover_t = crate::motion::hover_factor(
+                ui.ctx(),
+                def_resp.id.with("hov"),
+                def_resp.hovered() && !def_selected,
+            );
+            let select_t =
+                crate::motion::hover_factor(ui.ctx(), def_resp.id.with("sel"), def_selected);
+            let dot_r = 6.5 * scale;
+            let ring_r = crate::motion::lerp_f32(
+                crate::motion::lerp_f32(dot_r, 7.9 * scale, hover_t),
+                8.3 * scale,
+                select_t,
+            );
+            let rest_c = crate::motion::lerp_color(t.border, t.text_muted, hover_t);
+            let ring_c = crate::motion::lerp_color(rest_c, t.accent, select_t);
+            let ring_w = crate::motion::lerp_f32(
+                crate::motion::lerp_f32(0.9 * scale, 1.4 * scale, hover_t),
+                1.8 * scale,
+                select_t,
+            );
+            p.circle_filled(center, dot_r, t.panel_bg);
+            p.circle_stroke(center, ring_r, Stroke::new(ring_w, ring_c));
+            let offset = Vec2::splat(3.9 * scale);
+            p.line_segment(
+                [center - offset, center + offset],
+                Stroke::new(1.1 * scale, t.text_muted),
+            );
+        }
+        if def_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("Use the default theme {target_noun} color"))
+            .clicked()
+        {
+            *selected = None;
+            draft.custom_open = false;
+        }
+
+        for &(name, hex) in FOLDER_COLOR_PRESETS {
+            let Some(swatch) = Color::from_hex(hex) else {
+                continue;
+            };
+            let active = selected.is_some_and(|c| same_rgb(c, swatch));
+            let tip = format!("{name} ({hex})");
+            if crate::toolbar::color_dot_sized(ui, dot_size, swatch, active, &tip, t)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *selected = Some(swatch);
+                draft.set_color(swatch);
+                draft.custom_open = false;
             }
         }
     });

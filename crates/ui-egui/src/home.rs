@@ -243,7 +243,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         }
 
                         if show_folders_section {
-                            draw_folders_section_heading(ui, subfolders.len(), &t);
+                            draw_folders_section_heading(ui, &t);
                             ui.add_space(10.0);
                             folder_tile_rects = draw_subfolder_tiles(
                                 app,
@@ -482,7 +482,7 @@ fn draw_home_brand(
                     pos2(x, sep_rect.top() + 8.0),
                     pos2(x, sep_rect.bottom() - 8.0),
                 ],
-                Stroke::new(1.0, t.header_border),
+                Stroke::new(1.0, crate::theme::header_hairline(t)),
             );
         }
         ui.label(
@@ -658,7 +658,7 @@ fn home_rail_hairline_divider(ui: &mut egui::Ui, t: &Tokens) {
         let y = rect.center().y;
         ui.painter().line_segment(
             [pos2(rect.left(), y), pos2(rect.right(), y)],
-            Stroke::new(1.0, t.header_border),
+            Stroke::new(1.0, crate::theme::header_hairline(t)),
         );
     }
 }
@@ -900,33 +900,27 @@ fn draw_home_header_vertical(
 }
 
 fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
-    let horiz_frame = egui::Frame::new()
-        .fill(t.header_bg)
-        .inner_margin(Margin {
-            left: 12,
-            right: 0,
-            top: 8,
-            bottom: 8,
-        })
-        .stroke(Stroke::new(1.0, t.header_border));
-    let vert_frame = egui::Frame::new()
-        .fill(t.header_bg)
-        .inner_margin(Margin {
-            left: 0,
-            right: 0,
-            top: 8,
-            bottom: 8,
-        })
-        .stroke(Stroke::new(1.0, t.header_border));
+    let pos = app.session.prefs.toolbar_position;
+    let horiz_frame = egui::Frame::new().fill(t.header_bg).inner_margin(Margin {
+        left: 12,
+        right: 0,
+        top: 5,
+        bottom: 5,
+    });
+    let vert_frame = egui::Frame::new().fill(t.header_bg).inner_margin(Margin {
+        left: 0,
+        right: 0,
+        top: 8,
+        bottom: 8,
+    });
 
-    match app.session.prefs.toolbar_position {
-        papercraft_doc::ToolbarPosition::Top => {
-            egui::Panel::top("papercraft_home_header")
-                .frame(horiz_frame)
-                .show(ui, |ui| draw_home_header_horizontal(app, ui, t))
-                .response
-                .rect
-        }
+    let rect = match pos {
+        papercraft_doc::ToolbarPosition::Top => egui::Panel::top("papercraft_home_header")
+            .show_separator_line(false)
+            .frame(horiz_frame)
+            .show(ui, |ui| draw_home_header_horizontal(app, ui, t))
+            .response
+            .rect,
         papercraft_doc::ToolbarPosition::Bottom => {
             egui::Panel::bottom("papercraft_home_header_bottom")
                 .show_separator_line(false)
@@ -935,18 +929,16 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
                 .response
                 .rect
         }
-        papercraft_doc::ToolbarPosition::Left => {
-            egui::Panel::left("papercraft_home_header_left")
-                .resizable(false)
-                .show_separator_line(false)
-                .exact_size(VERTICAL_HOME_HEADER_WIDTH)
-                .frame(vert_frame)
-                .show(ui, |ui| {
-                    draw_home_header_vertical(app, ui, SidebarEdge::Left, t);
-                })
-                .response
-                .rect
-        }
+        papercraft_doc::ToolbarPosition::Left => egui::Panel::left("papercraft_home_header_left")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(VERTICAL_HOME_HEADER_WIDTH)
+            .frame(vert_frame)
+            .show(ui, |ui| {
+                draw_home_header_vertical(app, ui, SidebarEdge::Left, t);
+            })
+            .response
+            .rect,
         papercraft_doc::ToolbarPosition::Right => {
             egui::Panel::right("papercraft_home_header_right")
                 .resizable(false)
@@ -959,7 +951,9 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
                 .response
                 .rect
         }
-    }
+    };
+    crate::toolbar::paint_header_outer_edge(ui, rect, pos, t);
+    rect
 }
 
 fn draw_search_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -998,8 +992,8 @@ fn draw_search_input_inner(
         box_resp.hovered() && !has_focus,
     );
     let rest_stroke = crate::motion::lerp_color(
-        t.header_border,
-        t.header_fg_muted.gamma_multiply(0.7),
+        crate::theme::header_hairline(t),
+        t.header_fg_muted.gamma_multiply(0.55),
         hover_t,
     );
     let focus_stroke = if t.is_dark { t.accent } else { t.header_fg };
@@ -1760,29 +1754,8 @@ fn paint_notebook_sync_corner_badge(
     paint_notebook_sync_icon_badge(ui.painter(), badge_rect, status, t);
 }
 
-fn draw_folders_section_heading(ui: &mut egui::Ui, folder_count: usize, t: &Tokens) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(RichText::new("Folders").size(15.0).strong().color(t.text));
-        let badge_fill = if t.is_dark {
-            crate::motion::lerp_color(t.field_bg, t.toolbar_bg, 0.45)
-        } else {
-            t.toolbar_bg
-        };
-        egui::Frame::NONE
-            .fill(badge_fill)
-            .stroke(Stroke::new(1.0, t.border.gamma_multiply(0.6)))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(7, 2))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(folder_count.to_string())
-                        .size(11.0)
-                        .strong()
-                        .color(t.text_muted),
-                );
-            });
-    });
+fn draw_folders_section_heading(ui: &mut egui::Ui, t: &Tokens) {
+    ui.label(RichText::new("Folders").size(15.0).strong().color(t.text));
 }
 
 fn draw_notebooks_section_heading(ui: &mut egui::Ui, content_w: f32, t: &Tokens) {
@@ -2840,7 +2813,7 @@ fn paint_create_notebook_silhouette(
     t: &Tokens,
 ) {
     let p = ui.painter().with_clip_rect(showcase_rect);
-    let (sheet_rect, cover_rect) = floating_showcase_rects(showcase_rect, hover_t);
+    let (sheet_rect, cover_rect) = floating_showcase_rects(showcase_rect, 0.0);
     let tucked_bottom = showcase_rect.bottom() + 6.0;
 
     // Peeking page silhouette strictly clipped to the left of `cover_rect.left()`
@@ -2934,8 +2907,8 @@ fn paint_create_notebook_silhouette(
     let face_w = (cover_draw_rect.right() - spine_rect.right()).max(24.0);
     let badge_d = (face_w * 0.52).clamp(26.0, 38.0).round();
     let badge_center = pos2(
-        (spine_rect.right() + cover_draw_rect.right()) * 0.5,
-        (cover_draw_rect.top() + showcase_rect.bottom()) * 0.5,
+        ((spine_rect.right() + cover_draw_rect.right()) * 0.5).round(),
+        ((cover_draw_rect.top() + showcase_rect.bottom()) * 0.5).round(),
     );
     let badge_fill = crate::motion::lerp_color(
         if t.is_dark { t.field_bg } else { t.toolbar_bg },
@@ -2959,7 +2932,8 @@ fn draw_create_notebook_card(
     t: &Tokens,
 ) -> Rect {
     let hover_id = ui.make_persistent_id("papercraft_home_create_card_hover");
-    let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::click());
+    let hover_t = crate::motion::hover_factor(ui.ctx(), hover_id, resp.hovered());
 
     let base_fill = if t.is_dark {
         crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.25)
@@ -2968,12 +2942,8 @@ fn draw_create_notebook_card(
     };
     let hover_fill = crate::motion::lerp_color(base_fill, t.accent_soft, 0.45);
     let fill = crate::motion::lerp_color(base_fill, hover_fill, hover_t);
-    let dash_stroke = Stroke::new(
-        crate::motion::lerp_f32(1.15, 1.5, hover_t),
-        crate::motion::lerp_color(t.border, t.accent, hover_t),
-    );
+    let dash_stroke = Stroke::new(1.25, crate::motion::lerp_color(t.border, t.accent, hover_t));
 
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
     let info_bar_rect = Rect::from_min_max(
         pos2(rect.left(), rect.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
         rect.max,
@@ -2988,55 +2958,46 @@ fn draw_create_notebook_card(
         p.rect_filled(info_bar_rect, CornerRadius::same(bar_r as u8), fill);
         let bar_pts = rounded_rect_asym_outline_points(info_bar_rect.shrink(0.75), bar_r, bar_r);
         p.add(egui::Shape::dashed_line(&bar_pts, dash_stroke, 5.5, 4.0));
-    }
 
-    let inner_bar = info_bar_rect.shrink2(Vec2::new(14.0, f32::from(CARD_MARGIN)));
-    let title_text = RichText::new("New Notebook")
-        .size(14.0)
-        .strong()
-        .color(crate::motion::lerp_color(t.text, t.accent, hover_t));
-    let subtitle_text = RichText::new("Pick a cover, paper ruling, and sheet tint")
-        .size(11.5)
-        .color(t.text_muted);
-    let title_galley = egui::WidgetText::from(title_text.clone()).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        inner_bar.width(),
-        egui::TextStyle::Body,
-    );
-    let sub_galley = egui::WidgetText::from(subtitle_text.clone()).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        inner_bar.width(),
-        egui::TextStyle::Body,
-    );
-    let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
-    let top_pad = ((inner_bar.height() - stack_h) * 0.5).max(0.0);
-
-    {
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(inner_bar)
-                .layout(egui::Layout::top_down(egui::Align::Center)),
-        );
-        child.spacing_mut().item_spacing.y = 0.0;
-        child.add_space(top_pad);
-        child.add(egui::Label::new(title_text).truncate());
-        child.add_space(3.0);
-        child.add(egui::Label::new(subtitle_text).truncate());
-    }
-
-    let resp = ui
-        .interact(
-            rect,
-            ui.make_persistent_id("papercraft_home_create_card_click"),
-            Sense::click(),
+        let inner_bar = info_bar_rect.shrink2(Vec2::new(14.0, f32::from(CARD_MARGIN)));
+        let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
+        let title_galley = egui::WidgetText::from(
+            RichText::new("New Notebook")
+                .size(14.0)
+                .strong()
+                .color(title_color),
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Create a new multi-page notebook");
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            inner_bar.width(),
+            egui::TextStyle::Body,
+        );
+        let sub_galley = egui::WidgetText::from(
+            RichText::new("Pick a cover, paper ruling, and sheet tint")
+                .size(11.5)
+                .color(t.text_muted),
+        )
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            inner_bar.width(),
+            egui::TextStyle::Body,
+        );
+        let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
+        let top_y = (inner_bar.top() + ((inner_bar.height() - stack_h) * 0.5).max(0.0)).round();
+        let title_x = (inner_bar.center().x - title_galley.size().x * 0.5).round();
+        let sub_x = (inner_bar.center().x - sub_galley.size().x * 0.5).round();
+        let sub_y = (top_y + title_galley.size().y + 3.0).round();
+        p.galley(pos2(title_x, top_y), title_galley, title_color);
+        p.galley(pos2(sub_x, sub_y), sub_galley, t.text_muted);
+    }
 
-    update_rect_hover(ui, hover_id, rect, was_hovered);
-    if resp.clicked() {
+    if resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Create a new multi-page notebook")
+        .clicked()
+    {
         modal::open(app, ActiveModal::NewNotebook);
     }
     rect

@@ -468,12 +468,14 @@ pub(crate) enum LibraryAction {
     },
     RenameFolder(String),
     OpenFolderColor(String),
+    OpenFolderColorCustom(String),
     SetFolderColor {
         path: String,
         color: Option<Color>,
     },
     DeleteFolder(String),
     OpenTagColor(String),
+    OpenTagColorCustom(String),
     SetTagColor {
         tag: String,
         color: Option<Color>,
@@ -507,6 +509,9 @@ pub(crate) fn apply_library_action(app: &mut PaperCraftApp, action: LibraryActio
         LibraryAction::OpenFolderColor(path) => {
             crate::folder_modals::open_folder_color(app, &path);
         }
+        LibraryAction::OpenFolderColorCustom(path) => {
+            crate::folder_modals::open_folder_color_custom(app, &path);
+        }
         LibraryAction::SetFolderColor { path, color } => {
             let payload = match color {
                 Some(c) => json!({ "path": path, "color": c }),
@@ -517,6 +522,9 @@ pub(crate) fn apply_library_action(app: &mut PaperCraftApp, action: LibraryActio
         LibraryAction::DeleteFolder(path) => crate::folder_modals::open_delete_folder(app, &path),
         LibraryAction::OpenTagColor(tag) => {
             crate::folder_modals::open_tag_color(app, &tag);
+        }
+        LibraryAction::OpenTagColorCustom(tag) => {
+            crate::folder_modals::open_tag_color_custom(app, &tag);
         }
         LibraryAction::SetTagColor { tag, color } => {
             let payload = match color {
@@ -678,6 +686,20 @@ impl QuickColorTarget<'_> {
         }
     }
 
+    fn custom_tooltip(self) -> &'static str {
+        match self {
+            Self::Folder(_) => "Custom folder color — Open color picker",
+            Self::Tag(_) => "Custom tag color — Open color picker",
+        }
+    }
+
+    fn custom_action(self) -> LibraryAction {
+        match self {
+            Self::Folder(path) => LibraryAction::OpenFolderColorCustom(path.to_string()),
+            Self::Tag(tag) => LibraryAction::OpenTagColorCustom(tag.to_string()),
+        }
+    }
+
     fn action(self, color: Option<Color>) -> LibraryAction {
         match self {
             Self::Folder(path) => LibraryAction::SetFolderColor {
@@ -712,16 +734,43 @@ fn draw_menu_quick_colors(
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        ui.spacing_mut().item_spacing.x = 2.5;
+        ui.spacing_mut().item_spacing.x = 2.0;
+
+        let is_preset = current_color.is_some_and(|c| {
+            FOLDER_COLOR_PRESETS
+                .iter()
+                .filter_map(|&(_, hex)| Color::from_hex(hex))
+                .any(|preset| same_rgb(c, preset))
+        });
+        let custom_selected = current_color.is_some() && !is_preset;
+        let custom_preview = current_color
+            .filter(|_| custom_selected)
+            .unwrap_or_else(|| Color::from_hex("#EF233C").unwrap_or(Color::BLACK));
+        if crate::toolbar::wildcard_dot_sized(
+            ui,
+            Vec2::splat(20.0),
+            custom_preview,
+            custom_selected,
+            target.custom_tooltip(),
+            t,
+        )
+        .clicked()
+        {
+            actions.push(target.custom_action());
+            ui.close();
+        }
+
+        crate::toolbar::swatch_hairline_divider(ui, Vec2::new(7.0, 20.0), false, t);
+
         let (def_rect, def_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
         if ui.is_rect_visible(def_rect) {
             let p = ui.painter();
             if current_color.is_none() {
-                p.circle_stroke(def_rect.center(), 9.0, Stroke::new(1.8, t.accent));
+                p.circle_stroke(def_rect.center(), 8.3, Stroke::new(1.8, t.accent));
             }
-            p.circle_filled(def_rect.center(), 6.8, t.panel_bg);
-            p.circle_stroke(def_rect.center(), 6.8, Stroke::new(1.0, t.border));
-            let offset = Vec2::splat(4.0);
+            p.circle_filled(def_rect.center(), 6.5, t.panel_bg);
+            p.circle_stroke(def_rect.center(), 6.5, Stroke::new(0.9, t.border));
+            let offset = Vec2::splat(3.8);
             p.line_segment(
                 [def_rect.center() - offset, def_rect.center() + offset],
                 Stroke::new(1.1, t.text_muted),
@@ -736,28 +785,14 @@ fn draw_menu_quick_colors(
             ui.close();
         }
 
-        let rim = if t.is_dark {
-            Color32::from_white_alpha(48)
-        } else {
-            Color32::from_black_alpha(38)
-        };
         for &(name, hex) in FOLDER_COLOR_PRESETS {
             let Some(swatch) = Color::from_hex(hex) else {
                 continue;
             };
             let active = current_color.is_some_and(|c| same_rgb(c, swatch));
-            let (dot_rect, dot_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-            if ui.is_rect_visible(dot_rect) {
-                let p = ui.painter();
-                if active {
-                    p.circle_stroke(dot_rect.center(), 9.0, Stroke::new(1.8, t.accent));
-                }
-                p.circle_filled(dot_rect.center(), 6.8, to_color32(swatch));
-                p.circle_stroke(dot_rect.center(), 6.8, Stroke::new(0.9, rim));
-            }
-            if dot_resp
+            let tip = format!("{name} ({hex})");
+            if crate::toolbar::color_dot_sized(ui, Vec2::splat(20.0), swatch, active, &tip, t)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{name} ({hex})"))
                 .clicked()
             {
                 actions.push(target.action(Some(swatch)));
@@ -1951,7 +1986,7 @@ fn draw_folder_row(
             folder: node.path.clone(),
         });
     }
-    let menu_w = 226.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
+    let menu_w = 252.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
     if let Some(more) = &resp.more {
         egui::Popup::menu(more)
             .width(menu_w)
@@ -2022,7 +2057,7 @@ fn draw_tag_row(
         touch_ergonomics: snap.touch_ergonomics,
     };
     let resp = nav_row(ui, &spec, t);
-    let menu_w = 226.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
+    let menu_w = 252.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
     if let Some(more) = &resp.more {
         egui::Popup::menu(more)
             .width(menu_w)
@@ -2737,7 +2772,7 @@ fn draw_folder_tile(
         );
     }
 
-    let tile_menu_w = 226.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
+    let tile_menu_w = 252.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
     if let Some(more_resp) = &more {
         egui::Popup::menu(more_resp)
             .width(tile_menu_w)

@@ -818,22 +818,12 @@ fn draw_styled_icon_button_with_opts(
         };
         let (hover_fill, active_fill, rest_stroke_base, hover_stroke, active_stroke, active_fg) =
             if style.on_header {
-                let rest_s = if t.is_dark {
-                    t.header_border
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let act_s = if t.is_dark {
-                    t.accent
-                } else {
-                    t.header_active_fg
-                };
                 (
                     t.header_control_hover,
                     t.header_active_bg,
-                    rest_s,
-                    t.header_border,
-                    act_s,
+                    Color32::TRANSPARENT,
+                    Color32::TRANSPARENT,
+                    Color32::TRANSPARENT,
                     t.header_active_fg,
                 )
             } else {
@@ -857,6 +847,10 @@ fn draw_styled_icon_button_with_opts(
         let base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
         let base_foreground = if !enabled {
             base_color
+        } else if style.on_header && !t.is_dark {
+            let quiet = text_rest.gamma_multiply(0.92);
+            let hovered_fg = crate::motion::lerp_color(quiet, text_rest, hover_t);
+            crate::motion::lerp_color(hovered_fg, active_fg, select_t)
         } else {
             crate::motion::lerp_color(text_rest, active_fg, select_t)
         };
@@ -867,17 +861,19 @@ fn draw_styled_icon_button_with_opts(
             t,
             reject_t,
         );
-        let stroke = Stroke::new(
-            crate::motion::lerp_f32(1.0, 1.5, select_t.max(reject_t * 0.5)),
-            stroke_color,
-        );
         painter.rect_filled(paint_rect, CornerRadius::same(style.corner_radius), fill);
-        painter.rect_stroke(
-            paint_rect,
-            CornerRadius::same(style.corner_radius),
-            stroke,
-            StrokeKind::Inside,
-        );
+        if stroke_color.a() > 0 {
+            let stroke = Stroke::new(
+                crate::motion::lerp_f32(1.0, 1.5, select_t.max(reject_t * 0.5)),
+                stroke_color,
+            );
+            painter.rect_stroke(
+                paint_rect,
+                CornerRadius::same(style.corner_radius),
+                stroke,
+                StrokeKind::Inside,
+            );
+        }
 
         let icon_rect = match &galley {
             Some(galley) => {
@@ -1347,7 +1343,7 @@ impl SwitchLayout {
             Self::Toolbar => SwitchMetrics {
                 track_h: TOOLBAR_CONTROL_HEIGHT,
                 track_radius: 9,
-                pill_radius: 7,
+                pill_radius: 8,
                 font_size: 13.0,
                 icon_dim: TOOLBAR_ICON_DIM,
                 pad_x: 8.0,
@@ -1491,11 +1487,32 @@ fn compute_switch_track_width(
     }
 }
 
+const SWITCH_DIVIDER_WIDTH: f32 = 12.0;
+
+fn count_valid_dividers(n: usize, dividers_after: &[usize]) -> usize {
+    if n < 2 {
+        return 0;
+    }
+    (0..n - 1)
+        .filter(|idx| dividers_after.contains(idx))
+        .count()
+}
+
 /// Measures the exact rendered track width of a [`segmented_switch`].
 pub fn segmented_switch_width(
     ui: &egui::Ui,
     options: &[SwitchOption<'_>],
     layout: SwitchLayout,
+) -> f32 {
+    segmented_switch_width_with_dividers(ui, options, layout, &[])
+}
+
+/// Measures the exact rendered width of a [`segmented_switch_with_dividers`].
+pub fn segmented_switch_width_with_dividers(
+    ui: &egui::Ui,
+    options: &[SwitchOption<'_>],
+    layout: SwitchLayout,
+    dividers_after: &[usize],
 ) -> f32 {
     if options.is_empty() {
         return 0.0;
@@ -1508,7 +1525,9 @@ pub fn segmented_switch_width(
         .iter()
         .map(|opt| measure_switch_segment(ui, opt, &metrics, seg_h))
         .collect();
-    let gaps_total = seg_gap * options.len().saturating_sub(1) as f32;
+    let divider_count = count_valid_dividers(options.len(), dividers_after);
+    let gaps_total = seg_gap * options.len().saturating_sub(1) as f32
+        + SWITCH_DIVIDER_WIDTH * divider_count as f32;
     compute_switch_track_width(ui, &measured, &metrics, track_pad, gaps_total)
 }
 
@@ -1561,6 +1580,7 @@ struct SwitchPaintCtx<'a> {
     track_id: egui::Id,
     track_rect: Rect,
     seg_rects: &'a [Rect],
+    divider_xs: &'a [f32],
     options: &'a [SwitchOption<'a>],
     measured: &'a [MeasuredSegment],
     active: Option<usize>,
@@ -1654,13 +1674,37 @@ fn paint_switch_track_and_segments(
     }
     let pal = SwitchPalette::for_layout(paint.layout, t);
     let p = ui.painter();
-    p.rect(
-        paint.track_rect,
-        CornerRadius::same(paint.metrics.track_radius),
-        pal.track_bg,
-        Stroke::new(1.0, pal.track_border),
-        StrokeKind::Inside,
-    );
+    if !pal.on_header {
+        p.rect(
+            paint.track_rect,
+            CornerRadius::same(paint.metrics.track_radius),
+            pal.track_bg,
+            Stroke::new(1.0, pal.track_border),
+            StrokeKind::Inside,
+        );
+    }
+
+    if !paint.divider_xs.is_empty() {
+        let div_color = if pal.on_header {
+            crate::theme::header_hairline(t)
+        } else {
+            t.border.gamma_multiply(0.75)
+        };
+        let pad_y = if paint.track_rect.height() > 30.0 {
+            8.0
+        } else {
+            6.0
+        };
+        for &div_x in paint.divider_xs {
+            p.line_segment(
+                [
+                    pos2(div_x, paint.track_rect.top() + pad_y),
+                    pos2(div_x, paint.track_rect.bottom() - pad_y),
+                ],
+                Stroke::new(1.0, div_color),
+            );
+        }
+    }
 
     for (idx, opt) in paint.options.iter().enumerate() {
         let is_active = paint.active == Some(idx);
@@ -1691,13 +1735,21 @@ fn paint_switch_track_and_segments(
             paint.seg_rects[active_idx],
             animate_y,
         );
-        p.rect(
-            pill_rect,
-            CornerRadius::same(paint.metrics.pill_radius),
-            pal.active_fill,
-            Stroke::new(1.2, pal.active_border),
-            StrokeKind::Inside,
-        );
+        if pal.on_header {
+            p.rect_filled(
+                pill_rect,
+                CornerRadius::same(paint.metrics.pill_radius),
+                pal.active_fill,
+            );
+        } else {
+            p.rect(
+                pill_rect,
+                CornerRadius::same(paint.metrics.pill_radius),
+                pal.active_fill,
+                Stroke::new(1.2, pal.active_border),
+                StrokeKind::Inside,
+            );
+        }
     }
 
     for (idx, opt) in paint.options.iter().enumerate() {
@@ -1712,8 +1764,12 @@ fn paint_switch_track_and_segments(
                 paint.track_id.with(("hov", idx)),
                 paint.hovered_flags[idx] && !is_active,
             );
-            let mix = if pal.on_header { 0.7 } else { 0.35 };
-            let rest_fg = crate::motion::lerp_color(pal.fg_muted, pal.fg_rest, mix);
+            let rest_fg = if pal.on_header && !t.is_dark {
+                pal.fg_rest.gamma_multiply(0.90)
+            } else {
+                let mix = if pal.on_header { 0.7 } else { 0.35 };
+                crate::motion::lerp_color(pal.fg_muted, pal.fg_rest, mix)
+            };
             let hovered_fg = crate::motion::lerp_color(rest_fg, pal.fg_rest, hover_t);
             crate::motion::lerp_color(hovered_fg, pal.active_fg, select_t)
         };
@@ -1740,6 +1796,20 @@ pub fn segmented_switch(
     layout: SwitchLayout,
     t: &Tokens,
 ) -> (Option<usize>, Response) {
+    segmented_switch_with_dividers(ui, id_salt, options, active, layout, &[], t)
+}
+
+/// Renders an animated segmented switch with subtle vertical hairline dividers inserted
+/// after each segment index listed in `dividers_after`.
+pub fn segmented_switch_with_dividers(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    options: &[SwitchOption<'_>],
+    active: Option<usize>,
+    layout: SwitchLayout,
+    dividers_after: &[usize],
+    t: &Tokens,
+) -> (Option<usize>, Response) {
     if options.is_empty() {
         let (_, empty_resp) = ui.allocate_exact_size(Vec2::ZERO, Sense::hover());
         return (None, empty_resp);
@@ -1757,7 +1827,9 @@ pub fn segmented_switch(
         .collect();
 
     let n = options.len();
-    let gaps_total = seg_gap * n.saturating_sub(1) as f32;
+    let divider_count = count_valid_dividers(n, dividers_after);
+    let gaps_total =
+        seg_gap * n.saturating_sub(1) as f32 + SWITCH_DIVIDER_WIDTH * divider_count as f32;
     let track_w = compute_switch_track_width(ui, &measured, &metrics, track_pad, gaps_total);
     let inner_track_w = (track_w - track_pad * 2.0 - gaps_total).max(20.0);
     let equal_seg_w = inner_track_w / n as f32;
@@ -1773,9 +1845,10 @@ pub fn segmented_switch(
         ui.allocate_exact_size(Vec2::new(track_w, track_h), Sense::hover());
 
     let mut seg_rects = Vec::with_capacity(n);
+    let mut divider_xs = Vec::with_capacity(divider_count);
     let mut x = track_rect.left() + track_pad;
     let seg_top = track_rect.top() + track_pad;
-    for item in &measured {
+    for (idx, item) in measured.iter().enumerate() {
         let w = if use_proportional {
             if sum_compact_w <= inner_track_w {
                 item.compact_width + (inner_track_w - sum_compact_w) / n as f32
@@ -1791,6 +1864,10 @@ pub fn segmented_switch(
         };
         seg_rects.push(Rect::from_min_size(pos2(x, seg_top), Vec2::new(w, seg_h)));
         x += w + seg_gap;
+        if idx + 1 < n && dividers_after.contains(&idx) {
+            divider_xs.push(x - seg_gap * 0.5 + SWITCH_DIVIDER_WIDTH * 0.5);
+            x += SWITCH_DIVIDER_WIDTH;
+        }
     }
 
     let (clicked, hovered_flags) = interact_switch_segments(ui, track_id, options, &seg_rects);
@@ -1800,6 +1877,7 @@ pub fn segmented_switch(
             track_id,
             track_rect,
             seg_rects: &seg_rects,
+            divider_xs: &divider_xs,
             options,
             measured: &measured,
             active,
@@ -1874,6 +1952,7 @@ pub fn segmented_switch_grid(
             track_id,
             track_rect,
             seg_rects: &seg_rects,
+            divider_xs: &[],
             options,
             measured: &measured,
             active,

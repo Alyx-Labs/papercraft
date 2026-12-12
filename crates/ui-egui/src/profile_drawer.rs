@@ -1,6 +1,6 @@
 //! Right-hand Profile, Account Switching, Sync, Appearance & System drawer rendered on Home.
 
-use egui::{Color32, CornerRadius, Margin, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Color32, CornerRadius, Margin, Rect, Sense, Stroke, Vec2};
 use papercraft_sync::{SyncConnectionState, SyncStatusSummary};
 
 use crate::PaperCraftApp;
@@ -391,16 +391,10 @@ pub(crate) fn draw_header_sync_button(
     if ui.is_rect_visible(rect) {
         let hover_t =
             crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), response.hovered());
-        let (fill, stroke_color, icon_fg) = if !summary.signed_in {
-            let base_stroke = if t.is_dark {
-                t.header_border
-            } else {
-                Color32::TRANSPARENT
-            };
-            let rest_alpha = if t.is_dark { 0.50 } else { 0.85 };
+        let (fill, icon_fg) = if !summary.signed_in {
+            let rest_alpha = if t.is_dark { 0.55 } else { 0.85 };
             (
                 crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t),
-                crate::motion::lerp_color(base_stroke, t.header_border, hover_t),
                 crate::motion::lerp_color(
                     t.header_fg_muted.gamma_multiply(rest_alpha),
                     t.header_fg,
@@ -422,11 +416,6 @@ pub(crate) fn draw_header_sync_button(
                     status_color.gamma_multiply(0.24),
                     hover_t,
                 ),
-                crate::motion::lerp_color(
-                    status_color.gamma_multiply(0.50),
-                    status_color.gamma_multiply(0.85),
-                    hover_t,
-                ),
                 if t.is_dark {
                     status_color
                 } else {
@@ -436,12 +425,6 @@ pub(crate) fn draw_header_sync_button(
         };
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(9), fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(9),
-            Stroke::new(1.0, stroke_color),
-            StrokeKind::Inside,
-        );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(18.0));
         let sync_icon = if summary.signed_in {
             Icon::Sync

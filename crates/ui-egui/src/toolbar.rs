@@ -21,9 +21,9 @@ use crate::icons::{
     Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, SquareButtonSpec, SwitchLayout,
     SwitchOption, TOOLBAR_CONTROL_HEIGHT, compact_icon_button, compact_pill_icon_button,
     paint_icon, segmented_switch, segmented_switch_grid, segmented_switch_grid_size,
-    segmented_switch_width, sidebar_edge_button_sized, sidebar_edge_button_sized_width,
-    sized_borderless_icon_button, toggle_switch_row, toolbar_icon_button, tray_icon_button,
-    tray_icon_button_width,
+    segmented_switch_width, segmented_switch_width_with_dividers, segmented_switch_with_dividers,
+    sidebar_edge_button_sized, sidebar_edge_button_sized_width, sized_borderless_icon_button,
+    toggle_switch_row, toolbar_icon_button, tray_icon_button, tray_icon_button_width,
 };
 use crate::theme::{Tokens, to_color32};
 
@@ -34,6 +34,7 @@ const CONTEXT_TRAY_CORNER_RADIUS: u8 = 11;
 const ZONE_ITEM_SPACING: f32 = 3.0;
 const EDGE_TAB_NEIGHBOR_GAP: f32 = 6.0;
 const DIVIDER_WIDTH: f32 = 8.0;
+const PRIMARY_TOOL_DIVIDERS: &[usize] = &[0, 7];
 const VERTICAL_TOOLBAR_SINGLE_WIDTH: f32 = 52.0;
 const VERTICAL_TOOLBAR_DUAL_WIDTH: f32 = 88.0;
 const VERTICAL_SINGLE_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_SINGLE_WIDTH - 2.0;
@@ -288,12 +289,17 @@ fn measure_left_zone(ui: &egui::Ui) -> f32 {
 
 fn measure_primary_tool_switch_width(ui: &egui::Ui) -> f32 {
     let dummy_options = [SwitchOption::new(Some(Icon::Select), None, "", true); 10];
-    segmented_switch_width(ui, &dummy_options, SwitchLayout::Toolbar)
+    segmented_switch_width_with_dividers(
+        ui,
+        &dummy_options,
+        SwitchLayout::Toolbar,
+        PRIMARY_TOOL_DIVIDERS,
+    )
 }
 
 fn measure_center_zone(ui: &egui::Ui) -> f32 {
     let tools_w = measure_primary_tool_switch_width(ui);
-    let addons_w = 3.0 * TOOLBAR_ROW_HEIGHT + 3.0 * ZONE_ITEM_SPACING;
+    let addons_w = DIVIDER_WIDTH + 3.0 * TOOLBAR_ROW_HEIGHT + 4.0 * ZONE_ITEM_SPACING;
     tools_w + addons_w
 }
 
@@ -311,7 +317,7 @@ fn hairline_divider_with_color(ui: &mut egui::Ui, row_height: f32, color: Color3
     let (rect, _) = ui.allocate_exact_size(Vec2::new(DIVIDER_WIDTH, row_height), Sense::hover());
     if ui.is_rect_visible(rect) {
         let x = rect.center().x;
-        let pad_y = if row_height > 30.0 { 6.0 } else { 5.0 };
+        let pad_y = if row_height > 30.0 { 8.0 } else { 5.0 };
         ui.painter().line_segment(
             [
                 egui::pos2(x, rect.top() + pad_y),
@@ -323,7 +329,7 @@ fn hairline_divider_with_color(ui: &mut egui::Ui, row_height: f32, color: Color3
 }
 
 fn hairline_divider(ui: &mut egui::Ui, t: &Tokens) {
-    hairline_divider_with_color(ui, TOOLBAR_ROW_HEIGHT, t.header_border);
+    hairline_divider_with_color(ui, TOOLBAR_ROW_HEIGHT, crate::theme::header_hairline(t));
 }
 
 fn draw_size_tile_bg(
@@ -733,7 +739,7 @@ fn push_path_size_controls<'a>(
     });
 }
 
-fn color_dot_sized(
+pub(crate) fn color_dot_sized(
     ui: &mut egui::Ui,
     size: Vec2,
     c: Color,
@@ -784,7 +790,7 @@ fn color_dot_sized(
     resp.on_hover_text(tooltip)
 }
 
-fn wildcard_dot_sized(
+pub(crate) fn wildcard_dot_sized(
     ui: &mut egui::Ui,
     size: Vec2,
     c: Color,
@@ -842,7 +848,44 @@ fn wildcard_dot_sized(
             );
         }
     }
-    resp.on_hover_text(tooltip)
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+}
+
+/// Paints a subtle 1 px hairline divider separating the rainbow custom-color dot
+/// from preset color swatches in menus, dialogs, and docks.
+pub(crate) fn swatch_hairline_divider(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    horizontal: bool,
+    t: &Tokens,
+) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let color = t.border.gamma_multiply(0.85);
+    if horizontal {
+        let pad_x = (rect.width() * 0.14).clamp(2.0, 5.0);
+        let y = rect.center().y.round();
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left() + pad_x, y),
+                egui::pos2(rect.right() - pad_x, y),
+            ],
+            Stroke::new(1.0, color),
+        );
+    } else {
+        let pad_y = (rect.height() * 0.18).clamp(2.0, 5.0);
+        let x = rect.center().x.round();
+        ui.painter().line_segment(
+            [
+                egui::pos2(x, rect.top() + pad_y),
+                egui::pos2(x, rect.bottom() - pad_y),
+            ],
+            Stroke::new(1.0, color),
+        );
+    }
 }
 
 fn no_color_dot_sized(
@@ -1248,7 +1291,18 @@ fn draw_primary_tool_switch(
             )
             .0
         }
-        None => segmented_switch(ui, id_salt, &options, active_idx, SwitchLayout::Toolbar, t).0,
+        None => {
+            segmented_switch_with_dividers(
+                ui,
+                id_salt,
+                &options,
+                active_idx,
+                SwitchLayout::Toolbar,
+                PRIMARY_TOOL_DIVIDERS,
+                t,
+            )
+            .0
+        }
     };
     if !read_only && let Some(idx) = clicked {
         apply_primary_tool_click(app, idx);
@@ -1318,6 +1372,7 @@ fn draw_stickers_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
 fn draw_tool_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = ZONE_ITEM_SPACING;
     draw_primary_tool_switch(app, ui, None, "toolbar_primary_tool_switch", t);
+    hairline_divider(ui, t);
     draw_ruler_button(app, ui, t);
     draw_image_button(app, ui, t);
     draw_stickers_button(app, ui, t);
@@ -3255,11 +3310,41 @@ fn draw_laser_dock_controls(
 ) {
     let colors = laser_colors();
     let current_color = app.view.laser_color;
+    let matches_preset = colors.iter().any(|(_, c)| same_rgb(current_color, *c));
+    let wildcard_selected = !matches_preset || app.view.color_picker.is_laser_wildcard_mode();
+    let wildcard_label = format_color_label(current_color);
+    let wildcard_tip = format!("Custom laser color ({wildcard_label})\nClick to pick any color");
+    let wildcard_resp = wildcard_dot_sized(
+        ui,
+        Vec2::new(
+            layout.color_inner_w.max(COLOR_DOCK_SWATCH_SIZE.x),
+            COLOR_DOCK_WILDCARD_SIZE.y,
+        ),
+        current_color,
+        wildcard_selected,
+        &wildcard_tip,
+        t,
+    );
+    if wildcard_resp.clicked() || wildcard_resp.secondary_clicked() {
+        if app.view.color_picker.is_laser_wildcard_mode() {
+            app.view.color_picker.close();
+        } else {
+            app.view
+                .color_picker
+                .open_laser_wildcard(current_color, wildcard_resp.rect);
+        }
+    }
+
+    draw_color_dock_divider(ui, layout.color_inner_w, t);
+
     draw_color_dock_swatch_grid(ui, layout, colors.len(), |ui, idx, cell_size| {
         let (tip, color) = colors[idx];
-        let selected = same_rgb(current_color, color);
+        let selected = !wildcard_selected && same_rgb(current_color, color);
         if color_dot_sized(ui, cell_size, color, selected, tip, t).clicked() {
             app.view.laser_color = color;
+            if app.view.color_picker.is_laser_wildcard_mode() {
+                app.view.color_picker.close();
+            }
         }
     });
 }
@@ -6798,7 +6883,7 @@ fn show_color_dock_in_rect(
             true,
             spec.shape_channels.is_some(),
         ),
-        None => (LASER_COLOR_COUNT, false, false, false),
+        None => (LASER_COLOR_COUNT, true, false, false),
     };
 
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -7206,7 +7291,7 @@ fn horizontal_hairline_divider(ui: &mut egui::Ui, width: f32, t: &Tokens) {
                 egui::pos2(rect.left() + pad_x, y),
                 egui::pos2(rect.right() - pad_x, y),
             ],
-            Stroke::new(1.0, t.header_border),
+            Stroke::new(1.0, crate::theme::header_hairline(t)),
         );
     }
 }
@@ -7311,7 +7396,7 @@ fn draw_horizontal_wrapped_toolbar_rows(
                     flow.push(switch_w, |app, ui, t| {
                         draw_primary_tool_switch(app, ui, None, "toolbar_primary_tool_switch", t);
                     });
-                    flow.group();
+                    flow.divider();
                 }
                 flow.push(TOOLBAR_ROW_HEIGHT, draw_ruler_button);
                 flow.push_cohesive(TOOLBAR_ROW_HEIGHT, draw_image_button);
@@ -7330,7 +7415,7 @@ fn draw_horizontal_wrapped_toolbar_rows(
                     container_width: container_w,
                     row_height: TOOLBAR_ROW_HEIGHT,
                     row_gap: WRAP_ROW_GAP,
-                    divider_color: t.header_border,
+                    divider_color: crate::theme::header_hairline(t),
                 },
                 t,
             );
@@ -7498,6 +7583,7 @@ fn draw_vertical_single_center_controls(app: &mut PaperCraftApp, ui: &mut egui::
         ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
         ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
         draw_primary_tool_switch(app, ui, Some(1), "toolbar_primary_tool_switch_vert_1col", t);
+        horizontal_hairline_divider(ui, 20.0, t);
         draw_ruler_button(app, ui, t);
         draw_image_button(app, ui, t);
         draw_stickers_button(app, ui, t);
@@ -7557,7 +7643,8 @@ fn draw_vertical_toolbar_single(
     }
 
     let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
-    let center_h = switch_h + 3.0 * (TOOLBAR_ROW_HEIGHT + ZONE_ITEM_SPACING);
+    let center_h =
+        switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING + 3.0 * (TOOLBAR_ROW_HEIGHT + ZONE_ITEM_SPACING);
     let bottom_h = TOOLBAR_ROW_HEIGHT * 3.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 3.0 + 12.0;
     let top_end_y = ui.cursor().top();
     let ideal_center_y = rail_rect.center().y - center_h * 0.5;
@@ -7651,35 +7738,72 @@ fn draw_vertical_toolbar(
     }
 }
 
+/// Paints a single subtle seam along the workspace-facing edge of a header or toolbar panel,
+/// leaving the tab-strip seam and outer window edges completely borderless.
+pub(crate) fn paint_header_outer_edge(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    pos: ToolbarPosition,
+    t: &Tokens,
+) {
+    if !rect_is_valid(rect) {
+        return;
+    }
+    let stroke = Stroke::new(1.0, crate::theme::header_outer_edge(t));
+    let seg = match pos {
+        ToolbarPosition::Top => [
+            egui::pos2(rect.left(), rect.bottom() - 0.5),
+            egui::pos2(rect.right(), rect.bottom() - 0.5),
+        ],
+        ToolbarPosition::Bottom => [
+            egui::pos2(rect.left(), rect.top() + 0.5),
+            egui::pos2(rect.right(), rect.top() + 0.5),
+        ],
+        ToolbarPosition::Left => [
+            egui::pos2(rect.right() - 0.5, rect.top()),
+            egui::pos2(rect.right() - 0.5, rect.bottom()),
+        ],
+        ToolbarPosition::Right => [
+            egui::pos2(rect.left() + 0.5, rect.top()),
+            egui::pos2(rect.left() + 0.5, rect.bottom()),
+        ],
+    };
+    ui.painter().line_segment(seg, stroke);
+}
+
 pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Rect {
     let t = Tokens::for_prefs(&app.session.prefs);
     let pos = app.session.prefs.toolbar_position;
-    let frame = egui::Frame::new()
+    let horiz_frame = egui::Frame::new()
+        .fill(t.header_bg)
+        .inner_margin(egui::Margin {
+            left: 0,
+            right: 0,
+            top: 5,
+            bottom: 5,
+        });
+    let vert_frame = egui::Frame::new()
         .fill(t.header_bg)
         .inner_margin(egui::Margin {
             left: 0,
             right: 0,
             top: 8,
             bottom: 8,
-        })
-        .stroke(Stroke::new(1.0, t.header_border));
+        });
 
-    match pos {
-        ToolbarPosition::Top => {
-            egui::Panel::top("papercraft_toolbar")
-                .frame(frame)
-                .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
-                .response
-                .rect
-        }
-        ToolbarPosition::Bottom => {
-            egui::Panel::bottom("papercraft_toolbar_bottom")
-                .show_separator_line(false)
-                .frame(frame)
-                .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
-                .response
-                .rect
-        }
+    let rect = match pos {
+        ToolbarPosition::Top => egui::Panel::top("papercraft_toolbar")
+            .show_separator_line(false)
+            .frame(horiz_frame)
+            .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
+            .response
+            .rect,
+        ToolbarPosition::Bottom => egui::Panel::bottom("papercraft_toolbar_bottom")
+            .show_separator_line(false)
+            .frame(horiz_frame)
+            .show(ui, |ui| draw_horizontal_toolbar(app, ui, &t))
+            .response
+            .rect,
         ToolbarPosition::Left => {
             let avail_rect = ui.available_rect_before_wrap();
             let rail_w = vertical_toolbar_width(avail_rect.width(), avail_rect.height());
@@ -7687,7 +7811,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
                 .resizable(false)
                 .show_separator_line(false)
                 .exact_size(rail_w)
-                .frame(frame)
+                .frame(vert_frame)
                 .show(ui, |ui| {
                     draw_vertical_toolbar(app, ui, SidebarEdge::Left, rail_w, &t);
                 })
@@ -7701,14 +7825,16 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
                 .resizable(false)
                 .show_separator_line(false)
                 .exact_size(rail_w)
-                .frame(frame)
+                .frame(vert_frame)
                 .show(ui, |ui| {
                     draw_vertical_toolbar(app, ui, SidebarEdge::Right, rail_w, &t);
                 })
                 .response
                 .rect
         }
-    }
+    };
+    paint_header_outer_edge(ui, rect, pos, &t);
+    rect
 }
 
 #[derive(Default)]

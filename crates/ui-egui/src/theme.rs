@@ -631,6 +631,26 @@ pub(crate) fn studio_wrapped_row<R>(
     )
 }
 
+/// Subtle translucent hairline divider used between flat header/toolbar tool groups and tabs.
+#[inline]
+pub(crate) fn header_hairline(t: &Tokens) -> Color32 {
+    if t.is_dark {
+        t.header_fg.gamma_multiply(0.16)
+    } else {
+        t.header_fg.gamma_multiply(0.24)
+    }
+}
+
+/// Whisper-subtle outer seam separating the flat header/toolbar from the workspace surface.
+#[inline]
+pub(crate) fn header_outer_edge(t: &Tokens) -> Color32 {
+    if t.is_dark {
+        t.header_border.gamma_multiply(0.55)
+    } else {
+        Color32::from_black_alpha(28)
+    }
+}
+
 /// Brand color used for the `"Craft"` accent in the `"Paper Craft"` header wordmark.
 pub(crate) fn brand_craft_color(t: &Tokens) -> Color32 {
     t.brand_craft

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2};
+use egui::{Color32, CornerRadius, FontId, Rect, Sense, Stroke, Vec2, pos2};
 use papercraft_doc::{Document, ToolbarPosition};
 
 use crate::icons::{Icon, paint_icon};
@@ -15,10 +15,10 @@ use crate::theme::Tokens;
 use crate::{AppScreen, PaperCraftApp};
 
 /// Total height of the horizontal tab strip panel.
-pub(crate) const TAB_STRIP_HEIGHT: f32 = 40.0;
+pub(crate) const TAB_STRIP_HEIGHT: f32 = 46.0;
 /// Total width of the vertical tab strip rail when docked Left or Right.
 pub(crate) const TAB_STRIP_VERTICAL_WIDTH: f32 = 46.0;
-const TAB_TOP_GAP: f32 = 6.0;
+const TAB_TOP_GAP: f32 = 5.0;
 const TAB_HEIGHT: f32 = TAB_STRIP_HEIGHT - TAB_TOP_GAP;
 const VERT_TAB_WIDTH: f32 = TAB_STRIP_VERTICAL_WIDTH - TAB_TOP_GAP;
 const VERT_HOME_HEIGHT: f32 = 42.0;
@@ -27,22 +27,22 @@ const VERT_COVER_SIZE: Vec2 = Vec2::new(16.0, 22.0);
 const VERT_CLOSE_SIZE: f32 = 15.0;
 const VERT_CLOSE_ICON_DIM: f32 = 11.0;
 const VERT_SEPARATOR_HALF_W: f32 = 9.0;
-const HOME_TAB_WIDTH: f32 = 46.0;
-const TAB_MAX_WIDTH: f32 = 224.0;
+const HOME_TAB_WIDTH: f32 = 48.0;
+const TAB_MAX_WIDTH: f32 = 268.0;
 const TAB_MIN_WIDTH: f32 = 56.0;
 const TAB_CLOSE_MIN_WIDTH: f32 = 84.0;
 const TAB_GAP: f32 = 2.0;
 const TAB_RADIUS: u8 = 10;
 const HOVER_TAB_RADIUS: u8 = 8;
 const TAB_PAD_X: f32 = 12.0;
-const TAB_COVER_SIZE: Vec2 = Vec2::new(12.0, 16.0);
+const TAB_COVER_SIZE: Vec2 = Vec2::new(13.0, 18.0);
 const TAB_COVER_GAP: f32 = 8.0;
 const TAB_CLOSE_SIZE: f32 = 20.0;
 const TAB_CLOSE_ICON_DIM: f32 = 14.0;
-const TAB_FONT_SIZE: f32 = 13.0;
-const TAB_ICON_DIM: f32 = 18.0;
-const NEW_TAB_SIZE: f32 = 30.0;
-const SEPARATOR_HALF_H: f32 = 9.0;
+const TAB_FONT_SIZE: f32 = 13.5;
+const TAB_ICON_DIM: f32 = 19.0;
+const NEW_TAB_SIZE: f32 = 32.0;
+const SEPARATOR_HALF_H: f32 = 10.0;
 /// Upper bound on simultaneously open notebook tabs.
 pub(crate) const MAX_OPEN_TABS: usize = 32;
 
@@ -199,24 +199,24 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
         ToolbarPosition::Top => egui::Margin {
             left: 6,
             right: 6,
-            top: 6,
+            top: 5,
             bottom: 0,
         },
         ToolbarPosition::Bottom => egui::Margin {
             left: 6,
             right: 6,
             top: 0,
-            bottom: 6,
+            bottom: 5,
         },
         ToolbarPosition::Left => egui::Margin {
-            left: 6,
+            left: 5,
             right: 0,
             top: 6,
             bottom: 6,
         },
         ToolbarPosition::Right => egui::Margin {
             left: 0,
-            right: 6,
+            right: 5,
             top: 6,
             bottom: 6,
         },
@@ -229,7 +229,9 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
     };
     let mut action = None;
     let panel = match pos {
-        ToolbarPosition::Top => egui::Panel::top("papercraft_tab_strip").frame(frame),
+        ToolbarPosition::Top => egui::Panel::top("papercraft_tab_strip")
+            .show_separator_line(false)
+            .frame(frame),
         ToolbarPosition::Bottom => egui::Panel::bottom("papercraft_tab_strip_bottom")
             .show_separator_line(false)
             .frame(frame),
@@ -337,17 +339,11 @@ struct TabChromeStyle {
 
 fn paint_tab_chrome(painter: &egui::Painter, rect: Rect, style: TabChromeStyle, t: &Tokens) {
     if style.active {
-        painter.rect(
-            rect,
-            tab_corner_radius(style.pos),
-            t.header_bg,
-            Stroke::new(1.0, t.header_border),
-            StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, tab_corner_radius(style.pos), t.header_bg);
     } else if style.hover_t > 0.01 {
         let fill = crate::motion::lerp_color(
             Color32::TRANSPARENT,
-            t.header_bg.gamma_multiply(0.72),
+            t.header_bg.gamma_multiply(0.55),
             style.hover_t,
         );
         let shrink = if style.pos.is_vertical() {
@@ -369,7 +365,7 @@ fn paint_separator(painter: &egui::Painter, x: f32, cy: f32, t: &Tokens) {
             pos2(x, cy - SEPARATOR_HALF_H),
             pos2(x, cy + SEPARATOR_HALF_H),
         ],
-        Stroke::new(1.0, t.header_border),
+        Stroke::new(1.0, crate::theme::header_hairline(t)),
     );
 }
 
@@ -379,20 +375,31 @@ fn paint_horizontal_separator(painter: &egui::Painter, cx: f32, y: f32, t: &Toke
             pos2(cx - VERT_SEPARATOR_HALF_W, y),
             pos2(cx + VERT_SEPARATOR_HALF_W, y),
         ],
-        Stroke::new(1.0, t.header_border),
+        Stroke::new(1.0, crate::theme::header_hairline(t)),
     );
 }
 
-fn tab_title_galley(ui: &egui::Ui, title: &str, max_w: f32, color: Color32) -> Arc<egui::Galley> {
+fn tab_title_galley(
+    ui: &egui::Ui,
+    title: &str,
+    max_w: f32,
+    color: Color32,
+    bold: bool,
+) -> Arc<egui::Galley> {
     let label = if title.trim().is_empty() {
         "Untitled"
     } else {
         title
     };
+    let font_id = if bold {
+        FontId::new(TAB_FONT_SIZE, egui::FontFamily::Name("RichSansBold".into()))
+    } else {
+        FontId::proportional(TAB_FONT_SIZE)
+    };
     let mut job = egui::text::LayoutJob::single_section(
         label.to_string(),
         egui::TextFormat {
-            font_id: FontId::proportional(TAB_FONT_SIZE),
+            font_id,
             color,
             ..Default::default()
         },
@@ -413,12 +420,16 @@ struct TabSlot {
 
 fn inactive_tab_fg(hover_t: f32, muted_at_rest: bool, t: &Tokens) -> Color32 {
     let rest = if muted_at_rest {
-        t.tab_strip_fg_muted
+        if t.is_dark {
+            t.tab_strip_fg_muted
+        } else {
+            t.tab_strip_fg_muted.gamma_multiply(0.76)
+        }
     } else {
         t.tab_strip_fg
     };
     let hover_target = if t.is_dark {
-        let hover_bg = crate::motion::lerp_color(t.tab_strip_bg, t.header_bg, 0.72);
+        let hover_bg = crate::motion::lerp_color(t.tab_strip_bg, t.header_bg, 0.55);
         if crate::theme::wcag_contrast(t.header_fg, hover_bg)
             > crate::theme::wcag_contrast(t.tab_strip_fg, hover_bg)
         {
@@ -515,6 +526,7 @@ struct NotebookTabDraw<'a> {
     tab: &'a OpenTab,
     rect: Rect,
     active: bool,
+    bold_title: bool,
     touch_ergonomics: bool,
     title: &'a str,
     cover: papercraft_doc::NotebookCover,
@@ -562,7 +574,7 @@ fn paint_tab_close_badge(
         ui.painter().rect_filled(
             args.close_rect,
             CornerRadius::same(6),
-            t.header_border.gamma_multiply(0.7),
+            t.header_fg.gamma_multiply(0.16),
         );
     }
     let close_fg = if args.active {
@@ -652,7 +664,7 @@ fn draw_notebook_tab(
         cover_rect,
         spec.cover,
         None,
-        t.header_border,
+        crate::theme::header_hairline(t),
     );
 
     let text_left = cover_rect.right() + TAB_COVER_GAP;
@@ -667,7 +679,13 @@ fn draw_notebook_tab(
         } else {
             inactive_tab_fg(hover_t, true, t)
         };
-        let galley = tab_title_galley(ui, spec.title, text_right - text_left, text_color);
+        let galley = tab_title_galley(
+            ui,
+            spec.title,
+            text_right - text_left,
+            text_color,
+            spec.bold_title,
+        );
         let text_pos = pos2(text_left, rect.center().y - galley.size().y * 0.5);
         content_painter.galley_with_override_text_color(text_pos, galley, text_color);
     }
@@ -754,7 +772,7 @@ fn draw_vertical_notebook_tab(
         cover_rect,
         spec.cover,
         None,
-        t.header_border,
+        crate::theme::header_hairline(t),
     );
 
     paint_tab_close_badge(
@@ -1037,6 +1055,7 @@ fn draw_strip(
                     tab,
                     rect,
                     active,
+                    bold_title: active && app.view.rich_fonts_installed,
                     touch_ergonomics: app.view.touch_ergonomics_active,
                     title,
                     cover,
@@ -1157,6 +1176,7 @@ fn draw_vertical_strip(
                     tab,
                     rect,
                     active,
+                    bold_title: false,
                     touch_ergonomics: app.view.touch_ergonomics_active,
                     title,
                     cover,

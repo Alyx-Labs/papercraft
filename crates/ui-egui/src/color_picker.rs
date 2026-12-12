@@ -165,6 +165,8 @@ fn palette_target_str(target: PaletteTarget) -> &'static str {
 pub enum ColorPopoverMode {
     /// Pure color picker for the standalone wildcard color (never touches palettes).
     Wildcard,
+    /// Pure color picker for the laser pointer beam color.
+    LaserWildcard,
     /// Quick swatch editor opened by right-clicking a custom palette dot in the dock.
     EditSwatch {
         preset_id: String,
@@ -227,6 +229,17 @@ impl ColorPickerState {
         self.opened_this_frame = true;
     }
 
+    /// Opens the standalone laser pointer color picker anchored under `anchor_rect`.
+    pub fn open_laser_wildcard(&mut self, color: Color, anchor_rect: Rect) {
+        self.target = PaletteTarget::Ink;
+        self.mode = ColorPopoverMode::LaserWildcard;
+        self.clear_name_draft();
+        self.sync_from_color(color.with_alpha(1.0));
+        self.anchor_rect = anchor_rect;
+        self.open = true;
+        self.opened_this_frame = true;
+    }
+
     /// Opens the quick swatch editor for `slot_index` in custom palette `preset_id`.
     pub fn open_edit_swatch(
         &mut self,
@@ -262,6 +275,11 @@ impl ColorPickerState {
     #[must_use]
     pub fn is_wildcard_mode(&self) -> bool {
         self.open && matches!(self.mode, ColorPopoverMode::Wildcard)
+    }
+
+    #[must_use]
+    pub fn is_laser_wildcard_mode(&self) -> bool {
+        self.open && matches!(self.mode, ColorPopoverMode::LaserWildcard)
     }
 
     #[must_use]
@@ -325,6 +343,7 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 
     let est_height: f32 = match &app.view.color_picker.mode {
         ColorPopoverMode::Wildcard => 298.0,
+        ColorPopoverMode::LaserWildcard => 272.0,
         ColorPopoverMode::EditSwatch { .. } => 343.0,
         ColorPopoverMode::Palettes => 380.0,
         ColorPopoverMode::PaletteEditor { .. } => 478.0,
@@ -435,6 +454,7 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 fn render_popover_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     match app.view.color_picker.mode.clone() {
         ColorPopoverMode::Wildcard => render_wildcard_mode(app, ui, t),
+        ColorPopoverMode::LaserWildcard => render_laser_wildcard_mode(app, ui, t),
         ColorPopoverMode::EditSwatch {
             preset_id,
             slot_index,
@@ -533,6 +553,35 @@ fn render_wildcard_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
         );
         app.view.color_dock.selected_wildcard = Some(target);
         apply_color_to_target(app, picked);
+    }
+}
+
+fn render_laser_wildcard_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let (_, close_clicked) = draw_popover_header(
+        ui,
+        "Laser Pointer Color",
+        "Pick any custom shade for the laser pointer beam.",
+        None,
+        t,
+    );
+    if close_clicked {
+        app.view.color_picker.close();
+        return;
+    }
+    ui.add_space(8.0);
+
+    app.view.color_picker.alpha = 1.0;
+    let mut color_changed =
+        draw_sv_square(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_WILDCARD, t);
+    ui.add_space(6.0);
+    color_changed |= draw_hue_bar(ui, &mut app.view.color_picker, t);
+    ui.add_space(8.0);
+    color_changed |= draw_preview_and_hex_row(ui, &mut app.view.color_picker, t);
+
+    if color_changed {
+        app.view.color_picker.alpha = 1.0;
+        let picked = app.view.color_picker.current_color().with_alpha(1.0);
+        app.view.laser_color = picked;
     }
 }
 
