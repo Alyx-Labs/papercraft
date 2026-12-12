@@ -414,7 +414,7 @@ pub(crate) fn draw_header_sync_button(
             };
             let (fg, base_fill, base_border) = header_sync_button_colors(effective_state, t);
             (
-                crate::motion::lerp_color(base_fill, fg.gamma_multiply(0.24), hover_t * 0.35),
+                crate::motion::lerp_color(base_fill, fg, hover_t * 0.12),
                 Stroke::new(1.0, crate::motion::lerp_color(base_border, fg, hover_t * 0.45)),
                 fg,
             )

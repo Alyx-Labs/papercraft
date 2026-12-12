@@ -7396,13 +7396,33 @@ pub(crate) fn status_badge_style(
     (label, fg)
 }
 
-/// Fixed, theme-invariant `(fg, fill, border)` colors for top-bar sync icon buttons.
+/// Semantic `(fg, fill, border)` colors for top-bar sync icon buttons that keep server status
+/// hues intact while guaranteeing clear button-background and border contrast on any header.
 pub(crate) fn header_sync_button_colors(
     state: SyncConnectionState,
     t: &Tokens,
 ) -> (Color32, Color32, Color32) {
-    let dark_header = t.is_dark || crate::theme::wcag_contrast(Color32::WHITE, t.header_bg) >= 4.6;
-    sync_status_colors(state, dark_header)
+    if !t.is_dark {
+        let (fg, fill, mut border) = sync_status_colors(state, false);
+        if crate::theme::wcag_contrast(border, t.header_bg) < 1.8 {
+            border = crate::motion::lerp_color(border, fg, 0.55);
+        }
+        return (fg, fill, border);
+    }
+
+    let (fg, base_fill, mut border) = sync_status_colors(state, true);
+    let mut fill = base_fill;
+    for lift in [0.22_f32, 0.18, 0.14, 0.10] {
+        let candidate = crate::motion::lerp_color(base_fill, fg, lift);
+        if crate::theme::wcag_contrast(fg, candidate) >= 4.5 {
+            fill = candidate;
+            break;
+        }
+    }
+    if crate::theme::wcag_contrast(border, t.header_bg) < 2.2 {
+        border = crate::motion::lerp_color(border, fg, 0.30);
+    }
+    (fg, fill, border)
 }
 
 /// High-contrast sync status dot color intended for top application headers.
@@ -9633,6 +9653,101 @@ mod tests {
                 assert!(
                     dot_pink.g() > dot_pink.r(),
                     "Synced header status dot must remain distinctly green under {cfg:?}: {dot_pink:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn header_sync_button_matches_light_badge_on_dark_headers_and_contrasts_in_dark_mode() {
+        use papercraft_color::Color;
+        use papercraft_doc::{InfiniteThemeConfig, UiTheme};
+        use papercraft_sync::{EntitySyncStatus, SyncConnectionState};
+
+        let active_states = [
+            SyncConnectionState::Offline,
+            SyncConnectionState::Syncing,
+            SyncConnectionState::Synced,
+            SyncConnectionState::Error,
+        ];
+
+        let black_header_light = crate::theme::Tokens::for_theme_with_infinite(
+            UiTheme::Light,
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#000000").unwrap()),
+                icon_color: Some(Color::from_hex("#F472B6").unwrap()),
+                tint_intensity: 100.0,
+                ..InfiniteThemeConfig::default()
+            },
+        );
+        let default_light = crate::theme::Tokens::for_theme(UiTheme::Light);
+
+        for t in [&black_header_light, &default_light] {
+            let (_, nb_fg, nb_fill, _) =
+                super::notebook_status_badge_style(EntitySyncStatus::PendingPush, t);
+            let (btn_fg, btn_fill, _) =
+                super::header_sync_button_colors(SyncConnectionState::Offline, t);
+            assert_eq!(btn_fg, nb_fg);
+            assert_eq!(btn_fill, nb_fill);
+            for state in active_states {
+                let (fg, fill, _) = super::header_sync_button_colors(state, t);
+                assert!(
+                    crate::theme::wcag_contrast(fill, t.header_bg) >= 5.0,
+                    "light-mode header sync button fill {fill:?} must contrast strongly against {:?} for {state:?}",
+                    t.header_bg
+                );
+                assert!(
+                    crate::theme::wcag_contrast(fg, fill) >= 3.5,
+                    "icon {fg:?} must remain legible on fill {fill:?} for {state:?}"
+                );
+            }
+        }
+
+        let yellow_header_light = crate::theme::Tokens::for_theme_with_infinite(
+            UiTheme::Light,
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#FFF257").unwrap()),
+                tint_intensity: 100.0,
+                ..InfiniteThemeConfig::default()
+            },
+        );
+        let (_, _, yellow_border) =
+            super::header_sync_button_colors(SyncConnectionState::Offline, &yellow_header_light);
+        assert!(
+            crate::theme::wcag_contrast(yellow_border, yellow_header_light.header_bg) >= 1.8,
+            "border {yellow_border:?} must stay visible on bright yellow header"
+        );
+
+        let dark_tokens = [
+            crate::theme::Tokens::for_theme(UiTheme::Dark),
+            crate::theme::Tokens::for_theme_with_infinite(
+                UiTheme::Dark,
+                InfiniteThemeConfig {
+                    enabled: true,
+                    custom_color: Some(Color::from_hex("#000000").unwrap()),
+                    tint_intensity: 100.0,
+                    ..InfiniteThemeConfig::default()
+                },
+            ),
+        ];
+        for t in &dark_tokens {
+            for state in active_states {
+                let (_, raw_dark_fill, _) = super::sync_status_colors(state, true);
+                let (fg, fill, border) = super::header_sync_button_colors(state, t);
+                assert_ne!(
+                    fill, raw_dark_fill,
+                    "dark-mode header sync button fill should be lifted above near-black {raw_dark_fill:?} for {state:?}"
+                );
+                assert!(
+                    crate::theme::wcag_contrast(fg, fill) >= 4.5,
+                    "dark-mode icon {fg:?} must keep >= 4.5:1 contrast on lifted fill {fill:?} for {state:?}"
+                );
+                assert!(
+                    crate::theme::wcag_contrast(border, t.header_bg) >= 2.0,
+                    "dark-mode border {border:?} must contrast cleanly against header {:?} for {state:?}",
+                    t.header_bg
                 );
             }
         }
