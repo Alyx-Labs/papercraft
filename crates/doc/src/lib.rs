@@ -7774,9 +7774,14 @@ fn default_infinite_tint_intensity() -> f32 {
     InfiniteThemeConfig::DEFAULT_TINT_INTENSITY
 }
 
+fn default_infinite_auto_contrast() -> bool {
+    true
+}
+
 /// Studio UI appearance modifier layered atop [`UiTheme::Light`] or [`UiTheme::Dark`]
 /// (never affecting document paper, ink, or exports). Supports both exact custom color
-/// theming (`custom_color` + `tint_intensity`) and legacy hue/saturation adjustments.
+/// theming (`custom_color` + `tint_intensity`), manual `icon_color` / `auto_contrast` toggle,
+/// and legacy hue/saturation adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfiniteThemeConfig {
@@ -7793,6 +7798,12 @@ pub struct InfiniteThemeConfig {
     /// Surface tint intensity percentage (`0.0..=100.0`, default `100.0`) when using `custom_color`.
     #[serde(default = "default_infinite_tint_intensity")]
     pub tint_intensity: f32,
+    /// When true (default), Infinite adjusts foregrounds, icons, and accents automatically for contrast.
+    #[serde(default = "default_infinite_auto_contrast")]
+    pub auto_contrast: bool,
+    /// Optional manual icon & chrome foreground color chosen by the user in Infinite mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<Color>,
 }
 
 impl Default for InfiniteThemeConfig {
@@ -7803,6 +7814,8 @@ impl Default for InfiniteThemeConfig {
             saturation_percent: Self::DEFAULT_SATURATION_PERCENT,
             custom_color: None,
             tint_intensity: Self::DEFAULT_TINT_INTENSITY,
+            auto_contrast: true,
+            icon_color: None,
         }
     }
 }
@@ -7859,7 +7872,7 @@ impl InfiniteThemeConfig {
         color.sanitized().with_alpha(1.0)
     }
 
-    /// Returns a sanitized copy with finite, bounded hue, saturation, custom color, and intensity values.
+    /// Returns a sanitized copy with finite, bounded hue, saturation, custom colors, and intensity values.
     #[must_use]
     pub fn sanitized(self) -> Self {
         Self {
@@ -7868,6 +7881,8 @@ impl InfiniteThemeConfig {
             saturation_percent: Self::sanitize_saturation_percent(self.saturation_percent),
             custom_color: self.custom_color.map(Self::sanitize_custom_color),
             tint_intensity: Self::sanitize_tint_intensity(self.tint_intensity),
+            auto_contrast: self.auto_contrast,
+            icon_color: self.icon_color.map(Self::sanitize_custom_color),
         }
     }
 
@@ -7878,7 +7893,7 @@ impl InfiniteThemeConfig {
             return true;
         }
         let clean = self.sanitized();
-        if clean.custom_color.is_some() {
+        if clean.custom_color.is_some() || clean.icon_color.is_some() || !clean.auto_contrast {
             return false;
         }
         let hue_is_zero = (clean.hue_degrees - Self::DEFAULT_HUE_DEGREES).abs() < 0.5
@@ -7888,11 +7903,13 @@ impl InfiniteThemeConfig {
         hue_is_zero && sat_is_default
     }
 
-    /// True when custom color, intensity, or legacy hue/saturation differs from baseline defaults.
+    /// True when custom color, icon color, auto-contrast toggle, intensity, or hue/saturation differs from baseline defaults.
     #[must_use]
     pub fn is_customized(self) -> bool {
         let clean = self.sanitized();
         clean.custom_color.is_some()
+            || clean.icon_color.is_some()
+            || !clean.auto_contrast
             || (clean.hue_degrees - Self::DEFAULT_HUE_DEGREES).abs() >= 0.5
             || (clean.saturation_percent - Self::DEFAULT_SATURATION_PERCENT).abs() >= 0.5
             || (clean.tint_intensity - Self::DEFAULT_TINT_INTENSITY).abs() >= 0.5
@@ -10689,11 +10706,15 @@ mod tests {
         assert!((def.infinite_theme.saturation_percent - 100.0).abs() < 1e-6);
         assert!(def.infinite_theme.custom_color.is_none());
         assert!((def.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
+        assert!(def.infinite_theme.auto_contrast);
+        assert!(def.infinite_theme.icon_color.is_none());
         assert!(def.infinite_theme.is_identity());
         assert!(!def.infinite_theme.is_customized());
 
         let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
         assert_eq!(legacy.infinite_theme, InfiniteThemeConfig::default());
+        assert!(legacy.infinite_theme.auto_contrast);
+        assert!(legacy.infinite_theme.icon_color.is_none());
 
         let hostile = InfiniteThemeConfig {
             enabled: true,
@@ -10701,6 +10722,8 @@ mod tests {
             saturation_percent: f32::INFINITY,
             custom_color: Some(Color::new(2.0, f32::NAN, -0.5, 0.25)),
             tint_intensity: f32::NAN,
+            auto_contrast: false,
+            icon_color: Some(Color::new(-1.0, 2.0, f32::INFINITY, 0.1)),
         };
         let cleaned = hostile.sanitized();
         assert!(cleaned.enabled);
@@ -10708,6 +10731,10 @@ mod tests {
         assert!((cleaned.saturation_percent - 100.0).abs() < 1e-6);
         assert!((cleaned.tint_intensity - 100.0).abs() < 1e-6);
         assert_eq!(cleaned.custom_color, Some(Color::new(1.0, 0.0, 0.0, 1.0)));
+        assert!(!cleaned.auto_contrast);
+        assert_eq!(cleaned.icon_color, Some(Color::new(0.0, 1.0, 0.0, 1.0)));
+        assert!(!cleaned.is_identity());
+        assert!(cleaned.is_customized());
 
         let clamped = InfiniteThemeConfig {
             enabled: true,
@@ -10715,6 +10742,8 @@ mod tests {
             saturation_percent: -50.0,
             custom_color: None,
             tint_intensity: 240.0,
+            auto_contrast: true,
+            icon_color: None,
         }
         .sanitized();
         assert!((clamped.hue_degrees - 360.0).abs() < 1e-6);
@@ -10723,6 +10752,7 @@ mod tests {
         assert!(clamped.is_customized());
 
         let rose = Color::from_hex("#E11D48").expect("rose hex");
+        let icon_indigo = Color::from_hex("#312E81").expect("indigo hex");
         let custom = UserStudioConfig {
             theme: UiTheme::Light,
             infinite_theme: InfiniteThemeConfig {
@@ -10731,6 +10761,8 @@ mod tests {
                 saturation_percent: 185.0,
                 custom_color: Some(rose),
                 tint_intensity: 75.0,
+                auto_contrast: false,
+                icon_color: Some(icon_indigo),
             },
             infinite_theme_presets: vec![InfiniteThemePreset {
                 id: "inf_1".to_string(),

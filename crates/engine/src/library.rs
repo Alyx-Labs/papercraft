@@ -1335,12 +1335,23 @@ mod tests {
                 .is_err()
         );
 
+        assert!(
+            reopened
+                .execute(
+                    "theme.set",
+                    &json!({ "infinite_icon_color_hex": "bad-hex" })
+                )
+                .is_err()
+        );
+
         reopened
             .execute(
                 "theme.set",
                 &json!({
                     "infinite_color_hex": "#E11D48",
-                    "infinite_tint_intensity": 64.0
+                    "infinite_tint_intensity": 64.0,
+                    "infinite_auto_contrast": false,
+                    "infinite_icon_color_hex": "#FACC15"
                 }),
             )
             .unwrap();
@@ -1353,6 +1364,32 @@ mod tests {
             Some("#E11D48".to_string())
         );
         assert!((reopened.prefs.infinite_theme.tint_intensity - 64.0).abs() < 1e-6);
+        assert!(!reopened.prefs.infinite_theme.auto_contrast);
+        assert_eq!(
+            reopened
+                .prefs
+                .infinite_theme
+                .icon_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FACC15".to_string())
+        );
+
+        let reopened_again = Session::open_library(dir.clone());
+        assert!(!reopened_again.prefs.infinite_theme.auto_contrast);
+        assert_eq!(
+            reopened_again
+                .prefs
+                .infinite_theme
+                .icon_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FACC15".to_string())
+        );
+        let mut reopened = reopened_again;
+        reopened
+            .execute("theme.set", &json!({ "clear_infinite_icon_color": true }))
+            .unwrap();
+        assert!(reopened.prefs.infinite_theme.icon_color.is_none());
+        assert!(!reopened.prefs.infinite_theme.auto_contrast);
 
         reopened
             .execute("theme.set", &json!({ "reset_infinite": true }))
@@ -1360,6 +1397,8 @@ mod tests {
         assert!(reopened.prefs.infinite_theme.enabled);
         assert!(reopened.prefs.infinite_theme.custom_color.is_none());
         assert!((reopened.prefs.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
+        assert!(reopened.prefs.infinite_theme.auto_contrast);
+        assert!(reopened.prefs.infinite_theme.icon_color.is_none());
     }
 
     #[test]

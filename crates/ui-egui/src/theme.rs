@@ -59,6 +59,9 @@ pub struct Tokens {
     pub border: Color32,
     pub text: Color32,
     pub text_muted: Color32,
+    pub icon_fg: Color32,
+    pub icon_fg_muted: Color32,
+    pub has_custom_icon_color: bool,
     pub accent: Color32,
     pub accent_hover: Color32,
     pub accent_soft: Color32,
@@ -164,65 +167,165 @@ impl Tokens {
         Self::for_theme_with_infinite(prefs.theme, prefs.infinite_theme)
     }
 
-    /// Applies Infinite Theme customization to UI chrome tokens while enforcing perceptual WCAG
-    /// contrast across toolbar, tab strip, header, and body controls.
+    /// Applies Infinite Theme customization to UI chrome tokens while optionally enforcing
+    /// perceptual WCAG contrast and applying an optional manual icon color override.
     #[must_use]
     pub fn with_infinite(self, infinite: InfiniteThemeConfig) -> Self {
         if infinite.is_identity() {
             return self;
         }
         let clean = infinite.sanitized();
-        if let Some(target_color) = clean.custom_color {
-            return self.with_infinite_custom_color(target_color, clean.tint_intensity);
-        }
-        let shift =
-            |c: Color32| apply_hue_saturation(c, clean.hue_degrees, clean.saturation_percent);
-        let status_sat = clean.saturation_percent.min(100.0);
-        let shift_status = |c: Color32| apply_hue_saturation(c, 0.0, status_sat);
+        let mut out = if let Some(target_color) = clean.custom_color {
+            self.with_infinite_custom_color(target_color, clean.tint_intensity, clean.auto_contrast)
+        } else {
+            let shift =
+                |c: Color32| apply_hue_saturation(c, clean.hue_degrees, clean.saturation_percent);
+            let status_sat = clean.saturation_percent.min(100.0);
+            let shift_status = |c: Color32| apply_hue_saturation(c, 0.0, status_sat);
 
-        let mut out = Self {
-            is_dark: self.is_dark,
-            toolbar_bg: shift(self.toolbar_bg),
-            panel_bg: shift(self.panel_bg),
-            canvas_bg: shift(self.canvas_bg),
-            border: shift(self.border),
-            text: shift(self.text),
-            text_muted: shift(self.text_muted),
-            accent: shift(self.accent),
-            accent_hover: shift(self.accent_hover),
-            accent_soft: shift(self.accent_soft),
-            on_accent: shift(self.on_accent),
-            field_bg: shift(self.field_bg),
-            tab_strip_bg: shift(self.tab_strip_bg),
-            tab_strip_fg: shift(self.tab_strip_fg),
-            tab_strip_fg_muted: shift(self.tab_strip_fg_muted),
-            header_bg: shift(self.header_bg),
-            header_border: shift(self.header_border),
-            header_fg: shift(self.header_fg),
-            header_fg_muted: shift(self.header_fg_muted),
-            header_track_bg: shift(self.header_track_bg),
-            header_control_hover: shift(self.header_control_hover),
-            header_active_bg: shift(self.header_active_bg),
-            header_active_fg: shift(self.header_active_fg),
-            brand_craft: shift(self.brand_craft),
-            danger_fg: shift_status(self.danger_fg),
-            danger_border: shift_status(self.danger_border),
-            danger_bg: shift_status(self.danger_bg),
-            success_fg: shift_status(self.success_fg),
-            success_border: shift_status(self.success_border),
-            success_bg: shift_status(self.success_bg),
-            warning_fg: shift_status(self.warning_fg),
+            let text = shift(self.text);
+            let text_muted = shift(self.text_muted);
+            let mut base = Self {
+                is_dark: self.is_dark,
+                toolbar_bg: shift(self.toolbar_bg),
+                panel_bg: shift(self.panel_bg),
+                canvas_bg: shift(self.canvas_bg),
+                border: shift(self.border),
+                text,
+                text_muted,
+                icon_fg: text,
+                icon_fg_muted: text_muted,
+                has_custom_icon_color: false,
+                accent: shift(self.accent),
+                accent_hover: shift(self.accent_hover),
+                accent_soft: shift(self.accent_soft),
+                on_accent: shift(self.on_accent),
+                field_bg: shift(self.field_bg),
+                tab_strip_bg: shift(self.tab_strip_bg),
+                tab_strip_fg: shift(self.tab_strip_fg),
+                tab_strip_fg_muted: shift(self.tab_strip_fg_muted),
+                header_bg: shift(self.header_bg),
+                header_border: shift(self.header_border),
+                header_fg: shift(self.header_fg),
+                header_fg_muted: shift(self.header_fg_muted),
+                header_track_bg: shift(self.header_track_bg),
+                header_control_hover: shift(self.header_control_hover),
+                header_active_bg: shift(self.header_active_bg),
+                header_active_fg: shift(self.header_active_fg),
+                brand_craft: shift(self.brand_craft),
+                danger_fg: shift_status(self.danger_fg),
+                danger_border: shift_status(self.danger_border),
+                danger_bg: shift_status(self.danger_bg),
+                success_fg: shift_status(self.success_fg),
+                success_border: shift_status(self.success_border),
+                success_bg: shift_status(self.success_bg),
+                warning_fg: shift_status(self.warning_fg),
+            };
+            if clean.auto_contrast {
+                base.enforce_infinite_contrast();
+            }
+            base
         };
-        out.enforce_infinite_contrast();
+        if let Some(icon_color) = clean.icon_color {
+            out.apply_manual_icon_color(icon_color, clean.auto_contrast);
+        }
         out
     }
 
-    fn with_infinite_custom_color(self, target: Color, tint_intensity: f32) -> Self {
+    fn apply_manual_icon_color(&mut self, icon_color: Color, auto_contrast: bool) {
+        let raw = to_color32(InfiniteThemeConfig::sanitize_custom_color(icon_color));
+        let header_bgs = [
+            self.header_bg,
+            self.header_track_bg,
+            self.header_control_hover,
+        ];
+        let body_bgs = [self.panel_bg, self.toolbar_bg, self.field_bg];
+
+        let header_fg = if auto_contrast {
+            ensure_contrast_against(raw, &header_bgs, 4.5, None)
+        } else {
+            raw
+        };
+        let header_fg_muted = if auto_contrast {
+            ensure_contrast_against(
+                lerp_c32(header_fg, self.header_bg, 0.24),
+                &header_bgs,
+                4.5,
+                None,
+            )
+        } else {
+            lerp_c32(header_fg, self.header_bg, 0.24)
+        };
+        let header_active_fg = if auto_contrast {
+            ensure_contrast_against(raw, &[self.header_active_bg], 4.5, None)
+        } else {
+            raw
+        };
+        let tab_strip_fg = if auto_contrast {
+            ensure_contrast_against(raw, &[self.tab_strip_bg], 4.5, None)
+        } else {
+            raw
+        };
+        let tab_strip_fg_muted = if auto_contrast {
+            ensure_contrast_against(
+                lerp_c32(tab_strip_fg, self.tab_strip_bg, 0.24),
+                &[self.tab_strip_bg],
+                4.5,
+                None,
+            )
+        } else {
+            lerp_c32(tab_strip_fg, self.tab_strip_bg, 0.24)
+        };
+        let brand_craft = if auto_contrast {
+            ensure_contrast_against(raw, &[self.header_bg], 4.5, None)
+        } else {
+            raw
+        };
+        let icon_fg = if auto_contrast {
+            ensure_contrast_against(raw, &body_bgs, 3.5, None)
+        } else {
+            raw
+        };
+        let icon_fg_muted = if auto_contrast {
+            ensure_contrast_against(
+                lerp_c32(icon_fg, self.panel_bg, 0.25),
+                &body_bgs,
+                3.0,
+                None,
+            )
+        } else {
+            lerp_c32(icon_fg, self.panel_bg, 0.25)
+        };
+
+        self.header_fg = header_fg;
+        self.header_fg_muted = header_fg_muted;
+        self.header_active_fg = header_active_fg;
+        self.tab_strip_fg = tab_strip_fg;
+        self.tab_strip_fg_muted = tab_strip_fg_muted;
+        self.brand_craft = brand_craft;
+        self.icon_fg = icon_fg;
+        self.icon_fg_muted = icon_fg_muted;
+        self.has_custom_icon_color = true;
+    }
+
+    fn with_infinite_custom_color(
+        self,
+        target: Color,
+        tint_intensity: f32,
+        auto_contrast: bool,
+    ) -> Self {
         let clean_target = InfiniteThemeConfig::sanitize_custom_color(target);
         let picked_c32 = to_color32(clean_target);
         let t_int = (InfiniteThemeConfig::sanitize_tint_intensity(tint_intensity) / 100.0)
             .clamp(0.0, 1.0);
         let picked_ok_l = oklch_lightness(clean_target);
+        let maybe_contrast = |fg: Color32, bgs: &[Color32], min_ratio: f32, prefer: Option<bool>| {
+            if auto_contrast {
+                ensure_contrast_against(fg, bgs, min_ratio, prefer)
+            } else {
+                fg
+            }
+        };
 
         if !self.is_dark {
             let neutral_field = Color32::WHITE;
@@ -262,8 +365,12 @@ impl Tokens {
                 0.35 + 0.65 * t_int,
             );
             let border_target = lerp_c32(Color32::from_rgb(0xDC, 0xE0, 0xE6), picked_c32, 0.28);
-            let mut border = lerp_c32(neutral_border, border_target, t_int);
-            border = ensure_contrast_against(border, &[panel_bg, field_bg], 1.28, Some(false));
+            let border = maybe_contrast(
+                lerp_c32(neutral_border, border_target, t_int),
+                &[panel_bg, field_bg],
+                1.28,
+                Some(false),
+            );
 
             let header_bg = lerp_c32(neutral_header, picked_c32, t_int);
             let tab_tier_target = if picked_ok_l < 0.72 {
@@ -273,10 +380,14 @@ impl Tokens {
             };
             let raw_tab_strip_bg = lerp_c32(neutral_tab_strip, tab_tier_target, t_int);
 
-            // Both white and dark ink exceed 4.58:1 contrast at the WCAG midpoint (L = 0.179).
-            // Require >= 4.6:1 for white header text and keep the companion tab strip in the exact
-            // same polarity so Home, tabs, '+', and toolbar icons always flip together.
-            let header_fg_is_light = wcag_contrast(Color32::WHITE, header_bg) >= 4.6;
+            // When auto_contrast is on, require >= 4.6:1 for white header text and keep the
+            // companion tab strip in the exact same polarity so Home, tabs, '+', and toolbar
+            // icons flip together. When auto_contrast is off, preserve unadjusted Light chrome.
+            let header_fg_is_light = if auto_contrast {
+                wcag_contrast(Color32::WHITE, header_bg) >= 4.6
+            } else {
+                true
+            };
             let (
                 header_track_bg,
                 header_control_hover,
@@ -287,13 +398,13 @@ impl Tokens {
                 header_active_fg,
                 brand_craft,
             ) = if header_fg_is_light {
-                let track = ensure_contrast_against(
+                let track = maybe_contrast(
                     lerp_c32(header_bg, Color32::WHITE, 0.08),
                     &[Color32::WHITE],
                     4.55,
                     Some(false),
                 );
-                let hover = ensure_contrast_against(
+                let hover = maybe_contrast(
                     lerp_c32(header_bg, Color32::WHITE, 0.16),
                     &[Color32::WHITE],
                     4.5,
@@ -302,16 +413,15 @@ impl Tokens {
                 let active = lerp_c32(header_bg, Color32::from_rgb(0x0C, 0x10, 0x16), 0.22);
                 let h_border = lerp_c32(header_bg, Color32::WHITE, 0.18);
                 let h_bgs = [header_bg, track, hover];
-                let fg = ensure_contrast_against(Color32::WHITE, &h_bgs, 6.0, Some(true));
-                let fg_muted = ensure_contrast_against(
+                let fg = maybe_contrast(Color32::WHITE, &h_bgs, 6.0, Some(true));
+                let fg_muted = maybe_contrast(
                     lerp_c32(header_bg, Color32::WHITE, 0.88),
                     &h_bgs,
                     4.5,
                     Some(true),
                 );
-                let active_fg =
-                    ensure_contrast_against(Color32::WHITE, &[active], 6.0, Some(true));
-                let craft = ensure_contrast_against(Color32::WHITE, &[header_bg], 4.5, Some(true));
+                let active_fg = maybe_contrast(Color32::WHITE, &[active], 6.0, Some(true));
+                let craft = maybe_contrast(Color32::WHITE, &[header_bg], 4.5, Some(true));
                 (track, hover, active, h_border, fg, fg_muted, active_fg, craft)
             } else {
                 let dark_ink = ensure_contrast_against(
@@ -348,12 +458,13 @@ impl Tokens {
                     Some(false),
                 );
                 let active_fg = ensure_contrast_against(dark_ink, &[active], 6.0, Some(false));
-                let craft =
-                    ensure_contrast_against(picked_c32, &[header_bg], 4.5, Some(false));
+                let craft = ensure_contrast_against(picked_c32, &[header_bg], 4.5, Some(false));
                 (track, hover, active, h_border, fg, fg_muted, active_fg, craft)
             };
 
-            let tab_strip_bg = if header_fg_is_light {
+            let tab_strip_bg = if !auto_contrast {
+                raw_tab_strip_bg
+            } else if header_fg_is_light {
                 if wcag_contrast(Color32::WHITE, raw_tab_strip_bg) >= 4.55 {
                     raw_tab_strip_bg
                 } else {
@@ -370,9 +481,8 @@ impl Tokens {
             };
 
             let (tab_strip_fg, tab_strip_fg_muted) = if header_fg_is_light {
-                let fg =
-                    ensure_contrast_against(Color32::WHITE, &[tab_strip_bg], 6.0, Some(true));
-                let muted = ensure_contrast_against(
+                let fg = maybe_contrast(Color32::WHITE, &[tab_strip_bg], 6.0, Some(true));
+                let muted = maybe_contrast(
                     lerp_c32(tab_strip_bg, Color32::WHITE, 0.88),
                     &[tab_strip_bg],
                     4.5,
@@ -396,21 +506,21 @@ impl Tokens {
             };
 
             let body_bgs = [panel_bg, toolbar_bg, field_bg, accent_soft];
-            let text = ensure_contrast_against(
+            let text = maybe_contrast(
                 lerp_c32(neutral_text, with_oklch_l(picked_c32, 0.22), 0.12 * t_int),
                 &body_bgs,
                 7.0,
                 Some(false),
             );
-            let text_muted = ensure_contrast_against(
+            let text_muted = maybe_contrast(
                 lerp_c32(neutral_muted, with_oklch_l(picked_c32, 0.45), 0.16 * t_int),
                 &body_bgs,
                 4.5,
                 Some(false),
             );
-            let accent = ensure_contrast_against(picked_c32, &body_bgs, 4.5, Some(false));
+            let accent = maybe_contrast(picked_c32, &body_bgs, 4.5, Some(false));
             let accent_ok_l = oklch_lightness(to_doc_color(accent));
-            let accent_hover = ensure_contrast_against(
+            let accent_hover = maybe_contrast(
                 with_oklch_l(accent, (accent_ok_l - 0.06).max(0.18)),
                 &body_bgs,
                 4.5,
@@ -419,7 +529,7 @@ impl Tokens {
             let on_accent = if wcag_contrast(Color32::WHITE, accent) >= 4.5 {
                 Color32::WHITE
             } else {
-                ensure_contrast_against(
+                maybe_contrast(
                     Color32::from_rgb(0x18, 0x1A, 0x1F),
                     &[accent],
                     4.5,
@@ -435,6 +545,9 @@ impl Tokens {
                 border,
                 text,
                 text_muted,
+                icon_fg: text,
+                icon_fg_muted: text_muted,
+                has_custom_icon_color: false,
                 accent,
                 accent_hover,
                 accent_soft,
@@ -484,17 +597,17 @@ impl Tokens {
         let header_bg = lerp_c32(neutral_header, with_oklch_l(picked_c32, 0.29), 0.74 * t_int);
         let field_bg = lerp_c32(neutral_field, with_oklch_l(picked_c32, 0.33), 0.58 * t_int);
         let border_raw = lerp_c32(neutral_border, with_oklch_l(picked_c32, 0.42), 0.64 * t_int);
-        let border = ensure_contrast_against(border_raw, &[panel_bg, field_bg], 1.28, Some(true));
+        let border = maybe_contrast(border_raw, &[panel_bg, field_bg], 1.28, Some(true));
 
         let prelim_bgs = [panel_bg, toolbar_bg, field_bg];
-        let prelim_accent = ensure_contrast_against(picked_c32, &prelim_bgs, 4.7, Some(true));
+        let prelim_accent = maybe_contrast(picked_c32, &prelim_bgs, 4.7, Some(true));
         let accent_soft = lerp_c32(panel_bg, prelim_accent, 0.14 + 0.12 * t_int);
         let header_active_bg = lerp_c32(header_bg, prelim_accent, 0.18 + 0.10 * t_int);
         let accent_bgs = [panel_bg, toolbar_bg, field_bg, accent_soft, header_active_bg];
-        let accent = ensure_contrast_against(prelim_accent, &accent_bgs, 4.5, Some(true));
+        let accent = maybe_contrast(prelim_accent, &accent_bgs, 4.5, Some(true));
         let accent_ok_l = oklch_lightness(to_doc_color(accent));
         let body_bgs = [panel_bg, toolbar_bg, field_bg, accent_soft];
-        let accent_hover = ensure_contrast_against(
+        let accent_hover = maybe_contrast(
             with_oklch_l(accent, (accent_ok_l + 0.06).min(0.95)),
             &body_bgs,
             4.5,
@@ -504,18 +617,18 @@ impl Tokens {
         let on_accent = if wcag_contrast(dark_on_accent, accent)
             >= wcag_contrast(Color32::WHITE, accent)
         {
-            ensure_contrast_against(dark_on_accent, &[accent], 4.5, Some(false))
+            maybe_contrast(dark_on_accent, &[accent], 4.5, Some(false))
         } else {
-            ensure_contrast_against(Color32::WHITE, &[accent], 4.5, Some(true))
+            maybe_contrast(Color32::WHITE, &[accent], 4.5, Some(true))
         };
 
-        let text = ensure_contrast_against(
+        let text = maybe_contrast(
             lerp_c32(neutral_text, with_oklch_l(picked_c32, 0.94), 0.14 * t_int),
             &body_bgs,
             7.0,
             Some(true),
         );
-        let text_muted = ensure_contrast_against(
+        let text_muted = maybe_contrast(
             lerp_c32(neutral_muted, with_oklch_l(picked_c32, 0.75), 0.18 * t_int),
             &body_bgs,
             4.5,
@@ -524,14 +637,12 @@ impl Tokens {
         let header_track_bg = header_bg;
         let header_control_hover = lerp_c32(header_bg, Color32::WHITE, 0.08);
         let header_bgs = [header_bg, header_track_bg, header_control_hover];
-        let header_fg = ensure_contrast_against(text, &header_bgs, 6.0, Some(true));
-        let header_fg_muted = ensure_contrast_against(text_muted, &header_bgs, 4.5, Some(true));
-        let header_active_fg =
-            ensure_contrast_against(accent, &[header_active_bg], 5.5, Some(true));
-        let brand_craft = ensure_contrast_against(accent, &[header_bg], 4.5, Some(true));
-        let tab_strip_fg = ensure_contrast_against(text, &[tab_strip_bg], 7.0, Some(true));
-        let tab_strip_fg_muted =
-            ensure_contrast_against(text_muted, &[tab_strip_bg], 4.5, Some(true));
+        let header_fg = maybe_contrast(text, &header_bgs, 6.0, Some(true));
+        let header_fg_muted = maybe_contrast(text_muted, &header_bgs, 4.5, Some(true));
+        let header_active_fg = maybe_contrast(accent, &[header_active_bg], 5.5, Some(true));
+        let brand_craft = maybe_contrast(accent, &[header_bg], 4.5, Some(true));
+        let tab_strip_fg = maybe_contrast(text, &[tab_strip_bg], 7.0, Some(true));
+        let tab_strip_fg_muted = maybe_contrast(text_muted, &[tab_strip_bg], 4.5, Some(true));
 
         Self {
             is_dark: true,
@@ -541,6 +652,9 @@ impl Tokens {
             border,
             text,
             text_muted,
+            icon_fg: text,
+            icon_fg_muted: text_muted,
+            has_custom_icon_color: false,
             accent,
             accent_hover,
             accent_soft,
@@ -753,6 +867,9 @@ impl Tokens {
             border: Color32::from_rgb(0xD9, 0xE0, 0xE7),
             text: Color32::from_rgb(0x1B, 0x23, 0x2C),
             text_muted: Color32::from_rgb(0x5B, 0x66, 0x73),
+            icon_fg: Color32::from_rgb(0x1B, 0x23, 0x2C),
+            icon_fg_muted: Color32::from_rgb(0x5B, 0x66, 0x73),
+            has_custom_icon_color: false,
             accent: Color32::from_rgb(0x35, 0x6B, 0x8F),
             accent_hover: Color32::from_rgb(0x2A, 0x58, 0x77),
             accent_soft: Color32::from_rgb(0xE8, 0xF1, 0xF6),
@@ -790,6 +907,9 @@ impl Tokens {
             border: Color32::from_rgb(0x3E, 0x45, 0x52),
             text: Color32::from_rgb(0xEF, 0xF2, 0xF7),
             text_muted: Color32::from_rgb(0xA3, 0xAC, 0xB9),
+            icon_fg: Color32::from_rgb(0xEF, 0xF2, 0xF7),
+            icon_fg_muted: Color32::from_rgb(0xA3, 0xAC, 0xB9),
+            has_custom_icon_color: false,
             accent: Color32::from_rgb(0x82, 0xCA, 0xF2),
             accent_hover: Color32::from_rgb(0x9F, 0xD7, 0xF7),
             accent_soft: Color32::from_rgb(0x1F, 0x3A, 0x4A),
@@ -1649,5 +1769,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn manual_icon_color_and_auto_contrast_toggle_apply_cleanly_in_infinite_mode() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let lime = Color::from_hex("#87FF3D").unwrap();
+        let rose_icon = Color::from_hex("#DB2777").unwrap();
+        let white_icon = Color::WHITE;
+
+        // With auto_contrast OFF, Light lime theme preserves raw accent & exact manual icon color.
+        let cfg_manual_off = InfiniteThemeConfig {
+            enabled: true,
+            custom_color: Some(lime),
+            tint_intensity: 100.0,
+            auto_contrast: false,
+            icon_color: Some(white_icon),
+            ..InfiniteThemeConfig::default()
+        };
+        let t_off = Tokens::for_theme_with_infinite(UiTheme::Light, cfg_manual_off);
+        assert!(t_off.has_custom_icon_color);
+        assert_eq!(t_off.accent, super::to_color32(lime));
+        assert_eq!(t_off.header_fg, Color32::WHITE);
+        assert_eq!(t_off.tab_strip_fg, Color32::WHITE);
+        assert_eq!(t_off.icon_fg, Color32::WHITE);
+
+        // With auto_contrast OFF and custom rose icon color, every icon foreground uses rose verbatim.
+        let cfg_rose_off = InfiniteThemeConfig {
+            enabled: true,
+            custom_color: Some(lime),
+            tint_intensity: 45.0,
+            auto_contrast: false,
+            icon_color: Some(rose_icon),
+            ..InfiniteThemeConfig::default()
+        };
+        let t_rose_off = Tokens::for_theme_with_infinite(UiTheme::Light, cfg_rose_off);
+        let rose_32 = super::to_color32(rose_icon);
+        assert_eq!(t_rose_off.header_fg, rose_32);
+        assert_eq!(t_rose_off.header_active_fg, rose_32);
+        assert_eq!(t_rose_off.tab_strip_fg, rose_32);
+        assert_eq!(t_rose_off.icon_fg, rose_32);
+        assert_eq!(t_rose_off.brand_craft, rose_32);
+
+        // Turning auto_contrast back ON preserves readable WCAG contrast on headers & body panels.
+        let cfg_white_on = InfiniteThemeConfig {
+            enabled: true,
+            custom_color: Some(lime),
+            tint_intensity: 100.0,
+            auto_contrast: true,
+            icon_color: Some(white_icon),
+            ..InfiniteThemeConfig::default()
+        };
+        let t_white_on = Tokens::for_theme_with_infinite(UiTheme::Light, cfg_white_on);
+        assert!(contrast_ratio(t_white_on.header_fg, t_white_on.header_bg) >= 4.45);
+        assert!(contrast_ratio(t_white_on.icon_fg, t_white_on.panel_bg) >= 3.45);
     }
 }

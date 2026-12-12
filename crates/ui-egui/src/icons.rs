@@ -845,19 +845,41 @@ fn draw_styled_icon_button_with_opts(
         let base_fill = crate::motion::lerp_color(rest_fill, active_fill, select_t);
         let rest_stroke = crate::motion::lerp_color(rest_stroke_base, hover_stroke, hover_t);
         let base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
-        let base_foreground = if !enabled {
-            base_color
+        let (base_foreground, base_icon_foreground) = if !enabled {
+            (base_color, if style.on_header {
+                t.header_fg_muted.gamma_multiply(0.55)
+            } else {
+                t.icon_fg_muted.gamma_multiply(0.55)
+            })
         } else if style.on_header && !t.is_dark && text_rest == Color32::WHITE {
             let quiet = text_rest.gamma_multiply(0.92);
             let hovered_fg = crate::motion::lerp_color(quiet, text_rest, hover_t);
-            crate::motion::lerp_color(hovered_fg, active_fg, select_t)
+            let c = crate::motion::lerp_color(hovered_fg, active_fg, select_t);
+            (c, c)
+        } else if style.on_header {
+            let c = crate::motion::lerp_color(text_rest, active_fg, select_t);
+            (c, c)
         } else {
-            crate::motion::lerp_color(text_rest, active_fg, select_t)
+            let text_c = crate::motion::lerp_color(text_rest, active_fg, select_t);
+            let icon_active = if t.has_custom_icon_color {
+                t.icon_fg
+            } else {
+                active_fg
+            };
+            let icon_c = crate::motion::lerp_color(t.icon_fg, icon_active, select_t);
+            (text_c, icon_c)
         };
         let (fill, stroke_color, foreground) = crate::motion::lerp_reject_colors(
             base_fill,
             base_stroke_color,
             base_foreground,
+            t,
+            reject_t,
+        );
+        let (_, _, icon_foreground) = crate::motion::lerp_reject_colors(
+            base_fill,
+            base_stroke_color,
+            base_icon_foreground,
             t,
             reject_t,
         );
@@ -893,7 +915,7 @@ fn draw_styled_icon_button_with_opts(
             }
             None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
         };
-        paint_icon(painter, icon_rect, icon, foreground);
+        paint_icon(painter, icon_rect, icon, icon_foreground);
     }
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1147,7 +1169,11 @@ fn paint_sidebar_edge_contents(
             t.header_fg,
             t.header_fg_muted,
             t.header_active_fg,
-            if t.is_dark { t.accent } else { t.header_fg },
+            if t.is_dark && !t.has_custom_icon_color {
+                t.accent
+            } else {
+                t.header_fg
+            },
         )
     } else {
         (t.text, t.text_muted, t.accent, t.accent)
@@ -1157,8 +1183,21 @@ fn paint_sidebar_edge_contents(
     } else {
         crate::motion::lerp_color(rest_fg, open_fg, draw.open_t)
     };
+    let icon_foreground = if draw.on_header || !t.has_custom_icon_color {
+        foreground
+    } else if !spec.enabled {
+        t.icon_fg_muted.gamma_multiply(0.55)
+    } else {
+        t.icon_fg
+    };
     let chevron_color = if !spec.enabled {
-        muted_fg.gamma_multiply(0.45)
+        if draw.on_header || !t.has_custom_icon_color {
+            muted_fg.gamma_multiply(0.45)
+        } else {
+            t.icon_fg_muted.gamma_multiply(0.45)
+        }
+    } else if !draw.on_header && t.has_custom_icon_color {
+        crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, draw.hover_t.max(draw.open_t))
     } else {
         let rest_chev = crate::motion::lerp_color(muted_fg, chev_hover_fg, draw.hover_t);
         crate::motion::lerp_color(rest_chev, open_fg, draw.open_t)
@@ -1195,7 +1234,7 @@ fn paint_sidebar_edge_contents(
     };
 
     let content_painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    paint_icon(&content_painter, icon_rect, spec.icon, foreground);
+    paint_icon(&content_painter, icon_rect, spec.icon, icon_foreground);
     if let Some(galley) = draw.galley {
         let text_x = icon_rect.right() + m.icon_gap;
         let text_pos = pos2(text_x, cy - galley.size().y * 0.5);
@@ -2119,7 +2158,12 @@ pub fn toggle_switch_row(
 pub fn section_card_header(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle: &str, t: &Tokens) {
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-        paint_icon(ui.painter(), icon_rect, icon, t.accent);
+        let icon_color = if t.has_custom_icon_color {
+            t.icon_fg
+        } else {
+            t.accent
+        };
+        paint_icon(ui.painter(), icon_rect, icon, icon_color);
         ui.add(
             egui::Label::new(egui::RichText::new(title).size(15.0).strong().color(t.text)).wrap(),
         );

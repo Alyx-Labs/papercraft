@@ -3609,7 +3609,11 @@ fn draw_preset_dock_tile(
         let top_cy = rect.top() + 12.5;
         let icon_rect =
             egui::Rect::from_center_size(egui::pos2(rect.left() + 12.0, top_cy), Vec2::splat(14.0));
-        let icon_fg = crate::motion::lerp_color(t.text, t.accent, select_t);
+        let icon_fg = if t.has_custom_icon_color {
+            t.icon_fg
+        } else {
+            crate::motion::lerp_color(t.text, t.accent, select_t)
+        };
         paint_icon(p, icon_rect, pen_icon(clean.kind), icon_fg);
 
         let (_, min_s, max_s) = pen_path_size_range(clean.kind);
@@ -3742,9 +3746,9 @@ fn draw_preset_dock_icon_button(
             Color32::TRANSPARENT
         };
         let base_icon = if spec.enabled {
-            t.text
+            t.icon_fg
         } else {
-            t.text_muted.gamma_multiply(0.45)
+            t.icon_fg_muted.gamma_multiply(0.45)
         };
         let (fill, stroke_c, icon_c) =
             crate::motion::lerp_reject_colors(base_fill, base_stroke, base_icon, t, shake_t);
@@ -5467,7 +5471,7 @@ fn draw_settings_edge_button_sized(
             settings_resp.rect.right() - 7.0,
             settings_resp.rect.top() + 6.5,
         );
-        let badge_dot = if t.is_dark {
+        let badge_dot = if t.is_dark && !t.has_custom_icon_color {
             t.accent
         } else if app.view.inspector_open {
             t.header_active_fg

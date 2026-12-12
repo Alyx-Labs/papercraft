@@ -523,7 +523,11 @@ fn draw_home_tab(
         t,
     );
     let home_fg = if style.on_home {
-        if t.is_dark { t.accent } else { t.header_fg }
+        if t.is_dark && !t.has_custom_icon_color {
+            t.accent
+        } else {
+            t.header_fg
+        }
     } else {
         inactive_tab_fg(home_hover_t, true, t)
     };

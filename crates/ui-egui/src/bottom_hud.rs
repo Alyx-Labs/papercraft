@@ -354,9 +354,13 @@ fn draw_pill_icon_button(
     );
     if ui.is_rect_visible(rect) {
         let rest_fg = if spec.enabled {
-            crate::motion::lerp_color(t.text_muted, t.text, 0.16)
+            crate::motion::lerp_color(
+                t.icon_fg_muted,
+                t.icon_fg,
+                if t.has_custom_icon_color { 1.0 } else { 0.16 },
+            )
         } else {
-            t.text_muted.gamma_multiply(0.35)
+            t.icon_fg_muted.gamma_multiply(0.35)
         };
         paint_slot_highlight(
             ui,
@@ -367,7 +371,7 @@ fn draw_pill_icon_button(
             t,
         );
         let fg = if spec.enabled {
-            crate::motion::lerp_color(rest_fg, t.text, hover_t)
+            crate::motion::lerp_color(rest_fg, t.icon_fg, hover_t)
         } else {
             rest_fg
         };

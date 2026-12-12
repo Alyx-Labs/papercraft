@@ -1060,6 +1060,14 @@ struct SetThemeParams {
     #[serde(default)]
     infinite_tint_intensity: Option<f32>,
     #[serde(default)]
+    infinite_auto_contrast: Option<bool>,
+    #[serde(default)]
+    infinite_icon_color: Option<Color>,
+    #[serde(default)]
+    infinite_icon_color_hex: Option<String>,
+    #[serde(default)]
+    clear_infinite_icon_color: Option<bool>,
+    #[serde(default)]
     reset_infinite: Option<bool>,
     toolbar_position: Option<ToolbarPosition>,
     #[serde(default)]
@@ -6715,6 +6723,10 @@ fn theme_set_touches_synced_prefs(session: &Session, params: &Value) -> bool {
         || p.infinite_color_hex.is_some()
         || p.clear_infinite_color.is_some()
         || p.infinite_tint_intensity.is_some()
+        || p.infinite_auto_contrast.is_some()
+        || p.infinite_icon_color.is_some()
+        || p.infinite_icon_color_hex.is_some()
+        || p.clear_infinite_icon_color.is_some()
         || p.reset_infinite.is_some();
     let touches_toolbar = p.toolbar_position.is_some();
     p.ui_scale.is_some()
@@ -6735,13 +6747,17 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         && p.infinite_color_hex.is_none()
         && p.clear_infinite_color.is_none()
         && p.infinite_tint_intensity.is_none()
+        && p.infinite_auto_contrast.is_none()
+        && p.infinite_icon_color.is_none()
+        && p.infinite_icon_color_hex.is_none()
+        && p.clear_infinite_icon_color.is_none()
         && p.reset_infinite.is_none()
         && p.toolbar_position.is_none()
         && p.dock_presets_pinned.is_none()
     {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `reset_infinite`, `toolbar_position`, or `dock_presets_pinned`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `reset_infinite`, `toolbar_position`, or `dock_presets_pinned`",
         ));
     }
     if let Some(raw_scale) = p.ui_scale
@@ -6777,6 +6793,22 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
             return Err(invalid(
                 id,
                 format!("invalid infinite_color_hex `{hex}` (expected #RRGGBB)"),
+            ));
+        };
+        Some(parsed)
+    } else {
+        None
+    };
+    if let Some(c) = p.infinite_icon_color
+        && (!c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite())
+    {
+        return Err(invalid(id, "infinite_icon_color channels must be finite"));
+    }
+    let parsed_icon_hex_color = if let Some(ref hex) = p.infinite_icon_color_hex {
+        let Some(parsed) = Color::from_hex(hex.trim()) else {
+            return Err(invalid(
+                id,
+                format!("invalid infinite_icon_color_hex `{hex}` (expected #RRGGBB)"),
             ));
         };
         Some(parsed)
@@ -6821,6 +6853,16 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if let Some(raw_tint) = p.infinite_tint_intensity {
         session.prefs.infinite_theme.tint_intensity =
             papercraft_doc::InfiniteThemeConfig::sanitize_tint_intensity(raw_tint);
+    }
+    if let Some(auto_contrast) = p.infinite_auto_contrast {
+        session.prefs.infinite_theme.auto_contrast = auto_contrast;
+    }
+    if p.clear_infinite_icon_color == Some(true) {
+        session.prefs.infinite_theme.icon_color = None;
+    }
+    if let Some(c) = parsed_icon_hex_color.or(p.infinite_icon_color) {
+        session.prefs.infinite_theme.icon_color =
+            Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
     }
     if let Some(toolbar_position) = p.toolbar_position {
         session.prefs.toolbar_position = toolbar_position;
