@@ -4464,15 +4464,18 @@ impl PaperCraftApp {
             &tokens,
         );
         let exiting_screen = self.view.motion.screen.is_exiting();
-        let tab_out = tab_strip::show(self, ui);
         let mut editor_tray_rect = None;
         match self.view.motion.screen.rendered {
             AppScreen::Home => {
+                let tab_out = tab_strip::show(self, ui);
                 self.view.last_tray_rect = None;
                 self.view.last_pages_rect = None;
                 self.view.last_inspector_rect = None;
                 self.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
                 self.view.motion.toolbar_auto_hide.last_toolbar_rect = egui::Rect::NOTHING;
+                self.view.motion.toolbar_auto_hide.last_avail_rect = egui::Rect::NOTHING;
+                self.view.motion.toolbar_auto_hide.position_menu_open = false;
+                self.view.motion.toolbar_auto_hide.tab_strip_hold = false;
                 home::show(self, ui);
                 tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
                 let home_rect = self
@@ -4483,14 +4486,7 @@ impl PaperCraftApp {
             }
             AppScreen::Editor => {
                 let toolbar_pos = self.session.prefs.toolbar_position;
-                let header_rect = toolbar::show_inner_with_tab_strip(self, ui, &tab_out);
-                if !self.session.prefs.toolbar_auto_hide
-                    || self.view.motion.toolbar_auto_hide.reveal > 0.05
-                {
-                    tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
-                } else {
-                    toolbar::paint_hidden_tab_strip_seam(ui, &tab_out, &tokens);
-                }
+                let header_rect = toolbar::show_editor_chrome(self, ui, &tokens);
                 let workspace_outer_w = ui.available_rect_before_wrap().width();
                 if !toolbar_pos.is_vertical() {
                     self.reconcile_responsive_drawers(workspace_outer_w);
@@ -4542,6 +4538,14 @@ impl PaperCraftApp {
                     }
                 }
                 let canvas_rect = ui.available_rect_before_wrap();
+                toolbar::paint_editor_header_outer_edge(
+                    ui,
+                    header_rect,
+                    canvas_rect,
+                    toolbar_pos,
+                    &tokens,
+                );
+                toolbar::show_auto_hide_reveal_handle(self, ui, canvas_rect, &tokens);
                 let tray_rect =
                     toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
                 self.view.last_tray_rect = tray_rect;
@@ -6968,7 +6972,6 @@ pub(crate) fn show_unified_editor_side_drawer(
     };
     let frame = egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(egui::Stroke::new(1.0, t.border))
         .inner_margin(inner_margin);
     let panel = match edge {
         icons::SidebarEdge::Left => egui::Panel::left(panel_name),
@@ -6995,6 +6998,7 @@ pub(crate) fn show_unified_editor_side_drawer(
             }
         })
         .map_or(egui::Rect::NOTHING, |resp| resp.response.rect);
+    paint_sidebar_inner_edge(ui, rect, edge, &t);
 
     if was_open && !panel_open {
         app.view.pages_sidebar_open = false;
@@ -7006,6 +7010,28 @@ pub(crate) fn show_unified_editor_side_drawer(
         app.view.pages_drag_source = None;
     }
     rect
+}
+
+/// Paints a single subtle vertical divider along the canvas-facing edge of a sidebar,
+/// leaving its top, bottom, and outer window edges borderless so it merges seamlessly
+/// with the adjacent toolbar.
+pub(crate) fn paint_sidebar_inner_edge(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    edge: icons::SidebarEdge,
+    t: &theme::Tokens,
+) {
+    if !rect.is_finite() || !rect.is_positive() {
+        return;
+    }
+    let x = match edge {
+        icons::SidebarEdge::Left => rect.right() - 0.5,
+        icons::SidebarEdge::Right => rect.left() + 0.5,
+    };
+    ui.painter().line_segment(
+        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+        egui::Stroke::new(1.0, t.border),
+    );
 }
 
 /// Helper used by tests to inspect default pen kind without importing engine internals.

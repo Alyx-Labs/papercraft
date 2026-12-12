@@ -2,15 +2,14 @@
 
 use egui::{CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
 use papercraft_doc::{
-    InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, PenKind, PenSettings, StylusButtonAction,
-    StylusButtonConfig, ToolbarPosition, UiTheme, UserStudioConfig,
+    InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, StylusButtonAction, StylusButtonConfig,
+    ToolbarPosition, UiTheme, UserStudioConfig,
 };
 use serde_json::json;
 
 use crate::icons::{
-    Icon, SquareButtonSpec, SwitchLayout, SwitchOption, compact_icon_button, icon_button,
-    paint_icon, section_card_header, segmented_switch, sized_borderless_icon_button,
-    toggle_switch_row,
+    Icon, SquareButtonSpec, SwitchLayout, SwitchOption, compact_icon_button, paint_icon,
+    section_card_header, segmented_switch, sized_borderless_icon_button, toggle_switch_row,
 };
 use crate::theme::{Tokens, to_color32};
 use crate::{PaperCraftApp, SettingsTab};
@@ -1750,48 +1749,20 @@ pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::U
     }
 }
 
-fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, kind: PenKind, t: &Tokens) {
-    let header_w = ui.available_width();
+fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let show_close = crate::safe_viewport_rect(app, ui.ctx()).width() < 540.0;
-    let reset_avail_w = header_w - if show_close { 34.0 } else { 0.0 };
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         paint_icon(ui.painter(), ir, Icon::Settings, t.accent);
         ui.label(RichText::new("Settings").size(17.0).strong().color(t.text));
-        if show_close || app.view.settings_tab == SettingsTab::Pen {
+        if show_close {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if show_close
-                    && compact_icon_button(ui, Icon::Close, None, false, true, t)
-                        .on_hover_text("Close Settings sidebar")
-                        .clicked()
+                if compact_icon_button(ui, Icon::Close, None, false, true, t)
+                    .on_hover_text("Close Settings sidebar")
+                    .clicked()
                 {
                     app.view.inspector_open = false;
-                }
-                if app.view.settings_tab == SettingsTab::Pen {
-                    let reset_label = if reset_avail_w >= 210.0 {
-                        Some("Reset Tool")
-                    } else if reset_avail_w >= 165.0 {
-                        Some("Reset")
-                    } else {
-                        None
-                    };
-                    if icon_button(ui, Icon::Reset, reset_label, false, true, t)
-                        .on_hover_text(
-                            "Restore factory default settings for the currently selected pen.",
-                        )
-                        .clicked()
-                    {
-                        let mut defaults = PenSettings::for_kind(kind);
-                        if let Some(size) = UserStudioConfig::DEFAULT_PEN_SIZES.get(kind.index()) {
-                            defaults.size = *size;
-                        }
-                        defaults.color = app.session.pen(kind).color;
-                        let _ = app.session.execute(
-                            "pen.setSettings",
-                            &json!({ "kind": kind, "settings": defaults }),
-                        );
-                    }
                 }
             });
         }
@@ -1812,7 +1783,7 @@ fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, kind: PenKin
             SettingsTab::Pen,
             Icon::FountainPen,
             "Pen",
-            "Touch palm rejection, stylus shortcuts, snap to grid & alignment guides, and active pen reset",
+            "Touch palm rejection, stylus shortcuts, and snap to grid & alignment guides",
         ),
         (
             SettingsTab::Appearance,
@@ -1931,8 +1902,7 @@ fn show_inner_with_outer_w(
 
     let frame = Frame::new()
         .fill(t.panel_bg)
-        .inner_margin(Margin::same(12))
-        .stroke(Stroke::new(1.0, t.border));
+        .inner_margin(Margin::same(12));
 
     let base_panel = match edge {
         crate::icons::SidebarEdge::Left => egui::Panel::left("papercraft_inspector_left"),
@@ -1955,6 +1925,7 @@ fn show_inner_with_outer_w(
         show_contents(app, ui, &t);
     })
     .map_or(Rect::NOTHING, |resp| resp.response.rect);
+    crate::paint_sidebar_inner_edge(ui, rect, edge, &t);
     if panel_open != prev_open {
         app.view.inspector_open = panel_open;
     }
@@ -2059,15 +2030,14 @@ pub(crate) fn show_home_overlay_on_edge(
     };
     let frame = Frame::new()
         .fill(t.panel_bg)
-        .inner_margin(Margin::same(12))
-        .stroke(Stroke::new(1.0, t.border));
+        .inner_margin(Margin::same(12));
     egui::Area::new(area_id)
         .order(egui::Order::Middle)
         .interactable(open)
         .fixed_pos(drawer_rect.min)
         .show(ui.ctx(), |ui| {
             ui.set_clip_rect(avail_rect);
-            frame.show(ui, |ui| {
+            let frame_resp = frame.show(ui, |ui| {
                 let inner_w = (drawer_w - 24.0).max(1.0);
                 let inner_h = (avail_rect.height() - 24.0).max(1.0);
                 ui.set_min_size(Vec2::new(inner_w, inner_h));
@@ -2075,6 +2045,7 @@ pub(crate) fn show_home_overlay_on_edge(
                 ui.multiply_opacity(content_opacity);
                 show_contents(app, ui, &t);
             });
+            crate::paint_sidebar_inner_edge(ui, frame_resp.response.rect, edge, &t);
         });
 
     Some(drawer_rect.intersect(avail_rect))
@@ -2087,8 +2058,7 @@ pub(crate) fn show_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     }
 
     let dt = ui.ctx().input(|i| i.stable_dt);
-    let kind = app.session.active_pen_kind();
-    draw_settings_header(app, ui, kind, t);
+    draw_settings_header(app, ui, t);
     ui.separator();
 
     if app
@@ -2963,7 +2933,7 @@ mod tests {
         assert!((pen_pos.y - sys_pos.y).abs() <= 1.0);
         assert!(pen_pos.x < app_pos.x && app_pos.x < sys_pos.x);
         assert!(find_text_center(&shapes, "Telemetry").is_none());
-        assert!(find_text_center(&shapes, "Reset Tool").is_some());
+        assert!(find_text_center(&shapes, "Reset Tool").is_none());
         assert!(find_text_center(&shapes, "Page").is_none());
     }
 

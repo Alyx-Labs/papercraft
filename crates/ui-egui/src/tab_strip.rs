@@ -71,6 +71,7 @@ pub(crate) struct TabStripOutput {
     pub active_span: Option<(f32, f32)>,
     pub position: ToolbarPosition,
     pub bridged: bool,
+    pub interactive_hold: bool,
 }
 
 impl Default for TabStripOutput {
@@ -80,7 +81,17 @@ impl Default for TabStripOutput {
             active_span: None,
             position: ToolbarPosition::Top,
             bridged: false,
+            interactive_hold: false,
         }
+    }
+}
+
+/// Returns the fixed thickness (height when horizontal, width when vertical) of the tab strip.
+pub(crate) fn strip_extent(pos: ToolbarPosition) -> f32 {
+    if pos.is_horizontal() {
+        TAB_STRIP_HEIGHT
+    } else {
+        TAB_STRIP_VERTICAL_WIDTH
     }
 }
 
@@ -217,12 +228,8 @@ fn apply_action(app: &mut PaperCraftApp, action: TabAction) {
     }
 }
 
-/// Renders the tab strip on the active toolbar edge and applies any tab interaction.
-pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput {
-    sync_open_tabs(app);
-    let t = Tokens::for_prefs(&app.session.prefs);
-    let pos = app.session.prefs.toolbar_position;
-    let margin = match pos {
+fn tab_strip_margin(pos: ToolbarPosition) -> egui::Margin {
+    match pos {
         ToolbarPosition::Top => egui::Margin {
             left: 6,
             right: 6,
@@ -247,8 +254,41 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
             top: 6,
             bottom: 6,
         },
+    }
+}
+
+fn draw_strip_in_frame_ui(
+    app: &PaperCraftApp,
+    ui: &mut egui::Ui,
+    pos: ToolbarPosition,
+    t: &Tokens,
+    out: &mut TabStripOutput,
+) -> Option<TabAction> {
+    let (action, hold) = if pos.is_horizontal() {
+        let (strip_rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width().max(0.0), TAB_HEIGHT),
+            Sense::hover(),
+        );
+        draw_strip(app, ui, strip_rect, pos, t, &mut out.active_span)
+    } else {
+        let (strip_rect, _) = ui.allocate_exact_size(
+            Vec2::new(VERT_TAB_WIDTH, ui.available_height().max(0.0)),
+            Sense::hover(),
+        );
+        draw_vertical_strip(app, ui, strip_rect, pos, t, &mut out.active_span)
     };
-    let frame = egui::Frame::new().fill(t.tab_strip_bg).inner_margin(margin);
+    out.interactive_hold = hold;
+    action
+}
+
+/// Renders the tab strip on the active toolbar edge and applies any tab interaction.
+pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput {
+    sync_open_tabs(app);
+    let t = Tokens::for_prefs(&app.session.prefs);
+    let pos = app.session.prefs.toolbar_position;
+    let frame = egui::Frame::new()
+        .fill(t.tab_strip_bg)
+        .inner_margin(tab_strip_margin(pos));
     let mut out = TabStripOutput {
         position: pos,
         bridged: true,
@@ -274,21 +314,38 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
             .frame(frame),
     };
     let panel_resp = panel.show(ui, |ui| {
-        if pos.is_horizontal() {
-            let (strip_rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width().max(0.0), TAB_HEIGHT),
-                Sense::hover(),
-            );
-            action = draw_strip(app, ui, strip_rect, pos, &t, &mut out.active_span);
-        } else {
-            let (strip_rect, _) = ui.allocate_exact_size(
-                Vec2::new(VERT_TAB_WIDTH, ui.available_height().max(0.0)),
-                Sense::hover(),
-            );
-            action = draw_vertical_strip(app, ui, strip_rect, pos, &t, &mut out.active_span);
-        }
+        action = draw_strip_in_frame_ui(app, ui, pos, &t, &mut out);
     });
     out.rect = panel_resp.response.rect;
+    if let Some(action) = action {
+        apply_action(app, action);
+        ui.ctx().request_repaint();
+    }
+    out
+}
+
+/// Renders the tab strip directly inside an already-positioned container (used during combined
+/// auto-hide slide transitions so tabs and toolbar glide smoothly as one piece).
+pub(crate) fn show_embedded(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    pos: ToolbarPosition,
+    t: &Tokens,
+) -> TabStripOutput {
+    sync_open_tabs(app);
+    let frame = egui::Frame::new()
+        .fill(t.tab_strip_bg)
+        .inner_margin(tab_strip_margin(pos));
+    let mut out = TabStripOutput {
+        position: pos,
+        bridged: true,
+        ..Default::default()
+    };
+    let mut action = None;
+    let frame_resp = frame.show(ui, |ui| {
+        action = draw_strip_in_frame_ui(app, ui, pos, t, &mut out);
+    });
+    out.rect = frame_resp.response.rect;
     if let Some(action) = action {
         apply_action(app, action);
         ui.ctx().request_repaint();
@@ -882,7 +939,7 @@ fn attach_tab_context_menu(
     tab_count: usize,
     horizontal: bool,
     t: &Tokens,
-) -> Option<TabAction> {
+) -> (Option<TabAction>, bool) {
     let mut menu_action = None;
     let (prev_icon, prev_label, next_icon, next_label) = if horizontal {
         (Icon::PrevPage, "Move Left", Icon::NextPage, "Move Right")
@@ -890,7 +947,7 @@ fn attach_tab_context_menu(
         (Icon::MoveUp, "Move Up", Icon::MoveDown, "Move Down")
     };
     let _ = ui;
-    egui::Popup::context_menu(resp).width(176.0).show(|ui| {
+    let popup_resp = egui::Popup::context_menu(resp).width(176.0).show(|ui| {
         if crate::library_folders::menu_item(ui, prev_icon, prev_label, pos_idx > 0, false, t)
             .clicked()
         {
@@ -936,7 +993,7 @@ fn attach_tab_context_menu(
             ui.close();
         }
     });
-    menu_action
+    (menu_action, popup_resp.is_some())
 }
 
 fn tab_display_info(
@@ -1015,7 +1072,7 @@ fn draw_notebook_tab(
     snap: &DragInputSnapshot,
     spec: NotebookTabDraw<'_>,
     t: &Tokens,
-) -> (TabSlot, Option<TabAction>) {
+) -> (TabSlot, Option<TabAction>, bool) {
     let rect = spec.rect;
     let active = spec.active;
     let tab_id = base_id.with(("tab", spec.tab.id.as_str(), spec.tab.index));
@@ -1055,7 +1112,7 @@ fn draw_notebook_tab(
         close_resp.as_ref(),
         snap,
     );
-    let menu_action = attach_tab_context_menu(
+    let (menu_action, menu_open) = attach_tab_context_menu(
         ui,
         &resp,
         spec.pos_idx,
@@ -1154,7 +1211,7 @@ fn draw_notebook_tab(
         active: active && !spec.is_drag_source,
         hovered,
     };
-    (slot, action)
+    (slot, action, menu_open)
 }
 
 fn draw_vertical_notebook_tab(
@@ -1165,7 +1222,7 @@ fn draw_vertical_notebook_tab(
     snap: &DragInputSnapshot,
     spec: NotebookTabDraw<'_>,
     t: &Tokens,
-) -> (TabSlot, Option<TabAction>) {
+) -> (TabSlot, Option<TabAction>, bool) {
     let rect = spec.rect;
     let active = spec.active;
     let tab_id = base_id.with(("vtab", spec.tab.id.as_str(), spec.tab.index));
@@ -1202,7 +1259,7 @@ fn draw_vertical_notebook_tab(
         close_resp.as_ref(),
         snap,
     );
-    let menu_action = attach_tab_context_menu(
+    let (menu_action, menu_open) = attach_tab_context_menu(
         ui,
         &resp,
         spec.pos_idx,
@@ -1269,7 +1326,7 @@ fn draw_vertical_notebook_tab(
         active: active && !spec.is_drag_source,
         hovered,
     };
-    (slot, action)
+    (slot, action, menu_open)
 }
 
 fn draw_tab_separators(
@@ -1445,7 +1502,7 @@ fn draw_strip(
     toolbar_pos: ToolbarPosition,
     t: &Tokens,
     active_span: &mut Option<(f32, f32)>,
-) -> Option<TabAction> {
+) -> (Option<TabAction>, bool) {
     let base_id = egui::Id::unique("papercraft_tab_strip");
     let drag_id = base_id.with("drag_state");
     let screen = if app.view.motion.screen.is_animating() {
@@ -1494,6 +1551,7 @@ fn draw_strip(
     );
     let n = tabs.len();
     let mut slots: Vec<TabSlot> = Vec::new();
+    let mut any_menu_open = false;
     let min_tab_w = if area_w < TAB_MIN_WIDTH {
         area_w.clamp(36.0, TAB_MIN_WIDTH)
     } else {
@@ -1537,7 +1595,7 @@ fn draw_strip(
             let is_drag_source = active_drag_pos == Some(pos_idx);
             let suppress_click = active_drag_pos.is_some();
 
-            let (slot, tab_action) = draw_notebook_tab(
+            let (slot, tab_action, menu_open) = draw_notebook_tab(
                 ui,
                 base_id,
                 drag_id,
@@ -1559,6 +1617,7 @@ fn draw_strip(
                 },
                 t,
             );
+            any_menu_open |= menu_open;
             if let Some(tab_action) = tab_action {
                 action = Some(tab_action);
             }
@@ -1572,6 +1631,7 @@ fn draw_strip(
     let home_quiet = !on_home && !home_resp.contains_pointer();
     draw_tab_separators(ui.painter(), &slots, home_quiet, cy, t);
 
+    let mut dragging_active = false;
     if let Some(ds) = drag_state
         && ds.active
     {
@@ -1587,6 +1647,7 @@ fn draw_strip(
             }
             ui.ctx().data_mut(|d| d.remove::<TabDragState>(drag_id));
         } else if let Some(pos) = snap.pointer_pos {
+            dragging_active = true;
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             paint_tab_drag_feedback(app, ui, base_id, area_rect, &slots, ds, pos, true, t);
         }
@@ -1594,7 +1655,7 @@ fn draw_strip(
         ui.ctx().data_mut(|d| d.remove::<TabDragState>(drag_id));
     }
 
-    action
+    (action, any_menu_open || dragging_active)
 }
 
 fn draw_vertical_strip(
@@ -1604,7 +1665,7 @@ fn draw_vertical_strip(
     toolbar_pos: ToolbarPosition,
     t: &Tokens,
     active_span: &mut Option<(f32, f32)>,
-) -> Option<TabAction> {
+) -> (Option<TabAction>, bool) {
     let base_id = egui::Id::unique("papercraft_tab_strip_vert");
     let drag_id = base_id.with("drag_state");
     let screen = if app.view.motion.screen.is_animating() {
@@ -1656,6 +1717,7 @@ fn draw_vertical_strip(
     );
     let n = tabs.len();
     let mut slots: Vec<TabSlot> = Vec::new();
+    let mut any_menu_open = false;
     let vert_tab_h = area_h.clamp(24.0, VERT_TAB_HEIGHT);
     if n > 0 && area_h.is_finite() && area_h >= vert_tab_h {
         let fit = ((area_h + TAB_GAP) / (vert_tab_h + TAB_GAP))
@@ -1694,7 +1756,7 @@ fn draw_vertical_strip(
             let is_drag_source = active_drag_pos == Some(pos_idx);
             let suppress_click = active_drag_pos.is_some();
 
-            let (slot, tab_action) = draw_vertical_notebook_tab(
+            let (slot, tab_action, menu_open) = draw_vertical_notebook_tab(
                 ui,
                 base_id,
                 drag_id,
@@ -1716,6 +1778,7 @@ fn draw_vertical_strip(
                 },
                 t,
             );
+            any_menu_open |= menu_open;
             if let Some(tab_action) = tab_action {
                 action = Some(tab_action);
             }
@@ -1729,6 +1792,7 @@ fn draw_vertical_strip(
     let home_quiet = !on_home && !home_resp.contains_pointer();
     draw_vertical_tab_separators(ui.painter(), &slots, home_quiet, cx, t);
 
+    let mut dragging_active = false;
     if let Some(ds) = drag_state
         && ds.active
     {
@@ -1744,6 +1808,7 @@ fn draw_vertical_strip(
             }
             ui.ctx().data_mut(|d| d.remove::<TabDragState>(drag_id));
         } else if let Some(pos) = snap.pointer_pos {
+            dragging_active = true;
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             paint_tab_drag_feedback(app, ui, base_id, area_rect, &slots, ds, pos, false, t);
         }
@@ -1751,7 +1816,7 @@ fn draw_vertical_strip(
         ui.ctx().data_mut(|d| d.remove::<TabDragState>(drag_id));
     }
 
-    action
+    (action, any_menu_open || dragging_active)
 }
 
 #[cfg(test)]

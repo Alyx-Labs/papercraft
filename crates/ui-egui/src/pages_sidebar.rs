@@ -102,11 +102,12 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> SidebarM
 
     let frame = egui::Frame::NONE
         .fill(t.panel_bg)
-        .stroke(egui::Stroke::new(1.0, t.border))
         .inner_margin(egui::Margin::same(10));
     if let Some(panel_resp) = crate::fixed_side_panel_with_peer_in(
         ui,
-        egui::Panel::left("papercraft_pages_sidebar").drag_to_open(false),
+        egui::Panel::left("papercraft_pages_sidebar")
+            .drag_to_open(false)
+            .show_separator_line(false),
         DEFAULT_SIDEBAR_WIDTH,
         app.view.inspector_open,
         crate::safe_viewport_rect(app, ui.ctx()).width(),
@@ -117,6 +118,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> SidebarM
         drag_drop_target = show_contents(app, ui, &t, &mut metrics);
     }) {
         metrics.panel_rect = panel_resp.response.rect;
+        crate::paint_sidebar_inner_edge(ui, metrics.panel_rect, crate::icons::SidebarEdge::Left, &t);
     }
     if panel_open != prev_open {
         app.view.pages_sidebar_open = panel_open;

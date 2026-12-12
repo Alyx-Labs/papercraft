@@ -870,15 +870,18 @@ impl CameraGlide {
     }
 }
 
-/// Coordinates smooth slide/fade auto-hide and edge reveal for the Editor toolbar.
+/// Coordinates smooth slide/fade auto-hide and edge reveal for the Editor toolbar and tab strip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarAutoHideState {
     pub reveal: f32,
     pub pinned_by_click: bool,
     pub was_hovered_in_toolbar: bool,
+    pub position_menu_open: bool,
+    pub tab_strip_hold: bool,
     pub linger_remaining_s: f32,
     pub last_full_size: Option<f32>,
     pub last_position: Option<papercraft_doc::ToolbarPosition>,
+    pub last_avail_rect: egui::Rect,
     pub last_toolbar_rect: egui::Rect,
     pub last_handle_rect: egui::Rect,
     pub prev_enabled: bool,
@@ -891,9 +894,12 @@ impl Default for ToolbarAutoHideState {
             reveal: 1.0,
             pinned_by_click: false,
             was_hovered_in_toolbar: false,
+            position_menu_open: false,
+            tab_strip_hold: false,
             linger_remaining_s: 0.0,
             last_full_size: None,
             last_position: None,
+            last_avail_rect: egui::Rect::NOTHING,
             last_toolbar_rect: egui::Rect::NOTHING,
             last_handle_rect: egui::Rect::NOTHING,
             prev_enabled: false,
