@@ -11,7 +11,7 @@ PaperCraft uses two complementary local SVG asset sets, both embedded at compile
 2. Add or update the semantic `Icon` variant, `Icon::is_multicolor`, `icon_svg`, and `icon_outline_svg` mappings in `crates/ui-egui/src/icons.rs`; UI code should use that registry instead of loading or drawing an icon itself.
 3. Update this document if an asset needs a local adjustment or if the pinned Lucide release changes. Keep the upstream ISC license with the Lucide SVG assets.
 
-All vendored Lucide `1.72.0` SVG files use a unified `1.35 px` stroke weight (preserving the original geometry, ISC license, and `24×24` viewBox) to match PaperCraft's linework weight. Local bespoke Lucide-matching chrome icons (`page-lock.svg`, `page-lock-open.svg`) and custom tool SVG pairs (`crates/ui-egui/assets/icons/tools/*.svg` & `outline/*.svg`) are listed below.
+All vendored Lucide `1.72.0` SVG files use a unified `1.35 px` stroke weight (preserving the original geometry, ISC license, and `24×24` viewBox) to match PaperCraft's linework weight. Local bespoke Lucide-matching chrome icons (`file-pdf.svg`, `page-lock.svg`, `page-lock-open.svg`) and custom tool SVG pairs (`crates/ui-egui/assets/icons/tools/*.svg` & `outline/*.svg`) are listed below.
 
 ## Rendering & Crispness
 
@@ -56,7 +56,8 @@ Additional Lucide `1.72.0` outline assets for secondary tool modes, shape stylin
 - `text-align-center.svg` (`Icon::AlignCenter`) — center-aligned text paragraph
 - `text-align-end.svg` (`Icon::AlignRight`) — right-aligned text paragraph
 - `list-todo.svg` (`Icon::CheckList`) — interactive checkbox list toggle
-- `chevron-up.svg` (`Icon::ChevronUp`) — expand/collapse toggle for the Pages sidebar active-page footer card
+- `chevron-up.svg` (`Icon::ChevronUp`) — Add Page quick menu toggle in the Pages sidebar footer and bottom toolbar indicators
+- `file-pdf.svg` (`Icon::PdfFile`) — Insert PDF action in the Pages sidebar footer and Add Page quick menu
 - `grip-horizontal.svg` (`Icon::GripHorizontal`) — top drag-handle grip on the floating color dock
 - `house.svg` (`Icon::Home`) — Home tab at the left edge of the open-notebook tab strip
 - `globe.svg` (`Icon::Globe`) — discreet website link icon (`papercraft.ink`) in the Home library sidebar footer
@@ -77,6 +78,7 @@ Additional Lucide `1.72.0` outline assets for secondary tool modes, shape stylin
 - `panel-right.svg` (`Icon::PanelRight`) — Right toolbar docking option in Appearance settings
 - `printer.svg` (`Icon::Print`) — direct print action in toolbar, menus, shortcuts, and Print Notebook modal
 - `minus.svg` (`Icon::Minus`) — clean zoom-out button icon in the bottom canvas HUD (shared with `Icon::LineShape`)
+- `maximize-2.svg` / `minimize-2.svg` (`Icon::Fullscreen` / `Icon::ExitFullscreen`) — enter and exit cross-platform fullscreen toggle in the editor toolbar
 
 
 

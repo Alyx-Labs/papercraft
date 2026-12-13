@@ -253,6 +253,12 @@ const NAVIGATION_SHORTCUTS: &[ShortcutEntry] = &[
         tool: None,
     },
     ShortcutEntry {
+        icon: Icon::Fullscreen,
+        label: "Toggle Fullscreen",
+        keys: &["F11"],
+        tool: None,
+    },
+    ShortcutEntry {
         icon: Icon::Help,
         label: "Keyboard Shortcuts",
         keys: &["?"],

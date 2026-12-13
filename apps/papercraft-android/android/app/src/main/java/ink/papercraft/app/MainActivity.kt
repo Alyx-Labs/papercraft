@@ -31,6 +31,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.androidgamesdk.GameActivity
 import com.google.androidgamesdk.gametextinput.State
 import java.io.ByteArrayOutputStream
@@ -82,6 +83,9 @@ class MainActivity : GameActivity() {
 
     @Volatile
     private var smallestScreenWidthDp: Int = 0
+
+    @Volatile
+    private var fullscreenEnabled: Boolean = false
 
     private var lastInsetsDp: FloatArray = floatArrayOf(0f, 0f, 0f, 0f, 0f)
     private var insetsSentToNative: Boolean = false
@@ -212,12 +216,18 @@ class MainActivity : GameActivity() {
         super.onResume()
         requestMaxRefreshRate()
         enableUnbufferedStylusDispatch()
+        if (fullscreenEnabled) {
+            applyFullscreenState()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             requestMaxRefreshRate()
+            if (fullscreenEnabled) {
+                applyFullscreenState()
+            }
         } else if (rustBridgeReady) {
             safeNativeCall { nativeOnInputReset() }
         }
@@ -311,6 +321,28 @@ class MainActivity : GameActivity() {
             }
             dispatchStylusDeviceInventory()
             ViewCompat.requestApplyInsets(window.decorView)
+        }
+    }
+
+    fun setFullscreen(enabled: Boolean) {
+        fullscreenEnabled = enabled
+        runOnUiThread {
+            applyFullscreenState()
+        }
+    }
+
+    private fun applyFullscreenState() {
+        try {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (fullscreenEnabled) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+            ViewCompat.requestApplyInsets(window.decorView)
+        } catch (_: Throwable) {
         }
     }
 

@@ -8054,9 +8054,12 @@ impl InfiniteThemePreset {
     }
 }
 
-/// Monotonic revision for starter Infinite theme preset migrations so legacy example presets
-/// are replaced once without resurrecting presets a user later deletes.
-pub const INFINITE_PRESETS_MIGRATION_REV: u32 = 1;
+/// Built-in starter preset ID applied during initial Infinite theme onboarding.
+pub const BUILTIN_INFINITE_LIGHT_PINK_ID: &str = "starter_light_pink";
+
+/// Monotonic revision for starter Infinite theme preset migrations so legacy seeded
+/// presets are removed once from mutable user presets without losing user-created presets.
+pub const INFINITE_PRESETS_MIGRATION_REV: u32 = 3;
 
 /// Deserialization default when reading legacy configs that predate `infinite_starter_presets_rev`.
 #[must_use]
@@ -8064,139 +8067,168 @@ pub const fn default_legacy_infinite_presets_rev() -> u32 {
     0
 }
 
-const LEGACY_STARTER_INFINITE_PRESET_IDS: &[&str] = &[
+const REMOVED_STARTER_INFINITE_PRESET_IDS: &[&str] = &[
     "starter_ocean_dusk",
     "starter_rose_paper",
     "starter_forest_study",
+    "starter_midnight_violet",
+    "starter_cyber_cyan",
+    "starter_cobalt_sky",
+    "starter_sunset_coral",
+    "starter_aurora_magenta",
+    "starter_github_dark",
+    "starter_catppuccin_mocha",
 ];
 
-fn legacy_starter_infinite_theme_presets() -> [InfiniteThemePreset; 3] {
-    [
-        InfiniteThemePreset {
-            id: "starter_ocean_dusk".to_string(),
-            name: "Ocean Dusk".to_string(),
-            base_theme: UiTheme::Dark,
-            color: Color::from_rgba8(0x24, 0x5F, 0x7C, 0xFF),
-            tint_intensity: 55.0,
-            auto_contrast: true,
-            icon_color: Some(Color::from_rgba8(0xE2, 0xF1, 0xF8, 0xFF)),
-            canvas_color: None,
-        },
-        InfiniteThemePreset {
-            id: "starter_rose_paper".to_string(),
-            name: "Rose Paper".to_string(),
-            base_theme: UiTheme::Light,
-            color: Color::from_rgba8(0xE1, 0x1D, 0x48, 0xFF),
-            tint_intensity: 35.0,
-            auto_contrast: true,
-            icon_color: Some(Color::from_rgba8(0x88, 0x13, 0x37, 0xFF)),
-            canvas_color: None,
-        },
-        InfiniteThemePreset {
-            id: "starter_forest_study".to_string(),
-            name: "Forest Study".to_string(),
-            base_theme: UiTheme::Dark,
-            color: Color::from_rgba8(0x05, 0x96, 0x69, 0xFF),
-            tint_intensity: 60.0,
-            auto_contrast: true,
-            icon_color: Some(Color::from_rgba8(0xD1, 0xFA, 0xE5, 0xFF)),
-            canvas_color: None,
-        },
+fn starter_preset(
+    id: &str,
+    name: &str,
+    base_theme: UiTheme,
+    [ur, ug, ub]: [u8; 3],
+    [ir, ig, ib]: [u8; 3],
+    [cr, cg, cb]: [u8; 3],
+) -> InfiniteThemePreset {
+    InfiniteThemePreset {
+        id: id.to_string(),
+        name: name.to_string(),
+        base_theme,
+        color: Color::from_rgba8(ur, ug, ub, 0xFF),
+        tint_intensity: 0.0,
+        auto_contrast: true,
+        icon_color: Some(Color::from_rgba8(ir, ig, ib, 0xFF)),
+        canvas_color: Some(Color::from_rgba8(cr, cg, cb, 0xFF)),
+    }
+}
+
+/// Curated immutable Starter Presets provided by the studio across Dark and Light modes.
+#[must_use]
+pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
+    vec![
+        starter_preset(
+            "starter_orange_dark",
+            "Orange Dark",
+            UiTheme::Dark,
+            [0xD0, 0x00, 0x00],
+            [0xFF, 0xFF, 0xFF],
+            [0x59, 0x59, 0x59],
+        ),
+        starter_preset(
+            BUILTIN_INFINITE_LIGHT_PINK_ID,
+            "Light Pink",
+            UiTheme::Light,
+            [0xFF, 0xFF, 0xFF],
+            [0xFF, 0x00, 0x96],
+            [0xCD, 0x09, 0x09],
+        ),
+        starter_preset(
+            "starter_discord_dark",
+            "Discord Dark",
+            UiTheme::Dark,
+            [0x58, 0x65, 0xF2],
+            [0xFF, 0xFF, 0xFF],
+            [0x2B, 0x2D, 0x31],
+        ),
+        starter_preset(
+            "starter_spotify_dark",
+            "Spotify Dark",
+            UiTheme::Dark,
+            [0x1D, 0xB9, 0x54],
+            [0xFF, 0xFF, 0xFF],
+            [0x12, 0x12, 0x12],
+        ),
+        starter_preset(
+            "starter_nord",
+            "Nord",
+            UiTheme::Dark,
+            [0x88, 0xC0, 0xD0],
+            [0xEC, 0xEF, 0xF4],
+            [0x2E, 0x34, 0x40],
+        ),
+        starter_preset(
+            "starter_dracula",
+            "Dracula",
+            UiTheme::Dark,
+            [0xBD, 0x93, 0xF9],
+            [0xFF, 0x79, 0xC6],
+            [0x28, 0x2A, 0x36],
+        ),
+        starter_preset(
+            "starter_solarized_light",
+            "Solarized Light",
+            UiTheme::Light,
+            [0x27, 0x77, 0xAF],
+            [0x2A, 0xA1, 0x98],
+            [0xFD, 0xF6, 0xE3],
+        ),
+        starter_preset(
+            "starter_notion_light",
+            "Notion Light",
+            UiTheme::Light,
+            [0xFF, 0xFF, 0xFF],
+            [0x37, 0x35, 0x2F],
+            [0xF7, 0xF6, 0xF3],
+        ),
     ]
 }
 
-/// Curated initial Infinite theme presets offering five distinct, colorful Light and Dark palettes.
+/// Returns `true` when `id` belongs to a fixed built-in Starter Preset.
+#[must_use]
+pub fn is_starter_infinite_preset_id(id: &str) -> bool {
+    starter_infinite_theme_presets()
+        .iter()
+        .any(|preset| preset.id == id)
+}
+
+/// Finds a fixed built-in Starter Preset by its canonical ID.
+#[must_use]
+pub fn find_starter_infinite_preset(id: &str) -> Option<InfiniteThemePreset> {
+    starter_infinite_theme_presets()
+        .into_iter()
+        .find(|preset| preset.id == id)
+}
+
+/// Returns the built-in Starter Preset (`Light Pink`) applied during Infinite theme onboarding.
+#[must_use]
+pub fn onboarding_infinite_theme_preset() -> InfiniteThemePreset {
+    starter_preset(
+        BUILTIN_INFINITE_LIGHT_PINK_ID,
+        "Light Pink",
+        UiTheme::Light,
+        [0xFF, 0xFF, 0xFF],
+        [0xFF, 0x00, 0x96],
+        [0xCD, 0x09, 0x09],
+    )
+}
+
+/// Default mutable user custom preset list for fresh studio configs (empty, since Starter Presets are built-in).
 #[must_use]
 pub fn default_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
-    vec![
-        InfiniteThemePreset {
-            id: "starter_midnight_violet".to_string(),
-            name: "Midnight Violet".to_string(),
-            base_theme: UiTheme::Dark,
-            color: Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF),
-            tint_intensity: 75.0,
-            auto_contrast: true,
-            icon_color: Some(Color::from_rgba8(0xED, 0xE9, 0xFE, 0xFF)),
-            canvas_color: None,
-        },
-        InfiniteThemePreset {
-            id: "starter_cyber_cyan".to_string(),
-            name: "Cyber Cyan".to_string(),
-            base_theme: UiTheme::Dark,
-            color: Color::from_rgba8(0x06, 0xB6, 0xD4, 0xFF),
-            tint_intensity: 70.0,
-            auto_contrast: true,
-            icon_color: Some(Color::from_rgba8(0xCF, 0xFA, 0xFE, 0xFF)),
-            canvas_color: None,
-        },
-        InfiniteThemePreset {
-            id: "starter_cobalt_sky".to_string(),
-            name: "Cobalt Sky".to_string(),
-            base_theme: UiTheme::Light,
-            color: Color::from_rgba8(0x25, 0x63, 0xEB, 0xFF),
-            tint_intensity: 75.0,
-            auto_contrast: true,
-            icon_color: Some(Color::from_rgba8(0x1D, 0x4E, 0xD8, 0xFF)),
-            canvas_color: None,
-        },
-        InfiniteThemePreset {
-            id: "starter_sunset_coral".to_string(),
-            name: "Sunset Coral".to_string(),
-            base_theme: UiTheme::Light,
-            color: Color::from_rgba8(0xF9, 0x73, 0x16, 0xFF),
-            tint_intensity: 72.0,
-            auto_contrast: true,
-            icon_color: Some(Color::from_rgba8(0xC2, 0x41, 0x0C, 0xFF)),
-            canvas_color: None,
-        },
-        InfiniteThemePreset {
-            id: "starter_aurora_magenta".to_string(),
-            name: "Aurora Magenta".to_string(),
-            base_theme: UiTheme::Dark,
-            color: Color::from_rgba8(0xEC, 0x48, 0x99, 0xFF),
-            tint_intensity: 72.0,
-            auto_contrast: true,
-            icon_color: Some(Color::from_rgba8(0xFC, 0xE7, 0xF3, 0xFF)),
-            canvas_color: None,
-        },
-    ]
+    Vec::new()
 }
 
 /// Migrates legacy starter Infinite presets once (`rev < INFINITE_PRESETS_MIGRATION_REV`),
-/// replacing the removed starter IDs with the 5 curated colorful presets while preserving custom presets.
+/// removing deprecated seeded starter IDs while preserving all user-created custom presets.
 pub fn migrate_infinite_appearance_presets(
     rev: &mut u32,
     presets: &mut Vec<InfiniteThemePreset>,
-    theme: &mut UiTheme,
+    _theme: &mut UiTheme,
     infinite_theme: &mut InfiniteThemeConfig,
 ) {
+    let clean_infinite = infinite_theme.sanitized();
+    *infinite_theme = clean_infinite;
     if *rev >= INFINITE_PRESETS_MIGRATION_REV {
         *presets = sanitize_infinite_theme_presets(presets);
         return;
     }
-    let clean_infinite = infinite_theme.sanitized();
-    let legacy = legacy_starter_infinite_theme_presets();
-    let had_legacy_active = legacy
-        .iter()
-        .any(|old| old.matches_active(*theme, clean_infinite));
-    let starters = default_infinite_theme_presets();
-    let custom_tail: Vec<InfiniteThemePreset> = presets
+    let custom_only: Vec<InfiniteThemePreset> = presets
         .iter()
         .filter(|item| {
-            !LEGACY_STARTER_INFINITE_PRESET_IDS.contains(&item.id.as_str())
-                && !starters.iter().any(|cur| cur.id == item.id)
+            !REMOVED_STARTER_INFINITE_PRESET_IDS.contains(&item.id.as_str())
+                && !is_starter_infinite_preset_id(&item.id)
         })
         .cloned()
         .collect();
-    let mut next = starters;
-    next.extend(custom_tail);
-    *presets = sanitize_infinite_theme_presets(&next);
-    if had_legacy_active && let Some(first) = presets.first() {
-        *theme = first.base_theme;
-        *infinite_theme = first.to_infinite_config();
-    } else {
-        *infinite_theme = clean_infinite;
-    }
+    *presets = sanitize_infinite_theme_presets(&custom_only);
     *rev = INFINITE_PRESETS_MIGRATION_REV;
 }
 
@@ -9531,7 +9563,8 @@ fn sanitize_style_favorites(raw: &[StyleFavorite]) -> Vec<StyleFavorite> {
     out
 }
 
-/// Sanitizes and assigns unique IDs to saved Infinite theme color presets.
+/// Sanitizes and assigns unique IDs to saved custom Infinite theme color presets, filtering
+/// out any built-in Starter Preset IDs so fixed starters never duplicate into user presets.
 #[must_use]
 pub fn sanitize_infinite_theme_presets(raw: &[InfiniteThemePreset]) -> Vec<InfiniteThemePreset> {
     let mut used = std::collections::HashSet::new();
@@ -9539,6 +9572,9 @@ pub fn sanitize_infinite_theme_presets(raw: &[InfiniteThemePreset]) -> Vec<Infin
     let mut out = Vec::with_capacity(raw.len().min(MAX_INFINITE_THEME_PRESETS));
     for item in raw.iter().take(MAX_INFINITE_THEME_PRESETS) {
         let mut clean = item.sanitized();
+        if is_starter_infinite_preset_id(&clean.id) {
+            continue;
+        }
         ensure_unique_item_id(&mut clean.id, &mut used, "inf_preset", &mut seq);
         out.push(clean);
     }
@@ -11100,11 +11136,11 @@ mod tests {
                     "tint_intensity": 55.0
                 },
                 {
-                    "id": "starter_rose_paper",
-                    "name": "Rose Paper",
-                    "base_theme": "Light",
-                    "color": Color::from_rgba8(0xE1, 0x1D, 0x48, 0xFF),
-                    "tint_intensity": 35.0
+                    "id": "starter_midnight_violet",
+                    "name": "Midnight Violet",
+                    "base_theme": "Dark",
+                    "color": Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF),
+                    "tint_intensity": 75.0
                 },
                 {
                     "id": "starter_forest_study",
@@ -11138,30 +11174,42 @@ mod tests {
             .iter()
             .map(|p| p.name.as_str())
             .collect();
+        assert_eq!(names, vec!["My Studio"]);
+        assert!(migrated.infinite_theme.enabled);
+
+        // Built-in Starter Presets carry exact curated palettes, 0% surface tint, and Auto-contrast ON.
+        let starters = starter_infinite_theme_presets();
+        let starter_names: Vec<&str> = starters.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(
-            names,
+            starter_names,
             vec![
-                "Midnight Violet",
-                "Cyber Cyan",
-                "Cobalt Sky",
-                "Sunset Coral",
-                "Aurora Magenta",
-                "My Studio",
+                "Orange Dark",
+                "Light Pink",
+                "Discord Dark",
+                "Spotify Dark",
+                "Nord",
+                "Dracula",
+                "Solarized Light",
+                "Notion Light",
             ]
         );
-        assert!(
-            migrated
-                .infinite_theme_presets
-                .first()
-                .expect("first preset")
-                .matches_active(migrated.theme, migrated.infinite_theme),
-            "active legacy Forest Study should transition seamlessly to Midnight Violet"
+        for starter in &starters {
+            assert!((starter.tint_intensity - 0.0).abs() < 1e-6);
+            assert!(starter.auto_contrast);
+            assert!(is_starter_infinite_preset_id(&starter.id));
+        }
+        let onboard = onboarding_infinite_theme_preset();
+        assert_eq!(onboard.id, BUILTIN_INFINITE_LIGHT_PINK_ID);
+        assert_eq!(onboard.base_theme, UiTheme::Light);
+        assert_eq!(onboard.color.to_hex(), "#FFFFFF");
+        assert_eq!(
+            onboard.icon_color.map(Color::to_hex).as_deref(),
+            Some("#FF0096")
         );
-
-        // Once migrated, deleting all presets remains respected across subsequent sanitizations.
-        let mut emptied = migrated;
-        emptied.infinite_theme_presets.clear();
-        assert!(emptied.sanitized().infinite_theme_presets.is_empty());
+        assert_eq!(
+            onboard.canvas_color.map(Color::to_hex).as_deref(),
+            Some("#CD0909")
+        );
     }
 
     #[test]

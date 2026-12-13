@@ -1,7 +1,6 @@
 //! Two-tone illustrated modal explaining PaperCraft's Infinite theme hue & saturation matrix.
 
 use egui::Color32;
-use papercraft_doc::UiTheme;
 
 use crate::icons::Icon;
 use crate::modal::{ActiveModal, ModalMetrics};
@@ -82,23 +81,18 @@ pub(crate) fn maybe_open_release_notice(app: &mut PaperCraftApp) {
     }
 }
 
-/// Switches to Light theme (when previewing/enabling), enables Infinite theme if needed,
-/// marks the notice seen, opens the Appearance sidebar, and closes.
+/// Applies the Light Pink onboarding preset when Infinite is not yet enabled or during initial
+/// onboarding before customization, marks the notice seen, opens Appearance settings, and closes.
 pub(crate) fn activate_and_close(app: &mut PaperCraftApp) {
-    let needs_infinite = !app.session.prefs.infinite_theme.enabled;
-    let switch_to_light = (needs_infinite || app.session.should_show_infinite_theme_notice())
-        && app.session.prefs.theme != UiTheme::Light;
-    if needs_infinite || switch_to_light {
-        let mut payload = serde_json::Map::new();
-        if switch_to_light {
-            payload.insert("theme".to_string(), serde_json::json!("Light"));
-        }
-        if needs_infinite {
-            payload.insert("infinite_enabled".to_string(), serde_json::json!(true));
-        }
-        let _ = app
-            .session
-            .execute("theme.set", &serde_json::Value::Object(payload));
+    let should_apply_onboarding = !app.session.prefs.infinite_theme.enabled
+        || (app.session.should_show_infinite_theme_notice()
+            && !app.session.prefs.infinite_theme.is_customized());
+    if should_apply_onboarding {
+        let _ = app.session.execute(
+            "theme.applyInfinitePreset",
+            &serde_json::json!({ "id": papercraft_doc::BUILTIN_INFINITE_LIGHT_PINK_ID }),
+        );
+        app.view.infinite_presets_tab = crate::InfinitePresetTab::Starter;
     }
     dismiss_notice(app);
     app.view.inspector_open = true;
@@ -143,6 +137,7 @@ pub(crate) fn show(
 mod tests {
     use super::*;
     use egui::{Pos2, Rect, Vec2, pos2};
+    use papercraft_doc::UiTheme;
     use papercraft_engine::Session;
 
     fn collect_text(shapes: &[egui::epaint::ClippedShape]) -> String {
@@ -374,7 +369,7 @@ mod tests {
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.prefs.infinite_theme.enabled);
 
-        // Re-open and click CTA -> switches to Light, enables Infinite theme, keeps Appearance open, closes modal.
+        // Re-open and click CTA -> applies Light Pink onboarding preset, keeps Appearance open, closes modal.
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
         let cta_rect =
@@ -382,14 +377,64 @@ mod tests {
         click_pos(&ctx, &mut app, viewport, &mut time, cta_rect.center());
         assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(app.session.prefs.infinite_theme.enabled);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .custom_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FFFFFF".to_string())
+        );
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .icon_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FF0096".to_string())
+        );
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_eq!(app.view.active_modal, None);
 
-        // When already enabled and switched back to Dark manually, Close X preserves Dark and dismisses cleanly.
+        // When already enabled and switched back to custom Dark manually, CTA preserves user's
+        // custom theme instead of re-applying onboarding Light Pink, and Close X also preserves it.
         app.session
-            .execute("theme.set", &serde_json::json!({ "theme": "Dark" }))
+            .execute(
+                "theme.set",
+                &serde_json::json!({
+                    "theme": "Dark",
+                    "infinite_color_hex": "#112233"
+                }),
+            )
             .unwrap();
+        crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
+        let cta_custom = settle_and_assert_layout(
+            &ctx,
+            &mut app,
+            viewport,
+            &mut time,
+            "Customize Studio Color",
+        );
+        click_pos(&ctx, &mut app, viewport, &mut time, cta_custom.center());
+        assert_eq!(app.session.prefs.theme, UiTheme::Dark);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .custom_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#112233".to_string())
+        );
+
         crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
         let _ = settle_and_assert_layout(
             &ctx,
@@ -568,6 +613,22 @@ mod tests {
         assert!(!app.session.should_show_infinite_theme_notice());
         assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(app.session.prefs.infinite_theme.enabled);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .icon_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FF0096".to_string())
+        );
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_appearance_sliders_visible(&ctx, &mut app, viewport, &mut time);
@@ -622,6 +683,22 @@ mod tests {
         assert!(!app.session.should_show_infinite_theme_notice());
         assert_eq!(app.session.prefs.theme, UiTheme::Light);
         assert!(app.session.prefs.infinite_theme.enabled);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .icon_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#FF0096".to_string())
+        );
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_appearance_sliders_visible(&ctx, &mut app, viewport, &mut time);

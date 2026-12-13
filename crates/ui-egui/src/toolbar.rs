@@ -19,13 +19,14 @@ use crate::color_picker::{
     ColorPopoverMode, format_color_label, paint_checkerboard_circle, same_rgb, same_rgba,
 };
 use crate::icons::{
-    Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, SquareButtonSpec, SwitchLayout,
-    SwitchOption, TOOLBAR_CONTROL_HEIGHT, compact_icon_button, compact_pill_icon_button,
-    paint_icon, paint_icon_styled, paint_icon_with_active, segmented_switch, segmented_switch_grid,
-    segmented_switch_grid_size, segmented_switch_width, segmented_switch_width_with_dividers,
-    segmented_switch_with_dividers, sidebar_edge_button_sized, sidebar_edge_button_sized_width,
-    sized_borderless_icon_button, sized_borderless_icon_button_with_color, toggle_switch_row,
-    toolbar_icon_button, toolbar_thin_icon_button, tray_icon_button, tray_icon_button_width,
+    BorderlessButtonState, Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize,
+    SquareButtonSpec, SwitchLayout, SwitchOption, TOOLBAR_CONTROL_HEIGHT, compact_icon_button,
+    compact_pill_icon_button, paint_icon, paint_icon_styled, paint_icon_with_active,
+    segmented_switch, segmented_switch_grid, segmented_switch_grid_size, segmented_switch_width,
+    segmented_switch_width_with_dividers, segmented_switch_with_dividers,
+    sidebar_edge_button_sized, sidebar_edge_button_sized_width, sized_borderless_icon_button,
+    sized_borderless_icon_button_with_state, toggle_switch_row, toolbar_icon_button,
+    toolbar_thin_icon_button, tray_icon_button, tray_icon_button_width,
 };
 use crate::theme::{Tokens, to_color32};
 
@@ -42,8 +43,8 @@ const VERTICAL_TOOLBAR_DUAL_WIDTH: f32 = 88.0;
 const VERTICAL_SINGLE_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_SINGLE_WIDTH - 2.0;
 const VERTICAL_DUAL_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_DUAL_WIDTH - 2.0;
 const VERTICAL_SINGLE_COL_MIN_H: f32 = 920.0;
-const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 301.0;
-const VERTICAL_DUAL_BODY_MIN_H: f32 = 307.0;
+const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 340.0;
+const VERTICAL_DUAL_BODY_MIN_H: f32 = 346.0;
 const RIGHT_UTILITIES_WIDTH: f32 =
     TOOLBAR_ROW_HEIGHT * 2.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 2.0;
 const RULER_ANGLE_CONTROL_WIDTH: f32 = 62.0;
@@ -296,7 +297,7 @@ fn pen_icon(kind: PenKind) -> Icon {
 
 fn measure_left_zone(ui: &egui::Ui) -> f32 {
     let notebook_w = sidebar_edge_button_sized_width(ui, "", None, SidebarEdgeSize::Toolbar);
-    notebook_w + EDGE_TAB_NEIGHBOR_GAP + TOOLBAR_ROW_HEIGHT
+    notebook_w + EDGE_TAB_NEIGHBOR_GAP + TOOLBAR_ROW_HEIGHT * 2.0 + ZONE_ITEM_SPACING
 }
 
 fn measure_primary_tool_switch_width(ui: &egui::Ui) -> f32 {
@@ -1228,11 +1229,47 @@ fn draw_read_only_lock_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
     }
 }
 
+fn draw_fullscreen_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let supported = app.is_fullscreen_supported();
+    let fullscreen = supported && app.is_fullscreen(ui.ctx());
+    let shortcut_note = if cfg!(not(target_arch = "wasm32")) && !app.hooks.prefer_touch_layout {
+        " (Shortcut: F11)"
+    } else {
+        ""
+    };
+    let (fs_icon, fs_tip) = if !supported {
+        (
+            Icon::Fullscreen,
+            "Fullscreen Unavailable\nThis browser or embedded view does not allow fullscreen mode."
+                .to_string(),
+        )
+    } else if fullscreen {
+        (
+            Icon::ExitFullscreen,
+            format!(
+                "Exit Fullscreen{shortcut_note}\nFullscreen mode is active. Click to restore normal view."
+            ),
+        )
+    } else {
+        (
+            Icon::Fullscreen,
+            format!("Fullscreen{shortcut_note}\nClick to expand PaperCraft to fill your screen."),
+        )
+    };
+    if toolbar_thin_icon_button(ui, fs_icon, None, fullscreen, supported, t)
+        .on_hover_text(fs_tip)
+        .clicked()
+    {
+        app.toggle_fullscreen(ui.ctx());
+    }
+}
+
 fn draw_left_zone(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = ZONE_ITEM_SPACING;
     draw_pages_edge_button(app, ui, SidebarEdge::Left, SidebarEdgeSize::Toolbar, t);
     ui.add_space((EDGE_TAB_NEIGHBOR_GAP - ZONE_ITEM_SPACING).max(0.0));
     draw_read_only_lock_button(app, ui, t);
+    draw_fullscreen_button(app, ui, t);
 }
 
 fn clear_overlay_tools(app: &mut PaperCraftApp, close_color_picker: bool) {
@@ -3286,6 +3323,7 @@ fn draw_color_dock_preset_toggle_button(
     inner_w: f32,
     pen_kind: PenKind,
     presets_pinned: bool,
+    has_active_preset: bool,
     dynamic_color: Option<Color32>,
     t: &Tokens,
 ) -> egui::Response {
@@ -3301,7 +3339,7 @@ fn draw_color_dock_preset_toggle_button(
             pen_kind.label()
         )
     };
-    sized_borderless_icon_button_with_color(
+    sized_borderless_icon_button_with_state(
         ui,
         pen_icon(pen_kind),
         SquareButtonSpec {
@@ -3309,9 +3347,12 @@ fn draw_color_dock_preset_toggle_button(
             icon_dim: COLOR_DOCK_PALETTE_ICON_SIZE,
             corner_radius: COLOR_DOCK_INNER_CORNER_RADIUS,
         },
-        presets_pinned,
-        true,
-        dynamic_color,
+        BorderlessButtonState {
+            selected: presets_pinned,
+            icon_active: has_active_preset,
+            enabled: true,
+            dynamic_color,
+        },
         t,
     )
     .on_hover_text(tip)
@@ -3600,19 +3641,21 @@ fn draw_palette_dock_controls(
         }
     }
 
-    let preset_toggle_color = spec.color.map(|c| {
-        to_color32(
-            paper_color
-                .resolve_ink_color(theme, auto_contrast, c, is_highlighter)
-                .sanitized(),
-        )
-    });
     preset_toggle_kind.map(|pen_kind| {
+        let has_active_preset = app.session.active_custom_preset(pen_kind).is_some();
+        let preset_toggle_color = has_active_preset.then_some(spec.color).flatten().map(|c| {
+            to_color32(
+                paper_color
+                    .resolve_ink_color(theme, auto_contrast, c, is_highlighter)
+                    .sanitized(),
+            )
+        });
         draw_color_dock_preset_toggle_button(
             ui,
             layout.color_inner_w,
             pen_kind,
             presets_pinned,
+            has_active_preset,
             preset_toggle_color,
             t,
         )
@@ -8024,7 +8067,7 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
 }
 
 fn vertical_single_zone_heights() -> (f32, f32, f32, f32) {
-    let top_h = TOOLBAR_ROW_HEIGHT * 2.0 + ZONE_ITEM_SPACING;
+    let top_h = TOOLBAR_ROW_HEIGHT * 3.0 + ZONE_ITEM_SPACING * 2.0;
     let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
     let center_h = switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 4.0 + TOOLBAR_ROW_HEIGHT * 3.0;
     let bottom_h =
@@ -8047,7 +8090,9 @@ fn draw_vertical_toolbar_single(
     });
     ui.vertical_centered(|ui| {
         ui.set_width(VERTICAL_SINGLE_CONTENT_WIDTH);
+        ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
         draw_read_only_lock_button(app, ui, t);
+        draw_fullscreen_button(app, ui, t);
     });
 
     let (top_h, center_h, bottom_h, min_non_scroll_h) = vertical_single_zone_heights();
@@ -8112,6 +8157,7 @@ fn draw_vertical_dual_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
             draw_clear_page_button(app, ui, t);
             draw_export_button(app, ui, t);
         });
+        draw_fullscreen_button(app, ui, t);
     });
 }
 
@@ -12376,6 +12422,339 @@ mod tests {
         assert!(narrow_left.center().x < narrow_lib.center().x);
         assert!((narrow_left.left() - narrow_header.left()).abs() <= 2.5);
         assert!((narrow_right.right() - narrow_header.right()).abs() <= 2.5);
+    }
+
+    #[test]
+    fn fullscreen_button_next_to_read_only_toggles_desktop_viewport_and_f11_shortcut() {
+        fn find_left_zone_buttons(
+            shapes: &[egui::epaint::ClippedShape],
+            header: egui::Rect,
+        ) -> (egui::Rect, egui::Rect, egui::Rect) {
+            let mut tabs = Vec::new();
+            let mut squares = Vec::new();
+            fn visit(
+                shape: &egui::Shape,
+                header: egui::Rect,
+                tabs: &mut Vec<egui::Rect>,
+                squares: &mut Vec<egui::Rect>,
+            ) {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if header.contains(rs.rect.center())
+                            && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5 =>
+                    {
+                        if rs.corner_radius.ne >= 14 || rs.corner_radius.nw >= 14 {
+                            tabs.push(rs.rect);
+                        } else if (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5 {
+                            squares.push(rs.rect);
+                        }
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, header, tabs, squares);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in shapes {
+                visit(&c.shape, header, &mut tabs, &mut squares);
+            }
+            let left_tab = tabs
+                .into_iter()
+                .min_by(|a, b| a.left().total_cmp(&b.left()))
+                .expect("left edge tab");
+            let mut right_of_tab: Vec<egui::Rect> = squares
+                .into_iter()
+                .filter(|r| r.left() > left_tab.right() && r.center().x < 240.0)
+                .collect();
+            right_of_tab.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            assert!(
+                right_of_tab.len() >= 2,
+                "expected Read-Only and Fullscreen buttons right of Notebook tab, got {right_of_tab:?}"
+            );
+            (left_tab, right_of_tab[0], right_of_tab[1])
+        }
+
+        fn button_texture(
+            shapes: &[egui::epaint::ClippedShape],
+            rect: egui::Rect,
+        ) -> Option<egui::TextureId> {
+            fn visit(shape: &egui::Shape, rect: egui::Rect) -> Option<egui::TextureId> {
+                match shape {
+                    egui::Shape::Mesh(m) if m.vertices.len() == 4 && m.indices.len() == 6 => {
+                        let b = egui::Rect::from_points(&[
+                            m.vertices[0].pos,
+                            m.vertices[1].pos,
+                            m.vertices[2].pos,
+                            m.vertices[3].pos,
+                        ]);
+                        (b.is_positive() && rect.contains(b.center())).then_some(m.texture_id)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, rect)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, rect))
+        }
+
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let shapes_init = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+        let (left_tab, read_only_rect, fs_rect) = find_left_zone_buttons(
+            &shapes_init,
+            app.view.motion.toolbar_auto_hide.last_toolbar_rect,
+        );
+        assert!(left_tab.right() < read_only_rect.left());
+        assert!(read_only_rect.right() < fs_rect.left());
+        assert!(
+            fs_rect.left() - read_only_rect.right() <= 6.0,
+            "Fullscreen button {fs_rect:?} should sit right next to Read-Only {read_only_rect:?}"
+        );
+        let enter_tex = button_texture(&shapes_init, fs_rect).expect("Fullscreen icon texture");
+
+        // Click Fullscreen -> emits ViewportCommand::Fullscreen(true) and switches icon to ExitFullscreen.
+        let mut commands = Vec::new();
+        for pressed in [true, false] {
+            time += 0.04;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                events: vec![
+                    egui::Event::PointerMoved(fs_rect.center()),
+                    egui::Event::PointerButton {
+                        pos: fs_rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            raw.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    fullscreen: Some(false),
+                    ..Default::default()
+                },
+            );
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            if let Some(vo) = out.viewport_output.get(&egui::ViewportId::ROOT) {
+                commands.extend(vo.commands.iter().cloned());
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::Fullscreen(true))),
+            "expected ViewportCommand::Fullscreen(true), got {commands:?}"
+        );
+
+        // Reflect OS viewport entering fullscreen -> icon updates to ExitFullscreen; clicking exits.
+        let mut shapes_fs = Vec::new();
+        for _ in 0..2 {
+            time += 0.04;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                ..Default::default()
+            };
+            raw.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    fullscreen: Some(true),
+                    ..Default::default()
+                },
+            );
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            shapes_fs = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+        let exit_tex = button_texture(&shapes_fs, fs_rect).expect("ExitFullscreen icon texture");
+        assert_ne!(
+            enter_tex, exit_tex,
+            "entering fullscreen must swap icon to ExitFullscreen"
+        );
+
+        let mut exit_commands = Vec::new();
+        for pressed in [true, false] {
+            time += 0.04;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                events: vec![
+                    egui::Event::PointerMoved(fs_rect.center()),
+                    egui::Event::PointerButton {
+                        pos: fs_rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            raw.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    fullscreen: Some(true),
+                    ..Default::default()
+                },
+            );
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            if let Some(vo) = out.viewport_output.get(&egui::ViewportId::ROOT) {
+                exit_commands.extend(vo.commands.iter().cloned());
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            exit_commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::Fullscreen(false))),
+            "expected ViewportCommand::Fullscreen(false), got {exit_commands:?}"
+        );
+
+        // Pressing F11 toggles fullscreen via keyboard shortcut across Editor and Home.
+        time += 0.05;
+        let out_f11 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                predicted_dt: 0.05,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F11,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        let f11_commands: Vec<egui::ViewportCommand> = out_f11
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|vo| vo.commands.clone())
+            .unwrap_or_default();
+        out_f11.drop_without_applying_deltas();
+        assert!(
+            f11_commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::Fullscreen(true))),
+            "expected F11 shortcut to request desktop fullscreen, got {f11_commands:?}"
+        );
+    }
+
+    #[test]
+    fn fullscreen_button_delegates_to_platform_hooks_and_respects_unsupported_browsers() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let supported = Arc::new(AtomicBool::new(true));
+        let active = Arc::new(AtomicBool::new(false));
+        let set_calls = Arc::new(AtomicUsize::new(0));
+
+        let sup_r = Arc::clone(&supported);
+        let act_r = Arc::clone(&active);
+        let act_w = Arc::clone(&active);
+        let calls_w = Arc::clone(&set_calls);
+
+        let hooks = crate::PlatformHooks {
+            fullscreen_supported: Some(Box::new(move || sup_r.load(Ordering::Relaxed))),
+            is_fullscreen: Some(Box::new(move || act_r.load(Ordering::Relaxed))),
+            set_fullscreen: Some(Box::new(move |next| {
+                calls_w.fetch_add(1, Ordering::Relaxed);
+                act_w.store(next, Ordering::Relaxed);
+            })),
+            ..crate::PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+
+        // Locate the Fullscreen button (second square button to the right of the left edge tab).
+        let toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let mut squares = Vec::new();
+        for c in &shapes {
+            if let egui::Shape::Rect(rs) = &c.shape
+                && toolbar_rect.contains(rs.rect.center())
+                && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
+                && (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
+                && rs.rect.center().x > 55.0
+                && rs.rect.center().x < 240.0
+            {
+                squares.push(rs.rect);
+            }
+        }
+        squares.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert!(squares.len() >= 2);
+        let fs_pos = squares[1].center();
+
+        // 1. Clicking enters fullscreen via PlatformHooks without emitting ViewportCommand::Fullscreen.
+        let mut emitted_vp_fs = false;
+        for pressed in [true, false] {
+            time += 0.04;
+            let full = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    predicted_dt: 0.04,
+                    events: vec![
+                        egui::Event::PointerMoved(fs_pos),
+                        egui::Event::PointerButton {
+                            pos: fs_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            if full
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vo| {
+                    vo.commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Fullscreen(_)))
+                })
+            {
+                emitted_vp_fs = true;
+            }
+            full.drop_without_applying_deltas();
+        }
+        assert!(active.load(Ordering::Relaxed));
+        assert_eq!(set_calls.load(Ordering::Relaxed), 1);
+        assert!(
+            !emitted_vp_fs,
+            "platform-hook fullscreen (Web/Android) must not emit unsupported ViewportCommand::Fullscreen"
+        );
+
+        // 2. Clicking again exits fullscreen via PlatformHooks.
+        click_toolbar_pos(&ctx, &mut app, &mut time, fs_pos);
+        assert!(!active.load(Ordering::Relaxed));
+        assert_eq!(set_calls.load(Ordering::Relaxed), 2);
+
+        // 3. When platform reports fullscreen unsupported (e.g. restricted iframe/iOS Safari), button is disabled.
+        supported.store(false, Ordering::Relaxed);
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        click_toolbar_pos(&ctx, &mut app, &mut time, fs_pos);
+        assert!(!active.load(Ordering::Relaxed));
+        assert_eq!(set_calls.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -17350,6 +17729,204 @@ mod tests {
     }
 
     #[test]
+    fn floating_dock_preset_toggle_colors_icon_only_when_preset_selected_not_on_pin() {
+        fn button_texture(
+            shapes: &[egui::epaint::ClippedShape],
+            rect: egui::Rect,
+        ) -> Option<egui::TextureId> {
+            fn visit(shape: &egui::Shape, rect: egui::Rect) -> Option<egui::TextureId> {
+                match shape {
+                    egui::Shape::Mesh(m) => {
+                        let mut b = egui::Rect::NOTHING;
+                        for v in &m.vertices {
+                            b.extend_with(v.pos);
+                        }
+                        (b.is_positive() && rect.contains(b.center())).then_some(m.texture_id)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, rect)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, rect))
+        }
+
+        fn button_frame(
+            shapes: &[egui::epaint::ClippedShape],
+            center: egui::Pos2,
+        ) -> Option<(Color32, Stroke)> {
+            fn visit(
+                shape: &egui::Shape,
+                center: egui::Pos2,
+                found: &mut bool,
+                fill: &mut Color32,
+                stroke: &mut Stroke,
+            ) {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if (rs.rect.width() - COLOR_DOCK_PALETTE_BTN_SIZE).abs() < 0.8
+                            && (rs.rect.height() - COLOR_DOCK_PALETTE_BTN_SIZE).abs() < 0.8
+                            && (rs.rect.center() - center).length() < 4.0 =>
+                    {
+                        *found = true;
+                        if rs.fill != Color32::TRANSPARENT {
+                            *fill = rs.fill;
+                        }
+                        if rs.stroke.color != Color32::TRANSPARENT && rs.stroke.width > 0.0 {
+                            *stroke = rs.stroke;
+                        }
+                    }
+                    egui::Shape::Vec(items) => {
+                        for s in items {
+                            visit(s, center, found, fill, stroke);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut found = false;
+            let mut fill = Color32::TRANSPARENT;
+            let mut stroke = Stroke::NONE;
+            for c in shapes {
+                visit(&c.shape, center, &mut found, &mut fill, &mut stroke);
+            }
+            found.then_some((fill, stroke))
+        }
+
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "Pencil" }))
+            .unwrap();
+        let t = Tokens::for_prefs(&app.session.prefs);
+
+        let mut green_ps = papercraft_doc::PenSettings::pencil();
+        green_ps.color = Color::from_rgba8(0x16, 0xA3, 0x4A, 0xFF);
+        green_ps.size = 1.6;
+        let green_id = app
+            .session
+            .execute(
+                "preset.save",
+                &json!({ "name": "Pencil · 1.6 pt", "settings": green_ps, "include_color": true }),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let mut red_ps = papercraft_doc::PenSettings::pencil();
+        red_ps.color = Color::from_rgba8(0xDC, 0x26, 0x26, 0xFF);
+        red_ps.size = 2.4;
+        let red_id = app
+            .session
+            .execute(
+                "preset.save",
+                &json!({ "name": "Pencil · 2.4 pt", "settings": red_ps, "include_color": true }),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        // 1. Unpinned & no preset selected -> hollow outline icon, transparent rest frame.
+        let shapes_rest = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let toggle_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        let toggle_rect =
+            egui::Rect::from_center_size(toggle_pos, Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE));
+        let outline_tex =
+            button_texture(&shapes_rest, toggle_rect).expect("outline Pencil icon texture");
+        let (rest_fill, rest_stroke) =
+            button_frame(&shapes_rest, toggle_pos).expect("preset toggle button rect");
+        assert_eq!(rest_fill, Color32::TRANSPARENT);
+        assert_eq!(rest_stroke.color, Color32::TRANSPARENT);
+
+        // 2. Click to pin with NO preset selected -> pinned border/fill appears, icon stays hollow outline.
+        click_toolbar_pos(&ctx, &mut app, &mut time, toggle_pos);
+        assert!(app.session.prefs.dock_presets_pinned);
+        assert_eq!(app.session.active_custom_preset(PenKind::Pencil), None);
+        let shapes_pinned_empty = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let pinned_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        let pinned_rect =
+            egui::Rect::from_center_size(pinned_pos, Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE));
+        let (pin_fill, pin_stroke) =
+            button_frame(&shapes_pinned_empty, pinned_pos).expect("pinned preset toggle rect");
+        assert_eq!(pin_fill, t.accent_soft);
+        assert_eq!(pin_stroke.color, t.accent);
+        assert_eq!(
+            button_texture(&shapes_pinned_empty, pinned_rect),
+            Some(outline_tex),
+            "pinning presets without selecting a preset must keep the hollow outline icon"
+        );
+
+        // 3. Select green preset while pinned -> icon becomes full-color with preset color.
+        app.session
+            .execute("preset.applyCustom", &json!({ "id": green_id }))
+            .unwrap();
+        let shapes_pinned_green = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let green_tex = button_texture(&shapes_pinned_green, pinned_rect)
+            .expect("colored green Pencil icon texture");
+        assert_ne!(
+            green_tex, outline_tex,
+            "selecting a preset must switch the toggle icon from outline to colored"
+        );
+
+        // 4. Unpin while preset remains selected -> pinned frame clears, colored icon remains.
+        click_toolbar_pos(&ctx, &mut app, &mut time, pinned_pos);
+        assert!(!app.session.prefs.dock_presets_pinned);
+        let canvas_pos = egui::pos2(700.0, 420.0);
+        let mut shapes_unpinned_green = Vec::new();
+        for _ in 0..8 {
+            time += 0.06;
+            shapes_unpinned_green = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            )
+            .0;
+        }
+        let unpinned_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        let unpinned_rect =
+            egui::Rect::from_center_size(unpinned_pos, Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE));
+        let (unpin_fill, unpin_stroke) =
+            button_frame(&shapes_unpinned_green, unpinned_pos).expect("unpinned toggle rect");
+        assert_eq!(unpin_fill, Color32::TRANSPARENT);
+        assert_eq!(unpin_stroke.color, Color32::TRANSPARENT);
+        assert_eq!(
+            button_texture(&shapes_unpinned_green, unpinned_rect),
+            Some(green_tex),
+            "unpinning while a preset is selected must keep the colored preset icon"
+        );
+
+        // 5. Selecting another preset updates the colored icon; deleting it reverts to outline.
+        app.session
+            .execute("preset.applyCustom", &json!({ "id": red_id }))
+            .unwrap();
+        let shapes_unpinned_red = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let red_tex = button_texture(&shapes_unpinned_red, unpinned_rect)
+            .expect("colored red Pencil icon texture");
+        assert_ne!(red_tex, outline_tex);
+        assert_ne!(red_tex, green_tex);
+
+        app.session
+            .execute("preset.delete", &json!({ "id": red_id }))
+            .unwrap();
+        assert_eq!(app.session.active_custom_preset(PenKind::Pencil), None);
+        let shapes_after_delete = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert_eq!(
+            button_texture(&shapes_after_delete, unpinned_rect),
+            Some(outline_tex),
+            "deleting the active preset must revert the toggle icon back to hollow outline"
+        );
+    }
+
+    #[test]
     fn floating_dock_presets_expand_on_hover_and_collapse_on_exit_for_mouse_and_stylus() {
         let mut app = PaperCraftApp::default();
         crate::open_notebook_in_editor(&mut app, 0);
@@ -17866,8 +18443,8 @@ mod tests {
             );
         }
 
-        // 2. Medium split widths (715..780) keep tools centered on row 1 and center utilities on row 2.
-        for width in [760.0_f32, 720.0] {
+        // 2. Medium split widths (746..838) keep tools centered on row 1 and center utilities on row 2.
+        for width in [800.0_f32, 760.0] {
             let (header, s, left_w, center_w, _) = render_at(width, &mut app);
             assert!(
                 header.height() > 56.0 && header.height() <= 98.0,
@@ -18004,8 +18581,8 @@ mod tests {
             }
         }
 
-        // 3. Narrow widths (< 662) center every wrapped row and never leave orphan boundary dividers.
-        for width in [640.0_f32, 520.0, 480.0, 400.0, 340.0] {
+        // 3. Narrow widths (< 746) center every wrapped row and never leave orphan boundary dividers.
+        for width in [720.0_f32, 640.0, 520.0, 480.0, 400.0, 340.0] {
             let (header, s, _, _, _) = render_at(width, &mut app);
             assert_narrow_rows_centered(width, header, &s, icon_pad);
         }

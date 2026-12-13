@@ -35,6 +35,7 @@ pub enum Icon {
     Stabilizer,
     Pressure,
     Paper,
+    PdfFile,
     Reset,
     Info,
     Notebook,
@@ -126,6 +127,8 @@ pub enum Icon {
     PanelLeft,
     PanelRight,
     Minus,
+    Fullscreen,
+    ExitFullscreen,
 }
 
 impl Icon {
@@ -193,6 +196,7 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::Stabilizer => include_str!("../assets/icons/lucide/spline.svg"),
         Icon::Pressure => include_str!("../assets/icons/lucide/activity.svg"),
         Icon::Paper => include_str!("../assets/icons/lucide/file.svg"),
+        Icon::PdfFile => include_str!("../assets/icons/lucide/file-pdf.svg"),
         Icon::Reset => include_str!("../assets/icons/lucide/rotate-ccw.svg"),
         Icon::Info => include_str!("../assets/icons/lucide/info.svg"),
         Icon::Notebook => include_str!("../assets/icons/lucide/book-open.svg"),
@@ -284,6 +288,8 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::PanelLeft => include_str!("../assets/icons/lucide/panel-left.svg"),
         Icon::PanelRight => include_str!("../assets/icons/lucide/panel-right.svg"),
         Icon::Minus => include_str!("../assets/icons/lucide/minus.svg"),
+        Icon::Fullscreen => include_str!("../assets/icons/lucide/maximize-2.svg"),
+        Icon::ExitFullscreen => include_str!("../assets/icons/lucide/minimize-2.svg"),
     }
 }
 
@@ -1182,6 +1188,7 @@ pub fn icon_button_rejectable(
         label,
         ButtonInteractState {
             selected,
+            icon_active: selected,
             enabled,
             opts,
             dynamic_color: None,
@@ -1232,6 +1239,15 @@ pub fn sized_borderless_icon_button(
     sized_borderless_icon_button_with_color(ui, icon, spec, selected, enabled, None, t)
 }
 
+/// State for [`sized_borderless_icon_button_with_state`].
+#[derive(Clone, Copy, Debug)]
+pub struct BorderlessButtonState {
+    pub selected: bool,
+    pub icon_active: bool,
+    pub enabled: bool,
+    pub dynamic_color: Option<Color32>,
+}
+
 /// [`sized_borderless_icon_button`] with an optional dynamic primary color for active tool icons.
 pub fn sized_borderless_icon_button_with_color(
     ui: &mut egui::Ui,
@@ -1242,15 +1258,39 @@ pub fn sized_borderless_icon_button_with_color(
     dynamic_color: Option<Color32>,
     t: &Tokens,
 ) -> Response {
+    sized_borderless_icon_button_with_state(
+        ui,
+        icon,
+        spec,
+        BorderlessButtonState {
+            selected,
+            icon_active: selected,
+            enabled,
+            dynamic_color,
+        },
+        t,
+    )
+}
+
+/// [`sized_borderless_icon_button`] allowing the button's selection chrome (`selected`) and
+/// multi-color tool icon activation (`icon_active`) to vary independently.
+pub fn sized_borderless_icon_button_with_state(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    spec: SquareButtonSpec,
+    state: BorderlessButtonState,
+    t: &Tokens,
+) -> Response {
     draw_styled_icon_button_with_opts(
         ui,
         icon,
         None,
         ButtonInteractState {
-            selected,
-            enabled,
+            selected: state.selected,
+            icon_active: state.icon_active,
+            enabled: state.enabled,
             opts: RejectClickOptions::default(),
-            dynamic_color,
+            dynamic_color: state.dynamic_color,
             thin_lucide: false,
         },
         &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, true),
@@ -1314,6 +1354,7 @@ pub fn compact_icon_button_rejectable(
         label,
         ButtonInteractState {
             selected,
+            icon_active: selected,
             enabled,
             opts,
             dynamic_color: None,
@@ -1385,6 +1426,7 @@ pub(crate) fn toolbar_thin_icon_button(
         label,
         ButtonInteractState {
             selected,
+            icon_active: selected,
             enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: None,
@@ -1420,6 +1462,7 @@ pub fn max_width_icon_button(
 #[derive(Clone, Copy)]
 struct ButtonInteractState {
     selected: bool,
+    icon_active: bool,
     enabled: bool,
     opts: RejectClickOptions,
     dynamic_color: Option<Color32>,
@@ -1441,6 +1484,7 @@ fn draw_styled_icon_button(
         label,
         ButtonInteractState {
             selected,
+            icon_active: selected,
             enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: None,
@@ -1616,7 +1660,7 @@ fn draw_styled_icon_button_with_opts(
             icon_rect,
             icon,
             icon_foreground,
-            selected,
+            state.icon_active,
             state.dynamic_color,
             state.thin_lucide,
         );
@@ -2964,6 +3008,7 @@ mod tests {
             (Icon::Stabilizer, "Stabilizer"),
             (Icon::Pressure, "Pressure"),
             (Icon::Paper, "Paper"),
+            (Icon::PdfFile, "PdfFile"),
             (Icon::Reset, "Reset"),
             (Icon::Info, "Info"),
             (Icon::Notebook, "Notebook"),
@@ -3053,6 +3098,8 @@ mod tests {
             (Icon::PanelLeft, "PanelLeft"),
             (Icon::PanelRight, "PanelRight"),
             (Icon::Minus, "Minus"),
+            (Icon::Fullscreen, "Fullscreen"),
+            (Icon::ExitFullscreen, "ExitFullscreen"),
         ]
     }
 
@@ -4103,6 +4150,8 @@ mod tests {
             Icon::PageLockOpen,
             Icon::ClearPage,
             Icon::Export,
+            Icon::Fullscreen,
+            Icon::ExitFullscreen,
         ] {
             assert!(
                 icon_texture(&ctx, util_icon, IconAssetVariant::LucideThin, [25, 25], 1.0)

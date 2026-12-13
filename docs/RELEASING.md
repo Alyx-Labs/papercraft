@@ -69,6 +69,15 @@ Always use clean SemVer tags **without** `-alpha` or `-beta` suffixes (for examp
 3. **Google Play Store & Samsung Galaxy Store (optional commercial stores):**
    - Disabled by default until you register the app (`ink.papercraft.app`), upload a 32-bit RGBA `512x512` `icon.png` / `1024x500` `featureGraphic.png` / screenshots, perform the initial manual console setup, and configure the secrets/variables documented in [`distribution/android/README.md`](../distribution/android/README.md).
 
+### Coordinated Android Release Toolchain & F-Droid Reproducible Builds
+
+- **Day-to-day development stays unpinned:** Local development, Desktop/Web release jobs, and regular CI workflows (including [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and [`.github/workflows/android.yml`](../.github/workflows/android.yml)) continue tracking `stable` (or any recent local Rust toolchain satisfying `Cargo.toml` MSRV).
+- **Only the Android release job is pinned:** In [`.github/workflows/release.yml`](../.github/workflows/release.yml), the `android` job resolves the compiler via `ANDROID_RUST_TOOLCHAIN` with an explicit fallback to **`1.100.1`** (instead of `stable`) so the compiled `.so` and APK match the F-Droid build environment bit-for-bit (`fdroid/fdroiddata` MR `!61446`, [`distribution/android/fdroid/ink.papercraft.app.yml`](../distribution/android/fdroid/ink.papercraft.app.yml)).
+- **Coordinated Rust version bump workflow (when raising the minimum/release Rust version later):**
+  1. Ensure `Cargo.toml` (`[workspace.package] rust-version`) and all crates/dependencies build cleanly on the new target Rust version (for example `1.X.Y`).
+  2. Update the **`ANDROID_RUST_TOOLCHAIN`** repository variable in **GitHub Repository -> Settings -> Secrets and variables -> Actions -> Variables** (and update the default fallback in [`.github/workflows/release.yml`](../.github/workflows/release.yml) to `1.X.Y`) **before** tagging the next `vX.Y.Z` release.
+  3. Update `rustup toolchain install` and `rustup default` in [`distribution/android/fdroid/ink.papercraft.app.yml`](../distribution/android/fdroid/ink.papercraft.app.yml) and open a matching Merge Request in `https://gitlab.com/fdroid/fdroiddata` updating `metadata/ink.papercraft.app.yml` (`rustup toolchain install 1.X.Y --profile minimal` / `rustup default 1.X.Y`) so F-Droid's reproducible build verification stays aligned with GitHub Releases.
+
 ---
 
 ## 4. Verified Commits, Tags & Releases (GitHub Green "Verified" Badge)

@@ -32,6 +32,7 @@ struct AndroidPlatformState {
     ime: AndroidImeState,
     insets: AndroidInsets,
     smallest_screen_width_dp: u32,
+    fullscreen: bool,
     pending_back_presses: u32,
     pending_lifecycle_flush: bool,
     connected_devices: Vec<ConnectedPenDevice>,
@@ -669,6 +670,29 @@ pub fn is_compact_phone() -> bool {
     is_compact_phone_width_dp(smallest_screen_width_dp())
 }
 
+/// Returns `true` when Android immersive fullscreen mode is currently active.
+#[must_use]
+pub fn is_fullscreen() -> bool {
+    state_lock().lock().map(|g| g.fullscreen).unwrap_or(false)
+}
+
+/// Toggles Android immersive fullscreen mode (hiding or showing system bars).
+pub fn set_fullscreen(enabled: bool) {
+    if let Ok(mut guard) = state_lock().lock() {
+        guard.fullscreen = enabled;
+    }
+    let _ = with_activity(|env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("setFullscreen"),
+            jni_sig!("(Z)V"),
+            &[JValue::Bool(enabled)],
+        )?;
+        Ok(())
+    });
+    request_repaint();
+}
+
 pub fn take_back_pressed() -> bool {
     state_lock()
         .lock()
@@ -793,7 +817,13 @@ pub fn read_clipboard_text() -> Option<String> {
         match val {
             JValueOwned::Object(obj) if !obj.is_null() => {
                 let s = env.cast_local::<JString>(obj)?;
-                Ok(Some(s.try_to_string(env)?))
+                let text = s.try_to_string(env)?;
+                let normalized = if text.contains('\r') {
+                    text.replace("\r\n", "\n").replace('\r', "\n")
+                } else {
+                    text
+                };
+                Ok((!normalized.is_empty()).then_some(normalized))
             }
             _ => Ok(None),
         }

@@ -7403,7 +7403,7 @@ mod tests {
             .unwrap()
             .prefs_push
             .expect("infinite preset push when sync_theme is enabled");
-        assert_eq!(dev_c_preset_push.prefs.infinite_theme_presets.len(), 6);
+        assert_eq!(dev_c_preset_push.prefs.infinite_theme_presets.len(), 1);
         assert_eq!(
             dev_c_preset_push
                 .prefs

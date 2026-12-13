@@ -1586,17 +1586,24 @@ fn read_clipboard_hdrop_images() -> Vec<PathBuf> {
     out
 }
 
-fn open_clipboard() -> Option<ClipboardGuard> {
+fn try_open_clipboard_once() -> bool {
     // SAFETY: `GetActiveWindow` takes no pointers; `OpenClipboard` accepts an HWND or null.
-    let opened = unsafe {
+    unsafe {
         let hwnd = GetActiveWindow();
         if OpenClipboard(hwnd) != 0 {
             true
         } else {
             OpenClipboard(std::ptr::null_mut()) != 0
         }
-    };
-    opened.then_some(ClipboardGuard)
+    }
+}
+
+fn open_clipboard() -> Option<ClipboardGuard> {
+    if try_open_clipboard_once() {
+        return Some(ClipboardGuard);
+    }
+    std::thread::yield_now();
+    try_open_clipboard_once().then_some(ClipboardGuard)
 }
 
 /// Reads plain UTF-16 text (`CF_UNICODETEXT`) from the Windows clipboard, if present.
@@ -1765,7 +1772,6 @@ fn read_pen_history(pointer_id: u32) -> Vec<RawPenPacket> {
 fn clear_active_pen() {
     BARREL_DOWN.store(false, Ordering::Relaxed);
     SECONDARY_BARREL_DOWN.store(false, Ordering::Relaxed);
-    PASTE_REQUESTED.store(false, Ordering::Relaxed);
     PEN_ID.store(NO_PEN, Ordering::Relaxed);
     PEN_IN_CONTACT.store(false, Ordering::Relaxed);
     if decode_pointer_kind(POINTER_KIND.load(Ordering::Relaxed)) == WinPointerKind::Pen {

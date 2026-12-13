@@ -6762,6 +6762,9 @@ fn cmd_preset_apply_custom(
     if req_id.is_empty() {
         return Err(invalid(id, "preset `id` must not be empty"));
     }
+    if papercraft_doc::is_starter_infinite_preset_id(&req_id) {
+        return Err(invalid(id, "built-in starter presets cannot be deleted"));
+    }
     let preset = session
         .prefs
         .custom_presets
@@ -6793,6 +6796,9 @@ fn cmd_preset_delete(
     let req_id = sanitize_preset_id(&p.id);
     if req_id.is_empty() {
         return Err(invalid(id, "preset `id` must not be empty"));
+    }
+    if papercraft_doc::is_starter_infinite_preset_id(&req_id) {
+        return Err(invalid(id, "built-in starter presets cannot be deleted"));
     }
     let Some(pos) = session
         .prefs
@@ -7054,6 +7060,12 @@ fn cmd_theme_save_infinite_preset(
         p.id.as_deref()
             .map(sanitize_preset_id)
             .filter(|s| !s.is_empty());
+    if requested_id
+        .as_deref()
+        .is_some_and(papercraft_doc::is_starter_infinite_preset_id)
+    {
+        return Err(invalid(id, "built-in starter presets cannot be modified"));
+    }
     let existing_pos = requested_id.as_deref().and_then(|req| {
         session
             .prefs
@@ -7124,12 +7136,14 @@ fn cmd_theme_save_infinite_preset(
         if session.prefs.infinite_theme_presets.len() >= MAX_INFINITE_THEME_PRESETS {
             return Err(invalid(id, "infinite theme color preset limit reached"));
         }
-        let existing_ids: Vec<&str> = session
+        let starter_list = papercraft_doc::starter_infinite_theme_presets();
+        let mut existing_ids: Vec<&str> = session
             .prefs
             .infinite_theme_presets
             .iter()
             .map(|preset| preset.id.as_str())
             .collect();
+        existing_ids.extend(starter_list.iter().map(|preset| preset.id.as_str()));
         let new_id = allocate_unique_id(&existing_ids, requested_id.as_deref(), "inf_preset");
         let name = non_empty_name.unwrap_or_else(|| {
             format!(
@@ -7179,13 +7193,14 @@ fn cmd_theme_apply_infinite_preset(
     if req_id.is_empty() {
         return Err(invalid(id, "preset `id` must not be empty"));
     }
-    let Some(preset) = session
-        .prefs
-        .infinite_theme_presets
-        .iter()
-        .find(|preset| preset.id == req_id)
-        .cloned()
-    else {
+    let Some(preset) = papercraft_doc::find_starter_infinite_preset(&req_id).or_else(|| {
+        session
+            .prefs
+            .infinite_theme_presets
+            .iter()
+            .find(|preset| preset.id == req_id)
+            .cloned()
+    }) else {
         return Err(invalid(
             id,
             format!("unknown infinite theme preset `{req_id}`"),
@@ -7211,6 +7226,9 @@ fn cmd_theme_delete_infinite_preset(
     let req_id = sanitize_preset_id(&p.id);
     if req_id.is_empty() {
         return Err(invalid(id, "preset `id` must not be empty"));
+    }
+    if papercraft_doc::is_starter_infinite_preset_id(&req_id) {
+        return Err(invalid(id, "built-in starter presets cannot be deleted"));
     }
     let Some(pos) = session
         .prefs

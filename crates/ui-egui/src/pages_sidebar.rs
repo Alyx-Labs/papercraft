@@ -11,15 +11,15 @@ use serde_json::json;
 
 use crate::PaperCraftApp;
 use crate::customization_modals::paint_paper_preview_colors;
-use crate::icons::{Icon, compact_icon_button, icon_button, paint_icon};
-use crate::inspector::card_frame;
+use crate::icons::{
+    Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, segmented_switch,
+};
 use crate::modal::{self, ActiveModal};
 use crate::theme::{Tokens, to_color32};
 
 pub(crate) const DEFAULT_SIDEBAR_WIDTH: f32 = crate::STANDARD_SIDEBAR_WIDTH;
-const COLLAPSED_FOOTER_HEIGHT_ESTIMATE: f32 = 80.0;
-const EXPANDED_DRAWER_HEIGHT_ESTIMATE: f32 = 121.0;
-const BATCH_FOOTER_HEIGHT_ESTIMATE: f32 = 163.0;
+const ACTIVE_FOOTER_HEIGHT_ESTIMATE: f32 = 145.0;
+const BATCH_FOOTER_HEIGHT_ESTIMATE: f32 = 141.0;
 
 /// Renders the left-hand Pages sidebar.
 pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
@@ -31,6 +31,10 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 pub(crate) struct SidebarMetrics {
     pub(crate) panel_rect: egui::Rect,
     pages_header_rect: egui::Rect,
+    settings_btn_rect: egui::Rect,
+    all_tab_rect: egui::Rect,
+    saved_tab_rect: egui::Rect,
+    select_btn_rect: egui::Rect,
     scroll_rect: egui::Rect,
     first_tile_rect: egui::Rect,
     active_tile_rect: egui::Rect,
@@ -38,7 +42,18 @@ pub(crate) struct SidebarMetrics {
     footer_rect: egui::Rect,
     prev_btn_rect: egui::Rect,
     next_btn_rect: egui::Rect,
-    footer_toggle_rect: egui::Rect,
+    paper_summary_rect: egui::Rect,
+    insert_pdf_btn_rect: egui::Rect,
+    duplicate_btn_rect: egui::Rect,
+    rotate_btn_rect: egui::Rect,
+    transfer_btn_rect: egui::Rect,
+    remove_btn_rect: egui::Rect,
+    add_page_btn_rect: egui::Rect,
+    add_page_menu_btn_rect: egui::Rect,
+    batch_dup_btn_rect: egui::Rect,
+    batch_rotate_btn_rect: egui::Rect,
+    batch_transfer_btn_rect: egui::Rect,
+    batch_export_btn_rect: egui::Rect,
 }
 
 impl Default for SidebarMetrics {
@@ -46,6 +61,10 @@ impl Default for SidebarMetrics {
         Self {
             panel_rect: egui::Rect::NOTHING,
             pages_header_rect: egui::Rect::NOTHING,
+            settings_btn_rect: egui::Rect::NOTHING,
+            all_tab_rect: egui::Rect::NOTHING,
+            saved_tab_rect: egui::Rect::NOTHING,
+            select_btn_rect: egui::Rect::NOTHING,
             scroll_rect: egui::Rect::NOTHING,
             first_tile_rect: egui::Rect::NOTHING,
             active_tile_rect: egui::Rect::NOTHING,
@@ -53,9 +72,29 @@ impl Default for SidebarMetrics {
             footer_rect: egui::Rect::NOTHING,
             prev_btn_rect: egui::Rect::NOTHING,
             next_btn_rect: egui::Rect::NOTHING,
-            footer_toggle_rect: egui::Rect::NOTHING,
+            paper_summary_rect: egui::Rect::NOTHING,
+            insert_pdf_btn_rect: egui::Rect::NOTHING,
+            duplicate_btn_rect: egui::Rect::NOTHING,
+            rotate_btn_rect: egui::Rect::NOTHING,
+            transfer_btn_rect: egui::Rect::NOTHING,
+            remove_btn_rect: egui::Rect::NOTHING,
+            add_page_btn_rect: egui::Rect::NOTHING,
+            add_page_menu_btn_rect: egui::Rect::NOTHING,
+            batch_dup_btn_rect: egui::Rect::NOTHING,
+            batch_rotate_btn_rect: egui::Rect::NOTHING,
+            batch_transfer_btn_rect: egui::Rect::NOTHING,
+            batch_export_btn_rect: egui::Rect::NOTHING,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HeaderLayout {
+    header_rect: egui::Rect,
+    settings_btn_rect: egui::Rect,
+    all_tab_rect: egui::Rect,
+    saved_tab_rect: egui::Rect,
+    select_btn_rect: egui::Rect,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,9 +102,40 @@ struct FooterLayout {
     footer_rect: egui::Rect,
     prev_rect: egui::Rect,
     next_rect: egui::Rect,
-    toggle_rect: egui::Rect,
-    measured_drawer_h: Option<f32>,
-    cur_drawer_h: f32,
+    paper_summary_rect: egui::Rect,
+    insert_pdf_rect: egui::Rect,
+    duplicate_rect: egui::Rect,
+    rotate_rect: egui::Rect,
+    transfer_rect: egui::Rect,
+    remove_rect: egui::Rect,
+    add_page_rect: egui::Rect,
+    add_page_menu_rect: egui::Rect,
+    batch_dup_rect: egui::Rect,
+    batch_rotate_rect: egui::Rect,
+    batch_transfer_rect: egui::Rect,
+    batch_export_rect: egui::Rect,
+}
+
+impl Default for FooterLayout {
+    fn default() -> Self {
+        Self {
+            footer_rect: egui::Rect::NOTHING,
+            prev_rect: egui::Rect::NOTHING,
+            next_rect: egui::Rect::NOTHING,
+            paper_summary_rect: egui::Rect::NOTHING,
+            insert_pdf_rect: egui::Rect::NOTHING,
+            duplicate_rect: egui::Rect::NOTHING,
+            rotate_rect: egui::Rect::NOTHING,
+            transfer_rect: egui::Rect::NOTHING,
+            remove_rect: egui::Rect::NOTHING,
+            add_page_rect: egui::Rect::NOTHING,
+            add_page_menu_rect: egui::Rect::NOTHING,
+            batch_dup_rect: egui::Rect::NOTHING,
+            batch_rotate_rect: egui::Rect::NOTHING,
+            batch_transfer_rect: egui::Rect::NOTHING,
+            batch_export_rect: egui::Rect::NOTHING,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -139,7 +209,12 @@ pub(crate) fn show_contents(
     metrics: &mut SidebarMetrics,
 ) -> Option<usize> {
     crate::touch_drag::handle_frame_start(ui.ctx());
-    metrics.pages_header_rect = draw_pages_header(app, ui, t);
+    let header = draw_pages_header(app, ui, t);
+    metrics.pages_header_rect = header.header_rect;
+    metrics.settings_btn_rect = header.settings_btn_rect;
+    metrics.all_tab_rect = header.all_tab_rect;
+    metrics.saved_tab_rect = header.saved_tab_rect;
+    metrics.select_btn_rect = header.select_btn_rect;
     ui.add_space(6.0);
 
     let page_count = app.session.doc.page_count();
@@ -155,20 +230,12 @@ pub(crate) fn show_contents(
     // without colliding with the page thumbnail grid.
     let footer_gap = 8.0_f32;
     let item_gap = ui.spacing().item_spacing.y;
-    let expand_id = ui.make_persistent_id("papercraft_pages_footer_expand");
-    let expand_t =
-        crate::motion::panel_reveal_factor(ui.ctx(), expand_id, app.view.pages_footer_expanded);
-    let collapsed_h_id = ui.make_persistent_id("papercraft_pages_footer_collapsed_h");
-    let drawer_h_id = ui.make_persistent_id("papercraft_pages_footer_drawer_h");
+    let active_h_id = ui.make_persistent_id("papercraft_pages_active_footer_h");
     let batch_h_id = ui.make_persistent_id("papercraft_pages_batch_footer_h");
-    let cached_collapsed_h = ui
+    let cached_active_h = ui
         .ctx()
-        .data(|d| d.get_temp::<f32>(collapsed_h_id))
-        .unwrap_or(COLLAPSED_FOOTER_HEIGHT_ESTIMATE);
-    let cached_drawer_h = ui
-        .ctx()
-        .data(|d| d.get_temp::<f32>(drawer_h_id))
-        .unwrap_or(EXPANDED_DRAWER_HEIGHT_ESTIMATE);
+        .data(|d| d.get_temp::<f32>(active_h_id))
+        .unwrap_or(ACTIVE_FOOTER_HEIGHT_ESTIMATE);
     let cached_batch_h = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(batch_h_id))
@@ -176,7 +243,7 @@ pub(crate) fn show_contents(
     let expected_footer_h = if app.view.pages_select_mode {
         cached_batch_h
     } else {
-        cached_collapsed_h + cached_drawer_h * expand_t
+        cached_active_h
     };
     let avail_h = ui.available_height();
     let scroll_h = (avail_h - expected_footer_h - footer_gap - item_gap).max(48.0);
@@ -244,13 +311,9 @@ pub(crate) fn show_contents(
                     draw_active_page_footer(
                         app,
                         ui,
-                        ActivePageFooterCtx {
-                            active_idx,
-                            page_count,
-                            active_page: active_page.as_ref(),
-                            expand_t,
-                            natural_drawer_h: cached_drawer_h,
-                        },
+                        active_idx,
+                        page_count,
+                        active_page.as_ref(),
                         t,
                     )
                 };
@@ -297,18 +360,7 @@ pub(crate) fn show_contents(
         let footer_layout = if app.view.pages_select_mode {
             draw_batch_selection_footer(app, ui, page_count, &visible_indices, t)
         } else {
-            draw_active_page_footer(
-                app,
-                ui,
-                ActivePageFooterCtx {
-                    active_idx,
-                    page_count,
-                    active_page: active_page.as_ref(),
-                    expand_t,
-                    natural_drawer_h: cached_drawer_h,
-                },
-                t,
-            )
+            draw_active_page_footer(app, ui, active_idx, page_count, active_page.as_ref(), t)
         };
         let drag_drop = scroll_out.inner.drag_drop_target;
         (
@@ -325,31 +377,30 @@ pub(crate) fn show_contents(
     metrics.footer_rect = footer_layout.footer_rect;
     metrics.prev_btn_rect = footer_layout.prev_rect;
     metrics.next_btn_rect = footer_layout.next_rect;
-    metrics.footer_toggle_rect = footer_layout.toggle_rect;
+    metrics.paper_summary_rect = footer_layout.paper_summary_rect;
+    metrics.insert_pdf_btn_rect = footer_layout.insert_pdf_rect;
+    metrics.duplicate_btn_rect = footer_layout.duplicate_rect;
+    metrics.rotate_btn_rect = footer_layout.rotate_rect;
+    metrics.transfer_btn_rect = footer_layout.transfer_rect;
+    metrics.remove_btn_rect = footer_layout.remove_rect;
+    metrics.add_page_btn_rect = footer_layout.add_page_rect;
+    metrics.add_page_menu_btn_rect = footer_layout.add_page_menu_rect;
+    metrics.batch_dup_btn_rect = footer_layout.batch_dup_rect;
+    metrics.batch_rotate_btn_rect = footer_layout.batch_rotate_rect;
+    metrics.batch_transfer_btn_rect = footer_layout.batch_transfer_rect;
+    metrics.batch_export_btn_rect = footer_layout.batch_export_rect;
+
     let measured_footer_h = metrics.footer_rect.height();
-    let mut footer_settled = (measured_footer_h - expected_footer_h).abs() <= 0.5;
-    if app.view.pages_select_mode {
-        if !footer_settled {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(batch_h_id, measured_footer_h));
-            ui.ctx().request_repaint();
-        }
-    } else {
-        let measured_collapsed_h = (measured_footer_h - footer_layout.cur_drawer_h).max(40.0);
-        if (measured_collapsed_h - cached_collapsed_h).abs() > 0.5 {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(collapsed_h_id, measured_collapsed_h));
-            footer_settled = false;
-            ui.ctx().request_repaint();
-        }
-        if let Some(measured_drawer_h) = footer_layout.measured_drawer_h
-            && (measured_drawer_h - cached_drawer_h).abs() > 0.5
-        {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(drawer_h_id, measured_drawer_h));
-            footer_settled = false;
-            ui.ctx().request_repaint();
-        }
+    let footer_settled = (measured_footer_h - expected_footer_h).abs() <= 0.5;
+    if !footer_settled {
+        let key_id = if app.view.pages_select_mode {
+            batch_h_id
+        } else {
+            active_h_id
+        };
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(key_id, measured_footer_h));
+        ui.ctx().request_repaint();
     }
     let outer_settled = footer_settled;
     ui.ctx()
@@ -387,134 +438,261 @@ pub(crate) fn finish_drag_ghost(
     }
 }
 
-fn draw_pages_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> egui::Rect {
-    let bookmark_count = app.session.doc.bookmarked_page_count();
-    let header_w = ui.available_width();
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
+fn draw_page_count_badge(ui: &mut egui::Ui, page_count: usize, t: &Tokens) {
+    let label = page_count.to_string();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, egui::FontId::proportional(11.0), t.text_muted);
+    let width = (galley.size().x + 12.0).max(22.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, egui::CornerRadius::same(10), t.toolbar_bg);
+        p.rect_stroke(
+            rect,
+            egui::CornerRadius::same(10),
+            egui::Stroke::new(1.0, t.border.gamma_multiply(0.75)),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(
+            egui::pos2(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            t.text_muted,
+        );
+    }
+}
 
-        ui.horizontal(|ui| {
-            ui.set_height(28.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (icon_rect, _) =
-                ui.allocate_exact_size(egui::vec2(17.0, 17.0), egui::Sense::hover());
-            paint_icon(ui.painter(), icon_rect, Icon::Notebook, t.accent);
-            ui.label(
-                egui::RichText::new("Pages")
-                    .size(14.5)
-                    .strong()
-                    .color(t.text),
-            );
+fn draw_settings_header_button(
+    ui: &mut egui::Ui,
+    active: bool,
+    enabled: bool,
+    t: &Tokens,
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), sense);
+    if ui.is_rect_visible(rect) {
+        let hover_t = crate::motion::hover_factor(
+            ui.ctx(),
+            resp.id.with("hov"),
+            enabled && resp.hovered() && !active,
+        );
+        let (fill, stroke_c, stroke_w, icon_c) = if !enabled {
+            (
+                t.toolbar_bg.gamma_multiply(0.75),
+                t.border.gamma_multiply(0.6),
+                1.0,
+                t.text_muted.gamma_multiply(0.55),
+            )
+        } else if active {
+            (t.accent_soft, t.accent, 1.5, t.accent)
+        } else {
+            (
+                crate::motion::lerp_color(t.field_bg, t.border.gamma_multiply(0.35), hover_t),
+                crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.6), hover_t),
+                1.0,
+                t.accent,
+            )
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, egui::CornerRadius::same(8), fill);
+        p.rect_stroke(
+            rect,
+            egui::CornerRadius::same(8),
+            egui::Stroke::new(stroke_w, stroke_c),
+            egui::StrokeKind::Inside,
+        );
+        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(15.5, 15.5));
+        paint_icon(p, icon_rect, Icon::Settings, icon_c);
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
 
-            let show_close = crate::safe_viewport_rect(app, ui.ctx()).width() < 540.0;
-            let btn_avail_w = header_w - if show_close { 34.0 } else { 0.0 };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if show_close
-                    && compact_icon_button(ui, Icon::Close, None, false, true, t)
-                        .on_hover_text("Close Pages sidebar")
-                        .clicked()
-                {
-                    app.view.pages_sidebar_open = false;
-                }
-                let nb_settings_open = app.view.active_modal == Some(ActiveModal::NotebookSettings);
-                let editable = !app.session.is_read_only();
-                let btn_label = if btn_avail_w >= 235.0 {
-                    Some("Notebook Settings")
-                } else if btn_avail_w >= 170.0 {
-                    Some("Settings")
-                } else {
-                    None
-                };
-                if compact_icon_button(
-                    ui,
-                    Icon::Settings,
-                    btn_label,
-                    nb_settings_open,
-                    editable,
-                    t,
-                )
+fn draw_pages_header_top_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    page_count: usize,
+    t: &Tokens,
+) -> egui::Rect {
+    let mut settings_btn_rect = egui::Rect::NOTHING;
+    ui.horizontal(|ui| {
+        ui.set_height(30.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (icon_rect, _) =
+            ui.allocate_exact_size(egui::vec2(17.0, 17.0), egui::Sense::hover());
+        paint_icon(ui.painter(), icon_rect, Icon::Notebook, t.accent);
+        ui.label(
+            egui::RichText::new("Pages")
+                .size(14.5)
+                .strong()
+                .color(t.text),
+        );
+        draw_page_count_badge(ui, page_count, t);
+
+        let show_close = crate::safe_viewport_rect(app, ui.ctx()).width() < 540.0;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if show_close
+                && compact_icon_button(ui, Icon::Close, None, false, true, t)
+                    .on_hover_text("Close Pages sidebar")
+                    .clicked()
+            {
+                app.view.pages_sidebar_open = false;
+            }
+            let nb_settings_open = app.view.active_modal == Some(ActiveModal::NotebookSettings);
+            let editable = !app.session.is_read_only();
+            let settings_resp = draw_settings_header_button(ui, nb_settings_open, editable, t)
                 .on_hover_text(if editable {
-                    "Customize notebook details, cover, tags, page size, and paper style"
+                    "Notebook Settings — Customize notebook details, cover, tags, page size, and paper style"
                 } else {
                     "Notebook settings are disabled in Read-Only mode"
-                })
-                .clicked()
-                {
-                    modal::open(app, ActiveModal::NotebookSettings);
-                }
-            });
-        });
-
-        ui.add_space(6.0);
-
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.columns(2, |cols| {
-            let bm_label = if bookmark_count > 0 {
-                format!("Saved ({bookmark_count})")
-            } else {
-                "Saved".to_string()
-            };
-            let bm_tone = if app.view.pages_bookmarked_only {
-                ActionTone::Selected
-            } else {
-                ActionTone::Surface
-            };
-            if sidebar_action_button(
-                &mut cols[0],
-                Icon::Bookmark,
-                &bm_label,
-                bm_tone,
-                true,
-                28.0,
-                t,
-            )
-            .on_hover_text("Show only bookmarked pages in this notebook")
-            .clicked()
-            {
-                app.view.pages_bookmarked_only = !app.view.pages_bookmarked_only;
-            }
-
-            let (select_icon, select_label, select_tone, select_tip) = if app.view.pages_select_mode
-            {
-                (
-                    Icon::Check,
-                    "Done",
-                    ActionTone::Selected,
-                    "Finish selecting or reordering pages and return to active page actions",
-                )
-            } else {
-                (
-                    Icon::CheckSquare,
-                    "Select",
-                    ActionTone::Surface,
-                    "Select pages (or Shift+click any page) to drag-reorder, duplicate, rotate, export, transfer, or remove",
-                )
-            };
-            if sidebar_action_button(
-                &mut cols[1],
-                select_icon,
-                select_label,
-                select_tone,
-                true,
-                28.0,
-                t,
-            )
-            .on_hover_text(select_tip)
-            .clicked()
-            {
-                app.view.pages_select_mode = !app.view.pages_select_mode;
-                if !app.view.pages_select_mode {
-                    app.view.selected_page_indices.clear();
-                    app.view.pages_drag_source = None;
-                }
+                });
+            settings_btn_rect = settings_resp.rect;
+            if settings_resp.clicked() {
+                modal::open(app, ActiveModal::NotebookSettings);
             }
         });
+    });
+    settings_btn_rect
+}
 
-        ui.add_space(6.0);
-        draw_card_hairline(ui, t);
-    })
-    .response
-    .rect
+fn draw_pages_header_controls_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    bookmark_count: usize,
+    t: &Tokens,
+) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let avail_w = ui.available_width();
+    let select_w = 32.0_f32;
+    let gap = 6.0_f32;
+    let switch_w = (avail_w - select_w - gap).max(64.0);
+    let mut all_tab_rect = egui::Rect::NOTHING;
+    let mut saved_tab_rect = egui::Rect::NOTHING;
+    let mut select_btn_rect = egui::Rect::NOTHING;
+
+    ui.horizontal(|ui| {
+        ui.set_height(32.0);
+        ui.spacing_mut().item_spacing.x = gap;
+
+        let bm_count_str = bookmark_count.to_string();
+        let bm_label = (bookmark_count > 0).then_some(bm_count_str.as_str());
+        let bm_tip = if bookmark_count > 0 {
+            format!("Bookmarked pages — show only bookmarked pages ({bookmark_count} saved)")
+        } else {
+            "Bookmarked pages — show only bookmarked pages in this notebook".to_string()
+        };
+        let options = [
+            SwitchOption::new(
+                Some(Icon::GridView),
+                None,
+                "All pages — show every page in this notebook",
+                true,
+            ),
+            SwitchOption::new(Some(Icon::Bookmark), bm_label, &bm_tip, true),
+        ];
+        let active_idx = Some(usize::from(app.view.pages_bookmarked_only));
+        let mut clicked_tab = None;
+        let switch_resp = ui
+            .allocate_ui_with_layout(
+                egui::vec2(switch_w, 32.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let (clicked, resp) = segmented_switch(
+                        ui,
+                        "papercraft_pages_filter_switch",
+                        &options,
+                        active_idx,
+                        SwitchLayout::EqualWidth,
+                        t,
+                    );
+                    clicked_tab = clicked;
+                    resp
+                },
+            )
+            .inner;
+        let sw_rect = switch_resp.rect;
+        let mid_x = sw_rect.center().x;
+        all_tab_rect = egui::Rect::from_min_max(sw_rect.min, egui::pos2(mid_x, sw_rect.bottom()));
+        saved_tab_rect =
+            egui::Rect::from_min_max(egui::pos2(mid_x, sw_rect.top()), sw_rect.max);
+        match clicked_tab {
+            Some(0) => app.view.pages_bookmarked_only = false,
+            Some(1) => app.view.pages_bookmarked_only = true,
+            _ => {}
+        }
+
+        let (select_icon, select_tone, select_tip) = if app.view.pages_select_mode {
+            (
+                Icon::CheckSquare,
+                ActionTone::Selected,
+                "Done selecting — return to active page actions",
+            )
+        } else {
+            (
+                Icon::RectangleShape,
+                ActionTone::Surface,
+                "Select pages (or Shift+click any page) to drag-reorder, duplicate, rotate, export, transfer, or remove",
+            )
+        };
+        let select_resp = sidebar_icon_tile_button(
+            ui,
+            select_icon,
+            select_tone,
+            true,
+            egui::vec2(select_w, 32.0),
+            t,
+        )
+        .on_hover_text(select_tip);
+        select_btn_rect = select_resp.rect;
+        if select_resp.clicked() {
+            app.view.pages_select_mode = !app.view.pages_select_mode;
+            if !app.view.pages_select_mode {
+                app.view.selected_page_indices.clear();
+                app.view.pages_drag_source = None;
+            }
+        }
+    });
+
+    (all_tab_rect, saved_tab_rect, select_btn_rect)
+}
+
+fn draw_pages_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> HeaderLayout {
+    let page_count = app.session.doc.page_count();
+    let bookmark_count = app.session.doc.bookmarked_page_count();
+    let mut settings_btn_rect = egui::Rect::NOTHING;
+    let mut all_tab_rect = egui::Rect::NOTHING;
+    let mut saved_tab_rect = egui::Rect::NOTHING;
+    let mut select_btn_rect = egui::Rect::NOTHING;
+
+    let header_rect = ui
+        .vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            settings_btn_rect = draw_pages_header_top_row(app, ui, page_count, t);
+            ui.add_space(6.0);
+            (all_tab_rect, saved_tab_rect, select_btn_rect) =
+                draw_pages_header_controls_row(app, ui, bookmark_count, t);
+            ui.add_space(8.0);
+            draw_card_hairline(ui, t);
+        })
+        .response
+        .rect;
+
+    HeaderLayout {
+        header_rect,
+        settings_btn_rect,
+        all_tab_rect,
+        saved_tab_rect,
+        select_btn_rect,
+    }
 }
 
 fn tile_sheet_height(doc: &papercraft_doc::Document, page_idx: usize, sheet_w: f32) -> f32 {
@@ -1753,6 +1931,202 @@ fn draw_page_tile_footer(
     }
 }
 
+fn draw_batch_header_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    count: usize,
+    visible_indices: &[usize],
+    t: &Tokens,
+) {
+    let has_sel = count > 0;
+    let all_visible_selected = !visible_indices.is_empty()
+        && visible_indices
+            .iter()
+            .all(|idx| app.view.selected_page_indices.contains(idx));
+    let header_avail = ui.available_width();
+    if header_avail < 165.0 {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("{count} selected"))
+                    .size(13.0)
+                    .strong()
+                    .color(t.text),
+            )
+            .truncate(),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if compact_icon_button(
+                ui,
+                Icon::Check,
+                Some("All"),
+                false,
+                !visible_indices.is_empty() && !all_visible_selected,
+                t,
+            )
+            .on_hover_text("Select all visible pages")
+            .clicked()
+            {
+                app.view.selected_page_indices = visible_indices.to_vec();
+            }
+            if compact_icon_button(ui, Icon::Close, Some("Clear"), false, has_sel, t)
+                .on_hover_text("Clear selected pages")
+                .clicked()
+            {
+                app.view.selected_page_indices.clear();
+            }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            let label_w = (ui.available_width() - 108.0).max(28.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_w, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{count} selected"))
+                                .size(13.0)
+                                .strong()
+                                .color(t.text),
+                        )
+                        .truncate(),
+                    );
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if compact_icon_button(ui, Icon::Close, Some("Clear"), false, has_sel, t)
+                    .on_hover_text("Clear selected pages")
+                    .clicked()
+                {
+                    app.view.selected_page_indices.clear();
+                }
+                if compact_icon_button(
+                    ui,
+                    Icon::Check,
+                    Some("All"),
+                    false,
+                    !visible_indices.is_empty() && !all_visible_selected,
+                    t,
+                )
+                .on_hover_text("Select all visible pages")
+                .clicked()
+                {
+                    app.view.selected_page_indices = visible_indices.to_vec();
+                }
+            });
+        });
+    }
+}
+
+fn draw_batch_action_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    selected: &[usize],
+    t: &Tokens,
+) -> [egui::Rect; 4] {
+    let editable = !app.session.is_read_only();
+    let has_sel = !selected.is_empty();
+    let gap = 6.0_f32;
+    let avail_w = ui.available_width();
+    let btn_w = ((avail_w - gap * 3.0) / 4.0).max(24.0);
+    let btn_size = egui::vec2(btn_w, 34.0);
+    let mut rects = [egui::Rect::NOTHING; 4];
+
+    ui.horizontal(|ui| {
+        ui.set_height(34.0);
+        ui.spacing_mut().item_spacing.x = gap;
+
+        let dup_resp = sidebar_icon_tile_button(
+            ui,
+            Icon::Duplicate,
+            ActionTone::Surface,
+            editable && has_sel,
+            btn_size,
+            t,
+        )
+        .on_hover_text(if editable {
+            "Duplicate — duplicate all selected pages"
+        } else {
+            "Disabled in Read-Only mode"
+        });
+        rects[0] = dup_resp.rect;
+        let dup_id = dup_resp.id;
+        if dup_resp.clicked() {
+            crate::canvas::commit_pending_text(app);
+            if app
+                .session
+                .execute("page.batchDuplicate", &json!({ "indices": selected }))
+                .is_ok()
+            {
+                crate::motion::clear_reject_shake(ui.ctx(), dup_id);
+                app.view.selected_page_indices.clear();
+                app.mesh_cache.clear();
+            } else {
+                crate::motion::trigger_reject_shake(ui.ctx(), dup_id);
+            }
+        }
+
+        let rot_resp = sidebar_icon_tile_button(
+            ui,
+            Icon::RotateCw,
+            ActionTone::Surface,
+            editable && has_sel,
+            btn_size,
+            t,
+        )
+        .on_hover_text(if editable {
+            "Rotate 90° — rotate selected pages 90° clockwise"
+        } else {
+            "Disabled in Read-Only mode"
+        });
+        rects[1] = rot_resp.rect;
+        if rot_resp.clicked() {
+            crate::canvas::commit_pending_text(app);
+            let _ = app.session.execute(
+                "page.rotate",
+                &json!({ "pages": selected, "quarter_turns": 1 }),
+            );
+            app.mesh_cache.clear();
+            app.view.fit_requested = true;
+        }
+
+        let trn_resp = sidebar_icon_tile_button(
+            ui,
+            Icon::Transfer,
+            ActionTone::Surface,
+            editable && has_sel,
+            btn_size,
+            t,
+        )
+        .on_hover_text(if editable {
+            "Transfer — move or copy selected pages to another or new notebook"
+        } else {
+            "Disabled in Read-Only mode"
+        });
+        rects[2] = trn_resp.rect;
+        if trn_resp.clicked() {
+            app.view.transfer_pages_list = selected.to_vec();
+            app.view.transfer_merge_whole_notebook = None;
+            modal::open(app, ActiveModal::TransferPages);
+        }
+
+        let exp_resp =
+            sidebar_icon_tile_button(ui, Icon::Export, ActionTone::Surface, has_sel, btn_size, t)
+                .on_hover_text("Export — open Export modal for the selected pages");
+        rects[3] = exp_resp.rect;
+        if exp_resp.clicked() {
+            app.view.export_format = crate::FileDialogKind::Pdf;
+            crate::export_modal::open_for_pages(app, selected.to_vec());
+        }
+    });
+
+    rects
+}
+
 fn draw_batch_selection_footer(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -1760,99 +2134,28 @@ fn draw_batch_selection_footer(
     visible_indices: &[usize],
     t: &Tokens,
 ) -> FooterLayout {
+    egui::Popup::close_id(
+        ui.ctx(),
+        ui.make_persistent_id("papercraft_pages_add_quick_menu"),
+    );
     let selected = app.view.selected_page_indices.clone();
     let count = selected.len();
     let has_sel = count > 0;
     let can_delete = has_sel && count < page_count;
-    let all_visible_selected =
-        !visible_indices.is_empty() && visible_indices.iter().all(|idx| selected.contains(idx));
+    let editable = !app.session.is_read_only();
+    let mut out = FooterLayout::default();
 
-    let footer_rect = card_frame(t)
-        .show(ui, |ui| {
+    let footer_rect = ui
+        .vertical(|ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
+            draw_card_hairline(ui, t);
+            ui.add_space(8.0);
 
-            let header_avail = ui.available_width();
-            if header_avail < 165.0 {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("{count} selected"))
-                            .size(13.0)
-                            .strong()
-                            .color(t.text),
-                    )
-                    .truncate(),
-                );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if compact_icon_button(
-                        ui,
-                        Icon::Check,
-                        Some("All"),
-                        false,
-                        !visible_indices.is_empty() && !all_visible_selected,
-                        t,
-                    )
-                    .on_hover_text("Select all visible pages")
-                    .clicked()
-                    {
-                        app.view.selected_page_indices = visible_indices.to_vec();
-                    }
-                    if compact_icon_button(ui, Icon::Close, Some("Clear"), false, has_sel, t)
-                        .on_hover_text("Clear selected pages")
-                        .clicked()
-                    {
-                        app.view.selected_page_indices.clear();
-                    }
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    ui.set_height(28.0);
-                    let label_w = (ui.available_width() - 108.0).max(28.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(label_w, 28.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("{count} selected"))
-                                        .size(13.0)
-                                        .strong()
-                                        .color(t.text),
-                                )
-                                .truncate(),
-                            );
-                        },
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if compact_icon_button(ui, Icon::Close, Some("Clear"), false, has_sel, t)
-                            .on_hover_text("Clear selected pages")
-                            .clicked()
-                        {
-                            app.view.selected_page_indices.clear();
-                        }
-                        if compact_icon_button(
-                            ui,
-                            Icon::Check,
-                            Some("All"),
-                            false,
-                            !visible_indices.is_empty() && !all_visible_selected,
-                            t,
-                        )
-                        .on_hover_text("Select all visible pages")
-                        .clicked()
-                        {
-                            app.view.selected_page_indices = visible_indices.to_vec();
-                        }
-                    });
-                });
-            }
+            draw_batch_header_row(app, ui, count, visible_indices, t);
 
-            ui.add_space(3.0);
-            let can_drag_reorder =
-                !app.session.is_read_only() && !app.view.pages_bookmarked_only && page_count > 1;
+            ui.add_space(4.0);
+            let can_drag_reorder = editable && !app.view.pages_bookmarked_only && page_count > 1;
             let helper_text = match count {
                 0 if can_drag_reorder => "Click to select, or drag to reorder.".to_string(),
                 0 => "Click pages above to select them.".to_string(),
@@ -1860,7 +2163,7 @@ fn draw_batch_selection_footer(
                 n => format!("{n} of {page_count} pages ready for batch action."),
             };
             ui.horizontal(|ui| {
-                ui.set_height(15.0);
+                ui.set_height(16.0);
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(helper_text)
@@ -1871,111 +2174,14 @@ fn draw_batch_selection_footer(
                 );
             });
 
-            ui.add_space(5.0);
-            draw_card_hairline(ui, t);
-            ui.add_space(5.0);
+            ui.add_space(8.0);
+            let [dup_r, rot_r, trn_r, exp_r] = draw_batch_action_row(app, ui, &selected, t);
+            out.batch_dup_rect = dup_r;
+            out.batch_rotate_rect = rot_r;
+            out.batch_transfer_rect = trn_r;
+            out.batch_export_rect = exp_r;
 
-            let btn_h = 26.0;
-            let editable = !app.session.is_read_only();
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.columns(2, |cols| {
-                let batch_dup_resp = sidebar_action_button(
-                    &mut cols[0],
-                    Icon::Duplicate,
-                    "Duplicate",
-                    ActionTone::Neutral,
-                    editable && has_sel,
-                    btn_h,
-                    t,
-                )
-                .on_hover_text(if editable {
-                    "Duplicate all selected pages"
-                } else {
-                    "Disabled in Read-Only mode"
-                });
-                let batch_dup_id = batch_dup_resp.id;
-                if batch_dup_resp.clicked() {
-                    crate::canvas::commit_pending_text(app);
-                    if app
-                        .session
-                        .execute("page.batchDuplicate", &json!({ "indices": selected }))
-                        .is_ok()
-                    {
-                        crate::motion::clear_reject_shake(cols[0].ctx(), batch_dup_id);
-                        app.view.selected_page_indices.clear();
-                        app.mesh_cache.clear();
-                    } else {
-                        crate::motion::trigger_reject_shake(cols[0].ctx(), batch_dup_id);
-                    }
-                }
-
-                if sidebar_action_button(
-                    &mut cols[1],
-                    Icon::RotateCw,
-                    "Rotate 90°",
-                    ActionTone::Neutral,
-                    editable && has_sel,
-                    btn_h,
-                    t,
-                )
-                .on_hover_text(if editable {
-                    "Rotate selected pages 90° clockwise"
-                } else {
-                    "Disabled in Read-Only mode"
-                })
-                .clicked()
-                {
-                    crate::canvas::commit_pending_text(app);
-                    let _ = app.session.execute(
-                        "page.rotate",
-                        &json!({ "pages": selected, "quarter_turns": 1 }),
-                    );
-                    app.mesh_cache.clear();
-                    app.view.fit_requested = true;
-                }
-            });
-
-            ui.add_space(4.0);
-            ui.columns(2, |cols| {
-                if sidebar_action_button(
-                    &mut cols[0],
-                    Icon::Transfer,
-                    "Transfer",
-                    ActionTone::Neutral,
-                    editable && has_sel,
-                    btn_h,
-                    t,
-                )
-                .on_hover_text(if editable {
-                    "Move or copy selected pages to another or new notebook"
-                } else {
-                    "Disabled in Read-Only mode"
-                })
-                .clicked()
-                {
-                    app.view.transfer_pages_list = selected.clone();
-                    app.view.transfer_merge_whole_notebook = None;
-                    modal::open(app, ActiveModal::TransferPages);
-                }
-
-                if sidebar_action_button(
-                    &mut cols[1],
-                    Icon::Export,
-                    "Export",
-                    ActionTone::Neutral,
-                    has_sel,
-                    btn_h,
-                    t,
-                )
-                .on_hover_text("Open Export modal for the selected pages")
-                .clicked()
-                {
-                    app.view.export_format = crate::FileDialogKind::Pdf;
-                    crate::export_modal::open_for_pages(app, selected.clone());
-                }
-            });
-
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             let remove_label = match count {
                 0 => "Remove Selected".to_string(),
                 1 => "Remove 1 Page".to_string(),
@@ -1990,18 +2196,18 @@ fn draw_batch_selection_footer(
             } else {
                 format!("Delete {count} selected page(s) from this notebook")
             };
-            if sidebar_action_button(
+            let rem_resp = sidebar_action_button(
                 ui,
                 Icon::Trash,
                 &remove_label,
-                ActionTone::Danger,
+                ActionTone::DangerFilled,
                 editable && can_delete,
-                btn_h,
+                36.0,
                 t,
             )
-            .on_hover_text(remove_tip)
-            .clicked()
-            {
+            .on_hover_text(remove_tip);
+            out.remove_rect = rem_resp.rect;
+            if rem_resp.clicked() {
                 crate::canvas::commit_pending_text(app);
                 let _ = app
                     .session
@@ -2014,14 +2220,8 @@ fn draw_batch_selection_footer(
         .response
         .rect;
 
-    FooterLayout {
-        footer_rect,
-        prev_rect: egui::Rect::NOTHING,
-        next_rect: egui::Rect::NOTHING,
-        toggle_rect: egui::Rect::NOTHING,
-        measured_drawer_h: None,
-        cur_drawer_h: 0.0,
-    }
+    out.footer_rect = footer_rect;
+    out
 }
 
 #[derive(Clone)]
@@ -3166,253 +3366,385 @@ fn rasterize_single_thumbnail_shape(
     }
 }
 
-struct ActivePageFooterCtx<'a> {
-    active_idx: usize,
-    page_count: usize,
-    active_page: Option<&'a NotebookPage>,
-    expand_t: f32,
-    natural_drawer_h: f32,
-}
-
-/// Returns true when a pointer press or touch contact begins outside `rect`.
-fn pointer_pressed_outside_rect(ctx: &egui::Context, rect: egui::Rect) -> bool {
-    if !rect.is_positive() {
-        return false;
-    }
-    ctx.input(|i| {
-        let event_outside = i.events.iter().any(|ev| match ev {
-            egui::Event::PointerButton {
-                pos, pressed: true, ..
-            }
-            | egui::Event::Touch {
-                phase: egui::TouchPhase::Start,
-                pos,
-                ..
-            } => pos.x.is_finite() && pos.y.is_finite() && !rect.contains(*pos),
-            _ => false,
-        });
-        let pointer_outside = i.pointer.any_pressed()
-            && i.pointer
-                .interact_pos()
-                .or_else(|| i.pointer.press_origin())
-                .is_some_and(|p| p.x.is_finite() && p.y.is_finite() && !rect.contains(p));
-        event_outside || pointer_outside
-    })
-}
-
-/// Renders the docked active-page footer card, keeping navigation and Add Page compact
-/// while expanding the paper summary and secondary page actions on demand.
-fn draw_active_page_footer(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    ctx: ActivePageFooterCtx<'_>,
-    t: &Tokens,
-) -> FooterLayout {
-    let was_expanded = app.view.pages_footer_expanded;
-    let total_pages = ctx.page_count.max(1);
-    let page_num = (ctx.active_idx + 1).min(total_pages);
-    let mut prev_rect = egui::Rect::NOTHING;
-    let mut next_rect = egui::Rect::NOTHING;
-    let mut toggle_rect = egui::Rect::NOTHING;
-    let mut measured_drawer_h = None;
-    let mut cur_drawer_h = 0.0_f32;
-
-    let footer_rect = card_frame(t)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-
-            if ui.available_width() >= 165.0 {
-                ui.horizontal(|ui| {
-                    ui.set_height(28.0);
-                    let label_w = (ui.available_width() - 118.0).max(28.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(label_w, 28.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("Page {page_num}"))
-                                        .size(13.0)
-                                        .strong()
-                                        .color(t.text),
-                                )
-                                .truncate(),
-                            );
-                        },
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (pr, nr) = draw_page_stepper(app, ui, ctx.active_idx, total_pages, t);
-                        prev_rect = pr;
-                        next_rect = nr;
-                    });
-                });
-            } else {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("Page {page_num}"))
-                            .size(13.0)
-                            .strong()
-                            .color(t.text),
-                    )
-                    .truncate(),
-                );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.set_height(28.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (pr, nr) = draw_page_stepper(app, ui, ctx.active_idx, total_pages, t);
-                        prev_rect = pr;
-                        next_rect = nr;
-                    });
-                });
-            }
-
-            if ctx.expand_t > 0.001 {
-                cur_drawer_h = (ctx.natural_drawer_h * ctx.expand_t).max(0.0);
-                let avail_w = ui.available_width();
-                let (slot_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(avail_w, cur_drawer_h), egui::Sense::hover());
-                let child_max = egui::Rect::from_min_size(
-                    slot_rect.min,
-                    egui::vec2(avail_w, ctx.natural_drawer_h.max(cur_drawer_h) + 64.0),
-                );
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(child_max)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                child.set_clip_rect(slot_rect.intersect(ui.clip_rect()));
-                child.set_width(avail_w);
-                child.spacing_mut().item_spacing.y = 0.0;
-                child.multiply_opacity(crate::motion::smoothstep(ctx.expand_t));
-                if !app.view.pages_footer_expanded {
-                    // Prevent stray clicks on secondary buttons while the drawer animates shut.
-                    child.disable();
-                }
-                draw_footer_expandable_options(
-                    app,
-                    &mut child,
-                    ctx.active_idx,
-                    total_pages,
-                    page_num,
-                    ctx.active_page,
-                    t,
-                );
-                measured_drawer_h = Some(child.min_rect().height().max(0.0));
-            }
-
-            ui.add_space(6.0);
-            toggle_rect = draw_footer_primary_bar(app, ui, page_num, t);
-        })
-        .response
-        .rect;
-
-    if was_expanded
-        && app.view.pages_footer_expanded
-        && pointer_pressed_outside_rect(ui.ctx(), footer_rect)
+fn select_page_step(app: &mut PaperCraftApp, ui: &egui::Ui, target_idx: usize) {
+    crate::canvas::commit_pending_text(app);
+    if app
+        .session
+        .execute("page.select", &json!({ "index": target_idx }))
+        .is_ok()
     {
-        app.view.pages_footer_expanded = false;
+        app.mesh_cache.clear();
         ui.ctx().request_repaint();
     }
-
-    FooterLayout {
-        footer_rect,
-        prev_rect,
-        next_rect,
-        toggle_rect,
-        measured_drawer_h,
-        cur_drawer_h,
-    }
 }
 
-/// Renders the expandable paper details and secondary active-page actions.
-fn draw_footer_expandable_options(
+fn unified_stepper_width(ui: &egui::Ui, active_idx: usize, total_pages: usize, t: &Tokens) -> f32 {
+    let label = format!("{}/{total_pages}", active_idx + 1);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, egui::FontId::monospace(11.5), t.text);
+    24.0 + (galley.size().x + 12.0).max(32.0) + 24.0
+}
+
+fn draw_unified_page_stepper(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     active_idx: usize,
     total_pages: usize,
-    page_num: usize,
-    active_page: Option<&NotebookPage>,
     t: &Tokens,
-) {
-    if let Some(page) = active_page {
-        ui.add_space(3.0);
-        draw_active_paper_summary(app, ui, page, t);
+) -> (egui::Rect, egui::Rect) {
+    let label = format!("{}/{total_pages}", active_idx + 1);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, egui::FontId::monospace(11.5), t.text);
+    let prev_w = 24.0_f32;
+    let next_w = 24.0_f32;
+    let center_w = (galley.size().x + 12.0).max(32.0);
+    let total_w = prev_w + center_w + next_w;
+    let (pill_rect, _) = ui.allocate_exact_size(egui::vec2(total_w, 28.0), egui::Sense::hover());
+
+    let prev_rect = egui::Rect::from_min_size(pill_rect.min, egui::vec2(prev_w, 28.0));
+    let center_rect = egui::Rect::from_min_size(
+        egui::pos2(prev_rect.right(), pill_rect.top()),
+        egui::vec2(center_w, 28.0),
+    );
+    let next_rect = egui::Rect::from_min_size(
+        egui::pos2(center_rect.right(), pill_rect.top()),
+        egui::vec2(next_w, 28.0),
+    );
+
+    let prev_enabled = active_idx > 0;
+    let next_enabled = active_idx + 1 < total_pages;
+    let base_id = ui.make_persistent_id("papercraft_pages_stepper");
+    let prev_resp = ui.interact(
+        prev_rect,
+        base_id.with("prev"),
+        if prev_enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let center_resp = ui.interact(center_rect, base_id.with("counter"), egui::Sense::hover());
+    let next_resp = ui.interact(
+        next_rect,
+        base_id.with("next"),
+        if next_enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+
+    if ui.is_rect_visible(pill_rect) {
+        let p = ui.painter();
+        p.rect_filled(pill_rect, egui::CornerRadius::same(8), t.field_bg);
+        if prev_enabled && prev_resp.hovered() {
+            p.rect_filled(
+                prev_rect.shrink(1.0),
+                egui::CornerRadius {
+                    nw: 7,
+                    sw: 7,
+                    ne: 0,
+                    se: 0,
+                },
+                t.border.gamma_multiply(0.35),
+            );
+        }
+        if next_enabled && next_resp.hovered() {
+            p.rect_filled(
+                next_rect.shrink(1.0),
+                egui::CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: 7,
+                    se: 7,
+                },
+                t.border.gamma_multiply(0.35),
+            );
+        }
+        p.rect_stroke(
+            pill_rect,
+            egui::CornerRadius::same(8),
+            egui::Stroke::new(1.0, t.border),
+            egui::StrokeKind::Inside,
+        );
+        let prev_fg = if prev_enabled {
+            t.text
+        } else {
+            t.text_muted.gamma_multiply(0.45)
+        };
+        let next_fg = if next_enabled {
+            t.text
+        } else {
+            t.text_muted.gamma_multiply(0.45)
+        };
+        paint_icon(
+            p,
+            egui::Rect::from_center_size(prev_rect.center(), egui::vec2(13.0, 13.0)),
+            Icon::PrevPage,
+            prev_fg,
+        );
+        p.galley(
+            egui::pos2(
+                center_rect.center().x - galley.size().x * 0.5,
+                center_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            t.text,
+        );
+        paint_icon(
+            p,
+            egui::Rect::from_center_size(next_rect.center(), egui::vec2(13.0, 13.0)),
+            Icon::NextPage,
+            next_fg,
+        );
     }
 
-    ui.add_space(5.0);
-    draw_card_hairline(ui, t);
-    ui.add_space(5.0);
+    let prev_resp = if prev_enabled {
+        prev_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        prev_resp
+    }
+    .on_hover_text("Previous page (PageUp)");
+    let _ = center_resp.on_hover_text(format!("Viewing page {} of {total_pages}", active_idx + 1));
+    let next_resp = if next_enabled {
+        next_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        next_resp
+    }
+    .on_hover_text("Next page (PageDown)");
 
-    let btn_h = 26.0;
+    if prev_resp.clicked() && prev_enabled {
+        select_page_step(app, ui, active_idx.saturating_sub(1));
+    } else if next_resp.clicked() && next_enabled {
+        select_page_step(app, ui, active_idx + 1);
+    }
+
+    (prev_rect, next_rect)
+}
+
+fn draw_active_footer_title_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    active_idx: usize,
+    total_pages: usize,
+    t: &Tokens,
+) -> (egui::Rect, egui::Rect) {
+    let page_num = (active_idx + 1).min(total_pages);
+    let stepper_w = unified_stepper_width(ui, active_idx, total_pages, t);
+    let mut prev_rect = egui::Rect::NOTHING;
+    let mut next_rect = egui::Rect::NOTHING;
+
+    if ui.available_width() >= 155.0 {
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            let label_w = (ui.available_width() - stepper_w - 8.0).max(24.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_w, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("Page {page_num}"))
+                                .size(13.0)
+                                .strong()
+                                .color(t.text),
+                        )
+                        .truncate(),
+                    );
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                (prev_rect, next_rect) =
+                    draw_unified_page_stepper(app, ui, active_idx, total_pages, t);
+            });
+        });
+    } else {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("Page {page_num}"))
+                    .size(13.0)
+                    .strong()
+                    .color(t.text),
+            )
+            .truncate(),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.set_height(28.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                (prev_rect, next_rect) =
+                    draw_unified_page_stepper(app, ui, active_idx, total_pages, t);
+            });
+        });
+    }
+
+    (prev_rect, next_rect)
+}
+
+fn draw_active_paper_summary_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    page: &NotebookPage,
+    t: &Tokens,
+) -> egui::Rect {
+    let summary_text = if let Some(backdrop) = page.pdf_backdrop {
+        format!("PDF Backdrop · PDF page {}", backdrop.page_index + 1)
+    } else {
+        format!(
+            "{} · {}",
+            page.paper_template.label(),
+            page.paper_color.label()
+        )
+    };
     let editable = !app.session.is_read_only();
-    ui.spacing_mut().item_spacing.x = 6.0;
-    ui.columns(2, |cols| {
-        if sidebar_action_button(
-            &mut cols[0],
-            Icon::Paper,
-            "Insert PDF",
-            ActionTone::Neutral,
-            editable,
-            btn_h,
-            t,
-        )
-        .on_hover_text(if editable {
-            format!("Browse for a PDF file and insert its pages after Page {page_num}")
-        } else {
-            "Disabled in Read-Only mode".to_string()
-        })
-        .clicked()
-        {
-            app.trigger_import_pdf_dialog(crate::PdfImportTarget::InsertIntoActive);
+    let width = ui.available_width().max(24.0);
+    let sense = if editable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 20.0), sense);
+    if ui.is_rect_visible(rect) {
+        let hovered = editable && resp.hovered();
+        let p = ui.painter();
+        if hovered {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(5),
+                t.border.gamma_multiply(0.28),
+            );
         }
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 8.5, rect.center().y),
+            egui::vec2(13.0, 13.0),
+        );
+        paint_icon(
+            p,
+            icon_rect,
+            Icon::Paper,
+            if hovered { t.accent } else { t.text_muted },
+        );
+        let text_color = if hovered { t.text } else { t.text_muted };
+        let mut job = egui::text::LayoutJob::single_section(
+            summary_text.clone(),
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(11.5),
+                color: text_color,
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = (rect.width() - 24.0).max(16.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = p.layout_job(job);
+        p.galley(
+            egui::pos2(
+                icon_rect.right() + 6.0,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            text_color,
+        );
+    }
 
-        let dup_resp = sidebar_action_button(
-            &mut cols[1],
-            Icon::Duplicate,
-            "Duplicate",
-            ActionTone::Neutral,
+    let tip = if editable {
+        format!("{summary_text} — Click to customize paper template, color, and page size")
+    } else {
+        summary_text
+    };
+    let resp = if editable {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+    .on_hover_text(tip);
+    if resp.clicked() && editable {
+        modal::open(app, ActiveModal::NotebookSettings);
+        app.view.notebook_settings_step = 1;
+    }
+    rect
+}
+
+fn draw_active_footer_action_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    active_idx: usize,
+    page_num: usize,
+    t: &Tokens,
+) -> [egui::Rect; 4] {
+    let editable = !app.session.is_read_only();
+    let gap = 6.0_f32;
+    let avail_w = ui.available_width();
+    let btn_w = ((avail_w - gap * 3.0) / 4.0).max(24.0);
+    let btn_size = egui::vec2(btn_w, 34.0);
+    let mut rects = [egui::Rect::NOTHING; 4];
+
+    ui.horizontal(|ui| {
+        ui.set_height(34.0);
+        ui.spacing_mut().item_spacing.x = gap;
+
+        let pdf_resp = sidebar_icon_tile_button(
+            ui,
+            Icon::PdfFile,
+            ActionTone::Surface,
             editable,
-            btn_h,
+            btn_size,
             t,
         )
         .on_hover_text(if editable {
-            format!("Create a copy of Page {page_num} right after it")
+            format!("Insert PDF — browse for a PDF file and insert its pages after Page {page_num}")
         } else {
             "Disabled in Read-Only mode".to_string()
         });
+        rects[0] = pdf_resp.rect;
+        if pdf_resp.clicked() {
+            app.trigger_import_pdf_dialog(crate::PdfImportTarget::InsertIntoActive);
+        }
+
+        let dup_resp = sidebar_icon_tile_button(
+            ui,
+            Icon::Duplicate,
+            ActionTone::Surface,
+            editable,
+            btn_size,
+            t,
+        )
+        .on_hover_text(if editable {
+            format!("Duplicate Page — create a copy of Page {page_num} right after it")
+        } else {
+            "Disabled in Read-Only mode".to_string()
+        });
+        rects[1] = dup_resp.rect;
         let dup_id = dup_resp.id;
         if dup_resp.clicked() {
             crate::canvas::commit_pending_text(app);
             if app.session.execute("page.duplicate", &json!({})).is_ok() {
-                crate::motion::clear_reject_shake(cols[1].ctx(), dup_id);
+                crate::motion::clear_reject_shake(ui.ctx(), dup_id);
                 app.mesh_cache.clear();
             } else {
-                crate::motion::trigger_reject_shake(cols[1].ctx(), dup_id);
+                crate::motion::trigger_reject_shake(ui.ctx(), dup_id);
             }
-            cols[1].ctx().request_repaint();
+            ui.ctx().request_repaint();
         }
-    });
 
-    ui.add_space(4.0);
-    ui.columns(2, |cols| {
-        if sidebar_action_button(
-            &mut cols[0],
+        let rot_resp = sidebar_icon_tile_button(
+            ui,
             Icon::RotateCw,
-            "Rotate 90°",
-            ActionTone::Neutral,
+            ActionTone::Surface,
             editable,
-            btn_h,
+            btn_size,
             t,
         )
         .on_hover_text(if editable {
-            format!("Rotate Page {page_num} 90° clockwise")
+            format!("Rotate 90° — rotate Page {page_num} 90° clockwise")
         } else {
             "Disabled in Read-Only mode".to_string()
-        })
-        .clicked()
-        {
+        });
+        rects[2] = rot_resp.rect;
+        if rot_resp.clicked() {
             crate::canvas::commit_pending_text(app);
             let _ = app
                 .session
@@ -3421,286 +3753,567 @@ fn draw_footer_expandable_options(
             app.view.fit_requested = true;
         }
 
-        if sidebar_action_button(
-            &mut cols[1],
+        let trn_resp = sidebar_icon_tile_button(
+            ui,
             Icon::Transfer,
-            "Transfer",
-            ActionTone::Neutral,
+            ActionTone::Surface,
             editable,
-            btn_h,
+            btn_size,
             t,
         )
         .on_hover_text(if editable {
-            format!("Copy or move Page {page_num} to another or new notebook")
+            format!("Transfer Page — copy or move Page {page_num} to another or new notebook")
         } else {
             "Disabled in Read-Only mode".to_string()
-        })
-        .clicked()
-        {
+        });
+        rects[3] = trn_resp.rect;
+        if trn_resp.clicked() {
             app.view.transfer_pages_list = vec![active_idx];
             app.view.transfer_merge_whole_notebook = None;
             modal::open(app, ActiveModal::TransferPages);
         }
     });
 
-    ui.add_space(4.0);
-    let can_remove = editable && total_pages > 1;
-    let remove_tip = if !editable {
-        "Disabled in Read-Only mode".to_string()
-    } else if can_remove {
-        format!("Delete Page {page_num} from this notebook")
-    } else {
-        "A notebook must keep at least one page".to_string()
-    };
-    if sidebar_action_button(
-        ui,
-        Icon::Trash,
-        "Remove",
-        ActionTone::Danger,
-        can_remove,
-        btn_h,
-        t,
-    )
-    .on_hover_text(remove_tip)
-    .clicked()
-    {
-        crate::canvas::commit_pending_text(app);
-        let _ = app.session.execute("page.remove", &json!({}));
-        app.mesh_cache.clear();
-        app.view.fit_requested = true;
-        ui.ctx().request_repaint();
-    }
-
-    ui.add_space(5.0);
-    draw_card_hairline(ui, t);
+    rects
 }
 
-/// Renders the persistent bottom row containing Add Page and the expand/collapse chevron.
-fn draw_footer_primary_bar(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    page_num: usize,
-    t: &Tokens,
-) -> egui::Rect {
-    let btn_h = 26.0;
-    let toggle_w = 28.0;
-    let gap = 6.0;
-    let total_w = ui.available_width().max(toggle_w + gap + 16.0);
-    let add_w = (total_w - toggle_w - gap).max(16.0);
-    let mut toggle_rect = egui::Rect::NOTHING;
-
+fn draw_quick_menu_section_label(ui: &mut egui::Ui, title: &str, t: &Tokens) {
     ui.horizontal(|ui| {
-        ui.set_height(btn_h);
-        ui.spacing_mut().item_spacing.x = gap;
-        ui.allocate_ui_with_layout(
-            egui::vec2(add_w, btn_h),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                let editable = !app.session.is_read_only();
-                let add_resp = sidebar_action_button(
-                    ui,
-                    Icon::AddPage,
-                    "Add Page",
-                    ActionTone::Accent,
-                    editable,
-                    btn_h,
-                    t,
-                )
-                .on_hover_text(if editable {
-                    format!("Insert a new blank page after Page {page_num}")
-                } else {
-                    "Read-Only Mode is active — unlock to add pages".to_string()
-                });
-                let add_id = add_resp.id;
-                if add_resp.clicked() {
-                    crate::canvas::commit_pending_text(app);
-                    if app.session.execute("page.add", &json!({})).is_ok() {
-                        crate::motion::clear_reject_shake(ui.ctx(), add_id);
-                        app.mesh_cache.clear();
-                    } else {
-                        crate::motion::trigger_reject_shake(ui.ctx(), add_id);
-                    }
-                    ui.ctx().request_repaint();
-                }
-            },
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(title)
+                .size(10.0)
+                .strong()
+                .color(t.text_muted),
         );
-
-        let toggle_resp =
-            draw_footer_toggle_button(ui, app.view.pages_footer_expanded, toggle_w, btn_h, t);
-        toggle_rect = toggle_resp.rect;
-        if toggle_resp.clicked() {
-            app.view.pages_footer_expanded = !app.view.pages_footer_expanded;
-            ui.ctx().request_repaint();
-        }
     });
-
-    toggle_rect
 }
 
-/// Renders the chevron toggle button that expands or collapses extra footer options.
-fn draw_footer_toggle_button(
+fn draw_quick_template_row(
     ui: &mut egui::Ui,
-    expanded: bool,
-    width: f32,
-    height: f32,
+    tpl: papercraft_doc::PaperTemplate,
+    paper_colors: papercraft_doc::ResolvedPaperColors,
+    selected: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let width = ui.available_width().max(80.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        let fg_c = paint_footer_pill_box(ui, rect, &resp, ActionTone::Neutral, true, 0.0, t);
-        let icon = if expanded {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronUp
-        };
-        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(14.5, 14.5));
-        paint_icon(ui.painter(), icon_rect, icon, fg_c);
+        let p = ui.painter();
+        if resp.hovered() {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(6),
+                t.border.gamma_multiply(0.38),
+            );
+        } else if selected {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(6),
+                t.accent_soft.gamma_multiply(0.55),
+            );
+        }
+        let swatch_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            egui::vec2(14.0, 18.0),
+        );
+        paint_paper_preview_colors(
+            p,
+            swatch_rect,
+            tpl,
+            paper_colors,
+            if selected { t.accent } else { t.border },
+        );
+        let right_pad = if selected { 22.0 } else { 8.0 };
+        let fg = if selected { t.accent } else { t.text };
+        let mut job = egui::text::LayoutJob::single_section(
+            tpl.label().to_string(),
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(12.0),
+                color: fg,
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = (rect.width() - 32.0 - right_pad).max(20.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = p.layout_job(job);
+        p.galley(
+            egui::pos2(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+        if selected {
+            paint_icon(
+                p,
+                egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 12.0, rect.center().y),
+                    egui::vec2(12.0, 12.0),
+                ),
+                Icon::Check,
+                t.accent,
+            );
+        }
     }
-    let tip = if expanded {
-        "Hide extra page options"
-    } else {
-        "Show more page options"
-    };
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip)
+        .on_hover_text(tpl.description())
 }
 
-fn step_page_button(
+fn draw_quick_custom_template_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    selected: bool,
+    t: &Tokens,
+) -> egui::Response {
+    let width = ui.available_width().max(80.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if resp.hovered() {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(6),
+                t.border.gamma_multiply(0.38),
+            );
+        } else if selected {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(6),
+                t.accent_soft.gamma_multiply(0.55),
+            );
+        }
+        let fg = if selected { t.accent } else { t.text };
+        let icon_c = if selected { t.accent } else { t.text_muted };
+        paint_icon(
+            p,
+            egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 14.0, rect.center().y),
+                egui::vec2(14.0, 14.0),
+            ),
+            Icon::Paper,
+            icon_c,
+        );
+        let right_pad = if selected { 22.0 } else { 8.0 };
+        let mut job = egui::text::LayoutJob::single_section(
+            name.to_string(),
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(12.0),
+                color: fg,
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = (rect.width() - 32.0 - right_pad).max(20.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = p.layout_job(job);
+        p.galley(
+            egui::pos2(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+        if selected {
+            paint_icon(
+                p,
+                egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 12.0, rect.center().y),
+                    egui::vec2(12.0, 12.0),
+                ),
+                Icon::Check,
+                t.accent,
+            );
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn draw_add_page_quick_menu(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
-    icon: Icon,
-    enabled: bool,
-    target_idx: usize,
-    tooltip: &str,
+    active_page: Option<&NotebookPage>,
     t: &Tokens,
-) -> egui::Rect {
-    let resp = icon_button(ui, icon, None, false, enabled, t).on_hover_text(tooltip);
-    let resp = if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    };
-    let rect = resp.rect;
-    if resp.clicked() {
-        crate::canvas::commit_pending_text(app);
-    }
-    if resp.clicked()
-        && app
-            .session
-            .execute("page.select", &json!({ "index": target_idx }))
-            .is_ok()
+) {
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, eff_paper) = active_page.map_or(
+        (
+            app.session.prefs.auto_contrast_with_theme,
+            papercraft_doc::PaperColor::PureWhite,
+        ),
+        |p| crate::effective_page_ink_context(p, &app.session.prefs),
+    );
+    let active_paper_colors = eff_paper.resolved_colors(theme, auto_contrast);
+    let active_tpl = active_page.and_then(|p| {
+        (p.pdf_backdrop.is_none()
+            && p.custom_image_backdrop.is_none()
+            && p.custom_template_id.is_none())
+        .then_some(p.paper_template)
+    });
+    let custom_templates: Vec<(String, String)> = app
+        .session
+        .prefs
+        .custom_templates
+        .iter()
+        .map(|tpl| (tpl.id.clone(), tpl.name.clone()))
+        .collect();
+
+    let mut add_template: Option<papercraft_doc::PaperTemplate> = None;
+    let mut add_custom_id: Option<String> = None;
+
+    let screen_h = crate::safe_viewport_rect(app, ui.ctx()).height();
+    let max_scroll_h = (screen_h - 240.0).clamp(200.0, 440.0);
+
+    egui::ScrollArea::vertical()
+        .id_salt("add_page_quick_menu_scroll")
+        .max_height(max_scroll_h)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            draw_quick_menu_section_label(ui, "ADD PAGE WITH TEMPLATE", t);
+            ui.add_space(2.0);
+            for &tpl in papercraft_doc::PaperTemplate::ALL {
+                if draw_quick_template_row(ui, tpl, active_paper_colors, active_tpl == Some(tpl), t)
+                    .clicked()
+                {
+                    add_template = Some(tpl);
+                }
+            }
+            if !custom_templates.is_empty() {
+                ui.add_space(4.0);
+                draw_card_hairline(ui, t);
+                ui.add_space(4.0);
+                draw_quick_menu_section_label(ui, "CUSTOM TEMPLATES", t);
+                ui.add_space(2.0);
+                for (tpl_id, tpl_name) in &custom_templates {
+                    let selected = active_page
+                        .and_then(|p| p.custom_template_id.as_deref())
+                        .is_some_and(|id| id == tpl_id);
+                    if draw_quick_custom_template_row(ui, tpl_name, selected, t).clicked() {
+                        add_custom_id = Some(tpl_id.clone());
+                    }
+                }
+            }
+        });
+
+    ui.add_space(4.0);
+    draw_card_hairline(ui, t);
+    ui.add_space(4.0);
+    if crate::library_folders::menu_item(ui, Icon::PdfFile, "Insert PDF Pages...", true, false, t)
+        .on_hover_text("Browse for a PDF file and insert its pages after the active page")
+        .clicked()
     {
+        app.trigger_import_pdf_dialog(crate::PdfImportTarget::InsertIntoActive);
+        ui.close();
+        return;
+    }
+
+    if let Some(tpl) = add_template {
+        crate::canvas::commit_pending_text(app);
+        let _ = app.session.execute("page.add", &json!({ "template": tpl }));
         app.mesh_cache.clear();
         ui.ctx().request_repaint();
+        ui.close();
+    } else if let Some(tpl_id) = add_custom_id {
+        crate::canvas::commit_pending_text(app);
+        let _ = app
+            .session
+            .execute("page.add", &json!({ "custom_template_id": tpl_id }));
+        app.mesh_cache.clear();
+        ui.ctx().request_repaint();
+        ui.close();
     }
-    rect
 }
 
-fn draw_page_stepper(
+fn paint_split_add_button_visuals(
+    ui: &egui::Ui,
+    main_resp: &egui::Response,
+    menu_resp: &egui::Response,
+    editable: bool,
+    menu_open: bool,
+    t: &Tokens,
+) {
+    let (shake_x, reject_t) =
+        crate::motion::step_reject_shake(ui.ctx(), main_resp.id).unwrap_or((0.0, 0.0));
+    let paint_main = main_resp.rect.translate(egui::vec2(shake_x, 0.0));
+    let paint_menu = menu_resp.rect.translate(egui::vec2(shake_x, 0.0));
+    if !ui.is_rect_visible(paint_main.union(paint_menu)) {
+        return;
+    }
+
+    let p = ui.painter();
+    let left_radius = egui::CornerRadius {
+        nw: 8,
+        sw: 8,
+        ne: 0,
+        se: 0,
+    };
+    let right_radius = egui::CornerRadius {
+        nw: 0,
+        sw: 0,
+        ne: 8,
+        se: 8,
+    };
+    let add_rect = egui::Rect::from_center_size(paint_main.center(), egui::vec2(17.0, 17.0));
+    let chev_rect = egui::Rect::from_center_size(paint_menu.center(), egui::vec2(14.0, 14.0));
+
+    if editable {
+        let main_hov =
+            crate::motion::hover_factor(ui.ctx(), main_resp.id.with("hov"), main_resp.hovered());
+        let menu_hov = crate::motion::hover_factor(
+            ui.ctx(),
+            menu_resp.id.with("hov"),
+            menu_resp.hovered() && !menu_open,
+        );
+        let base_main = crate::motion::lerp_color(t.accent, t.accent_hover, main_hov);
+        let (main_fill, _, main_fg) = crate::motion::lerp_reject_colors(
+            base_main,
+            Color32::TRANSPARENT,
+            t.on_accent,
+            t,
+            reject_t,
+        );
+        let menu_fill = if menu_open {
+            t.accent_hover
+        } else {
+            crate::motion::lerp_color(t.accent, t.accent_hover, menu_hov)
+        };
+        p.rect_filled(paint_main, left_radius, main_fill);
+        p.rect_filled(paint_menu, right_radius, menu_fill);
+        p.line_segment(
+            [
+                egui::pos2(paint_main.right(), paint_main.top() + 7.0),
+                egui::pos2(paint_main.right(), paint_main.bottom() - 7.0),
+            ],
+            egui::Stroke::new(1.0, t.on_accent.gamma_multiply(0.28)),
+        );
+        paint_icon(p, add_rect, Icon::AddPage, main_fg);
+        paint_icon(
+            p,
+            chev_rect,
+            if menu_open {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            },
+            t.on_accent,
+        );
+    } else {
+        let fill = t.toolbar_bg.gamma_multiply(0.75);
+        let stroke = egui::Stroke::new(1.0, t.border.gamma_multiply(0.6));
+        let fg = t.text_muted.gamma_multiply(0.55);
+        p.rect_filled(paint_main, left_radius, fill);
+        p.rect_filled(paint_menu, right_radius, fill);
+        p.rect_stroke(
+            paint_main.union(paint_menu),
+            egui::CornerRadius::same(8),
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        p.line_segment(
+            [
+                egui::pos2(paint_main.right(), paint_main.top() + 7.0),
+                egui::pos2(paint_main.right(), paint_main.bottom() - 7.0),
+            ],
+            stroke,
+        );
+        paint_icon(p, add_rect, Icon::AddPage, fg);
+        paint_icon(p, chev_rect, Icon::ChevronDown, fg);
+    }
+}
+
+fn draw_add_page_split_button(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    page_num: usize,
+    active_page: Option<&NotebookPage>,
+    t: &Tokens,
+) -> (egui::Rect, egui::Rect) {
+    let editable = !app.session.is_read_only();
+    let total_w = size.x.max(48.0);
+    let btn_h = size.y.max(24.0);
+    let chevron_w = 34.0_f32.min(total_w * 0.35);
+    let main_w = (total_w - chevron_w).max(24.0);
+    let popup_id = ui.make_persistent_id("papercraft_pages_add_quick_menu");
+    if !editable {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    let menu_open = editable && egui::Popup::is_id_open(ui.ctx(), popup_id);
+
+    let (split_rect, _) = ui.allocate_exact_size(egui::vec2(total_w, btn_h), egui::Sense::hover());
+    let main_rect = egui::Rect::from_min_size(split_rect.min, egui::vec2(main_w, btn_h));
+    let menu_rect = egui::Rect::from_min_size(
+        egui::pos2(main_rect.right(), split_rect.top()),
+        egui::vec2(chevron_w, btn_h),
+    );
+    let split_id = ui.make_persistent_id("papercraft_pages_add_split");
+    let sense = if editable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let main_resp = ui.interact(main_rect, split_id.with("main"), sense);
+    let menu_resp = ui.interact(menu_rect, split_id.with("menu"), sense);
+
+    paint_split_add_button_visuals(ui, &main_resp, &menu_resp, editable, menu_open, t);
+
+    let main_resp = if editable {
+        main_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        main_resp
+    }
+    .on_hover_text(if editable {
+        format!("Add Page — insert a new sheet after Page {page_num}")
+    } else {
+        "Read-Only Mode is active — unlock to add pages".to_string()
+    });
+    let menu_resp = if editable {
+        menu_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        menu_resp
+    }
+    .on_hover_text(if editable {
+        "Choose a paper template or insert PDF pages"
+    } else {
+        "Read-Only Mode is active — unlock to add pages"
+    });
+
+    let main_rect = main_resp.rect;
+    let menu_rect = menu_resp.rect;
+    if main_resp.clicked() && editable {
+        crate::canvas::commit_pending_text(app);
+        if app.session.execute("page.add", &json!({})).is_ok() {
+            crate::motion::clear_reject_shake(ui.ctx(), main_resp.id);
+            app.mesh_cache.clear();
+        } else {
+            crate::motion::trigger_reject_shake(ui.ctx(), main_resp.id);
+        }
+        ui.ctx().request_repaint();
+    }
+
+    if editable {
+        let menu_w =
+            228.0_f32.min((crate::safe_viewport_rect(app, ui.ctx()).width() - 16.0).max(160.0));
+        egui::Popup::menu(&menu_resp)
+            .id(popup_id)
+            .align(egui::RectAlign::TOP_END)
+            .gap(6.0)
+            .width(menu_w)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                draw_add_page_quick_menu(app, ui, active_page, t);
+            });
+    }
+
+    (main_rect, menu_rect)
+}
+
+fn draw_active_footer_bottom_row(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    total_pages: usize,
+    page_num: usize,
+    active_page: Option<&NotebookPage>,
+    t: &Tokens,
+) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let editable = !app.session.is_read_only();
+    let can_remove = editable && total_pages > 1;
+    let avail_w = ui.available_width();
+    let gap = 6.0_f32;
+    let remove_w = 38.0_f32;
+    let split_w = (avail_w - remove_w - gap).max(48.0);
+    let mut remove_rect = egui::Rect::NOTHING;
+    let mut add_rect = egui::Rect::NOTHING;
+    let mut menu_rect = egui::Rect::NOTHING;
+
+    ui.horizontal(|ui| {
+        ui.set_height(36.0);
+        ui.spacing_mut().item_spacing.x = gap;
+
+        let remove_tip = if !editable {
+            "Disabled in Read-Only mode".to_string()
+        } else if can_remove {
+            format!("Remove Page — delete Page {page_num} from this notebook")
+        } else {
+            "A notebook must keep at least one page".to_string()
+        };
+        let rem_resp = sidebar_icon_tile_button(
+            ui,
+            Icon::Trash,
+            ActionTone::DangerSurface,
+            can_remove,
+            egui::vec2(remove_w, 36.0),
+            t,
+        )
+        .on_hover_text(remove_tip);
+        remove_rect = rem_resp.rect;
+        if rem_resp.clicked() {
+            crate::canvas::commit_pending_text(app);
+            let _ = app.session.execute("page.remove", &json!({}));
+            app.mesh_cache.clear();
+            app.view.fit_requested = true;
+            ui.ctx().request_repaint();
+        }
+
+        (add_rect, menu_rect) = draw_add_page_split_button(
+            app,
+            ui,
+            egui::vec2(split_w, 36.0),
+            page_num,
+            active_page,
+            t,
+        );
+    });
+
+    (remove_rect, add_rect, menu_rect)
+}
+
+/// Renders the always-visible docked active-page footer with compact stepper,
+/// clickable paper summary, secondary page action icons, and split Add Page button.
+fn draw_active_page_footer(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     active_idx: usize,
-    total_pages: usize,
+    page_count: usize,
+    active_page: Option<&NotebookPage>,
     t: &Tokens,
-) -> (egui::Rect, egui::Rect) {
-    ui.spacing_mut().item_spacing.x = 4.0;
-    let next_rect = step_page_button(
-        app,
-        ui,
-        Icon::NextPage,
-        active_idx + 1 < total_pages,
-        active_idx + 1,
-        "Next page (PageDown)",
-        t,
-    );
-    draw_page_counter_pill(ui, active_idx + 1, total_pages, t)
-        .on_hover_text(format!("Viewing page {} of {total_pages}", active_idx + 1));
-    let prev_rect = step_page_button(
-        app,
-        ui,
-        Icon::PrevPage,
-        active_idx > 0,
-        active_idx.saturating_sub(1),
-        "Previous page (PageUp)",
-        t,
-    );
-    (prev_rect, next_rect)
-}
+) -> FooterLayout {
+    let total_pages = page_count.max(1);
+    let page_num = (active_idx + 1).min(total_pages);
+    let mut out = FooterLayout::default();
 
-fn draw_page_counter_pill(
-    ui: &mut egui::Ui,
-    current: usize,
-    total: usize,
-    t: &Tokens,
-) -> egui::Response {
-    let label = format!("{current} / {total}");
-    let font = egui::FontId::monospace(11.5);
-    let galley = ui.painter().layout_no_wrap(label, font, t.text);
-    let width = (galley.size().x + 14.0).max(44.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        p.rect_filled(rect, egui::CornerRadius::same(7), t.toolbar_bg);
-        p.rect_stroke(
-            rect,
-            egui::CornerRadius::same(7),
-            egui::Stroke::new(1.0, t.border),
-            egui::StrokeKind::Inside,
-        );
-        let pos = egui::pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        p.galley(pos, galley, t.text);
-    }
-    resp
-}
+    let footer_rect = ui
+        .vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            draw_card_hairline(ui, t);
+            ui.add_space(8.0);
 
-fn draw_active_paper_summary(
-    app: &PaperCraftApp,
-    ui: &mut egui::Ui,
-    page: &NotebookPage,
-    t: &Tokens,
-) {
-    let (eff_contrast, eff_paper) = crate::effective_page_ink_context(page, &app.session.prefs);
-    let paper_colors = eff_paper.resolved_colors(app.session.prefs.theme, eff_contrast);
-    let summary_text = if let Some(backdrop) = page.pdf_backdrop {
-        format!("PDF Backdrop • PDF page {}", backdrop.page_index + 1)
-    } else {
-        format!(
-            "{} • {}",
-            page.paper_template.label(),
-            page.paper_color.label()
-        )
-    };
-    ui.horizontal(|ui| {
-        ui.set_height(15.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (swatch_rect, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
-        if ui.is_rect_visible(swatch_rect) {
-            let p = ui.painter();
-            p.rect_filled(
-                swatch_rect,
-                egui::CornerRadius::same(3),
-                to_color32(paper_colors.background),
-            );
-            p.rect_stroke(
-                swatch_rect,
-                egui::CornerRadius::same(3),
-                egui::Stroke::new(1.0, t.border),
-                egui::StrokeKind::Inside,
-            );
-        }
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(summary_text.clone())
-                    .size(11.0)
-                    .color(t.text_muted),
-            )
-            .truncate(),
-        )
-        .on_hover_text(summary_text);
-    });
+            (out.prev_rect, out.next_rect) =
+                draw_active_footer_title_row(app, ui, active_idx, total_pages, t);
+
+            if let Some(page) = active_page {
+                ui.add_space(4.0);
+                out.paper_summary_rect = draw_active_paper_summary_row(app, ui, page, t);
+            }
+
+            ui.add_space(8.0);
+            let [pdf_r, dup_r, rot_r, trn_r] =
+                draw_active_footer_action_row(app, ui, active_idx, page_num, t);
+            out.insert_pdf_rect = pdf_r;
+            out.duplicate_rect = dup_r;
+            out.rotate_rect = rot_r;
+            out.transfer_rect = trn_r;
+
+            ui.add_space(6.0);
+            (out.remove_rect, out.add_page_rect, out.add_page_menu_rect) =
+                draw_active_footer_bottom_row(app, ui, total_pages, page_num, active_page, t);
+        })
+        .response
+        .rect;
+
+    out.footer_rect = footer_rect;
+    out
 }
 
 fn draw_card_hairline(ui: &mut egui::Ui, t: &Tokens) {
@@ -3717,10 +4330,9 @@ fn draw_card_hairline(ui: &mut egui::Ui, t: &Tokens) {
 #[derive(Clone, Copy)]
 enum ActionTone {
     Surface,
-    Neutral,
-    Accent,
     Selected,
-    Danger,
+    DangerSurface,
+    DangerFilled,
 }
 
 fn footer_pill_colors(
@@ -3730,19 +4342,11 @@ fn footer_pill_colors(
     t: &Tokens,
 ) -> (Color32, Color32, f32, Color32) {
     if !enabled {
-        if matches!(tone, ActionTone::Danger) {
-            return (
-                Color32::TRANSPARENT,
-                Color32::TRANSPARENT,
-                0.0,
-                t.text_muted.gamma_multiply(0.55),
-            );
-        }
         return (
-            t.toolbar_bg.gamma_multiply(0.75),
-            t.border.gamma_multiply(0.6),
+            t.toolbar_bg.gamma_multiply(0.65),
+            t.border.gamma_multiply(0.55),
             1.0,
-            t.text_muted.gamma_multiply(0.55),
+            t.text_muted.gamma_multiply(0.45),
         );
     }
     match tone {
@@ -3752,29 +4356,23 @@ fn footer_pill_colors(
             1.0,
             t.text,
         ),
-        ActionTone::Neutral => (
-            crate::motion::lerp_color(t.toolbar_bg, t.border.gamma_multiply(0.45), hover_t),
-            crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.6), hover_t),
-            1.0,
-            t.text,
-        ),
-        ActionTone::Accent => (
-            crate::motion::lerp_color(t.accent_soft, t.accent.gamma_multiply(0.22), hover_t),
-            crate::motion::lerp_color(t.accent.gamma_multiply(0.55), t.accent, hover_t),
-            1.0,
-            t.accent,
-        ),
         ActionTone::Selected => (
             crate::motion::lerp_color(t.accent_soft, t.accent.gamma_multiply(0.22), hover_t),
             t.accent,
             1.5,
             t.accent,
         ),
-        ActionTone::Danger => (
-            Color32::TRANSPARENT,
-            Color32::TRANSPARENT,
-            0.0,
-            crate::motion::lerp_color(t.danger_fg, t.text, hover_t * 0.18),
+        ActionTone::DangerSurface => (
+            crate::motion::lerp_color(t.field_bg, t.danger_bg, hover_t),
+            crate::motion::lerp_color(t.border, t.danger_border, hover_t),
+            1.0,
+            t.danger_fg,
+        ),
+        ActionTone::DangerFilled => (
+            crate::motion::lerp_color(t.danger_bg, t.danger_border.gamma_multiply(0.35), hover_t),
+            t.danger_border,
+            1.0,
+            t.danger_fg,
         ),
     }
 }
@@ -3800,17 +4398,46 @@ fn paint_footer_pill_box(
     };
     let p = ui.painter();
     if fill != Color32::TRANSPARENT {
-        p.rect_filled(rect, egui::CornerRadius::same(7), fill);
+        p.rect_filled(rect, egui::CornerRadius::same(8), fill);
     }
     if stroke_w > 0.0 && stroke_c != Color32::TRANSPARENT {
         p.rect_stroke(
             rect,
-            egui::CornerRadius::same(7),
+            egui::CornerRadius::same(8),
             egui::Stroke::new(stroke_w, stroke_c),
             egui::StrokeKind::Inside,
         );
     }
     fg_c
+}
+
+fn sidebar_icon_tile_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    tone: ActionTone,
+    enabled: bool,
+    size: egui::Vec2,
+    t: &Tokens,
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    if ui.is_rect_visible(rect) {
+        let (shake_x, reject_t) =
+            crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
+        let paint_rect = rect.translate(egui::vec2(shake_x, 0.0));
+        let fg_c = paint_footer_pill_box(ui, paint_rect, &resp, tone, enabled, reject_t, t);
+        let icon_rect = egui::Rect::from_center_size(paint_rect.center(), egui::vec2(16.0, 16.0));
+        paint_icon(ui.painter(), icon_rect, icon, fg_c);
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 fn sidebar_action_button(
@@ -3836,7 +4463,7 @@ fn sidebar_action_button(
         let fg_c = paint_footer_pill_box(ui, paint_rect, &resp, tone, enabled, reject_t, t);
         let p = ui.painter();
 
-        let icon_dim = 13.5_f32;
+        let icon_dim = 14.0_f32;
         let gap = 5.0_f32;
         let max_text_w = (paint_rect.width() - 12.0 - icon_dim - gap).max(16.0);
         let mut job = egui::text::LayoutJob::single_section(
@@ -3913,21 +4540,26 @@ mod tests {
             m.footer_rect
         );
         assert!(
-            !app.view.pages_footer_expanded,
-            "active page footer should start collapsed by default"
-        );
-        assert!(
-            m.footer_rect.height() >= 70.0 && m.footer_rect.height() <= 95.0,
-            "expected compact collapsed docked footer card, got height {} ({:?})",
+            m.footer_rect.height() >= 125.0 && m.footer_rect.height() <= 165.0,
+            "expected compact always-visible docked footer, got height {} ({:?})",
             m.footer_rect.height(),
             m.footer_rect
         );
-        assert!(
-            m.footer_rect.contains(m.footer_toggle_rect.center()),
-            "expand/collapse toggle {:?} should lie inside footer {:?}",
-            m.footer_toggle_rect,
-            m.footer_rect
-        );
+        for action_rect in [
+            m.insert_pdf_btn_rect,
+            m.duplicate_btn_rect,
+            m.rotate_btn_rect,
+            m.transfer_btn_rect,
+            m.remove_btn_rect,
+            m.add_page_btn_rect,
+            m.add_page_menu_btn_rect,
+        ] {
+            assert!(
+                action_rect.is_positive() && m.footer_rect.contains(action_rect.center()),
+                "footer action {action_rect:?} should lie inside footer {:?}",
+                m.footer_rect
+            );
+        }
         assert!(
             m.scroll_rect.top() >= m.pages_header_rect.bottom() + 4.0,
             "scroll area {:?} overlapped pages header {:?}",
@@ -3969,8 +4601,8 @@ mod tests {
             m.footer_rect
         );
         assert!(
-            m.footer_rect.height() >= 70.0 && m.footer_rect.height() <= 95.0,
-            "expected compact collapsed docked footer height with 12 pages, got {:?}",
+            m.footer_rect.height() >= 125.0 && m.footer_rect.height() <= 165.0,
+            "expected always-visible docked footer height with 12 pages, got {:?}",
             m.footer_rect
         );
         assert!(
@@ -4049,9 +4681,8 @@ mod tests {
         app.view.settings_tab = crate::SettingsTab::Pen;
 
         let ctx = egui::Context::default();
-        let mut btn_center = None;
         let mut pages_title_right = 0.0_f32;
-        let mut btn_text_left = 0.0_f32;
+        let mut badge_right = 0.0_f32;
         let mut sidebar_metrics = SidebarMetrics::default();
         let mut header_badge_labels = Vec::new();
         for _ in 0..2 {
@@ -4081,29 +4712,30 @@ mod tests {
                             .pages_header_rect
                             .contains(text_rect.center())
                     {
+                        badge_right = text_rect.right();
                         header_badge_labels.push(label.to_string());
-                    }
-                    if label == "Notebook Settings" {
-                        btn_text_left = text_rect.left();
-                        assert!(
-                            text_rect.right() <= sidebar_metrics.panel_rect.right(),
-                            "Notebook Settings label clipped outside sidebar"
-                        );
-                        btn_center = Some(text_rect.center());
                     }
                 }
             }
             out.drop_without_applying_deltas();
         }
+        assert_eq!(header_badge_labels, vec!["1"]);
         assert!(
-            header_badge_labels.is_empty(),
-            "unexpected page count badge in Pages header: {header_badge_labels:?}"
+            sidebar_metrics.settings_btn_rect.is_positive()
+                && sidebar_metrics
+                    .pages_header_rect
+                    .contains(sidebar_metrics.settings_btn_rect.center()),
+            "settings button {:?} should lie inside header {:?}",
+            sidebar_metrics.settings_btn_rect,
+            sidebar_metrics.pages_header_rect
         );
         assert!(
-            pages_title_right < btn_text_left - 8.0,
-            "Pages title ({pages_title_right}) overlapped Notebook Settings ({btn_text_left})"
+            pages_title_right < badge_right
+                && badge_right < sidebar_metrics.settings_btn_rect.left() - 8.0,
+            "Pages ({pages_title_right}) / badge ({badge_right}) overlapped settings button {:?}",
+            sidebar_metrics.settings_btn_rect
         );
-        let pos = btn_center.expect("Notebook Settings button label should be painted");
+        let pos = sidebar_metrics.settings_btn_rect.center();
         for (pressed, time) in [(true, 0.1), (false, 0.15)] {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -4239,23 +4871,18 @@ mod tests {
 
         let ctx = egui::Context::default();
         let (m, rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.0, 3, 0.025);
-        assert!(rects.iter().any(|(s, _)| s == "1 / 2"), "rects: {rects:?}");
-        assert!(
-            rects.iter().any(|(s, _)| s == "Add Page"),
-            "rects: {rects:?}"
-        );
-        assert!(
-            !rects.iter().any(|(s, _)| s == "Duplicate"),
-            "secondary options should stay collapsed initially: {rects:?}"
-        );
-        assert!(
-            !rects.iter().any(|(s, _)| s == "Remove"),
-            "rects: {rects:?}"
-        );
-        assert!(
-            !rects.iter().any(|(s, _)| s == "+ Page"),
-            "rects: {rects:?}"
-        );
+        assert!(rects.iter().any(|(s, _)| s == "1/2"), "rects: {rects:?}");
+        for r in [
+            m.insert_pdf_btn_rect,
+            m.duplicate_btn_rect,
+            m.rotate_btn_rect,
+            m.transfer_btn_rect,
+            m.remove_btn_rect,
+            m.add_page_btn_rect,
+            m.add_page_menu_btn_rect,
+        ] {
+            assert!(r.is_positive() && m.footer_rect.contains(r.center()));
+        }
 
         // Next page button steps to Page 2.
         click_sidebar_pos(&ctx, &mut app, m.next_btn_rect.center(), 0.1);
@@ -4263,51 +4890,35 @@ mod tests {
 
         // Prev page button steps back to Page 1.
         let (m, rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.2, 3, 0.025);
-        assert!(rects.iter().any(|(s, _)| s == "2 / 2"), "rects: {rects:?}");
+        assert!(rects.iter().any(|(s, _)| s == "2/2"), "rects: {rects:?}");
         click_sidebar_pos(&ctx, &mut app, m.prev_btn_rect.center(), 0.3);
         assert_eq!(app.session.doc.active_page_index(), 0);
 
-        // Add Page inserts a new page even while the footer is collapsed.
-        let (_, rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.4, 2, 0.025);
-        let add_pos = text_rect(&rects, "Add Page").center();
-        click_sidebar_pos(&ctx, &mut app, add_pos, 0.5);
+        // Primary Add Page button inserts a new page directly.
+        click_sidebar_pos(&ctx, &mut app, m.add_page_btn_rect.center(), 0.5);
         assert_eq!(app.session.doc.page_count(), 3);
 
-        // Expand footer via the arrow toggle to access Duplicate and Remove.
-        click_sidebar_pos(&ctx, &mut app, m.footer_toggle_rect.center(), 0.7);
-        assert!(app.view.pages_footer_expanded);
-        let (m_exp, exp_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.8, 12, 0.025);
-        assert!(exp_rects.iter().any(|(s, _)| s == "Insert PDF"));
-        assert!(exp_rects.iter().any(|(s, _)| s == "Duplicate"));
-        assert!(exp_rects.iter().any(|(s, _)| s == "Rotate 90°"));
-        assert!(exp_rects.iter().any(|(s, _)| s == "Transfer"));
-        assert!(exp_rects.iter().any(|(s, _)| s == "Remove"));
-
-        // Duplicate copies the active page.
-        let dup_pos = text_rect(&exp_rects, "Duplicate").center();
-        click_sidebar_pos(&ctx, &mut app, dup_pos, 1.2);
+        // Duplicate icon button copies the active page immediately.
+        let (m_dup, _) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.7, 2, 0.025);
+        click_sidebar_pos(&ctx, &mut app, m_dup.duplicate_btn_rect.center(), 0.9);
         assert_eq!(app.session.doc.page_count(), 4);
 
-        // Remove deletes active pages down to 1, where Remove becomes disabled.
+        // Remove icon button deletes active pages down to 1, where Remove becomes disabled.
         for step in 0..3 {
-            let (_, rem_rects) =
-                capture_sidebar_text_rects_at(&ctx, &mut app, 1.3 + f64::from(step) * 0.2, 2, 0.02);
-            let rem_pos = text_rect(&rem_rects, "Remove").center();
-            click_sidebar_pos(&ctx, &mut app, rem_pos, 1.35 + f64::from(step) * 0.2);
+            let (m_rem, _) =
+                capture_sidebar_text_rects_at(&ctx, &mut app, 1.1 + f64::from(step) * 0.2, 2, 0.02);
+            click_sidebar_pos(
+                &ctx,
+                &mut app,
+                m_rem.remove_btn_rect.center(),
+                1.15 + f64::from(step) * 0.2,
+            );
         }
         assert_eq!(app.session.doc.page_count(), 1);
 
-        let (_, rem_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 2.0, 2, 0.02);
-        let rem_pos = text_rect(&rem_rects, "Remove").center();
-        click_sidebar_pos(&ctx, &mut app, rem_pos, 2.1);
+        let (m_last, _) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.9, 2, 0.02);
+        click_sidebar_pos(&ctx, &mut app, m_last.remove_btn_rect.center(), 2.0);
         assert_eq!(app.session.doc.page_count(), 1);
-
-        // Clicking the toggle again collapses the extra options cleanly.
-        click_sidebar_pos(&ctx, &mut app, m_exp.footer_toggle_rect.center(), 2.3);
-        assert!(!app.view.pages_footer_expanded);
-        let (_, collapsed_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 2.4, 12, 0.025);
-        assert!(!collapsed_rects.iter().any(|(s, _)| s == "Duplicate"));
-        assert!(collapsed_rects.iter().any(|(s, _)| s == "Add Page"));
     }
 
     fn run_timed_sidebar_frames(
@@ -4357,9 +4968,8 @@ mod tests {
             m0.scroll_rect
         );
 
-        // Click "+ Add Page" to append Page 13 on a new row below the current viewport.
-        let (_, add_pos, _) = find_sidebar_label_center(&ctx, &mut app, "Add Page");
-        click_sidebar_pos(&ctx, &mut app, add_pos.expect("Add Page button"), 0.6);
+        // Click Add Page to append Page 13 on a new row below the current viewport.
+        click_sidebar_pos(&ctx, &mut app, m0.add_page_btn_rect.center(), 0.6);
         assert_eq!(app.session.doc.page_count(), 13);
         assert_eq!(app.session.doc.active_page_index(), 12);
 
@@ -4372,17 +4982,14 @@ mod tests {
             m_after_add.scroll_rect
         );
 
-        // Expand footer to duplicate twice and push into another new row (Page 14 -> Page 15).
-        click_sidebar_pos(
-            &ctx,
-            &mut app,
-            m_after_add.footer_toggle_rect.center(),
-            1.35,
-        );
-        let (_, exp_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.45, 12, 0.025);
-        let dup_pos = text_rect(&exp_rects, "Duplicate").center();
+        // Duplicate twice directly from the docked action row to push into another new row (Page 14 -> Page 15).
         for i in 0..2 {
-            click_sidebar_pos(&ctx, &mut app, dup_pos, 1.8 + f64::from(i) * 0.15);
+            click_sidebar_pos(
+                &ctx,
+                &mut app,
+                m_after_add.duplicate_btn_rect.center(),
+                1.5 + f64::from(i) * 0.15,
+            );
         }
         assert_eq!(app.session.doc.page_count(), 15);
         assert_eq!(app.session.doc.active_page_index(), 14);
@@ -4441,8 +5048,7 @@ mod tests {
         );
 
         // Add Page while scrolled away: inserts Page 2 off-screen above and must scroll back to highlight it.
-        let (_, add_pos, _) = find_sidebar_label_center(&ctx, &mut app, "Add Page");
-        click_sidebar_pos(&ctx, &mut app, add_pos.expect("Add Page button"), 1.0);
+        click_sidebar_pos(&ctx, &mut app, m_scrolled.add_page_btn_rect.center(), 1.0);
         assert_eq!(app.session.doc.active_page_index(), 1);
 
         let m_after_add = run_timed_sidebar_frames(&ctx, &mut app, 1.1, 24, 0.025, |_| Vec::new());
@@ -4613,32 +5219,41 @@ mod tests {
         let ctx = egui::Context::default();
         let (m, rects) = capture_sidebar_text_rects(&ctx, &mut app);
         let pages_r = text_rect(&rects, "Pages");
-        let settings_r = text_rect(&rects, "Notebook Settings");
-        let saved_r = text_rect(&rects, "Saved (1)");
-        let select_r = text_rect(&rects, "Select");
+        let count_badge_r = rects
+            .iter()
+            .find(|(text, rect)| text == "2" && m.pages_header_rect.contains(rect.center()))
+            .map(|(_, rect)| *rect)
+            .expect("expected page count badge '2' in Pages header");
+        let bm_count_r = rects
+            .iter()
+            .find(|(text, rect)| text == "1" && m.saved_tab_rect.contains(rect.center()))
+            .map(|(_, rect)| *rect)
+            .expect("expected bookmark count '1' inside Saved tab");
 
-        assert!(
-            !rects
-                .iter()
-                .any(|(text, rect)| text == "2" && m.pages_header_rect.contains(rect.center())),
-            "Pages header should not display the page count badge"
-        );
-        assert!((pages_r.center().y - settings_r.center().y).abs() <= 1.5);
-        assert!(settings_r.left() > pages_r.right() + 16.0);
+        assert!((pages_r.center().y - count_badge_r.center().y).abs() <= 1.5);
+        assert!((pages_r.center().y - m.settings_btn_rect.center().y).abs() <= 2.0);
+        assert!(count_badge_r.left() > pages_r.right());
+        assert!(m.settings_btn_rect.left() > count_badge_r.right() + 12.0);
 
-        assert!((saved_r.center().y - select_r.center().y).abs() <= 1.5);
-        assert!(saved_r.top() > pages_r.bottom() + 4.0);
-        assert!(select_r.left() > saved_r.right() + 16.0);
-        assert!(m.pages_header_rect.contains(saved_r.center()));
-        assert!(m.pages_header_rect.contains(select_r.center()));
+        assert!((m.all_tab_rect.center().y - m.saved_tab_rect.center().y).abs() <= 1.5);
+        assert!((m.all_tab_rect.center().y - m.select_btn_rect.center().y).abs() <= 1.5);
+        assert!(m.all_tab_rect.top() > pages_r.bottom() + 4.0);
+        assert!(m.select_btn_rect.left() >= m.saved_tab_rect.right() + 4.0);
+        assert!(m.pages_header_rect.contains(bm_count_r.center()));
+        assert!(m.pages_header_rect.contains(m.all_tab_rect.center()));
+        assert!(m.pages_header_rect.contains(m.select_btn_rect.center()));
 
-        // Clicking Select switches the right header pill to Done on the same row.
-        click_sidebar_pos(&ctx, &mut app, select_r.center(), 0.2);
+        // Clicking Saved tab filters to bookmarked pages; clicking All restores all pages.
+        click_sidebar_pos(&ctx, &mut app, m.saved_tab_rect.center(), 0.2);
+        assert!(app.view.pages_bookmarked_only);
+        click_sidebar_pos(&ctx, &mut app, m.all_tab_rect.center(), 0.35);
+        assert!(!app.view.pages_bookmarked_only);
+
+        // Clicking Select button toggles multi-select mode cleanly.
+        click_sidebar_pos(&ctx, &mut app, m.select_btn_rect.center(), 0.5);
         assert!(app.view.pages_select_mode);
-        let (_, sel_rects) = capture_sidebar_text_rects(&ctx, &mut app);
-        let done_r = text_rect(&sel_rects, "Done");
-        let saved_after_r = text_rect(&sel_rects, "Saved (1)");
-        assert!((done_r.center().y - saved_after_r.center().y).abs() <= 1.5);
+        click_sidebar_pos(&ctx, &mut app, m.select_btn_rect.center(), 0.65);
+        assert!(!app.view.pages_select_mode);
     }
 
     #[test]
@@ -4654,203 +5269,188 @@ mod tests {
         let ctx = egui::Context::default();
         let (m, rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.0, 3, 0.025);
         let page_title_r = text_rect(&rects, "Page 177");
-        let counter_r = text_rect(&rects, "177 / 200");
+        let counter_r = text_rect(&rects, "177/200");
         assert!(
-            page_title_r.right() + 12.0 <= m.prev_btn_rect.left(),
+            page_title_r.right() + 8.0 <= m.prev_btn_rect.left(),
             "Page 177 label {:?} collided with prev stepper {:?}",
             page_title_r,
             m.prev_btn_rect
         );
-        assert!(m.prev_btn_rect.right() < counter_r.left());
-        assert!(counter_r.right() < m.next_btn_rect.left());
+        assert!(m.prev_btn_rect.right() <= counter_r.left());
+        assert!(counter_r.right() <= m.next_btn_rect.left());
 
-        let add_collapsed_r = text_rect(&rects, "Add Page");
-        assert!((add_collapsed_r.center().y - m.footer_toggle_rect.center().y).abs() <= 1.5);
-        assert!(add_collapsed_r.right() + 6.0 <= m.footer_toggle_rect.left());
-        assert!(!rects.iter().any(|(s, _)| s == "Insert PDF"));
+        let action_row = [
+            m.insert_pdf_btn_rect,
+            m.duplicate_btn_rect,
+            m.rotate_btn_rect,
+            m.transfer_btn_rect,
+        ];
+        for pair in action_row.windows(2) {
+            assert!((pair[0].center().y - pair[1].center().y).abs() <= 1.5);
+            assert!(pair[0].right() + 4.0 <= pair[1].left());
+        }
+        for r in action_row {
+            assert!(m.footer_rect.contains(r.center()));
+            assert!(r.top() > m.paper_summary_rect.bottom() + 4.0);
+        }
 
-        // Expand footer and verify all secondary action rows and Add Page align without overlap.
-        click_sidebar_pos(&ctx, &mut app, m.footer_toggle_rect.center(), 0.2);
-        let (m_exp, exp_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.3, 12, 0.025);
-        let add_r = text_rect(&exp_rects, "Add Page");
-        let pdf_r = text_rect(&exp_rects, "Insert PDF");
-        let dup_r = text_rect(&exp_rects, "Duplicate");
-        let rot_r = text_rect(&exp_rects, "Rotate 90°");
-        let trn_r = text_rect(&exp_rects, "Transfer");
-        let rem_r = text_rect(&exp_rects, "Remove");
-
-        assert!((pdf_r.center().y - dup_r.center().y).abs() <= 1.5);
-        assert!((rot_r.center().y - trn_r.center().y).abs() <= 1.5);
-        assert!(rot_r.top() > pdf_r.bottom() + 8.0);
-        assert!(rem_r.top() > rot_r.bottom() + 8.0);
-        assert!(add_r.top() > rem_r.bottom() + 10.0);
-        assert!((add_r.center().y - m_exp.footer_toggle_rect.center().y).abs() <= 1.5);
-        assert!(m_exp.footer_rect.contains(pdf_r.center()));
-        assert!(m_exp.footer_rect.contains(add_r.center()));
+        assert!(m.remove_btn_rect.top() > m.insert_pdf_btn_rect.bottom() + 4.0);
+        assert!((m.remove_btn_rect.center().y - m.add_page_btn_rect.center().y).abs() <= 1.5);
+        assert!(
+            (m.add_page_btn_rect.center().y - m.add_page_menu_btn_rect.center().y).abs() <= 1.5
+        );
+        assert!(m.remove_btn_rect.right() + 4.0 <= m.add_page_btn_rect.left());
+        assert!((m.add_page_btn_rect.right() - m.add_page_menu_btn_rect.left()).abs() <= 0.5);
+        assert!(m.footer_rect.contains(m.remove_btn_rect.center()));
+        assert!(m.footer_rect.contains(m.add_page_menu_btn_rect.center()));
 
         let (w_before, h_before) = app.session.doc.page_dimensions(176).expect("page dims");
-        click_sidebar_pos(&ctx, &mut app, rot_r.center(), 0.7);
+        click_sidebar_pos(&ctx, &mut app, m.rotate_btn_rect.center(), 0.7);
         let (w_after, h_after) = app.session.doc.page_dimensions(176).expect("page dims");
         assert_eq!((w_after, h_after), (h_before, w_before));
     }
 
     #[test]
-    fn active_page_footer_expands_and_collapses_smoothly_keeping_toggle_anchored() {
+    fn add_page_split_menu_inserts_template_custom_template_and_closes_outside() {
         let mut app = PaperCraftApp::default();
+        let png = papercraft_raster::png_encode(4, 4, &[245, 238, 220, 255].repeat(16))
+            .expect("encode test PNG");
+        let saved_tpl = app
+            .session
+            .execute(
+                "template.saveFromImage",
+                &json!({ "name": "Cream Card", "bytes": png }),
+            )
+            .expect("save custom template");
+        let custom_id = saved_tpl["id"]
+            .as_str()
+            .expect("custom template id")
+            .to_string();
+
         let ctx = egui::Context::default();
+        let (m, _) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.0, 3, 0.025);
 
-        let (m_collapsed, collapsed_rects) =
-            capture_sidebar_text_rects_at(&ctx, &mut app, 0.0, 4, 0.025);
-        assert!(!app.view.pages_footer_expanded);
+        // Open the quick-add template popover via the chevron half of the split Add Page button.
+        click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 0.2);
+        let (_, menu_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.3, 4, 0.025);
         assert!(
-            m_collapsed.footer_rect.height() >= 70.0 && m_collapsed.footer_rect.height() <= 90.0,
-            "unexpected collapsed footer height {:?}",
-            m_collapsed.footer_rect
+            menu_rects
+                .iter()
+                .any(|(s, _)| s == "ADD PAGE WITH TEMPLATE")
         );
-        assert!(!collapsed_rects.iter().any(|(s, _)| s == "Insert PDF"));
+        assert!(menu_rects.iter().any(|(s, _)| s == "Grid"));
+        assert!(menu_rects.iter().any(|(s, _)| s == "Blank"));
+        assert!(menu_rects.iter().any(|(s, _)| s == "Cream Card"));
+        assert!(menu_rects.iter().any(|(s, _)| s == "Insert PDF Pages..."));
 
-        // Click the arrow toggle button to expand.
-        let toggle_center_collapsed = m_collapsed.footer_toggle_rect.center();
-        click_sidebar_pos(&ctx, &mut app, toggle_center_collapsed, 0.2);
-        assert!(app.view.pages_footer_expanded);
-
-        // Verify intermediate frames animate height smoothly without clipping or scroll overlap.
-        let mut prev_h = m_collapsed.footer_rect.height();
-        let mut saw_mid = false;
-        for step in 1..=10 {
-            let m_step = run_timed_sidebar_frames(
-                &ctx,
-                &mut app,
-                0.25 + f64::from(step) * 0.025,
-                1,
-                0.025,
-                |_| Vec::new(),
-            );
-            assert!(
-                m_step.footer_rect.bottom() <= m_step.panel_rect.bottom() + 0.5,
-                "step {step}: footer {:?} clipped below panel {:?}",
-                m_step.footer_rect,
-                m_step.panel_rect
-            );
-            assert!(
-                m_step.footer_rect.top() >= m_step.scroll_rect.bottom() + 4.0,
-                "step {step}: footer {:?} overlapped scroll area {:?}",
-                m_step.footer_rect,
-                m_step.scroll_rect
-            );
-            let h = m_step.footer_rect.height();
-            assert!(
-                h >= prev_h - 0.5,
-                "height regressed during expand: {h} < {prev_h}"
-            );
-            if h > m_collapsed.footer_rect.height() + 10.0 && step < 8 {
-                saw_mid = true;
-            }
-            prev_h = h;
-        }
-        assert!(saw_mid, "expected smooth intermediate expansion heights");
-
-        let (m_expanded, exp_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.6, 4, 0.025);
+        let grid_r = text_rect(&menu_rects, "Grid");
         assert!(
-            m_expanded.footer_rect.height() > m_collapsed.footer_rect.height() + 90.0,
-            "expanded footer {:?} should be noticeably taller than collapsed {:?}",
-            m_expanded.footer_rect,
-            m_collapsed.footer_rect
-        );
-        assert!(exp_rects.iter().any(|(s, _)| s == "Insert PDF"));
-        assert!(exp_rects.iter().any(|(s, _)| s == "Duplicate"));
-        assert!(exp_rects.iter().any(|(s, _)| s == "Rotate 90°"));
-        assert!(exp_rects.iter().any(|(s, _)| s == "Transfer"));
-        assert!(exp_rects.iter().any(|(s, _)| s == "Remove"));
-
-        // Toggle stays anchored at the bottom so clicking again collapses without chasing it.
-        assert!(
-            (m_expanded.footer_toggle_rect.center() - toggle_center_collapsed).length() <= 1.0,
-            "toggle shifted from {:?} to {:?}",
-            toggle_center_collapsed,
-            m_expanded.footer_toggle_rect.center()
+            grid_r.bottom() <= m.footer_rect.top() + 2.0,
+            "quick menu item {grid_r:?} should open above docked footer {:?}",
+            m.footer_rect
         );
 
-        click_sidebar_pos(&ctx, &mut app, m_expanded.footer_toggle_rect.center(), 0.8);
-        assert!(!app.view.pages_footer_expanded);
-        let (m_recollapsed, recollapsed_rects) =
-            capture_sidebar_text_rects_at(&ctx, &mut app, 0.9, 12, 0.025);
-        assert!(
-            (m_recollapsed.footer_rect.height() - m_collapsed.footer_rect.height()).abs() <= 0.5,
-            "re-collapsed height {:?} != initial {:?}",
-            m_recollapsed.footer_rect,
-            m_collapsed.footer_rect
+        // Clicking Grid inserts a Grid page after Page 1 and closes the popover.
+        click_sidebar_pos(&ctx, &mut app, grid_r.center(), 0.5);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert_eq!(app.session.doc.active_page_index(), 1);
+        assert_eq!(
+            app.session.doc.paper_template,
+            papercraft_doc::PaperTemplate::Grid
         );
-        assert!(!recollapsed_rects.iter().any(|(s, _)| s == "Insert PDF"));
+        let (_, after_grid_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.6, 3, 0.025);
+        assert!(
+            !after_grid_rects
+                .iter()
+                .any(|(s, _)| s == "Insert PDF Pages...")
+        );
+
+        // Re-open menu and insert the custom template page.
+        click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 0.8);
+        let (_, custom_menu_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.9, 4, 0.025);
+        let custom_r = text_rect(&custom_menu_rects, "Cream Card");
+        click_sidebar_pos(&ctx, &mut app, custom_r.center(), 1.1);
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert_eq!(app.session.doc.active_page_index(), 2);
+        assert_eq!(
+            app.session.doc.custom_template_id.as_deref(),
+            Some(custom_id.as_str())
+        );
+
+        // Re-open menu and click outside to close without adding a page.
+        click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 1.3);
+        let (_, open_again_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.4, 4, 0.025);
+        assert!(
+            open_again_rects
+                .iter()
+                .any(|(s, _)| s == "Insert PDF Pages...")
+        );
+        click_sidebar_pos(&ctx, &mut app, egui::pos2(760.0, 320.0), 1.6);
+        let (_, closed_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.7, 3, 0.025);
+        assert!(!closed_rects.iter().any(|(s, _)| s == "Insert PDF Pages..."));
+        assert_eq!(app.session.doc.page_count(), 3);
+
+        // Read-Only mode disables opening the quick-add popover.
+        let _ = app
+            .session
+            .execute("editor.setReadOnly", &json!({ "enabled": true }));
+        click_sidebar_pos(&ctx, &mut app, m.add_page_menu_btn_rect.center(), 1.9);
+        let (_, ro_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 2.0, 3, 0.025);
+        assert!(!ro_rects.iter().any(|(s, _)| s == "Insert PDF Pages..."));
     }
 
     #[test]
-    fn active_page_footer_collapses_when_clicking_outside_footer_card() {
+    fn pages_sidebar_omits_dashed_pdf_dropzone_and_keeps_footer_actions() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let mut app = PaperCraftApp::default();
-        let _ = app.session.execute("page.add", &json!({}));
-        assert_eq!(app.session.doc.page_count(), 2);
-        assert_eq!(app.session.doc.active_page_index(), 1);
+        let pick_calls = Arc::new(AtomicUsize::new(0));
+        let pick_calls_hook = Arc::clone(&pick_calls);
+        app.hooks.pick_open_file = Some(Box::new(move |_| {
+            pick_calls_hook.fetch_add(1, Ordering::SeqCst);
+            None
+        }));
 
         let ctx = egui::Context::default();
-        let (m_collapsed, _) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.0, 4, 0.025);
-        assert!(!app.view.pages_footer_expanded);
-
-        // Expand footer via the chevron toggle.
-        click_sidebar_pos(&ctx, &mut app, m_collapsed.footer_toggle_rect.center(), 0.2);
-        assert!(app.view.pages_footer_expanded);
-        let (_, exp_rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.3, 12, 0.025);
-        assert!(exp_rects.iter().any(|(s, _)| s == "Duplicate"));
-
-        // Clicking an action inside the expanded footer keeps it open.
-        let rot_pos = text_rect(&exp_rects, "Rotate 90°").center();
-        click_sidebar_pos(&ctx, &mut app, rot_pos, 0.7);
-        assert!(app.view.pages_footer_expanded);
-
-        // Clicking outside the sidebar (on the canvas) collapses the footer cleanly.
-        click_sidebar_pos(&ctx, &mut app, egui::pos2(800.0, 400.0), 0.9);
-        assert!(!app.view.pages_footer_expanded);
-        let (m_recollapsed, recollapsed_rects) =
-            capture_sidebar_text_rects_at(&ctx, &mut app, 1.0, 12, 0.025);
+        let (m, rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.0, 3, 0.025);
         assert!(
-            (m_recollapsed.footer_rect.height() - m_collapsed.footer_rect.height()).abs() <= 0.5,
-            "re-collapsed height {:?} != initial {:?}",
-            m_recollapsed.footer_rect,
-            m_collapsed.footer_rect
+            !rects
+                .iter()
+                .any(|(s, _)| s == "Drop a PDF here or add a new sheet below."),
+            "dashed PDF dropzone card must stay removed from Pages sidebar"
         );
-        assert!(!recollapsed_rects.iter().any(|(s, _)| s == "Insert PDF"));
+        assert!(m.insert_pdf_btn_rect.is_positive());
+        assert!(m.add_page_btn_rect.is_positive());
 
-        // Re-expand and click a page thumbnail inside the sidebar above the footer:
-        // collapses the footer while still selecting Page 1.
-        click_sidebar_pos(
-            &ctx,
-            &mut app,
-            m_recollapsed.footer_toggle_rect.center(),
-            1.4,
+        // Footer Import PDF button still triggers PDF import.
+        click_sidebar_pos(&ctx, &mut app, m.insert_pdf_btn_rect.center(), 0.2);
+        assert_eq!(pick_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            app.view.pdf_import_target,
+            crate::PdfImportTarget::InsertIntoActive
         );
-        assert!(app.view.pages_footer_expanded);
-        let (m_exp2, _) = capture_sidebar_text_rects_at(&ctx, &mut app, 1.5, 12, 0.025);
-        click_sidebar_pos(&ctx, &mut app, m_exp2.first_tile_rect.center(), 1.9);
-        assert!(!app.view.pages_footer_expanded);
-        assert_eq!(app.session.doc.active_page_index(), 0);
 
-        // Re-expand, verify invalid target rect guard and outside-touch collapse.
-        let _ = capture_sidebar_text_rects_at(&ctx, &mut app, 2.0, 12, 0.025);
-        click_sidebar_pos(&ctx, &mut app, m_collapsed.footer_toggle_rect.center(), 2.4);
-        assert!(app.view.pages_footer_expanded);
-        let _ = capture_sidebar_text_rects_at(&ctx, &mut app, 2.5, 12, 0.025);
-        assert!(!pointer_pressed_outside_rect(&ctx, egui::Rect::NOTHING));
+        // Footer Add sheet button still appends a new page.
+        click_sidebar_pos(&ctx, &mut app, m.add_page_btn_rect.center(), 0.4);
+        assert_eq!(app.session.doc.page_count(), 2);
+    }
 
-        let _ = run_timed_sidebar_frames(&ctx, &mut app, 3.0, 1, 0.025, |_| {
-            vec![egui::Event::Touch {
-                device_id: egui::TouchDeviceId(1),
-                id: egui::TouchId(1),
-                phase: egui::TouchPhase::Start,
-                pos: egui::pos2(720.0, 320.0),
-                force: Some(0.5),
-            }]
-        });
-        assert!(!pointer_pressed_outside_rect(&ctx, egui::Rect::NOTHING));
-        assert!(!app.view.pages_footer_expanded);
+    #[test]
+    fn clicking_paper_summary_opens_notebook_settings_on_paper_step() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let (m, rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.0, 3, 0.025);
+        assert!(
+            rects
+                .iter()
+                .any(|(s, _)| s == "Ruled (Narrow) · Pure White"),
+            "expected paper summary text in footer, got {rects:?}"
+        );
+        assert!(m.paper_summary_rect.is_positive());
+
+        click_sidebar_pos(&ctx, &mut app, m.paper_summary_rect.center(), 0.2);
+        assert_eq!(app.view.active_modal, Some(ActiveModal::NotebookSettings));
+        assert_eq!(app.view.notebook_settings_step, 1);
     }
 
     #[test]
@@ -4869,34 +5469,36 @@ mod tests {
         );
 
         let ctx = egui::Context::default();
-        let (_, rects) = capture_sidebar_text_rects(&ctx, &mut app);
-        let select_r = text_rect(&rects, "Select");
-        click_sidebar_pos(&ctx, &mut app, select_r.center(), 0.2);
+        let (m0, _) = capture_sidebar_text_rects(&ctx, &mut app);
+        click_sidebar_pos(&ctx, &mut app, m0.select_btn_rect.center(), 0.2);
         assert!(app.view.pages_select_mode);
 
         let (m_sel, sel_rects) = capture_sidebar_text_rects(&ctx, &mut app);
-        assert!(!sel_rects.iter().any(|(s, _)| s == "Add Page"));
-        assert!(!sel_rects.iter().any(|(s, _)| s == "Insert PDF"));
+        assert_eq!(m_sel.add_page_btn_rect, egui::Rect::NOTHING);
+        assert_eq!(m_sel.insert_pdf_btn_rect, egui::Rect::NOTHING);
 
         let sel_count_r = text_rect(&sel_rects, "0 selected");
         let all_r = text_rect(&sel_rects, "All");
         let clear_r = text_rect(&sel_rects, "Clear");
-        let dup_r = text_rect(&sel_rects, "Duplicate");
-        let rot_r = text_rect(&sel_rects, "Rotate 90°");
-        let trn_r = text_rect(&sel_rects, "Transfer");
-        let export_r = text_rect(&sel_rects, "Export");
         let rem_r = text_rect(&sel_rects, "Remove Selected");
 
         assert!((sel_count_r.center().y - all_r.center().y).abs() <= 1.5);
         assert!((all_r.center().y - clear_r.center().y).abs() <= 1.5);
-        assert!((dup_r.center().y - rot_r.center().y).abs() <= 1.5);
-        assert!((trn_r.center().y - export_r.center().y).abs() <= 1.5);
-        assert!(rem_r.top() > trn_r.bottom() + 8.0);
+        let batch_row = [
+            m_sel.batch_dup_btn_rect,
+            m_sel.batch_rotate_btn_rect,
+            m_sel.batch_transfer_btn_rect,
+            m_sel.batch_export_btn_rect,
+        ];
+        for pair in batch_row.windows(2) {
+            assert!((pair[0].center().y - pair[1].center().y).abs() <= 1.5);
+            assert!(pair[0].right() + 4.0 <= pair[1].left());
+        }
+        assert!(rem_r.top() > m_sel.batch_transfer_btn_rect.bottom() + 4.0);
         assert!(m_sel.footer_rect.contains(rem_r.center()));
 
-        // Filter to Saved (2) and click All: selects only the 2 visible bookmarked pages.
-        let saved_r = text_rect(&sel_rects, "Saved (2)");
-        click_sidebar_pos(&ctx, &mut app, saved_r.center(), 0.4);
+        // Filter to bookmarked pages and click All: selects only the 2 visible bookmarked pages.
+        click_sidebar_pos(&ctx, &mut app, m_sel.saved_tab_rect.center(), 0.4);
         assert!(app.view.pages_bookmarked_only);
         click_sidebar_pos(&ctx, &mut app, all_r.center(), 0.6);
         assert_eq!(app.view.selected_page_indices, vec![1, 3]);
@@ -4908,11 +5510,10 @@ mod tests {
         click_sidebar_pos(&ctx, &mut app, clear_after_r.center(), 0.8);
         assert!(app.view.selected_page_indices.is_empty());
 
-        let done_r = text_rect(&two_sel_rects, "Done");
-        click_sidebar_pos(&ctx, &mut app, done_r.center(), 1.0);
+        click_sidebar_pos(&ctx, &mut app, m_sel.select_btn_rect.center(), 1.0);
         assert!(!app.view.pages_select_mode);
-        let (_, normal_rects) = capture_sidebar_text_rects(&ctx, &mut app);
-        assert!(normal_rects.iter().any(|(s, _)| s == "Add Page"));
+        let (m_normal, _) = capture_sidebar_text_rects(&ctx, &mut app);
+        assert!(m_normal.add_page_btn_rect.is_positive());
     }
 
     fn setup_three_page_reorder_app() -> (PaperCraftApp, egui::Context) {
@@ -5106,15 +5707,15 @@ mod tests {
             ]
         );
 
-        let mut rects = Vec::new();
+        let mut m0 = SidebarMetrics::default();
         for f in 0..4 {
-            rects = run_sidebar_modal_step(&ctx, &mut app, f as f64 * 0.02, vec![]).1;
+            m0 = run_sidebar_modal_step(&ctx, &mut app, f as f64 * 0.02, vec![]).0;
         }
 
         // Enter selection mode via the Select button: drag-and-drop reorder is now enabled.
-        click_sidebar_modal_pos(&ctx, &mut app, text_rect(&rects, "Select").center(), 0.20);
+        click_sidebar_modal_pos(&ctx, &mut app, m0.select_btn_rect.center(), 0.20);
         assert!(app.view.pages_select_mode);
-        rects = settle_sidebar_modal(&ctx, &mut app, 0.24).1;
+        let rects = settle_sidebar_modal(&ctx, &mut app, 0.24).1;
         assert!(
             rects
                 .iter()
@@ -5161,7 +5762,7 @@ mod tests {
         );
 
         // Cancel leaves order and selected indices unchanged.
-        rects = settle_sidebar_modal(&ctx, &mut app, 0.86).1;
+        let rects = settle_sidebar_modal(&ctx, &mut app, 0.86).1;
         click_sidebar_modal_pos(&ctx, &mut app, text_rect(&rects, "Cancel").center(), 1.20);
         settle_sidebar_modal(&ctx, &mut app, 1.24);
         assert_eq!(app.view.active_modal, None);
@@ -5179,7 +5780,7 @@ mod tests {
         // Drag again and confirm with "Move Page" -> reorders pages and remaps selection.
         drag_sidebar_tile(&ctx, &mut app, p1_drag, p3_drop, 1.60);
         assert_eq!(app.view.active_modal, Some(ActiveModal::ConfirmReorderPage));
-        rects = settle_sidebar_modal(&ctx, &mut app, 1.66).1;
+        let rects = settle_sidebar_modal(&ctx, &mut app, 1.66).1;
         click_sidebar_modal_pos(
             &ctx,
             &mut app,

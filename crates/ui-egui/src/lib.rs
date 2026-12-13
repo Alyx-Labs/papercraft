@@ -113,6 +113,14 @@ pub enum SettingsTab {
     System,
 }
 
+/// Active tab inside the Appearance Infinite Theme Presets card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InfinitePresetTab {
+    #[default]
+    Starter,
+    Custom,
+}
+
 /// Which drawer occupies the unified side slot when the toolbar is docked vertically.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SideDrawerKind {
@@ -616,7 +624,6 @@ pub struct ViewState {
     pub tag_edit_focus_pending: bool,
     pub pages_bookmarked_only: bool,
     pub pages_select_mode: bool,
-    pub pages_footer_expanded: bool,
     pub selected_page_indices: Vec<usize>,
     pub pages_drag_source: Option<usize>,
     pub pending_page_reorder: Option<PendingPageReorder>,
@@ -750,6 +757,8 @@ pub struct ViewState {
     pub safe_insets: SafeAreaInsets,
     pub last_viewport_width: f32,
     pub touch_ergonomics_active: bool,
+    pub fullscreen_fallback: bool,
+    pub infinite_presets_tab: InfinitePresetTab,
     pub infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft,
 }
 
@@ -850,7 +859,6 @@ impl Default for ViewState {
             tag_edit_focus_pending: false,
             pages_bookmarked_only: false,
             pages_select_mode: false,
-            pages_footer_expanded: false,
             selected_page_indices: Vec::new(),
             pages_drag_source: None,
             pending_page_reorder: None,
@@ -986,6 +994,8 @@ impl Default for ViewState {
             safe_insets: SafeAreaInsets::ZERO,
             last_viewport_width: 0.0,
             touch_ergonomics_active: false,
+            fullscreen_fallback: false,
+            infinite_presets_tab: InfinitePresetTab::default(),
             infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft::default(),
         }
     }
@@ -1337,6 +1347,9 @@ pub type SyncImeSessionFn = Box<dyn FnMut(&PlatformImeSession)>;
 pub type ShowSoftKeyboardFn = Box<dyn FnMut()>;
 pub type HideSoftKeyboardFn = Box<dyn FnMut()>;
 pub type SmallestScreenWidthDpFn = Box<dyn Fn() -> u32>;
+pub type FullscreenSupportedFn = Box<dyn Fn() -> bool>;
+pub type IsFullscreenFn = Box<dyn Fn() -> bool>;
+pub type SetFullscreenFn = Box<dyn FnMut(bool)>;
 
 #[derive(Default)]
 pub struct PlatformHooks {
@@ -1392,6 +1405,9 @@ pub struct PlatformHooks {
     pub print_pdf: Option<PrintPdfFn>,
     pub print_pdf_on_main_thread: Option<PrintPdfMainThreadFn>,
     pub print_web_pages: Option<PrintWebPagesFn>,
+    pub fullscreen_supported: Option<FullscreenSupportedFn>,
+    pub is_fullscreen: Option<IsFullscreenFn>,
+    pub set_fullscreen: Option<SetFullscreenFn>,
 }
 
 type AutosaveJob = (usize, PathBuf, Arc<Document>);
@@ -1781,6 +1797,7 @@ pub struct PaperCraftApp {
     ime_dismissed_this_frame: bool,
     last_default_toolbar_check_rev: u64,
     last_compact_phone_observed: bool,
+    last_egui_copy_text: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1901,6 +1918,7 @@ impl PaperCraftApp {
             ime_dismissed_this_frame: false,
             last_default_toolbar_check_rev: 0,
             last_compact_phone_observed: false,
+            last_egui_copy_text: None,
         };
         app.apply_platform_default_toolbar_position_if_needed();
         app.last_default_toolbar_check_rev = app.session.revision;
@@ -3876,6 +3894,10 @@ impl PaperCraftApp {
         if i.modifiers.command && i.key_pressed(egui::Key::O) {
             return Some(KeyboardShortcutAction::OpenNotebookDialog);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if is_fullscreen_shortcut_pressed(i) {
+            return Some(KeyboardShortcutAction::ToggleFullscreen);
+        }
         if self.view.screen == AppScreen::Home {
             if i.key_pressed(egui::Key::Escape)
                 && self.view.inspector_open
@@ -4125,6 +4147,10 @@ impl PaperCraftApp {
                     modal::open(self, modal::ActiveModal::KeyboardShortcuts);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            KeyboardShortcutAction::ToggleFullscreen => {
+                self.toggle_fullscreen(ctx);
+            }
             KeyboardShortcutAction::StepPage(delta) => {
                 let idx = self.session.doc.active_page_index();
                 let target = if delta < 0 {
@@ -4168,7 +4194,9 @@ enum KeyboardShortcutAction {
     DuplicateSelection,
     GroupSelection,
     UngroupSelection,
-    CopySelection { cut: bool },
+    CopySelection {
+        cut: bool,
+    },
     DeleteSelection,
     SelectTool(&'static str),
     AdjustPenSize(f32),
@@ -4178,7 +4206,18 @@ enum KeyboardShortcutAction {
     CloseActiveTab,
     OpenPrintModal,
     ToggleKeyboardShortcuts,
+    #[cfg(not(target_arch = "wasm32"))]
+    ToggleFullscreen,
     StepPage(isize),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_fullscreen_shortcut_pressed(i: &egui::InputState) -> bool {
+    !i.modifiers.command
+        && !i.modifiers.ctrl
+        && !i.modifiers.alt
+        && !i.modifiers.shift
+        && i.key_pressed(egui::Key::F11)
 }
 
 fn is_shortcuts_toggle_pressed(i: &egui::InputState) -> bool {
@@ -4195,6 +4234,37 @@ fn is_shortcuts_toggle_pressed(i: &egui::InputState) -> bool {
 }
 
 impl PaperCraftApp {
+    pub(crate) fn is_fullscreen_supported(&self) -> bool {
+        self.hooks.fullscreen_supported.as_ref().is_none_or(|f| f())
+    }
+
+    pub(crate) fn is_fullscreen(&self, ctx: &egui::Context) -> bool {
+        if let Some(check) = self.hooks.is_fullscreen.as_ref() {
+            return check();
+        }
+        ctx.input(|i| i.viewport().fullscreen)
+            .unwrap_or(self.view.fullscreen_fallback)
+    }
+
+    pub(crate) fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
+        if !self.is_fullscreen_supported() {
+            return;
+        }
+        self.view.fullscreen_fallback = enabled;
+        if let Some(set_fn) = self.hooks.set_fullscreen.as_mut() {
+            set_fn(enabled);
+            ctx.request_repaint();
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        let next = !self.is_fullscreen(ctx);
+        self.set_fullscreen(ctx, next);
+    }
+
     pub(crate) fn flush_pending_autosaves(&mut self) {
         if let Some(mut worker) = self.autosave.take() {
             worker.shutdown(&mut self.session);
@@ -4681,6 +4751,7 @@ impl PaperCraftApp {
         });
         for (is_copy, payload) in forwarded {
             if is_copy {
+                self.last_egui_copy_text = Some(payload.clone());
                 if let Some(set_cb) = self.hooks.set_clipboard_text.as_mut() {
                     set_cb(&payload);
                 }
@@ -4972,6 +5043,87 @@ fn effective_pixels_per_point(ctx: &egui::Context, raw_input: &egui::RawInput) -
     }
 }
 
+/// Returns whether `ev` represents a platform paste shortcut or dedicated paste key press.
+fn is_paste_key_event(ev: &egui::Event) -> bool {
+    matches!(
+        ev,
+        egui::Event::Key {
+            pressed: true,
+            key,
+            modifiers,
+            ..
+        } if *key == egui::Key::Paste
+            || (*key == egui::Key::V && modifiers.command_only())
+            || (*key == egui::Key::Insert
+                && modifiers.shift
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.alt)
+    )
+}
+
+/// Normalizes CRLF/CR line endings and drops empty clipboard payloads.
+fn normalize_clipboard_text(raw: String) -> Option<String> {
+    let normalized = if raw.contains('\r') {
+        raw.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        raw
+    };
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+impl PaperCraftApp {
+    /// Replaces internal fallback `egui::Event::Paste` payloads with live OS clipboard text when
+    /// platform clipboard hooks are active so text fields always paste current system text.
+    fn sync_os_clipboard_paste_events(&mut self, raw_input: &mut egui::RawInput) {
+        let polled_paste = self.hooks.paste_poll.as_mut().is_some_and(|poll| poll());
+        let has_paste_image = raw_input
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::PasteImage(_)));
+        let has_paste_text_event = raw_input
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::Paste(_)));
+        let has_raw_paste_key = raw_input.events.iter().any(is_paste_key_event);
+
+        if !(polled_paste || has_paste_text_event || has_raw_paste_key) {
+            return;
+        }
+
+        self.view.paste_requested = true;
+        if has_paste_image {
+            return;
+        }
+
+        let Some(read_clipboard) = self.hooks.clipboard_text.as_mut() else {
+            return;
+        };
+
+        if let Some(os_text) = read_clipboard().and_then(normalize_clipboard_text) {
+            raw_input
+                .events
+                .retain(|ev| !matches!(ev, egui::Event::Paste(_)));
+            raw_input.events.push(egui::Event::Paste(os_text));
+            return;
+        }
+
+        let stale_copy = self.last_egui_copy_text.as_deref();
+        let os_writer_active = self.hooks.set_clipboard_text.is_some()
+            && cfg!(any(
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "android"
+            ));
+        raw_input.events.retain(|ev| match ev {
+            egui::Event::Paste(s) => {
+                !s.is_empty() && !(os_writer_active && stale_copy == Some(s.as_str()))
+            }
+            _ => true,
+        });
+    }
+}
+
 impl eframe::App for PaperCraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let os_pen_id = self.hooks.pen_pointer_id.as_ref().and_then(|f| f());
@@ -5036,23 +5188,7 @@ impl eframe::App for PaperCraftApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(160));
         }
         self.stylus_synced_in_raw_hook = true;
-        if self.hooks.paste_poll.as_mut().is_some_and(|poll| poll()) {
-            self.view.paste_requested = true;
-            let already_has_paste = raw_input
-                .events
-                .iter()
-                .any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_)));
-            let text_widget_active = self.view.text_editing
-                || self.view.text_link_editor_open
-                || ctx.egui_wants_keyboard_input();
-            if !already_has_paste
-                && text_widget_active
-                && let Some(text) = self.hooks.clipboard_text.as_mut().and_then(|f| f())
-                && !text.is_empty()
-            {
-                raw_input.events.push(egui::Event::Paste(text));
-            }
-        }
+        self.sync_os_clipboard_paste_events(raw_input);
         self.poll_and_inject_ime_events(ctx, raw_input);
     }
 
@@ -11743,5 +11879,159 @@ mod tests {
             display_version_tooltip(),
             version_status_tooltip(env!("CARGO_PKG_VERSION"))
         );
+    }
+
+    #[test]
+    fn os_clipboard_paste_hydrates_text_fields_over_empty_or_stale_fallback_events() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let clipboard_slot = Arc::new(Mutex::new(Some("Sunset Theme\r\n".to_string())));
+        let paste_flag = Arc::new(AtomicBool::new(false));
+        let set_slot = Arc::clone(&clipboard_slot);
+        let get_slot = Arc::clone(&clipboard_slot);
+        let poll_flag = Arc::clone(&paste_flag);
+
+        let hooks = PlatformHooks {
+            clipboard_text: Some(Box::new(move || get_slot.lock().ok()?.clone())),
+            set_clipboard_text: Some(Box::new(move |text| {
+                if let Ok(mut guard) = set_slot.lock() {
+                    *guard = Some(text.to_string());
+                }
+            })),
+            paste_poll: Some(Box::new(move || poll_flag.swap(false, Ordering::Relaxed))),
+            ..PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        let ctx = egui::Context::default();
+        let field_id = egui::Id::unique("test_theme_name_field");
+        let mut draft = String::new();
+        let run_text_step =
+            |c: &egui::Context, raw: egui::RawInput, buf: &mut String, focus: bool| {
+                let mut out = c.run_ui(raw, |ui| {
+                    let resp = ui.add(egui::TextEdit::singleline(buf).id(field_id));
+                    if focus {
+                        resp.request_focus();
+                    }
+                });
+                out.textures_delta.clear();
+            };
+
+        // Frame 1: render and focus the single-line text field.
+        run_text_step(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                ..Default::default()
+            },
+            &mut draft,
+            true,
+        );
+        assert!(ctx.memory(|m| m.has_focus(field_id)));
+
+        // Case 1 (Windows): `WH_GETMESSAGE` sets `paste_poll`, while `egui-winit` without the
+        // `clipboard` feature pushes empty `Event::Paste("")`. OS text must still paste!
+        paste_flag.store(true, Ordering::Relaxed);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            events: vec![egui::Event::Paste(String::new())],
+            ..Default::default()
+        };
+        <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw);
+        run_text_step(&ctx, raw, &mut draft, false);
+        assert_eq!(draft, "Sunset Theme ");
+
+        // Case 2 (Unix/macOS/Android `paste_poll` inactive or stale internal copy):
+        // Simulate an earlier in-app copy followed by copying `#3A86FF` in the OS. Even if
+        // `egui-winit` emits the stale in-app string, the live OS clipboard value must win.
+        app.last_egui_copy_text = Some("Old In-App Copy".to_string());
+        *clipboard_slot.lock().unwrap() = Some("#3A86FF".to_string());
+        draft.clear();
+        let mut raw_stale = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            events: vec![egui::Event::Paste("Old In-App Copy".to_string())],
+            ..Default::default()
+        };
+        <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw_stale);
+        run_text_step(&ctx, raw_stale, &mut draft, false);
+        assert_eq!(draft, "#3A86FF");
+
+        // Case 3: Raw `Cmd/Ctrl+V` key press (without `paste_poll` and without pre-existing
+        // `Event::Paste`) also hydrates from OS clipboard (`hooks.clipboard_text`).
+        *clipboard_slot.lock().unwrap() = Some("user@papercraft.ink".to_string());
+        draft.clear();
+        let mut raw_key = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw_key);
+        run_text_step(&ctx, raw_key, &mut draft, false);
+        assert_eq!(draft, "user@papercraft.ink");
+
+        // Case 4 (Image paste present): existing `Event::PasteImage` must not be overridden.
+        let mut raw_img = egui::RawInput {
+            events: vec![egui::Event::PasteImage(Arc::new(
+                egui::ColorImage::example(),
+            ))],
+            ..Default::default()
+        };
+        <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw_img);
+        assert!(
+            raw_img
+                .events
+                .iter()
+                .all(|e| matches!(e, egui::Event::PasteImage(_)))
+        );
+
+        // Case 5 (Web / default hooks without `clipboard_text`): browser `Event::Paste` passes
+        // through untouched into `TextEdit`.
+        let mut web_app = PaperCraftApp::default();
+        let mut web_draft = String::new();
+        let web_ctx = egui::Context::default();
+        run_text_step(
+            &web_ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                ..Default::default()
+            },
+            &mut web_draft,
+            true,
+        );
+        let mut web_raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            events: vec![egui::Event::Paste("Web Clipboard".to_string())],
+            ..Default::default()
+        };
+        <PaperCraftApp as eframe::App>::raw_input_hook(&mut web_app, &web_ctx, &mut web_raw);
+        run_text_step(&web_ctx, web_raw, &mut web_draft, false);
+        assert_eq!(web_draft, "Web Clipboard");
     }
 }

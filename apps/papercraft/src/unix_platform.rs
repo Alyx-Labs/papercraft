@@ -595,11 +595,22 @@ fn pick_open_image_path_unix(initial_dir: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
+fn normalize_clipboard_text_unix(raw: String) -> Option<String> {
+    let normalized = if raw.contains('\r') {
+        raw.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        raw
+    };
+    (!normalized.is_empty()).then_some(normalized)
+}
+
 fn read_clipboard_text_unix() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         let bytes = run_stdout_bytes("pbpaste", &[], MAX_CLIPBOARD_TEXT_BYTES)?;
-        String::from_utf8(bytes).ok()
+        String::from_utf8(bytes)
+            .ok()
+            .and_then(normalize_clipboard_text_unix)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -623,7 +634,9 @@ fn read_clipboard_text_unix() -> Option<String> {
                 MAX_CLIPBOARD_TEXT_BYTES,
             )
         })?;
-        String::from_utf8(bytes).ok()
+        String::from_utf8(bytes)
+            .ok()
+            .and_then(normalize_clipboard_text_unix)
     }
 }
 

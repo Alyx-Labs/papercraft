@@ -11,6 +11,8 @@
 #[cfg(target_arch = "wasm32")]
 mod web_files;
 #[cfg(target_arch = "wasm32")]
+mod web_fullscreen;
+#[cfg(target_arch = "wasm32")]
 mod web_locks;
 #[cfg(target_arch = "wasm32")]
 mod web_pdf_worker;
@@ -33,7 +35,9 @@ mod web {
     use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen::{JsCast, JsValue};
 
-    use super::{web_files, web_pdf_worker, web_print, web_storage, web_stylus, web_sync};
+    use super::{
+        web_files, web_fullscreen, web_pdf_worker, web_print, web_storage, web_stylus, web_sync,
+    };
 
     /// Starts the PaperCraft web application on the specified HTML canvas and removes
     /// the loading overlay once initialization completes.
@@ -103,7 +107,9 @@ mod web {
                         Arc::clone(&file_events),
                         Arc::clone(&ctx_slot),
                     );
+                    web_fullscreen::install_fullscreen_listeners(Arc::clone(&ctx_slot));
                     web_print::install_print_shortcut_guard();
+                    let fullscreen_ctx = Arc::clone(&ctx_slot);
 
                     let flush_ctrl = storage_ctrl.clone();
                     let poll_ctrl = storage_ctrl.clone();
@@ -204,6 +210,13 @@ mod web {
                                 Arc::clone(&print_events),
                                 Arc::clone(&print_ctx),
                             )
+                        })),
+                        fullscreen_supported: Some(Box::new(
+                            web_fullscreen::is_fullscreen_supported,
+                        )),
+                        is_fullscreen: Some(Box::new(web_fullscreen::is_fullscreen)),
+                        set_fullscreen: Some(Box::new(move |enabled| {
+                            web_fullscreen::set_fullscreen(enabled, &fullscreen_ctx);
                         })),
                         ..PlatformHooks::default()
                     };

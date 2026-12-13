@@ -1737,17 +1737,47 @@ mod tests {
 
         let (preset_a_id, preset_b_id) = {
             let mut session = Session::open_library(dir.clone());
-            assert_eq!(session.prefs.infinite_theme_presets.len(), 5);
-            let starter_ids: Vec<String> = session
-                .prefs
-                .infinite_theme_presets
-                .iter()
-                .map(|p| p.id.clone())
-                .collect();
-            for starter_id in starter_ids {
+            assert!(session.prefs.infinite_theme_presets.is_empty());
+
+            // Fixed Starter Presets can be applied, but never modified or deleted.
+            session
+                .execute(
+                    "theme.applyInfinitePreset",
+                    &json!({ "id": papercraft_doc::BUILTIN_INFINITE_LIGHT_PINK_ID }),
+                )
+                .unwrap();
+            assert_eq!(session.prefs.theme, UiTheme::Light);
+            assert!(session.prefs.infinite_theme.enabled);
+            assert_eq!(
                 session
-                    .execute("theme.deleteInfinitePreset", &json!({ "id": starter_id }))
-                    .unwrap();
+                    .prefs
+                    .infinite_theme
+                    .icon_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#FF0096".to_string())
+            );
+            assert_eq!(
+                session
+                    .prefs
+                    .infinite_theme
+                    .canvas_color
+                    .map(papercraft_color::Color::to_hex),
+                Some("#CD0909".to_string())
+            );
+            for starter in papercraft_doc::starter_infinite_theme_presets() {
+                assert!(
+                    session
+                        .execute("theme.deleteInfinitePreset", &json!({ "id": starter.id }))
+                        .is_err()
+                );
+                assert!(
+                    session
+                        .execute(
+                            "theme.saveInfinitePreset",
+                            &json!({ "id": starter.id, "name": "Hacked", "color_hex": "#112233" })
+                        )
+                        .is_err()
+                );
             }
             assert!(session.prefs.infinite_theme_presets.is_empty());
 
@@ -1795,6 +1825,20 @@ mod tests {
                     "base_theme": "Dark",
                     "color": papercraft_color::Color::from_rgba8(0x05, 0x96, 0x69, 0xFF),
                     "tint_intensity": 60.0
+                },
+                {
+                    "id": "starter_midnight_violet",
+                    "name": "Midnight Violet",
+                    "base_theme": "Dark",
+                    "color": papercraft_color::Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF),
+                    "tint_intensity": 75.0
+                },
+                {
+                    "id": "user_custom_1",
+                    "name": "Keep Custom",
+                    "base_theme": "Light",
+                    "color": papercraft_color::Color::from_rgba8(0x0E, 0xA5, 0xE9, 0xFF),
+                    "tint_intensity": 50.0
                 }
             ]
         });
@@ -1804,42 +1848,22 @@ mod tests {
         )
         .unwrap();
 
-        let mut migrated = Session::open_library(dir.clone());
+        let migrated = Session::open_library(dir.clone());
         let names: Vec<&str> = migrated
             .prefs
             .infinite_theme_presets
             .iter()
             .map(|p| p.name.as_str())
             .collect();
-        assert_eq!(
-            names,
-            vec![
-                "Midnight Violet",
-                "Cyber Cyan",
-                "Cobalt Sky",
-                "Sunset Coral",
-                "Aurora Magenta",
-            ]
-        );
+        assert_eq!(names, vec!["Keep Custom"]);
         assert_eq!(
             migrated.prefs.infinite_starter_presets_rev,
             papercraft_doc::INFINITE_PRESETS_MIGRATION_REV
         );
 
-        // User deletes one of the new starters; reopening must keep it deleted.
-        let delete_id = migrated.prefs.infinite_theme_presets[0].id.clone();
-        migrated
-            .execute("theme.deleteInfinitePreset", &json!({ "id": delete_id }))
-            .unwrap();
         let reopened = Session::open_library(dir);
-        assert_eq!(reopened.prefs.infinite_theme_presets.len(), 4);
-        assert!(
-            reopened
-                .prefs
-                .infinite_theme_presets
-                .iter()
-                .all(|p| p.name != "Midnight Violet")
-        );
+        assert_eq!(reopened.prefs.infinite_theme_presets.len(), 1);
+        assert_eq!(reopened.prefs.infinite_theme_presets[0].name, "Keep Custom");
     }
 
     #[test]

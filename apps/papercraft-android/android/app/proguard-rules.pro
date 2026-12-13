@@ -13,6 +13,7 @@
     public java.lang.String readClipboardText();
     public void writeClipboardText(java.lang.String);
     public void syncTextInputSession(long, java.lang.String, int, int, int);
+    public void setFullscreen(boolean);
 }
 
 -keep class com.google.androidgamesdk.** { *; }

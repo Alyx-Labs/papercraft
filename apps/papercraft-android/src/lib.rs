@@ -439,6 +439,8 @@ mod android_entry {
                 },
             )),
             enable_auto_update_check: false,
+            is_fullscreen: Some(Box::new(papercraft_tablet::android::is_fullscreen)),
+            set_fullscreen: Some(Box::new(papercraft_tablet::android::set_fullscreen)),
             ..PlatformHooks::default()
         }
     }

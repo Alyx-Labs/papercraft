@@ -266,8 +266,11 @@ pub(crate) fn open_new(app: &mut PaperCraftApp) {
     crate::modal::open(app, crate::modal::ActiveModal::InfinitePresetEditor);
 }
 
-/// Opens the centered preset editor modal to edit an existing saved Infinite theme preset.
+/// Opens the centered preset editor modal to edit an existing saved user Infinite theme preset.
 pub(crate) fn open_edit(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
+    if papercraft_doc::is_starter_infinite_preset_id(&preset.id) {
+        return;
+    }
     restore_snapshot_if_pending(app);
     let prev_theme = app.session.prefs.theme;
     let prev_inf = app.session.prefs.infinite_theme.sanitized();
@@ -391,6 +394,7 @@ fn commit_preset(app: &mut PaperCraftApp) -> bool {
         &serde_json::Value::Object(payload),
     ) {
         Ok(_) => {
+            app.view.infinite_presets_tab = crate::InfinitePresetTab::Custom;
             app.view.infinite_preset_editor.restore_snapshot = None;
             app.view.infinite_preset_editor.error_message = None;
             true
@@ -846,7 +850,7 @@ fn draw_name_input(
             .id(id)
             .desired_width(width)
             .char_limit(MAX_INFINITE_PRESET_NAME_LEN)
-            .hint_text("e.g. Midnight Violet")
+            .hint_text("e.g. Indigo Dusk")
             .margin(Margin::symmetric(8, 5))
             .align(egui::Align2::LEFT_CENTER),
     );
