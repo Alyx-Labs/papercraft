@@ -509,3 +509,7 @@ The **Alyx Labs**, **PaperCraft**, **Paper Craft**, and **PaperCraft Server** na
 ### Third-Party Notices
 
 Vendored icons, embedded fonts, and other third-party materials retain their separate licenses, summarized in [`NOTICE`](NOTICE) and detailed in [`ATTRIBUTION.md`](ATTRIBUTION.md).
+
+---
+
+<sub>*A friendly note on contributing: while PaperCraft is still taking shape, we aren't encouraging code Pull Requests at the moment. If you'd like to help out, share ideas, or report a bug, feel free to join us on [Discord](https://discord.com/invite/ChmSuyG5tB) or open an [Issue](https://github.com/Alyx-Labs/papercraft/issues)!*</sub>
