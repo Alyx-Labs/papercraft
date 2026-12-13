@@ -6,8 +6,8 @@ use papercraft_doc::{
 };
 use papercraft_sync_protocol::{
     AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, LocalFolderChange,
-    LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord, UserProfile,
-    normalize_server_url, now_unix_ms,
+    LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord,
+    ServerCompatibilityStatus, UserProfile, normalize_server_url, now_unix_ms,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -1253,6 +1253,8 @@ pub enum SyncError {
     },
     #[error("{0}")]
     Protocol(#[from] ProtocolError),
+    #[error("{0}")]
+    IncompatibleServer(ServerCompatibilityStatus),
     #[error("local storage error: {0}")]
     Io(String),
     #[error("invalid server response: {0}")]

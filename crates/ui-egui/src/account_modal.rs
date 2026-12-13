@@ -7,9 +7,9 @@ use papercraft_sync::{
     EntitySyncStatus, RememberedServerAccount, SyncConnectionState, SyncStatusSummary,
 };
 use papercraft_sync_protocol::{
-    DEFAULT_SERVER_URL, MIN_PASSWORD_LEN, ServerInfoResponse, normalize_email,
-    normalize_server_url, normalize_username, now_unix_ms, sanitize_display_name,
-    validate_password,
+    DEFAULT_SERVER_URL, MIN_PASSWORD_LEN, PROTOCOL_VERSION, ServerCompatibilityStatus,
+    ServerInfoResponse, normalize_email, normalize_server_url, normalize_username, now_unix_ms,
+    sanitize_display_name, validate_password,
 };
 use serde_json::json;
 
@@ -123,6 +123,7 @@ pub enum ServerProbeState {
         registration_open: bool,
         storage_engine: String,
         max_notebook_bytes: usize,
+        compatibility: ServerCompatibilityStatus,
     },
     Failed {
         server_url: String,
@@ -133,6 +134,20 @@ pub enum ServerProbeState {
 impl ServerProbeState {
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Connected { .. })
+    }
+
+    /// Returns the evaluated server compatibility status when `/api/v1/health` succeeded.
+    pub fn compatibility(&self) -> Option<&ServerCompatibilityStatus> {
+        match self {
+            Self::Connected { compatibility, .. } => Some(compatibility),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when the server responded with an incompatible version or protocol.
+    pub fn is_incompatible(&self) -> bool {
+        self.compatibility()
+            .is_some_and(ServerCompatibilityStatus::is_blocked)
     }
 
     fn target_url(&self) -> Option<&str> {
@@ -341,9 +356,36 @@ impl AccountDraftState {
         )
     }
 
+    /// Returns the evaluated compatibility status for `server_url` when known.
+    pub fn compatibility_for(&self, server_url: &str) -> Option<ServerCompatibilityStatus> {
+        self.probe_for(server_url).compatibility().cloned()
+    }
+
+    /// Returns `true` when `server_url` responded with a blocking compatibility mismatch.
+    pub fn is_server_incompatible(&self, server_url: &str) -> bool {
+        self.compatibility_for(server_url)
+            .is_some_and(|compat| compat.is_blocked())
+    }
+
+    /// Returns the compatibility status for the active probe target, if connected.
+    pub fn active_server_compatibility(&self) -> Option<&ServerCompatibilityStatus> {
+        self.probe.compatibility()
+    }
+
     /// Records a successful server health check for any probed server URL.
     pub fn apply_health_ok(&mut self, server_url: String, info: ServerInfoResponse) {
+        self.apply_health_ok_for_client_version(server_url, info, env!("CARGO_PKG_VERSION"));
+    }
+
+    /// Records a successful server health check evaluated against an explicit `client_version`.
+    pub fn apply_health_ok_for_client_version(
+        &mut self,
+        server_url: String,
+        info: ServerInfoResponse,
+        client_version: &str,
+    ) {
         let norm = norm_probe_url_key(&server_url);
+        let compatibility = ServerCompatibilityStatus::evaluate(&info, client_version);
         let state = ServerProbeState::Connected {
             server_url: norm.clone(),
             version: info.version,
@@ -351,6 +393,7 @@ impl AccountDraftState {
             registration_open: info.registration_open,
             storage_engine: info.storage_engine,
             max_notebook_bytes: info.max_notebook_bytes,
+            compatibility,
         };
         self.server_probes.insert(norm.clone(), state.clone());
         if urls_match(&self.server_url, &norm) {
@@ -358,6 +401,39 @@ impl AccountDraftState {
             self.probe = state;
             self.profile_probe_pending = false;
             self.error_message = None;
+        }
+    }
+
+    /// Records `/api/v1/health` metadata observed during auth/sync without clearing unrelated UI errors.
+    pub fn record_observed_server_info(&mut self, server_url: String, info: ServerInfoResponse) {
+        self.record_observed_server_info_for_client_version(
+            server_url,
+            info,
+            env!("CARGO_PKG_VERSION"),
+        );
+    }
+
+    /// Records `/api/v1/health` metadata evaluated against an explicit `client_version`.
+    pub fn record_observed_server_info_for_client_version(
+        &mut self,
+        server_url: String,
+        info: ServerInfoResponse,
+        client_version: &str,
+    ) {
+        let norm = norm_probe_url_key(&server_url);
+        let compatibility = ServerCompatibilityStatus::evaluate(&info, client_version);
+        let state = ServerProbeState::Connected {
+            server_url: norm.clone(),
+            version: info.version,
+            protocol_version: info.protocol_version,
+            registration_open: info.registration_open,
+            storage_engine: info.storage_engine,
+            max_notebook_bytes: info.max_notebook_bytes,
+            compatibility,
+        };
+        self.server_probes.insert(norm.clone(), state.clone());
+        if urls_match(&self.server_url, &norm) {
+            self.probe = state;
         }
     }
 
@@ -471,10 +547,14 @@ impl AccountDraftState {
             let connected = ServerProbeState::Connected {
                 server_url: norm.clone(),
                 version: String::new(),
-                protocol_version: 1,
+                protocol_version: PROTOCOL_VERSION,
                 registration_open: true,
                 storage_engine: String::new(),
                 max_notebook_bytes: 0,
+                compatibility: ServerCompatibilityStatus::Compatible {
+                    server_version: String::new(),
+                    server_protocol: PROTOCOL_VERSION,
+                },
             };
             self.server_probes.insert(norm.clone(), connected.clone());
             if urls_match(&self.server_url, &norm) {
@@ -2084,6 +2164,32 @@ fn banner_tone_for_error(message: &str) -> BannerTone {
     }
 }
 
+fn connected_probe_input_style(
+    compatibility: &ServerCompatibilityStatus,
+    t: &Tokens,
+) -> (Option<Color32>, InputTrailing) {
+    if compatibility.is_blocked() {
+        (
+            Some(t.danger_border),
+            InputTrailing::Icon(
+                Icon::AlertCircle,
+                t.danger_fg,
+                "Server version or protocol is incompatible",
+            ),
+        )
+    } else if compatibility.is_warning() {
+        (
+            Some(t.warning_fg),
+            InputTrailing::Icon(Icon::AlertCircle, t.warning_fg, "Server update recommended"),
+        )
+    } else {
+        (
+            Some(t.success_border),
+            InputTrailing::GreenCheck("Server connection verified"),
+        )
+    }
+}
+
 fn failed_probe_input_style(message: &str, t: &Tokens) -> (Option<Color32>, InputTrailing) {
     match crate::sync_worker::classify_browser_permission_error(message) {
         crate::sync_worker::BrowserPermissionStatus::Blocked => (
@@ -3083,10 +3189,9 @@ pub(crate) fn render_server_probe_section(
     ui.add_space(8.0);
 
     let (border_override, trailing) = match &probe {
-        ServerProbeState::Connected { .. } => (
-            Some(t.success_border),
-            InputTrailing::GreenCheck("Server connection verified"),
-        ),
+        ServerProbeState::Connected { compatibility, .. } => {
+            connected_probe_input_style(compatibility, t)
+        }
         ServerProbeState::Failed { message, .. } => failed_probe_input_style(message, t),
         ServerProbeState::Checking { .. } => (
             None,
@@ -3290,17 +3395,28 @@ fn render_probe_feedback_row(
             registration_open,
             storage_engine,
             max_notebook_bytes,
+            compatibility,
             ..
         } => {
-            draw_connected_server_banner(
-                ui,
-                version,
-                *protocol_version,
-                *registration_open,
-                storage_engine,
-                *max_notebook_bytes,
-                t,
-            );
+            if compatibility.is_blocked() {
+                if let Some(msg) = compatibility.user_message() {
+                    draw_status_banner(ui, BannerTone::Error, &msg, t);
+                }
+            } else {
+                draw_connected_server_banner(
+                    ui,
+                    version,
+                    *protocol_version,
+                    *registration_open,
+                    storage_engine,
+                    *max_notebook_bytes,
+                    t,
+                );
+                if let Some(warn) = compatibility.user_message() {
+                    ui.add_space(6.0);
+                    draw_status_banner(ui, BannerTone::Warning, &warn, t);
+                }
+            }
         }
         ServerProbeState::Failed { message, .. } => {
             draw_status_banner(ui, banner_tone_for_error(message), message, t);
@@ -3436,17 +3552,41 @@ fn draw_probe_status_pill_with_config(
                 "Checking...",
             );
         }
-        ServerProbeState::Connected { .. } => {
-            draw_pill_badge(
-                ui,
-                PillStyle {
-                    fill: t.success_bg,
-                    border: t.success_border,
-                    fg: t.success_fg,
-                    icon: PillIcon::GreenCheck(t),
-                },
-                "Connected",
-            );
+        ServerProbeState::Connected { compatibility, .. } => {
+            if compatibility.is_blocked() {
+                draw_pill_badge(
+                    ui,
+                    PillStyle {
+                        fill: t.danger_bg,
+                        border: t.danger_border,
+                        fg: t.danger_fg,
+                        icon: PillIcon::Vector(Icon::AlertCircle),
+                    },
+                    "Incompatible",
+                );
+            } else if compatibility.is_warning() {
+                draw_pill_badge(
+                    ui,
+                    PillStyle {
+                        fill: t.toolbar_bg,
+                        border: t.border,
+                        fg: t.warning_fg,
+                        icon: PillIcon::Vector(Icon::AlertCircle),
+                    },
+                    "Update Server",
+                );
+            } else {
+                draw_pill_badge(
+                    ui,
+                    PillStyle {
+                        fill: t.success_bg,
+                        border: t.success_border,
+                        fg: t.success_fg,
+                        icon: PillIcon::GreenCheck(t),
+                    },
+                    "Connected",
+                );
+            }
         }
         ServerProbeState::Failed { message, .. } => {
             let (label, fill, border, fg) =
@@ -3545,6 +3685,13 @@ fn render_signed_in_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
     {
         ui.add_space(8.0);
         draw_status_banner(ui, banner_tone_for_error(err), err, t);
+    } else if app.view.account.error_message.is_none()
+        && let Some(compat) = app.view.account.compatibility_for(&summary.server_url)
+        && compat.is_warning()
+        && let Some(warn) = compat.user_message()
+    {
+        ui.add_space(8.0);
+        draw_status_banner(ui, BannerTone::Warning, &warn, t);
     }
     if summary.last_error.is_none() || app.view.account.error_message.is_some() {
         render_auth_banners(app, ui, t);
@@ -5802,10 +5949,9 @@ pub(crate) fn render_signed_in_server_card(
     ui.add_space(8.0);
 
     let (border_override, trailing) = match &probe {
-        ServerProbeState::Connected { .. } => (
-            Some(t.success_border),
-            InputTrailing::GreenCheck("Server connection verified"),
-        ),
+        ServerProbeState::Connected { compatibility, .. } => {
+            connected_probe_input_style(compatibility, t)
+        }
         ServerProbeState::Failed { message, .. } => failed_probe_input_style(message, t),
         ServerProbeState::Checking { .. } => (
             None,
@@ -7902,7 +8048,7 @@ mod tests {
             ServerInfoResponse {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
-                version: "0.1.0".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 protocol_version: 1,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
@@ -8005,7 +8151,7 @@ mod tests {
             ServerInfoResponse {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
-                version: "0.1.0".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 protocol_version: 1,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
@@ -8149,7 +8295,7 @@ mod tests {
             ServerInfoResponse {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
-                version: "0.1.0".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 protocol_version: 1,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
@@ -8183,7 +8329,13 @@ mod tests {
             green_badges = count_filled_circles_with_color(&out.shapes, light.success_fg);
             out.drop_without_applying_deltas();
         }
-        assert!(text_out.contains("Connected to PaperCraft Server v0.1.0"));
+        assert!(
+            text_out.contains(&format!(
+                "Connected to PaperCraft Server v{}",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{text_out}"
+        );
         assert!(text_out.contains("Registration open"));
         assert!(text_out.contains("Protocol v1"), "{text_out}");
         assert!(text_out.contains("Storage: redb"), "{text_out}");
@@ -8206,7 +8358,7 @@ mod tests {
             ServerInfoResponse {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
-                version: "0.1.0".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 protocol_version: 1,
                 registration_open: false,
                 storage_engine: "redb".to_string(),
@@ -8241,7 +8393,7 @@ mod tests {
             ServerInfoResponse {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
-                version: "0.1.0".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 protocol_version: 1,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
@@ -8288,7 +8440,7 @@ mod tests {
             ServerInfoResponse {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
-                version: "0.1.0".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 protocol_version: 1,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
@@ -8318,7 +8470,10 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(
-            sync_text.contains("Connected to PaperCraft Server v0.1.0"),
+            sync_text.contains(&format!(
+                "Connected to PaperCraft Server v{}",
+                env!("CARGO_PKG_VERSION")
+            )),
             "missing Connected banner in Profile -> Sync:\n{sync_text}"
         );
         assert!(
@@ -9754,5 +9909,138 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn server_probe_renders_blocking_error_and_non_blocking_warning_states() {
+        use papercraft_sync_protocol::{PROTOCOL_VERSION, ServerCompatibilityStatus};
+
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        let t = crate::theme::Tokens::for_theme(app.session.prefs.theme);
+
+        let render_probe_text = |app: &mut PaperCraftApp| -> String {
+            let mut text = String::new();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(520.0, 320.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_visuals(ui.ctx(), app.session.prefs.theme);
+                super::render_server_probe_section(app, ui, &t, false);
+            });
+            fn collect_text(shape: &egui::Shape, buf: &mut String) {
+                match shape {
+                    egui::Shape::Text(txt) => {
+                        buf.push_str(txt.galley.text());
+                        buf.push('\n');
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            collect_text(item, buf);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &out.shapes {
+                collect_text(&clipped.shape, &mut text);
+            }
+            out.drop_without_applying_deltas();
+            text
+        };
+
+        let mk_info = |version: &str, protocol_version: u32| ServerInfoResponse {
+            status: "ok".to_string(),
+            service: "papercraft-server".to_string(),
+            version: version.to_string(),
+            protocol_version,
+            registration_open: true,
+            storage_engine: "redb".to_string(),
+            max_notebook_bytes: 1_048_576,
+            local_discovery: LocalDiscoverySummary::default(),
+        };
+
+        // 1. Server below MIN_COMPATIBLE_SERVER_VERSION -> blocked error banner + Incompatible pill.
+        app.view.account.apply_health_ok_for_client_version(
+            DEFAULT_SERVER_URL.to_string(),
+            mk_info("0.10.9", PROTOCOL_VERSION),
+            "0.11.1",
+        );
+        assert!(app.view.account.is_server_incompatible(DEFAULT_SERVER_URL));
+        assert!(app.view.account.probe.is_incompatible());
+        let old_ver_text = render_probe_text(&mut app);
+        assert!(old_ver_text.contains("Incompatible"), "{old_ver_text}");
+        assert!(old_ver_text.contains("papercraft-server"), "{old_ver_text}");
+        assert!(old_ver_text.contains(".pcraftpkg"), "{old_ver_text}");
+        assert!(
+            !old_ver_text.contains("Connected to PaperCraft Server"),
+            "{old_ver_text}"
+        );
+
+        // 2. Server protocol ahead of client -> blocked error instructing app update.
+        app.view.account.apply_health_ok_for_client_version(
+            DEFAULT_SERVER_URL.to_string(),
+            mk_info("0.12.0", PROTOCOL_VERSION + 1),
+            "0.11.1",
+        );
+        assert!(app.view.account.is_server_incompatible(DEFAULT_SERVER_URL));
+        let client_outdated_text = render_probe_text(&mut app);
+        assert!(
+            client_outdated_text.contains("Incompatible"),
+            "{client_outdated_text}"
+        );
+        assert!(
+            client_outdated_text.contains("update the PaperCraft app"),
+            "{client_outdated_text}"
+        );
+        assert!(
+            client_outdated_text.contains(".pcraftpkg"),
+            "{client_outdated_text}"
+        );
+
+        // 3. Server >= min and < client -> allowed with warning banner & Update Server pill.
+        app.view.account.apply_health_ok_for_client_version(
+            DEFAULT_SERVER_URL.to_string(),
+            mk_info("0.11.0", PROTOCOL_VERSION),
+            "0.12.0",
+        );
+        assert!(!app.view.account.is_server_incompatible(DEFAULT_SERVER_URL));
+        assert!(matches!(
+            app.view.account.compatibility_for(DEFAULT_SERVER_URL),
+            Some(ServerCompatibilityStatus::ServerUpdateRecommended { .. })
+        ));
+        let warn_text = render_probe_text(&mut app);
+        assert!(warn_text.contains("Update Server"), "{warn_text}");
+        assert!(
+            warn_text.contains("Connected to PaperCraft Server v0.11.0"),
+            "{warn_text}"
+        );
+        assert!(
+            warn_text.contains("updating papercraft-server is recommended"),
+            "{warn_text}"
+        );
+
+        // 4. Matching or newer server -> clean Connected pill with no warning banner.
+        app.view.account.apply_health_ok_for_client_version(
+            DEFAULT_SERVER_URL.to_string(),
+            mk_info("0.12.0", PROTOCOL_VERSION),
+            "0.12.0",
+        );
+        assert!(!app.view.account.is_server_incompatible(DEFAULT_SERVER_URL));
+        assert!(matches!(
+            app.view.account.active_server_compatibility(),
+            Some(ServerCompatibilityStatus::Compatible { .. })
+        ));
+        let ok_text = render_probe_text(&mut app);
+        assert!(ok_text.contains("Connected"), "{ok_text}");
+        assert!(
+            ok_text.contains("Connected to PaperCraft Server v0.12.0"),
+            "{ok_text}"
+        );
+        assert!(!ok_text.contains("Sync blocked"), "{ok_text}");
     }
 }

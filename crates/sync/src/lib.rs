@@ -19,11 +19,15 @@ pub mod types;
 pub use client::SyncHttpClient;
 pub use engine::{
     SyncCycleDriver, outcome_from_full_pull, run_sync_cycle, run_sync_cycle_with_recovery,
+    run_sync_cycle_with_recovery_and_info,
 };
 pub use merge::{
     DocumentMergeBase, MergeDecision, MergeKind, PageElementFingerprints,
     compute_document_page_elements, compute_page_elements, merge_documents_three_way,
     strip_conflict_copy_suffix,
+};
+pub use papercraft_sync_protocol::{
+    MIN_COMPATIBLE_SERVER_VERSION, PROTOCOL_VERSION, ServerCompatibilityStatus,
 };
 pub use store::{
     StoreLoadOutcome, WORKSPACE_LOCK_FILE, WorkspaceLockOutcome, account_library_dir,

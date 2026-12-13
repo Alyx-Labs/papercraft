@@ -42,6 +42,10 @@ PaperCraft is a cross-platform note-taking and handwriting application written i
    - Make any upgrade migration idempotent and non-destructive (guarded by monotonic `*_rev` tracking in `UserStudioConfig` / `GlobalSyncState`), preserving user-authored notebooks, strokes, pages, folders, colors, and presets without overwriting or deleting user data.
    - Persist files safely using atomic temp-file replacement (`papercraft_sync::write_bytes_atomic` for `.pcraft`, `studio_prefs.json`, `active_session.json`, and `sync_manifest.json`); if a file fails to parse or comes from a newer schema, return an explicit error and preserve the original bytes on disk instead of overwriting or truncating them.
    - Add backward-compatibility deserialization and roundtrip tests with real legacy payloads whenever changing persisted models or containers, and verify them before release.
+7. **Client & Server Sync Compatibility**: Updates must **never** silently drop user fields or cause unexpected payload rejections when the client and `papercraft-server` are on different versions across Desktop, Web, and Android:
+   - Whenever changes touch `Document`, `UserStudioConfig`, `.pcraft` binary/JSON formats (`papercraft-format`), `papercraft-sync`, or `papercraft-sync-protocol`, explicitly verify and test compatibility between a newer client and an older `papercraft-server` (and vice versa).
+   - Because `papercraft-server-cli` deserializes and re-serializes documents and studio preferences during push (`apps/papercraft-server-cli/src/db.rs`), new fields unknown to an older server can be silently dropped on re-save, and `BINARY_VERSION` or wire payload changes can cause payload rejection.
+   - Bump `MIN_COMPATIBLE_SERVER_VERSION` or `PROTOCOL_VERSION` in `crates/sync-protocol/src/lib.rs` whenever there is any risk of field loss or payload rejection, verify `/api/v1/health` compatibility checks (`ServerCompatibilityStatus`) remain enforced across Desktop, Web, and Android, and update compatibility unit tests before merging.
 
 ## Web IndexedDB Persistence Rules
 

@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use papercraft_sync::{ActiveAccountSession, DocumentMergeBase, SyncBatch, SyncCycleOutcome};
 #[cfg(not(target_arch = "wasm32"))]
-use papercraft_sync::{SyncCycleDriver, SyncError, SyncHttpClient, run_sync_cycle_with_recovery};
+use papercraft_sync::{
+    SyncCycleDriver, SyncError, SyncHttpClient, run_sync_cycle_with_recovery_and_info,
+};
 use papercraft_sync_protocol::{
     ChangeEmailRequest, ChangePasswordRequest, CompletePasswordResetRequest, LocalDiscoveryReport,
     LoginRequest, RegisterRequest, ServerInfoResponse, SyncPullResponse, UpdateProfileRequest,
@@ -14,7 +16,7 @@ use papercraft_sync_protocol::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use papercraft_sync_protocol::{
-    ERR_CODE_PASSWORD_CHANGE_REQUIRED, ERR_CODE_PASSWORD_RESET_REQUIRED,
+    ERR_CODE_PASSWORD_CHANGE_REQUIRED, ERR_CODE_PASSWORD_RESET_REQUIRED, ServerCompatibilityStatus,
 };
 
 use crate::PaperCraftApp;
@@ -293,6 +295,10 @@ pub enum SyncWorkerEvent {
         server_url: String,
         message: String,
     },
+    ServerInfoObserved {
+        server_url: String,
+        info: ServerInfoResponse,
+    },
     AuthOk {
         session_generation: u64,
         auth: ActiveAccountSession,
@@ -391,7 +397,9 @@ pub enum SyncWorkerEvent {
 impl SyncWorkerEvent {
     fn session_generation(&self) -> Option<u64> {
         match self {
-            Self::HealthOk { .. } | Self::HealthErr { .. } => None,
+            Self::HealthOk { .. } | Self::HealthErr { .. } | Self::ServerInfoObserved { .. } => {
+                None
+            }
             Self::AuthOk {
                 session_generation, ..
             }
@@ -1245,6 +1253,10 @@ fn maybe_arm_remote_watch(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_m
         || app.sync_worker.watch_unsupported
         || app.sync_worker.pending_remote_change_pull
         || is_disconnected
+        || app
+            .view
+            .account
+            .is_server_incompatible(app.session.server_url())
         || now_ui_ms < app.sync_worker.watch_backoff_until_ui_ms
     {
         return;
@@ -1358,13 +1370,22 @@ fn handle_health_ok_reconnect(app: &mut PaperCraftApp, ctx: &egui::Context, serv
         .session
         .active_account_session()
         .is_some_and(|s| crate::account_modal::urls_match(&s.server_url, server_url));
-    if !app.session.is_viewing_cloud() || !matches_active {
+    if !app.session.is_viewing_cloud() || !matches_active || app.session.is_session_expired() {
+        return;
+    }
+    if let Some(compat) = app.view.account.compatibility_for(server_url)
+        && compat.is_blocked()
+    {
+        app.session.record_sync_failure(false, compat.to_string());
+        app.sync_worker.next_retry_delay_ms = 60_000.0;
         return;
     }
     app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
-    let was_offline = app.session.sync_status_summary().connection
-        == papercraft_sync::SyncConnectionState::Offline;
-    if (was_offline || app.session.cloud_pending_changes_count() > 0)
+    let was_disconnected = matches!(
+        app.session.sync_status_summary().connection,
+        papercraft_sync::SyncConnectionState::Offline | papercraft_sync::SyncConnectionState::Error
+    );
+    if (was_disconnected || app.session.cloud_pending_changes_count() > 0)
         && !app.session.is_sync_in_flight()
     {
         trigger_manual_sync(app, ctx);
@@ -1392,6 +1413,11 @@ pub(crate) fn apply_worker_event(
             message,
         } => {
             app.view.account.apply_health_err(server_url, message);
+        }
+        SyncWorkerEvent::ServerInfoObserved { server_url, info } => {
+            app.view
+                .account
+                .record_observed_server_info(server_url, info);
         }
         SyncWorkerEvent::AuthOk {
             auth, initial_pull, ..
@@ -1635,7 +1661,11 @@ pub(crate) fn apply_worker_event(
             } else {
                 app.session.record_sync_failure(false, message);
                 app.sync_worker.next_retry_delay_ms =
-                    (app.sync_worker.next_retry_delay_ms * 2.0).clamp(5_000.0, 60_000.0);
+                    if app.view.account.is_server_incompatible(&active_url) {
+                        60_000.0
+                    } else {
+                        (app.sync_worker.next_retry_delay_ms * 2.0).clamp(5_000.0, 60_000.0)
+                    };
             }
         }
         SyncWorkerEvent::RemoteChangesAvailable { .. } => {
@@ -1674,17 +1704,42 @@ pub(crate) fn apply_worker_event(
 const CONVERT_OFFLINE_ERR_MSG: &str = "Connection lost while syncing. Your local account and notebooks remain safely saved on this device — retry when the server is back online.";
 
 #[cfg(not(target_arch = "wasm32"))]
-fn emit_worker_progress(
-    evt_tx: &mpsc::Sender<SyncWorkerEvent>,
-    repaint_ctx: &Arc<Mutex<Option<egui::Context>>>,
-    evt: SyncWorkerEvent,
-) {
-    let _ = evt_tx.send(evt);
-    if let Ok(guard) = repaint_ctx.lock()
+#[derive(Clone, Copy)]
+struct WorkerSink<'a> {
+    evt_tx: &'a mpsc::Sender<SyncWorkerEvent>,
+    repaint_ctx: &'a Arc<Mutex<Option<egui::Context>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn emit_worker_event(sink: WorkerSink<'_>, evt: SyncWorkerEvent) {
+    let _ = sink.evt_tx.send(evt);
+    if let Ok(guard) = sink.repaint_ctx.lock()
         && let Some(ref ctx) = *guard
     {
         ctx.request_repaint();
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_worker_server_compatibility(
+    client: &SyncHttpClient,
+    server_url: &str,
+    sink: WorkerSink<'_>,
+) -> Result<ServerInfoResponse, SyncError> {
+    let norm = papercraft_sync_protocol::normalize_server_url(server_url)?;
+    let info = client.health(&norm)?;
+    emit_worker_event(
+        sink,
+        SyncWorkerEvent::ServerInfoObserved {
+            server_url: norm,
+            info: info.clone(),
+        },
+    );
+    let compat = ServerCompatibilityStatus::evaluate(&info, env!("CARGO_PKG_VERSION"));
+    if compat.is_blocked() {
+        return Err(SyncError::IncompatibleServer(compat));
+    }
+    Ok(info)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1805,8 +1860,7 @@ fn worker_loop(
 #[cfg(not(target_arch = "wasm32"))]
 fn exec_convert_local_account(
     client: &SyncHttpClient,
-    evt_tx: &mpsc::Sender<SyncWorkerEvent>,
-    repaint_ctx: &Arc<Mutex<Option<egui::Context>>>,
+    sink: WorkerSink<'_>,
     cmd: SyncWorkerCommand,
 ) -> SyncWorkerEvent {
     let SyncWorkerCommand::ConvertLocalAccount {
@@ -1841,11 +1895,14 @@ fn exec_convert_local_account(
             }
         };
 
+    if let Err(err) = check_worker_server_compatibility(client, &server_url, sink) {
+        return convert_err_event(session_generation, source_profile_id, &err, true);
+    }
+
     let total_docs = upload_batch.local_docs.len();
     let total_steps = total_docs.max(1) + 2;
-    emit_worker_progress(
-        evt_tx,
-        repaint_ctx,
+    emit_worker_event(
+        sink,
         SyncWorkerEvent::ConvertLocalProgress {
             session_generation,
             source_profile_id: source_profile_id.clone(),
@@ -1860,9 +1917,8 @@ fn exec_convert_local_account(
         Err(err) => return convert_err_event(session_generation, source_profile_id, &err, true),
     };
 
-    emit_worker_progress(
-        evt_tx,
-        repaint_ctx,
+    emit_worker_event(
+        sink,
         SyncWorkerEvent::ConvertLocalProgress {
             session_generation,
             source_profile_id: source_profile_id.clone(),
@@ -1889,9 +1945,8 @@ fn exec_convert_local_account(
         } else {
             1 + uploaded_docs
         };
-        emit_worker_progress(
-            evt_tx,
-            repaint_ctx,
+        emit_worker_event(
+            sink,
             SyncWorkerEvent::ConvertLocalProgress {
                 session_generation,
                 source_profile_id: source_profile_id.clone(),
@@ -1902,9 +1957,8 @@ fn exec_convert_local_account(
         );
     }
 
-    emit_worker_progress(
-        evt_tx,
-        repaint_ctx,
+    emit_worker_event(
+        sink,
         SyncWorkerEvent::ConvertLocalProgress {
             session_generation,
             source_profile_id: source_profile_id.clone(),
@@ -1945,7 +1999,11 @@ fn pull_initial_auth_event(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn exec_worker_register(client: &SyncHttpClient, cmd: SyncWorkerCommand) -> SyncWorkerEvent {
+fn exec_worker_register(
+    client: &SyncHttpClient,
+    sink: WorkerSink<'_>,
+    cmd: SyncWorkerCommand,
+) -> SyncWorkerEvent {
     let SyncWorkerCommand::Register {
         session_generation,
         server_url,
@@ -1978,6 +2036,13 @@ fn exec_worker_register(client: &SyncHttpClient, cmd: SyncWorkerCommand) -> Sync
             };
         }
     };
+    if let Err(err) = check_worker_server_compatibility(client, &server_url, sink) {
+        return SyncWorkerEvent::AuthErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            message: friendly_auth_error(&err),
+        };
+    }
     match client.register(&server_url, &req, &device_name) {
         Ok(auth) => pull_initial_auth_event(client, session_generation, auth),
         Err(err) => SyncWorkerEvent::AuthErr {
@@ -1991,14 +2056,25 @@ fn exec_worker_register(client: &SyncHttpClient, cmd: SyncWorkerCommand) -> Sync
 #[cfg(not(target_arch = "wasm32"))]
 fn exec_worker_login(
     client: &SyncHttpClient,
-    session_generation: u64,
-    server_url: &str,
-    identifier: String,
-    password: String,
-    device_name: &str,
+    sink: WorkerSink<'_>,
+    cmd: SyncWorkerCommand,
 ) -> SyncWorkerEvent {
+    let SyncWorkerCommand::Login {
+        session_generation,
+        server_url,
+        identifier,
+        password,
+        device_name,
+    } = cmd
+    else {
+        return SyncWorkerEvent::AuthErr {
+            session_generation: 0,
+            offline: false,
+            message: "Invalid login command.".to_string(),
+        };
+    };
     let submitted_password = password.clone();
-    let req = match build_login_request(&identifier, password, device_name) {
+    let req = match build_login_request(&identifier, password, &device_name) {
         Ok(req) => req,
         Err(message) => {
             return SyncWorkerEvent::AuthErr {
@@ -2008,7 +2084,14 @@ fn exec_worker_login(
             };
         }
     };
-    match client.login(server_url, &req, device_name) {
+    if let Err(err) = check_worker_server_compatibility(client, &server_url, sink) {
+        return SyncWorkerEvent::AuthErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            message: friendly_auth_error(&err),
+        };
+    }
+    match client.login(&server_url, &req, &device_name) {
         Ok(auth) => pull_initial_auth_event(client, session_generation, auth),
         Err(SyncError::Server { code, message, .. })
             if code == ERR_CODE_PASSWORD_CHANGE_REQUIRED =>
@@ -2041,18 +2124,29 @@ fn exec_worker_login(
 #[cfg(not(target_arch = "wasm32"))]
 fn exec_worker_complete_password_reset(
     client: &SyncHttpClient,
-    session_generation: u64,
-    server_url: &str,
-    identifier: &str,
-    recovery_code: &str,
-    new_password: String,
-    device_name: &str,
+    sink: WorkerSink<'_>,
+    cmd: SyncWorkerCommand,
 ) -> SyncWorkerEvent {
-    let req = match build_complete_password_reset_request(
+    let SyncWorkerCommand::CompletePasswordReset {
+        session_generation,
+        server_url,
         identifier,
         recovery_code,
         new_password,
         device_name,
+    } = cmd
+    else {
+        return SyncWorkerEvent::AuthErr {
+            session_generation: 0,
+            offline: false,
+            message: "Invalid password reset command.".to_string(),
+        };
+    };
+    let req = match build_complete_password_reset_request(
+        &identifier,
+        &recovery_code,
+        new_password,
+        &device_name,
     ) {
         Ok(req) => req,
         Err(message) => {
@@ -2063,7 +2157,14 @@ fn exec_worker_complete_password_reset(
             };
         }
     };
-    match client.complete_password_reset(server_url, &req, device_name) {
+    if let Err(err) = check_worker_server_compatibility(client, &server_url, sink) {
+        return SyncWorkerEvent::AuthErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            message: friendly_auth_error(&err),
+        };
+    }
+    match client.complete_password_reset(&server_url, &req, &device_name) {
         Ok(auth) => pull_initial_auth_event(client, session_generation, auth),
         Err(err) => SyncWorkerEvent::AuthErr {
             session_generation,
@@ -2080,6 +2181,10 @@ fn execute_worker_command(
     evt_tx: &mpsc::Sender<SyncWorkerEvent>,
     repaint_ctx: &Arc<Mutex<Option<egui::Context>>>,
 ) -> Option<SyncWorkerEvent> {
+    let sink = WorkerSink {
+        evt_tx,
+        repaint_ctx,
+    };
     match cmd {
         SyncWorkerCommand::TestConnection { server_url } => {
             let norm = papercraft_sync_protocol::normalize_server_url(&server_url)
@@ -2101,39 +2206,13 @@ fn execute_worker_command(
             let _ = client.report_local_discovery(&norm, &report);
             None
         }
-        cmd @ SyncWorkerCommand::Register { .. } => Some(exec_worker_register(client, cmd)),
-        SyncWorkerCommand::Login {
-            session_generation,
-            server_url,
-            identifier,
-            password,
-            device_name,
-        } => Some(exec_worker_login(
-            client,
-            session_generation,
-            &server_url,
-            identifier,
-            password,
-            &device_name,
-        )),
-        SyncWorkerCommand::CompletePasswordReset {
-            session_generation,
-            server_url,
-            identifier,
-            recovery_code,
-            new_password,
-            device_name,
-        } => Some(exec_worker_complete_password_reset(
-            client,
-            session_generation,
-            &server_url,
-            &identifier,
-            &recovery_code,
-            new_password,
-            &device_name,
-        )),
+        cmd @ SyncWorkerCommand::Register { .. } => Some(exec_worker_register(client, sink, cmd)),
+        cmd @ SyncWorkerCommand::Login { .. } => Some(exec_worker_login(client, sink, cmd)),
+        cmd @ SyncWorkerCommand::CompletePasswordReset { .. } => {
+            Some(exec_worker_complete_password_reset(client, sink, cmd))
+        }
         cmd @ SyncWorkerCommand::ConvertLocalAccount { .. } => {
-            Some(exec_convert_local_account(client, evt_tx, repaint_ctx, cmd))
+            Some(exec_convert_local_account(client, sink, cmd))
         }
         SyncWorkerCommand::UpdateProfile {
             session_generation,
@@ -2239,17 +2318,31 @@ fn execute_worker_command(
             session_generation,
             mut session,
             batch,
-        } => match run_sync_cycle_with_recovery(client, &mut session, &batch) {
-            Ok(outcome) => Some(SyncWorkerEvent::SyncOk {
-                session_generation,
-                outcome: Box::new(outcome),
-            }),
-            Err((err, attempted_push_bases)) => Some(sync_err_event(
-                session_generation,
-                &err,
-                attempted_push_bases,
-            )),
-        },
+        } => {
+            let info = match check_worker_server_compatibility(client, &session.server_url, sink) {
+                Ok(info) => info,
+                Err(err) => {
+                    return Some(sync_err_event(session_generation, &err, HashMap::new()));
+                }
+            };
+            match run_sync_cycle_with_recovery_and_info(
+                client,
+                &mut session,
+                &batch,
+                &info,
+                env!("CARGO_PKG_VERSION"),
+            ) {
+                Ok(outcome) => Some(SyncWorkerEvent::SyncOk {
+                    session_generation,
+                    outcome: Box::new(outcome),
+                }),
+                Err((err, attempted_push_bases)) => Some(sync_err_event(
+                    session_generation,
+                    &err,
+                    attempted_push_bases,
+                )),
+            }
+        }
         SyncWorkerCommand::WatchChanges { .. } => None,
         SyncWorkerCommand::Logout { session } => {
             let _ = client.logout(&session);
@@ -2293,6 +2386,7 @@ fn friendly_error(err: &SyncError) -> String {
         }
         SyncError::Server { message, .. } => message.clone(),
         SyncError::Protocol(p) => p.to_string(),
+        SyncError::IncompatibleServer(status) => status.to_string(),
         SyncError::Io(msg) | SyncError::InvalidResponse(msg) => msg.clone(),
     }
 }
@@ -2660,7 +2754,7 @@ mod tests {
                 info: papercraft_sync_protocol::ServerInfoResponse {
                     status: "ok".to_string(),
                     service: "papercraft-server".to_string(),
-                    version: "0.1.0".to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
                     protocol_version: 1,
                     registration_open: true,
                     storage_engine: "redb".to_string(),
@@ -3483,5 +3577,187 @@ mod tests {
                 .iter()
                 .any(|n| n.title.contains("Conflict Copy"))
         );
+    }
+
+    #[test]
+    fn health_ok_with_incompatible_server_blocks_reconnect_and_records_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = egui::Context::default();
+        let sync_dispatches = Arc::new(AtomicUsize::new(0));
+        let sync_clone = Arc::clone(&sync_dispatches);
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| {
+                if matches!(cmd, SyncWorkerCommand::SyncNow { .. }) {
+                    sync_clone.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let session = papercraft_engine::Session::open_web_cache(None);
+        let mut app = PaperCraftApp::new(session, hooks);
+        let auth = make_test_auth("u-compat", "compat@example.com", "compat", "Compat");
+        let pull = SyncPullResponse {
+            server_cursor: 1,
+            user: auth.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        complete_authenticated_switch(&mut app, &ctx, auth, pull);
+        app.session
+            .record_sync_failure(true, "Connection refused".to_string());
+        let before = sync_dispatches.load(Ordering::Relaxed);
+
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::HealthOk {
+                server_url: "http://127.0.0.1:8787".to_string(),
+                info: ServerInfoResponse {
+                    status: "ok".to_string(),
+                    service: "papercraft-server".to_string(),
+                    version: "0.10.5".to_string(),
+                    protocol_version: papercraft_sync_protocol::PROTOCOL_VERSION,
+                    registration_open: true,
+                    storage_engine: "redb".to_string(),
+                    max_notebook_bytes: 1_048_576,
+                    local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+                },
+            },
+        );
+        assert_eq!(sync_dispatches.load(Ordering::Relaxed), before);
+        assert_eq!(
+            app.session.sync_status_summary().connection,
+            papercraft_sync::SyncConnectionState::Error
+        );
+        let err = app.session.sync_status_summary().last_error.unwrap();
+        assert!(err.contains("papercraft-server"), "{err}");
+        assert!(err.contains(".pcraftpkg"), "{err}");
+        assert_eq!(app.sync_worker.next_retry_delay_ms, 60_000.0);
+
+        // Once the server is upgraded and HealthOk arrives compatible, reconnect sync recovers
+        // immediately from the prior SyncConnectionState::Error even with 0 pending changes.
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::HealthOk {
+                server_url: "http://127.0.0.1:8787".to_string(),
+                info: ServerInfoResponse {
+                    status: "ok".to_string(),
+                    service: "papercraft-server".to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    protocol_version: papercraft_sync_protocol::PROTOCOL_VERSION,
+                    registration_open: true,
+                    storage_engine: "redb".to_string(),
+                    max_notebook_bytes: 1_048_576,
+                    local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+                },
+            },
+        );
+        assert_eq!(sync_dispatches.load(Ordering::Relaxed), before + 1);
+        assert_eq!(
+            app.sync_worker.next_retry_delay_ms,
+            AUTO_SYNC_INITIAL_RETRY_MS
+        );
+    }
+
+    #[test]
+    fn server_info_observed_updates_compatibility_without_clearing_modal_error() {
+        use papercraft_sync_protocol::{PROTOCOL_VERSION, ServerCompatibilityStatus};
+
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.account.error_message = Some("Existing modal error".to_string());
+
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::ServerInfoObserved {
+                server_url: "http://127.0.0.1:8787".to_string(),
+                info: ServerInfoResponse {
+                    status: "ok".to_string(),
+                    service: "papercraft-server".to_string(),
+                    version: "0.10.0".to_string(),
+                    protocol_version: PROTOCOL_VERSION,
+                    registration_open: true,
+                    storage_engine: "redb".to_string(),
+                    max_notebook_bytes: 1_048_576,
+                    local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+                },
+            },
+        );
+        assert_eq!(
+            app.view.account.error_message.as_deref(),
+            Some("Existing modal error")
+        );
+        assert!(matches!(
+            app.view.account.compatibility_for("http://127.0.0.1:8787"),
+            Some(ServerCompatibilityStatus::ServerVersionUnsupported { .. })
+        ));
+    }
+
+    #[test]
+    fn health_ok_with_recommended_server_update_allows_reconnect_sync() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use papercraft_sync_protocol::{
+            MIN_COMPATIBLE_SERVER_VERSION, PROTOCOL_VERSION, ServerCompatibilityStatus,
+        };
+
+        let ctx = egui::Context::default();
+        let sync_dispatches = Arc::new(AtomicUsize::new(0));
+        let sync_clone = Arc::clone(&sync_dispatches);
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| {
+                if matches!(cmd, SyncWorkerCommand::SyncNow { .. }) {
+                    sync_clone.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let session = papercraft_engine::Session::open_web_cache(None);
+        let mut app = PaperCraftApp::new(session, hooks);
+        let auth = make_test_auth("u-warn", "warn@example.com", "warn", "Warn");
+        let pull = SyncPullResponse {
+            server_cursor: 1,
+            user: auth.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        complete_authenticated_switch(&mut app, &ctx, auth, pull);
+        app.session
+            .record_sync_failure(true, "Connection refused".to_string());
+        let before = sync_dispatches.load(Ordering::Relaxed);
+
+        let info = ServerInfoResponse {
+            status: "ok".to_string(),
+            service: "papercraft-server".to_string(),
+            version: MIN_COMPATIBLE_SERVER_VERSION.to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            registration_open: true,
+            storage_engine: "redb".to_string(),
+            max_notebook_bytes: 1_048_576,
+            local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+        };
+        app.session.set_network_offline_state(false);
+        app.view.account.apply_health_ok_for_client_version(
+            "http://127.0.0.1:8787".to_string(),
+            info,
+            "0.99.0",
+        );
+        handle_health_ok_reconnect(&mut app, &ctx, "http://127.0.0.1:8787");
+
+        assert!(matches!(
+            app.view.account.compatibility_for("http://127.0.0.1:8787"),
+            Some(ServerCompatibilityStatus::ServerUpdateRecommended { .. })
+        ));
+        assert!(
+            !app.view
+                .account
+                .is_server_incompatible("http://127.0.0.1:8787")
+        );
+        assert_eq!(sync_dispatches.load(Ordering::Relaxed), before + 1);
     }
 }

@@ -11,7 +11,8 @@ use papercraft_sync_protocol::{
 };
 use papercraft_sync_protocol::{
     LocalDiscoveryReport, LocalDiscoverySummary, LoginRequest, PruneToLocalRequest,
-    RegisterRequest, ServerInfoResponse, SyncPullResponse, SyncPushRequest, SyncPushResponse,
+    RegisterRequest, ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse,
+    SyncPushRequest, SyncPushResponse,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,6 +44,23 @@ pub struct SyncHttpClient {
 impl Default for SyncHttpClient {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl SyncHttpClient {
+    /// Fetches `/api/v1/health` and evaluates server compatibility against `client_version`.
+    /// Returns `Err(SyncError::IncompatibleServer(_))` if sync is blocked.
+    pub fn check_server_compatibility(
+        &self,
+        server_url: &str,
+        client_version: &str,
+    ) -> Result<(ServerInfoResponse, ServerCompatibilityStatus), SyncError> {
+        let info = self.health(server_url)?;
+        let status = ServerCompatibilityStatus::evaluate(&info, client_version);
+        if status.is_blocked() {
+            return Err(SyncError::IncompatibleServer(status));
+        }
+        Ok((info, status))
     }
 }
 

@@ -131,6 +131,16 @@ pub(crate) fn show_drawer_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t
             {
                 ui.add_space(8.0);
                 draw_status_banner(ui, BannerTone::Error, err, t);
+            } else if summary.signed_in
+                && summary.last_error.is_none()
+                && app.view.account.error_message.is_none()
+                && app.view.account.profile_section == ProfileSection::Accounts
+                && let Some(compat) = app.view.account.compatibility_for(&summary.server_url)
+                && compat.is_warning()
+                && let Some(warn) = compat.user_message()
+            {
+                ui.add_space(8.0);
+                draw_status_banner(ui, BannerTone::Warning, &warn, t);
             }
             render_auth_banners(app, ui, t);
         }

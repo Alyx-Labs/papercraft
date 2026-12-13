@@ -5,9 +5,9 @@ use papercraft_doc::{Document, NotebookPage};
 use papercraft_sync_protocol::{
     AcceptedFolderSync, ConflictNotebookSync, LocalNotebookChange, LocalPrefsPush,
     MAX_PUSH_BATCH_SIZE, RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord,
-    SyncPullResponse, SyncPushRequest, SyncPushResponse, UserProfile,
-    canonical_document_all_hashes, canonical_document_hash, canonical_document_page_hashes,
-    now_unix_ms,
+    ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse, SyncPushRequest,
+    SyncPushResponse, UserProfile, canonical_document_all_hashes, canonical_document_hash,
+    canonical_document_page_hashes, now_unix_ms,
 };
 
 use crate::client::SyncHttpClient;
@@ -561,13 +561,39 @@ pub fn run_sync_cycle(
     run_sync_cycle_with_recovery(client, session, batch).map_err(|(err, _)| err)
 }
 
-/// Runs a full sync cycle, returning unacknowledged in-flight push fingerprints alongside any
-/// transport/server error so the caller can persist ACK-recovery bases before retrying.
+/// Runs a full sync cycle, verifying `/api/v1/health` compatibility before pull/push and
+/// returning unacknowledged in-flight push fingerprints alongside any transport/server error.
 pub fn run_sync_cycle_with_recovery(
     client: &SyncHttpClient,
     session: &mut ActiveAccountSession,
     batch: &SyncBatch,
 ) -> Result<SyncCycleOutcome, (SyncError, HashMap<String, DocumentMergeBase>)> {
+    let server_info = client
+        .health(&session.server_url)
+        .map_err(|err| (err, HashMap::new()))?;
+    run_sync_cycle_with_recovery_and_info(
+        client,
+        session,
+        batch,
+        &server_info,
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// Runs a full sync cycle using a pre-fetched `/api/v1/health` [`ServerInfoResponse`], blocking
+/// before any pull or push when the server protocol or SemVer is incompatible with
+/// `client_version`.
+pub fn run_sync_cycle_with_recovery_and_info(
+    client: &SyncHttpClient,
+    session: &mut ActiveAccountSession,
+    batch: &SyncBatch,
+    server_info: &ServerInfoResponse,
+    client_version: &str,
+) -> Result<SyncCycleOutcome, (SyncError, HashMap<String, DocumentMergeBase>)> {
+    let compat = ServerCompatibilityStatus::evaluate(server_info, client_version);
+    if compat.is_blocked() {
+        return Err((SyncError::IncompatibleServer(compat), HashMap::new()));
+    }
     let initial_refresh = session.access_token.clone();
     let mut driver = SyncCycleDriver::new(batch);
     let mut did_pre_pull = false;
@@ -1527,5 +1553,182 @@ mod tests {
         );
         assert!(race_driver.needs_final_pull());
         assert_eq!(race_driver.pull_since_cursor(), 5);
+    }
+
+    #[test]
+    fn run_sync_cycle_with_recovery_and_info_blocks_before_any_pull_or_push() {
+        use papercraft_sync_protocol::{LocalDiscoverySummary, PROTOCOL_VERSION};
+
+        let client = SyncHttpClient::new();
+        let mut session = ActiveAccountSession {
+            server_url: "http://127.0.0.1:1".to_string(),
+            user: UserProfile {
+                user_id: "u-compat".to_string(),
+                email: Some("compat@example.com".to_string()),
+                username: "compat".to_string(),
+                display_name: "Compat".to_string(),
+                created_at_ms: 1,
+                must_change_password: false,
+            },
+            access_token: "acc".to_string(),
+            refresh_token: "ref".to_string(),
+            access_expires_at_ms: 99_999,
+            refresh_expires_at_ms: 99_999,
+            device_name: "TestPC".to_string(),
+            last_auth_ms: 1,
+        };
+        let batch = SyncBatch {
+            client_cursor: 0,
+            device_name: "TestPC".to_string(),
+            local_docs: Vec::new(),
+            tombstones: Vec::new(),
+            folder_changes: Vec::new(),
+            prefs_push: None,
+            force_overwrite: false,
+        };
+
+        let cases = [
+            ("0.10.9", PROTOCOL_VERSION),
+            ("0.12.0", PROTOCOL_VERSION + 1),
+            ("0.12.0", 0),
+        ];
+        for (srv_ver, srv_proto) in cases {
+            let info = ServerInfoResponse {
+                status: "ok".to_string(),
+                service: "papercraft-server".to_string(),
+                version: srv_ver.to_string(),
+                protocol_version: srv_proto,
+                registration_open: true,
+                storage_engine: "redb".to_string(),
+                max_notebook_bytes: 1_048_576,
+                local_discovery: LocalDiscoverySummary::default(),
+            };
+            let err = run_sync_cycle_with_recovery_and_info(
+                &client,
+                &mut session,
+                &batch,
+                &info,
+                "0.11.1",
+            )
+            .expect_err("incompatible server must block before network pull/push");
+            assert!(
+                matches!(err.0, SyncError::IncompatibleServer(ref status) if status.is_blocked()),
+                "expected IncompatibleServer error for {srv_ver}/v{srv_proto}, got {err:?}"
+            );
+            assert!(err.1.is_empty());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn run_sync_cycle_fetches_health_and_blocks_incompatible_without_pull_or_push() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use papercraft_sync_protocol::{LocalDiscoverySummary, PROTOCOL_VERSION};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let health_hits = Arc::new(AtomicUsize::new(0));
+        let sync_hits = Arc::new(AtomicUsize::new(0));
+        let health_hits_srv = Arc::clone(&health_hits);
+        let sync_hits_srv = Arc::clone(&sync_hits);
+
+        let server_thread = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /api/v1/health ") {
+                    health_hits_srv.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    sync_hits_srv.fetch_add(1, Ordering::Relaxed);
+                }
+                let info = if idx == 0 {
+                    ServerInfoResponse {
+                        status: "ok".to_string(),
+                        service: "papercraft-server".to_string(),
+                        version: "0.10.5".to_string(),
+                        protocol_version: PROTOCOL_VERSION,
+                        registration_open: true,
+                        storage_engine: "redb".to_string(),
+                        max_notebook_bytes: 1_048_576,
+                        local_discovery: LocalDiscoverySummary::default(),
+                    }
+                } else {
+                    ServerInfoResponse {
+                        status: "ok".to_string(),
+                        service: "papercraft-server".to_string(),
+                        version: "0.11.0".to_string(),
+                        protocol_version: PROTOCOL_VERSION,
+                        registration_open: true,
+                        storage_engine: "redb".to_string(),
+                        max_notebook_bytes: 1_048_576,
+                        local_discovery: LocalDiscoverySummary::default(),
+                    }
+                };
+                let body = serde_json::to_string(&info).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let client = SyncHttpClient::new();
+        let base_url = format!("http://{addr}");
+        let mut session = ActiveAccountSession {
+            server_url: base_url.clone(),
+            user: UserProfile {
+                user_id: "u-http".to_string(),
+                email: Some("http@example.com".to_string()),
+                username: "http".to_string(),
+                display_name: "Http".to_string(),
+                created_at_ms: 1,
+                must_change_password: false,
+            },
+            access_token: "acc".to_string(),
+            refresh_token: "ref".to_string(),
+            access_expires_at_ms: 99_999,
+            refresh_expires_at_ms: 99_999,
+            device_name: "TestPC".to_string(),
+            last_auth_ms: 1,
+        };
+        let batch = SyncBatch {
+            client_cursor: 0,
+            device_name: "TestPC".to_string(),
+            local_docs: Vec::new(),
+            tombstones: Vec::new(),
+            folder_changes: Vec::new(),
+            prefs_push: None,
+            force_overwrite: false,
+        };
+
+        let err = run_sync_cycle(&client, &mut session, &batch).unwrap_err();
+        assert!(matches!(
+            err,
+            SyncError::IncompatibleServer(
+                ServerCompatibilityStatus::ServerVersionUnsupported { .. }
+            )
+        ));
+
+        let (_, warn_status) = client
+            .check_server_compatibility(&base_url, "0.12.0")
+            .unwrap();
+        assert!(matches!(
+            warn_status,
+            ServerCompatibilityStatus::ServerUpdateRecommended { .. }
+        ));
+        assert!(!warn_status.is_blocked());
+
+        server_thread.join().unwrap();
+        assert_eq!(health_hits.load(Ordering::Relaxed), 2);
+        assert_eq!(sync_hits.load(Ordering::Relaxed), 0);
     }
 }

@@ -9,8 +9,8 @@ use papercraft_sync::{
 use papercraft_sync_protocol::{
     ApiErrorBody, AuthResponse, ChangeEmailRequest, ERR_CODE_PASSWORD_CHANGE_REQUIRED,
     ERR_CODE_PASSWORD_RESET_REQUIRED, LocalDiscoverySummary, LogoutRequest, RefreshRequest,
-    ServerInfoResponse, SyncPullResponse, SyncPushRequest, SyncPushResponse, SyncWaitResponse,
-    UserProfile, normalize_server_url, now_unix_ms,
+    ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse, SyncPushRequest,
+    SyncPushResponse, SyncWaitResponse, UserProfile, normalize_server_url, now_unix_ms,
 };
 use papercraft_ui_egui::sync_worker::{
     LocalNetworkPermissionKind, LocalNetworkTarget, SyncWorkerCommand, SyncWorkerEvent,
@@ -47,6 +47,12 @@ pub fn dispatch_sync_command(
 
 const CONVERT_OFFLINE_ERR_MSG: &str = "Connection lost while syncing. Your local account and notebooks remain safely saved on this device — retry when the server is back online.";
 
+#[derive(Clone, Copy)]
+struct WebSink<'a> {
+    evt_tx: &'a mpsc::Sender<SyncWorkerEvent>,
+    ctx: Option<&'a egui::Context>,
+}
+
 fn emit_web_progress(
     evt_tx: &mpsc::Sender<SyncWorkerEvent>,
     ctx: Option<&egui::Context>,
@@ -56,6 +62,27 @@ fn emit_web_progress(
     if let Some(egui_ctx) = ctx {
         egui_ctx.request_repaint();
     }
+}
+
+async fn check_web_server_compatibility(
+    server_url: &str,
+    sink: WebSink<'_>,
+) -> Result<ServerInfoResponse, SyncError> {
+    let norm = normalize_server_url(server_url)?;
+    let info = web_health(&norm).await?;
+    emit_web_progress(
+        sink.evt_tx,
+        sink.ctx,
+        SyncWorkerEvent::ServerInfoObserved {
+            server_url: norm,
+            info: info.clone(),
+        },
+    );
+    let compat = ServerCompatibilityStatus::evaluate(&info, env!("CARGO_PKG_VERSION"));
+    if compat.is_blocked() {
+        return Err(SyncError::IncompatibleServer(compat));
+    }
+    Ok(info)
 }
 
 async fn web_convert_err_event(
@@ -89,6 +116,7 @@ async fn execute_async_command(
     ctx: Option<&egui::Context>,
     storage_ctrl: &web_storage::WebStorageController,
 ) -> Option<SyncWorkerEvent> {
+    let sink = WebSink { evt_tx, ctx };
     match cmd {
         SyncWorkerCommand::TestConnection { server_url } => {
             let norm = normalize_server_url(&server_url).unwrap_or_else(|_| server_url.clone());
@@ -114,84 +142,14 @@ async fn execute_async_command(
             .await;
             None
         }
-        SyncWorkerCommand::Register {
-            session_generation,
-            server_url,
-            email,
-            username,
-            password,
-            display_name,
-            device_name,
-        } => Some(
-            exec_web_register(
-                session_generation,
-                &server_url,
-                &email,
-                username.as_deref(),
-                password,
-                display_name,
-                &device_name,
-            )
-            .await,
-        ),
-        SyncWorkerCommand::Login {
-            session_generation,
-            server_url,
-            identifier,
-            password,
-            device_name,
-        } => Some(
-            exec_web_login(
-                session_generation,
-                &server_url,
-                identifier,
-                password,
-                &device_name,
-            )
-            .await,
-        ),
-        SyncWorkerCommand::CompletePasswordReset {
-            session_generation,
-            server_url,
-            identifier,
-            recovery_code,
-            new_password,
-            device_name,
-        } => Some(
-            exec_web_complete_password_reset(
-                session_generation,
-                &server_url,
-                &identifier,
-                &recovery_code,
-                new_password,
-                &device_name,
-            )
-            .await,
-        ),
-        SyncWorkerCommand::ConvertLocalAccount {
-            session_generation,
-            server_url,
-            source_profile_id,
-            source_nickname,
-            email,
-            password,
-            device_name,
-            upload_batch,
-        } => Some(
-            exec_web_convert_local_account(
-                session_generation,
-                &server_url,
-                source_profile_id,
-                source_nickname,
-                &email,
-                password,
-                &device_name,
-                &upload_batch,
-                evt_tx,
-                ctx,
-            )
-            .await,
-        ),
+        cmd @ SyncWorkerCommand::Register { .. } => Some(exec_web_register(cmd, sink).await),
+        cmd @ SyncWorkerCommand::Login { .. } => Some(exec_web_login(cmd, sink).await),
+        cmd @ SyncWorkerCommand::CompletePasswordReset { .. } => {
+            Some(exec_web_complete_password_reset(cmd, sink).await)
+        }
+        cmd @ SyncWorkerCommand::ConvertLocalAccount { .. } => {
+            Some(exec_web_convert_local_account(cmd, sink).await)
+        }
         SyncWorkerCommand::UpdateProfile {
             session_generation,
             mut session,
@@ -257,7 +215,7 @@ async fn execute_async_command(
             session_generation,
             session,
             batch,
-        } => Some(exec_web_sync_now(session_generation, session, *batch, storage_ctrl).await),
+        } => Some(exec_web_sync_now(session_generation, session, *batch, storage_ctrl, sink).await),
         SyncWorkerCommand::WatchChanges {
             session_generation,
             session,
@@ -287,16 +245,30 @@ async fn execute_async_command(
     }
 }
 
-async fn exec_web_register(
-    session_generation: u64,
-    server_url: &str,
-    email: &str,
-    username: Option<&str>,
-    password: String,
-    display_name: Option<String>,
-    device_name: &str,
-) -> SyncWorkerEvent {
-    let req = match build_register_request(email, username, password, display_name, device_name) {
+async fn exec_web_register(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWorkerEvent {
+    let SyncWorkerCommand::Register {
+        session_generation,
+        server_url,
+        email,
+        username,
+        password,
+        display_name,
+        device_name,
+    } = cmd
+    else {
+        return SyncWorkerEvent::AuthErr {
+            session_generation: 0,
+            offline: false,
+            message: "Invalid registration command.".to_string(),
+        };
+    };
+    let req = match build_register_request(
+        &email,
+        username.as_deref(),
+        password,
+        display_name,
+        &device_name,
+    ) {
         Ok(req) => req,
         Err(message) => {
             return SyncWorkerEvent::AuthErr {
@@ -306,13 +278,20 @@ async fn exec_web_register(
             };
         }
     };
-    let mut auth = match web_auth("/api/v1/auth/register", server_url, &req, device_name).await {
+    if let Err(err) = check_web_server_compatibility(&server_url, sink).await {
+        return SyncWorkerEvent::AuthErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            message: friendly_web_auth_error_for_url(&server_url, &err).await,
+        };
+    }
+    let mut auth = match web_auth("/api/v1/auth/register", &server_url, &req, &device_name).await {
         Ok(auth) => auth,
         Err(err) => {
             return SyncWorkerEvent::AuthErr {
                 session_generation,
                 offline: matches!(err, SyncError::Network(_)),
-                message: friendly_web_auth_error_for_url(server_url, &err).await,
+                message: friendly_web_auth_error_for_url(&server_url, &err).await,
             };
         }
     };
@@ -390,72 +369,86 @@ async fn exec_web_sync_now(
     session: ActiveAccountSession,
     batch: SyncBatch,
     storage_ctrl: &web_storage::WebStorageController,
+    sink: WebSink<'_>,
 ) -> SyncWorkerEvent {
     let ws_key = cloud_workspace_key(&session.server_url, &session.user.user_id);
     let lock_name = format!("papercraft:cloud-sync:{ws_key}");
     let tab_id = storage_ctrl.tab_id();
     let ctrl = storage_ctrl.clone();
     let ws_key_lock = ws_key.clone();
+    let evt_tx_lock = sink.evt_tx.clone();
+    let ctx_lock = sink.ctx.cloned();
 
-    let locked_result = web_locks::try_with_exclusive_lock_if_available(
-        &lock_name,
-        &tab_id,
-        CLOUD_SYNC_LOCK_LEASE_MS,
-        move || async move {
-            let mut active_session = session;
-            if let Some(latest) = ctrl
-                .read_latest_cached_session(
-                    &active_session.server_url,
-                    &active_session.user.user_id,
-                )
-                .await
-                && latest.last_auth_ms >= active_session.last_auth_ms
-                && (!latest.access_token.is_empty() || active_session.access_token.is_empty())
-            {
-                active_session = latest;
-            }
-            let before_access = active_session.access_token.clone();
-            let before_refresh = active_session.refresh_token.clone();
-            let before_auth_ms = active_session.last_auth_ms;
-
-            ctrl.broadcast_sync_lifecycle("sync_start", &ws_key_lock, false);
-            let cycle_res = run_web_sync_cycle(&mut active_session, &batch).await;
-
-            // Persist and broadcast rotated tokens BEFORE releasing `papercraft:cloud-sync`.
-            if tokens_rotated(
-                &active_session,
-                &before_access,
-                &before_refresh,
-                before_auth_ms,
-            ) {
-                ctrl.persist_rotated_session_tokens(&active_session).await;
-            }
-            let had_changes = cycle_res.as_ref().is_ok_and(|o| {
-                o.pushed_count > 0
-                    || o.pulled_count > 0
-                    || o.updated_prefs.is_some()
-                    || !o.downloaded_folders.is_empty()
-            });
-            ctrl.broadcast_sync_lifecycle("sync_done", &ws_key_lock, had_changes);
-
-            match cycle_res {
-                Ok(outcome) => SyncWorkerEvent::SyncOk {
-                    session_generation,
-                    outcome: Box::new(outcome),
-                },
-                Err((err, attempted_push_bases)) => {
-                    web_sync_err_event(
+    let locked_result =
+        web_locks::try_with_exclusive_lock_if_available(
+            &lock_name,
+            &tab_id,
+            CLOUD_SYNC_LOCK_LEASE_MS,
+            move || async move {
+                let mut active_session = session;
+                if let Some(latest) = ctrl
+                    .read_latest_cached_session(
                         &active_session.server_url,
-                        session_generation,
-                        &err,
-                        attempted_push_bases,
+                        &active_session.user.user_id,
                     )
                     .await
+                    && latest.last_auth_ms >= active_session.last_auth_ms
+                    && (!latest.access_token.is_empty() || active_session.access_token.is_empty())
+                {
+                    active_session = latest;
                 }
-            }
-        },
-    )
-    .await;
+                let before_access = active_session.access_token.clone();
+                let before_refresh = active_session.refresh_token.clone();
+                let before_auth_ms = active_session.last_auth_ms;
+
+                ctrl.broadcast_sync_lifecycle("sync_start", &ws_key_lock, false);
+                let inner_sink = WebSink {
+                    evt_tx: &evt_tx_lock,
+                    ctx: ctx_lock.as_ref(),
+                };
+                let cycle_res =
+                    match check_web_server_compatibility(&active_session.server_url, inner_sink)
+                        .await
+                    {
+                        Ok(info) => run_web_sync_cycle(&mut active_session, &batch, &info).await,
+                        Err(err) => Err((err, HashMap::new())),
+                    };
+
+                // Persist and broadcast rotated tokens BEFORE releasing `papercraft:cloud-sync`.
+                if tokens_rotated(
+                    &active_session,
+                    &before_access,
+                    &before_refresh,
+                    before_auth_ms,
+                ) {
+                    ctrl.persist_rotated_session_tokens(&active_session).await;
+                }
+                let had_changes = cycle_res.as_ref().is_ok_and(|o| {
+                    o.pushed_count > 0
+                        || o.pulled_count > 0
+                        || o.updated_prefs.is_some()
+                        || !o.downloaded_folders.is_empty()
+                });
+                ctrl.broadcast_sync_lifecycle("sync_done", &ws_key_lock, had_changes);
+
+                match cycle_res {
+                    Ok(outcome) => SyncWorkerEvent::SyncOk {
+                        session_generation,
+                        outcome: Box::new(outcome),
+                    },
+                    Err((err, attempted_push_bases)) => {
+                        web_sync_err_event(
+                            &active_session.server_url,
+                            session_generation,
+                            &err,
+                            attempted_push_bases,
+                        )
+                        .await
+                    }
+                }
+            },
+        )
+        .await;
 
     locked_result.unwrap_or(SyncWorkerEvent::SyncDeferredByPeer { session_generation })
 }
@@ -504,15 +497,23 @@ async fn exec_web_watch_changes(
     }
 }
 
-async fn exec_web_login(
-    session_generation: u64,
-    server_url: &str,
-    identifier: String,
-    password: String,
-    device_name: &str,
-) -> SyncWorkerEvent {
+async fn exec_web_login(cmd: SyncWorkerCommand, sink: WebSink<'_>) -> SyncWorkerEvent {
+    let SyncWorkerCommand::Login {
+        session_generation,
+        server_url,
+        identifier,
+        password,
+        device_name,
+    } = cmd
+    else {
+        return SyncWorkerEvent::AuthErr {
+            session_generation: 0,
+            offline: false,
+            message: "Invalid login command.".to_string(),
+        };
+    };
     let submitted_password = password.clone();
-    let req = match build_login_request(&identifier, password, device_name) {
+    let req = match build_login_request(&identifier, password, &device_name) {
         Ok(req) => req,
         Err(message) => {
             return SyncWorkerEvent::AuthErr {
@@ -522,7 +523,14 @@ async fn exec_web_login(
             };
         }
     };
-    let mut auth = match web_auth("/api/v1/auth/login", server_url, &req, device_name).await {
+    if let Err(err) = check_web_server_compatibility(&server_url, sink).await {
+        return SyncWorkerEvent::AuthErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            message: friendly_web_auth_error_for_url(&server_url, &err).await,
+        };
+    }
+    let mut auth = match web_auth("/api/v1/auth/login", &server_url, &req, &device_name).await {
         Ok(auth) => auth,
         Err(SyncError::Server { code, message, .. })
             if code == ERR_CODE_PASSWORD_CHANGE_REQUIRED =>
@@ -548,7 +556,7 @@ async fn exec_web_login(
             return SyncWorkerEvent::AuthErr {
                 session_generation,
                 offline: matches!(err, SyncError::Network(_)),
-                message: friendly_web_auth_error_for_url(server_url, &err).await,
+                message: friendly_web_auth_error_for_url(&server_url, &err).await,
             };
         }
     };
@@ -567,18 +575,29 @@ async fn exec_web_login(
 }
 
 async fn exec_web_complete_password_reset(
-    session_generation: u64,
-    server_url: &str,
-    identifier: &str,
-    recovery_code: &str,
-    new_password: String,
-    device_name: &str,
+    cmd: SyncWorkerCommand,
+    sink: WebSink<'_>,
 ) -> SyncWorkerEvent {
-    let req = match build_complete_password_reset_request(
+    let SyncWorkerCommand::CompletePasswordReset {
+        session_generation,
+        server_url,
         identifier,
         recovery_code,
         new_password,
         device_name,
+    } = cmd
+    else {
+        return SyncWorkerEvent::AuthErr {
+            session_generation: 0,
+            offline: false,
+            message: "Invalid password reset command.".to_string(),
+        };
+    };
+    let req = match build_complete_password_reset_request(
+        &identifier,
+        &recovery_code,
+        new_password,
+        &device_name,
     ) {
         Ok(req) => req,
         Err(message) => {
@@ -589,11 +608,18 @@ async fn exec_web_complete_password_reset(
             };
         }
     };
+    if let Err(err) = check_web_server_compatibility(&server_url, sink).await {
+        return SyncWorkerEvent::AuthErr {
+            session_generation,
+            offline: matches!(err, SyncError::Network(_)),
+            message: friendly_web_auth_error_for_url(&server_url, &err).await,
+        };
+    }
     let mut auth = match web_auth(
         "/api/v1/auth/complete-password-reset",
-        server_url,
+        &server_url,
         &req,
-        device_name,
+        &device_name,
     )
     .await
     {
@@ -602,7 +628,7 @@ async fn exec_web_complete_password_reset(
             return SyncWorkerEvent::AuthErr {
                 session_generation,
                 offline: matches!(err, SyncError::Network(_)),
-                message: friendly_web_auth_error_for_url(server_url, &err).await,
+                message: friendly_web_auth_error_for_url(&server_url, &err).await,
             };
         }
     };
@@ -620,21 +646,30 @@ async fn exec_web_complete_password_reset(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn exec_web_convert_local_account(
-    session_generation: u64,
-    server_url: &str,
-    source_profile_id: String,
-    source_nickname: String,
-    email: &str,
-    password: String,
-    device_name: &str,
-    upload_batch: &SyncBatch,
-    evt_tx: &mpsc::Sender<SyncWorkerEvent>,
-    ctx: Option<&egui::Context>,
+    cmd: SyncWorkerCommand,
+    sink: WebSink<'_>,
 ) -> SyncWorkerEvent {
+    let SyncWorkerCommand::ConvertLocalAccount {
+        session_generation,
+        server_url,
+        source_profile_id,
+        source_nickname,
+        email,
+        password,
+        device_name,
+        upload_batch,
+    } = cmd
+    else {
+        return SyncWorkerEvent::ConvertLocalErr {
+            session_generation: 0,
+            source_profile_id: String::new(),
+            offline: false,
+            message: "Invalid conversion command.".to_string(),
+        };
+    };
     let req =
-        match build_register_request(email, None, password, Some(source_nickname), device_name) {
+        match build_register_request(&email, None, password, Some(source_nickname), &device_name) {
             Ok(req) => req,
             Err(message) => {
                 return SyncWorkerEvent::ConvertLocalErr {
@@ -645,11 +680,21 @@ async fn exec_web_convert_local_account(
                 };
             }
         };
+    if let Err(err) = check_web_server_compatibility(&server_url, sink).await {
+        return web_convert_err_event(
+            session_generation,
+            &server_url,
+            source_profile_id,
+            &err,
+            true,
+        )
+        .await;
+    }
     let total_docs = upload_batch.local_docs.len();
     let total_steps = total_docs.max(1) + 2;
     emit_web_progress(
-        evt_tx,
-        ctx,
+        sink.evt_tx,
+        sink.ctx,
         SyncWorkerEvent::ConvertLocalProgress {
             session_generation,
             source_profile_id: source_profile_id.clone(),
@@ -659,12 +704,12 @@ async fn exec_web_convert_local_account(
         },
     );
 
-    let mut auth = match web_auth("/api/v1/auth/register", server_url, &req, device_name).await {
+    let mut auth = match web_auth("/api/v1/auth/register", &server_url, &req, &device_name).await {
         Ok(auth) => auth,
         Err(err) => {
             return web_convert_err_event(
                 session_generation,
-                server_url,
+                &server_url,
                 source_profile_id,
                 &err,
                 true,
@@ -674,8 +719,8 @@ async fn exec_web_convert_local_account(
     };
 
     emit_web_progress(
-        evt_tx,
-        ctx,
+        sink.evt_tx,
+        sink.ctx,
         SyncWorkerEvent::ConvertLocalProgress {
             session_generation,
             source_profile_id: source_profile_id.clone(),
@@ -685,9 +730,9 @@ async fn exec_web_convert_local_account(
         },
     );
 
-    let mut driver = SyncCycleDriver::new(upload_batch);
+    let mut driver = SyncCycleDriver::new(&upload_batch);
     let mut uploaded_docs = 0usize;
-    while let Some(push_req) = driver.next_push_request(upload_batch) {
+    while let Some(push_req) = driver.next_push_request(&upload_batch) {
         let chunk_docs = push_req.changes.len();
         let resp = match push_with_refresh(&mut auth, &push_req).await {
             Ok(resp) => resp,
@@ -702,7 +747,7 @@ async fn exec_web_convert_local_account(
                 .await;
             }
         };
-        driver.record_push_chunk_response(resp, upload_batch);
+        driver.record_push_chunk_response(resp, &upload_batch);
         uploaded_docs = uploaded_docs.saturating_add(chunk_docs).min(total_docs);
         let done_step = if total_docs == 0 {
             2
@@ -710,8 +755,8 @@ async fn exec_web_convert_local_account(
             1 + uploaded_docs
         };
         emit_web_progress(
-            evt_tx,
-            ctx,
+            sink.evt_tx,
+            sink.ctx,
             SyncWorkerEvent::ConvertLocalProgress {
                 session_generation,
                 source_profile_id: source_profile_id.clone(),
@@ -723,8 +768,8 @@ async fn exec_web_convert_local_account(
     }
 
     emit_web_progress(
-        evt_tx,
-        ctx,
+        sink.evt_tx,
+        sink.ctx,
         SyncWorkerEvent::ConvertLocalProgress {
             session_generation,
             source_profile_id: source_profile_id.clone(),
@@ -937,7 +982,12 @@ async fn yield_to_browser() {
 async fn run_web_sync_cycle(
     session: &mut ActiveAccountSession,
     batch: &SyncBatch,
+    server_info: &ServerInfoResponse,
 ) -> Result<SyncCycleOutcome, (SyncError, HashMap<String, DocumentMergeBase>)> {
+    let compat = ServerCompatibilityStatus::evaluate(server_info, env!("CARGO_PKG_VERSION"));
+    if compat.is_blocked() {
+        return Err((SyncError::IncompatibleServer(compat), HashMap::new()));
+    }
     let initial_access = session.access_token.clone();
     yield_to_browser().await;
     let mut driver = SyncCycleDriver::new(batch);
@@ -1203,6 +1253,7 @@ fn friendly_web_error(err: &SyncError) -> String {
         }
         SyncError::Server { message, .. } => message.clone(),
         SyncError::Protocol(p) => p.to_string(),
+        SyncError::IncompatibleServer(status) => status.to_string(),
         SyncError::Io(msg) | SyncError::InvalidResponse(msg) => msg.clone(),
     }
 }
