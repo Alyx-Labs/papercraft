@@ -44,6 +44,7 @@ struct ScribbleAnalysis {
     tier: ScribbleTier,
     pts: Vec<Point>,
     simp: Vec<Point>,
+    hull: Vec<Point>,
     legs: Vec<SweepLeg>,
     bbox: Rect,
     major_axis: Vec2,
@@ -54,8 +55,38 @@ struct ScribbleAnalysis {
     minor_max: f64,
 }
 
+struct TargetHitStats {
+    leg_hit: Vec<bool>,
+    straddled_leg_hit: Vec<bool>,
+    crossing_leg_hit: Vec<bool>,
+    true_crossings: usize,
+    hit_major: ProjectionRange,
+    hit_minor: ProjectionRange,
+}
+
+impl TargetHitStats {
+    fn new(leg_count: usize) -> Self {
+        Self {
+            leg_hit: vec![false; leg_count],
+            straddled_leg_hit: vec![false; leg_count],
+            crossing_leg_hit: vec![false; leg_count],
+            true_crossings: 0,
+            hit_major: ProjectionRange::default(),
+            hit_minor: ProjectionRange::default(),
+        }
+    }
+}
+
+struct StrokeCoverage {
+    target_len: f64,
+    covered_fraction: f64,
+    hull_major_coverage: f64,
+    covered_major: ProjectionRange,
+    covered_minor: ProjectionRange,
+}
+
 /// Evaluates `raw_samples` drawn with `pen_kind`/`pen_size` at `zoom`, returning all
-/// intersecting strokes and multi-hit geometric shapes when the stroke is a scribble-to-erase gesture.
+/// covered or cross-scrubbed strokes and multi-hit geometric shapes when the stroke is a scribble-to-erase gesture.
 #[must_use]
 pub fn evaluate_scribble_erase(
     raw_samples: &[StrokeSample],
@@ -83,15 +114,15 @@ pub fn evaluate_scribble_erase(
     };
 
     let analysis = analyze_scribble(raw_samples, zoom_scale)?;
-    let scribble_pad = (safe_pen * 0.5 + (1.8 / zoom_scale).clamp(0.8, 3.5)).clamp(1.5, 20.0);
+    let scribble_pad = (safe_pen * 0.5 + (0.7 / zoom_scale).clamp(0.3, 1.4)).clamp(0.9, 16.0);
     let hit_bounds = analysis.bbox.inflated(scribble_pad + 32.0);
-    let clip_rect = analysis.bbox.inflated(scribble_pad + 1e-6);
     let scribble_chunks = build_segment_chunks(&analysis.pts);
 
     let mut stroke_ids = Vec::new();
     let mut leg_hit = vec![false; analysis.legs.len()];
     let mut hit_major = ProjectionRange::default();
     let mut hit_minor = ProjectionRange::default();
+    let mut has_enclosed_dot = false;
 
     for stroke in strokes {
         if stroke.pen.kind == PenKind::Highlighter || !stroke.bounds.intersects(hit_bounds) {
@@ -108,17 +139,32 @@ pub fn evaluate_scribble_erase(
         if !hit {
             continue;
         }
-        stroke_ids.push(stroke.id);
-        record_target_leg_hits(
+
+        let mut stats = TargetHitStats::new(analysis.legs.len());
+        record_target_leg_hits(&analysis, &target_pts, false, hit_r, zoom_scale, &mut stats);
+        let coverage = measure_polyline_coverage(
+            &[(target_pts.as_slice(), false)],
             &analysis,
-            &target_pts,
-            false,
             hit_r,
-            clip_rect,
-            &mut leg_hit,
-            &mut hit_major,
-            &mut hit_minor,
+            zoom_scale,
         );
+        let (qualifies, merge_covered_span, is_dot) =
+            stroke_qualifies_for_erase(&analysis, &target_pts, &stats, &coverage, zoom_scale);
+        if !qualifies {
+            continue;
+        }
+
+        stroke_ids.push(stroke.id);
+        for (dst, &src) in leg_hit.iter_mut().zip(stats.leg_hit.iter()) {
+            *dst |= src;
+        }
+        hit_major.merge(stats.hit_major);
+        hit_minor.merge(stats.hit_minor);
+        if merge_covered_span {
+            hit_major.merge(coverage.covered_major);
+            hit_minor.merge(coverage.covered_minor);
+        }
+        has_enclosed_dot |= is_dot;
     }
 
     let cross_margin = (1.5 / zoom_scale).clamp(0.5, 2.5);
@@ -127,12 +173,9 @@ pub fn evaluate_scribble_erase(
         let clean = shape.sanitized();
         let shape_r = f64::from(clean.width * 0.5).max(0.5);
         let hit_r = scribble_pad + shape_r;
-        let shape_clip_rect = analysis.bbox.inflated(hit_r + 1e-6);
         let segments = clean.path_segments();
         let mut shape_seg_hits = 0usize;
-        let mut shape_leg_hit = vec![false; analysis.legs.len()];
-        let mut shape_major = ProjectionRange::default();
-        let mut shape_minor = ProjectionRange::default();
+        let mut shape_stats = TargetHitStats::new(analysis.legs.len());
 
         for (poly, closed) in &segments {
             if poly.is_empty() {
@@ -153,41 +196,48 @@ pub fn evaluate_scribble_erase(
                 poly,
                 *closed,
                 hit_r,
-                shape_clip_rect,
-                &mut shape_leg_hit,
-                &mut shape_major,
-                &mut shape_minor,
+                zoom_scale,
+                &mut shape_stats,
             );
         }
 
-        let shape_hit_legs = shape_leg_hit.iter().filter(|&&h| h).count();
-        let shape_has_opposing_legs = has_opposing_hit_legs(&analysis.legs, &shape_leg_hit);
-        let shape_touches_core =
-            hit_touches_core(shape_major, analysis.major_min, analysis.major_max);
+        let shape_hit_legs = shape_stats.leg_hit.iter().filter(|&&h| h).count();
+        let shape_straddled_legs = shape_stats.straddled_leg_hit.iter().filter(|&&h| h).count();
+        let shape_has_opposing_legs = has_opposing_hit_legs(&analysis.legs, &shape_stats.leg_hit);
+        let shape_touches_core = hit_touches_core(
+            shape_stats.hit_major,
+            analysis.major_min,
+            analysis.major_max,
+        );
         let shape_straddles_minor = hit_bounds_straddle_minor(
-            shape_minor,
+            shape_stats.hit_minor,
             analysis.minor_min,
             analysis.minor_max,
             zoom_scale,
         );
-        let shape_crosses_minor = shape_minor.bounds.is_some_and(|(m_min, m_max)| {
+        let shape_crosses_minor = shape_stats.hit_minor.bounds.is_some_and(|(m_min, m_max)| {
             m_max >= analysis.minor_min + cross_margin && m_min <= analysis.minor_max - cross_margin
         });
 
-        // Require at least 2 distinct opposing/straddling sweeps across the core of a shape border
-        // so hatching or scribbling inside a container box never deletes the box on an edge graze.
+        let seg_refs: Vec<(&[Point], bool)> =
+            segments.iter().map(|(p, c)| (p.as_slice(), *c)).collect();
+        let shape_coverage = measure_polyline_coverage(&seg_refs, &analysis, hit_r, zoom_scale);
+
+        // Require bilateral normal straddling (or majority convex-hull coverage for small shapes)
+        // along with opposing/straddling core sweeps so inner hatching never deletes an enclosing box.
         if shape_seg_hits >= 2
             && shape_hit_legs >= 2
             && shape_touches_core
             && shape_crosses_minor
             && (shape_has_opposing_legs || shape_straddles_minor)
+            && (shape_straddled_legs >= 2 || shape_coverage.covered_fraction >= 0.50)
         {
             shape_indices.push(idx);
-            for (dst, &src) in leg_hit.iter_mut().zip(shape_leg_hit.iter()) {
+            for (dst, &src) in leg_hit.iter_mut().zip(shape_stats.leg_hit.iter()) {
                 *dst |= src;
             }
-            hit_major.merge(shape_major);
-            hit_minor.merge(shape_minor);
+            hit_major.merge(shape_stats.hit_major);
+            hit_minor.merge(shape_stats.hit_minor);
         }
     }
 
@@ -218,7 +268,9 @@ pub fn evaluate_scribble_erase(
         ScribbleTier::CompactBackAndForth => {
             touches_core
                 && ((hit_leg_count >= 2 && has_opposing)
-                    || (hit_leg_count >= 1 && major_coverage >= 0.50 && straddles_minor))
+                    || (hit_leg_count >= 1
+                        && straddles_minor
+                        && (major_coverage >= 0.50 || has_enclosed_dot)))
         }
         ScribbleTier::TightCoil => touches_core && hit_leg_count >= 3 && has_opposing,
         ScribbleTier::SawtoothCrossOut => {
@@ -250,8 +302,8 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
     let bbox = Rect::from_point_iter(pts.iter().copied());
     let diag = bbox.w.hypot(bbox.h);
     let total_len = polyline_length(&pts);
-    let min_diag = (14.0 / zoom_scale).clamp(4.0, 20.0);
-    let min_len = (40.0 / zoom_scale).clamp(12.0, 56.0);
+    let min_diag = (18.0 / zoom_scale).clamp(6.0, 26.0);
+    let min_len = (58.0 / zoom_scale).clamp(18.0, 82.0);
     if !diag.is_finite() || !total_len.is_finite() || diag < min_diag || total_len < min_len {
         return None;
     }
@@ -289,12 +341,12 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
 
     let base_amp = (5.0 / zoom_scale).min(diag * 0.25).clamp(1.5, 8.0);
     let major_amp = base_amp
-        .max(major_span * 0.28)
-        .min(major_span * 0.48)
+        .max(major_span * 0.42)
+        .min(major_span * 0.52)
         .max(1.5);
     let minor_amp = base_amp
-        .max(minor_span * 0.28)
-        .min(minor_span * 0.48)
+        .max(minor_span * 0.48)
+        .min(minor_span * 0.60)
         .max(1.5);
     let major_revs = count_axis_reversals(&simp, major_axis, major_amp);
     let minor_revs = count_axis_reversals(&simp, minor_axis, minor_amp);
@@ -305,20 +357,33 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
     // Compact erase scribbles are open sweeps. A path that returns to its origin is much more
     // likely to be a closed symbol or shape (for example, a figure-eight) than a cross-out.
     // Closed multi-loop scribbles can still qualify through the independent TightCoil tier.
-    let closes_loop = pts
-        .first()
-        .zip(pts.last())
-        .is_some_and(|(first, last)| first.distance(*last) <= (diag * 0.10).max(3.0 / zoom_scale));
+    let is_thin_linear_scrub =
+        minor_span < (10.0 / zoom_scale).max(major_span * 0.14) && min_turn_dot <= -0.95;
+    let closes_loop = !is_thin_linear_scrub
+        && pts.first().zip(pts.last()).is_some_and(|(first, last)| {
+            first.distance(*last) <= (diag * 0.10).max(3.0 / zoom_scale)
+        });
+    let vertical_letter_zigzag = is_monotonic_vertical_letter_zigzag(
+        &simp,
+        &legs,
+        major_axis,
+        major_span,
+        minor_span,
+        self_intersections,
+        leg_reversals,
+        minor_revs,
+    );
     let compact_back_and_forth = !closes_loop
+        && !vertical_letter_zigzag
         && leg_reversals >= 3
-        && strong_reversals >= 2
+        && (strong_reversals >= 3 || (strong_reversals >= 2 && leg_reversals >= 4))
         && major_revs >= 3
-        && ratio >= 2.75
+        && ratio >= 3.10
         && (has_alternating_turns || min_turn_dot <= -0.90)
         && (self_intersections >= 1
             || leg_reversals >= 4
             || (ratio >= 3.25 && min_turn_dot <= -0.82)
-            || (ratio >= 3.05 && min_turn_dot <= -0.94));
+            || (ratio >= 3.10 && min_turn_dot <= -0.94));
 
     let tight_coil = self_intersections >= 3
         && ratio >= 4.8
@@ -326,11 +391,18 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
         && minor_revs >= 4
         && simp.len() >= 10;
 
+    let sawtooth_cross_out = minor_revs >= 5
+        && leg_reversals >= 5
+        && strong_reversals >= 4
+        && ratio >= 1.75
+        && has_alternating_turns
+        && has_alternating_sharp_simp_turns(&simp, min_leg * 0.5);
+
     let tier = if compact_back_and_forth {
         ScribbleTier::CompactBackAndForth
     } else if tight_coil {
         ScribbleTier::TightCoil
-    } else if minor_revs >= 5 && leg_reversals >= 4 && strong_reversals >= 3 && ratio >= 1.50 {
+    } else if sawtooth_cross_out {
         ScribbleTier::SawtoothCrossOut
     } else {
         return None;
@@ -341,10 +413,12 @@ fn analyze_scribble(raw_samples: &[StrokeSample], zoom_scale: f64) -> Option<Scr
         return None;
     }
 
+    let hull = convex_hull(&simp);
     Some(ScribbleAnalysis {
         tier,
         pts,
         simp,
+        hull,
         legs,
         bbox,
         major_axis,
@@ -373,24 +447,98 @@ fn is_fast_scribble(
     if duration_ms <= 20.0 {
         return true;
     }
-    if duration_ms > 2400.0 {
+    if duration_ms > 2200.0 {
         return false;
     }
     let ms_per_rev = duration_ms / reversal_count.max(1) as f64;
-    if ms_per_rev > 260.0 {
+    if ms_per_rev > 240.0 {
         return false;
     }
     let screen_speed_px_s = (total_len * zoom_scale) / (duration_ms / 1000.0);
-    if !screen_speed_px_s.is_finite() || screen_speed_px_s < 140.0 {
+    if !screen_speed_px_s.is_finite() || screen_speed_px_s < 160.0 {
         return false;
     }
     for w in timed_pts.windows(2) {
         let dt = w[1].1 - w[0].1;
-        if dt.is_finite() && dt > 350.0 {
+        if dt.is_finite() && dt > 320.0 {
             return false;
         }
     }
     true
+}
+
+/// Ensures a sawtooth cross-out has sharp direction reversals in both turn directions
+/// directly in the simplified polyline, rejecting cursive arches (`m`, `n`, `u`, `minimum`)
+/// whose rounded tops produce positive-dot transitions merged only at leg extraction.
+fn has_alternating_sharp_simp_turns(simp: &[Point], min_seg_len: f64) -> bool {
+    let mut dirs: Vec<Vec2> = Vec::with_capacity(simp.len());
+    for w in simp.windows(2) {
+        let v = Vec2::from_points(w[0], w[1]);
+        if v.len() >= min_seg_len
+            && let Some(dir) = v.normalized()
+        {
+            dirs.push(dir);
+        }
+    }
+    let mut pos_sharp = 0usize;
+    let mut neg_sharp = 0usize;
+    for w in dirs.windows(2) {
+        let dot = w[0].dot(w[1]);
+        if dot.is_finite() && dot <= -0.15 {
+            let cross = w[0].x * w[1].y - w[0].y * w[1].x;
+            if cross > 1e-4 {
+                pos_sharp += 1;
+            } else if cross < -1e-4 {
+                neg_sharp += 1;
+            }
+        }
+    }
+    pos_sharp >= 2 && neg_sharp >= 2
+}
+
+/// Rejects narrow print/cursive zigzag or looped letters (e.g., `m`, `w`, `M`, `W`, `ll`, `ee`)
+/// whose vertical strokes progress monotonically across X rather than scrubbing back over themselves.
+#[allow(clippy::too_many_arguments)]
+fn is_monotonic_vertical_letter_zigzag(
+    simp: &[Point],
+    legs: &[SweepLeg],
+    major_axis: Vec2,
+    major_span: f64,
+    minor_span: f64,
+    self_intersections: usize,
+    leg_reversals: usize,
+    minor_revs: usize,
+) -> bool {
+    if self_intersections > 2
+        || leg_reversals > 4
+        || minor_revs >= 4
+        || major_axis.y.abs() < 0.85
+        || major_span / minor_span.max(1e-6) >= 1.85
+        || legs.len() < 3
+    {
+        return false;
+    }
+    let mut mid_xs = Vec::with_capacity(legs.len());
+    for leg in legs {
+        let Some(start) = simp.get(leg.simp_start) else {
+            return false;
+        };
+        let mx = 0.5 * (start.x + leg.end.x);
+        if !mx.is_finite() {
+            return false;
+        }
+        mid_xs.push(mx);
+    }
+    let tol = minor_span * 0.12;
+    let inc = mid_xs.windows(2).all(|w| w[1] - w[0] >= -tol);
+    let dec = mid_xs.windows(2).all(|w| w[1] - w[0] <= tol);
+    if !(inc || dec) {
+        return false;
+    }
+    let Some((&first_x, &last_x)) = mid_xs.first().zip(mid_xs.last()) else {
+        return false;
+    };
+    (last_x - first_x).abs() >= minor_span * 0.50
 }
 
 fn filter_finite_points(samples: &[StrokeSample], min_step: f64) -> Vec<(Point, f64)> {
@@ -673,96 +821,265 @@ impl ProjectionRange {
     }
 }
 
-fn clip_segment_to_rect(a: Point, b: Point, rect: Rect) -> Option<(Point, Point)> {
-    if !(a.is_finite() && b.is_finite() && rect.x.is_finite() && rect.y.is_finite()) {
-        return None;
-    }
-    let min_x = rect.x;
-    let max_x = rect.right();
-    let min_y = rect.y;
-    let max_y = rect.bottom();
-    if !(min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite()) {
-        return None;
-    }
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    let mut t0 = 0.0_f64;
-    let mut t1 = 1.0_f64;
-    let checks = [
-        (-dx, a.x - min_x),
-        (dx, max_x - a.x),
-        (-dy, a.y - min_y),
-        (dy, max_y - a.y),
-    ];
-    for (p, q) in checks {
-        if p.abs() <= 1e-12 {
-            if q < 0.0 {
-                return None;
-            }
-        } else {
-            let r = q / p;
-            if p < 0.0 {
-                if r > t1 {
-                    return None;
-                }
-                if r > t0 {
-                    t0 = r;
-                }
-            } else {
-                if r < t0 {
-                    return None;
-                }
-                if r < t1 {
-                    t1 = r;
-                }
-            }
+fn convex_hull(pts: &[Point]) -> Vec<Point> {
+    let mut sorted: Vec<Point> = pts.iter().copied().filter(|p| p.is_finite()).collect();
+    sorted.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
+    let mut unique: Vec<Point> = Vec::with_capacity(sorted.len());
+    for p in sorted {
+        if unique.last().is_none_or(|prev| prev.distance(p) > 1e-6) {
+            unique.push(p);
         }
     }
-    if t0 > t1 {
-        return None;
+    if unique.len() < 3 {
+        return unique;
     }
-    Some((
-        Point::new(a.x + t0 * dx, a.y + t0 * dy),
-        Point::new(a.x + t1 * dx, a.y + t1 * dy),
-    ))
+
+    let mut lower: Vec<Point> = Vec::with_capacity(unique.len());
+    for &p in &unique {
+        while lower.len() >= 2 && cross2(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+
+    let mut upper: Vec<Point> = Vec::with_capacity(unique.len());
+    for &p in unique.iter().rev() {
+        while upper.len() >= 2 && cross2(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
 }
 
-#[allow(clippy::too_many_arguments)]
-fn leg_hits_segment_with_clip(
-    leg_pts: &[Point],
+fn hull_inset_distance(p: Point, hull: &[Point]) -> f64 {
+    if hull.len() < 3 || !p.is_finite() {
+        return f64::NEG_INFINITY;
+    }
+    let mut min_dist = f64::INFINITY;
+    for i in 0..hull.len() {
+        let a = hull[i];
+        let b = hull[(i + 1) % hull.len()];
+        let len = a.distance(b);
+        if !len.is_finite() || len <= 1e-9 {
+            continue;
+        }
+        let d = cross2(a, b, p) / len;
+        if !d.is_finite() {
+            return f64::NEG_INFINITY;
+        }
+        min_dist = min_dist.min(d);
+    }
+    if min_dist.is_finite() {
+        min_dist
+    } else {
+        f64::NEG_INFINITY
+    }
+}
+
+fn point_to_polyline_distance(p: Point, pts: &[Point]) -> f64 {
+    if pts.is_empty() {
+        return f64::INFINITY;
+    }
+    if pts.len() == 1 {
+        return p.distance(pts[0]);
+    }
+    let mut best = f64::INFINITY;
+    for w in pts.windows(2) {
+        let (d, _) = distance_to_segment(p, w[0], w[1]);
+        best = best.min(d);
+    }
+    best
+}
+
+fn segment_contact_range(
+    a: Point,
+    b: Point,
     q0: Point,
     q1: Point,
     hit_r: f64,
-    clip_rect: Rect,
-    major_axis: Vec2,
-    minor_axis: Vec2,
-    hit_major: &mut ProjectionRange,
-    hit_minor: &mut ProjectionRange,
+) -> Option<(Point, Point, bool)> {
+    let intersected = segments_intersect(a, b, q0, q1);
+    if !intersected && segment_to_segment_distance(a, b, q0, q1) > hit_r {
+        return None;
+    }
+
+    let dx = q1.x - q0.x;
+    let dy = q1.y - q0.y;
+    let l2 = dx * dx + dy * dy;
+    if !l2.is_finite() || l2 <= 1e-12 {
+        return Some((q0, q0, intersected));
+    }
+
+    let mut t_lo = f64::INFINITY;
+    let mut t_hi = f64::NEG_INFINITY;
+    let mut record_t = |t: f64| {
+        if t.is_finite() {
+            let clamped = t.clamp(0.0, 1.0);
+            t_lo = t_lo.min(clamped);
+            t_hi = t_hi.max(clamped);
+        }
+    };
+
+    if intersected {
+        let rx = b.x - a.x;
+        let ry = b.y - a.y;
+        let denom = rx * dy - ry * dx;
+        if denom.abs() > 1e-9 {
+            let qpx = q0.x - a.x;
+            let qpy = q0.y - a.y;
+            let u = (qpx * ry - qpy * rx) / denom;
+            record_t(u);
+        } else {
+            let ta = ((a.x - q0.x) * dx + (a.y - q0.y) * dy) / l2;
+            let tb = ((b.x - q0.x) * dx + (b.y - q0.y) * dy) / l2;
+            record_t(ta);
+            record_t(tb);
+        }
+    }
+
+    let (dq0, _) = distance_to_segment(q0, a, b);
+    if dq0 <= hit_r {
+        record_t(0.0);
+    }
+    let (dq1, _) = distance_to_segment(q1, a, b);
+    if dq1 <= hit_r {
+        record_t(1.0);
+    }
+    let (da, ta) = distance_to_segment(a, q0, q1);
+    if da <= hit_r {
+        record_t(ta);
+    }
+    let (db, tb) = distance_to_segment(b, q0, q1);
+    if db <= hit_r {
+        record_t(tb);
+    }
+    drop(record_t);
+
+    if !(t_lo.is_finite() && t_hi.is_finite()) {
+        let candidates = [(dq0, 0.0), (dq1, 1.0), (da, ta), (db, tb)];
+        if let Some(&(_, best_t)) = candidates
+            .iter()
+            .filter(|(d, _)| d.is_finite())
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+        {
+            let clamped = best_t.clamp(0.0, 1.0);
+            t_lo = clamped;
+            t_hi = clamped;
+        } else {
+            return Some((q0, q0, intersected));
+        }
+    }
+
+    Some((q0.lerp(q1, t_lo), q0.lerp(q1, t_hi), intersected))
+}
+
+fn signed_normal_extents(pts: &[Point], q0: Point, q1: Point) -> Option<(f64, f64)> {
+    if q0.distance(q1) < 1e-4 {
+        return None;
+    }
+    let n_dir = Vec2::from_points(q0, q1).normalized()?.perp();
+    let mut min_d = 0.0_f64;
+    let mut max_d = 0.0_f64;
+    let mut any = false;
+    for &p in pts {
+        let d = (p.x - q0.x) * n_dir.x + (p.y - q0.y) * n_dir.y;
+        if d.is_finite() {
+            if !any {
+                min_d = d;
+                max_d = d;
+                any = true;
+            } else {
+                min_d = min_d.min(d);
+                max_d = max_d.max(d);
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some(((-min_d).max(0.0), max_d.max(0.0)))
+}
+
+fn scribble_straddles_segment_normal(
+    simp: &[Point],
+    q0: Point,
+    q1: Point,
+    zoom_scale: f64,
+) -> bool {
+    let Some((neg_ext, pos_ext)) = signed_normal_extents(simp, q0, q1) else {
+        return false;
+    };
+    let normal_span = neg_ext + pos_ext;
+    if normal_span <= 1e-6 {
+        return false;
+    }
+    let min_side = (1.5 / zoom_scale).clamp(0.5, 2.5).min(normal_span * 0.35);
+    let thresh = (normal_span * 0.20).max(min_side);
+    neg_ext >= thresh && pos_ext >= thresh
+}
+
+fn leg_crosses_segment_normal(leg_pts: &[Point], q0: Point, q1: Point, zoom_scale: f64) -> bool {
+    let Some((neg_ext, pos_ext)) = signed_normal_extents(leg_pts, q0, q1) else {
+        return false;
+    };
+    let leg_thresh = (1.5 / zoom_scale).clamp(0.5, 2.5);
+    neg_ext >= leg_thresh && pos_ext >= leg_thresh
+}
+
+fn record_leg_segment_contact(
+    analysis: &ScribbleAnalysis,
+    (leg_idx, leg_pts): (usize, &[Point]),
+    (q0, q1): (Point, Point),
+    hit_r: f64,
+    zoom_scale: f64,
+    stats: &mut TargetHitStats,
 ) -> bool {
     let seg_box = Rect::from_points(q0, q1).inflated(hit_r);
-    let hit = leg_pts.windows(2).any(|w| {
+    let mut hit = false;
+    let mut crossed = false;
+    for w in leg_pts.windows(2) {
         let a = w[0];
         let b = w[1];
-        Rect::from_points(a, b).intersects(seg_box)
-            && segment_to_segment_distance(a, b, q0, q1) <= hit_r
-    });
-    if hit && let Some((c0, c1)) = clip_segment_to_rect(q0, q1, clip_rect) {
-        hit_major.extend_segment(c0, c1, major_axis);
-        hit_minor.extend_segment(c0, c1, minor_axis);
+        if !Rect::from_points(a, b).intersects(seg_box) {
+            continue;
+        }
+        if let Some((c0, c1, is_crossing)) = segment_contact_range(a, b, q0, q1, hit_r) {
+            hit = true;
+            crossed |= is_crossing;
+            stats.hit_major.extend_segment(c0, c1, analysis.major_axis);
+            stats.hit_minor.extend_segment(c0, c1, analysis.minor_axis);
+        }
+    }
+    if hit {
+        if crossed {
+            stats.true_crossings = stats.true_crossings.saturating_add(1);
+        }
+        if scribble_straddles_segment_normal(&analysis.simp, q0, q1, zoom_scale)
+            && let Some(slot) = stats.straddled_leg_hit.get_mut(leg_idx)
+        {
+            *slot = true;
+        }
+        if leg_crosses_segment_normal(leg_pts, q0, q1, zoom_scale)
+            && let Some(slot) = stats.crossing_leg_hit.get_mut(leg_idx)
+        {
+            *slot = true;
+        }
     }
     hit
 }
 
-#[allow(clippy::too_many_arguments)]
 fn record_target_leg_hits(
     analysis: &ScribbleAnalysis,
     target_pts: &[Point],
     closed: bool,
     hit_r: f64,
-    clip_rect: Rect,
-    leg_hit: &mut [bool],
-    hit_major: &mut ProjectionRange,
-    hit_minor: &mut ProjectionRange,
+    zoom_scale: f64,
+    stats: &mut TargetHitStats,
 ) {
     if target_pts.is_empty() || analysis.legs.is_empty() {
         return;
@@ -791,48 +1108,241 @@ fn record_target_leg_hits(
                 .any(|w| distance_to_segment(p, w[0], w[1]).0 <= hit_r)
             {
                 any_hit = true;
-                if clip_rect.contains(p) {
-                    hit_major.extend_point(p, analysis.major_axis);
-                    hit_minor.extend_point(p, analysis.minor_axis);
-                }
+                stats.hit_major.extend_point(p, analysis.major_axis);
+                stats.hit_minor.extend_point(p, analysis.minor_axis);
             }
         } else {
             for w in target_pts.windows(2) {
-                if leg_hits_segment_with_clip(
-                    leg_pts,
-                    w[0],
-                    w[1],
+                if record_leg_segment_contact(
+                    analysis,
+                    (leg_idx, leg_pts),
+                    (w[0], w[1]),
                     hit_r,
-                    clip_rect,
-                    analysis.major_axis,
-                    analysis.minor_axis,
-                    hit_major,
-                    hit_minor,
+                    zoom_scale,
+                    stats,
                 ) {
                     any_hit = true;
                 }
             }
             if closed
                 && let (Some(&first), Some(&last)) = (target_pts.first(), target_pts.last())
-                && leg_hits_segment_with_clip(
-                    leg_pts,
-                    last,
-                    first,
+                && record_leg_segment_contact(
+                    analysis,
+                    (leg_idx, leg_pts),
+                    (last, first),
                     hit_r,
-                    clip_rect,
-                    analysis.major_axis,
-                    analysis.minor_axis,
-                    hit_major,
-                    hit_minor,
+                    zoom_scale,
+                    stats,
                 )
             {
                 any_hit = true;
             }
         }
-        if any_hit && let Some(slot) = leg_hit.get_mut(leg_idx) {
+        if any_hit && let Some(slot) = stats.leg_hit.get_mut(leg_idx) {
             *slot = true;
         }
     }
+}
+
+fn measure_polyline_coverage(
+    segments: &[(&[Point], bool)],
+    analysis: &ScribbleAnalysis,
+    hit_r: f64,
+    zoom_scale: f64,
+) -> StrokeCoverage {
+    const MAX_COVERAGE_SAMPLES: usize = 1024;
+    let mut target_len = 0.0_f64;
+    for &(poly, closed) in segments {
+        target_len += polyline_length(poly);
+        if closed
+            && poly.len() >= 2
+            && let (Some(&f), Some(&l)) = (poly.first(), poly.last())
+        {
+            let d = l.distance(f);
+            if d.is_finite() {
+                target_len += d;
+            }
+        }
+    }
+    if !target_len.is_finite() || target_len <= 1e-6 {
+        return StrokeCoverage {
+            target_len: 0.0,
+            covered_fraction: 0.0,
+            hull_major_coverage: 0.0,
+            covered_major: ProjectionRange::default(),
+            covered_minor: ProjectionRange::default(),
+        };
+    }
+
+    let step_len = (4.0 / zoom_scale).clamp(1.0, 8.0);
+    let eff_step = step_len.max(target_len / MAX_COVERAGE_SAMPLES as f64);
+    let minor_span = (analysis.minor_max - analysis.minor_min).max(0.0);
+    let major_span = (analysis.major_max - analysis.major_min).max(0.0);
+    let use_hull = analysis.hull.len() >= 3 && minor_span >= 4.0 / zoom_scale;
+    let hull_eps = (minor_span * 0.08).clamp(0.25, 2.5 / zoom_scale);
+    let core_major_lo = analysis.major_min + major_span * 0.05;
+    let core_major_hi = analysis.major_max - major_span * 0.05;
+    let check_bounds = analysis.bbox.inflated(hit_r);
+
+    let mut covered_len = 0.0_f64;
+    let mut covered_major = ProjectionRange::default();
+    let mut covered_minor = ProjectionRange::default();
+    let mut used_samples = 0usize;
+
+    let mut sample_segment = |p0: Point, p1: Point| {
+        if used_samples >= MAX_COVERAGE_SAMPLES
+            || !Rect::from_points(p0, p1).intersects(check_bounds)
+        {
+            return;
+        }
+        let seg_len = p0.distance(p1);
+        if !seg_len.is_finite() || seg_len <= 1e-9 {
+            return;
+        }
+        let remaining = MAX_COVERAGE_SAMPLES - used_samples;
+        let subs = ((seg_len / eff_step).ceil() as usize).clamp(1, remaining);
+        used_samples = used_samples.saturating_add(subs);
+        let sub_len = seg_len / subs as f64;
+        for k in 0..subs {
+            let t_mid = (k as f64 + 0.5) / subs as f64;
+            let mid = p0.lerp(p1, t_mid);
+            let covered = if use_hull {
+                hull_inset_distance(mid, &analysis.hull) >= hull_eps
+            } else {
+                let proj_major = mid.x * analysis.major_axis.x + mid.y * analysis.major_axis.y;
+                proj_major >= core_major_lo
+                    && proj_major <= core_major_hi
+                    && point_to_polyline_distance(mid, &analysis.pts) <= hit_r
+            };
+            if covered {
+                covered_len += sub_len;
+                covered_major.extend_point(mid, analysis.major_axis);
+                covered_minor.extend_point(mid, analysis.minor_axis);
+            }
+        }
+    };
+
+    for &(poly, closed) in segments {
+        for w in poly.windows(2) {
+            sample_segment(w[0], w[1]);
+        }
+        if closed
+            && poly.len() >= 2
+            && let (Some(&first), Some(&last)) = (poly.first(), poly.last())
+        {
+            sample_segment(last, first);
+        }
+    }
+
+    let covered_fraction = (covered_len / target_len).clamp(0.0, 1.0);
+    let hull_major_coverage = covered_major.bounds.map_or(0.0, |(lo, hi)| {
+        let clamped_lo = lo.clamp(analysis.major_min, analysis.major_max);
+        let clamped_hi = hi.clamp(analysis.major_min, analysis.major_max);
+        ((clamped_hi - clamped_lo).max(0.0) / major_span.max(1e-6)).clamp(0.0, 1.0)
+    });
+
+    StrokeCoverage {
+        target_len,
+        covered_fraction,
+        hull_major_coverage,
+        covered_major,
+        covered_minor,
+    }
+}
+
+fn stroke_qualifies_for_erase(
+    analysis: &ScribbleAnalysis,
+    target_pts: &[Point],
+    stats: &TargetHitStats,
+    coverage: &StrokeCoverage,
+    zoom_scale: f64,
+) -> (bool, bool, bool) {
+    let s_hit_legs = stats.leg_hit.iter().filter(|&&h| h).count();
+    let s_has_opposing = has_opposing_hit_legs(&analysis.legs, &stats.leg_hit);
+    let s_straddled_legs = stats.straddled_leg_hit.iter().filter(|&&h| h).count();
+    let s_crossing_opposing = has_opposing_hit_legs(&analysis.legs, &stats.crossing_leg_hit);
+    let s_touches_core = hit_touches_core(stats.hit_major, analysis.major_min, analysis.major_max);
+    let covered_touches_core = hit_touches_core(
+        coverage.covered_major,
+        analysis.major_min,
+        analysis.major_max,
+    );
+    let covered_straddles_minor = hit_bounds_straddle_minor(
+        coverage.covered_minor,
+        analysis.minor_min,
+        analysis.minor_max,
+        zoom_scale,
+    );
+
+    let dot_len_thresh = (4.0 / zoom_scale).clamp(1.5, 6.0);
+    if coverage.target_len < dot_len_thresh {
+        let mid = if target_pts.len() == 1 {
+            target_pts[0]
+        } else {
+            let mut sx = 0.0_f64;
+            let mut sy = 0.0_f64;
+            let inv_n = 1.0 / target_pts.len().max(1) as f64;
+            for p in target_pts {
+                sx += p.x * inv_n;
+                sy += p.y * inv_n;
+            }
+            Point::new(sx, sy)
+        };
+        let minor_span = (analysis.minor_max - analysis.minor_min).max(0.0);
+        let major_span = (analysis.major_max - analysis.major_min).max(0.0);
+        let dot_inset = (minor_span * 0.14).clamp(0.5, 4.0 / zoom_scale);
+        let mid_major = mid.x * analysis.major_axis.x + mid.y * analysis.major_axis.y;
+        let in_major_interior = mid_major >= analysis.major_min + major_span * 0.10
+            && mid_major <= analysis.major_max - major_span * 0.10;
+        let enclosed = analysis.hull.len() >= 3
+            && minor_span >= 4.0 / zoom_scale
+            && hull_inset_distance(mid, &analysis.hull) >= dot_inset
+            && in_major_interior;
+        let multi_hit = s_hit_legs >= 2 && s_has_opposing && s_touches_core;
+        return (enclosed || multi_hit, false, enclosed);
+    }
+
+    // Path A: Target stroke is substantially covered inside the scribble's footprint.
+    let path_a_full = s_hit_legs >= 1
+        && coverage.covered_fraction >= 0.50
+        && (s_touches_core
+            || covered_touches_core
+            || covered_straddles_minor
+            || (s_hit_legs >= 2 && s_has_opposing));
+    let path_a_partial = s_hit_legs >= 2
+        && s_has_opposing
+        && coverage.covered_fraction >= 0.35
+        && (s_touches_core || covered_touches_core);
+    if path_a_full || path_a_partial {
+        return (true, path_a_full, false);
+    }
+
+    // Path B1: Deliberate back-and-forth cross-scrubbing across a longer stroke.
+    let s_crossing_legs = stats.crossing_leg_hit.iter().filter(|&&h| h).count();
+    let sawtooth_ok = analysis.tier != ScribbleTier::SawtoothCrossOut
+        || (s_crossing_opposing && s_crossing_legs >= 3 && s_crossing_legs * 2 >= s_hit_legs);
+    if s_hit_legs >= 2
+        && s_has_opposing
+        && s_touches_core
+        && stats.true_crossings >= 1
+        && s_straddled_legs >= 2
+        && sawtooth_ok
+    {
+        return (true, false, false);
+    }
+
+    // Path B2: Parallel back-and-forth scrubbing along a longer stroke (e.g., crossing out a long horizontal stroke).
+    let minor_span = (analysis.minor_max - analysis.minor_min).max(0.0);
+    if analysis.tier == ScribbleTier::CompactBackAndForth
+        && s_touches_core
+        && coverage.hull_major_coverage >= 0.55
+        && ((s_straddled_legs >= 1 && stats.true_crossings >= 1)
+            || (minor_span < 4.0 / zoom_scale && s_hit_legs >= 3 && s_has_opposing))
+    {
+        return (true, true, false);
+    }
+
+    (false, false, false)
 }
 
 fn has_opposing_hit_legs(legs: &[SweepLeg], leg_hit: &[bool]) -> bool {
@@ -856,8 +1366,8 @@ fn hit_touches_core(hit_major: ProjectionRange, major_min: f64, major_max: f64) 
     let h_min = raw_h_min.clamp(major_min, major_max);
     let h_max = raw_h_max.clamp(major_min, major_max);
     let major_span = (major_max - major_min).max(1e-6);
-    let core_lo = major_min + major_span * 0.12;
-    let core_hi = major_max - major_span * 0.12;
+    let core_lo = major_min + major_span * 0.15;
+    let core_hi = major_max - major_span * 0.15;
     h_max >= core_lo && h_min <= core_hi
 }
 
@@ -1850,5 +2360,552 @@ mod tests {
             evaluate_scribble_erase(&scribble_over_dot, PenKind::BallPen, 2.2, 1.0, &[dot], &[])
                 .expect("genuine quick scribble directly over a dot must erase");
         assert_eq!(dot_plan.stroke_ids, vec![StrokeId(6)]);
+    }
+
+    #[test]
+    fn fast_handwriting_letters_and_words_over_real_ink_never_erase() {
+        let underline = make_stroke(1, PenKind::BallPen, &[(60.0, 214.0), (340.0, 214.0)]);
+        let horiz_ink = make_stroke(2, PenKind::BallPen, &[(60.0, 200.0), (340.0, 200.0)]);
+        let prev_o = make_stroke(
+            3,
+            PenKind::BallPen,
+            &(0..=16)
+                .map(|i| {
+                    let a = (i as f64 / 16.0) * std::f64::consts::TAU;
+                    (100.0 + 9.0 * a.cos(), 202.0 + 10.0 * a.sin())
+                })
+                .collect::<Vec<_>>(),
+        );
+        let descender_above = make_stroke(
+            4,
+            PenKind::BallPen,
+            &[(155.0, 165.0), (155.0, 203.0), (149.0, 201.0)],
+        );
+        let ink_page = vec![
+            Arc::clone(&underline),
+            Arc::clone(&horiz_ink),
+            Arc::clone(&prev_o),
+            Arc::clone(&descender_above),
+        ];
+
+        // 1. Narrow 'm', 'w', 'M', 'W' written next to 'o' (both 3px gap and 2px overlap) and over real ink.
+        let narrow_w_gap = samples_from_xy(&[
+            (112.0, 188.0),
+            (117.0, 214.0),
+            (122.0, 192.0),
+            (127.0, 214.0),
+            (132.0, 188.0),
+        ]);
+        let narrow_m_overlap = samples_from_xy(&[
+            (107.0, 214.0),
+            (112.0, 188.0),
+            (117.0, 212.0),
+            (122.0, 188.0),
+            (127.0, 214.0),
+        ]);
+        let narrow_cap_m = samples_from_xy(&[
+            (108.0, 216.0),
+            (113.0, 184.0),
+            (119.0, 206.0),
+            (125.0, 184.0),
+            (130.0, 216.0),
+        ]);
+        let wide_w = samples_from_xy(&[
+            (110.0, 184.0),
+            (120.0, 216.0),
+            (130.0, 188.0),
+            (140.0, 216.0),
+            (150.0, 184.0),
+        ]);
+        for (name, gesture) in [
+            ("narrow w with gap", &narrow_w_gap),
+            ("narrow m overlapping prev letter", &narrow_m_overlap),
+            ("narrow M", &narrow_cap_m),
+            ("wide W", &wide_w),
+        ] {
+            assert!(
+                evaluate_scribble_erase(gesture, PenKind::BallPen, 2.2, 1.0, &ink_page, &[])
+                    .is_none(),
+                "{name} written over/next to real ink must not erase"
+            );
+        }
+
+        // 2. 5-point star directly over real ink.
+        let star = samples_from_xy(&[
+            (150.0, 175.0),
+            (168.0, 225.0),
+            (122.0, 192.0),
+            (178.0, 192.0),
+            (132.0, 225.0),
+            (150.0, 175.0),
+        ]);
+        assert!(
+            evaluate_scribble_erase(&star, PenKind::BallPen, 2.2, 1.0, &ink_page, &[]).is_none(),
+            "5-point star over real ink must not erase"
+        );
+
+        // 3. Cursive "ll", "el", "le", "ly", open '8', 'B', 'E', '3' touching underline/ink.
+        let cursive_ll = samples_from_xy(&[
+            (110.0, 213.0),
+            (122.0, 178.0),
+            (118.0, 178.0),
+            (124.0, 213.0),
+            (136.0, 178.0),
+            (132.0, 178.0),
+            (138.0, 213.0),
+        ]);
+        let cursive_el = samples_from_xy(&[
+            (110.0, 212.0),
+            (122.0, 196.0),
+            (116.0, 196.0),
+            (120.0, 213.0),
+            (134.0, 178.0),
+            (129.0, 178.0),
+            (136.0, 213.0),
+        ]);
+        let cursive_le = samples_from_xy(&[
+            (110.0, 213.0),
+            (122.0, 178.0),
+            (117.0, 178.0),
+            (124.0, 213.0),
+            (136.0, 196.0),
+            (130.0, 196.0),
+            (138.0, 212.0),
+        ]);
+        let cursive_ly = samples_from_xy(&[
+            (110.0, 213.0),
+            (122.0, 178.0),
+            (118.0, 178.0),
+            (124.0, 213.0),
+            (134.0, 196.0),
+            (136.0, 213.0),
+            (144.0, 196.0),
+            (144.0, 232.0),
+            (134.0, 228.0),
+            (148.0, 206.0),
+        ]);
+        let open_eight = samples_from_xy(&[
+            (146.0, 186.0),
+            (136.0, 186.0),
+            (136.0, 196.0),
+            (148.0, 204.0),
+            (148.0, 214.0),
+            (134.0, 214.0),
+            (134.0, 204.0),
+            (146.0, 194.0),
+            (146.0, 188.0),
+        ]);
+        let letter_b = samples_from_xy(&[
+            (132.0, 180.0),
+            (132.0, 216.0),
+            (132.0, 180.0),
+            (148.0, 184.0),
+            (133.0, 198.0),
+            (150.0, 206.0),
+            (132.0, 216.0),
+        ]);
+        let letter_e = samples_from_xy(&[
+            (148.0, 182.0),
+            (132.0, 182.0),
+            (132.0, 198.0),
+            (146.0, 198.0),
+            (132.0, 198.0),
+            (132.0, 215.0),
+            (149.0, 215.0),
+        ]);
+        let digit_3 = samples_from_xy(&[
+            (132.0, 184.0),
+            (148.0, 184.0),
+            (136.0, 198.0),
+            (149.0, 205.0),
+            (146.0, 216.0),
+            (132.0, 214.0),
+        ]);
+        for (name, gesture) in [
+            ("cursive ll", &cursive_ll),
+            ("cursive el", &cursive_el),
+            ("cursive le", &cursive_le),
+            ("cursive ly", &cursive_ly),
+            ("open 8", &open_eight),
+            ("letter B", &letter_b),
+            ("letter E", &letter_e),
+            ("digit 3", &digit_3),
+        ] {
+            assert!(
+                evaluate_scribble_erase(gesture, PenKind::BallPen, 2.2, 1.0, &ink_page, &[])
+                    .is_none(),
+                "{name} touching underline/real ink must not erase"
+            );
+        }
+
+        // 4. Cursive word with descender 'g' written across a hand-drawn underline.
+        let cursive_with_g = samples_from_xy(&[
+            (110.0, 212.0),
+            (118.0, 194.0),
+            (126.0, 212.0),
+            (136.0, 196.0),
+            (144.0, 212.0),
+            (146.0, 234.0),
+            (138.0, 230.0),
+            (154.0, 210.0),
+            (164.0, 194.0),
+            (172.0, 212.0),
+            (182.0, 194.0),
+            (190.0, 212.0),
+        ]);
+        assert!(
+            evaluate_scribble_erase(
+                &cursive_with_g,
+                PenKind::FountainPen,
+                2.2,
+                1.0,
+                &[Arc::clone(&underline)],
+                &[],
+            )
+            .is_none(),
+            "cursive word with descender crossing underline must not erase underline"
+        );
+
+        // 5. Cursive "minimum" touching prev 'o' and crossing descender from line above.
+        let mut cursive_minimum = Vec::new();
+        for arch in 0..8 {
+            let bx = 107.0 + arch as f64 * 16.0;
+            cursive_minimum.push((bx, 212.0));
+            cursive_minimum.push((bx + 4.0, 192.0));
+            cursive_minimum.push((bx + 10.0, 192.0));
+            cursive_minimum.push((bx + 14.0, 212.0));
+        }
+        assert!(
+            evaluate_scribble_erase(
+                &samples_from_xy(&cursive_minimum),
+                PenKind::BallPen,
+                2.2,
+                1.0,
+                &ink_page,
+                &[],
+            )
+            .is_none(),
+            "cursive minimum touching prev letter and descender must not erase"
+        );
+    }
+
+    #[test]
+    fn scribble_only_erases_covered_targets_and_spares_slightly_touched_neighbors() {
+        let target_left = make_stroke(1, PenKind::BallPen, &[(130.0, 200.0), (158.0, 200.0)]);
+        let target_right = make_stroke(2, PenKind::BallPen, &[(162.0, 200.0), (195.0, 200.0)]);
+        let left_neighbor = make_stroke(3, PenKind::BallPen, &[(95.0, 200.0), (125.0, 200.0)]);
+        let right_neighbor = make_stroke(4, PenKind::BallPen, &[(200.0, 200.0), (235.0, 200.0)]);
+        let line_above = make_stroke(5, PenKind::BallPen, &[(120.0, 180.0), (210.0, 180.0)]);
+        let underline_below = make_stroke(6, PenKind::BallPen, &[(115.0, 218.0), (215.0, 218.0)]);
+        let descender_tip = make_stroke(7, PenKind::BallPen, &[(160.0, 155.0), (160.0, 184.0)]);
+        let prev_cursive_word = make_stroke(8, PenKind::BallPen, &[(40.0, 204.0), (127.0, 204.0)]);
+        let lead_out_stroke = make_stroke(9, PenKind::BallPen, &[(206.0, 190.0), (216.0, 228.0)]);
+        let whitespace_near = make_stroke(10, PenKind::BallPen, &[(130.0, 220.5), (195.0, 220.5)]);
+        let freehand_box = make_stroke(
+            11,
+            PenKind::BallPen,
+            &[
+                (118.0, 179.0),
+                (212.0, 179.0),
+                (212.0, 223.0),
+                (118.0, 223.0),
+                (118.0, 179.0),
+            ],
+        );
+
+        let all_strokes = vec![
+            target_left,
+            target_right,
+            left_neighbor,
+            right_neighbor,
+            line_above,
+            underline_below,
+            descender_tip,
+            prev_cursive_word,
+            lead_out_stroke,
+            whitespace_near,
+            freehand_box,
+        ];
+
+        // Scribble covers x=122..203, y=182..217:
+        // - overlaps left_neighbor & prev_cursive_word by ~3-5px on left
+        // - overlaps right_neighbor by ~3px on right
+        // - grazes line_above (y=180) and inner top of freehand_box (y=179) within 2-3px
+        // - grazes underline_below (y=218) within 1px and descender_tip (y=184) by 2px
+        // - stops 3.5px short of whitespace_near (y=220.5)
+        let scribble = samples_from_xy(&[
+            (122.0, 182.0),
+            (203.0, 185.0),
+            (123.0, 194.0),
+            (202.0, 199.0),
+            (123.0, 206.0),
+            (203.0, 211.0),
+            (122.0, 217.0),
+        ]);
+
+        let plan =
+            evaluate_scribble_erase(&scribble, PenKind::BallPen, 2.2, 1.0, &all_strokes, &[])
+                .expect("scribble covering target word must erase target strokes");
+        assert_eq!(plan.stroke_ids, vec![StrokeId(1), StrokeId(2)]);
+
+        // Lead-out flick crossing lead_out_stroke only once must spare it.
+        let scribble_with_leadout = samples_from_xy(&[
+            (125.0, 185.0),
+            (195.0, 189.0),
+            (126.0, 198.0),
+            (194.0, 203.0),
+            (126.0, 210.0),
+            (222.0, 212.0),
+        ]);
+        let leadout_plan = evaluate_scribble_erase(
+            &scribble_with_leadout,
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            &all_strokes,
+            &[],
+        )
+        .expect("scribble with trailing leadout must still erase covered target");
+        assert_eq!(leadout_plan.stroke_ids, vec![StrokeId(1), StrokeId(2)]);
+
+        // TightCoil over target stroke spares adjacent stroke grazed by outer rim.
+        let coil_target = make_stroke(20, PenKind::BallPen, &[(150.0, 185.0), (150.0, 215.0)]);
+        let coil_grazed = make_stroke(21, PenKind::BallPen, &[(169.0, 180.0), (169.0, 220.0)]);
+        let mut coil = Vec::new();
+        for i in 0..=48 {
+            let t = i as f64 / 16.0;
+            let ang = t * std::f64::consts::TAU;
+            coil.push((150.0 + 18.0 * ang.cos(), 200.0 + 12.0 * ang.sin() + t * 1.5));
+        }
+        let coil_plan = evaluate_scribble_erase(
+            &samples_from_xy(&coil),
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            &[coil_target, coil_grazed],
+            &[],
+        )
+        .expect("tight coil should erase inner target");
+        assert_eq!(coil_plan.stroke_ids, vec![StrokeId(20)]);
+
+        // SawtoothCrossOut across 3-stroke word spares 4th stroke grazed only by final upward flick.
+        let word_strokes = vec![
+            make_stroke(30, PenKind::FountainPen, &[(100.0, 200.0), (130.0, 200.0)]),
+            make_stroke(31, PenKind::FountainPen, &[(140.0, 200.0), (170.0, 200.0)]),
+            make_stroke(32, PenKind::FountainPen, &[(180.0, 200.0), (215.0, 200.0)]),
+            make_stroke(33, PenKind::FountainPen, &[(229.0, 180.0), (265.0, 180.0)]),
+        ];
+        let sawtooth = samples_from_xy(&[
+            (95.0, 218.0),
+            (115.0, 182.0),
+            (135.0, 218.0),
+            (155.0, 182.0),
+            (175.0, 218.0),
+            (195.0, 182.0),
+            (215.0, 218.0),
+            (230.0, 182.0),
+        ]);
+        let saw_plan = evaluate_scribble_erase(
+            &sawtooth,
+            PenKind::FountainPen,
+            2.2,
+            1.0,
+            &word_strokes,
+            &[],
+        )
+        .expect("sawtooth should erase the 3 covered strokes");
+        assert_eq!(
+            saw_plan.stroke_ids,
+            vec![StrokeId(30), StrokeId(31), StrokeId(32)]
+        );
+
+        // GeometricShape border poked 2px past by an inner scribble is spared while inner word is erased.
+        let outer_box = Arc::new(GeometricShape {
+            kind: ShapeKind::Rectangle,
+            x1: 50.0,
+            y1: 50.0,
+            x2: 350.0,
+            y2: 260.0,
+            color: Color::BLACK,
+            width: 2.5,
+            ..GeometricShape::default()
+        });
+        let inner_word = make_stroke(40, PenKind::BallPen, &[(85.0, 150.0), (145.0, 150.0)]);
+        let inner_poke_scribble = samples_from_xy(&[
+            (48.0, 140.0),
+            (155.0, 144.0),
+            (48.0, 150.0),
+            (155.0, 155.0),
+            (48.0, 160.0),
+        ]);
+        let shape_plan = evaluate_scribble_erase(
+            &inner_poke_scribble,
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            &[inner_word],
+            &[outer_box],
+        )
+        .expect("inner scribble should erase inner word");
+        assert_eq!(shape_plan.stroke_ids, vec![StrokeId(40)]);
+        assert!(shape_plan.shape_indices.is_empty());
+    }
+
+    #[test]
+    fn genuine_scribbles_still_erase_long_thin_vertical_and_border_targets() {
+        // 1. Compact back-and-forth across the middle of a long 300px horizontal stroke.
+        let long_horiz = make_stroke(1, PenKind::BallPen, &[(50.0, 200.0), (350.0, 200.0)]);
+        let mid_scribble = samples_from_xy(&[
+            (150.0, 186.0),
+            (230.0, 191.0),
+            (152.0, 199.0),
+            (228.0, 205.0),
+            (154.0, 214.0),
+        ]);
+        let mid_plan = evaluate_scribble_erase(
+            &mid_scribble,
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            &[long_horiz],
+            &[],
+        )
+        .expect("compact back-and-forth across middle of long stroke must erase");
+        assert_eq!(mid_plan.stroke_ids, vec![StrokeId(1)]);
+
+        // 2. Razor-thin (4px tall) tight horizontal scratch directly along a horizontal stroke.
+        let horiz = make_stroke(2, PenKind::BallPen, &[(100.0, 200.0), (190.0, 200.0)]);
+        let thin_scratch = samples_from_xy(&[
+            (105.0, 198.0),
+            (185.0, 199.0),
+            (106.0, 200.0),
+            (184.0, 201.0),
+            (107.0, 202.0),
+        ]);
+        let thin_plan =
+            evaluate_scribble_erase(&thin_scratch, PenKind::BallPen, 2.2, 1.0, &[horiz], &[])
+                .expect("razor-thin horizontal scratch along stroke must erase");
+        assert_eq!(thin_plan.stroke_ids, vec![StrokeId(2)]);
+
+        // 3. Horizontal scribble across the middle of a tall vertical stroke.
+        let tall_vert = make_stroke(3, PenKind::BallPen, &[(200.0, 80.0), (200.0, 320.0)]);
+        let horiz_over_vert = samples_from_xy(&[
+            (175.0, 185.0),
+            (225.0, 191.0),
+            (176.0, 199.0),
+            (224.0, 206.0),
+            (177.0, 214.0),
+        ]);
+        let vert_plan = evaluate_scribble_erase(
+            &horiz_over_vert,
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            &[tall_vert],
+            &[],
+        )
+        .expect("horizontal scribble across middle of tall vertical stroke must erase");
+        assert_eq!(vert_plan.stroke_ids, vec![StrokeId(3)]);
+
+        // 4. Tight vertical back-and-forth scribble directly across a horizontal stroke.
+        let horiz_target = make_stroke(4, PenKind::BallPen, &[(120.0, 200.0), (180.0, 200.0)]);
+        let vert_scribble = samples_from_xy(&[
+            (142.0, 178.0),
+            (146.0, 222.0),
+            (150.0, 178.0),
+            (154.0, 222.0),
+            (158.0, 178.0),
+        ]);
+        let v_plan = evaluate_scribble_erase(
+            &vert_scribble,
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            &[horiz_target],
+            &[],
+        )
+        .expect("tight vertical scribble across horizontal stroke must erase");
+        assert_eq!(v_plan.stroke_ids, vec![StrokeId(4)]);
+
+        // 5. SawtoothCrossOut across multi-stroke word containing a narrow single-stroke 'i'.
+        let word_with_i = vec![
+            make_stroke(10, PenKind::FountainPen, &[(100.0, 200.0), (130.0, 200.0)]),
+            make_stroke(11, PenKind::FountainPen, &[(150.0, 195.0), (150.0, 215.0)]),
+            make_stroke(12, PenKind::FountainPen, &[(150.0, 188.0)]),
+            make_stroke(13, PenKind::FountainPen, &[(175.0, 200.0), (215.0, 200.0)]),
+        ];
+        let sawtooth_over_i = samples_from_xy(&[
+            (95.0, 218.0),
+            (115.0, 182.0),
+            (135.0, 218.0),
+            (155.0, 182.0),
+            (175.0, 218.0),
+            (195.0, 182.0),
+            (215.0, 218.0),
+            (230.0, 182.0),
+        ]);
+        let word_i_plan = evaluate_scribble_erase(
+            &sawtooth_over_i,
+            PenKind::FountainPen,
+            2.2,
+            1.0,
+            &word_with_i,
+            &[],
+        )
+        .expect("sawtooth across word with narrow 'i' must erase all strokes");
+        assert_eq!(
+            word_i_plan.stroke_ids,
+            vec![StrokeId(10), StrokeId(11), StrokeId(12), StrokeId(13)]
+        );
+
+        // 6. Scribbling directly back-and-forth across a freehand ink box border erases the box border.
+        let freehand_box = make_stroke(
+            20,
+            PenKind::BallPen,
+            &[
+                (50.0, 50.0),
+                (350.0, 50.0),
+                (350.0, 260.0),
+                (50.0, 260.0),
+                (50.0, 50.0),
+            ],
+        );
+        let border_scribble = samples_from_xy(&[
+            (160.0, 35.0),
+            (180.0, 68.0),
+            (158.0, 38.0),
+            (182.0, 66.0),
+            (162.0, 40.0),
+        ]);
+        let box_plan = evaluate_scribble_erase(
+            &border_scribble,
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            &[freehand_box],
+            &[],
+        )
+        .expect("scribbling directly across a freehand ink box border must erase it");
+        assert_eq!(box_plan.stroke_ids, vec![StrokeId(20)]);
+
+        // 7. Natural tapering 4-pass scribble (final pass ~50% of initial width) still erases.
+        let taper_target = make_stroke(21, PenKind::BallPen, &[(120.0, 200.0), (180.0, 200.0)]);
+        let tapering_scribble = samples_from_xy(&[
+            (105.0, 188.0),
+            (195.0, 192.0),
+            (112.0, 198.0),
+            (182.0, 204.0),
+            (134.0, 210.0),
+        ]);
+        let taper_plan = evaluate_scribble_erase(
+            &tapering_scribble,
+            PenKind::BallPen,
+            2.2,
+            1.0,
+            &[taper_target],
+            &[],
+        )
+        .expect("natural tapering 4-pass scribble must erase target stroke");
+        assert_eq!(taper_plan.stroke_ids, vec![StrokeId(21)]);
     }
 }
