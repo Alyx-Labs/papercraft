@@ -2,7 +2,7 @@
 //! zero-loss `localStorage` migration, StorageManager integration, Web Locks serialization,
 //! and automatic cross-tab live synchronization.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +18,8 @@ use papercraft_engine::web_storage::{
     encode_detached_workspace, extract_detached_notebook_blob_hashes,
     extract_detached_workspace_blob_hashes, merge_global_states_for_commit,
     merge_workspace_meta_for_commit, migrate_legacy_web_cache_json,
-    reconcile_concurrent_notebook_commit, scoped_item_key, workspace_key_prefix_bounds,
+    reconcile_concurrent_notebook_commit, reconcile_known_blobs_for_gc_gen, scoped_item_key,
+    split_scoped_item_key, workspace_key_prefix_bounds,
 };
 use papercraft_sync::{ActiveAccountSession, GlobalSyncState};
 use papercraft_sync_protocol::now_unix_ms;
@@ -48,7 +49,6 @@ const ALL_STORES: [&str; 5] = [
     STORE_TRASH,
     STORE_BLOBS,
 ];
-const GC_STORES: [&str; 4] = [STORE_WORKSPACES, STORE_NOTEBOOKS, STORE_TRASH, STORE_BLOBS];
 
 const META_KEY_SCHEMA: &str = "schema";
 const META_KEY_GLOBAL: &str = "global";
@@ -61,8 +61,13 @@ const DEBOUNCE_TRAILING_MS: i32 = 750;
 const DEBOUNCE_MAX_WAIT_MS: f64 = 5_000.0;
 const ESTIMATE_REFRESH_MIN_MS: f64 = 30_000.0;
 const PEER_STALE_MS: f64 = 90_000.0;
+const HEARTBEAT_INTERVAL_MS: i32 = 30_000;
 const GC_IDLE_DELAY_MS: i32 = 2_500;
 const STARTUP_GC_DELAY_MS: i32 = 5_000;
+const OPEN_BLOCKED_WAIT_MS: i32 = 2_500;
+const OPEN_BLOCKED_MAX_RETRIES: u8 = 3;
+const OPEN_BLOCKED_RETRY_DELAY_MS: i32 = 500;
+const TRANSIENT_RETRY_DELAYS_MS: [i32; 3] = [500, 2_000, 5_000];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SchemaMarker {
@@ -101,6 +106,9 @@ struct TabSyncMessage {
 #[derive(Clone, Debug)]
 struct IdbOpError {
     quota_exceeded: bool,
+    invalid_state: bool,
+    blocked: bool,
+    transient: bool,
     message: String,
 }
 
@@ -108,6 +116,29 @@ impl IdbOpError {
     fn plain(message: impl Into<String>) -> Self {
         Self {
             quota_exceeded: false,
+            invalid_state: false,
+            blocked: false,
+            transient: false,
+            message: message.into(),
+        }
+    }
+
+    fn transient(message: impl Into<String>) -> Self {
+        Self {
+            quota_exceeded: false,
+            invalid_state: false,
+            blocked: false,
+            transient: true,
+            message: message.into(),
+        }
+    }
+
+    fn blocked(message: impl Into<String>) -> Self {
+        Self {
+            quota_exceeded: false,
+            invalid_state: false,
+            blocked: true,
+            transient: false,
             message: message.into(),
         }
     }
@@ -137,6 +168,17 @@ impl IdbOpError {
         let quota_exceeded = lower_name.contains("quotaexceeded")
             || lower_name.contains("quota_reached")
             || lower_detail.contains("quota");
+        let invalid_state = lower_name.contains("invalidstateerror")
+            || lower_detail.contains("database connection is closing")
+            || lower_detail.contains("connection has been closed");
+        let blocked = lower_name.contains("blocked");
+        let transient = !quota_exceeded
+            && !blocked
+            && (invalid_state
+                || lower_name.contains("aborterror")
+                || lower_name.contains("unknownerror")
+                || lower_name.contains("transactioninactiveerror")
+                || lower_name.contains("readerror"));
         let combined = match (name.is_empty(), detail.is_empty()) {
             (false, false) => format!("{prefix} ({name}: {detail})"),
             (false, true) => format!("{prefix} ({name})"),
@@ -145,8 +187,36 @@ impl IdbOpError {
         };
         Self {
             quota_exceeded,
+            invalid_state,
+            blocked,
+            transient,
             message: combined,
         }
+    }
+}
+
+struct ManagedTimeout {
+    id: i32,
+    fired: Rc<Cell<bool>>,
+    _closure: Closure<dyn FnMut()>,
+}
+
+impl Drop for ManagedTimeout {
+    fn drop(&mut self) {
+        if !self.fired.get() {
+            clear_window_timeout(self.id);
+        }
+    }
+}
+
+struct ManagedInterval {
+    id: i32,
+    _closure: Closure<dyn FnMut()>,
+}
+
+impl Drop for ManagedInterval {
+    fn drop(&mut self) {
+        clear_window_interval(self.id);
     }
 }
 
@@ -183,6 +253,8 @@ struct FallbackMirror {
 struct WebStorageInner {
     backend: WebStorageBackend,
     db: Option<web_sys::IdbDatabase>,
+    db_onversionchange: Option<Closure<dyn FnMut(web_sys::IdbVersionChangeEvent)>>,
+    db_onclose: Option<Closure<dyn FnMut(web_sys::Event)>>,
     ctx_slot: SharedEguiCtx,
     events: Arc<Mutex<Vec<WebStorageEvent>>>,
     tab_id: String,
@@ -204,16 +276,24 @@ struct WebStorageInner {
     in_flight: bool,
     has_unsaved_error: bool,
     quota_exceeded: bool,
+    storage_locked: bool,
+    storage_lock_reason: Option<String>,
+    decode_error_count: usize,
+    decode_error_summary: Option<String>,
     last_error: Option<String>,
+    transient_retry_attempt: u8,
     urgent_queue: VecDeque<WebStorageDelta>,
     pending_delta: WebStorageDelta,
     failed_delta: Option<WebStorageDelta>,
     first_pending_at_ms: Option<f64>,
-    debounce_timer_id: Option<i32>,
-    gc_timer_id: Option<i32>,
+    debounce_timer: Option<ManagedTimeout>,
+    gc_timer: Option<ManagedTimeout>,
+    retry_timer: Option<ManagedTimeout>,
+    heartbeat_interval: Option<ManagedInterval>,
     writing_active: Arc<AtomicBool>,
     hash_cache: BlobHashCache,
     known_blobs: HashSet<String>,
+    known_blobs_gc_gen: u64,
     blob_cache: HashMap<String, Weak<Vec<u8>>>,
     fallback_mirror: Option<FallbackMirror>,
 }
@@ -229,6 +309,9 @@ impl WebStorageInner {
             in_flight: self.in_flight,
             has_unsaved_error: self.has_unsaved_error,
             quota_exceeded: self.quota_exceeded,
+            storage_locked: self.storage_locked,
+            decode_error_count: self.decode_error_count,
+            decode_error_summary: self.decode_error_summary.clone(),
             last_error: self.last_error.clone(),
             other_tab_active: !self.peer_tabs.is_empty(),
             cross_tab_syncing: self.cross_tab_syncing || self.reload_in_flight,
@@ -265,16 +348,50 @@ impl WebStorageInner {
             || self.failed_delta.is_some()
     }
 
-    fn can_run_gc(&mut self) -> bool {
+    fn can_run_gc_while_in_flight(&mut self) -> bool {
         self.prune_stale_peers();
         self.backend == WebStorageBackend::IndexedDb
-            && self.db.is_some()
+            && !self.storage_locked
+            && self.decode_error_count == 0
             && self.peer_tabs.is_empty()
-            && !self.in_flight
             && !self.reload_in_flight
             && self.urgent_queue.is_empty()
             && self.pending_delta.is_empty()
             && self.failed_delta.is_none()
+    }
+
+    fn can_run_gc(&mut self) -> bool {
+        !self.in_flight && self.can_run_gc_while_in_flight()
+    }
+
+    fn collect_queued_blob_hashes(&mut self, extra: Option<&WebStorageDelta>) -> HashSet<String> {
+        let mut protected = HashSet::new();
+        if let Some(d) = extra {
+            collect_delta_blob_hashes(d, &mut self.hash_cache, &mut protected);
+        }
+        if let Some(ref f) = self.failed_delta {
+            collect_delta_blob_hashes(f, &mut self.hash_cache, &mut protected);
+        }
+        for q in &self.urgent_queue {
+            collect_delta_blob_hashes(q, &mut self.hash_cache, &mut protected);
+        }
+        collect_delta_blob_hashes(&self.pending_delta, &mut self.hash_cache, &mut protected);
+        protected
+    }
+
+    fn enqueue_unload_delta(&mut self, delta: WebStorageDelta) {
+        if delta.is_empty() {
+            return;
+        }
+        if let Some(theme) = delta.theme_hint {
+            web_files::save_theme_hint(theme);
+        }
+        self.debounce_timer = None;
+        let mut sealed = std::mem::take(&mut self.pending_delta);
+        sealed.merge(delta);
+        sealed.urgent = true;
+        self.first_pending_at_ms = None;
+        self.urgent_queue.push_back(sealed);
     }
 
     fn broadcast(&self, kind: &str) {
@@ -299,8 +416,7 @@ impl WebStorageInner {
         if let Some(ref ch) = self.channel {
             let _ = ch.post_message(&JsValue::from_str(&json));
         }
-        if msg.kind != "hello"
-            && msg.kind != "here"
+        if !matches!(msg.kind.as_str(), "hello" | "here" | "heartbeat")
             && let Some(window) = web_sys::window()
             && let Ok(Some(storage)) = window.local_storage()
         {
@@ -383,17 +499,47 @@ fn build_commit_sync_message(
     }
 }
 
+type SessionDirtyProbe = Rc<RefCell<Option<Box<dyn Fn() -> bool>>>>;
+type SessionUnloadDrain = Rc<RefCell<Option<Box<dyn Fn() -> Option<WebStorageDelta>>>>>;
+
 /// Shared WebAssembly storage controller driving asynchronous IndexedDB writes, quota/persistence
 /// monitoring, Web Locks serialization, and live cross-tab synchronization.
 #[derive(Clone)]
 pub struct WebStorageController {
     inner: Rc<RefCell<WebStorageInner>>,
+    session_dirty_probe: SessionDirtyProbe,
+    session_unload_drain: SessionUnloadDrain,
 }
 
 impl WebStorageController {
     /// Returns this browser tab's unique ephemeral identifier.
     pub fn tab_id(&self) -> String {
         self.inner.borrow().tab_id.clone()
+    }
+
+    /// Registers callbacks used by `beforeunload` and `pagehide` to inspect or drain pending
+    /// in-memory `PaperCraftApp` session edits (including active strokes, text boxes, and cooldowns).
+    pub fn set_session_unload_callbacks(
+        &self,
+        dirty_probe: Box<dyn Fn() -> bool>,
+        unload_drain: Box<dyn Fn() -> Option<WebStorageDelta>>,
+    ) {
+        *self.session_dirty_probe.borrow_mut() = Some(dirty_probe);
+        *self.session_unload_drain.borrow_mut() = Some(unload_drain);
+    }
+
+    fn probe_session_dirty(&self) -> bool {
+        self.session_dirty_probe
+            .borrow()
+            .as_ref()
+            .is_some_and(|probe| probe())
+    }
+
+    fn drain_session_for_unload(&self) -> Option<WebStorageDelta> {
+        self.session_unload_drain
+            .borrow()
+            .as_ref()
+            .and_then(|drain| drain())
     }
 
     /// Initializes IndexedDB (migrating any legacy `localStorage` payload if needed), probes
@@ -408,6 +554,8 @@ impl WebStorageController {
         let inner = Rc::new(RefCell::new(WebStorageInner {
             backend: WebStorageBackend::IndexedDb,
             db: None,
+            db_onversionchange: None,
+            db_onclose: None,
             ctx_slot,
             events,
             tab_id,
@@ -429,20 +577,32 @@ impl WebStorageController {
             in_flight: false,
             has_unsaved_error: false,
             quota_exceeded: false,
+            storage_locked: false,
+            storage_lock_reason: None,
+            decode_error_count: 0,
+            decode_error_summary: None,
             last_error: None,
+            transient_retry_attempt: 0,
             urgent_queue: VecDeque::new(),
             pending_delta: WebStorageDelta::default(),
             failed_delta: None,
             first_pending_at_ms: None,
-            debounce_timer_id: None,
-            gc_timer_id: None,
+            debounce_timer: None,
+            gc_timer: None,
+            retry_timer: None,
+            heartbeat_interval: None,
             writing_active: Arc::new(AtomicBool::new(false)),
             hash_cache: BlobHashCache::default(),
             known_blobs: HashSet::new(),
+            known_blobs_gc_gen: 0,
             blob_cache: HashMap::new(),
             fallback_mirror: None,
         }));
-        let ctrl = Self { inner };
+        let ctrl = Self {
+            inner,
+            session_dirty_probe: Rc::new(RefCell::new(None)),
+            session_unload_drain: Rc::new(RefCell::new(None)),
+        };
         let loaded = ctrl.bootstrap().await;
         ctrl.install_broadcast_channel();
         ctrl.install_storage_fallback_listener();
@@ -454,10 +614,24 @@ impl WebStorageController {
     }
 
     async fn bootstrap(&self) -> Option<WebStorageLoadedState> {
-        match open_idb_database().await {
+        match open_idb_database_with_retries(None).await {
             Ok(db) => {
-                self.inner.borrow_mut().db = Some(db.clone());
+                {
+                    let mut st = self.inner.borrow_mut();
+                    detach_db_connection(&mut st, false);
+                    st.db = Some(db.clone());
+                }
+                self.attach_db_connection_handlers(&db);
                 self.load_or_migrate_from_idb(&db).await
+            }
+            Err(err) if err.blocked => {
+                let mut st = self.inner.borrow_mut();
+                st.backend = WebStorageBackend::IndexedDb;
+                st.storage_locked = true;
+                st.storage_lock_reason = Some(err.message.clone());
+                st.has_unsaved_error = true;
+                st.last_error = Some(err.message);
+                None
             }
             Err(err) => {
                 log::warn!("IndexedDB unavailable, probing fallback: {}", err.message);
@@ -466,86 +640,261 @@ impl WebStorageController {
         }
     }
 
+    fn attach_db_connection_handlers(&self, db: &web_sys::IdbDatabase) {
+        let ctrl_vc = self.clone();
+        let db_vc = db.clone();
+        let on_versionchange = Closure::<dyn FnMut(web_sys::IdbVersionChangeEvent)>::new(
+            move |event: web_sys::IdbVersionChangeEvent| {
+                db_vc.close();
+                let upgraded_newer = event
+                    .new_version()
+                    .is_some_and(|v| v.is_finite() && v > f64::from(DB_VERSION));
+                let mut st = ctrl_vc.inner.borrow_mut();
+                detach_db_connection(&mut st, true);
+                if upgraded_newer {
+                    let msg = "Another tab upgraded browser storage to a newer version. Reload this tab to continue saving.".to_string();
+                    st.storage_locked = true;
+                    st.storage_lock_reason = Some(msg.clone());
+                    st.has_unsaved_error = true;
+                    st.last_error = Some(msg);
+                    st.debounce_timer = None;
+                    st.gc_timer = None;
+                    st.retry_timer = None;
+                }
+                st.emit_status();
+            },
+        );
+        db.set_onversionchange(Some(on_versionchange.as_ref().unchecked_ref()));
+
+        let ctrl_close = self.clone();
+        let on_close = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            let mut st = ctrl_close.inner.borrow_mut();
+            if st.db.is_some() {
+                detach_db_connection(&mut st, true);
+                st.emit_status();
+            }
+        });
+        db.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+
+        let mut st = self.inner.borrow_mut();
+        st.db_onversionchange = Some(on_versionchange);
+        st.db_onclose = Some(on_close);
+    }
+
+    async fn ensure_open_db(&self) -> Result<web_sys::IdbDatabase, IdbOpError> {
+        {
+            let st = self.inner.borrow();
+            if st.storage_locked {
+                return Err(IdbOpError::plain(
+                    st.storage_lock_reason.clone().unwrap_or_else(|| {
+                        "Browser storage is locked in read-only recovery mode.".to_string()
+                    }),
+                ));
+            }
+            if let Some(ref db) = st.db {
+                return Ok(db.clone());
+            }
+        }
+        let db = open_idb_database_with_retries(Some(self)).await?;
+        {
+            let mut st = self.inner.borrow_mut();
+            if st.storage_locked {
+                db.close();
+                return Err(IdbOpError::plain(
+                    st.storage_lock_reason.clone().unwrap_or_else(|| {
+                        "Browser storage is locked in read-only recovery mode.".to_string()
+                    }),
+                ));
+            }
+            detach_db_connection(&mut st, false);
+            st.db = Some(db.clone());
+        }
+        self.attach_db_connection_handlers(&db);
+        Ok(db)
+    }
+
+    async fn reconnect_db(&self) -> Result<web_sys::IdbDatabase, IdbOpError> {
+        {
+            let mut st = self.inner.borrow_mut();
+            if let Some(ref db) = st.db {
+                db.close();
+            }
+            detach_db_connection(&mut st, false);
+        }
+        self.ensure_open_db().await
+    }
+
+    fn enter_recovery_lock(&self, reason: String) {
+        let mut st = self.inner.borrow_mut();
+        st.storage_locked = true;
+        st.storage_lock_reason = Some(reason.clone());
+        st.has_unsaved_error = true;
+        st.last_error = Some(reason);
+        st.debounce_timer = None;
+        st.gc_timer = None;
+        st.retry_timer = None;
+    }
+
     async fn load_or_migrate_from_idb(
         &self,
         db: &web_sys::IdbDatabase,
     ) -> Option<WebStorageLoadedState> {
-        let schema_marker = read_schema_marker(db).await.ok().flatten();
-        let needs_migration = !schema_marker
-            .as_ref()
-            .is_some_and(|m| m.migrated_from_local_storage_v1);
+        let schema_read = match read_schema_marker(db).await {
+            Ok(marker) => marker,
+            Err(err) => {
+                self.enter_recovery_lock(err.message);
+                return None;
+            }
+        };
+        let needs_migration = match schema_read {
+            SchemaMarkerRead::Missing => true,
+            SchemaMarkerRead::Present(marker) => {
+                if marker.version > DB_VERSION {
+                    self.enter_recovery_lock(format!(
+                        "Stored browser data uses a newer schema version ({} > {DB_VERSION}). Update or reload before making edits.",
+                        marker.version
+                    ));
+                    return None;
+                }
+                !marker.migrated_from_local_storage_v1
+            }
+            SchemaMarkerRead::Corrupt(msg) => {
+                self.enter_recovery_lock(msg);
+                return None;
+            }
+        };
 
-        if needs_migration && let Some(legacy_json) = web_files::load_workspace_cache() {
+        if needs_migration && web_files::load_workspace_cache().is_some() {
             set_splash_status("Migrating local workspace storage...");
-            match migrate_legacy_web_cache_json(&legacy_json) {
-                Ok((mut loaded, migration_delta)) => {
-                    if let Some(theme) = migration_delta.theme_hint {
-                        web_files::save_theme_hint(theme);
-                    }
-                    let mut initial_revs = StorageRevisionRegistry::default();
-                    initial_revs.apply_delta_bumps(&migration_delta);
-                    let encoded_res = {
-                        let mut st = self.inner.borrow_mut();
-                        encode_delta_for_idb(&mut st, &migration_delta, true, Some(&initial_revs))
+            let ctrl = self.clone();
+            let db_lock = db.clone();
+            let migrated_outcome =
+                web_locks::with_exclusive_lock(IDB_COMMIT_LOCK_NAME, move || async move {
+                    let marker_now = match read_schema_marker(&db_lock).await {
+                        Ok(m) => m,
+                        Err(err) => {
+                            ctrl.enter_recovery_lock(err.message);
+                            return Some(None);
+                        }
                     };
-                    match encoded_res {
-                        Ok(encoded) => {
-                            let new_hashes: Vec<String> =
-                                encoded.put_blobs.iter().map(|(h, _)| h.clone()).collect();
-                            match write_encoded_delta_to_idb(db, &encoded).await {
-                                Ok(()) => {
-                                    loaded.revisions = initial_revs.clone();
-                                    {
-                                        let mut st = self.inner.borrow_mut();
-                                        st.known_blobs.extend(new_hashes);
-                                        st.known_revisions = initial_revs;
-                                        st.seed_trash_ids_from_workspaces(&loaded.workspaces);
+                    match marker_now {
+                        SchemaMarkerRead::Present(m) if m.version > DB_VERSION => {
+                            ctrl.enter_recovery_lock(format!(
+                                "Stored browser data uses a newer schema version ({} > {DB_VERSION}).",
+                                m.version
+                            ));
+                            return Some(None);
+                        }
+                        SchemaMarkerRead::Present(m) if m.migrated_from_local_storage_v1 => {
+                            return None;
+                        }
+                        SchemaMarkerRead::Corrupt(msg) => {
+                            ctrl.enter_recovery_lock(msg);
+                            return Some(None);
+                        }
+                        _ => {}
+                    }
+                    let legacy_json = web_files::load_workspace_cache()?;
+                    match migrate_legacy_web_cache_json(&legacy_json) {
+                        Ok((mut loaded, migration_delta)) => {
+                            if let Some(theme) = migration_delta.theme_hint {
+                                web_files::save_theme_hint(theme);
+                            }
+                            let mut initial_revs = StorageRevisionRegistry::default();
+                            initial_revs.apply_delta_bumps(&migration_delta);
+                            let encoded_res = {
+                                let mut st = ctrl.inner.borrow_mut();
+                                encode_delta_for_idb(
+                                    &mut st,
+                                    &migration_delta,
+                                    true,
+                                    Some(&initial_revs),
+                                )
+                            };
+                            match encoded_res {
+                                Ok(encoded) => {
+                                    let new_hashes: Vec<String> =
+                                        encoded.put_blobs.iter().map(|(h, _)| h.clone()).collect();
+                                    match write_encoded_delta_to_idb(&db_lock, &encoded).await {
+                                        Ok(()) => {
+                                            loaded.revisions = initial_revs.clone();
+                                            {
+                                                let mut st = ctrl.inner.borrow_mut();
+                                                st.known_blobs.extend(new_hashes);
+                                                st.known_blobs_gc_gen = initial_revs.blobs_gc_gen;
+                                                st.known_revisions = initial_revs;
+                                                st.seed_trash_ids_from_workspaces(
+                                                    &loaded.workspaces,
+                                                );
+                                            }
+                                            web_files::remove_legacy_workspace_caches();
+                                        }
+                                        Err(err) => {
+                                            let mut st = ctrl.inner.borrow_mut();
+                                            st.has_unsaved_error = true;
+                                            st.quota_exceeded = err.quota_exceeded;
+                                            st.last_error = Some(err.message);
+                                            st.failed_delta = Some(migration_delta);
+                                        }
                                     }
-                                    web_files::remove_legacy_workspace_caches();
                                 }
-                                Err(err) => {
-                                    let mut st = self.inner.borrow_mut();
+                                Err(err_msg) => {
+                                    let mut st = ctrl.inner.borrow_mut();
                                     st.has_unsaved_error = true;
-                                    st.quota_exceeded = err.quota_exceeded;
-                                    st.last_error = Some(err.message);
+                                    st.last_error = Some(err_msg);
                                     st.failed_delta = Some(migration_delta);
                                 }
                             }
+                            Some(Some(loaded))
                         }
                         Err(err_msg) => {
-                            let mut st = self.inner.borrow_mut();
-                            st.has_unsaved_error = true;
-                            st.last_error = Some(err_msg);
-                            st.failed_delta = Some(migration_delta);
+                            log::warn!("Skipping corrupt legacy workspace cache: {err_msg}");
+                            None
                         }
                     }
-                    return Some(loaded);
-                }
-                Err(err_msg) => {
-                    log::warn!("Skipping corrupt legacy workspace cache: {err_msg}");
-                }
+                })
+                .await
+                .flatten();
+
+            if let Some(res) = migrated_outcome {
+                return res;
             }
         }
 
         match read_full_idb_state(db).await {
-            Ok((loaded_opt, known_blobs, blob_map, revisions)) => {
+            Ok(outcome) => {
+                let decode_error_count = outcome.decode_errors.len();
+                let decode_error_summary = format_decode_error_summary(&outcome.decode_errors);
+                if let Some(reason) = outcome.corrupt_global {
+                    let mut st = self.inner.borrow_mut();
+                    st.known_blobs = outcome.known_blobs;
+                    st.known_blobs_gc_gen = outcome.revisions.blobs_gc_gen;
+                    st.known_revisions = outcome.revisions;
+                    st.decode_error_count = decode_error_count;
+                    st.decode_error_summary = decode_error_summary;
+                    drop(st);
+                    self.enter_recovery_lock(reason);
+                    return None;
+                }
                 {
                     let mut st = self.inner.borrow_mut();
-                    st.known_blobs = known_blobs;
-                    st.seed_blobs_from_map(&blob_map);
-                    st.known_revisions = revisions;
-                    if let Some(ref loaded) = loaded_opt {
+                    st.known_blobs = outcome.known_blobs;
+                    st.known_blobs_gc_gen = outcome.revisions.blobs_gc_gen;
+                    st.seed_blobs_from_map(&outcome.blob_map);
+                    st.known_revisions = outcome.revisions;
+                    st.decode_error_count = decode_error_count;
+                    st.decode_error_summary = decode_error_summary;
+                    if let Some(ref loaded) = outcome.loaded {
                         st.seed_trash_ids_from_workspaces(&loaded.workspaces);
                     }
                 }
-                if needs_migration {
+                if needs_migration && decode_error_count == 0 {
                     let _ = write_schema_marker(db).await;
                 }
-                loaded_opt
+                outcome.loaded
             }
             Err(err) => {
-                let mut st = self.inner.borrow_mut();
-                st.last_error = Some(err.message);
+                self.enter_recovery_lock(err.message);
                 None
             }
         }
@@ -558,10 +907,18 @@ impl WebStorageController {
         server_url: &str,
         user_id: &str,
     ) -> Option<ActiveAccountSession> {
-        let db = self.inner.borrow().db.clone();
+        let backend = self.inner.borrow().backend;
         let target_ws = cloud_workspace_key(server_url, user_id);
-        let global = if let Some(ref idb) = db {
-            read_global_state_from_idb(idb).await.ok().flatten()
+        let global = if backend == WebStorageBackend::IndexedDb {
+            let db = self.ensure_open_db().await.ok()?;
+            match read_global_state_from_idb(&db).await {
+                Ok(g) => g,
+                Err(err) if err.invalid_state => {
+                    let db2 = self.reconnect_db().await.ok()?;
+                    read_global_state_from_idb(&db2).await.ok().flatten()
+                }
+                Err(_) => None,
+            }
         } else {
             self.inner
                 .borrow()
@@ -578,10 +935,13 @@ impl WebStorageController {
     /// Persists rotated authentication tokens into IndexedDB `meta/"global"` under
     /// `papercraft:idb:commit` and broadcasts the change BEFORE releasing the cloud-sync lock.
     pub async fn persist_rotated_session_tokens(&self, updated: &ActiveAccountSession) {
-        let (backend, db_opt) = {
+        let (backend, locked) = {
             let st = self.inner.borrow();
-            (st.backend, st.db.clone())
+            (st.backend, st.storage_locked)
         };
+        if locked {
+            return;
+        }
         if backend != WebStorageBackend::IndexedDb {
             let mut st = self.inner.borrow_mut();
             if let Some(ref mut mirror) = st.fallback_mirror
@@ -594,13 +954,24 @@ impl WebStorageController {
             }
             return;
         }
-        let Some(db) = db_opt else {
-            return;
-        };
         let ctrl = self.clone();
         let updated_sess = updated.clone();
         let _ = web_locks::with_exclusive_lock(IDB_COMMIT_LOCK_NAME, move || async move {
-            let Ok(Some(mut global)) = read_global_state_from_idb(&db).await else {
+            let Ok(mut db) = ctrl.ensure_open_db().await else {
+                return;
+            };
+            let global_opt = match read_global_state_from_idb(&db).await {
+                Ok(opt) => opt,
+                Err(err) if err.invalid_state => {
+                    let Ok(db2) = ctrl.reconnect_db().await else {
+                        return;
+                    };
+                    db = db2;
+                    read_global_state_from_idb(&db).await.ok().flatten()
+                }
+                Err(_) => return,
+            };
+            let Some(mut global) = global_opt else {
                 return;
             };
             global.upsert_cached_server_session(updated_sess);
@@ -612,10 +983,18 @@ impl WebStorageController {
             let Ok(revs_json) = serde_json::to_string(&revs) else {
                 return;
             };
-            if write_global_and_revs_to_idb(&db, &global_json, &revs_json)
-                .await
-                .is_ok()
-            {
+            let write_res = match write_global_and_revs_to_idb(&db, &global_json, &revs_json).await {
+                Ok(()) => Ok(()),
+                Err(err) if err.invalid_state => {
+                    if let Ok(db2) = ctrl.reconnect_db().await {
+                        write_global_and_revs_to_idb(&db2, &global_json, &revs_json).await
+                    } else {
+                        Err(err)
+                    }
+                }
+                Err(err) => Err(err),
+            };
+            if write_res.is_ok() {
                 let st = ctrl.inner.borrow();
                 let msg = TabSyncMessage {
                     kind: "commit".to_string(),
@@ -691,11 +1070,12 @@ impl WebStorageController {
 
         let (backend, urgent, should_flush_now) = {
             let mut st = self.inner.borrow_mut();
+            if st.storage_locked {
+                return;
+            }
             let urgent = delta.urgent;
             if urgent {
-                if let Some(timer_id) = st.debounce_timer_id.take() {
-                    clear_window_timeout(timer_id);
-                }
+                st.debounce_timer = None;
                 let mut sealed = std::mem::take(&mut st.pending_delta);
                 sealed.merge(delta);
                 sealed.urgent = true;
@@ -716,8 +1096,8 @@ impl WebStorageController {
                 let is_writing = st.writing_active.load(Ordering::Relaxed);
                 let flush_now =
                     !st.in_flight && st.urgent_queue.is_empty() && exceeded_max_wait && !is_writing;
-                if flush_now && let Some(timer_id) = st.debounce_timer_id.take() {
-                    clear_window_timeout(timer_id);
+                if flush_now {
+                    st.debounce_timer = None;
                 }
                 (st.backend, false, flush_now)
             }
@@ -739,6 +1119,11 @@ impl WebStorageController {
     pub fn retry_failed(&self) {
         let should_flush = {
             let mut st = self.inner.borrow_mut();
+            if st.storage_locked {
+                return;
+            }
+            st.retry_timer = None;
+            st.transient_retry_attempt = 0;
             st.has_unsaved_error = false;
             st.quota_exceeded = false;
             st.last_error = None;
@@ -781,53 +1166,64 @@ impl WebStorageController {
     }
 
     fn schedule_debounced_flush_after(&self, delay_ms: i32) {
-        let mut st = self.inner.borrow_mut();
-        if let Some(old_id) = st.debounce_timer_id.take() {
-            clear_window_timeout(old_id);
-        }
         let ctrl = self.clone();
-        let cb = Closure::once(move || {
-            let reschedule_for_writing = {
-                let mut st = ctrl.inner.borrow_mut();
-                st.debounce_timer_id = None;
-                st.writing_active.load(Ordering::Relaxed)
-                    && st.urgent_queue.is_empty()
-                    && !st.pending_delta.is_empty()
-                    && !st.pending_delta.urgent
-            };
-            if reschedule_for_writing {
-                ctrl.schedule_debounced_flush_after(1_000);
-            } else {
+        schedule_managed_timeout(
+            delay_ms,
+            &self.inner,
+            |st, id| st.debounce_timer.as_ref().is_some_and(|t| t.id == id),
+            |st| st.debounce_timer.take(),
+            |st, timer| st.debounce_timer = timer,
+            move || {
+                let reschedule_for_writing = {
+                    let st = ctrl.inner.borrow();
+                    if st.storage_locked {
+                        return;
+                    }
+                    st.writing_active.load(Ordering::Relaxed)
+                        && st.urgent_queue.is_empty()
+                        && !st.pending_delta.is_empty()
+                        && !st.pending_delta.urgent
+                };
+                if reschedule_for_writing {
+                    ctrl.schedule_debounced_flush_after(1_000);
+                } else {
+                    ctrl.start_async_idb_flush();
+                }
+            },
+        );
+    }
+
+    fn schedule_transient_retry(&self, delay_ms: i32) {
+        let ctrl = self.clone();
+        schedule_managed_timeout(
+            delay_ms,
+            &self.inner,
+            |st, id| st.retry_timer.as_ref().is_some_and(|t| t.id == id),
+            |st| st.retry_timer.take(),
+            |st, timer| st.retry_timer = timer,
+            move || {
                 ctrl.start_async_idb_flush();
-            }
-        });
-        if let Some(window) = web_sys::window()
-            && let Ok(id) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                cb.as_ref().unchecked_ref(),
-                delay_ms,
-            )
-        {
-            st.debounce_timer_id = Some(id);
-            cb.forget();
-        }
+            },
+        );
     }
 
     fn start_async_idb_flush(&self) {
-        let Some((db, delta)) = self.take_idb_flush_delta() else {
+        let Some(delta) = self.take_idb_flush_delta() else {
             return;
         };
         let ctrl = self.clone();
         spawn_local(async move {
-            ctrl.execute_idb_flush(db, delta).await;
+            ctrl.execute_idb_flush(delta).await;
         });
     }
 
     fn flush_pending_async_now(&self) {
         let (backend, should_flush) = {
             let mut st = self.inner.borrow_mut();
-            if let Some(timer_id) = st.debounce_timer_id.take() {
-                clear_window_timeout(timer_id);
+            if st.storage_locked {
+                return;
             }
+            st.debounce_timer = None;
             let has_work = st.failed_delta.is_some()
                 || !st.urgent_queue.is_empty()
                 || !st.pending_delta.is_empty();
@@ -841,27 +1237,42 @@ impl WebStorageController {
     }
 
     fn flush_sync_on_unload(&self) {
-        let backend = self.inner.borrow().backend;
-        if backend != WebStorageBackend::IndexedDb {
-            self.flush_fallback_now();
-            return;
+        {
+            let st = self.inner.borrow();
+            if st.storage_locked {
+                return;
+            }
+            if st.backend != WebStorageBackend::IndexedDb {
+                drop(st);
+                self.flush_fallback_now();
+                return;
+            }
+            if st.db.is_none() {
+                return;
+            }
         }
-        let Some((db, delta)) = self.take_idb_flush_delta() else {
+        let Some(delta) = self.take_idb_flush_delta() else {
             return;
         };
-        let (encoded_res, next_revs) = {
+        let (db_opt, encoded_res, next_revs) = {
             let mut st = self.inner.borrow_mut();
             let mut next_revs = st.known_revisions.clone();
             next_revs.apply_delta_bumps(&delta);
             let res = encode_delta_for_idb(&mut st, &delta, false, Some(&next_revs));
-            (res, next_revs)
+            (st.db.clone(), res, next_revs)
+        };
+        let Some(db) = db_opt else {
+            let mut st = self.inner.borrow_mut();
+            st.in_flight = false;
+            requeue_failed_delta(&mut st, delta, IdbOpError::transient("IndexedDB closed"), true);
+            return;
         };
         let encoded = match encoded_res {
             Ok(enc) => enc,
             Err(err) => {
                 let mut st = self.inner.borrow_mut();
                 st.in_flight = false;
-                requeue_failed_delta(&mut st, delta, IdbOpError::plain(err));
+                requeue_failed_delta(&mut st, delta, IdbOpError::plain(err), true);
                 st.emit_status();
                 return;
             }
@@ -897,18 +1308,69 @@ impl WebStorageController {
             Err(err) => {
                 let mut st = self.inner.borrow_mut();
                 st.in_flight = false;
-                requeue_failed_delta(&mut st, delta, err);
+                requeue_failed_delta(&mut st, delta, err, true);
                 st.emit_status();
             }
         }
     }
 
-    fn take_idb_flush_delta(&self) -> Option<(web_sys::IdbDatabase, WebStorageDelta)> {
+    fn take_idb_flush_delta(&self) -> Option<WebStorageDelta> {
         let mut st = self.inner.borrow_mut();
-        if st.in_flight {
+        if st.in_flight || st.backend != WebStorageBackend::IndexedDb || st.storage_locked {
             return None;
         }
-        let db = st.db.clone()?;
+        st.retry_timer = None;
+
+        if let Some(mut failed) = st.failed_delta.take() {
+            for queued in &st.urgent_queue {
+                failed.cancel_superseded_by_deletions(queued);
+            }
+            failed.cancel_superseded_by_deletions(&st.pending_delta);
+            if !failed.is_empty() {
+                st.failed_delta = Some(failed);
+            }
+        }
+
+        if st.quota_exceeded {
+            let mut deletions_only = WebStorageDelta {
+                urgent: true,
+                ..Default::default()
+            };
+            let mut extracted = false;
+            if let Some(ref mut failed) = st.failed_delta
+                && let Some(del) = failed.take_deletions_only()
+            {
+                deletions_only.merge(del);
+                extracted = true;
+            }
+            if st
+                .failed_delta
+                .as_ref()
+                .is_some_and(WebStorageDelta::is_empty)
+            {
+                st.failed_delta = None;
+            }
+            for queued in &mut st.urgent_queue {
+                if let Some(del) = queued.take_deletions_only() {
+                    deletions_only.merge(del);
+                    extracted = true;
+                }
+            }
+            st.urgent_queue.retain(|d| !d.is_empty());
+            if let Some(del) = st.pending_delta.take_deletions_only() {
+                deletions_only.merge(del);
+                extracted = true;
+            }
+            if st.pending_delta.is_empty() {
+                st.first_pending_at_ms = None;
+                st.debounce_timer = None;
+            }
+            if extracted && !deletions_only.is_empty() {
+                st.in_flight = true;
+                return Some(deletions_only);
+            }
+        }
+
         // Drain strictly in FIFO order: failed head batch first, then sealed urgent
         // account-switch barriers, then coalesced non-urgent background changes.
         let delta = if let Some(failed) = st.failed_delta.take() {
@@ -916,9 +1378,7 @@ impl WebStorageController {
         } else if let Some(urgent) = st.urgent_queue.pop_front() {
             urgent
         } else {
-            if let Some(timer_id) = st.debounce_timer_id.take() {
-                clear_window_timeout(timer_id);
-            }
+            st.debounce_timer = None;
             st.first_pending_at_ms = None;
             std::mem::take(&mut st.pending_delta)
         };
@@ -926,46 +1386,98 @@ impl WebStorageController {
             return None;
         }
         st.in_flight = true;
-        Some((db, delta))
+        Some(delta)
     }
 
-    async fn execute_idb_flush(&self, db: web_sys::IdbDatabase, mut delta: WebStorageDelta) {
+    async fn execute_idb_flush(&self, mut delta: WebStorageDelta) {
         let ctrl = self.clone();
         let delta_fallback = delta.clone();
         let locked_outcome =
             web_locks::with_exclusive_lock(IDB_COMMIT_LOCK_NAME, move || async move {
+                if ctrl.inner.borrow().storage_locked {
+                    let msg = ctrl
+                        .inner
+                        .borrow()
+                        .storage_lock_reason
+                        .clone()
+                        .unwrap_or_else(|| {
+                            "Browser storage is locked in read-only recovery mode.".to_string()
+                        });
+                    return (delta, FlushFinishMeta::default(), Err(IdbOpError::plain(msg)));
+                }
+                let mut db = match ctrl.ensure_open_db().await {
+                    Ok(db) => db,
+                    Err(err) => return (delta, FlushFinishMeta::default(), Err(err)),
+                };
+
+                let idb_revs = match read_idb_revisions(&db).await {
+                    Ok(revs) => revs,
+                    Err(err) if err.invalid_state => match ctrl.reconnect_db().await {
+                        Ok(db2) => {
+                            db = db2;
+                            match read_idb_revisions(&db).await {
+                                Ok(revs) => revs,
+                                Err(err2) => {
+                                    return (delta, FlushFinishMeta::default(), Err(err2));
+                                }
+                            }
+                        }
+                        Err(err2) => return (delta, FlushFinishMeta::default(), Err(err2)),
+                    },
+                    Err(err) => return (delta, FlushFinishMeta::default(), Err(err)),
+                };
+
+                let known_gc_gen = ctrl.inner.borrow().known_blobs_gc_gen;
+                if idb_revs.blobs_gc_gen > known_gc_gen {
+                    let live_keys = read_all_blob_keys(&db).await.ok();
+                    let mut st_guard = ctrl.inner.borrow_mut();
+                    let st = &mut *st_guard;
+                    reconcile_known_blobs_for_gc_gen(
+                        &mut st.known_blobs,
+                        &mut st.known_blobs_gc_gen,
+                        idb_revs.blobs_gc_gen,
+                        live_keys,
+                    );
+                }
+
                 let (known_revs, blob_cache_snapshot) = {
                     let st = ctrl.inner.borrow();
                     (st.known_revisions.clone(), st.blob_cache.clone())
                 };
-                let idb_revs = read_idb_revisions(&db).await.unwrap_or_default();
-                let mut reconcile = CommitReconcileState {
-                    db: &db,
-                    idb_revs: &idb_revs,
-                    blob_cache: blob_cache_snapshot,
-                    fetched_hashes: Vec::new(),
-                    echo_patch: WebStorageRemotePatch::default(),
-                    committed_notebooks: HashMap::new(),
+                let (reconcile_cache, reconcile_hashes, mut echo, reconciled_committed) = {
+                    let mut reconcile = CommitReconcileState {
+                        db: &db,
+                        idb_revs: &idb_revs,
+                        blob_cache: blob_cache_snapshot,
+                        fetched_hashes: Vec::new(),
+                        echo_patch: WebStorageRemotePatch::default(),
+                        committed_notebooks: HashMap::new(),
+                    };
+                    reconcile_delta_with_newer_idb(&mut reconcile, &mut delta).await;
+                    (
+                        reconcile.blob_cache,
+                        reconcile.fetched_hashes,
+                        reconcile.echo_patch,
+                        reconcile.committed_notebooks,
+                    )
                 };
-                reconcile_delta_with_newer_idb(&mut reconcile, &mut delta).await;
 
                 let mut next_revs = idb_revs.clone();
                 next_revs.apply_delta_bumps(&delta);
 
                 let (encoded_res, had_deletions) = {
                     let mut st = ctrl.inner.borrow_mut();
-                    for (hash, weak) in &reconcile.blob_cache {
+                    for (hash, weak) in &reconcile_cache {
                         if let Some(arc) = weak.upgrade() {
                             st.remember_blob(hash.clone(), &arc);
                         }
                     }
-                    st.known_blobs
-                        .extend(reconcile.fetched_hashes.iter().cloned());
+                    st.known_blobs.extend(reconcile_hashes);
                     let res = encode_delta_for_idb(&mut st, &delta, false, Some(&next_revs));
                     (res, delta.has_deletions())
                 };
 
-                let encoded = match encoded_res {
+                let mut encoded = match encoded_res {
                     Ok(enc) => enc,
                     Err(msg) => {
                         return (
@@ -982,11 +1494,57 @@ impl WebStorageController {
                         );
                     }
                 };
-                let new_hashes: Vec<String> =
+                let mut new_hashes: Vec<String> =
                     encoded.put_blobs.iter().map(|(h, _)| h.clone()).collect();
-                let res = write_encoded_delta_to_idb(&db, &encoded).await;
+                let mut res = write_encoded_delta_to_idb(&db, &encoded).await;
+
+                if let Err(ref err) = res
+                    && err.invalid_state
+                    && let Ok(db2) = ctrl.reconnect_db().await
+                {
+                    db = db2;
+                    res = write_encoded_delta_to_idb(&db, &encoded).await;
+                }
+
+                if let Err(ref err) = res
+                    && err.quota_exceeded
+                {
+                    let (can_emergency_gc, protected_hashes) = {
+                        let mut st = ctrl.inner.borrow_mut();
+                        let allowed = !st.storage_locked && st.decode_error_count == 0;
+                        let protected = if allowed {
+                            st.collect_queued_blob_hashes(Some(&delta))
+                        } else {
+                            HashSet::new()
+                        };
+                        (allowed, protected)
+                    };
+                    if can_emergency_gc
+                        && let Ok(Some(gc_outcome)) =
+                            execute_atomic_blob_gc(&db, &ctrl.inner, &protected_hashes, true).await
+                        && gc_outcome.deleted_count > 0
+                    {
+                        let re_encoded_res = {
+                            let mut st = ctrl.inner.borrow_mut();
+                            st.known_blobs = gc_outcome.surviving_blobs;
+                            if let Some(gc_revs) = gc_outcome.updated_revs {
+                                st.known_blobs_gc_gen =
+                                    st.known_blobs_gc_gen.max(gc_revs.blobs_gc_gen);
+                                next_revs.blobs_gc_gen =
+                                    next_revs.blobs_gc_gen.max(gc_revs.blobs_gc_gen);
+                            }
+                            encode_delta_for_idb(&mut st, &delta, false, Some(&next_revs))
+                        };
+                        if let Ok(re_encoded) = re_encoded_res {
+                            encoded = re_encoded;
+                            new_hashes =
+                                encoded.put_blobs.iter().map(|(h, _)| h.clone()).collect();
+                            res = write_encoded_delta_to_idb(&db, &encoded).await;
+                        }
+                    }
+                }
+
                 let need_followup_reload = has_unseen_idb_changes(&known_revs, &idb_revs, &delta);
-                let mut echo = reconcile.echo_patch;
                 if !echo.is_empty() {
                     echo.revisions = next_revs.clone();
                 }
@@ -994,7 +1552,7 @@ impl WebStorageController {
                 let commit_ack = build_commit_ack_for_delta(
                     &delta,
                     &next_revs,
-                    Some(&reconcile.committed_notebooks),
+                    Some(&reconciled_committed),
                     echo_opt.as_ref(),
                 );
                 (
@@ -1020,7 +1578,7 @@ impl WebStorageController {
                 self.finish_idb_flush(
                     delta_fallback,
                     FlushFinishMeta::default(),
-                    Err(IdbOpError::plain("IndexedDB commit lock aborted")),
+                    Err(IdbOpError::transient("IndexedDB commit lock aborted")),
                 )
                 .await;
             }
@@ -1041,16 +1599,29 @@ impl WebStorageController {
             echo_patch,
             need_followup_reload,
         } = meta;
-        let (has_more_pending, should_refresh_estimate, should_try_persist, can_gc) = {
+        let (
+            has_more_pending,
+            should_refresh_estimate,
+            should_try_persist,
+            can_gc,
+            retry_delay_ms,
+            run_emergency_gc_before_more,
+        ) = {
             let mut st = self.inner.borrow_mut();
             st.in_flight = false;
             match res {
                 Ok(()) => {
                     let added_blobs = !new_hashes.is_empty();
                     st.known_blobs.extend(new_hashes);
-                    st.has_unsaved_error = false;
-                    st.quota_exceeded = false;
-                    st.last_error = None;
+                    let waiting_failed_retry = st.failed_delta.is_some();
+                    let was_quota = st.quota_exceeded;
+                    if !waiting_failed_retry {
+                        st.transient_retry_attempt = 0;
+                        st.retry_timer = None;
+                        st.has_unsaved_error = false;
+                        st.quota_exceeded = false;
+                        st.last_error = None;
+                    }
                     st.cross_tab_error = None;
                     update_known_trash_ids_from_delta(&mut st.known_trash_ids, &delta);
                     let revs_for_msg = committed_revs.unwrap_or_else(|| {
@@ -1085,22 +1656,51 @@ impl WebStorageController {
                     if try_persist {
                         st.tried_persist_after_write = true;
                     }
-                    let more = !st.urgent_queue.is_empty() || !st.pending_delta.is_empty();
-                    let can_gc = had_deletions && !more && st.peer_tabs.is_empty();
-                    (more, est_due, try_persist, can_gc)
+                    let more = waiting_failed_retry
+                        || !st.urgent_queue.is_empty()
+                        || !st.pending_delta.is_empty();
+                    let emergency_gc_needed = had_deletions
+                        && (waiting_failed_retry || was_quota)
+                        && !st.storage_locked
+                        && st.decode_error_count == 0;
+                    let can_gc = had_deletions
+                        && !more
+                        && !emergency_gc_needed
+                        && st.peer_tabs.is_empty()
+                        && !st.storage_locked
+                        && st.decode_error_count == 0;
+                    (more, est_due, try_persist, can_gc, None, emergency_gc_needed)
                 }
                 Err(err) => {
-                    requeue_failed_delta(&mut st, delta, err);
-                    (false, true, false, false)
+                    let should_auto_retry = err.transient
+                        && !err.quota_exceeded
+                        && !st.storage_locked
+                        && usize::from(st.transient_retry_attempt)
+                            < TRANSIENT_RETRY_DELAYS_MS.len();
+                    requeue_failed_delta(&mut st, delta, err, !should_auto_retry);
+                    let delay = if should_auto_retry {
+                        let idx = usize::from(st.transient_retry_attempt);
+                        st.transient_retry_attempt = st.transient_retry_attempt.saturating_add(1);
+                        Some(TRANSIENT_RETRY_DELAYS_MS[idx])
+                    } else {
+                        None
+                    };
+                    (false, true, false, false, delay, false)
                 }
             }
         };
 
+        if run_emergency_gc_before_more {
+            let _ = self.run_emergency_blob_gc_for_queued().await;
+        }
         if should_try_persist || should_refresh_estimate {
             self.refresh_storage_manager_state(should_try_persist).await;
         }
         self.inner.borrow_mut().emit_status();
 
+        if let Some(delay_ms) = retry_delay_ms {
+            self.schedule_transient_retry(delay_ms);
+        }
         if need_followup_reload {
             self.schedule_remote_reload();
         }
@@ -1111,11 +1711,61 @@ impl WebStorageController {
         }
     }
 
+    async fn run_emergency_blob_gc_for_queued(&self) -> usize {
+        {
+            let mut st = self.inner.borrow_mut();
+            if st.in_flight || st.storage_locked || st.decode_error_count > 0 {
+                return 0;
+            }
+            st.in_flight = true;
+        }
+        let ctrl = self.clone();
+        let outcome = web_locks::with_exclusive_lock(IDB_COMMIT_LOCK_NAME, move || async move {
+            let Ok(db) = ctrl.ensure_open_db().await else {
+                return None;
+            };
+            let protected = {
+                let mut st = ctrl.inner.borrow_mut();
+                if st.storage_locked || st.decode_error_count > 0 {
+                    return None;
+                }
+                st.collect_queued_blob_hashes(None)
+            };
+            execute_atomic_blob_gc(&db, &ctrl.inner, &protected, true)
+                .await
+                .ok()
+                .flatten()
+        })
+        .await
+        .flatten();
+
+        let mut st = self.inner.borrow_mut();
+        st.in_flight = false;
+        if let Some(gc) = outcome {
+            st.known_blobs = gc.surviving_blobs;
+            if let Some(revs) = gc.updated_revs {
+                st.known_blobs_gc_gen = st.known_blobs_gc_gen.max(revs.blobs_gc_gen);
+                st.known_revisions.merge_max(&revs);
+                if gc.deleted_count > 0 {
+                    let msg = TabSyncMessage {
+                        kind: "commit".to_string(),
+                        tab: st.tab_id.clone(),
+                        revisions: Some(revs),
+                        ts_ms: Date::now(),
+                        ..Default::default()
+                    };
+                    st.broadcast_msg(msg);
+                }
+            }
+            gc.deleted_count
+        } else {
+            0
+        }
+    }
+
     fn flush_fallback_now(&self) {
         let mut st = self.inner.borrow_mut();
-        if let Some(timer_id) = st.debounce_timer_id.take() {
-            clear_window_timeout(timer_id);
-        }
+        st.debounce_timer = None;
         let mut combined = WebStorageDelta::default();
         if let Some(failed) = st.failed_delta.take() {
             combined.merge(failed);
@@ -1167,50 +1817,76 @@ impl WebStorageController {
     }
 
     fn schedule_gc(&self, delay_ms: i32) {
-        let mut st = self.inner.borrow_mut();
-        if !st.can_run_gc() || st.gc_timer_id.is_some() {
-            return;
+        {
+            let mut st = self.inner.borrow_mut();
+            if !st.can_run_gc() || st.gc_timer.is_some() {
+                return;
+            }
         }
         let ctrl = self.clone();
-        let cb = Closure::once(move || {
-            ctrl.inner.borrow_mut().gc_timer_id = None;
-            let ctrl_async = ctrl.clone();
-            spawn_local(async move {
-                ctrl_async.run_safe_blob_gc().await;
-            });
-        });
-        if let Some(window) = web_sys::window()
-            && let Ok(id) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                cb.as_ref().unchecked_ref(),
-                delay_ms,
-            )
-        {
-            st.gc_timer_id = Some(id);
-            cb.forget();
-        }
+        schedule_managed_timeout(
+            delay_ms,
+            &self.inner,
+            |st, id| st.gc_timer.as_ref().is_some_and(|t| t.id == id),
+            |st| st.gc_timer.take(),
+            |st, timer| st.gc_timer = timer,
+            move || {
+                let ctrl_async = ctrl.clone();
+                spawn_local(async move {
+                    ctrl_async.run_safe_blob_gc().await;
+                });
+            },
+        );
     }
 
     async fn run_safe_blob_gc(&self) {
-        let db = {
+        {
             let mut st = self.inner.borrow_mut();
             if !st.can_run_gc() {
                 return;
             }
-            let Some(db) = st.db.clone() else {
-                return;
-            };
             st.in_flight = true;
-            db
-        };
+        }
 
-        let result = execute_atomic_blob_gc(&db, &self.inner).await;
+        let ctrl = self.clone();
+        let locked_result =
+            web_locks::with_exclusive_lock(IDB_COMMIT_LOCK_NAME, move || async move {
+                if !ctrl.inner.borrow_mut().can_run_gc_while_in_flight() {
+                    return Ok(None);
+                }
+                let db = ctrl.ensure_open_db().await?;
+                match execute_atomic_blob_gc(&db, &ctrl.inner, &HashSet::new(), false).await {
+                    Ok(out) => Ok(out),
+                    Err(err) if err.invalid_state => {
+                        let db2 = ctrl.reconnect_db().await?;
+                        execute_atomic_blob_gc(&db2, &ctrl.inner, &HashSet::new(), false).await
+                    }
+                    Err(err) => Err(err),
+                }
+            })
+            .await;
+
         let (deleted_count, has_more_pending) = {
             let mut st = self.inner.borrow_mut();
             st.in_flight = false;
-            let deleted = match result {
-                Ok(Some((live_hashes, count))) => {
-                    st.known_blobs = live_hashes;
-                    count
+            let deleted = match locked_result {
+                Some(Ok(Some(gc))) => {
+                    st.known_blobs = gc.surviving_blobs;
+                    if let Some(revs) = gc.updated_revs {
+                        st.known_blobs_gc_gen = st.known_blobs_gc_gen.max(revs.blobs_gc_gen);
+                        st.known_revisions.merge_max(&revs);
+                        if gc.deleted_count > 0 {
+                            let msg = TabSyncMessage {
+                                kind: "commit".to_string(),
+                                tab: st.tab_id.clone(),
+                                revisions: Some(revs),
+                                ts_ms: Date::now(),
+                                ..Default::default()
+                            };
+                            st.broadcast_msg(msg);
+                        }
+                    }
+                    gc.deleted_count
                 }
                 _ => 0,
             };
@@ -1278,7 +1954,7 @@ impl WebStorageController {
     fn schedule_remote_reload(&self) {
         let should_spawn = {
             let mut st = self.inner.borrow_mut();
-            if st.backend != WebStorageBackend::IndexedDb || st.db.is_none() {
+            if st.backend != WebStorageBackend::IndexedDb || st.storage_locked {
                 return;
             }
             if st.reload_in_flight {
@@ -1301,27 +1977,58 @@ impl WebStorageController {
 
     async fn execute_remote_reload_loop(&self) {
         loop {
-            let (db_opt, known_revs, known_trash, blob_cache_snapshot) = {
+            let Ok(db) = self.ensure_open_db().await else {
+                let mut st = self.inner.borrow_mut();
+                st.reload_in_flight = false;
+                st.reload_queued = false;
+                st.cross_tab_syncing = false;
+                st.emit_status();
+                break;
+            };
+            let (known_revs, known_trash, blob_cache_snapshot) = {
                 let mut st = self.inner.borrow_mut();
                 st.reload_queued = false;
                 (
-                    st.db.clone(),
                     st.known_revisions.clone(),
                     st.known_trash_ids.clone(),
                     st.blob_cache.clone(),
                 )
             };
-            let Some(db) = db_opt else {
-                break;
-            };
-            match read_selective_remote_patch(&db, &known_revs, &known_trash, blob_cache_snapshot)
-                .await
+            let reload_res = match read_selective_remote_patch(
+                &db,
+                &known_revs,
+                &known_trash,
+                blob_cache_snapshot.clone(),
+            )
+            .await
             {
+                Ok(res) => Ok(res),
+                Err(err) if err.invalid_state => match self.reconnect_db().await {
+                    Ok(db2) => {
+                        read_selective_remote_patch(
+                            &db2,
+                            &known_revs,
+                            &known_trash,
+                            blob_cache_snapshot,
+                        )
+                        .await
+                    }
+                    Err(err2) => Err(err2),
+                },
+                Err(err) => Err(err),
+            };
+            match reload_res {
                 Ok(Some(mut loaded_patch)) => {
                     let mut st = self.inner.borrow_mut();
                     for (hash, arc) in &loaded_patch.loaded_blobs {
                         st.known_blobs.insert(hash.clone());
                         st.remember_blob(hash.clone(), arc);
+                    }
+                    if loaded_patch.new_revisions.blobs_gc_gen > st.known_blobs_gc_gen {
+                        st.known_blobs.clear();
+                        st.known_blobs
+                            .extend(loaded_patch.loaded_blobs.keys().cloned());
+                        st.known_blobs_gc_gen = loaded_patch.new_revisions.blobs_gc_gen;
                     }
                     let committed_while_reading = st.known_revisions != known_revs;
                     filter_stale_patch_entries(
@@ -1416,6 +2123,7 @@ impl WebStorageController {
             let mut reply_here = false;
             let mut should_reload = false;
             let mut trigger_reason = None;
+            let mut suppress_status_emit = false;
             match msg.kind.as_str() {
                 "hello" => {
                     st.peer_tabs.insert(msg.tab, now);
@@ -1423,6 +2131,11 @@ impl WebStorageController {
                 }
                 "here" => {
                     st.peer_tabs.insert(msg.tab, now);
+                }
+                "heartbeat" => {
+                    let was_present = st.peer_tabs.contains_key(&msg.tab);
+                    st.peer_tabs.insert(msg.tab, now);
+                    suppress_status_emit = was_present;
                 }
                 "commit" | "write" => {
                     st.peer_tabs.insert(msg.tab, now);
@@ -1450,7 +2163,9 @@ impl WebStorageController {
             if reply_here {
                 st.broadcast("here");
             }
-            st.emit_status();
+            if !suppress_status_emit {
+                st.emit_status();
+            }
             (should_reload, trigger_reason)
         };
         if let Some(reason) = trigger_reason {
@@ -1490,6 +2205,23 @@ impl WebStorageController {
             let mut st = self.inner.borrow_mut();
             st.channel = Some(ch);
             st.broadcast("hello");
+        }
+        self.install_heartbeat_interval();
+    }
+
+    fn install_heartbeat_interval(&self) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let ctrl = self.clone();
+        let cb = Closure::<dyn FnMut()>::new(move || {
+            ctrl.inner.borrow().broadcast("heartbeat");
+        });
+        if let Ok(id) = window.set_interval_with_callback_and_timeout_and_arguments_0(
+            cb.as_ref().unchecked_ref(),
+            HEARTBEAT_INTERVAL_MS,
+        ) {
+            self.inner.borrow_mut().heartbeat_interval = Some(ManagedInterval { id, _closure: cb });
         }
     }
 
@@ -1593,8 +2325,29 @@ impl WebStorageController {
 
         let ctrl_pagehide = self.clone();
         let on_pagehide = Closure::<dyn FnMut(web_sys::PageTransitionEvent)>::new(move |_| {
+            let drained = ctrl_pagehide.drain_session_for_unload();
+            let (has_peers, storage_locked) = {
+                let mut st = ctrl_pagehide.inner.borrow_mut();
+                st.prune_stale_peers();
+                st.heartbeat_interval = None;
+                let locked = st.storage_locked;
+                if !locked
+                    && let Some(delta) = drained
+                    && !delta.is_empty()
+                {
+                    st.enqueue_unload_delta(delta);
+                }
+                (!st.peer_tabs.is_empty(), locked)
+            };
             ctrl_pagehide.inner.borrow().broadcast("bye");
-            ctrl_pagehide.flush_sync_on_unload();
+            if storage_locked {
+                return;
+            }
+            if has_peers {
+                ctrl_pagehide.start_async_idb_flush();
+            } else {
+                ctrl_pagehide.flush_sync_on_unload();
+            }
         });
         let _ = win_target
             .add_event_listener_with_callback("pagehide", on_pagehide.as_ref().unchecked_ref());
@@ -1603,7 +2356,9 @@ impl WebStorageController {
         let ctrl_beforeunload = self.clone();
         let on_beforeunload = Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(
             move |event: web_sys::BeforeUnloadEvent| {
-                if ctrl_beforeunload.inner.borrow().has_unflushed_work() {
+                if ctrl_beforeunload.probe_session_dirty()
+                    || ctrl_beforeunload.inner.borrow().has_unflushed_work()
+                {
                     event.prevent_default();
                     event.set_return_value("");
                 }
@@ -1617,8 +2372,15 @@ impl WebStorageController {
     }
 }
 
-fn requeue_failed_delta(st: &mut WebStorageInner, delta: WebStorageDelta, err: IdbOpError) {
-    st.has_unsaved_error = true;
+fn requeue_failed_delta(
+    st: &mut WebStorageInner,
+    delta: WebStorageDelta,
+    err: IdbOpError,
+    mark_unsaved_error: bool,
+) {
+    if mark_unsaved_error {
+        st.has_unsaved_error = true;
+    }
     st.quota_exceeded = err.quota_exceeded;
     st.last_error = Some(err.message);
     let mut combined = delta;
@@ -1634,6 +2396,178 @@ fn clear_window_timeout(timer_id: i32) {
     if let Some(window) = web_sys::window() {
         window.clear_timeout_with_handle(timer_id);
     }
+}
+
+fn clear_window_interval(timer_id: i32) {
+    if let Some(window) = web_sys::window() {
+        window.clear_interval_with_handle(timer_id);
+    }
+}
+
+fn detach_db_connection(st: &mut WebStorageInner, defer_closure_drop: bool) {
+    if let Some(ref db) = st.db {
+        db.set_onversionchange(None);
+        db.set_onclose(None);
+    }
+    st.db = None;
+    let old_vc = st.db_onversionchange.take();
+    let old_close = st.db_onclose.take();
+    if defer_closure_drop {
+        spawn_local(async move {
+            drop((old_vc, old_close));
+        });
+    }
+}
+
+fn schedule_managed_timeout<F>(
+    delay_ms: i32,
+    inner: &Rc<RefCell<WebStorageInner>>,
+    matches_slot: fn(&WebStorageInner, i32) -> bool,
+    take_slot: fn(&mut WebStorageInner) -> Option<ManagedTimeout>,
+    set_slot: fn(&mut WebStorageInner, Option<ManagedTimeout>),
+    on_fire: F,
+) where
+    F: FnOnce() + 'static,
+{
+    let fired = Rc::new(Cell::new(false));
+    let fired_cb = Rc::clone(&fired);
+    let id_cell = Rc::new(Cell::new(0i32));
+    let id_cb = Rc::clone(&id_cell);
+    let inner_cb = Rc::clone(inner);
+    let cb = Closure::once(move || {
+        fired_cb.set(true);
+        let expected_id = id_cb.get();
+        let taken = {
+            let mut st = inner_cb.borrow_mut();
+            if matches_slot(&st, expected_id) {
+                take_slot(&mut st)
+            } else {
+                None
+            }
+        };
+        if let Some(timer) = taken {
+            spawn_local(async move {
+                drop(timer);
+            });
+        }
+        on_fire();
+    });
+    if let Some(window) = web_sys::window()
+        && let Ok(id) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            cb.as_ref().unchecked_ref(),
+            delay_ms,
+        )
+    {
+        id_cell.set(id);
+        let mut st = inner.borrow_mut();
+        set_slot(
+            &mut st,
+            Some(ManagedTimeout {
+                id,
+                fired,
+                _closure: cb,
+            }),
+        );
+    }
+}
+
+async fn sleep_ms(delay_ms: i32) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let mut cb_opt: Option<Closure<dyn FnMut()>> = None;
+    let promise = Promise::new(&mut |resolve, _reject| {
+        let resolve_cb = resolve.clone();
+        let cb = Closure::once(move || {
+            let _ = resolve_cb.call0(&JsValue::UNDEFINED);
+        });
+        if window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                delay_ms,
+            )
+            .is_ok()
+        {
+            cb_opt = Some(cb);
+        } else {
+            let _ = resolve.call0(&JsValue::UNDEFINED);
+        }
+    });
+    let _ = JsFuture::from(promise).await;
+    drop(cb_opt);
+}
+
+fn collect_delta_blob_hashes(
+    delta: &WebStorageDelta,
+    hash_cache: &mut BlobHashCache,
+    out: &mut HashSet<String>,
+) {
+    for meta in delta.put_workspaces.values() {
+        for tpl in &meta.prefs.custom_templates {
+            if !tpl.bytes.is_empty() {
+                out.insert(hash_cache.hash_arc(&tpl.bytes));
+            }
+        }
+        for el in &meta.prefs.saved_elements {
+            for im in &el.images {
+                if !im.png_bytes.is_empty() {
+                    out.insert(hash_cache.hash_arc(&im.png_bytes));
+                }
+                if !im.svg_bytes.is_empty() {
+                    out.insert(hash_cache.hash_arc(&im.svg_bytes));
+                }
+            }
+        }
+    }
+    for doc in delta
+        .put_notebooks
+        .values()
+        .chain(delta.put_trash.values().map(|(_, d)| d))
+    {
+        for pdf in &doc.pdf_documents {
+            if !pdf.bytes.is_empty() {
+                out.insert(hash_cache.hash_arc(&pdf.bytes));
+            }
+        }
+        for tpl in &doc.image_templates {
+            if !tpl.png_bytes.is_empty() {
+                out.insert(hash_cache.hash_arc(&tpl.png_bytes));
+            }
+        }
+        for page in &doc.pages {
+            for im in &page.images {
+                if !im.png_bytes.is_empty() {
+                    out.insert(hash_cache.hash_arc(&im.png_bytes));
+                }
+                if !im.svg_bytes.is_empty() {
+                    out.insert(hash_cache.hash_arc(&im.svg_bytes));
+                }
+            }
+        }
+        for im in &doc.images {
+            if !im.png_bytes.is_empty() {
+                out.insert(hash_cache.hash_arc(&im.png_bytes));
+            }
+            if !im.svg_bytes.is_empty() {
+                out.insert(hash_cache.hash_arc(&im.svg_bytes));
+            }
+        }
+    }
+}
+
+fn format_decode_error_summary(errors: &[String]) -> Option<String> {
+    if errors.is_empty() {
+        return None;
+    }
+    if errors.len() <= 2 {
+        return Some(errors.join("; "));
+    }
+    Some(format!(
+        "{}; {}; (+{} more)",
+        errors[0],
+        errors[1],
+        errors.len() - 2
+    ))
 }
 
 fn set_splash_status(label: &str) {
@@ -1825,10 +2759,30 @@ async fn read_idb_revisions(
         .map_err(|err| IdbOpError::from_js("failed reading revisions marker", &err))?;
     let val =
         resolve_idb_promise(idb_request_promise(&req), "failed reading revisions marker").await?;
-    Ok(val
-        .as_string()
+    if val.is_undefined() || val.is_null() {
+        return Ok(StorageRevisionRegistry::default());
+    }
+    val.as_string()
         .and_then(|s| serde_json::from_str::<StorageRevisionRegistry>(&s).ok())
-        .unwrap_or_default())
+        .ok_or_else(|| IdbOpError::plain("IndexedDB revisions marker is corrupt"))
+}
+
+async fn read_all_blob_keys(db: &web_sys::IdbDatabase) -> Result<HashSet<String>, IdbOpError> {
+    let tx = open_tx(db, &[STORE_BLOBS], web_sys::IdbTransactionMode::Readonly)?;
+    let store = store_from_tx(&tx, STORE_BLOBS)?;
+    let req = store
+        .get_all_keys()
+        .map_err(|err| IdbOpError::from_js("failed reading blob keys", &err))?;
+    let keys_val =
+        resolve_idb_promise(idb_request_promise(&req), "failed reading blob keys").await?;
+    let arr = Array::from(&keys_val);
+    let mut keys = HashSet::with_capacity(arr.length() as usize);
+    for idx in 0..arr.length() {
+        if let Some(key) = arr.get(idx).as_string() {
+            keys.insert(key);
+        }
+    }
+    Ok(keys)
 }
 
 async fn read_global_state_from_idb(
@@ -2506,7 +3460,39 @@ async fn load_added_trash_entries(
     Ok(())
 }
 
-async fn open_idb_database() -> Result<web_sys::IdbDatabase, IdbOpError> {
+async fn open_idb_database_with_retries(
+    ctrl: Option<&WebStorageController>,
+) -> Result<web_sys::IdbDatabase, IdbOpError> {
+    let mut attempt = 0u8;
+    loop {
+        let ctrl_blocked = ctrl.cloned();
+        let res = open_idb_database(move || {
+            set_splash_status("Waiting for another PaperCraft tab to finish updating storage...");
+            if let Some(ref c) = ctrl_blocked {
+                let mut st = c.inner.borrow_mut();
+                st.last_error = Some(
+                    "Waiting for another PaperCraft tab to finish updating browser storage..."
+                        .to_string(),
+                );
+                st.emit_status();
+            }
+        })
+        .await;
+        match res {
+            Ok(db) => return Ok(db),
+            Err(err) if err.blocked && attempt < OPEN_BLOCKED_MAX_RETRIES => {
+                attempt = attempt.saturating_add(1);
+                sleep_ms(OPEN_BLOCKED_RETRY_DELAY_MS).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+async fn open_idb_database<F>(on_blocked_notify: F) -> Result<web_sys::IdbDatabase, IdbOpError>
+where
+    F: Fn() + 'static,
+{
     let window =
         web_sys::window().ok_or_else(|| IdbOpError::plain("browser window unavailable"))?;
     let factory = window
@@ -2541,32 +3527,54 @@ async fn open_idb_database() -> Result<web_sys::IdbDatabase, IdbOpError> {
     );
     open_req.set_onupgradeneeded(Some(on_upgrade.as_ref().unchecked_ref()));
 
-    let open_promise = idb_open_promise(&open_req);
+    let blocked_timed_out = Rc::new(Cell::new(false));
+    let open_promise = idb_open_promise(&open_req, Rc::clone(&blocked_timed_out), on_blocked_notify);
     let result_val = resolve_idb_promise(open_promise, "IndexedDB open failed").await;
     open_req.set_onupgradeneeded(None);
     drop(on_upgrade);
 
-    let val = result_val?;
+    let val = match result_val {
+        Ok(val) => val,
+        Err(err) => {
+            if blocked_timed_out.get() {
+                return Err(IdbOpError::blocked(
+                    "IndexedDB open blocked by another PaperCraft tab. Close extra tabs or reload to continue.",
+                ));
+            }
+            return Err(err);
+        }
+    };
     val.dyn_into::<web_sys::IdbDatabase>()
         .map_err(|_| IdbOpError::plain("IndexedDB open did not return an IDBDatabase"))
 }
 
-fn idb_open_promise(req: &web_sys::IdbOpenDbRequest) -> Promise {
+fn idb_open_promise<F>(
+    req: &web_sys::IdbOpenDbRequest,
+    blocked_timed_out: Rc<Cell<bool>>,
+    on_blocked_notify: F,
+) -> Promise
+where
+    F: Fn() + 'static,
+{
     let req_clone = req.clone();
     let success_slot: EventClosureSlot = Rc::new(RefCell::new(None));
     let error_slot: EventClosureSlot = Rc::new(RefCell::new(None));
     let blocked_slot: EventClosureSlot = Rc::new(RefCell::new(None));
+    let blocked_timer: Rc<RefCell<Option<ManagedTimeout>>> = Rc::new(RefCell::new(None));
 
     let s_clear = Rc::clone(&success_slot);
     let e_clear = Rc::clone(&error_slot);
     let b_clear = Rc::clone(&blocked_slot);
+    let t_clear = Rc::clone(&blocked_timer);
 
+    let blocked_notify = Rc::new(on_blocked_notify);
     Promise::new(&mut |resolve, reject| {
         let clear_handlers = {
             let r = req_clone.clone();
             let sc = Rc::clone(&s_clear);
             let ec = Rc::clone(&e_clear);
             let bc = Rc::clone(&b_clear);
+            let tc = Rc::clone(&t_clear);
             move || {
                 r.set_onsuccess(None);
                 r.set_onerror(None);
@@ -2574,6 +3582,7 @@ fn idb_open_promise(req: &web_sys::IdbOpenDbRequest) -> Promise {
                 *sc.borrow_mut() = None;
                 *ec.borrow_mut() = None;
                 *bc.borrow_mut() = None;
+                *tc.borrow_mut() = None;
             }
         };
 
@@ -2605,12 +3614,55 @@ fn idb_open_promise(req: &web_sys::IdbOpenDbRequest) -> Promise {
         });
 
         let clear_blk = clear_handlers;
+        let timer_blk = Rc::clone(&blocked_timer);
+        let timed_out_blk = Rc::clone(&blocked_timed_out);
+        let notify_blk = Rc::clone(&blocked_notify);
+        let rej_blk = reject;
         let on_blocked = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            clear_blk();
-            let _ = reject.call1(
-                &JsValue::UNDEFINED,
-                &JsValue::from_str("IndexedDB upgrade blocked by another tab"),
-            );
+            notify_blk();
+            if timer_blk.borrow().is_some() {
+                return;
+            }
+            let fired = Rc::new(Cell::new(false));
+            let fired_cb = Rc::clone(&fired);
+            let timer_cb = Rc::clone(&timer_blk);
+            let clear_to = clear_blk.clone();
+            let timed_out_to = Rc::clone(&timed_out_blk);
+            let rej_to = rej_blk.clone();
+            let timeout_cb = Closure::once(move || {
+                fired_cb.set(true);
+                let taken = timer_cb.borrow_mut().take();
+                if let Some(timer) = taken {
+                    spawn_local(async move {
+                        drop(timer);
+                    });
+                }
+                clear_to();
+                timed_out_to.set(true);
+                let _ = rej_to.call1(
+                    &JsValue::UNDEFINED,
+                    &JsValue::from_str("IndexedDB upgrade blocked by another tab"),
+                );
+            });
+            if let Some(window) = web_sys::window()
+                && let Ok(id) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                    timeout_cb.as_ref().unchecked_ref(),
+                    OPEN_BLOCKED_WAIT_MS,
+                )
+            {
+                *timer_blk.borrow_mut() = Some(ManagedTimeout {
+                    id,
+                    fired,
+                    _closure: timeout_cb,
+                });
+            } else {
+                clear_blk();
+                timed_out_blk.set(true);
+                let _ = rej_blk.call1(
+                    &JsValue::UNDEFINED,
+                    &JsValue::from_str("IndexedDB upgrade blocked by another tab"),
+                );
+            }
         });
 
         req_clone.set_onsuccess(Some(on_success.as_ref().unchecked_ref()));
@@ -2882,7 +3934,13 @@ async fn write_encoded_delta_to_idb(
         .map(|_| ())
 }
 
-async fn read_schema_marker(db: &web_sys::IdbDatabase) -> Result<Option<SchemaMarker>, IdbOpError> {
+enum SchemaMarkerRead {
+    Missing,
+    Present(SchemaMarker),
+    Corrupt(String),
+}
+
+async fn read_schema_marker(db: &web_sys::IdbDatabase) -> Result<SchemaMarkerRead, IdbOpError> {
     let tx = open_tx(db, &[STORE_META], web_sys::IdbTransactionMode::Readonly)?;
     let meta = store_from_tx(&tx, STORE_META)?;
     let req = meta
@@ -2890,9 +3948,20 @@ async fn read_schema_marker(db: &web_sys::IdbDatabase) -> Result<Option<SchemaMa
         .map_err(|err| IdbOpError::from_js("failed reading schema marker", &err))?;
     let promise = idb_request_promise(&req);
     let val = resolve_idb_promise(promise, "failed reading schema marker").await?;
-    Ok(val
-        .as_string()
-        .and_then(|s| serde_json::from_str::<SchemaMarker>(&s).ok()))
+    if val.is_undefined() || val.is_null() {
+        return Ok(SchemaMarkerRead::Missing);
+    }
+    let Some(raw) = val.as_string() else {
+        return Ok(SchemaMarkerRead::Corrupt(
+            "Stored schema marker has an unexpected type.".to_string(),
+        ));
+    };
+    match serde_json::from_str::<SchemaMarker>(&raw) {
+        Ok(marker) => Ok(SchemaMarkerRead::Present(marker)),
+        Err(err) => Ok(SchemaMarkerRead::Corrupt(format!(
+            "Stored schema marker could not be parsed ({err})."
+        ))),
+    }
 }
 
 async fn write_schema_marker(db: &web_sys::IdbDatabase) -> Result<(), IdbOpError> {
@@ -2962,14 +4031,18 @@ fn collect_store_str_entries(keys_val: &JsValue, vals_val: &JsValue) -> Vec<(Str
     out
 }
 
-type FullIdbReadResult = (
-    Option<WebStorageLoadedState>,
-    HashSet<String>,
-    HashMap<String, Arc<Vec<u8>>>,
-    StorageRevisionRegistry,
-);
+struct FullIdbReadOutcome {
+    loaded: Option<WebStorageLoadedState>,
+    known_blobs: HashSet<String>,
+    blob_map: HashMap<String, Arc<Vec<u8>>>,
+    revisions: StorageRevisionRegistry,
+    corrupt_global: Option<String>,
+    decode_errors: Vec<String>,
+}
 
-async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadResult, IdbOpError> {
+async fn read_full_idb_state(
+    db: &web_sys::IdbDatabase,
+) -> Result<FullIdbReadOutcome, IdbOpError> {
     let tx = open_tx(db, &ALL_STORES, web_sys::IdbTransactionMode::Readonly)?;
     let meta = store_from_tx(&tx, STORE_META)?;
     let workspaces = store_from_tx(&tx, STORE_WORKSPACES)?;
@@ -3011,16 +4084,20 @@ async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadRes
     let bl_keys = resolve_idb_promise(bl_k_p, "failed reading blob keys").await?;
     let bl_vals = resolve_idb_promise(bl_v_p, "failed reading blob payloads").await?;
 
-    let revisions = rev_val
-        .as_string()
-        .and_then(|s| serde_json::from_str::<StorageRevisionRegistry>(&s).ok())
-        .unwrap_or_default();
-
-    let Some(global_json) = global_val.as_string() else {
-        return Ok((None, HashSet::new(), HashMap::new(), revisions));
-    };
-    let Ok(global) = serde_json::from_str::<GlobalSyncState>(&global_json) else {
-        return Ok((None, HashSet::new(), HashMap::new(), revisions));
+    let mut decode_errors = Vec::new();
+    let revisions = if rev_val.is_undefined() || rev_val.is_null() {
+        StorageRevisionRegistry::default()
+    } else if let Some(s) = rev_val.as_string() {
+        match serde_json::from_str::<StorageRevisionRegistry>(&s) {
+            Ok(revs) => revs,
+            Err(err) => {
+                decode_errors.push(format!("revisions marker: {err}"));
+                StorageRevisionRegistry::default()
+            }
+        }
+    } else {
+        decode_errors.push("revisions marker: unexpected non-string payload".to_string());
+        StorageRevisionRegistry::default()
     };
 
     let mut blob_map: HashMap<String, Arc<Vec<u8>>> = HashMap::new();
@@ -3030,42 +4107,117 @@ async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadRes
         blob_map.insert(hash, Arc::new(bytes));
     }
 
+    let ws_entries = collect_store_str_entries(&ws_keys, &ws_vals);
+    let nb_entries = collect_store_byte_entries(&nb_keys, &nb_vals);
+    let tr_entries = collect_store_byte_entries(&tr_keys, &tr_vals);
+
+    let global_missing = global_val.is_undefined() || global_val.is_null();
+    let has_orphaned_records =
+        !ws_entries.is_empty() || !nb_entries.is_empty() || !tr_entries.is_empty();
+    let global = if global_missing {
+        if has_orphaned_records {
+            return Ok(FullIdbReadOutcome {
+                loaded: None,
+                known_blobs,
+                blob_map: HashMap::new(),
+                revisions,
+                corrupt_global: Some(
+                    "Stored global state is missing while workspace records exist in IndexedDB."
+                        .to_string(),
+                ),
+                decode_errors,
+            });
+        }
+        return Ok(FullIdbReadOutcome {
+            loaded: None,
+            known_blobs,
+            blob_map,
+            revisions,
+            corrupt_global: None,
+            decode_errors,
+        });
+    } else if let Some(global_json) = global_val.as_string() {
+        match serde_json::from_str::<GlobalSyncState>(&global_json) {
+            Ok(g) => g,
+            Err(err) => {
+                return Ok(FullIdbReadOutcome {
+                    loaded: None,
+                    known_blobs,
+                    blob_map: HashMap::new(),
+                    revisions,
+                    corrupt_global: Some(format!(
+                        "Stored global state could not be parsed ({err})."
+                    )),
+                    decode_errors,
+                });
+            }
+        }
+    } else {
+        return Ok(FullIdbReadOutcome {
+            loaded: None,
+            known_blobs,
+            blob_map: HashMap::new(),
+            revisions,
+            corrupt_global: Some(
+                "Stored global state has an unrecognized format in IndexedDB.".to_string(),
+            ),
+            decode_errors,
+        });
+    };
+
     let mut notebooks_by_ws: HashMap<String, HashMap<String, Document>> = HashMap::new();
-    for (scoped, bytes) in collect_store_byte_entries(&nb_keys, &nb_vals) {
-        let Some((ws_key, nb_id)) = scoped.split_once("::") else {
+    for (scoped, bytes) in nb_entries {
+        let Some((ws_key, nb_id)) = split_scoped_item_key(&scoped) else {
+            decode_errors.push(format!("invalid notebook key `{scoped}`"));
             continue;
         };
-        if let Ok(doc) = decode_detached_notebook(&bytes, &blob_map) {
-            notebooks_by_ws
-                .entry(ws_key.to_string())
-                .or_default()
-                .insert(nb_id.to_string(), doc);
+        match decode_detached_notebook(&bytes, &blob_map) {
+            Ok(doc) => {
+                notebooks_by_ws
+                    .entry(ws_key.to_string())
+                    .or_default()
+                    .insert(nb_id.to_string(), doc);
+            }
+            Err(err) => {
+                decode_errors.push(format!("notebook `{scoped}`: {err}"));
+            }
         }
     }
 
     let mut trash_by_ws: HashMap<String, HashMap<String, (i64, Document)>> = HashMap::new();
-    for (scoped, bytes) in collect_store_byte_entries(&tr_keys, &tr_vals) {
-        let Some((ws_key, tid)) = scoped.split_once("::") else {
+    for (scoped, bytes) in tr_entries {
+        let Some((ws_key, tid)) = split_scoped_item_key(&scoped) else {
+            decode_errors.push(format!("invalid trash key `{scoped}`"));
             continue;
         };
         if bytes.len() < 8 {
+            decode_errors.push(format!("truncated trash entry `{scoped}`"));
             continue;
         }
         let mut ts_buf = [0u8; 8];
         ts_buf.copy_from_slice(&bytes[0..8]);
         let deleted_at_ms = i64::from_le_bytes(ts_buf);
-        if let Ok(doc) = decode_detached_notebook(&bytes[8..], &blob_map) {
-            trash_by_ws
-                .entry(ws_key.to_string())
-                .or_default()
-                .insert(tid.to_string(), (deleted_at_ms, doc));
+        match decode_detached_notebook(&bytes[8..], &blob_map) {
+            Ok(doc) => {
+                trash_by_ws
+                    .entry(ws_key.to_string())
+                    .or_default()
+                    .insert(tid.to_string(), (deleted_at_ms, doc));
+            }
+            Err(err) => {
+                decode_errors.push(format!("trash `{scoped}`: {err}"));
+            }
         }
     }
 
     let mut loaded_workspaces = Vec::new();
-    for (ws_key, ws_json) in collect_store_str_entries(&ws_keys, &ws_vals) {
-        let Ok(meta) = decode_detached_workspace(&ws_json, &blob_map) else {
-            continue;
+    for (ws_key, ws_json) in ws_entries {
+        let meta = match decode_detached_workspace(&ws_json, &blob_map) {
+            Ok(meta) => meta,
+            Err(err) => {
+                decode_errors.push(format!("workspace `{ws_key}`: {err}"));
+                continue;
+            }
         };
         loaded_workspaces.push(WebStorageLoadedWorkspace {
             notebooks: notebooks_by_ws.remove(&ws_key).unwrap_or_default(),
@@ -3075,8 +4227,8 @@ async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadRes
         });
     }
 
-    Ok((
-        Some(WebStorageLoadedState {
+    Ok(FullIdbReadOutcome {
+        loaded: Some(WebStorageLoadedState {
             global,
             workspaces: loaded_workspaces,
             revisions: revisions.clone(),
@@ -3084,7 +4236,9 @@ async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadRes
         known_blobs,
         blob_map,
         revisions,
-    ))
+        corrupt_global: None,
+        decode_errors,
+    })
 }
 
 #[derive(Default)]
@@ -3093,10 +4247,18 @@ struct GcBarrierState {
     nb_vals: Option<JsValue>,
     tr_vals: Option<JsValue>,
     bl_keys: Option<JsValue>,
+    rev_val: Option<JsValue>,
     completed_reads: u8,
-    live_hashes: Option<HashSet<String>>,
+    surviving_blobs: Option<HashSet<String>>,
     deleted_count: usize,
+    updated_revs: Option<StorageRevisionRegistry>,
     closures: Vec<Closure<dyn FnMut(web_sys::Event)>>,
+}
+
+struct GcOutcome {
+    surviving_blobs: HashSet<String>,
+    deleted_count: usize,
+    updated_revs: Option<StorageRevisionRegistry>,
 }
 
 fn collect_live_blob_hashes(
@@ -3131,42 +4293,76 @@ fn collect_live_blob_hashes(
     live_hashes
 }
 
-fn finalize_gc_deletes_in_active_tx(
-    barrier: &mut GcBarrierState,
-    blobs_store: &web_sys::IdbObjectStore,
-    inner: &Rc<RefCell<WebStorageInner>>,
-) {
-    let (Some(ws_vals), Some(nb_vals), Some(tr_vals), Some(bl_keys)) = (
+#[derive(Clone)]
+struct GcTxContext {
+    meta_store: web_sys::IdbObjectStore,
+    blobs_store: web_sys::IdbObjectStore,
+    inner: Rc<RefCell<WebStorageInner>>,
+    protected_hashes: Arc<HashSet<String>>,
+    emergency: bool,
+}
+
+fn finalize_gc_deletes_in_active_tx(barrier: &mut GcBarrierState, ctx: &GcTxContext) {
+    let (Some(ws_vals), Some(nb_vals), Some(tr_vals), Some(bl_keys), Some(rev_val)) = (
         barrier.ws_vals.as_ref(),
         barrier.nb_vals.as_ref(),
         barrier.tr_vals.as_ref(),
         barrier.bl_keys.as_ref(),
+        barrier.rev_val.as_ref(),
     ) else {
         return;
     };
     {
-        let mut st = inner.borrow_mut();
+        let mut st = ctx.inner.borrow_mut();
         st.prune_stale_peers();
-        if !st.peer_tabs.is_empty()
-            || !st.urgent_queue.is_empty()
-            || !st.pending_delta.is_empty()
-            || st.failed_delta.is_some()
+        if st.storage_locked || st.decode_error_count > 0 {
+            return;
+        }
+        if !ctx.emergency
+            && (!st.peer_tabs.is_empty()
+                || !st.urgent_queue.is_empty()
+                || !st.pending_delta.is_empty()
+                || st.failed_delta.is_some())
         {
             return;
         }
     }
-    let live_hashes = collect_live_blob_hashes(ws_vals, nb_vals, tr_vals);
+    let parsed_revs = if rev_val.is_undefined() || rev_val.is_null() {
+        Some(StorageRevisionRegistry::default())
+    } else {
+        rev_val
+            .as_string()
+            .and_then(|s| serde_json::from_str::<StorageRevisionRegistry>(&s).ok())
+    };
+    let Some(mut revs) = parsed_revs else {
+        return;
+    };
+
+    let mut live_hashes = collect_live_blob_hashes(ws_vals, nb_vals, tr_vals);
+    live_hashes.extend(ctx.protected_hashes.iter().cloned());
     let key_arr = Array::from(bl_keys);
+    let mut surviving_blobs = HashSet::with_capacity(key_arr.length() as usize);
     let mut deleted = 0usize;
     for idx in 0..key_arr.length() {
-        if let Some(hash) = key_arr.get(idx).as_string()
-            && !live_hashes.contains(&hash)
-            && delete_key(blobs_store, &hash).is_ok()
-        {
-            deleted += 1;
+        if let Some(hash) = key_arr.get(idx).as_string() {
+            if live_hashes.contains(&hash) {
+                surviving_blobs.insert(hash);
+            } else if delete_key(&ctx.blobs_store, &hash).is_ok() {
+                deleted += 1;
+            } else {
+                surviving_blobs.insert(hash);
+            }
         }
     }
-    barrier.live_hashes = Some(live_hashes);
+    if deleted > 0 {
+        revs.blobs_gc_gen = revs.blobs_gc_gen.saturating_add(1).max(1);
+        if let Ok(rev_json) = serde_json::to_string(&revs)
+            && put_str_with_key(&ctx.meta_store, META_KEY_REVISIONS, &rev_json).is_ok()
+        {
+            barrier.updated_revs = Some(revs);
+        }
+    }
+    barrier.surviving_blobs = Some(surviving_blobs);
     barrier.deleted_count = deleted;
 }
 
@@ -3174,13 +4370,11 @@ fn attach_gc_read_handler(
     req: &web_sys::IdbRequest,
     slot_idx: u8,
     barrier_rc: &Rc<RefCell<GcBarrierState>>,
-    blobs_store: &web_sys::IdbObjectStore,
-    inner: &Rc<RefCell<WebStorageInner>>,
+    ctx: &GcTxContext,
 ) {
     let req_clone = req.clone();
     let barrier = Rc::clone(barrier_rc);
-    let blobs = blobs_store.clone();
-    let inner_ref = Rc::clone(inner);
+    let tx_ctx = ctx.clone();
     let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
         req_clone.set_onsuccess(None);
         if let Ok(val) = req_clone.result() {
@@ -3190,11 +4384,12 @@ fn attach_gc_read_handler(
                 1 => guard.nb_vals = Some(val),
                 2 => guard.tr_vals = Some(val),
                 3 => guard.bl_keys = Some(val),
+                4 => guard.rev_val = Some(val),
                 _ => {}
             }
             guard.completed_reads = guard.completed_reads.saturating_add(1);
-            if guard.completed_reads == 4 {
-                finalize_gc_deletes_in_active_tx(&mut guard, &blobs, &inner_ref);
+            if guard.completed_reads == 5 {
+                finalize_gc_deletes_in_active_tx(&mut guard, &tx_ctx);
             }
         }
     });
@@ -3205,9 +4400,12 @@ fn attach_gc_read_handler(
 async fn execute_atomic_blob_gc(
     db: &web_sys::IdbDatabase,
     inner: &Rc<RefCell<WebStorageInner>>,
-) -> Result<Option<(HashSet<String>, usize)>, IdbOpError> {
-    let tx = open_tx(db, &GC_STORES, web_sys::IdbTransactionMode::Readwrite)?;
+    protected_hashes: &HashSet<String>,
+    emergency: bool,
+) -> Result<Option<GcOutcome>, IdbOpError> {
+    let tx = open_tx(db, &ALL_STORES, web_sys::IdbTransactionMode::Readwrite)?;
     let tx_promise = idb_transaction_promise(&tx);
+    let meta = store_from_tx(&tx, STORE_META)?;
     let workspaces = store_from_tx(&tx, STORE_WORKSPACES)?;
     let notebooks = store_from_tx(&tx, STORE_NOTEBOOKS)?;
     let trash = store_from_tx(&tx, STORE_TRASH)?;
@@ -3225,26 +4423,43 @@ async fn execute_atomic_blob_gc(
     let bl_keys_req = blobs
         .get_all_keys()
         .map_err(|err| IdbOpError::from_js("GC blobs.getAllKeys failed", &err))?;
+    let rev_req = meta
+        .get(&JsValue::from_str(META_KEY_REVISIONS))
+        .map_err(|err| IdbOpError::from_js("GC meta.get(revisions) failed", &err))?;
 
+    let ctx = GcTxContext {
+        meta_store: meta,
+        blobs_store: blobs,
+        inner: Rc::clone(inner),
+        protected_hashes: Arc::new(protected_hashes.clone()),
+        emergency,
+    };
     let barrier = Rc::new(RefCell::new(GcBarrierState::default()));
-    attach_gc_read_handler(&ws_req, 0, &barrier, &blobs, inner);
-    attach_gc_read_handler(&nb_req, 1, &barrier, &blobs, inner);
-    attach_gc_read_handler(&tr_req, 2, &barrier, &blobs, inner);
-    attach_gc_read_handler(&bl_keys_req, 3, &barrier, &blobs, inner);
+    for (slot_idx, req) in [
+        (0u8, &ws_req),
+        (1, &nb_req),
+        (2, &tr_req),
+        (3, &bl_keys_req),
+        (4, &rev_req),
+    ] {
+        attach_gc_read_handler(req, slot_idx, &barrier, &ctx);
+    }
 
     let tx_res = resolve_idb_promise(tx_promise, "GC transaction failed").await;
     ws_req.set_onsuccess(None);
     nb_req.set_onsuccess(None);
     tr_req.set_onsuccess(None);
     bl_keys_req.set_onsuccess(None);
+    rev_req.set_onsuccess(None);
 
     let mut guard = barrier.borrow_mut();
     guard.closures.clear();
     tx_res?;
-    Ok(guard
-        .live_hashes
-        .take()
-        .map(|hashes| (hashes, guard.deleted_count)))
+    Ok(guard.surviving_blobs.take().map(|surviving_blobs| GcOutcome {
+        surviving_blobs,
+        deleted_count: guard.deleted_count,
+        updated_revs: guard.updated_revs.take(),
+    }))
 }
 
 fn apply_delta_to_fallback_mirror(mirror: &mut FallbackMirror, delta: &WebStorageDelta) {

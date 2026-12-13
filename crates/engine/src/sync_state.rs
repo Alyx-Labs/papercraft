@@ -4262,10 +4262,13 @@ fn restore_web_bundle(bundle: &CachedLibraryBundle) -> Session {
             d.sync_active_to_pages();
             d.load_active_from_pages();
             TrashedNotebook {
-                trash_id: if entry.trash_id.trim().is_empty() {
-                    Uuid::new_v4().to_string()
-                } else {
-                    entry.trash_id.clone()
+                trash_id: {
+                    let clean_tid = crate::web_storage::sanitize_trash_id(&entry.trash_id);
+                    if clean_tid.is_empty() {
+                        Uuid::new_v4().to_string()
+                    } else {
+                        clean_tid
+                    }
                 },
                 doc: Arc::new(d),
                 deleted_at_ms: entry.deleted_at_ms,

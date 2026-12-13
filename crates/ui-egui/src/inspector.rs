@@ -1447,7 +1447,10 @@ pub(crate) fn web_storage_info_from_status(
 ) -> (String, Option<String>) {
     let mut tip = match status.backend {
         crate::WebStorageBackend::IndexedDb => {
-            if status.persisted == Some(true) {
+            if status.storage_locked {
+                "Browser storage entered read-only recovery mode so existing records are preserved untouched and writes are paused. Export a .pcraftpkg backup or reload after updating."
+                    .to_string()
+            } else if status.persisted == Some(true) {
                 "Browser granted persistent storage so your notebooks are protected from automatic cleanup."
                     .to_string()
             } else {
@@ -1471,7 +1474,9 @@ pub(crate) fn web_storage_info_from_status(
     }
     let label = match status.backend {
         crate::WebStorageBackend::IndexedDb => {
-            if status.persisted == Some(true) {
+            if status.storage_locked {
+                "IndexedDB (Read-only recovery)".to_string()
+            } else if status.persisted == Some(true) {
                 "IndexedDB (Persistent)".to_string()
             } else {
                 "IndexedDB (Best-effort)".to_string()
@@ -1678,6 +1683,21 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     RichText::new(format!("Storage error: {err}"))
                         .size(11.0)
                         .color(t.danger_fg),
+                )
+                .wrap(),
+            );
+        }
+        if let Some(summary) = app
+            .web_storage_status
+            .as_ref()
+            .and_then(|s| s.decode_error_summary.as_deref())
+        {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("Preserved unreadable records: {summary}"))
+                        .size(10.5)
+                        .color(t.warning_fg),
                 )
                 .wrap(),
             );
@@ -3009,6 +3029,7 @@ mod tests {
                 other_tab_active: false,
                 cross_tab_syncing: false,
                 cross_tab_error: None,
+                ..crate::WebStorageStatus::default()
             }),
             ..PaperCraftApp::default()
         };
@@ -3032,6 +3053,7 @@ mod tests {
             other_tab_active: true,
             cross_tab_syncing: false,
             cross_tab_error: None,
+            ..crate::WebStorageStatus::default()
         });
         let (_, persisted_texts) = render_inspector_tab(&mut app, SettingsTab::System);
         assert!(persisted_texts.contains("IndexedDB (Persistent)"));
@@ -3056,6 +3078,7 @@ mod tests {
             other_tab_active: false,
             cross_tab_syncing: false,
             cross_tab_error: None,
+            ..crate::WebStorageStatus::default()
         };
         let (usage, tip) = web_storage_usage_row(&idb).expect("usage row");
         assert!(usage.contains("10.0 GB"));

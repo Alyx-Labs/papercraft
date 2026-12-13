@@ -958,13 +958,14 @@ fn draw_storage_overview_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                     .wrap(),
                 );
             }
-            if status.has_unsaved_error {
+            if status.has_unsaved_error || status.storage_locked {
                 ui.add_space(8.0);
                 if let Some(ref err) = status.last_error {
                     draw_status_banner(ui, BannerTone::Error, err, t);
                     ui.add_space(6.0);
                 }
-                if app.hooks.retry_web_storage_write.is_some()
+                if !status.storage_locked
+                    && app.hooks.retry_web_storage_write.is_some()
                     && primary_action_button(ui, "Retry Save Now", true, t).clicked()
                     && let Some(retry) = app.hooks.retry_web_storage_write.as_mut()
                 {
@@ -1341,6 +1342,7 @@ mod tests {
             other_tab_active: false,
             cross_tab_syncing: false,
             cross_tab_error: None,
+            ..crate::WebStorageStatus::default()
         });
         crate::open_profile_drawer(&mut app);
         let acct_text = render_drawer_text(&ctx, &mut app);

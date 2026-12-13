@@ -1163,15 +1163,16 @@ pub enum ClipboardImagePayload {
 }
 
 /// Active browser persistence backend reported by the WebAssembly shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WebStorageBackend {
+    #[default]
     IndexedDb,
     LocalStorageFallback,
     MemoryOnly,
 }
 
 /// Live browser storage status, quota metrics, error state, and cross-tab sync activity.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebStorageStatus {
     pub backend: WebStorageBackend,
     pub persisted: Option<bool>,
@@ -1180,6 +1181,9 @@ pub struct WebStorageStatus {
     pub in_flight: bool,
     pub has_unsaved_error: bool,
     pub quota_exceeded: bool,
+    pub storage_locked: bool,
+    pub decode_error_count: usize,
+    pub decode_error_summary: Option<String>,
     pub last_error: Option<String>,
     pub other_tab_active: bool,
     pub cross_tab_syncing: bool,
@@ -1788,6 +1792,7 @@ pub struct PaperCraftApp {
     pub web_storage_status: Option<WebStorageStatus>,
     web_storage_low_quota_dismissed: bool,
     web_storage_cross_tab_error_dismissed: bool,
+    web_storage_decode_error_dismissed: bool,
     pending_web_storage_updates: VecDeque<PendingWebStorageApply>,
     pub(crate) web_tab_visible: bool,
     pub(crate) last_viewport_focused: bool,
@@ -1909,6 +1914,7 @@ impl PaperCraftApp {
             web_storage_status: None,
             web_storage_low_quota_dismissed: false,
             web_storage_cross_tab_error_dismissed: false,
+            web_storage_decode_error_dismissed: false,
             pending_web_storage_updates: VecDeque::new(),
             web_tab_visible: true,
             last_viewport_focused: true,
@@ -3508,6 +3514,33 @@ impl PaperCraftApp {
         self.flush_web_storage(false);
     }
 
+    /// Returns `true` when the UI session has active strokes, uncommitted inline text, active
+    /// shape/selection drags, or un-drained web storage deltas (including within the 350ms cooldown).
+    #[must_use]
+    pub fn has_unflushed_web_session_work(&self) -> bool {
+        self.session.live_stroke.is_some()
+            || self.session.live_eraser.is_some()
+            || self.view.text_editing
+            || self.view.shape_drag_start.is_some()
+            || self.view.selection_drag.is_some()
+            || self.view.ruler_drag_mode.is_some()
+            || self.session.has_queued_web_delta()
+            || self.last_saved_cache_state != Some(self.web_cache_state_key())
+    }
+
+    /// Commits any pending inline text or active stroke and drains the session's pending
+    /// web storage delta synchronously for `pagehide` unload persistence.
+    pub fn drain_pending_web_session_for_unload(
+        &mut self,
+    ) -> papercraft_engine::web_storage::WebStorageDelta {
+        canvas::commit_pending_text(self);
+        canvas::finish_active_stroke(self);
+        let delta = self.session.take_web_storage_delta(true);
+        self.last_saved_cache_state = Some(self.web_cache_state_key());
+        self.last_web_pending_check_ms = papercraft_sync_protocol::now_unix_ms() as f64;
+        delta
+    }
+
     pub(crate) fn flush_web_storage(&mut self, force_urgent: bool) {
         let now_ms = papercraft_sync_protocol::now_unix_ms() as f64;
         if self.session.live_stroke.is_some() || self.session.live_eraser.is_some() {
@@ -3576,6 +3609,14 @@ impl PaperCraftApp {
                         .web_storage_status
                         .as_ref()
                         .and_then(|s| s.cross_tab_error.as_ref());
+                    let prev_decode_count = self
+                        .web_storage_status
+                        .as_ref()
+                        .map_or(0, |s| s.decode_error_count);
+                    let prev_decode_summary = self
+                        .web_storage_status
+                        .as_ref()
+                        .and_then(|s| s.decode_error_summary.as_ref());
                     if status.is_low_quota() && !prev_low {
                         self.web_storage_low_quota_dismissed = false;
                     }
@@ -3583,6 +3624,12 @@ impl PaperCraftApp {
                         && status.cross_tab_error.as_ref() != prev_err
                     {
                         self.web_storage_cross_tab_error_dismissed = false;
+                    }
+                    if status.decode_error_count > prev_decode_count
+                        || (status.decode_error_count > 0
+                            && status.decode_error_summary.as_ref() != prev_decode_summary)
+                    {
+                        self.web_storage_decode_error_dismissed = false;
                     }
                     self.web_storage_status = Some(status);
                 }
@@ -5220,6 +5267,19 @@ enum WebStorageBannerKind {
 
 fn resolve_web_storage_banner(app: &PaperCraftApp) -> Option<WebStorageBannerKind> {
     let status = app.web_storage_status.as_ref()?;
+    if status.storage_locked {
+        let detail = status
+            .last_error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(String::new, |s| format!(" ({s})"));
+        return Some(WebStorageBannerKind::Error {
+            message: format!(
+                "Browser storage is in read-only recovery mode to protect existing data{detail}. Export a .pcraftpkg backup or reload after updating."
+            ),
+            allow_retry: false,
+        });
+    }
     if status.has_unsaved_error {
         let message = if status.quota_exceeded {
             "Could not save changes — browser storage is full. Clear Trash or export a .pcraftpkg backup before closing this tab.".to_string()
@@ -5245,6 +5305,15 @@ fn resolve_web_storage_banner(app: &PaperCraftApp) -> Option<WebStorageBannerKin
                 "Live cross-tab sync hit a storage error ({err_msg}). Reload this tab or export a .pcraftpkg backup if changes look out of date."
             ),
             dismiss_target: 1,
+        });
+    }
+    if status.decode_error_count > 0 && !app.web_storage_decode_error_dismissed {
+        return Some(WebStorageBannerKind::Warning {
+            message: format!(
+                "Some stored browser records ({}) could not be decoded and were preserved untouched. Export a .pcraftpkg backup.",
+                status.decode_error_count
+            ),
+            dismiss_target: 3,
         });
     }
     if status.is_low_quota() && !app.web_storage_low_quota_dismissed {
@@ -5371,6 +5440,8 @@ fn render_web_storage_banner(
                                 {
                                     if dismiss_target == 1 {
                                         app.web_storage_cross_tab_error_dismissed = true;
+                                    } else if dismiss_target == 3 {
+                                        app.web_storage_decode_error_dismissed = true;
                                     } else {
                                         app.web_storage_low_quota_dismissed = true;
                                     }
@@ -8959,6 +9030,7 @@ mod tests {
                 other_tab_active: false,
                 cross_tab_syncing: false,
                 cross_tab_error: None,
+                ..WebStorageStatus::default()
             },
         )]));
         let poll_events = Arc::clone(&pending_events);
@@ -9008,6 +9080,7 @@ mod tests {
                 other_tab_active: false,
                 cross_tab_syncing: false,
                 cross_tab_error: None,
+                ..WebStorageStatus::default()
             }));
         }
         time += 0.04;
@@ -9049,6 +9122,7 @@ mod tests {
                 other_tab_active: true,
                 cross_tab_syncing: true,
                 cross_tab_error: None,
+                ..WebStorageStatus::default()
             }));
         }
         time += 0.04;
@@ -9072,6 +9146,7 @@ mod tests {
                 other_tab_active: true,
                 cross_tab_syncing: false,
                 cross_tab_error: Some("IndexedDB lock timeout".to_string()),
+                ..WebStorageStatus::default()
             }));
         }
         time += 0.04;
@@ -9079,6 +9154,42 @@ mod tests {
         time += 0.04;
         let (multi_texts, _) = run_banner_frame(&ctx, &mut app, time, Vec::new());
         assert!(multi_texts.contains("Live cross-tab sync hit a storage error"));
+
+        // Partial decode warning renders when `decode_error_count > 0`, and dismisses cleanly.
+        if let Ok(mut guard) = pending_events.lock() {
+            guard.push(WebStorageEvent::Status(WebStorageStatus {
+                backend: WebStorageBackend::IndexedDb,
+                persisted: Some(true),
+                usage_bytes: Some(1024 * 1024),
+                quota_bytes: Some(1024 * 1024 * 1024),
+                decode_error_count: 2,
+                decode_error_summary: Some("notebook `nb-bad`: corrupt body".to_string()),
+                ..WebStorageStatus::default()
+            }));
+        }
+        time += 0.04;
+        let _ = run_banner_frame(&ctx, &mut app, time, Vec::new());
+        time += 0.04;
+        let (decode_texts, _) = run_banner_frame(&ctx, &mut app, time, Vec::new());
+        assert!(decode_texts.contains("Some stored browser records (2) could not be decoded"));
+
+        // Read-only recovery mode renders an explicit error banner without a Retry button.
+        if let Ok(mut guard) = pending_events.lock() {
+            guard.push(WebStorageEvent::Status(WebStorageStatus {
+                backend: WebStorageBackend::IndexedDb,
+                storage_locked: true,
+                has_unsaved_error: true,
+                last_error: Some("Stored global state could not be parsed".to_string()),
+                ..WebStorageStatus::default()
+            }));
+        }
+        time += 0.04;
+        let _ = run_banner_frame(&ctx, &mut app, time, Vec::new());
+        time += 0.04;
+        let (locked_texts, locked_retry) = run_banner_frame(&ctx, &mut app, time, Vec::new());
+        assert!(locked_texts.contains("read-only recovery mode"));
+        assert!(locked_texts.contains("Stored global state could not be parsed"));
+        assert!(locked_retry.is_none());
     }
 
     fn ack_web_delta_cleanly(

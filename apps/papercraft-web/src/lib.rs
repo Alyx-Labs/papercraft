@@ -64,6 +64,13 @@ mod web {
         let (storage_ctrl, loaded_state) =
             web_storage::WebStorageController::init_and_load(Arc::clone(&ctx_slot)).await;
 
+        let flush_ctrl = storage_ctrl.clone();
+        let poll_ctrl = storage_ctrl.clone();
+        let retry_ctrl = storage_ctrl.clone();
+        let writing_ctrl = storage_ctrl.clone();
+        let sync_ctrl = storage_ctrl.clone();
+        let callback_ctrl = storage_ctrl;
+
         let web_options = eframe::WebOptions::default();
         runner
             .start(
@@ -110,12 +117,6 @@ mod web {
                     web_fullscreen::install_fullscreen_listeners(Arc::clone(&ctx_slot));
                     web_print::install_print_shortcut_guard();
                     let fullscreen_ctx = Arc::clone(&ctx_slot);
-
-                    let flush_ctrl = storage_ctrl.clone();
-                    let poll_ctrl = storage_ctrl.clone();
-                    let retry_ctrl = storage_ctrl.clone();
-                    let writing_ctrl = storage_ctrl.clone();
-                    let sync_ctrl = storage_ctrl;
 
                     let hooks = PlatformHooks {
                         tablet_poll: Some(Box::new(move || stylus_poll.drain_samples())),
@@ -222,7 +223,23 @@ mod web {
                     };
                     let mut app = PaperCraftApp::new(session, hooks);
                     app.init_wgpu(cc.wgpu_render_state.as_ref());
-                    Ok(Box::new(app))
+                    let shared_app = std::rc::Rc::new(std::cell::RefCell::new(app));
+                    let dirty_app = std::rc::Rc::clone(&shared_app);
+                    let drain_app = std::rc::Rc::clone(&shared_app);
+                    callback_ctrl.set_session_unload_callbacks(
+                        Box::new(move || {
+                            dirty_app
+                                .try_borrow()
+                                .is_ok_and(|a| a.has_unflushed_web_session_work())
+                        }),
+                        Box::new(move || {
+                            drain_app
+                                .try_borrow_mut()
+                                .ok()
+                                .map(|mut a| a.drain_pending_web_session_for_unload())
+                        }),
+                    );
+                    Ok(Box::new(SharedWebApp(shared_app)))
                 }),
             )
             .await?;
@@ -231,6 +248,34 @@ mod web {
             loader.remove();
         }
         Ok(())
+    }
+
+    struct SharedWebApp(std::rc::Rc<std::cell::RefCell<PaperCraftApp>>);
+
+    impl eframe::App for SharedWebApp {
+        fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+            if let Ok(mut app) = self.0.try_borrow_mut() {
+                app.raw_input_hook(ctx, raw_input);
+            }
+        }
+
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            if let Ok(mut app) = self.0.try_borrow_mut() {
+                app.ui(ui, frame);
+            }
+        }
+
+        fn save(&mut self, storage: &mut dyn eframe::Storage) {
+            if let Ok(mut app) = self.0.try_borrow_mut() {
+                app.save(storage);
+            }
+        }
+
+        fn on_exit(&mut self) {
+            if let Ok(mut app) = self.0.try_borrow_mut() {
+                app.on_exit();
+            }
+        }
     }
 
     #[wasm_bindgen]

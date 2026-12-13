@@ -56,6 +56,23 @@ pub fn scoped_item_key(workspace_key: &str, item_id: &str) -> String {
     format!("{workspace_key}::{item_id}")
 }
 
+/// Splits a composite IndexedDB key (`"<workspace_key>::<item_id>"`) using the rightmost
+/// `"::"` delimiter so workspace keys containing IPv6 server URLs (e.g. `[::1]`) parse intact.
+#[must_use]
+pub fn split_scoped_item_key(scoped: &str) -> Option<(&str, &str)> {
+    let (ws_key, item_id) = scoped.rsplit_once("::")?;
+    if ws_key.is_empty() || item_id.is_empty() {
+        return None;
+    }
+    Some((ws_key, item_id))
+}
+
+/// Sanitizes a trash entry ID to `[A-Za-z0-9_-]` so composite IDB keys never contain `"::"`.
+#[must_use]
+pub fn sanitize_trash_id(raw: &str) -> String {
+    sanitize_notebook_id(raw)
+}
+
 /// Returns inclusive lower and upper key bounds covering all items under `workspace_key`.
 #[must_use]
 pub fn workspace_key_prefix_bounds(workspace_key: &str) -> (String, String) {
@@ -348,6 +365,50 @@ impl WebStorageDelta {
         }
         self.urgent |= newer.urgent;
     }
+
+    /// Removes queued `put_*` entries in `self` that are superseded by deletions in `newer`.
+    /// Returns `true` if any `put_*` entry was cancelled.
+    pub fn cancel_superseded_by_deletions(&mut self, newer: &Self) -> bool {
+        let mut removed = false;
+        for ws_key in &newer.delete_workspaces {
+            removed |= self.put_workspaces.remove(ws_key).is_some();
+            self.workspace_base_revs.remove(ws_key);
+            let before_nb = self.put_notebooks.len();
+            self.put_notebooks.retain(|(ws, _), _| ws != ws_key);
+            removed |= self.put_notebooks.len() != before_nb;
+            self.notebook_bases.retain(|(ws, _), _| ws != ws_key);
+            self.notebook_edit_gens.retain(|(ws, _), _| ws != ws_key);
+            self.notebook_base_revs.retain(|(ws, _), _| ws != ws_key);
+            let before_trash = self.put_trash.len();
+            self.put_trash.retain(|(ws, _), _| ws != ws_key);
+            removed |= self.put_trash.len() != before_trash;
+        }
+        for key in &newer.delete_notebooks {
+            removed |= self.put_notebooks.remove(key).is_some();
+            self.notebook_bases.remove(key);
+            self.notebook_edit_gens.remove(key);
+            self.notebook_base_revs.remove(key);
+        }
+        for key in &newer.delete_trash {
+            removed |= self.put_trash.remove(key).is_some();
+        }
+        removed
+    }
+
+    /// Extracts only deletion sets from `self` into an urgent deletion-only delta, leaving any
+    /// remaining puts and metadata intact in `self`.
+    pub fn take_deletions_only(&mut self) -> Option<Self> {
+        if !self.has_deletions() {
+            return None;
+        }
+        Some(Self {
+            delete_workspaces: std::mem::take(&mut self.delete_workspaces),
+            delete_notebooks: std::mem::take(&mut self.delete_notebooks),
+            delete_trash: std::mem::take(&mut self.delete_trash),
+            urgent: true,
+            ..Default::default()
+        })
+    }
 }
 
 /// Per-notebook commit receipt emitted after IndexedDB commits a [`WebStorageDelta`].
@@ -387,7 +448,25 @@ pub struct StorageRevisionRegistry {
     #[serde(default)]
     pub global_rev: u64,
     #[serde(default)]
+    pub blobs_gc_gen: u64,
+    #[serde(default)]
     pub workspaces: HashMap<String, WorkspaceRevisionEntry>,
+}
+
+/// Invalidates or refreshes `known_blobs` whenever IndexedDB's `blobs_gc_gen` has advanced
+/// beyond the local tab's `known_blobs_gc_gen` so re-referenced blobs are never skipped.
+pub fn reconcile_known_blobs_for_gc_gen(
+    known_blobs: &mut HashSet<String>,
+    known_blobs_gc_gen: &mut u64,
+    idb_blobs_gc_gen: u64,
+    live_idb_blob_keys: Option<HashSet<String>>,
+) -> bool {
+    if idb_blobs_gc_gen > *known_blobs_gc_gen {
+        *known_blobs = live_idb_blob_keys.unwrap_or_default();
+        *known_blobs_gc_gen = idb_blobs_gc_gen;
+        return true;
+    }
+    false
 }
 
 impl StorageRevisionRegistry {
@@ -416,6 +495,7 @@ impl StorageRevisionRegistry {
     /// Monotonically advances revision counters in `self` to at least the values in `other`.
     pub fn merge_max(&mut self, other: &Self) {
         self.global_rev = self.global_rev.max(other.global_rev);
+        self.blobs_gc_gen = self.blobs_gc_gen.max(other.blobs_gc_gen);
         for (ws_key, other_ws) in &other.workspaces {
             let target = self.workspaces.entry(ws_key.clone()).or_default();
             target.meta_rev = target.meta_rev.max(other_ws.meta_rev);
@@ -499,6 +579,7 @@ impl WebStorageRemotePatch {
     /// Coalesces `newer` onto `self`, keeping deletions and latest revisions aligned.
     pub fn merge(&mut self, newer: Self) {
         self.revisions.global_rev = self.revisions.global_rev.max(newer.revisions.global_rev);
+        self.revisions.blobs_gc_gen = self.revisions.blobs_gc_gen.max(newer.revisions.blobs_gc_gen);
         if let Some(global) = newer.global {
             self.global = Some(global);
         }
@@ -1569,10 +1650,11 @@ fn build_loaded_workspace_from_bundle(
     let mut trash_map = HashMap::with_capacity(bundle.trash.len());
     let mut delta_trash = Vec::with_capacity(bundle.trash.len());
     for entry in &bundle.trash {
-        let trash_id = if entry.trash_id.trim().is_empty() {
+        let clean_tid = sanitize_trash_id(&entry.trash_id);
+        let trash_id = if clean_tid.is_empty() {
             Uuid::new_v4().to_string()
         } else {
-            entry.trash_id.clone()
+            clean_tid
         };
         let mut doc = entry.doc.clone();
         doc.id = sanitize_notebook_id(&doc.id);
@@ -1871,9 +1953,12 @@ impl Session {
             }
         }
         for entry in &mut self.trashed_notebooks {
-            if entry.trash_id.trim().is_empty() {
-                entry.trash_id = Uuid::new_v4().to_string();
-            }
+            let clean_tid = sanitize_trash_id(&entry.trash_id);
+            entry.trash_id = if clean_tid.is_empty() {
+                Uuid::new_v4().to_string()
+            } else {
+                clean_tid
+            };
             if entry.doc.id.trim().is_empty() {
                 let mut updated = (*entry.doc).clone();
                 updated.id = Uuid::new_v4().to_string();
@@ -2065,6 +2150,10 @@ impl Session {
             return;
         }
         let tracker = &mut self.sync.web_tracker;
+        tracker.applied_revisions.blobs_gc_gen = tracker
+            .applied_revisions
+            .blobs_gc_gen
+            .max(ack.revisions.blobs_gc_gen);
         if !ack.echoed_global {
             tracker.applied_revisions.global_rev = tracker
                 .applied_revisions
@@ -4588,5 +4677,259 @@ mod tests {
                 .png_bytes
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn ipv6_cloud_workspace_key_round_trip() {
+        assert_eq!(sanitize_trash_id("bad::id/1"), "badid1");
+        for server_url in ["http://[::1]:8787", "http://[2001:db8::42]:8787"] {
+            let ws_key = cloud_workspace_key(server_url, "user-ipv6");
+            assert!(
+                ws_key.contains("::"),
+                "expected IPv6 literal in workspace key `{ws_key}`"
+            );
+
+            let mut active_doc = build_rich_test_doc("nb-ipv6", "IPv6 Active");
+            active_doc.id = "nb-ipv6".to_string();
+            let mut trash_doc = Document::new(1000, 1400);
+            trash_doc.id = "nb-trashed".to_string();
+            trash_doc.title = "IPv6 Trashed".to_string();
+            let trash_id = sanitize_trash_id("trash-1");
+            let deleted_at_ms = now_unix_ms();
+
+            let mut auth = sample_cloud_auth("acc-tok", "ref-tok", 500);
+            auth.server_url = server_url.to_string();
+            auth.user.user_id = "user-ipv6".to_string();
+
+            let mut global = GlobalSyncState::with_defaults("Web Browser".to_string());
+            global.needs_initial_nickname = false;
+            global.server_url = server_url.to_string();
+            global.server_configured = true;
+            global.active_workspace = ActiveWorkspaceTarget::Cloud {
+                server_url: server_url.to_string(),
+                user_id: "user-ipv6".to_string(),
+            };
+            global.upsert_cached_server_session(auth);
+
+            let manifest = SyncManifest {
+                owner_id: Some(OwnerId::CloudUser("user-ipv6".to_string())),
+                ..Default::default()
+            };
+            let delta = WebStorageDelta {
+                global: Some(global.clone()),
+                put_workspaces: HashMap::from([(
+                    ws_key.clone(),
+                    WebWorkspaceMetaSnapshot {
+                        active_notebook: 0,
+                        notebook_ids: vec!["nb-ipv6".to_string()],
+                        trash_entries: vec![(trash_id.clone(), deleted_at_ms)],
+                        prefs: UserStudioConfig::default(),
+                        manifest,
+                        slot_ids: vec!["nb-ipv6".to_string()],
+                        slot_dirty_hash: vec![false],
+                        slot_placeholder_blank: vec![false],
+                        prefs_dirty_pending: false,
+                        last_dirty_at_ms: None,
+                    },
+                )]),
+                put_notebooks: HashMap::from([(
+                    (ws_key.clone(), "nb-ipv6".to_string()),
+                    Arc::new(active_doc),
+                )]),
+                put_trash: HashMap::from([(
+                    (ws_key.clone(), trash_id.clone()),
+                    (deleted_at_ms, Arc::new(trash_doc)),
+                )]),
+                ..Default::default()
+            };
+
+            let mut cache = BlobHashCache::default();
+            let mut meta_global = None;
+            let mut workspaces = HashMap::new();
+            let mut notebooks = HashMap::new();
+            let mut trash = HashMap::new();
+            let mut blobs = HashMap::new();
+            persist_delta_into_fake_idb(
+                delta,
+                &mut cache,
+                &mut meta_global,
+                &mut workspaces,
+                &mut notebooks,
+                &mut trash,
+                &mut blobs,
+            );
+
+            // Simulate `read_full_idb_state` splitting composite keys with `split_scoped_item_key`.
+            let mut notebooks_by_ws: HashMap<String, HashMap<String, Document>> = HashMap::new();
+            for (scoped, raw) in &notebooks {
+                let (parsed_ws, parsed_nb) =
+                    split_scoped_item_key(scoped).expect("split IPv6 notebook key");
+                assert_eq!(parsed_ws, ws_key);
+                assert_eq!(parsed_nb, "nb-ipv6");
+                notebooks_by_ws
+                    .entry(parsed_ws.to_string())
+                    .or_default()
+                    .insert(
+                        parsed_nb.to_string(),
+                        decode_detached_notebook(raw, &blobs).unwrap(),
+                    );
+            }
+            let mut trash_by_ws: HashMap<String, HashMap<String, (i64, Document)>> = HashMap::new();
+            for (scoped, (ts, raw)) in &trash {
+                let (parsed_ws, parsed_tid) =
+                    split_scoped_item_key(scoped).expect("split IPv6 trash key");
+                assert_eq!(parsed_ws, ws_key);
+                assert_eq!(parsed_tid, trash_id);
+                trash_by_ws
+                    .entry(parsed_ws.to_string())
+                    .or_default()
+                    .insert(
+                        parsed_tid.to_string(),
+                        (*ts, decode_detached_notebook(raw, &blobs).unwrap()),
+                    );
+            }
+            let ws_json = workspaces.get(&ws_key).unwrap();
+            let loaded = WebStorageLoadedState {
+                global: meta_global.unwrap(),
+                workspaces: vec![WebStorageLoadedWorkspace {
+                    workspace_key: ws_key,
+                    meta: decode_detached_workspace(ws_json, &blobs).unwrap(),
+                    notebooks: notebooks_by_ws.remove(&format!("cloud:{}", cloud_account_cache_key(server_url, "user-ipv6"))).unwrap(),
+                    trash: trash_by_ws.remove(&format!("cloud:{}", cloud_account_cache_key(server_url, "user-ipv6"))).unwrap(),
+                }],
+                revisions: StorageRevisionRegistry::default(),
+            };
+            let reopened = Session::open_web_storage(Some(loaded));
+            assert_eq!(reopened.notebooks.len(), 1);
+            assert_eq!(reopened.notebooks[0].id, "nb-ipv6");
+            assert_eq!(reopened.notebooks[0].title, "IPv6 Active");
+            assert_eq!(reopened.trashed_notebooks.len(), 1);
+            assert_eq!(reopened.trashed_notebooks[0].trash_id, trash_id);
+            assert_eq!(reopened.trashed_notebooks[0].doc.title, "IPv6 Trashed");
+        }
+    }
+
+    #[test]
+    fn blobs_gc_gen_invalidation_reemits_deleted_blobs() {
+        let legacy_json = r#"{"global_rev":4,"workspaces":{"local:p1":{"meta_rev":2,"trash_rev":1,"notebooks":{"nb-1":3}}}}"#;
+        let legacy_revs: StorageRevisionRegistry = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy_revs.global_rev, 4);
+        assert_eq!(legacy_revs.blobs_gc_gen, 0);
+
+        let mut peer_revs = legacy_revs.clone();
+        peer_revs.blobs_gc_gen = 2;
+        let mut merged_revs = legacy_revs;
+        merged_revs.merge_max(&peer_revs);
+        assert_eq!(merged_revs.blobs_gc_gen, 2);
+
+        let doc = build_rich_test_doc("nb-gc", "GC Test");
+        let mut cache = BlobHashCache::default();
+        let (_, initial_blobs) = encode_detached_notebook(&doc, &mut cache, &HashSet::new()).unwrap();
+        let mut known_blobs: HashSet<String> = initial_blobs.iter().map(|(h, _)| h.clone()).collect();
+        let deleted_hash = initial_blobs[0].0.clone();
+        let mut local_gc_gen = 0u64;
+
+        // While local_gc_gen matches IDB's blobs_gc_gen, `known_blobs` skips all blobs.
+        assert!(!reconcile_known_blobs_for_gc_gen(
+            &mut known_blobs,
+            &mut local_gc_gen,
+            0,
+            None,
+        ));
+        let (_, skipped) = encode_detached_notebook(&doc, &mut cache, &known_blobs).unwrap();
+        assert!(skipped.is_empty());
+
+        // When another tab runs GC and bumps `blobs_gc_gen` while dropping `deleted_hash`,
+        // reconciling against IDB's remaining live keys causes `deleted_hash` to be re-emitted.
+        let mut live_after_peer_gc = known_blobs.clone();
+        live_after_peer_gc.remove(&deleted_hash);
+        assert!(reconcile_known_blobs_for_gc_gen(
+            &mut known_blobs,
+            &mut local_gc_gen,
+            2,
+            Some(live_after_peer_gc),
+        ));
+        assert_eq!(local_gc_gen, 2);
+        let (_, re_emitted) = encode_detached_notebook(&doc, &mut cache, &known_blobs).unwrap();
+        assert_eq!(re_emitted.len(), 1);
+        assert_eq!(re_emitted[0].0, deleted_hash);
+
+        // Passing `None` falls back to clearing `known_blobs`, guaranteeing every blob re-emits.
+        assert!(reconcile_known_blobs_for_gc_gen(
+            &mut known_blobs,
+            &mut local_gc_gen,
+            3,
+            None,
+        ));
+        assert!(known_blobs.is_empty());
+        assert_eq!(local_gc_gen, 3);
+        let (_, all_re_emitted) = encode_detached_notebook(&doc, &mut cache, &known_blobs).unwrap();
+        assert_eq!(all_re_emitted.len(), initial_blobs.len());
+    }
+
+    #[test]
+    fn failed_delta_cancellation_when_subsequent_deletions_arrive() {
+        let big_doc = Arc::new(build_rich_test_doc("nb-big", "Big PDF"));
+        let keep_doc = Arc::new(build_rich_test_doc("nb-keep", "Keep"));
+        let trash_doc = Arc::new(Document::new(1000, 1400));
+
+        let mut failed = WebStorageDelta {
+            put_workspaces: HashMap::from([
+                ("local:p1".to_string(), WebWorkspaceMetaSnapshot::default()),
+                ("local:p2".to_string(), WebWorkspaceMetaSnapshot::default()),
+            ]),
+            put_notebooks: HashMap::from([
+                (("local:p1".to_string(), "nb-big".to_string()), big_doc),
+                (("local:p1".to_string(), "nb-keep".to_string()), keep_doc),
+                (("local:p2".to_string(), "nb-p2".to_string()), Arc::new(Document::new(1000, 1400))),
+            ]),
+            put_trash: HashMap::from([
+                (("local:p1".to_string(), "tr-1".to_string()), (100, Arc::clone(&trash_doc))),
+                (("local:p2".to_string(), "tr-2".to_string()), (200, trash_doc)),
+            ]),
+            ..Default::default()
+        };
+        failed.notebook_bases.insert(
+            ("local:p1".to_string(), "nb-big".to_string()),
+            DocumentMergeBase::default(),
+        );
+        failed
+            .notebook_edit_gens
+            .insert(("local:p1".to_string(), "nb-big".to_string()), 7);
+        failed
+            .notebook_base_revs
+            .insert(("local:p1".to_string(), "nb-big".to_string()), 3);
+
+        let mut deletions = WebStorageDelta::default();
+        deletions
+            .delete_notebooks
+            .insert(("local:p1".to_string(), "nb-big".to_string()));
+        deletions
+            .delete_trash
+            .insert(("local:p1".to_string(), "tr-1".to_string()));
+        deletions.delete_workspaces.insert("local:p2".to_string());
+
+        assert!(failed.cancel_superseded_by_deletions(&deletions));
+        assert!(!failed.put_notebooks.contains_key(&("local:p1".to_string(), "nb-big".to_string())));
+        assert!(!failed.notebook_bases.contains_key(&("local:p1".to_string(), "nb-big".to_string())));
+        assert!(!failed.notebook_edit_gens.contains_key(&("local:p1".to_string(), "nb-big".to_string())));
+        assert!(!failed.notebook_base_revs.contains_key(&("local:p1".to_string(), "nb-big".to_string())));
+        assert!(!failed.put_trash.contains_key(&("local:p1".to_string(), "tr-1".to_string())));
+        assert!(!failed.put_workspaces.contains_key("local:p2"));
+        assert!(!failed.put_notebooks.contains_key(&("local:p2".to_string(), "nb-p2".to_string())));
+        assert!(!failed.put_trash.contains_key(&("local:p2".to_string(), "tr-2".to_string())));
+        // Unrelated put entries survive.
+        assert!(failed.put_workspaces.contains_key("local:p1"));
+        assert!(failed.put_notebooks.contains_key(&("local:p1".to_string(), "nb-keep".to_string())));
+
+        // Extracting deletions yields an urgent deletion-only delta while leaving `deletions`
+        // free of `delete_*` sets if any puts remained.
+        let extracted = deletions.take_deletions_only().expect("deletions extracted");
+        assert!(extracted.urgent);
+        assert_eq!(extracted.delete_notebooks.len(), 1);
+        assert_eq!(extracted.delete_trash.len(), 1);
+        assert_eq!(extracted.delete_workspaces.len(), 1);
+        assert!(deletions.is_empty());
+        assert!(deletions.take_deletions_only().is_none());
     }
 }
