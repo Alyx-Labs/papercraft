@@ -23,7 +23,7 @@ jobs:
     name: Announce Published Release
     if: >-
       github.event_name == 'workflow_dispatch'
-      || (github.event.release.tag_name != 'v0.9.1' && !github.event.release.prerelease && !github.event.release.draft)
+      || (github.event.release.tag_name != 'v0.9.1' && github.event.release.tag_name != 'v0.11.1' && !github.event.release.prerelease && !github.event.release.draft)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

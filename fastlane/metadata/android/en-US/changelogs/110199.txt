@@ -1,0 +1,6 @@
+PaperCraft v0.11.1 Beta:
+- Background desktop autosave, atomic writes & read-only recovery mode
+- Client-server sync version compatibility checks & server-scoped storage
+- Hardened Web IndexedDB cross-tab locking, GC & clipboard paste
+- Synchronized Android lifecycle flushes & streamed file exports
+- Improved scribble-to-erase gesture accuracy & Asuka starter theme

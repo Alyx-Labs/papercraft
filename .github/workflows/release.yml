@@ -910,7 +910,7 @@ jobs:
       # GITHUB_TOKEN publications do not emit another release workflow event.
       # Dispatch the announcer explicitly so stable tag-driven releases are covered too.
       - name: Queue Discord release announcement
-        if: needs.resolve.outputs.tag != 'v0.9.1' && needs.resolve.outputs.is_prerelease != 'true'
+        if: needs.resolve.outputs.tag != 'v0.9.1' && needs.resolve.outputs.tag != 'v0.11.1' && needs.resolve.outputs.is_prerelease != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
