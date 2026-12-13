@@ -671,6 +671,74 @@ class DiscordReleaseTests(unittest.TestCase):
             "flags", module.build_discord_payload("v1.0.0", "**PaperCraft v1.0.0**")
         )
 
+    def test_obtainium_guide_section_is_excluded_from_notes_and_posted_as_followup(self):
+        obtainium_guide = (
+            "# How to install and update PaperCraft on Android via Obtainium\n\n"
+            "The easiest way to keep **PaperCraft** up to date on Android is using **Obtainium**.\n\n"
+            "## Step-by-step in Obtainium\n"
+            "1. Download and install [Obtainium](<https://obtainium.imranr.dev/>).\n"
+            "2. Open [Add PaperCraft to Obtainium](<https://apps.obtainium.imranr.dev/redirect.html?r=obtainium%3A%2F%2Fadd%2Fhttps%3A%2F%2Fgithub.com%2FAlyx-Labs%2Fpapercraft>).\n\n"
+            "https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png"
+        )
+        body = (
+            "**Features**\n"
+            "- Add Infinite Theme Presets Studio\n\n"
+            "**Bug Fixes**\n"
+            "- Fix blurred icons at fractional display scale\n\n"
+            "---\n\n"
+            + obtainium_guide
+        )
+        self.assertEqual(
+            module.parse_release_notes(body),
+            {
+                "Features": ["Add Infinite Theme Presets Studio"],
+                "Bug Fixes": ["Fix blurred icons at fractional display scale"],
+            },
+        )
+        release = {
+            "id": 110,
+            "tag_name": "v0.11.0",
+            "html_url": "https://github.com/Alyx-Labs/papercraft/releases/tag/v0.11.0",
+            "body": body,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "event.json"
+            event_path.write_text(json.dumps({"release": release}), encoding="utf-8")
+            captured = []
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "DISCORD_BOT_TOKEN": "secret-token",
+                        "GH_TOKEN": "github-token",
+                        "GITHUB_REPOSITORY": "Alyx-Labs/papercraft",
+                        "GITHUB_EVENT_PATH": str(event_path),
+                    },
+                    clear=True,
+                ),
+                patch.object(
+                    module,
+                    "github_request",
+                    side_effect=AssertionError("Should not call GitHub API"),
+                ),
+                patch.object(
+                    module,
+                    "api_request",
+                    side_effect=lambda **kwargs: captured.append(kwargs) or {},
+                ),
+                patch.object(sys, "stdout", new_callable=io.StringIO),
+            ):
+                self.assertEqual(module.main(), 0)
+
+        self.assertEqual(len(captured), 2)
+        first_payload = captured[0]["payload"]
+        second_payload = captured[1]["payload"]
+        self.assertIn("**PaperCraft v0.11.0 Beta**", first_payload["content"])
+        self.assertNotIn("Obtainium", first_payload["content"])
+        self.assertEqual(second_payload["content"], obtainium_guide)
+        self.assertEqual(second_payload["allowed_mentions"], {"parse": []})
+        self.assertNotIn("flags", second_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

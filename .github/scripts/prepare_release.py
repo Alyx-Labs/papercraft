@@ -19,7 +19,7 @@ CORE_SEMVER_RE = re.compile(r"^(?P<core>\d+\.\d+\.\d+)(?:-(?P<pre>[0-9A-Za-z.-]+
 CARGO_VERSION_LINE_RE = re.compile(r'^(\s*version\s*=\s*")([^"]+)(".*)$')
 RELEASE_YML_APP_VER_RE = re.compile(r'^(\s*APP_VER=")([0-9]+\.[0-9]+\.[0-9]+)("\s*)$')
 README_BADGE_RE = re.compile(
-    r'(alt="Release )v\d+\.\d+\.\d+(?:-(?:alpha|beta))?("[^>]*src="https://img\.shields\.io/badge/release-)v\d+\.\d+\.\d+(?:--(?:alpha|beta))?(-f59e0b\?style=flat-square")'
+    r'(alt="Release )v\d+\.\d+\.\d+(?:-(?:alpha|beta))?("[^>]*src="https://img\.shields\.io/badge/release-)v\d+\.\d+\.\d+(?:--(?:alpha|beta))?(-[0-9a-fA-F]{6}\?style=flat-square")'
 )
 README_RELEASES_LINK_RE = re.compile(
     r'(\[GitHub Releases \(`)v\d+\.\d+\.\d+(?:-(?:alpha|beta))?(`\)\]\(https://github\.com/Alyx-Labs/papercraft/releases/latest\))'

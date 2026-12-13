@@ -1,0 +1,6 @@
+PaperCraft enters Public Beta (v0.11.0):
+- Infinite Theme Presets Studio with 8 starter palettes and custom theme editing
+- Auto-hide toolbar with 4-edge reveal handle and cross-platform fullscreen mode
+- Outline and active-color tool icons crisp at every DPI and zoom level
+- Unified New Notebook & Notebook Settings modal, page stepper, and folder sync badges
+- F-Droid recipe, Obtainium install links, and clipboard/layout fixes

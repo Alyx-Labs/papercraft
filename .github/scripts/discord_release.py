@@ -117,6 +117,9 @@ CI_ONLY_SUBJECT = re.compile(
 )
 GITHUB_GENERATED_MARKER = "<!-- Release notes generated"
 PRESERVED_LOWERCASE_WORDS = {"iOS", "iPadOS", "macOS"}
+FOLLOWUP_HEADING = re.compile(
+    r"(?im)^#{1,3}\s+How to install and update PaperCraft on Android via Obtainium\s*$"
+)
 
 
 class ReleaseAutomationError(RuntimeError):
@@ -422,14 +425,30 @@ def is_boilerplate_only(body: str) -> bool:
     return True
 
 
+def split_discord_followup(body: str) -> tuple[str, str | None]:
+    """Split optional post-release Obtainium install guide from categorized notes."""
+    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+    match = FOLLOWUP_HEADING.search(normalized)
+    if match is None:
+        return normalized, None
+
+    main_lines = normalized[: match.start()].rstrip().splitlines()
+    while main_lines and re.fullmatch(r"\s*(?:---+|\*\*\*+|___+)\s*", main_lines[-1]):
+        main_lines.pop()
+    main_part = "\n".join(main_lines).rstrip()
+    followup = normalized[match.start() :].strip()
+    return main_part, (followup or None)
+
+
 def parse_release_notes(body: str) -> dict[str, list[str]]:
     """Convert GitHub or hand-written Markdown notes into clean categories."""
+    notes_body, _ = split_discord_followup(body)
     categories: dict[str, list[str]] = {name: [] for name in CATEGORY_ORDER}
     seen: set[tuple[str, str]] = set()
     current_category = None
     skip_section = False
 
-    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    body = re.sub(r"<!--.*?-->", "", notes_body, flags=re.DOTALL)
     for raw_line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         line = raw_line.strip()
         heading = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
@@ -942,6 +961,20 @@ def main(argv: list[str] | None = None) -> int:
             f"Announced PaperCraft {tag} in Discord "
             f"({discord_length(content)}/{DISCORD_MESSAGE_LIMIT} characters)."
         )
+        _, followup = split_discord_followup(body)
+        if followup and discord_length(followup) <= DISCORD_MESSAGE_LIMIT:
+            api_request(
+                method="POST",
+                url=DISCORD_API_URL,
+                token=discord_token,
+                authorization_scheme="Bot",
+                service="Discord",
+                payload={"content": followup, "allowed_mentions": {"parse": []}},
+            )
+            print(
+                f"Posted Obtainium Android guide follow-up in Discord "
+                f"({discord_length(followup)}/{DISCORD_MESSAGE_LIMIT} characters)."
+            )
         return 0
     except (
         ReleaseAutomationError,

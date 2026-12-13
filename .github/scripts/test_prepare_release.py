@@ -68,6 +68,19 @@ class PrepareReleaseTests(unittest.TestCase):
             self.assertIn("badge/release-v1.0.0-f59e0b", stable_text)
             self.assertIn("[GitHub Releases (`v1.0.0`)]", stable_text)
 
+            green_readme = Path(tmp) / "README_green.md"
+            green_readme.write_text(
+                '<img alt="Release v0.10.0-alpha" '
+                'src="https://img.shields.io/badge/release-v0.10.0--alpha-10b981?style=flat-square">\n'
+                '[GitHub Releases (`v0.10.0-alpha`)](https://github.com/Alyx-Labs/papercraft/releases/latest)\n',
+                encoding="utf-8",
+            )
+            module.update_readme_version(green_readme, "0.11.0")
+            green_beta = green_readme.read_text(encoding="utf-8")
+            self.assertIn('alt="Release v0.11.0-beta"', green_beta)
+            self.assertIn("badge/release-v0.11.0--beta-10b981", green_beta)
+            self.assertIn("[GitHub Releases (`v0.11.0-beta`)]", green_beta)
+
     def test_prepare_release_updates_files_and_changelog_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

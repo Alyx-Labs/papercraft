@@ -14,9 +14,9 @@
   <img alt="Built with 100% Rust" src="https://img.shields.io/badge/100%25-Rust-b7410e?style=flat-square&logo=rust">
   <a href="#downloads"><img alt="Platforms: Windows, Linux, macOS, Android, and Web" src="https://img.shields.io/badge/Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20Android%20%C2%B7%20Web-native-2f7bf5?style=flat-square"></a>
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache%202.0-3a3a3a?style=flat-square">
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-f59e0b?style=flat-square">
+  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-f59e0b?style=flat-square">
   <br>
-  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.10.0-alpha" src="https://img.shields.io/badge/release-v0.10.0--alpha-10b981?style=flat-square"></a>
+  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.11.0-beta" src="https://img.shields.io/badge/release-v0.11.0--beta-10b981?style=flat-square"></a>
   <a href="https://web.papercraft.ink/"><img alt="Live Web Demo" src="https://img.shields.io/badge/live%20demo-web.papercraft.ink-2f7bf5?style=flat-square"></a>
 </p>
 
@@ -29,6 +29,10 @@
   <a href="https://web.papercraft.ink/">PaperCraft on web.papercraft.ink</a> ·
   <a href="#downloads">Downloads</a> ·
   <a href="https://github.com/Alyx-Labs/papercraft/releases/latest">Android APK</a>
+</p>
+
+<p align="center">
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22ink.papercraft.app%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FAlyx-Labs%2Fpapercraft%22%2C%22author%22%3A%22Alyx%20Labs%22%2C%22name%22%3A%22PaperCraft%22%2C%22preferredApkIndex%22%3A0%2C%22overrideSource%22%3A%22GitHub%22%2C%22categories%22%3A%5B%22Notes%22%5D%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22releaseTitleAsVersion%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22releaseDateAsVersion%5C%22%3Afalse%2C%5C%22useVersionCodeAsOSVersion%5C%22%3Afalse%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5Epapercraft-%5B0-9%5D%2B%5C%5C%5C%5C.%5B0-9%5D%2B%5C%5C%5C%5C.%5B0-9%5D%2B-android-arm64-v8a%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Atrue%2C%5C%22appName%5C%22%3A%5C%22PaperCraft%5C%22%2C%5C%22appAuthor%5C%22%3A%5C%22Alyx%20Labs%5C%22%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Local-first%20handwriting%20notebook%20and%20PDF%20studio%20built%20in%20pure%20Rust.%5C%22%2C%5C%22refreshBeforeDownload%5C%22%3Afalse%7D%22%7D" title="Get PaperCraft on Obtainium (1-click install &amp; updates)"><img src="distribution/android/obtainium/badge_obtainium.png" alt="Get it on Obtainium" height="48"></a>
 </p>
 
 <p align="center">
@@ -50,7 +54,7 @@
   <a href="https://discord.com/invite/ChmSuyG5tB">💬 Discord</a> ·
   <a href="#downloads">⬇️ Downloads</a> ·
   <a href="#papercraft-on-android">📱 Android</a> ·
-  <a href="#project-status--vision-initial-alpha">Alpha &amp; Vision</a> ·
+  <a href="#project-status--vision-public-beta">Beta &amp; Vision</a> ·
   <a href="#features">Features</a> ·
   <a href="#everything-in-the-box">Everything in the box</a> ·
   <a href="#file-formats">File formats</a> ·
@@ -70,15 +74,15 @@
 </p>
 
 > [!IMPORTANT]
-> **Initial Alpha — Concept Validation & Community Release**
+> **Public Beta — Feature Polish & Community Testing**
 >
-> PaperCraft is currently in an **initial alpha** phase focused on validating the core concept, handwriting feel, and local-first architecture together with the community. Development is intentionally **unhurried and focused on staying extremely lightweight**—prioritizing responsiveness, stability, and clean pure-Rust foundations over feature bloat.
+> PaperCraft is currently in **public beta** — core handwriting, notebook, PDF annotation, and self-hosted sync workflows are in place while polish continues ahead of `1.0`. Development remains **unhurried and focused on staying extremely lightweight**—prioritizing responsiveness, stability, and clean pure-Rust foundations over feature bloat.
 >
-> - **Mobile expansion:** Because the drawing, document, format, and sync engine (`L0–L5`) is strictly decoupled from the UI shell (`L6`), the same core already powers the native **Android** alpha build—and the long-term goal is to bring lightweight ports to **iOS and tablets** without rewriting the core.
+> - **Mobile expansion:** Because the drawing, document, format, and sync engine (`L0–L5`) is strictly decoupled from the UI shell (`L6`), the same core already powers the native **Android** beta build—and the long-term goal is to bring lightweight ports to **iOS and tablets** without rewriting the core.
 > - **Feedback & Issues (no Pull Requests yet):** At the moment, all development is being handled personally while the project evolves—if you spot a bug or have an idea, please open an **[Issue](https://github.com/Alyx-Labs/papercraft/issues)** instead of a Pull Request.
-> - **Alpha data tip:** While the format and sync engine mature, keep periodic backups of your `library/` folder or export important notebooks as `.pcraft` / `.pcraftpkg`.
+> - **Beta data tip:** While the format and sync engine mature ahead of `1.0`, keep periodic backups of your `library/` folder or export important notebooks as `.pcraft` / `.pcraftpkg`.
 
-## Project status & vision (Initial Alpha)
+## Project status & vision (Public Beta)
 
 PaperCraft is built around three simple principles:
 
@@ -113,7 +117,7 @@ PaperCraft is built around three simple principles:
 > [!TIP]
 > **Try PaperCraft right now — no installation required:** open **[web.papercraft.ink](https://web.papercraft.ink/)** and start writing in your browser. It runs 100% client-side via WebAssembly.
 
-Pre-built binaries are published on [GitHub Releases (`v0.10.0-alpha`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, **macOS**, and **Android**. PaperCraft ships as **two separate standalone desktop apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
+Pre-built binaries are published on [GitHub Releases (`v0.11.0-beta`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, **macOS**, and **Android**. PaperCraft ships as **two separate standalone desktop apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
 
 <table>
   <tr>
@@ -159,7 +163,9 @@ Pre-built binaries are published on [GitHub Releases (`v0.10.0-alpha`)](https://
 ## PaperCraft on Android
 
 <p align="center">
-  <sub>Native Android alpha (<code>arm64-v8a</code>, Android 8.0+) with the same local-first engine, pressure-aware stylus input, PDF annotation, and optional self-hosted sync. · <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><b>Download the Android APK →</b></a></sub>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22ink.papercraft.app%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FAlyx-Labs%2Fpapercraft%22%2C%22author%22%3A%22Alyx%20Labs%22%2C%22name%22%3A%22PaperCraft%22%2C%22preferredApkIndex%22%3A0%2C%22overrideSource%22%3A%22GitHub%22%2C%22categories%22%3A%5B%22Notes%22%5D%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22sortMethodChoice%5C%22%3A%5C%22date%5C%22%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22releaseTitleAsVersion%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22releaseDateAsVersion%5C%22%3Afalse%2C%5C%22useVersionCodeAsOSVersion%5C%22%3Afalse%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22%5Epapercraft-%5B0-9%5D%2B%5C%5C%5C%5C.%5B0-9%5D%2B%5C%5C%5C%5C.%5B0-9%5D%2B-android-arm64-v8a%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Atrue%2C%5C%22appName%5C%22%3A%5C%22PaperCraft%5C%22%2C%5C%22appAuthor%5C%22%3A%5C%22Alyx%20Labs%5C%22%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Local-first%20handwriting%20notebook%20and%20PDF%20studio%20built%20in%20pure%20Rust.%5C%22%2C%5C%22refreshBeforeDownload%5C%22%3Afalse%7D%22%7D" title="Get PaperCraft on Obtainium (1-click install &amp; updates)"><img src="distribution/android/obtainium/badge_obtainium.png" alt="Get it on Obtainium" height="54"></a>
+  <br>
+  <sub>Native Android beta (<code>arm64-v8a</code>, Android 8.0+) with the same local-first engine, pressure-aware stylus input, PDF annotation, and optional self-hosted sync. · <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><b>Download the Android APK →</b></a> · <a href="distribution/android/obtainium/papercraft.obtainium.json">Obtainium config</a></sub>
 </p>
 
 ## Features
@@ -321,11 +327,11 @@ Install the Rust toolchain (**1.95+**, via [rustup](https://rustup.rs/)), clone 
 
 | Platform | Status | What works today | Notes |
 |---|---|---|---|
-| **Windows (`x86_64`)** | Supported & tested | Native Desktop (`papercraft`), Server Tray App (`papercraft-server`), CLI server, full Windows Ink hardware stylus (pressure, tilt, barrel buttons, eraser end), clipboard text/image paste | Primary tested alpha platform |
+| **Windows (`x86_64`)** | Supported & tested | Native Desktop (`papercraft`), Server Tray App (`papercraft-server`), CLI server, full Windows Ink hardware stylus (pressure, tilt, barrel buttons, eraser end), clipboard text/image paste | Primary tested beta platform |
 | **Linux (`x86_64`, Wayland & X11)** | Supported (CI-verified) | Native Desktop (`papercraft`), Server Tray App (`papercraft-server` via `ksni`), CLI server, `zenity`/`kdialog` file dialogs, `wl-clipboard`/`xclip`/`xsel` text & image clipboard paste, `/sys/class/input` stylus detection | Native XInput2 / Wayland `zwp_tablet_v2` barrel/tilt monitor is planned; full stylus barrel/tilt works today in Linux browsers via WebAssembly `PointerEvent` |
 | **macOS (`aarch64`)** | Experimental — **needs community testing** | Compiles in GitHub Actions release builds with `osascript` file dialogs and `pbpaste`/`pbcopy` text & image clipboard support | **Not yet tested on physical Mac hardware** — bug reports and test feedback from macOS users are very welcome; native AppKit stylus hook is planned |
 | **Web (WebAssembly)** | Supported & tested | Runs 100% client-side in modern browsers on Windows, Linux, macOS, and tablets ([web.papercraft.ink](https://web.papercraft.ink/)); W3C `PointerEvent` stylus pressure, tilt, rotation, barrel buttons, and inverted eraser end | Local cache in `localStorage`, optional sync via self-hosted server |
-| **Android (`arm64-v8a`)** | Alpha — available on GitHub Releases | Native Android app for Android 8.0+ (`minSdk` 26): full notebook canvas, stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional self-hosted sync | APK attached to every clean release; store listing metadata lives in `fastlane/metadata/android/` and `distribution/android/` |
+| **Android (`arm64-v8a`)** | Beta — available on GitHub Releases | Native Android app for Android 8.0+ (`minSdk` 26): full notebook canvas, stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional self-hosted sync | APK attached to every clean release; store listing metadata lives in `fastlane/metadata/android/` and `distribution/android/` |
 
 ### Quick command reference
 
