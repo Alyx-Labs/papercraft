@@ -1,0 +1,7 @@
+What's new in 0.11.0-rc.1 (dev pre-release):
+- Custom Infinite theme presets studio & 5 colorful starter palettes
+- Auto-hide toolbar with smooth edge reveal & right-click dock menu
+- Outline & dynamic-color tool SVGs crisp across every DPI & zoom
+- Unified split-pane New Notebook & Notebook Settings modal
+- Aggregated folder sync status & balanced inline sync badges
+- Motion smoothing, F-Droid recipe, and desktop icon & layout fixes
