@@ -28,6 +28,7 @@ pub mod inspector;
 pub mod library_folders;
 pub mod modal;
 pub mod motion;
+pub mod new_notebook_modal;
 pub mod page_format_picker;
 pub mod pages_sidebar;
 pub mod pdf_view;

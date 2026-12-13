@@ -3436,7 +3436,7 @@ pub(crate) fn draw_folder_picker(
     });
 }
 
-fn picker_option_row(
+pub(crate) fn picker_option_row(
     ui: &mut egui::Ui,
     icon: Icon,
     icon_color: Option<Color32>,
@@ -3477,7 +3477,7 @@ fn picker_option_row(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn draw_inline_new_folder(
+pub(crate) fn draw_inline_new_folder(
     ui: &mut egui::Ui,
     options: &[String],
     folder: &mut String,

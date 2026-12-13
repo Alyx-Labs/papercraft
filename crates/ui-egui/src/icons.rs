@@ -492,7 +492,7 @@ fn icon_texture(
         );
         let texture = ctx.load_texture(tex_name, image, egui::TextureOptions::LINEAR);
         if lru.entries.len() >= DYNAMIC_ICON_CACHE_CAPACITY {
-            lru.entries.remove(0);
+            let _ = lru.entries.remove(0);
         }
         lru.entries.push((rgb, texture.clone()));
         ctx.data_mut(|data| data.insert_temp(lru_id, lru));

@@ -17,16 +17,13 @@ use crate::library_folders::{
     FolderPickerDrafts, commit_pending_picker_folder, draw_folder_picker, known_library_folders,
     library_tags_with_counts,
 };
-use crate::modal::{
-    self, danger_action_button, primary_action_button, render_stepped_footer,
-    secondary_action_button,
-};
+use crate::modal::{self, danger_action_button, primary_action_button, secondary_action_button};
 use crate::page_format_picker::{
     PageFormatDraft, PageFormatPreviewContext, render_page_format_picker,
 };
 use crate::theme::{Tokens, to_color32};
 
-const CUSTOM_COVER_QUICK_HEXES: &[(&str, &str)] = &[
+pub(crate) const CUSTOM_COVER_QUICK_HEXES: &[(&str, &str)] = &[
     ("Cobalt Blue", "#1D4ED8"),
     ("Deep Teal", "#0F766E"),
     ("Forest Pine", "#15803D"),
@@ -594,169 +591,55 @@ struct NotebookHeroSpec {
     auto_contrast: bool,
 }
 
-/// Renders the stepped New Notebook dialog body (`Details & Cover`, `Size & Orientation`,
-/// `Paper & Templates`). Returns `true` when the modal should close.
-pub(crate) fn render_new_notebook_body(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) -> bool {
-    let step = app.view.new_notebook_step.min(2);
-    let page_dimensions = app.view.new_notebook_format.effective_dimensions();
-
-    match step {
-        0 => {
-            let summary = format!(
-                "{}  •  {}  •  {}  •  {} × {} pt ({})",
-                app.view.new_notebook_cover.display_label(),
-                app.view.new_notebook_template.label(),
-                app.view.new_notebook_color.label(),
-                page_dimensions.0,
-                page_dimensions.1,
-                app.view.new_notebook_format.orientation.label(),
-            );
-            let hero_spec = NotebookHeroSpec {
-                title_id_salt: "new_notebook_title_input",
-                title_hint: "Enter notebook name...",
-                summary,
-                cover: app.view.new_notebook_cover,
-                first_page: (app.view.new_notebook_template, app.view.new_notebook_color),
-                page_dimensions,
-                theme: app.session.prefs.theme,
-                auto_contrast: app.session.prefs.auto_contrast_with_theme,
-            };
-            draw_notebook_hero_card(ui, &hero_spec, &mut app.view.new_notebook_title, t);
-
-            draw_modal_section_title(
-                ui,
-                "Folder, Favorite & Tags",
-                "Assign a folder, star as favorite, or attach searchable tags.",
-                t,
-            );
-            let known_folders = known_library_folders(app);
-            let library_tags = library_tags_with_counts(app);
-            draw_notebook_organization_section(
-                ui,
-                &app.session.prefs,
-                &known_folders,
-                &library_tags,
-                OrganizationDrafts {
-                    id_prefix: "new_nb",
-                    folder: &mut app.view.new_notebook_folder,
-                    folder_new_open: &mut app.view.folder_picker_new_open,
-                    folder_new_name: &mut app.view.folder_picker_new_name,
-                    favorite: &mut app.view.new_notebook_favorite,
-                    tags: &mut app.view.new_notebook_tags,
-                    tag_input: &mut app.view.new_notebook_tag_input,
-                    tag_edit_index: &mut app.view.tag_edit_index,
-                    tag_edit_draft: &mut app.view.tag_edit_draft,
-                    tag_edit_focus_pending: &mut app.view.tag_edit_focus_pending,
-                },
-                t,
-            );
-
-            draw_modal_section_title(
-                ui,
-                "Book Cover",
-                "Pick a hardcover finish or choose any custom color.",
-                t,
-            );
-            draw_cover_shelf_and_custom_picker(
-                ui,
-                &mut app.view.new_notebook_cover,
-                &mut app.view.cover_color_draft,
-                t,
-            );
-        }
-        1 => {
-            let paper_colors = app.view.new_notebook_color.resolved_colors(
-                app.session.prefs.theme,
-                app.session.prefs.auto_contrast_with_theme,
-            );
-            let mut preview_ctx = PageFormatPreviewContext {
-                id_prefix: "new_notebook_format",
-                paper_colors,
-                paper_template: app.view.new_notebook_template,
-                preview_turns: 0,
-                custom_backdrop_active: app.view.new_notebook_custom_template_id.is_some(),
-                rotate_turns: None,
-            };
-            render_page_format_picker(ui, t, &mut app.view.new_notebook_format, &mut preview_ctx);
-        }
-        _ => {
-            draw_first_page_paper_section(app, ui, t);
-        }
-    }
-    false
-}
-
-/// Renders the stepped New Notebook dialog footer (`Cancel`, `Back`, `Next` / `Create Notebook`).
-/// Returns `true` when the modal should close.
-pub(crate) fn render_new_notebook_footer(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) -> bool {
-    let outcome = render_stepped_footer(
-        ui,
-        &mut app.view.new_notebook_step,
-        3,
-        "Create Notebook",
-        true,
-        t,
-        |_ui, _t| false,
+/// Commits pending folder/tag drafts and creates a new notebook from `app.view.new_notebook_*`.
+pub(crate) fn create_new_notebook_from_draft(app: &mut PaperCraftApp) {
+    let known_folders = known_library_folders(app);
+    commit_pending_picker_folder(
+        &known_folders,
+        FolderPickerDrafts {
+            folder: &mut app.view.new_notebook_folder,
+            new_open: &mut app.view.folder_picker_new_open,
+            new_name: &mut app.view.folder_picker_new_name,
+        },
     );
-    if outcome.finish_clicked {
-        let known_folders = known_library_folders(app);
-        commit_pending_picker_folder(
-            &known_folders,
-            FolderPickerDrafts {
-                folder: &mut app.view.new_notebook_folder,
-                new_open: &mut app.view.folder_picker_new_open,
-                new_name: &mut app.view.folder_picker_new_name,
-            },
-        );
-        commit_active_tag_edit(
-            &mut app.view.new_notebook_tags,
-            &mut app.view.tag_edit_index,
-            &mut app.view.tag_edit_draft,
-            &mut app.view.tag_edit_focus_pending,
-        );
-        commit_tag_input_tokens(
-            &app.view.new_notebook_tag_input,
-            &mut app.view.new_notebook_tags,
-        );
-        app.view.new_notebook_tag_input.clear();
+    commit_active_tag_edit(
+        &mut app.view.new_notebook_tags,
+        &mut app.view.tag_edit_index,
+        &mut app.view.tag_edit_draft,
+        &mut app.view.tag_edit_focus_pending,
+    );
+    commit_tag_input_tokens(
+        &app.view.new_notebook_tag_input,
+        &mut app.view.new_notebook_tags,
+    );
+    app.view.new_notebook_tag_input.clear();
 
-        let trimmed = app.view.new_notebook_title.trim();
-        let (page_w, page_h) = app.view.new_notebook_format.effective_dimensions();
-        let mut payload = json!({
-            "preset": app.view.new_notebook_preset,
-            "cover": app.view.new_notebook_cover,
-            "template": app.view.new_notebook_template,
-            "paper_color": app.view.new_notebook_color,
-            "folder_path": app.view.new_notebook_folder,
-            "favorite": app.view.new_notebook_favorite,
-            "tags": app.view.new_notebook_tags,
-            "resolution": app.view.new_notebook_format.preset,
-            "orientation": app.view.new_notebook_format.orientation,
-            "width": page_w,
-            "height": page_h,
-        });
-        if !trimmed.is_empty() {
-            payload["title"] = json!(trimmed);
-        }
-        if let Some(ref tpl_id) = app.view.new_notebook_custom_template_id {
-            payload["custom_template_id"] = json!(tpl_id);
-        }
-        let _ = app.session.execute("notebook.create", &payload);
-        crate::sync_view_to_active_notebook(app);
-        app.view.inspector_open = false;
-        app.view.screen = crate::AppScreen::Editor;
-        crate::tab_strip::sync_open_tabs(app);
-        return true;
+    let trimmed = app.view.new_notebook_title.trim();
+    let (page_w, page_h) = app.view.new_notebook_format.effective_dimensions();
+    let mut payload = json!({
+        "preset": app.view.new_notebook_preset,
+        "cover": app.view.new_notebook_cover,
+        "template": app.view.new_notebook_template,
+        "paper_color": app.view.new_notebook_color,
+        "folder_path": app.view.new_notebook_folder,
+        "favorite": app.view.new_notebook_favorite,
+        "tags": app.view.new_notebook_tags,
+        "resolution": app.view.new_notebook_format.preset,
+        "orientation": app.view.new_notebook_format.orientation,
+        "width": page_w,
+        "height": page_h,
+    });
+    if !trimmed.is_empty() {
+        payload["title"] = json!(trimmed);
     }
-    outcome.close_modal
+    if let Some(ref tpl_id) = app.view.new_notebook_custom_template_id {
+        payload["custom_template_id"] = json!(tpl_id);
+    }
+    let _ = app.session.execute("notebook.create", &payload);
+    crate::sync_view_to_active_notebook(app);
+    app.view.inspector_open = false;
+    app.view.screen = crate::AppScreen::Editor;
+    crate::tab_strip::sync_open_tabs(app);
 }
 
 /// Renders the unified Notebook Settings modal body (`Details & Cover`, `Size & Orientation`,
@@ -1232,7 +1115,7 @@ fn can_accept_tag_input(raw: &str, tags: &[String]) -> bool {
     parsed_any && papercraft_doc::sanitize_notebook_tags(&candidate) != before
 }
 
-fn try_commit_tag_input_tokens(raw: &str, tags: &mut Vec<String>) -> bool {
+pub(crate) fn try_commit_tag_input_tokens(raw: &str, tags: &mut Vec<String>) -> bool {
     let before = tags.clone();
     let mut candidate = tags.clone();
     let mut parsed_any = false;
@@ -2215,7 +2098,7 @@ fn draw_custom_cover_tile(
     }
 }
 
-fn draw_inline_custom_cover_studio(
+pub(crate) fn draw_inline_custom_cover_studio(
     ui: &mut egui::Ui,
     selected: &mut NotebookCover,
     draft: &mut CoverColorDraftState,
@@ -2479,12 +2362,12 @@ fn draw_paper_section_header_with_tint(
 }
 
 #[derive(Clone, Copy)]
-enum TemplatePickerTarget {
+pub(crate) enum TemplatePickerTarget {
     NewNotebook,
     NotebookSettings,
 }
 
-fn draw_custom_templates_section(
+pub(crate) fn draw_custom_templates_section(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     target: TemplatePickerTarget,
@@ -2577,34 +2460,6 @@ fn draw_custom_templates_section(
             let _ = app.session.execute("template.delete", &json!({ "id": id }));
         }
     });
-}
-
-fn draw_first_page_paper_section(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    draw_paper_section_header_with_tint(
-        ui,
-        "First Page Paper",
-        "Choose the ruling sheet and paper tint for page 1.",
-        &mut app.view.new_notebook_color,
-        t,
-    );
-
-    ui.add_space(8.0);
-    draw_paper_sheet_grid_for(
-        ui,
-        PaperGridTarget {
-            id_salt: "new_nb_sheet_tile",
-            theme: app.session.prefs.theme,
-            auto_contrast: app.session.prefs.auto_contrast_with_theme,
-            template: &mut app.view.new_notebook_template,
-            color: app.view.new_notebook_color,
-            custom_template_id: &mut app.view.new_notebook_custom_template_id,
-            clear_custom: None,
-        },
-        t,
-    );
-
-    ui.add_space(10.0);
-    draw_custom_templates_section(app, ui, TemplatePickerTarget::NewNotebook, t);
 }
 
 fn page_setup_effective_dims(app: &PaperCraftApp) -> (u32, u32) {
@@ -2927,7 +2782,7 @@ fn draw_sheet_tint_strip(ui: &mut egui::Ui, selected: &mut PaperColor, t: &Token
     });
 }
 
-fn paint_tint_chip_swatch(p: &egui::Painter, rect: Rect, color: PaperColor, border: Color32) {
+pub(crate) fn paint_tint_chip_swatch(p: &egui::Painter, rect: Rect, color: PaperColor, border: Color32) {
     let bg = to_color32(color.background_color());
     let line = ensure_preview_line_contrast(bg, to_color32(color.line_color()));
     p.rect_filled(rect, 3.0, bg);
@@ -3381,7 +3236,7 @@ mod tests {
         assert!(app.view.cover_color_draft.open);
         assert_eq!(app.view.cover_color_draft.hex_draft, "#2B7A78");
 
-        // Step 0 renders Notebook Name & Book Cover without Paper Ruling clutter.
+        // Cover gallery renders Classic Hardcovers, Studio Palette, and Custom Color without Paper clutter.
         let mut new_nb_text = Vec::new();
         for _ in 0..3 {
             let raw = egui::RawInput {
@@ -3393,24 +3248,23 @@ mod tests {
             };
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_visuals(ui.ctx(), UiTheme::Dark);
-                let t = Tokens::dark();
-                render_new_notebook_body(&mut app, ui, &t);
-                render_new_notebook_footer(&mut app, ui, &t);
+                let _ = crate::new_notebook_modal::show(&mut app, ui, 1.0, 1.0, true);
             });
             new_nb_text.clear();
             collect_shape_texts(&out.shapes, &mut new_nb_text);
             out.drop_without_applying_deltas();
         }
         let joined = new_nb_text.join(" | ");
-        assert!(joined.contains("Notebook Name"));
-        assert!(joined.contains("Book Cover"));
+        assert!(joined.contains("New Notebook"));
+        assert!(joined.contains("Classic Hardcovers"));
+        assert!(joined.contains("Studio Palette"));
+        assert!(joined.contains("Custom Color"));
         assert!(joined.contains("Quick cover colors"));
-        assert!(!joined.contains("First Page Paper"));
-        assert!(!joined.contains("Starter Preset"));
+        assert!(!joined.contains("Essentials"));
 
-        // Step 2 renders First Page Paper cleanly on its dedicated step.
-        app.view.new_notebook_step = 2;
-        let out_step2 = ctx.run_ui(
+        // Switching to Paper mode renders categorized paper templates cleanly.
+        app.view.new_notebook_step = 1;
+        let out_paper = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -3420,15 +3274,15 @@ mod tests {
             },
             |ui| {
                 crate::theme::apply_visuals(ui.ctx(), UiTheme::Dark);
-                let t = Tokens::dark();
-                render_new_notebook_body(&mut app, ui, &t);
-                render_new_notebook_footer(&mut app, ui, &t);
+                let _ = crate::new_notebook_modal::show(&mut app, ui, 1.0, 1.0, true);
             },
         );
-        let mut step2_text = Vec::new();
-        collect_shape_texts(&out_step2.shapes, &mut step2_text);
-        out_step2.drop_without_applying_deltas();
-        assert!(step2_text.join(" | ").contains("First Page Paper"));
+        let mut paper_text = Vec::new();
+        collect_shape_texts(&out_paper.shapes, &mut paper_text);
+        out_paper.drop_without_applying_deltas();
+        let paper_joined = paper_text.join(" | ");
+        assert!(paper_joined.contains("Essentials"));
+        assert!(paper_joined.contains("Planners"));
 
         // Switching back to a preset collapses the inline custom studio cleanly.
         let mut preset_draft = CoverColorDraftState::default();
@@ -3894,65 +3748,52 @@ mod tests {
             papercraft_doc::PageResolutionPreset::Standard
         );
 
-        // Advance Step 0 -> Step 1 (`Size & Orientation`) using Next button (after initial sizing frame).
-        let _ = run_page_setup_modal_frame(&ctx, &mut app, Vec::new(), 0.02);
-        click_page_setup_label(&ctx, &mut app, "Next", 0.08);
-        assert_eq!(app.view.new_notebook_step, 1);
-
         let mut texts = Vec::new();
         for frame in 0..5 {
             let shapes = run_page_setup_modal_frame(
                 &ctx,
                 &mut app,
                 Vec::new(),
-                0.20 + f64::from(frame) * 0.05,
+                0.02 + f64::from(frame) * 0.05,
             );
             texts.clear();
             collect_shape_texts(&shapes, &mut texts);
         }
         let joined = texts.join(" | ");
-        assert!(
-            joined.contains("Sheet Size & Aspect Ratio"),
-            "got: {joined}"
-        );
-        assert!(joined.contains("Orientation:"), "got: {joined}");
+        assert!(joined.contains("Standard"), "got: {joined}");
         assert!(joined.contains("1200 × 1600 pt"), "got: {joined}");
 
-        // Pick A4 + Landscape on Step 1, advance to Step 2, click Back then Next, then Create Notebook.
-        click_page_setup_label(&ctx, &mut app, "A4", 0.50);
-        click_page_setup_label(&ctx, &mut app, "Landscape", 0.62);
+        // Configure A4 + Landscape and create notebook directly without stepped Next clicks.
+        app.view
+            .new_notebook_format
+            .select_preset(papercraft_doc::PageResolutionPreset::A4);
+        app.view
+            .new_notebook_format
+            .set_orientation(papercraft_doc::PageOrientation::Landscape);
         app.view.new_notebook_title = "Deck A4".to_string();
-        click_page_setup_label(&ctx, &mut app, "Next", 0.74);
-        assert_eq!(app.view.new_notebook_step, 2);
-        click_page_setup_label(&ctx, &mut app, "Back", 0.86);
-        assert_eq!(app.view.new_notebook_step, 1);
-        click_page_setup_label(&ctx, &mut app, "Next", 0.98);
-        assert_eq!(app.view.new_notebook_step, 2);
-        click_page_setup_label(&ctx, &mut app, "Create Notebook", 1.10);
+        click_page_setup_label(&ctx, &mut app, "Create Notebook", 0.50);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.doc.title, "Deck A4");
         assert_eq!(app.session.doc.page_dimensions(0), Some((1684, 1190)));
 
-        // Re-open, configure Custom resolution on Step 1, navigate to Step 2, and create notebook.
-        let mut settle_t = 1.25;
+        // Re-open, configure Custom dimensions, verify inline Width/Height controls, and create.
+        let mut settle_t = 0.75;
         for _ in 0..8 {
             let _ = run_page_setup_modal_frame(&ctx, &mut app, Vec::new(), settle_t);
             settle_t += 0.05;
         }
         modal::open(&mut app, modal::ActiveModal::NewNotebook);
         app.view.new_notebook_title = "UltraWide".to_string();
-        click_page_setup_label(&ctx, &mut app, "Next", 1.70);
-        click_page_setup_label(&ctx, &mut app, "Custom Size", 1.82);
         app.view
             .new_notebook_format
             .set_custom_dimensions(2560, 1440);
         let mut custom_shapes = Vec::new();
-        for frame in 0..5 {
+        for frame in 0..6 {
             custom_shapes = run_page_setup_modal_frame(
                 &ctx,
                 &mut app,
                 Vec::new(),
-                1.95 + f64::from(frame) * 0.05,
+                1.30 + f64::from(frame) * 0.05,
             );
         }
         let mut custom_texts = Vec::new();
@@ -3965,8 +3806,7 @@ mod tests {
             "got: {custom_joined}"
         );
 
-        click_page_setup_label(&ctx, &mut app, "Next", 2.25);
-        click_page_setup_label(&ctx, &mut app, "Create Notebook", 2.38);
+        click_page_setup_label(&ctx, &mut app, "Create Notebook", 1.75);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.doc.title, "UltraWide");
         assert_eq!(app.session.doc.page_dimensions(0), Some((2560, 1440)));
@@ -3986,18 +3826,15 @@ mod tests {
         modal::open(&mut app, modal::ActiveModal::NewNotebook);
         app.view.new_notebook_title = "Organic Chemistry".to_string();
         app.view.new_notebook_folder = "College/Spring".to_string();
+        app.view.new_notebook_favorite = true;
         app.view.new_notebook_tag_input = "lab, lecture".to_string();
         let _ = run_page_setup_modal_frame(&ctx, &mut app, Vec::new(), 0.05);
 
-        // Star as favorite and click the 1-click suggestion chip "+#exam".
-        click_page_setup_label(&ctx, &mut app, "Mark Favorite", 0.14);
-        assert!(app.view.new_notebook_favorite);
-        click_page_setup_label(&ctx, &mut app, "+#exam", 0.24);
+        // Click the 1-click suggestion chip "+#exam" in the left sidebar and create directly.
+        click_page_setup_label(&ctx, &mut app, "+#exam", 0.20);
         assert_eq!(app.view.new_notebook_tags, vec!["exam".to_string()]);
 
-        click_page_setup_label(&ctx, &mut app, "Next", 0.36);
-        click_page_setup_label(&ctx, &mut app, "Next", 0.48);
-        click_page_setup_label(&ctx, &mut app, "Create Notebook", 0.60);
+        click_page_setup_label(&ctx, &mut app, "Create Notebook", 0.45);
 
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.doc.title, "Organic Chemistry");
@@ -4082,7 +3919,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
-        modal::open(&mut app, modal::ActiveModal::NewNotebook);
+        modal::open(&mut app, modal::ActiveModal::NotebookSettings);
 
         let samples = [
             (0usize, "Classic Navy", "Custom Color"),
@@ -4091,7 +3928,7 @@ mod tests {
         ];
         let mut measured_sizes = Vec::new();
         for (step, row1_first, row2_first) in samples {
-            app.view.new_notebook_step = step;
+            app.view.notebook_settings_step = step;
             let mut shapes = Vec::new();
             for frame in 0..4 {
                 shapes = run_page_setup_modal_frame(

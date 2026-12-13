@@ -118,8 +118,8 @@ impl ActiveModal {
             Self::NewNotebook => DialogSpec {
                 icon: Icon::Notebook,
                 title: "New Notebook",
-                subtitle: "Create your notebook step by step: details, cover, sheet size, and paper style.",
-                width: 680.0,
+                subtitle: "Choose a cover, paper template, sheet size, and notebook details.",
+                width: crate::new_notebook_modal::NEW_NOTEBOOK_MODAL_WIDTH,
                 min_body_height: 524.0,
             },
             Self::NotebookSettings => DialogSpec {
@@ -665,13 +665,12 @@ fn show_inner_with_motion(
             export_modal::render_body,
             export_modal::render_footer,
         ),
-        ActiveModal::NewNotebook => show_dialog(
+        ActiveModal::NewNotebook => crate::new_notebook_modal::show(
             app,
             ui,
-            active,
-            motion,
-            customization_modals::render_new_notebook_body,
-            customization_modals::render_new_notebook_footer,
+            motion.eased,
+            motion.backdrop_eased,
+            motion.interactive,
         ),
         ActiveModal::NotebookSettings => show_dialog(
             app,
@@ -871,8 +870,9 @@ fn render_app_update_footer(_app: &mut PaperCraftApp, _ui: &mut egui::Ui, _t: &T
 
 fn modal_steps(active: ActiveModal) -> Option<&'static [ModalStepSpec]> {
     match active {
-        ActiveModal::NewNotebook | ActiveModal::NotebookSettings => Some(NOTEBOOK_SECTION_STEPS),
-        ActiveModal::Export
+        ActiveModal::NotebookSettings => Some(NOTEBOOK_SECTION_STEPS),
+        ActiveModal::NewNotebook
+        | ActiveModal::Export
         | ActiveModal::ConfirmDeleteNotebook
         | ActiveModal::ConfirmReorderPage
         | ActiveModal::AccountSync
@@ -2213,6 +2213,7 @@ pub(crate) fn step_action_button_rejectable(
 }
 
 /// Outcome returned by [`render_stepped_footer`].
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SteppedFooterOutcome {
     pub close_modal: bool,
@@ -2220,6 +2221,7 @@ pub(crate) struct SteppedFooterOutcome {
 }
 
 /// Standardized stepped modal footer bar: `[left_slot] ... [Cancel] [Back] [Next | Finish]`.
+#[allow(dead_code)]
 pub(crate) fn render_stepped_footer(
     ui: &mut egui::Ui,
     step: &mut usize,
