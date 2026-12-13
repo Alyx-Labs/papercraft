@@ -79,7 +79,7 @@
 > PaperCraft is currently in **public beta** — core handwriting, notebook, PDF annotation, and self-hosted sync workflows are in place while polish continues ahead of `1.0`. Development remains **unhurried and focused on staying extremely lightweight**—prioritizing responsiveness, stability, and clean pure-Rust foundations over feature bloat.
 >
 > - **Mobile expansion:** Because the drawing, document, format, and sync engine (`L0–L5`) is strictly decoupled from the UI shell (`L6`), the same core already powers the native **Android** beta build—and the long-term goal is to bring lightweight ports to **iOS and tablets** without rewriting the core.
-> - **Feedback & Issues (no Pull Requests yet):** At the moment, all development is being handled personally while the project evolves—if you spot a bug or have an idea, please open an **[Issue](https://github.com/Alyx-Labs/papercraft/issues)** instead of a Pull Request.
+> - **Feedback & Issues:** If you spot a bug or have an idea, please open an **[Issue](https://github.com/Alyx-Labs/papercraft/issues)**.
 > - **Beta data tip:** While the format and sync engine mature ahead of `1.0`, keep periodic backups of your `library/` folder or export important notebooks as `.pcraft` / `.pcraftpkg`.
 
 ## Project status & vision (Public Beta)
@@ -473,8 +473,6 @@ cargo clippy --target wasm32-unknown-unknown -p papercraft-web --all-targets --n
 See the [Command Reference](docs/COMMANDS.md) for CLI automation (`papercraft-cli`), branding regeneration (`cargo xtask branding`), and all output paths.
 
 ## Contributing
-
-At the moment, all development is being handled personally to avoid bottlenecks while the project evolves. Please **do not open Pull Requests** yet.
 
 If you spot a bug or have an idea, open an **[Issue](https://github.com/Alyx-Labs/papercraft/issues)** so it can be tracked and prioritized.
 
