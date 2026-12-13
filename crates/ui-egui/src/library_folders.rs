@@ -18,7 +18,7 @@ use egui::{
 use papercraft_color::{Color, contrast_ratio, relative_luminance};
 use papercraft_doc::{
     Document, FOLDER_COLOR_PRESETS, MAX_FOLDER_DEPTH, MAX_FOLDER_PATH_CHARS, MAX_LIBRARY_FOLDERS,
-    UserStudioConfig, sanitize_library_folders,
+    sanitize_library_folders,
 };
 use serde_json::json;
 
@@ -171,6 +171,7 @@ pub(crate) fn validate_folder_name(
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FolderVisualColors {
     pub(crate) icon: Color32,
+    pub(crate) on_icon: Color32,
     pub(crate) soft_fill: Color32,
     pub(crate) selected_text: Color32,
 }
@@ -215,6 +216,7 @@ pub(crate) fn folder_visual_colors(custom: Option<Color>, t: &Tokens) -> FolderV
     let Some(raw) = custom else {
         return FolderVisualColors {
             icon: t.accent,
+            on_icon: t.on_accent,
             soft_fill: t.accent_soft,
             selected_text: t.accent,
         };
@@ -222,12 +224,21 @@ pub(crate) fn folder_visual_colors(custom: Option<Color>, t: &Tokens) -> FolderV
     let surface = color32_to_doc(t.toolbar_bg);
     let icon_doc = ensure_contrast(raw, surface, 3.1);
     let icon = to_color32(icon_doc);
+    let dark_fg = Color32::from_rgb(0x18, 0x1A, 0x1F);
+    let on_icon = if crate::theme::wcag_contrast(Color32::WHITE, icon)
+        >= crate::theme::wcag_contrast(dark_fg, icon)
+    {
+        Color32::WHITE
+    } else {
+        dark_fg
+    };
     let soft_alpha = if t.is_dark { 0.22 } else { 0.14 };
     let soft_fill = crate::motion::lerp_color(t.field_bg, icon, soft_alpha);
     let soft_doc = color32_to_doc(soft_fill);
     let text_doc = ensure_contrast(raw, soft_doc, 4.5);
     FolderVisualColors {
         icon,
+        on_icon,
         soft_fill,
         selected_text: to_color32(text_doc),
     }
@@ -900,6 +911,7 @@ pub(crate) fn move_to_folder_menu_contents(
                     index,
                     folder: String::new(),
                 });
+                ui.close();
             }
             let compact_indent = ui.available_width() < 240.0;
             for node in tree {
@@ -924,6 +936,7 @@ pub(crate) fn move_to_folder_menu_contents(
                             index,
                             folder: node.path.clone(),
                         });
+                        ui.close();
                     }
                 });
             }
@@ -944,6 +957,7 @@ pub(crate) fn move_to_folder_menu_contents(
             parent: String::new(),
             move_notebook: Some(index),
         });
+        ui.close();
     }
 }
 
@@ -2535,18 +2549,25 @@ fn paint_folder_notebook_previews(
             pos2(last_left + book_w * 0.38, base_y + 2.0),
             Vec2::new(book_w * 0.86, book_h * 0.96),
         );
-        let eff_tpl = last_doc
+        let (eff_tpl, eff_paper_color, is_pdf) = last_doc
             .with_resolved_page(0, |pg| {
-                if pg.pdf_backdrop.is_some() || pg.custom_image_backdrop.is_some() {
+                let has_backdrop = pg.pdf_backdrop.is_some() || pg.custom_image_backdrop.is_some();
+                let is_pdf = pg.pdf_backdrop.is_some();
+                let eff_tpl = if has_backdrop {
                     papercraft_doc::PaperTemplate::Blank
                 } else {
                     pg.paper_template
-                }
+                };
+                let eff_color = if is_pdf {
+                    papercraft_doc::PaperColor::PureWhite
+                } else {
+                    pg.paper_color
+                };
+                (eff_tpl, eff_color, is_pdf)
             })
-            .unwrap_or(last_doc.paper_template);
-        let paper_colors = last_doc
-            .paper_color
-            .resolved_colors(spec.theme, spec.auto_contrast);
+            .unwrap_or((last_doc.paper_template, last_doc.paper_color, false));
+        let paper_colors =
+            eff_paper_color.resolved_colors(spec.theme, spec.auto_contrast && !is_pdf);
         paint_paper_preview_colors(&clipped, sheet_rect, eff_tpl, paper_colors, t.border);
     }
 
@@ -2720,7 +2741,7 @@ fn folder_tile_palette(
             active_t,
         ),
         arrow_bg: crate::motion::lerp_color(rest_arrow_bg, vis.icon, active_t),
-        arrow_fg: crate::motion::lerp_color(vis.selected_text, t.on_accent, active_t),
+        arrow_fg: crate::motion::lerp_color(vis.selected_text, vis.on_icon, active_t),
         title_color: crate::motion::lerp_color(rest_title, hover_title, active_t),
     }
 }
@@ -3108,7 +3129,12 @@ fn draw_folder_list_row(
             crate::motion::lerp_color(rest_border, vis.icon, active_t),
         );
         p.rect_filled(rect, CornerRadius::same(10), row_fill);
-        p.rect_stroke(rect, CornerRadius::same(10), border_stroke, StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            border_stroke,
+            StrokeKind::Inside,
+        );
 
         // Left folder badge
         let badge_rect = Rect::from_center_size(
@@ -3119,7 +3145,11 @@ fn draw_folder_list_row(
             crate::motion::lerp_color(vis.soft_fill, vis.icon.gamma_multiply(0.24), active_t)
         } else {
             crate::motion::lerp_color(
-                if t.is_dark { t.toolbar_bg } else { t.accent_soft },
+                if t.is_dark {
+                    t.toolbar_bg
+                } else {
+                    t.accent_soft
+                },
                 vis.soft_fill,
                 active_t,
             )
@@ -3137,13 +3167,9 @@ fn draw_folder_list_row(
                 Vec2::new(50.0, 26.0),
             );
             let pill_fill = crate::motion::lerp_color(vis.soft_fill, vis.icon, active_t);
-            let pill_fg = crate::motion::lerp_color(vis.selected_text, t.on_accent, active_t);
+            let pill_fg = crate::motion::lerp_color(vis.selected_text, vis.on_icon, active_t);
             p.rect_filled(open_rect, CornerRadius::same(7), pill_fill);
-            let open_g = p.layout_no_wrap(
-                "Open".to_string(),
-                FontId::proportional(11.5),
-                pill_fg,
-            );
+            let open_g = p.layout_no_wrap("Open".to_string(), FontId::proportional(11.5), pill_fg);
             p.galley(
                 pos2(
                     open_rect.center().x - open_g.size().x * 0.5,
@@ -3209,8 +3235,7 @@ fn draw_folder_list_row(
         .width(menu_w)
         .show(|ui| folder_menu_contents(ui, node, can_add, t, actions));
 
-    let (sync_label, _, _, _) =
-        crate::account_modal::notebook_status_badge_style(sync_status, t);
+    let (sync_label, _, _, _) = crate::account_modal::notebook_status_badge_style(sync_status, t);
     if !more.clicked()
         && resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3265,10 +3290,8 @@ fn draw_new_folder_list_row(
             ),
             StrokeKind::Inside,
         );
-        let ir = Rect::from_center_size(
-            pos2(rect.left() + 24.0, rect.center().y),
-            Vec2::splat(16.0),
-        );
+        let ir =
+            Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(16.0));
         paint_icon(p, ir, Icon::FolderPlus, t.accent);
         let g = p.layout_no_wrap(
             "New Folder...".to_string(),
@@ -3297,7 +3320,7 @@ fn draw_new_folder_list_row(
 // Notebook folder picker (New Notebook & Notebook Settings dialogs)
 // ---------------------------------------------------------------------------
 
-/// Mutable drafts edited by [`draw_folder_picker`].
+/// Mutable drafts edited by [`commit_pending_picker_folder`] and inline folder pickers.
 pub(crate) struct FolderPickerDrafts<'a> {
     pub(crate) folder: &'a mut String,
     pub(crate) new_open: &'a mut bool,
@@ -3320,120 +3343,6 @@ pub(crate) fn commit_pending_picker_folder(
     }
     *new_open = false;
     new_name.clear();
-}
-
-/// Folder dropdown with an inline "New Folder" field for notebook dialogs.
-pub(crate) fn draw_folder_picker(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    known_folders: &[String],
-    prefs: &UserStudioConfig,
-    drafts: FolderPickerDrafts<'_>,
-    t: &Tokens,
-) {
-    let FolderPickerDrafts {
-        folder,
-        new_open,
-        new_name,
-    } = drafts;
-    let mut options: Vec<String> = known_folders.to_vec();
-    if !folder.is_empty() && !options.iter().any(|f| f.eq_ignore_ascii_case(folder)) {
-        options.push(folder.clone());
-        options.sort_by_cached_key(|path| {
-            path.split('/')
-                .map(str::to_lowercase)
-                .collect::<Vec<String>>()
-        });
-    }
-    let picker_avail_w = ui.available_width();
-    let stack_new_btn = picker_avail_w < 280.0 && !*new_open;
-    let combo_w = if *new_open || stack_new_btn {
-        picker_avail_w.clamp(120.0, 260.0)
-    } else {
-        (picker_avail_w - 104.0).clamp(120.0, 260.0)
-    };
-    let display = if folder.is_empty() {
-        "Unfiled (no folder)".to_string()
-    } else {
-        display_folder_path(folder)
-    };
-    let mut draw_picker_combo = |ui: &mut egui::Ui| {
-        crate::theme::studio_combo_box(
-            ui,
-            id_salt,
-            RichText::new(&display).size(12.0).color(t.text),
-            combo_w,
-            |ui| {
-                if picker_option_row(
-                    ui,
-                    Icon::Inbox,
-                    None,
-                    "Unfiled (no folder)",
-                    0,
-                    folder.is_empty(),
-                    t,
-                )
-                .clicked()
-                {
-                    folder.clear();
-                }
-                for option in &options {
-                    let depth = folder_depth(option).saturating_sub(1);
-                    let active = folder.eq_ignore_ascii_case(option);
-                    let icon = if active {
-                        Icon::FolderOpen
-                    } else {
-                        Icon::Folder
-                    };
-                    let icon_color = prefs
-                        .folder_color(option)
-                        .map(|c| folder_visual_colors(Some(c), t).icon);
-                    if picker_option_row(
-                        ui,
-                        icon,
-                        icon_color,
-                        folder_leaf(option),
-                        depth,
-                        active,
-                        t,
-                    )
-                    .on_hover_text(display_folder_path(option))
-                    .clicked()
-                    {
-                        *folder = option.clone();
-                    }
-                }
-            },
-        );
-    };
-    if stack_new_btn {
-        draw_picker_combo(ui);
-        ui.add_space(6.0);
-        if compact_icon_button(ui, Icon::FolderPlus, Some("New Folder"), false, true, t)
-            .on_hover_text("Create a new folder for this notebook")
-            .clicked()
-        {
-            *new_open = true;
-            new_name.clear();
-        }
-    } else {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            draw_picker_combo(ui);
-            if !*new_open
-                && compact_icon_button(ui, Icon::FolderPlus, Some("New Folder"), false, true, t)
-                    .on_hover_text("Create a new folder for this notebook")
-                    .clicked()
-            {
-                *new_open = true;
-                new_name.clear();
-            }
-        });
-    }
-    let new_folder_id = ui.make_persistent_id((id_salt, "inline_new_folder"));
-    crate::motion::animated_collapse(ui, new_folder_id, *new_open, 92.0, |ui| {
-        draw_inline_new_folder(ui, &options, folder, new_open, new_name, t);
-    });
 }
 
 pub(crate) fn picker_option_row(
@@ -4239,7 +4148,10 @@ mod tests {
             assert_ne!(custom_rest.arrow_bg, t.accent_soft);
             assert_ne!(custom_rest.arrow_bg, custom_hover.arrow_bg);
             assert_eq!(custom_hover.arrow_bg, custom_vis.icon);
-            assert_eq!(custom_hover.arrow_fg, t.on_accent);
+            assert_eq!(custom_hover.arrow_fg, custom_vis.on_icon);
+            assert!(
+                crate::theme::wcag_contrast(custom_hover.arrow_fg, custom_hover.arrow_bg) >= 4.5
+            );
 
             assert_ne!(custom_rest.body_fill, neutral_rest.body_fill);
             assert_ne!(custom_rest.title_color, t.text);
@@ -4434,8 +4346,10 @@ mod tests {
             );
             assert!(trash_r.bottom() < folders_hdr_r.top());
             assert!(folders_hdr_r.bottom() < projects_r.top());
-            assert!(PRIMARY_ROW_HEIGHT >= 40.0);
-            assert!(TREE_ROW_HEIGHT >= 34.0);
+            const {
+                assert!(PRIMARY_ROW_HEIGHT >= 40.0);
+                assert!(TREE_ROW_HEIGHT >= 34.0);
+            }
         }
     }
 
@@ -4496,7 +4410,16 @@ mod tests {
                             auto_contrast: false,
                         };
                         draw_folder_tile(ui, &card_spec, &t, &mut actions);
-                        draw_folder_list_row(ui, &node, status, 300.0, true, false, &t, &mut actions);
+                        draw_folder_list_row(
+                            ui,
+                            &node,
+                            status,
+                            300.0,
+                            true,
+                            false,
+                            &t,
+                            &mut actions,
+                        );
                     },
                 );
 
@@ -4539,7 +4462,9 @@ mod tests {
                     "expected bordered sync icon badge on both folder tile and folder list row for {status:?}"
                 );
                 assert!(
-                    !out.shapes.iter().any(|c| has_sync_dot(&c.shape, expected_fg)),
+                    !out.shapes
+                        .iter()
+                        .any(|c| has_sync_dot(&c.shape, expected_fg)),
                     "folder tile and row must not render sync circle dot for {status:?}"
                 );
                 out.drop_without_applying_deltas();
@@ -4547,4 +4472,3 @@ mod tests {
         }
     }
 }
-

@@ -2628,24 +2628,7 @@ pub fn paper_template_geometry(width: u32, height: u32, template: PaperTemplate)
                 y += step;
             }
         }
-        PaperTemplate::Cornell => {
-            let top_y = (h * 0.09).clamp(64.0, 148.0);
-            let summary_y = (h * 0.80).clamp(top_y + 40.0, h - 48.0);
-            let cue_x = (w * 0.27).clamp(120.0, w - 120.0);
-            push_clipped_line(&mut geom, [0.0, top_y], [w, top_y], b, true, 1.5);
-            push_clipped_line(&mut geom, [0.0, summary_y], [w, summary_y], b, true, 1.5);
-            push_clipped_line(&mut geom, [cue_x, top_y], [cue_x, summary_y], b, true, 1.5);
-            let mut y = top_y + 40.0;
-            while y < summary_y - 12.0 {
-                push_clipped_line(&mut geom, [cue_x, y], [w, y], b, false, 1.0);
-                y += 40.0;
-            }
-            let mut sy = summary_y + 40.0;
-            while sy < h - 16.0 {
-                push_clipped_line(&mut geom, [0.0, sy], [w, sy], b, false, 1.0);
-                sy += 40.0;
-            }
-        }
+        PaperTemplate::Cornell => push_cornell_template(&mut geom, w, h),
         PaperTemplate::Isometric => {
             let side = 36.0_f32;
             let half_sqrt3 = 3.0_f32.sqrt() * 0.5;
@@ -2873,6 +2856,9 @@ pub fn paper_template_geometry(width: u32, height: u32, template: PaperTemplate)
             let right_x = w - margin_x;
             let divider_x = (margin_x + 44.0).min(right_x - 32.0);
             let header_line_y = top_y + 30.0;
+            if right_x - margin_x < 48.0 || h - header_line_y < 32.0 {
+                return geom;
+            }
             geom.labels.push(PaperLabel {
                 x: margin_x,
                 y: top_y,
@@ -2911,6 +2897,32 @@ pub fn paper_template_geometry(width: u32, height: u32, template: PaperTemplate)
         }
     }
     geom
+}
+
+fn push_cornell_template(geom: &mut PaperGeometry, w: f32, h: f32) {
+    let b = (w, h);
+    let top_y = (h * 0.09).clamp(64.0, 148.0).min(h * 0.25);
+    let min_summary = (top_y + 40.0).min(h * 0.65);
+    let max_summary = (h - 48.0).max(min_summary).min(h);
+    let summary_y = (h * 0.80).clamp(min_summary, max_summary);
+    let cue_x = if w >= 240.0 {
+        (w * 0.27).clamp(120.0, w - 120.0)
+    } else {
+        (w * 0.27).clamp(0.0, w)
+    };
+    push_clipped_line(geom, [0.0, top_y], [w, top_y], b, true, 1.5);
+    push_clipped_line(geom, [0.0, summary_y], [w, summary_y], b, true, 1.5);
+    push_clipped_line(geom, [cue_x, top_y], [cue_x, summary_y], b, true, 1.5);
+    let mut y = top_y + 40.0;
+    while y < summary_y - 12.0 {
+        push_clipped_line(geom, [cue_x, y], [w, y], b, false, 1.0);
+        y += 40.0;
+    }
+    let mut sy = summary_y + 40.0;
+    while sy < h - 16.0 {
+        push_clipped_line(geom, [0.0, sy], [w, sy], b, false, 1.0);
+        sy += 40.0;
+    }
 }
 
 /// Paper surface tint presets.
@@ -11379,5 +11391,18 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize hidden names config");
         assert!(!decoded.show_sticker_names);
         assert!(!decoded.sanitized().show_sticker_names);
+    }
+
+    #[test]
+    fn paper_template_geometry_handles_tiny_custom_page_sizes_without_panicking() {
+        for &template in PaperTemplate::ALL {
+            for (w, h) in [(64, 64), (120, 120), (200, 140), (140, 200)] {
+                let geom = paper_template_geometry(w, h, template);
+                for line in geom.lines {
+                    assert!(line.x1.is_finite() && line.y1.is_finite());
+                    assert!(line.x2.is_finite() && line.y2.is_finite());
+                }
+            }
+        }
     }
 }

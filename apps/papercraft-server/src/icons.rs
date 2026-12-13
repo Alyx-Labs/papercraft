@@ -1,5 +1,7 @@
 //! Semantic Lucide SVG icon registry for PaperCraft Server.
 
+use std::collections::HashMap;
+
 use egui::{
     Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2, pos2,
 };
@@ -84,15 +86,263 @@ fn icon_svg(icon: Icon) -> &'static str {
     }
 }
 
+const MAX_ICON_RASTER_PX: u32 = 512;
+const MAX_ICON_CACHE_ENTRIES: usize = 96;
+const MAX_ICON_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const STALE_SCALE_GRACE_PASSES: u64 = 2;
+const MAX_HOT_SIZES_PER_ICON: usize = 2;
+
+fn sanitize_pixels_per_point(ppp: f32) -> f32 {
+    if ppp.is_finite() && ppp > 0.0 {
+        ppp.clamp(0.1, 16.0)
+    } else {
+        1.0
+    }
+}
+
+fn ppp_milli(ppp: f32) -> u32 {
+    (sanitize_pixels_per_point(ppp) * 1000.0)
+        .round()
+        .clamp(100.0, 16_000.0) as u32
+}
+
+fn is_finite_positive_rect(rect: Rect) -> bool {
+    rect.min.x.is_finite()
+        && rect.min.y.is_finite()
+        && rect.max.x.is_finite()
+        && rect.max.y.is_finite()
+        && rect.width().is_finite()
+        && rect.height().is_finite()
+        && rect.width() > 0.0
+        && rect.height() > 0.0
+}
+
+#[derive(Clone, Copy)]
+struct SnappedIconPlacement {
+    paint_rect: Rect,
+    raster_px: [u32; 2],
+}
+
+fn snap_icon_rect_to_pixels(rect: Rect, pixels_per_point: f32) -> Option<SnappedIconPlacement> {
+    if !is_finite_positive_rect(rect) {
+        return None;
+    }
+    let ppp = sanitize_pixels_per_point(pixels_per_point);
+    let w = rect.width();
+    let h = rect.height();
+    let (disp_w_px, disp_h_px) = if (w - h).abs() <= 1e-3 {
+        let side = (w * ppp).round().max(1.0);
+        (side, side)
+    } else {
+        ((w * ppp).round().max(1.0), (h * ppp).round().max(1.0))
+    };
+    if !disp_w_px.is_finite() || !disp_h_px.is_finite() {
+        return None;
+    }
+
+    let max_disp_px = disp_w_px.max(disp_h_px);
+    let raster_px = if max_disp_px <= MAX_ICON_RASTER_PX as f32 {
+        [disp_w_px as u32, disp_h_px as u32]
+    } else {
+        let scale = MAX_ICON_RASTER_PX as f32 / max_disp_px;
+        let rw = ((disp_w_px * scale).round() as u32).clamp(1, MAX_ICON_RASTER_PX);
+        let rh = ((disp_h_px * scale).round() as u32).clamp(1, MAX_ICON_RASTER_PX);
+        [rw, rh]
+    };
+
+    let center = rect.center();
+    if !center.x.is_finite() || !center.y.is_finite() {
+        return None;
+    }
+    let min_x_px = (center.x * ppp - disp_w_px * 0.5).round();
+    let min_y_px = (center.y * ppp - disp_h_px * 0.5).round();
+    let paint_rect = Rect::from_min_size(
+        pos2(min_x_px / ppp, min_y_px / ppp),
+        Vec2::new(disp_w_px / ppp, disp_h_px / ppp),
+    );
+    is_finite_positive_rect(paint_rect).then_some(SnappedIconPlacement {
+        paint_rect,
+        raster_px,
+    })
+}
+
 #[derive(Clone)]
 enum CachedIconTexture {
     Ready(egui::TextureHandle),
     Failed,
 }
 
-fn icon_texture(ctx: &egui::Context, icon: Icon) -> Option<egui::TextureHandle> {
-    let cache_id = egui::Id::unique(("pc-server-lucide", icon));
-    if let Some(cached) = ctx.data_mut(|data| data.get_temp::<CachedIconTexture>(cache_id)) {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct IconCacheKey {
+    icon: Icon,
+    size_px: [u32; 2],
+}
+
+#[derive(Clone)]
+struct IconCacheEntry {
+    texture: CachedIconTexture,
+    byte_size: usize,
+    last_used_pass: u64,
+    last_used_seq: u64,
+    last_used_ppp_milli: u32,
+}
+
+#[derive(Clone, Default)]
+struct IconTextureCache {
+    entries: HashMap<IconCacheKey, IconCacheEntry>,
+    total_bytes: usize,
+    use_seq: u64,
+    last_sweep_pass: Option<u64>,
+}
+
+impl IconTextureCache {
+    fn remove_key(&mut self, key: &IconCacheKey) {
+        if let Some(removed) = self.entries.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.byte_size);
+        }
+    }
+
+    fn evict_stale_scale_entries(&mut self, current_pass: u64, current_ppp_milli: u32) {
+        let stale: Vec<IconCacheKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                entry.last_used_ppp_milli != current_ppp_milli
+                    && current_pass.saturating_sub(entry.last_used_pass) >= STALE_SCALE_GRACE_PASSES
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for key in stale {
+            self.remove_key(&key);
+        }
+    }
+
+    fn evict_stale_multi_size_entries(&mut self, current_pass: u64) {
+        let mut counts: HashMap<Icon, usize> = HashMap::new();
+        for key in self.entries.keys() {
+            *counts.entry(key.icon).or_insert(0) += 1;
+        }
+        let mut removals: Vec<IconCacheKey> = Vec::new();
+        for (icon, total_count) in counts {
+            if total_count <= MAX_HOT_SIZES_PER_ICON {
+                continue;
+            }
+            let mut candidates: Vec<(u64, IconCacheKey)> = self
+                .entries
+                .iter()
+                .filter(|(k, e)| {
+                    k.icon == icon
+                        && current_pass.saturating_sub(e.last_used_pass) >= STALE_SCALE_GRACE_PASSES
+                })
+                .map(|(k, e)| (e.last_used_seq, *k))
+                .collect();
+            candidates.sort_unstable_by_key(|(seq, _)| *seq);
+            let mut remaining = total_count;
+            for (_, key) in candidates {
+                if remaining <= MAX_HOT_SIZES_PER_ICON {
+                    break;
+                }
+                removals.push(key);
+                remaining -= 1;
+            }
+        }
+        for key in removals {
+            self.remove_key(&key);
+        }
+    }
+
+    fn maybe_sweep(&mut self, current_pass: u64, current_ppp_milli: u32) {
+        if self.last_sweep_pass == Some(current_pass) {
+            return;
+        }
+        self.last_sweep_pass = Some(current_pass);
+        self.evict_stale_scale_entries(current_pass, current_ppp_milli);
+        self.evict_stale_multi_size_entries(current_pass);
+    }
+
+    fn get_and_touch(
+        &mut self,
+        key: IconCacheKey,
+        current_pass: u64,
+        current_ppp_milli: u32,
+    ) -> Option<CachedIconTexture> {
+        let entry = self.entries.get_mut(&key)?;
+        self.use_seq = self.use_seq.saturating_add(1);
+        entry.last_used_pass = current_pass;
+        entry.last_used_seq = self.use_seq;
+        entry.last_used_ppp_milli = current_ppp_milli;
+        Some(entry.texture.clone())
+    }
+
+    fn insert(
+        &mut self,
+        key: IconCacheKey,
+        texture: CachedIconTexture,
+        byte_size: usize,
+        current_pass: u64,
+        current_ppp_milli: u32,
+    ) {
+        self.use_seq = self.use_seq.saturating_add(1);
+        if let Some(prev) = self.entries.insert(
+            key,
+            IconCacheEntry {
+                texture,
+                byte_size,
+                last_used_pass: current_pass,
+                last_used_seq: self.use_seq,
+                last_used_ppp_milli: current_ppp_milli,
+            },
+        ) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.byte_size);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(byte_size);
+
+        while self.entries.len() > MAX_ICON_CACHE_ENTRIES || self.total_bytes > MAX_ICON_CACHE_BYTES
+        {
+            let victim = self
+                .entries
+                .iter()
+                .filter(|(k, _)| **k != key)
+                .min_by_key(|(_, entry)| {
+                    (entry.last_used_pass >= current_pass, entry.last_used_seq)
+                })
+                .map(|(k, _)| *k);
+            let Some(victim) = victim else {
+                break;
+            };
+            self.remove_key(&victim);
+        }
+    }
+}
+
+fn server_icon_cache_id() -> egui::Id {
+    egui::Id::unique("pc-server-lucide-cache")
+}
+
+fn icon_texture(
+    ctx: &egui::Context,
+    icon: Icon,
+    size_px: [u32; 2],
+    pixels_per_point: f32,
+) -> Option<egui::TextureHandle> {
+    let clamped_px = [
+        size_px[0].clamp(1, MAX_ICON_RASTER_PX),
+        size_px[1].clamp(1, MAX_ICON_RASTER_PX),
+    ];
+    let key = IconCacheKey {
+        icon,
+        size_px: clamped_px,
+    };
+    let current_pass = ctx.cumulative_pass_nr();
+    let current_ppp = ppp_milli(pixels_per_point);
+    let cache_id = server_icon_cache_id();
+
+    let hit = ctx.data_mut(|data| {
+        let cache = data.get_temp_mut_or_default::<IconTextureCache>(cache_id);
+        cache.maybe_sweep(current_pass, current_ppp);
+        cache.get_and_touch(key, current_pass, current_ppp)
+    });
+    if let Some(cached) = hit {
         return match cached {
             CachedIconTexture::Ready(texture) => Some(texture),
             CachedIconTexture::Failed => None,
@@ -100,36 +350,59 @@ fn icon_texture(ctx: &egui::Context, icon: Icon) -> Option<egui::TextureHandle> 
     }
 
     let svg = icon_svg(icon).replace("currentColor", "#ffffff");
-    let image = match egui_extras::image::load_svg_bytes_with_size(
+    let (entry, result) = match egui_extras::image::load_svg_bytes_with_size(
         svg.as_bytes(),
-        egui::SizeHint::Width(72),
+        egui::SizeHint::Size {
+            width: clamped_px[0],
+            height: clamped_px[1],
+            maintain_aspect_ratio: false,
+        },
         &Default::default(),
     ) {
-        Ok(image) => image,
+        Ok(image) => {
+            let byte_size = image.size[0]
+                .saturating_mul(image.size[1])
+                .saturating_mul(4);
+            let texture = ctx.load_texture(
+                format!(
+                    "pc-server-lucide-{icon:?}-{}x{}",
+                    clamped_px[0], clamped_px[1]
+                ),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            (
+                CachedIconTexture::Ready(texture.clone()),
+                (byte_size, Some(texture)),
+            )
+        }
         Err(error) => {
-            log::warn!("Could not render embedded Lucide SVG {icon:?}: {error}");
-            ctx.data_mut(|data| data.insert_temp(cache_id, CachedIconTexture::Failed));
-            return None;
+            log::warn!(
+                "Could not render embedded Lucide SVG {icon:?} ({}x{}): {error}",
+                clamped_px[0],
+                clamped_px[1]
+            );
+            (CachedIconTexture::Failed, (0, None))
         }
     };
 
-    let texture = ctx.load_texture(
-        format!("pc-server-lucide-{icon:?}"),
-        image,
-        egui::TextureOptions::LINEAR,
-    );
     ctx.data_mut(|data| {
-        data.insert_temp(cache_id, CachedIconTexture::Ready(texture.clone()));
+        let cache = data.get_temp_mut_or_default::<IconTextureCache>(cache_id);
+        cache.insert(key, entry, result.0, current_pass, current_ppp);
     });
-    Some(texture)
+    result.1
 }
 
-/// Paints a theme-tinted Lucide outline icon centered inside `rect`.
+/// Paints a theme-tinted Lucide outline icon centered inside `rect` aligned to physical pixels.
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
-    if let Some(texture) = icon_texture(painter.ctx(), icon) {
+    let ppp = painter.pixels_per_point();
+    let Some(placement) = snap_icon_rect_to_pixels(rect, ppp) else {
+        return;
+    };
+    if let Some(texture) = icon_texture(painter.ctx(), icon, placement.raster_px, ppp) {
         painter.image(
             texture.id(),
-            rect,
+            placement.paint_rect,
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             color,
         );
@@ -707,6 +980,92 @@ mod tests {
                 .sum();
             assert!(vertices > 0, "icon {icon:?} produced zero vertices");
         }
+    }
+
+    #[test]
+    fn server_icons_rasterize_1_to_1_align_to_pixels_and_evict_stale_scales() {
+        let ctx = egui::Context::default();
+        let scales = [1.0_f32, 1.25, 1.5, 2.0];
+        let mut alloc_counts = Vec::new();
+        for &ppp in &scales {
+            for _ in 0..=super::STALE_SCALE_GRACE_PASSES {
+                let out = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0))),
+                        viewports: std::iter::once((
+                            egui::ViewportId::ROOT,
+                            egui::ViewportInfo {
+                                native_pixels_per_point: Some(ppp),
+                                ..Default::default()
+                            },
+                        ))
+                        .collect(),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let r = Rect::from_min_size(pos2(12.3, 14.7), Vec2::splat(15.0));
+                        paint_icon(ui.painter(), r, Icon::Server, Color32::WHITE);
+                        paint_icon(
+                            ui.painter(),
+                            Rect::from_min_size(pos2(44.0, 14.0), Vec2::splat(15.0)),
+                            Icon::Settings,
+                            Color32::WHITE,
+                        );
+                    },
+                );
+                let effective_ppp = out.pixels_per_point;
+                let primitives = ctx.tessellate(out.shapes.clone(), effective_ppp);
+                out.drop_without_applying_deltas();
+
+                let tex_mgr = ctx.tex_manager();
+                let tex_guard = tex_mgr.read();
+                let mut seen = 0usize;
+                for clipped in &primitives {
+                    let Primitive::Mesh(mesh) = &clipped.primitive else {
+                        continue;
+                    };
+                    if mesh.texture_id == egui::TextureId::Managed(0) {
+                        continue;
+                    }
+                    let meta = tex_guard
+                        .meta(mesh.texture_id)
+                        .expect("server icon texture meta");
+                    for quad in mesh.vertices.as_chunks::<4>().0 {
+                        seen += 1;
+                        let mut bounds = Rect::NOTHING;
+                        for v in quad {
+                            bounds.extend_with(v.pos);
+                            let px_x = v.pos.x * effective_ppp;
+                            let px_y = v.pos.y * effective_ppp;
+                            assert!(
+                                (px_x - px_x.round()).abs() < 1e-2
+                                    && (px_y - px_y.round()).abs() < 1e-2,
+                                "unaligned server icon vertex at ppp={effective_ppp}: ({px_x}, {px_y})"
+                            );
+                        }
+                        let pw = (bounds.width() * effective_ppp).round() as usize;
+                        let ph = (bounds.height() * effective_ppp).round() as usize;
+                        assert_eq!(meta.size, [pw, ph]);
+                    }
+                }
+                assert_eq!(seen, 2);
+            }
+            alloc_counts.push(ctx.tex_manager().read().num_allocated());
+        }
+
+        let cache_len = ctx.data(|d| {
+            d.get_temp::<super::IconTextureCache>(super::server_icon_cache_id())
+                .map_or(0, |c| c.entries.len())
+        });
+        assert_eq!(
+            cache_len, 2,
+            "stale server icon textures from previous scales must evict"
+        );
+        let final_alloc = alloc_counts.last().copied().unwrap_or(0);
+        assert!(
+            final_alloc <= 4,
+            "server TextureManager leaked old-DPI textures: {alloc_counts:?}"
+        );
     }
 
     #[test]

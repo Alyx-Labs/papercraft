@@ -1,19 +1,23 @@
-//! GoodNotes-inspired split-pane New Notebook dialog built with PaperCraft's native UI components.
+//! Split-pane New Notebook and Notebook Settings dialog built with PaperCraft's
+//! native UI components.
 //!
 //! Structure on desktop/tablet (`width >= 660 px`):
 //! - **Left sidebar** (`t.panel_bg`): dialog title, notebook title input, interactive **Cover** and
-//!   **Paper** preview switcher cards, and bottom organization controls (Folder, Favorite, Tags).
+//!   **Paper** preview switcher cards, organization controls (Folder, Favorite, inline-editable Tags),
+//!   and (in Notebook Settings) quick Trash / Merge actions.
 //! - **Right main pane** (`t.field_bg`): top format bar (Page Size dropdown, Paper Color dropdown,
-//!   Portrait/Landscape orientation toggle, close `×`), optional inline custom dimensions strip,
-//!   scrollable categorized Cover or Paper gallery, and sticky footer with live summary, `Cancel`,
-//!   and `Create Notebook`.
+//!   Portrait/Landscape orientation toggle, optional `Rotate 90°` button in Settings, close `×`),
+//!   optional inline custom dimensions strip, optional page-scope switch / custom backdrop banner in
+//!   Settings, scrollable categorized Cover or Paper gallery, and sticky footer.
 //!
 //! Automatically adapts to a compact single-column vertical layout on phones and narrow viewports.
 
+use std::sync::Arc;
+
 use egui::emath::GuiRounding as _;
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Margin, Order, Rect, RichText,
-    Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Margin, Order, Rect, RichText, Sense,
+    Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 use papercraft_color::Color;
 use papercraft_doc::{
@@ -22,27 +26,76 @@ use papercraft_doc::{
 
 use crate::PaperCraftApp;
 use crate::customization_modals::{
-    CUSTOM_COVER_QUICK_HEXES, TemplatePickerTarget, create_new_notebook_from_draft,
-    draw_custom_templates_section, draw_inline_custom_cover_studio, paint_hardcover_book_cover,
-    paint_paper_preview_colors, paint_tint_chip_swatch, tile_motion_colors,
-    try_commit_tag_input_tokens,
+    CUSTOM_COVER_QUICK_HEXES, TemplatePickerTarget, add_page_with_style_from_draft,
+    can_accept_tag_input, can_commit_inline_tag_edit, create_new_notebook_from_draft,
+    draw_custom_templates_section, draw_inline_custom_cover_studio, page_setup_effective_dims,
+    page_setup_style_label, paint_hardcover_book_cover, paint_paper_preview_colors_rotated,
+    paint_tint_chip_swatch, save_notebook_settings_from_draft, tile_motion_colors,
+    try_commit_active_tag_edit, try_commit_tag_input_tokens,
 };
 use crate::icons::{
-    Icon, SwitchLayout, SwitchOption, chip_close_button, compact_icon_button, icon_button,
-    paint_icon, segmented_switch,
+    Icon, RejectClickOptions, SwitchLayout, SwitchOption, chip_close_button, compact_icon_button,
+    compact_icon_button_rejectable, icon_button, paint_icon, segmented_switch,
 };
 use crate::library_folders::{
     display_folder_path, draw_inline_new_folder, folder_depth, folder_leaf, folder_visual_colors,
     known_library_folders, library_tags_with_counts, picker_option_row,
 };
-use crate::modal::{ActiveModal, ModalMetrics, close, primary_action_button, secondary_action_button};
+use crate::modal::{
+    ActiveModal, ModalMetrics, close, danger_action_button, primary_action_button_rejectable,
+    secondary_action_button, secondary_action_button_rejectable,
+};
+use crate::page_format_picker::PageFormatDraft;
 use crate::theme::{Tokens, studio_combo_box};
 
-pub(crate) const NEW_NOTEBOOK_MODAL_WIDTH: f32 = 880.0;
-const PREFERRED_HEIGHT: f32 = 640.0;
+pub(crate) const NEW_NOTEBOOK_MODAL_WIDTH: f32 = 1000.0;
+const PREFERRED_HEIGHT: f32 = 716.0;
 const EDGE_PAD: f32 = 13.0;
 const TOP_BAR_H: f32 = 54.0;
 const FOOTER_H: f32 = 56.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotebookModalMode {
+    New,
+    Settings,
+}
+
+impl NotebookModalMode {
+    const fn active_modal(self) -> ActiveModal {
+        match self {
+            Self::New => ActiveModal::NewNotebook,
+            Self::Settings => ActiveModal::NotebookSettings,
+        }
+    }
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::New => "New Notebook",
+            Self::Settings => "Notebook Settings",
+        }
+    }
+
+    const fn title_hint(self) -> &'static str {
+        match self {
+            Self::New => "Untitled Notebook",
+            Self::Settings => "Enter notebook name...",
+        }
+    }
+
+    const fn id_salt(self) -> &'static str {
+        match self {
+            Self::New => "new_nb",
+            Self::Settings => "nb_settings",
+        }
+    }
+
+    const fn template_target(self) -> TemplatePickerTarget {
+        match self {
+            Self::New => TemplatePickerTarget::NewNotebook,
+            Self::Settings => TemplatePickerTarget::NotebookSettings,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BrowseSection {
@@ -88,13 +141,72 @@ const PAPER_CATEGORIES: &[(&str, &[PaperTemplate])] = &[
     ),
 ];
 
-/// Renders the GoodNotes-style New Notebook modal dialog.
+/// Renders the split-pane New Notebook modal dialog (steady flow state).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn show(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     eased: f32,
     backdrop_eased: f32,
     interactive: bool,
+) -> ModalMetrics {
+    show_with_flow(app, ui, eased, backdrop_eased, interactive, 1.0, 0.0)
+}
+
+/// Renders the split-pane New Notebook modal dialog with Cover/Paper step-flow motion.
+pub(crate) fn show_with_flow(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    eased: f32,
+    backdrop_eased: f32,
+    interactive: bool,
+    flow_opacity: f32,
+    flow_offset_x: f32,
+) -> ModalMetrics {
+    show_mode_with_flow(
+        app,
+        ui,
+        NotebookModalMode::New,
+        eased,
+        backdrop_eased,
+        interactive,
+        flow_opacity,
+        flow_offset_x,
+    )
+}
+
+/// Renders the split-pane Notebook Settings modal dialog with Cover/Paper step-flow motion.
+pub(crate) fn show_settings_with_flow(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    eased: f32,
+    backdrop_eased: f32,
+    interactive: bool,
+    flow_opacity: f32,
+    flow_offset_x: f32,
+) -> ModalMetrics {
+    show_mode_with_flow(
+        app,
+        ui,
+        NotebookModalMode::Settings,
+        eased,
+        backdrop_eased,
+        interactive,
+        flow_opacity,
+        flow_offset_x,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_mode_with_flow(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    mode: NotebookModalMode,
+    eased: f32,
+    backdrop_eased: f32,
+    interactive: bool,
+    flow_opacity: f32,
+    flow_offset_x: f32,
 ) -> ModalMetrics {
     let ctx = ui.ctx().clone();
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -122,13 +234,21 @@ pub(crate) fn show(
     } else {
         60.0
     };
-    let max_dialog_h = (viewport.height() - outer_v_pad).max(220.0).floor_ui();
+    let safe_vp_h = if viewport.height().is_finite() {
+        viewport.height().max(120.0)
+    } else {
+        480.0
+    };
+    let max_dialog_h = (safe_vp_h - outer_v_pad)
+        .max(120.0)
+        .min(safe_vp_h)
+        .floor_ui();
     let dialog_height = PREFERRED_HEIGHT.min(max_dialog_h).floor_ui();
     let inner_w = (dialog_width - 2.0).max(160.0).floor_ui();
     let inner_h = (dialog_height - 2.0).max(160.0).floor_ui();
     let split_layout = dialog_width >= 660.0 && dialog_height >= 420.0;
 
-    let tag = ActiveModal::NewNotebook.id_tag();
+    let tag = mode.active_modal().id_tag();
     let backdrop_id = ui.make_persistent_id("papercraft_modal_backdrop");
     let modal_id = ui.make_persistent_id(("papercraft_modal_surface", tag));
 
@@ -149,11 +269,7 @@ pub(crate) fn show(
         })
         .inner;
 
-    let mut should_close = false;
-    let mut create_clicked = false;
-    let mut close_btn_rect = Rect::NOTHING;
-    let mut body_rect = Rect::NOTHING;
-    let mut footer_rect = Rect::NOTHING;
+    let mut outcome = LayoutOutcome::default();
 
     let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
     let modal_frame = egui::Frame::NONE
@@ -183,79 +299,128 @@ pub(crate) fn show(
                 ui.set_max_size(vec2(inner_w, inner_h));
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                if split_layout {
-                    let out = draw_split_layout(app, ui, inner_w, inner_h, &t);
-                    should_close |= out.close_clicked;
-                    create_clicked |= out.create_clicked;
-                    close_btn_rect = out.close_btn_rect;
-                    body_rect = out.body_rect;
-                    footer_rect = out.footer_rect;
+                outcome = if split_layout {
+                    draw_split_layout(
+                        app,
+                        mode,
+                        ui,
+                        inner_w,
+                        inner_h,
+                        flow_opacity,
+                        flow_offset_x,
+                        &t,
+                    )
                 } else {
-                    let out = draw_compact_layout(app, ui, inner_w, inner_h, &t);
-                    should_close |= out.close_clicked;
-                    create_clicked |= out.create_clicked;
-                    close_btn_rect = out.close_btn_rect;
-                    body_rect = out.body_rect;
-                    footer_rect = out.footer_rect;
-                }
+                    draw_compact_layout(
+                        app,
+                        mode,
+                        ui,
+                        inner_w,
+                        inner_h,
+                        flow_opacity,
+                        flow_offset_x,
+                        &t,
+                    )
+                };
             });
         });
 
     let modal_rect = modal_resp.response.rect;
     #[cfg(test)]
     ctx.data_mut(|d| {
-        d.insert_temp(
-            Id::unique(("papercraft_test_modal_rect", tag)),
-            modal_rect,
-        );
+        d.insert_temp(Id::unique(("papercraft_test_modal_rect", tag)), modal_rect);
     });
 
-    if interactive && create_clicked {
-        create_new_notebook_from_draft(app);
-        close(app);
-    } else {
-        let pointer_in_modal = backdrop_resp
-            .interact_pointer_pos()
-            .is_some_and(|pos| modal_rect.contains(pos));
-        if interactive && backdrop_resp.clicked() && !pointer_in_modal {
-            should_close = true;
-        }
-        if interactive && should_close {
-            close(app);
+    if interactive {
+        if outcome.open_delete_modal {
+            app.view.pending_delete_notebook = Some(Arc::clone(&app.session.doc));
+            crate::modal::open(app, ActiveModal::ConfirmDeleteNotebook);
+        } else if outcome.open_merge_modal {
+            app.view.transfer_merge_whole_notebook = Some(app.session.active_notebook);
+            app.view.transfer_merge_delete_source = false;
+            crate::modal::open(app, ActiveModal::TransferPages);
+        } else if outcome.add_page_clicked {
+            if add_page_with_style_from_draft(app) {
+                close(app);
+            }
+        } else if outcome.primary_clicked {
+            let ok = match mode {
+                NotebookModalMode::New => create_new_notebook_from_draft(app).is_ok(),
+                NotebookModalMode::Settings => {
+                    save_notebook_settings_from_draft(app);
+                    true
+                }
+            };
+            if ok {
+                close(app);
+            }
+        } else {
+            let pointer_in_modal = backdrop_resp
+                .interact_pointer_pos()
+                .is_some_and(|pos| modal_rect.contains(pos));
+            if backdrop_resp.clicked() && !pointer_in_modal {
+                outcome.close_clicked = true;
+            }
+            if outcome.close_clicked {
+                close(app);
+            }
         }
     }
 
     ModalMetrics {
         modal_rect,
-        close_btn_rect,
-        body_rect,
-        footer_rect,
+        close_btn_rect: outcome.close_btn_rect,
+        body_rect: outcome.body_rect,
+        footer_rect: outcome.footer_rect,
         inner_margin: EDGE_PAD + 1.0,
     }
 }
 
 struct LayoutOutcome {
     close_clicked: bool,
-    create_clicked: bool,
+    primary_clicked: bool,
+    add_page_clicked: bool,
+    open_delete_modal: bool,
+    open_merge_modal: bool,
     close_btn_rect: Rect,
     body_rect: Rect,
     footer_rect: Rect,
 }
 
+impl Default for LayoutOutcome {
+    fn default() -> Self {
+        Self {
+            close_clicked: false,
+            primary_clicked: false,
+            add_page_clicked: false,
+            open_delete_modal: false,
+            open_merge_modal: false,
+            close_btn_rect: Rect::NOTHING,
+            body_rect: Rect::NOTHING,
+            footer_rect: Rect::NOTHING,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_split_layout(
     app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
     ui: &mut egui::Ui,
     inner_w: f32,
     inner_h: f32,
+    flow_opacity: f32,
+    flow_offset_x: f32,
     t: &Tokens,
 ) -> LayoutOutcome {
-    let left_w = (inner_w * 0.275).clamp(216.0, 246.0).floor_ui();
+    let left_w = (inner_w * 0.268).clamp(220.0, 268.0).floor_ui();
     let right_w = (inner_w - left_w - 1.0).max(320.0).floor_ui();
 
     let (full_rect, _) = ui.allocate_exact_size(vec2(inner_w, inner_h), Sense::hover());
     let left_rect = Rect::from_min_size(full_rect.min, vec2(left_w, inner_h));
     let sep_x = left_rect.right();
-    let right_rect = Rect::from_min_size(pos2(sep_x + 1.0, full_rect.top()), vec2(right_w, inner_h));
+    let right_rect =
+        Rect::from_min_size(pos2(sep_x + 1.0, full_rect.top()), vec2(right_w, inner_h));
 
     // Paint subtle sidebar surface and crisp vertical hairline divider.
     let p = ui.painter();
@@ -271,16 +436,17 @@ fn draw_split_layout(
     );
     p.vline(sep_x + 0.5, full_rect.y_range(), Stroke::new(1.0, t.border));
 
-    // Left sidebar: title, name field, Cover & Paper preview switcher cards, Folder/Favorite/Tags.
+    // Left sidebar: title, name field, Cover & Paper switcher cards, Folder/Favorite/Tags, and Settings actions.
     let mut left_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(left_rect)
             .layout(Layout::top_down(Align::Min)),
     );
     left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-    draw_left_sidebar(app, &mut left_ui, left_w, inner_h, t);
+    let (open_delete_modal, open_merge_modal) =
+        draw_left_sidebar(app, mode, &mut left_ui, left_w, inner_h, t);
 
-    // Right main pane: top format bar, optional custom dims strip, scrollable gallery, footer.
+    // Right main pane: top format bar, optional custom dims/scope banners, scrollable gallery, footer.
     let mut right_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(right_rect)
@@ -290,35 +456,96 @@ fn draw_split_layout(
     right_ui.spacing_mut().item_spacing = Vec2::ZERO;
 
     let top_rect = Rect::from_min_size(right_rect.min, vec2(right_w, TOP_BAR_H));
-    let (close_clicked, close_btn_rect) = draw_right_top_bar(app, &mut right_ui, top_rect, t);
-    draw_hline(right_ui.painter(), right_rect.left(), right_rect.right(), top_rect.bottom(), t);
+    let (close_clicked, close_btn_rect) = draw_right_top_bar(app, mode, &mut right_ui, top_rect, t);
+    draw_hline(
+        right_ui.painter(),
+        right_rect.left(),
+        right_rect.right(),
+        top_rect.bottom(),
+        t,
+    );
 
     let footer_top = (right_rect.bottom() - FOOTER_H).max(top_rect.bottom() + 40.0);
+    let pinned_top = top_rect.bottom() + 1.0;
+    let pinned_max_bottom = (footer_top - 48.0).max(pinned_top);
+    let pinned_area = Rect::from_min_max(
+        pos2(right_rect.left(), pinned_top),
+        pos2(right_rect.right(), pinned_max_bottom),
+    );
+    let mut pinned_ui = right_ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(pinned_area)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    pinned_ui.set_clip_rect(pinned_area.intersect(right_ui.clip_rect()));
+    pinned_ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let pinned_start_y = pinned_ui.cursor().top();
+    draw_custom_dimensions_collapse(app, mode, &mut pinned_ui, true, t);
+    let pinned_used_h = (pinned_ui.cursor().top() - pinned_start_y)
+        .max(0.0)
+        .round_ui();
+    let gallery_top = if pinned_used_h > 0.5 {
+        let sep_y = (pinned_top + pinned_used_h)
+            .min(footer_top - 40.0)
+            .floor_ui();
+        draw_hline(
+            right_ui.painter(),
+            right_rect.left(),
+            right_rect.right(),
+            sep_y,
+            t,
+        );
+        sep_y + 1.0
+    } else {
+        pinned_top
+    };
+
     let gallery_outer = Rect::from_min_max(
-        pos2(right_rect.left(), top_rect.bottom() + 1.0),
+        pos2(right_rect.left(), gallery_top),
         pos2(right_rect.right(), footer_top - 1.0),
     );
-    let body_rect = draw_right_gallery(app, &mut right_ui, gallery_outer, t);
+    let body_rect = draw_right_gallery(
+        app,
+        mode,
+        &mut right_ui,
+        gallery_outer,
+        flow_opacity,
+        flow_offset_x,
+        t,
+    );
 
-    draw_hline(right_ui.painter(), right_rect.left(), right_rect.right(), footer_top - 0.5, t);
+    draw_hline(
+        right_ui.painter(),
+        right_rect.left(),
+        right_rect.right(),
+        footer_top - 0.5,
+        t,
+    );
     let footer_box = Rect::from_min_max(pos2(right_rect.left(), footer_top), right_rect.max);
-    let (cancel_clicked, create_clicked, footer_rect) =
-        draw_footer_bar(app, &mut right_ui, footer_box, true, t);
+    let (cancel_clicked, primary_clicked, add_page_clicked, footer_rect) =
+        draw_footer_bar(app, mode, &mut right_ui, footer_box, true, t);
 
     LayoutOutcome {
         close_clicked: close_clicked || cancel_clicked,
-        create_clicked,
+        primary_clicked,
+        add_page_clicked,
+        open_delete_modal,
+        open_merge_modal,
         close_btn_rect,
         body_rect,
         footer_rect,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_compact_layout(
     app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
     ui: &mut egui::Ui,
     inner_w: f32,
     inner_h: f32,
+    flow_opacity: f32,
+    flow_offset_x: f32,
     t: &Tokens,
 ) -> LayoutOutcome {
     let (full_rect, _) = ui.allocate_exact_size(vec2(inner_w, inner_h), Sense::hover());
@@ -344,10 +571,15 @@ fn draw_compact_layout(
     header_ui
         .painter()
         .rect_filled(badge_rect, 7.0, t.accent_soft);
-    paint_icon(header_ui.painter(), badge_rect.shrink(5.0), Icon::Notebook, t.accent);
+    paint_icon(
+        header_ui.painter(),
+        badge_rect.shrink(5.0),
+        Icon::Notebook,
+        t.accent,
+    );
     header_ui.add_space(8.0);
     header_ui.label(
-        RichText::new("New Notebook")
+        RichText::new(mode.title())
             .size(15.0)
             .strong()
             .color(t.text),
@@ -380,8 +612,12 @@ fn draw_compact_layout(
     );
     scroll_ui.set_clip_rect(scroll_outer.intersect(root_ui.clip_rect()));
 
+    let mut add_page_clicked = false;
+    let mut open_delete_modal = false;
+    let mut open_merge_modal = false;
+
     egui::ScrollArea::vertical()
-        .id_salt("new_nb_compact_scroll")
+        .id_salt((mode.id_salt(), "compact_scroll"))
         .auto_shrink([false, false])
         .show(&mut scroll_ui, |ui| {
             egui::Frame::NONE
@@ -390,50 +626,91 @@ fn draw_compact_layout(
                     ui.set_width((scroll_outer.width() - 24.0).max(160.0));
                     ui.spacing_mut().item_spacing.y = 8.0;
 
-                    draw_title_input_block(app, ui, t);
+                    draw_title_input_block(app, mode, ui, t);
 
-                    let section = BrowseSection::from_step(app.view.new_notebook_step);
+                    let section = BrowseSection::from_step(current_step(app, mode));
                     let switch_opts = [
-                        SwitchOption::new(Some(Icon::Notebook), Some("Cover"), "Browse notebook covers", true),
-                        SwitchOption::new(Some(Icon::Paper), Some("Paper"), "Browse paper templates", true),
+                        SwitchOption::new(
+                            Some(Icon::Notebook),
+                            Some("Cover"),
+                            "Browse notebook covers",
+                            true,
+                        ),
+                        SwitchOption::new(
+                            Some(Icon::Paper),
+                            Some("Paper"),
+                            "Browse paper templates",
+                            true,
+                        ),
                     ];
                     let (picked, _) = segmented_switch(
                         ui,
-                        "new_nb_compact_section",
+                        (mode.id_salt(), "compact_section"),
                         &switch_opts,
                         Some(section.as_step()),
                         SwitchLayout::EqualWidth,
                         t,
                     );
                     if let Some(idx) = picked {
-                        app.view.new_notebook_step = idx;
+                        set_step(app, mode, idx);
                     }
 
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        draw_page_size_combo(app, ui, 118.0, t);
-                        draw_paper_color_combo(app, ui, 116.0, t);
-                        draw_orientation_toggle(app, ui, t);
+                        draw_page_size_combo(app, mode, ui, 118.0, t);
+                        draw_paper_color_combo(app, mode, ui, 116.0, t);
+                        draw_orientation_toggle(app, mode, ui, t);
+                        if mode == NotebookModalMode::Settings {
+                            draw_rotate_page_control(app, ui, true, t);
+                        }
                     });
 
-                    draw_custom_dimensions_collapse(app, ui, t);
+                    crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
+                        draw_custom_dimensions_collapse(app, mode, ui, false, t);
+                        if mode == NotebookModalMode::Settings {
+                            draw_settings_scope_banner(app, ui, t);
+                            if BrowseSection::from_step(current_step(app, mode))
+                                == BrowseSection::Paper
+                            {
+                                draw_settings_custom_backdrop_banner(app, ui, t);
+                            }
+                        }
 
-                    match BrowseSection::from_step(app.view.new_notebook_step) {
-                        BrowseSection::Cover => draw_cover_gallery(app, ui, t),
-                        BrowseSection::Paper => draw_paper_gallery(app, ui, t),
-                    }
+                        match BrowseSection::from_step(current_step(app, mode)) {
+                            BrowseSection::Cover => draw_cover_gallery(app, mode, ui, t),
+                            BrowseSection::Paper => draw_paper_gallery(app, mode, ui, t),
+                        }
+                    });
 
                     ui.add_space(4.0);
                     draw_collapsible_category(
                         ui,
-                        "compact_org",
+                        (mode.id_salt(), "compact_org"),
                         "Folder, Favorite & Tags",
                         false,
                         t,
                         |ui| {
-                            draw_organization_controls(app, ui, t);
+                            draw_organization_controls(app, mode, ui, t);
                         },
                     );
+
+                    if mode == NotebookModalMode::Settings {
+                        ui.add_space(2.0);
+                        let read_only = app.session.is_read_only();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            if draw_add_page_button(ui, !read_only, t) {
+                                add_page_clicked = true;
+                            }
+                            let (del, merge) = draw_settings_notebook_actions(app, ui, t);
+                            open_delete_modal |= del;
+                            open_merge_modal |= merge;
+                        });
+                    }
+                    if let Some(ref err) = app.view.template_import_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).size(11.0).color(t.danger_fg));
+                    }
                 });
         });
 
@@ -445,12 +722,16 @@ fn draw_compact_layout(
         t,
     );
     let footer_box = Rect::from_min_max(pos2(full_rect.left(), footer_top), full_rect.max);
-    let (cancel_clicked, create_clicked, footer_rect) =
-        draw_footer_bar(app, &mut root_ui, footer_box, false, t);
+    let (cancel_clicked, primary_clicked, footer_add_page, footer_rect) =
+        draw_footer_bar(app, mode, &mut root_ui, footer_box, false, t);
+    add_page_clicked |= footer_add_page;
 
     LayoutOutcome {
         close_clicked: close_clicked || cancel_clicked,
-        create_clicked,
+        primary_clicked,
+        add_page_clicked,
+        open_delete_modal,
+        open_merge_modal,
         close_btn_rect,
         body_rect,
         footer_rect,
@@ -459,16 +740,19 @@ fn draw_compact_layout(
 
 fn draw_left_sidebar(
     app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
     ui: &mut egui::Ui,
     left_w: f32,
     inner_h: f32,
     t: &Tokens,
-) {
+) -> (bool, bool) {
     let pad_x = 14.0;
     let content_w = (left_w - pad_x * 2.0).max(160.0);
+    let mut open_delete_modal = false;
+    let mut open_merge_modal = false;
 
     egui::ScrollArea::vertical()
-        .id_salt("new_nb_left_sidebar_scroll")
+        .id_salt((mode.id_salt(), "left_sidebar_scroll"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_height(inner_h);
@@ -478,15 +762,20 @@ fn draw_left_sidebar(
                     ui.set_width(content_w);
                     ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Sidebar Header ("New Notebook")
+                    // Sidebar Header
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let (badge_rect, _) =
                             ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                         ui.painter().rect_filled(badge_rect, 6.0, t.accent_soft);
-                        paint_icon(ui.painter(), badge_rect.shrink(4.5), Icon::Notebook, t.accent);
+                        paint_icon(
+                            ui.painter(),
+                            badge_rect.shrink(4.5),
+                            Icon::Notebook,
+                            t.accent,
+                        );
                         ui.label(
-                            RichText::new("New Notebook")
+                            RichText::new(mode.title())
                                 .size(15.0)
                                 .strong()
                                 .color(t.text),
@@ -494,25 +783,23 @@ fn draw_left_sidebar(
                     });
 
                     ui.add_space(12.0);
-                    draw_title_input_block(app, ui, t);
+                    draw_title_input_block(app, mode, ui, t);
 
                     ui.add_space(12.0);
-                    let section = BrowseSection::from_step(app.view.new_notebook_step);
+                    let section = BrowseSection::from_step(current_step(app, mode));
 
                     // Cover Preview Switcher Card
-                    ui.label(
-                        RichText::new("Cover")
-                            .size(11.5)
-                            .strong()
-                            .color(if section == BrowseSection::Cover {
-                                t.accent
-                            } else {
-                                t.text_muted
-                            }),
-                    );
+                    ui.label(RichText::new("Cover").size(11.5).strong().color(
+                        if section == BrowseSection::Cover {
+                            t.accent
+                        } else {
+                            t.text_muted
+                        },
+                    ));
                     ui.add_space(5.0);
                     if draw_sidebar_cover_card(
                         app,
+                        mode,
                         ui,
                         content_w,
                         section == BrowseSection::Cover,
@@ -520,25 +807,23 @@ fn draw_left_sidebar(
                     )
                     .clicked()
                     {
-                        app.view.new_notebook_step = BrowseSection::Cover.as_step();
+                        set_step(app, mode, BrowseSection::Cover.as_step());
                     }
 
                     ui.add_space(12.0);
 
                     // Paper Preview Switcher Card
-                    ui.label(
-                        RichText::new("Paper")
-                            .size(11.5)
-                            .strong()
-                            .color(if section == BrowseSection::Paper {
-                                t.accent
-                            } else {
-                                t.text_muted
-                            }),
-                    );
+                    ui.label(RichText::new("Paper").size(11.5).strong().color(
+                        if section == BrowseSection::Paper {
+                            t.accent
+                        } else {
+                            t.text_muted
+                        },
+                    ));
                     ui.add_space(5.0);
                     if draw_sidebar_paper_card(
                         app,
+                        mode,
                         ui,
                         content_w,
                         section == BrowseSection::Paper,
@@ -546,7 +831,7 @@ fn draw_left_sidebar(
                     )
                     .clicked()
                     {
-                        app.view.new_notebook_step = BrowseSection::Paper.as_step();
+                        set_step(app, mode, BrowseSection::Paper.as_step());
                     }
 
                     ui.add_space(14.0);
@@ -559,16 +844,73 @@ fn draw_left_sidebar(
                     );
                     ui.add_space(10.0);
 
-                    draw_organization_controls(app, ui, t);
+                    draw_organization_controls(app, mode, ui, t);
+
+                    if mode == NotebookModalMode::Settings {
+                        ui.add_space(14.0);
+                        let (sep2_rect, _) =
+                            ui.allocate_exact_size(vec2(content_w, 1.0), Sense::hover());
+                        ui.painter().hline(
+                            sep2_rect.x_range(),
+                            sep2_rect.center().y,
+                            Stroke::new(1.0, t.border),
+                        );
+                        ui.add_space(10.0);
+                        let (del, merge) = draw_settings_notebook_actions(app, ui, t);
+                        open_delete_modal = del;
+                        open_merge_modal = merge;
+                    }
                 });
         });
+
+    (open_delete_modal, open_merge_modal)
 }
 
-fn draw_title_input_block(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    ui.label(RichText::new("Title").size(11.5).strong().color(t.text_muted));
+fn draw_settings_notebook_actions(
+    app: &PaperCraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) -> (bool, bool) {
+    let read_only = app.session.is_read_only();
+    let can_merge = !read_only && app.session.notebooks.len() > 1;
+    let mut open_delete = false;
+    let mut open_merge = false;
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        if danger_action_button(ui, "Move to Trash", !read_only, t)
+            .on_hover_text("Move this notebook to Trash (recoverable for 30 days)")
+            .clicked()
+        {
+            open_delete = true;
+        }
+        if app.session.notebooks.len() > 1
+            && secondary_action_button(ui, "Merge...", can_merge, t)
+                .on_hover_text("Append all pages of this notebook onto another notebook")
+                .clicked()
+        {
+            open_merge = true;
+        }
+    });
+
+    (open_delete, open_merge)
+}
+
+fn draw_title_input_block(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) {
+    ui.label(
+        RichText::new("Title")
+            .size(11.5)
+            .strong()
+            .color(t.text_muted),
+    );
     ui.add_space(5.0);
 
-    let edit_id = ui.make_persistent_id("new_notebook_title_input");
+    let edit_id = ui.make_persistent_id((mode.id_salt(), "title_input"));
     let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
     let avail_w = ui.available_width().max(120.0);
     let box_fill = if t.is_dark {
@@ -599,8 +941,9 @@ fn draw_title_input_block(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                     if has_focus { t.accent } else { t.text_muted },
                 );
                 let input_w = (ui.available_width() - 2.0).max(60.0);
+                let title_buf = title_mut(app, mode);
                 let resp = ui.add(
-                    egui::TextEdit::singleline(&mut app.view.new_notebook_title)
+                    egui::TextEdit::singleline(title_buf)
                         .id(edit_id)
                         .desired_width(input_w)
                         .frame(egui::Frame::NONE)
@@ -608,30 +951,26 @@ fn draw_title_input_block(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                         .align(Align2::LEFT_CENTER)
                         .font(FontId::proportional(13.0))
                         .text_color(t.text)
-                        .hint_text("Untitled Notebook"),
+                        .hint_text(mode.title_hint()),
                 );
-                crate::record_text_edit_snapshot(
-                    ui.ctx(),
-                    &resp,
-                    &app.view.new_notebook_title,
-                    false,
-                    false,
-                );
+                crate::record_text_edit_snapshot(ui.ctx(), &resp, title_buf, false, false);
             });
         });
 }
 
 fn draw_sidebar_cover_card(
     app: &PaperCraftApp,
+    mode: NotebookModalMode,
     ui: &mut egui::Ui,
     width: f32,
     active: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let card_id = ui.make_persistent_id("new_nb_sidebar_cover_card");
+    let card_id = ui.make_persistent_id((mode.id_salt(), "sidebar_cover_card"));
     let style = sidebar_card_motion(ui, card_id, active, t);
-    let label = app.view.new_notebook_cover.display_label();
-    let title_on_cover = app.view.new_notebook_title.trim();
+    let sel_cover = cover(app, mode);
+    let label = sel_cover.display_label();
+    let title_on_cover = title_ref(app, mode).trim();
     let cover_title = (!title_on_cover.is_empty()).then_some(title_on_cover);
 
     let frame_resp = egui::Frame::NONE
@@ -646,7 +985,7 @@ fn draw_sidebar_cover_card(
                 paint_hardcover_book_cover(
                     ui.painter(),
                     book_rect,
-                    app.view.new_notebook_cover,
+                    sel_cover,
                     cover_title,
                     style.border_color,
                 );
@@ -675,20 +1014,27 @@ fn draw_sidebar_cover_card(
 
 fn draw_sidebar_paper_card(
     app: &PaperCraftApp,
+    mode: NotebookModalMode,
     ui: &mut egui::Ui,
     width: f32,
     active: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let card_id = ui.make_persistent_id("new_nb_sidebar_paper_card");
+    let card_id = ui.make_persistent_id((mode.id_salt(), "sidebar_paper_card"));
     let style = sidebar_card_motion(ui, card_id, active, t);
-    let label = active_paper_style_label(app);
-    let (eff_w, eff_h) = app.view.new_notebook_format.effective_dimensions();
-    let colors = app.view.new_notebook_color.resolved_colors(
+    let label = active_paper_style_label(app, mode);
+    let (eff_w, eff_h) = paper_effective_dims(app, mode);
+    let colors = paper_color(app, mode).resolved_colors(
         app.session.prefs.theme,
         app.session.prefs.auto_contrast_with_theme,
     );
-    let is_custom_tpl = app.view.new_notebook_custom_template_id.is_some();
+    let turns = if mode == NotebookModalMode::Settings {
+        app.view.page_setup_quarter_turns.rem_euclid(4)
+    } else {
+        0
+    };
+    let active_custom_id = custom_template_id(app, mode).map(str::to_owned);
+    let active_tpl = paper_template(app, mode);
 
     let frame_resp = egui::Frame::NONE
         .fill(style.fill)
@@ -705,25 +1051,78 @@ fn draw_sidebar_paper_card(
                     4.0,
                     Color32::from_black_alpha(if t.is_dark { 65 } else { 22 }),
                 );
-                paint_paper_preview_colors(
-                    ui.painter(),
-                    sheet_rect,
-                    if is_custom_tpl {
-                        PaperTemplate::Blank
-                    } else {
-                        app.view.new_notebook_template
-                    },
-                    colors,
-                    style.border_color,
-                );
-                if is_custom_tpl {
-                    paint_icon(
+
+                let mut painted_backdrop = false;
+                if let Some(ref tpl_id) = active_custom_id
+                    && let Some(tpl) = app
+                        .session
+                        .prefs
+                        .custom_templates
+                        .iter()
+                        .find(|item| &item.id == tpl_id)
+                {
+                    painted_backdrop = crate::pdf_view::paint_custom_template_preview_rotated(
+                        ui.ctx(),
                         ui.painter(),
-                        Rect::from_center_size(sheet_rect.center(), vec2(18.0, 18.0)),
-                        Icon::Image,
-                        t.accent,
+                        sheet_rect,
+                        tpl,
+                        220,
+                        turns as u8,
                     );
+                    if painted_backdrop {
+                        ui.painter().rect_stroke(
+                            sheet_rect,
+                            4.0,
+                            Stroke::new(1.0, style.border_color),
+                            StrokeKind::Inside,
+                        );
+                    }
+                } else if mode == NotebookModalMode::Settings
+                    && !app.view.page_setup_clear_custom
+                    && (app.session.doc.pdf_backdrop.is_some()
+                        || app.session.doc.custom_image_backdrop.is_some())
+                {
+                    painted_backdrop = crate::pdf_view::paint_doc_pdf_backdrop_with_rotation(
+                        ui.ctx(),
+                        ui.painter(),
+                        sheet_rect,
+                        &app.session.doc,
+                        220,
+                        turns as u8,
+                    );
+                    if painted_backdrop {
+                        ui.painter().rect_stroke(
+                            sheet_rect,
+                            4.0,
+                            Stroke::new(1.0, style.border_color),
+                            StrokeKind::Inside,
+                        );
+                    }
                 }
+
+                if !painted_backdrop {
+                    paint_paper_preview_colors_rotated(
+                        ui.painter(),
+                        sheet_rect,
+                        if active_custom_id.is_some() {
+                            PaperTemplate::Blank
+                        } else {
+                            active_tpl
+                        },
+                        colors,
+                        style.border_color,
+                        turns,
+                    );
+                    if active_custom_id.is_some() {
+                        paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(sheet_rect.center(), vec2(18.0, 18.0)),
+                            Icon::Image,
+                            t.accent,
+                        );
+                    }
+                }
+
                 ui.add_space(7.0);
                 ui.add(
                     egui::Label::new(
@@ -777,14 +1176,24 @@ fn sidebar_card_motion(ui: &egui::Ui, id: Id, selected: bool, t: &Tokens) -> Car
     }
 }
 
-fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+fn draw_organization_controls(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) {
     let known_folders = known_library_folders(app);
     let library_tags = library_tags_with_counts(app);
     let avail_w = ui.available_width().max(150.0);
 
     // Row 1 labels: Folder + Favorite
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Folder").size(11.0).strong().color(t.text_muted));
+        ui.label(
+            RichText::new("Folder")
+                .size(11.0)
+                .strong()
+                .color(t.text_muted),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
                 RichText::new("Favorite")
@@ -799,30 +1208,31 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
     // Row 1 controls: compact folder dropdown + Favorite star toggle button
     let fav_btn_w = 28.0;
     let combo_w = (avail_w - fav_btn_w - 6.0).max(100.0);
-    let mut folder_options = known_folders.clone();
-    if !app.view.new_notebook_folder.is_empty()
+    let mut folder_options = known_folders;
+    let cur_folder = folder_ref(app, mode).to_string();
+    if !cur_folder.is_empty()
         && !folder_options
             .iter()
-            .any(|f| f.eq_ignore_ascii_case(&app.view.new_notebook_folder))
+            .any(|f| f.eq_ignore_ascii_case(&cur_folder))
     {
-        folder_options.push(app.view.new_notebook_folder.clone());
+        folder_options.push(cur_folder.clone());
         folder_options.sort_by_cached_key(|path| {
             path.split('/')
                 .map(str::to_lowercase)
                 .collect::<Vec<String>>()
         });
     }
-    let folder_display = if app.view.new_notebook_folder.is_empty() {
+    let folder_display = if cur_folder.is_empty() {
         "Unfiled (no folder)".to_string()
     } else {
-        display_folder_path(&app.view.new_notebook_folder)
+        display_folder_path(&cur_folder)
     };
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         studio_combo_box(
             ui,
-            "new_nb_sidebar_folder_combo",
+            (mode.id_salt(), "sidebar_folder_combo"),
             RichText::new(&folder_display).size(11.5).color(t.text),
             combo_w,
             |ui| {
@@ -832,16 +1242,16 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                     None,
                     "Unfiled (no folder)",
                     0,
-                    app.view.new_notebook_folder.is_empty(),
+                    folder_ref(app, mode).is_empty(),
                     t,
                 )
                 .clicked()
                 {
-                    app.view.new_notebook_folder.clear();
+                    folder_mut(app, mode).clear();
                 }
                 for option in &folder_options {
                     let depth = folder_depth(option).saturating_sub(1);
-                    let active = app.view.new_notebook_folder.eq_ignore_ascii_case(option);
+                    let active = folder_ref(app, mode).eq_ignore_ascii_case(option);
                     let icon = if active {
                         Icon::FolderOpen
                     } else {
@@ -864,7 +1274,7 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                     .on_hover_text(display_folder_path(option))
                     .clicked()
                     {
-                        app.view.new_notebook_folder = option.clone();
+                        *folder_mut(app, mode) = option.clone();
                     }
                 }
                 ui.separator();
@@ -885,7 +1295,7 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             },
         );
 
-        let fav = app.view.new_notebook_favorite;
+        let fav = favorite_ref(app, mode);
         let fav_tip = if fav {
             "Favorite — click to remove star"
         } else {
@@ -895,90 +1305,272 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             .on_hover_text(fav_tip)
             .clicked()
         {
-            app.view.new_notebook_favorite = !fav;
+            *favorite_mut(app, mode) = !fav;
         }
     });
 
     // Inline new-folder creation box when triggered from the dropdown.
-    let new_folder_id = ui.make_persistent_id("new_nb_sidebar_inline_new_folder");
-    crate::motion::animated_collapse(ui, new_folder_id, app.view.folder_picker_new_open, 92.0, |ui| {
+    let new_folder_id = ui.make_persistent_id((mode.id_salt(), "sidebar_inline_new_folder"));
+    let new_open = app.view.folder_picker_new_open;
+    crate::motion::animated_collapse(ui, new_folder_id, new_open, 92.0, |ui| {
+        let mut folder_buf = std::mem::take(folder_mut(app, mode));
+        let mut open_flag = app.view.folder_picker_new_open;
+        let mut name_buf = std::mem::take(&mut app.view.folder_picker_new_name);
         draw_inline_new_folder(
             ui,
             &folder_options,
-            &mut app.view.new_notebook_folder,
-            &mut app.view.folder_picker_new_open,
-            &mut app.view.folder_picker_new_name,
+            &mut folder_buf,
+            &mut open_flag,
+            &mut name_buf,
             t,
         );
+        *folder_mut(app, mode) = folder_buf;
+        app.view.folder_picker_new_open = open_flag;
+        app.view.folder_picker_new_name = name_buf;
     });
 
     ui.add_space(10.0);
-    ui.label(RichText::new("Tags").size(11.0).strong().color(t.text_muted));
+    ui.label(
+        RichText::new("Tags")
+            .size(11.0)
+            .strong()
+            .color(t.text_muted),
+    );
     ui.add_space(4.0);
 
-    let tag_resp = ui.add_sized(
-        [avail_w, 26.0],
-        egui::TextEdit::singleline(&mut app.view.new_notebook_tag_input)
-            .id(ui.make_persistent_id("new_nb_sidebar_tag_input"))
-            .margin(Margin::symmetric(8, 3))
-            .align(Align2::LEFT_CENTER)
-            .font(FontId::proportional(11.5))
-            .hint_text("Add tags (comma-separated)..."),
-    );
-    crate::record_text_edit_snapshot(
-        ui.ctx(),
-        &tag_resp,
-        &app.view.new_notebook_tag_input,
-        false,
-        false,
-    );
-    let tag_enter = tag_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    if tag_enter && !app.view.new_notebook_tag_input.trim().is_empty()
-        && try_commit_tag_input_tokens(
-            &app.view.new_notebook_tag_input,
-            &mut app.view.new_notebook_tags,
+    let add_btn_id = ui.make_persistent_id((mode.id_salt(), "tag_add_btn"));
+    let can_add = can_accept_tag_input(tag_input_ref(app, mode), tags_ref(app, mode));
+    let add_btn_w = 56.0;
+    let input_w = (avail_w - add_btn_w - 6.0).max(80.0);
+
+    let mut tag_enter = false;
+    let mut add_clicked = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let tag_buf = tag_input_mut(app, mode);
+        let tag_resp = ui.add_sized(
+            [input_w, 26.0],
+            egui::TextEdit::singleline(tag_buf)
+                .id(ui.make_persistent_id((mode.id_salt(), "sidebar_tag_input")))
+                .margin(Margin::symmetric(8, 3))
+                .align(Align2::LEFT_CENTER)
+                .font(FontId::proportional(11.5))
+                .hint_text("Add tags..."),
+        );
+        crate::record_text_edit_snapshot(ui.ctx(), &tag_resp, tag_buf, false, false);
+        tag_enter = tag_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+        let add_resp = compact_icon_button_rejectable(
+            ui,
+            Icon::Plus,
+            Some("Add"),
+            false,
+            can_add,
+            RejectClickOptions {
+                allow_reject_click: true,
+                explicit_id: Some(add_btn_id),
+            },
+            t,
         )
-    {
-        app.view.new_notebook_tag_input.clear();
+        .on_hover_text(if can_add {
+            "Add entered tags"
+        } else {
+            "Enter one or more new tags (comma-separated)"
+        });
+        add_clicked = add_resp.clicked();
+    });
+
+    if add_clicked || (tag_enter && !tag_input_ref(app, mode).trim().is_empty()) {
+        let mut input_val = std::mem::take(tag_input_mut(app, mode));
+        let mut tags_val = std::mem::take(tags_mut(app, mode));
+        let accepted = try_commit_tag_input_tokens(&input_val, &mut tags_val);
+        *tags_mut(app, mode) = tags_val;
+        if accepted {
+            input_val.clear();
+            crate::motion::clear_reject_shake(ui.ctx(), add_btn_id);
+        } else {
+            *tag_input_mut(app, mode) = input_val;
+            if !tag_input_ref(app, mode).trim().is_empty() || add_clicked {
+                crate::motion::trigger_reject_shake(ui.ctx(), add_btn_id);
+            }
+        }
     }
 
-    // Active tag chips
-    if !app.view.new_notebook_tags.is_empty() {
-        ui.add_space(5.0);
+    // Active tag chips (clickable for inline rename)
+    let tag_snapshot = tags_ref(app, mode).to_vec();
+    if !tag_snapshot.is_empty() {
+        ui.add_space(6.0);
         let mut remove_idx = None;
+        let mut start_edit_idx = None;
+        let mut cancel_edit = false;
+        let mut commit_edit = false;
+
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            for (idx, tag_ref) in app.view.new_notebook_tags.iter().enumerate() {
-                let tag_color = app.session.prefs.tag_color(tag_ref);
-                let vis = folder_visual_colors(tag_color, t);
-                let border_color = if tag_color.is_some() {
-                    vis.icon
-                } else {
-                    t.accent
-                };
-                egui::Frame::NONE
-                    .fill(vis.soft_fill)
-                    .stroke(Stroke::new(1.0, border_color))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            ui.label(
-                                RichText::new(format!("#{tag_ref}"))
-                                    .size(10.5)
-                                    .strong()
-                                    .color(vis.selected_text),
-                            );
-                            if chip_close_button(ui, "Remove tag", vis.selected_text, t).clicked() {
-                                remove_idx = Some(idx);
-                            }
+            for (idx, tag_ref) in tag_snapshot.iter().enumerate() {
+                if app.view.tag_edit_index == Some(idx) {
+                    let edit_id = ui.make_persistent_id((mode.id_salt(), "inline_tag_edit", idx));
+                    let save_btn_id =
+                        ui.make_persistent_id((mode.id_salt(), "inline_tag_save", idx));
+                    let valid_edit =
+                        can_commit_inline_tag_edit(&tag_snapshot, idx, &app.view.tag_edit_draft);
+                    let box_w = (avail_w - 64.0).clamp(64.0, 130.0);
+                    egui::Frame::NONE
+                        .fill(t.field_bg)
+                        .stroke(Stroke::new(1.2, t.accent))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(5, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                let edit_resp = ui.add_sized(
+                                    [box_w, 20.0],
+                                    egui::TextEdit::singleline(&mut app.view.tag_edit_draft)
+                                        .id(edit_id)
+                                        .frame(egui::Frame::NONE)
+                                        .margin(Margin::ZERO)
+                                        .align(Align2::LEFT_CENTER)
+                                        .font(FontId::proportional(11.0)),
+                                );
+                                if app.view.tag_edit_focus_pending {
+                                    edit_resp.request_focus();
+                                    app.view.tag_edit_focus_pending = false;
+                                }
+                                crate::record_text_edit_snapshot(
+                                    ui.ctx(),
+                                    &edit_resp,
+                                    &app.view.tag_edit_draft,
+                                    false,
+                                    false,
+                                );
+                                if edit_resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    commit_edit = true;
+                                }
+                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    cancel_edit = true;
+                                }
+
+                                let ok_resp = compact_icon_button_rejectable(
+                                    ui,
+                                    Icon::Check,
+                                    None,
+                                    true,
+                                    valid_edit,
+                                    RejectClickOptions {
+                                        allow_reject_click: true,
+                                        explicit_id: Some(save_btn_id),
+                                    },
+                                    t,
+                                )
+                                .on_hover_text(if valid_edit {
+                                    "Save tag edit"
+                                } else {
+                                    "Enter a unique non-empty tag name"
+                                });
+                                if ok_resp.clicked() {
+                                    commit_edit = true;
+                                }
+                                if chip_close_button(ui, "Cancel tag edit", t.text_muted, t)
+                                    .clicked()
+                                {
+                                    cancel_edit = true;
+                                }
+                            });
                         });
-                    });
+                } else {
+                    let tag_color = app.session.prefs.tag_color(tag_ref);
+                    let vis = folder_visual_colors(tag_color, t);
+                    let border_color = if tag_color.is_some() {
+                        vis.icon
+                    } else {
+                        t.accent
+                    };
+                    egui::Frame::NONE
+                        .fill(vis.soft_fill)
+                        .stroke(Stroke::new(1.0, border_color))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(format!("#{tag_ref}"))
+                                                .size(10.5)
+                                                .strong()
+                                                .color(vis.selected_text),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Click to rename tag")
+                                    .clicked()
+                                {
+                                    start_edit_idx = Some(idx);
+                                }
+                                if chip_close_button(ui, "Remove tag", vis.selected_text, t)
+                                    .clicked()
+                                {
+                                    remove_idx = Some(idx);
+                                }
+                            });
+                        });
+                }
             }
         });
-        if let Some(rm_idx) = remove_idx {
-            app.view.new_notebook_tags.remove(rm_idx);
+
+        if cancel_edit {
+            app.view.tag_edit_index = None;
+            app.view.tag_edit_draft.clear();
+            app.view.tag_edit_focus_pending = false;
+        } else if commit_edit {
+            let save_btn_id = ui.make_persistent_id((
+                mode.id_salt(),
+                "inline_tag_save",
+                app.view.tag_edit_index.unwrap_or(0),
+            ));
+            let mut tags_val = std::mem::take(tags_mut(app, mode));
+            let accepted = try_commit_active_tag_edit(
+                &mut tags_val,
+                &mut app.view.tag_edit_index,
+                &mut app.view.tag_edit_draft,
+                &mut app.view.tag_edit_focus_pending,
+            );
+            *tags_mut(app, mode) = tags_val;
+            if accepted {
+                crate::motion::clear_reject_shake(ui.ctx(), save_btn_id);
+            } else {
+                crate::motion::trigger_reject_shake(ui.ctx(), save_btn_id);
+            }
+        } else if let Some(idx) = start_edit_idx {
+            let mut tags_val = std::mem::take(tags_mut(app, mode));
+            let _ = try_commit_active_tag_edit(
+                &mut tags_val,
+                &mut app.view.tag_edit_index,
+                &mut app.view.tag_edit_draft,
+                &mut app.view.tag_edit_focus_pending,
+            );
+            if idx < tags_val.len() {
+                app.view.tag_edit_index = Some(idx);
+                app.view.tag_edit_draft = tags_val[idx].clone();
+                app.view.tag_edit_focus_pending = true;
+            }
+            *tags_mut(app, mode) = tags_val;
+        } else if let Some(rm_idx) = remove_idx {
+            if rm_idx < tags_ref(app, mode).len() {
+                tags_mut(app, mode).remove(rm_idx);
+            }
+            if app.view.tag_edit_index == Some(rm_idx) {
+                app.view.tag_edit_index = None;
+                app.view.tag_edit_draft.clear();
+            } else if let Some(edit_i) = app.view.tag_edit_index
+                && edit_i > rm_idx
+            {
+                app.view.tag_edit_index = Some(edit_i - 1);
+            }
         }
     }
 
@@ -986,7 +1578,11 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
     let unused_suggestions: Vec<String> = library_tags
         .iter()
         .map(|(name, _)| name.as_str())
-        .filter(|cand| !app.view.new_notebook_tags.iter().any(|existing| existing == cand))
+        .filter(|cand| {
+            !tags_ref(app, mode)
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(cand))
+        })
         .take(3)
         .map(str::to_owned)
         .collect();
@@ -996,9 +1592,8 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for suggestion in &unused_suggestions {
                 let sug_color = app.session.prefs.tag_color(suggestion);
-                let sug_border = sug_color.map_or(t.border, |c| {
-                    folder_visual_colors(Some(c), t).icon
-                });
+                let sug_border =
+                    sug_color.map_or(t.border, |c| folder_visual_colors(Some(c), t).icon);
                 let resp = ui
                     .add(
                         egui::Button::new(
@@ -1014,9 +1609,9 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Click to add existing library tag");
                 if resp.clicked() {
-                    app.view.new_notebook_tags.push(suggestion.clone());
-                    app.view.new_notebook_tags =
-                        papercraft_doc::sanitize_notebook_tags(&app.view.new_notebook_tags);
+                    let tags_val = tags_mut(app, mode);
+                    tags_val.push(suggestion.clone());
+                    *tags_val = papercraft_doc::sanitize_notebook_tags(tags_val);
                 }
             }
         });
@@ -1025,11 +1620,21 @@ fn draw_organization_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
 
 fn draw_right_top_bar(
     app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
     ui: &mut egui::Ui,
     top_rect: Rect,
     t: &Tokens,
 ) -> (bool, Rect) {
     let inner = top_rect.shrink2(vec2(EDGE_PAD, EDGE_PAD));
+    let tight_bar = inner.width() < 550.0;
+    let combo_w = if inner.width() < 440.0 {
+        96.0
+    } else if tight_bar {
+        112.0
+    } else {
+        130.0
+    };
+
     let mut bar_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)
@@ -1037,28 +1642,75 @@ fn draw_right_top_bar(
     );
     bar_ui.spacing_mut().item_spacing.x = 8.0;
 
-    draw_page_size_combo(app, &mut bar_ui, 134.0, t);
-    draw_paper_color_combo(app, &mut bar_ui, 132.0, t);
+    draw_page_size_combo(app, mode, &mut bar_ui, combo_w, t);
+    draw_paper_color_combo(app, mode, &mut bar_ui, combo_w - 2.0, t);
 
     bar_ui
         .with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().item_spacing.x = 8.0;
             let close_resp = icon_button(ui, Icon::Close, None, false, true, t)
                 .on_hover_text("Close dialog (Esc)");
-            draw_orientation_toggle(app, ui, t);
+            if mode == NotebookModalMode::Settings {
+                draw_rotate_page_control(app, ui, !tight_bar, t);
+            }
+            draw_orientation_toggle(app, mode, ui, t);
             (close_resp.clicked(), close_resp.rect)
         })
         .inner
 }
 
-fn draw_page_size_combo(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32, t: &Tokens) {
-    let orient = app.view.new_notebook_format.orientation;
-    let current = app.view.new_notebook_format.preset;
+fn draw_rotate_page_control(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    show_label: bool,
+    t: &Tokens,
+) {
+    let turns = app.view.page_setup_quarter_turns.rem_euclid(4);
+    if turns != 0 {
+        let deg = turns * 90;
+        egui::Frame::NONE
+            .fill(t.accent_soft)
+            .stroke(Stroke::new(1.0, t.accent.gamma_multiply(0.55)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("{deg}°"))
+                        .size(10.5)
+                        .strong()
+                        .color(t.accent),
+                );
+            });
+    }
+    let label = if show_label {
+        Some("Rotate 90°")
+    } else {
+        None
+    };
+    if compact_icon_button(ui, Icon::RotateCw, label, turns != 0, true, t)
+        .on_hover_text("Rotate page 90° clockwise (swaps width & height and turns strokes)")
+        .clicked()
+    {
+        app.view.page_setup_quarter_turns = (turns + 1).rem_euclid(4);
+        app.view.page_setup_format.swap_dimensions();
+    }
+}
+
+fn draw_page_size_combo(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    width: f32,
+    t: &Tokens,
+) {
+    let fmt = *paper_format(app, mode);
+    let orient = fmt.orientation;
+    let current = fmt.preset;
     let selected_label = page_size_display_label(current, orient);
 
     studio_combo_box(
         ui,
-        "new_nb_page_size_combo",
+        (mode.id_salt(), "page_size_combo"),
         RichText::new(selected_label).size(12.0).color(t.text),
         width,
         |ui| {
@@ -1068,15 +1720,15 @@ fn draw_page_size_combo(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32, 
                 let dims = if preset == PageResolutionPreset::Custom {
                     format!(
                         "{} × {} pt",
-                        app.view.new_notebook_format.custom_width.clamp(64, 8192),
-                        app.view.new_notebook_format.custom_height.clamp(64, 8192)
+                        fmt.custom_width.clamp(64, 8192),
+                        fmt.custom_height.clamp(64, 8192)
                     )
                 } else {
                     let (w, h) = preset.dimensions_with_orientation(orient);
                     format!("{w} × {h} pt")
                 };
                 if draw_combo_option_with_meta(ui, title, &dims, active, t).clicked() {
-                    app.view.new_notebook_format.select_preset(preset);
+                    paper_format_mut(app, mode).select_preset(preset);
                 }
             }
         },
@@ -1085,18 +1737,24 @@ fn draw_page_size_combo(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32, 
     .on_hover_text("Choose sheet size and aspect ratio");
 }
 
-fn draw_paper_color_combo(app: &mut PaperCraftApp, ui: &mut egui::Ui, width: f32, t: &Tokens) {
-    let current = app.view.new_notebook_color;
+fn draw_paper_color_combo(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    width: f32,
+    t: &Tokens,
+) {
+    let current = paper_color(app, mode);
     studio_combo_box(
         ui,
-        "new_nb_paper_color_combo",
+        (mode.id_salt(), "paper_color_combo"),
         RichText::new(current.label()).size(12.0).color(t.text),
         width,
         |ui| {
             for &color in PaperColor::ALL {
                 let active = color == current;
                 if draw_paper_color_combo_row(ui, color, active, t).clicked() {
-                    app.view.new_notebook_color = color;
+                    *paper_color_mut(app, mode) = color;
                 }
             }
         },
@@ -1124,7 +1782,10 @@ fn draw_combo_option_with_meta(
         let fg = if selected { t.accent } else { t.text };
         let title_galley = p.layout_no_wrap(title.to_string(), FontId::proportional(12.0), fg);
         p.galley(
-            pos2(rect.left() + 9.0, rect.center().y - title_galley.size().y * 0.5),
+            pos2(
+                rect.left() + 9.0,
+                rect.center().y - title_galley.size().y * 0.5,
+            ),
             title_galley,
             fg,
         );
@@ -1141,7 +1802,10 @@ fn draw_combo_option_with_meta(
             meta_color,
         );
         if selected {
-            let check = Rect::from_center_size(pos2(rect.right() - 13.0, rect.center().y), vec2(12.0, 12.0));
+            let check = Rect::from_center_size(
+                pos2(rect.right() - 13.0, rect.center().y),
+                vec2(12.0, 12.0),
+            );
             paint_icon(p, check, Icon::Check, t.accent);
         }
     }
@@ -1163,17 +1827,29 @@ fn draw_paper_color_combo_row(
         } else if resp.hovered() {
             p.rect_filled(rect, CornerRadius::same(5), t.border.gamma_multiply(0.45));
         }
-        let swatch_rect = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(18.0, 14.0));
-        paint_tint_chip_swatch(p, swatch_rect, color, if selected { t.accent } else { t.border });
+        let swatch_rect =
+            Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(18.0, 14.0));
+        paint_tint_chip_swatch(
+            p,
+            swatch_rect,
+            color,
+            if selected { t.accent } else { t.border },
+        );
         let fg = if selected { t.accent } else { t.text };
         let galley = p.layout_no_wrap(color.label().to_string(), FontId::proportional(12.0), fg);
         p.galley(
-            pos2(swatch_rect.right() + 8.0, rect.center().y - galley.size().y * 0.5),
+            pos2(
+                swatch_rect.right() + 8.0,
+                rect.center().y - galley.size().y * 0.5,
+            ),
             galley,
             fg,
         );
         if selected {
-            let check = Rect::from_center_size(pos2(rect.right() - 13.0, rect.center().y), vec2(12.0, 12.0));
+            let check = Rect::from_center_size(
+                pos2(rect.right() - 13.0, rect.center().y),
+                vec2(12.0, 12.0),
+            );
             paint_icon(p, check, Icon::Check, t.accent);
         }
     }
@@ -1181,8 +1857,13 @@ fn draw_paper_color_combo_row(
         .on_hover_text(color.description())
 }
 
-fn draw_orientation_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let track_id = ui.make_persistent_id("new_nb_orientation_toggle");
+fn draw_orientation_toggle(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) {
+    let track_id = ui.make_persistent_id((mode.id_salt(), "orientation_toggle"));
     let seg_w = 28.0;
     let seg_h = 24.0;
     let pad = 2.0;
@@ -1192,14 +1873,20 @@ fn draw_orientation_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
     let (track_rect, _) = ui.allocate_exact_size(vec2(track_w, track_h), Sense::hover());
 
     let seg_rects = [
-        Rect::from_min_size(pos2(track_rect.left() + pad, track_rect.top() + pad), vec2(seg_w, seg_h)),
         Rect::from_min_size(
-            pos2(track_rect.left() + pad + seg_w + gap, track_rect.top() + pad),
+            pos2(track_rect.left() + pad, track_rect.top() + pad),
+            vec2(seg_w, seg_h),
+        ),
+        Rect::from_min_size(
+            pos2(
+                track_rect.left() + pad + seg_w + gap,
+                track_rect.top() + pad,
+            ),
             vec2(seg_w, seg_h),
         ),
     ];
     let orientations = [PageOrientation::Portrait, PageOrientation::Landscape];
-    let active_idx = usize::from(app.view.new_notebook_format.orientation == PageOrientation::Landscape);
+    let active_idx = usize::from(paper_format(app, mode).orientation == PageOrientation::Landscape);
 
     let mut hovered = [false; 2];
     for idx in 0..2 {
@@ -1209,7 +1896,7 @@ fn draw_orientation_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
             .on_hover_text(orientations[idx].short_hint());
         hovered[idx] = seg_resp.hovered();
         if seg_resp.clicked() {
-            app.view.new_notebook_format.set_orientation(orientations[idx]);
+            paper_format_mut(app, mode).set_orientation(orientations[idx]);
         }
     }
 
@@ -1242,7 +1929,11 @@ fn draw_orientation_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
         for idx in 0..2 {
             let is_active = idx == active_idx;
             if !is_active && hovered[idx] {
-                p.rect_filled(seg_rects[idx], CornerRadius::same(5), t.border.gamma_multiply(0.35));
+                p.rect_filled(
+                    seg_rects[idx],
+                    CornerRadius::same(5),
+                    t.border.gamma_multiply(0.35),
+                );
             }
             let glyph_size = if idx == 0 {
                 vec2(9.0, 13.0)
@@ -1257,7 +1948,6 @@ fn draw_orientation_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
                 Stroke::new(1.4, fg),
                 StrokeKind::Inside,
             );
-            // Tiny top line inside the mini page icon to clarify orientation.
             let line_y = glyph_rect.top() + 3.2;
             p.line_segment(
                 [
@@ -1270,56 +1960,172 @@ fn draw_orientation_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
     }
 }
 
-fn draw_custom_dimensions_collapse(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let custom_open = app.view.new_notebook_format.preset == PageResolutionPreset::Custom;
-    let collapse_id = ui.make_persistent_id("new_nb_custom_dims_bar");
-    crate::motion::animated_collapse(ui, collapse_id, custom_open, 42.0, |ui| {
-        egui::Frame::NONE
-            .fill(t.panel_bg)
-            .stroke(Stroke::new(1.0, t.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                crate::theme::studio_wrapped_row(ui, vec2(8.0, 4.0), 26.0, |ui| {
-                    let mut w_val = app.view.new_notebook_format.custom_width.clamp(64, 8192);
-                    let mut h_val = app.view.new_notebook_format.custom_height.clamp(64, 8192);
-                    ui.label(RichText::new("Width").size(11.0).color(t.text_muted));
-                    let w_resp = ui.add(
-                        egui::DragValue::new(&mut w_val)
-                            .range(64..=8192)
-                            .speed(8.0)
-                            .suffix(" pt"),
-                    );
-                    ui.label(RichText::new("×").size(11.5).color(t.text_muted));
-                    ui.label(RichText::new("Height").size(11.0).color(t.text_muted));
-                    let h_resp = ui.add(
-                        egui::DragValue::new(&mut h_val)
-                            .range(64..=8192)
-                            .speed(8.0)
-                            .suffix(" pt"),
-                    );
-                    if w_resp.changed() || h_resp.changed() {
-                        app.view
-                            .new_notebook_format
-                            .set_custom_dimensions(w_val, h_val);
-                    }
-                    if compact_icon_button(ui, Icon::RotateCw, None, false, true, t)
-                        .on_hover_text("Swap custom width and height")
-                        .clicked()
-                    {
-                        app.view.new_notebook_format.swap_dimensions();
-                    }
+fn draw_custom_dimensions_collapse(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    pinned: bool,
+    t: &Tokens,
+) {
+    let custom_open = paper_format(app, mode).preset == PageResolutionPreset::Custom;
+    let collapse_id = ui.make_persistent_id((mode.id_salt(), "custom_dims_bar"));
+    let target_h = if pinned { 58.0 } else { 42.0 };
+    crate::motion::animated_collapse(ui, collapse_id, custom_open, target_h, |ui| {
+        let mut draw_dims_card = |ui: &mut egui::Ui| {
+            egui::Frame::NONE
+                .fill(t.panel_bg)
+                .stroke(Stroke::new(1.0, t.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    crate::theme::studio_wrapped_row(ui, vec2(8.0, 4.0), 26.0, |ui| {
+                        let fmt = *paper_format(app, mode);
+                        let mut w_val = fmt.custom_width.clamp(64, 8192);
+                        let mut h_val = fmt.custom_height.clamp(64, 8192);
+                        ui.label(RichText::new("Width").size(11.0).color(t.text_muted));
+                        let w_resp = ui.add(
+                            egui::DragValue::new(&mut w_val)
+                                .range(64..=8192)
+                                .speed(8.0)
+                                .suffix(" pt"),
+                        );
+                        ui.label(RichText::new("×").size(11.5).color(t.text_muted));
+                        ui.label(RichText::new("Height").size(11.0).color(t.text_muted));
+                        let h_resp = ui.add(
+                            egui::DragValue::new(&mut h_val)
+                                .range(64..=8192)
+                                .speed(8.0)
+                                .suffix(" pt"),
+                        );
+                        if w_resp.changed() || h_resp.changed() {
+                            paper_format_mut(app, mode).set_custom_dimensions(w_val, h_val);
+                        }
+                        if compact_icon_button(ui, Icon::RotateCw, None, false, true, t)
+                            .on_hover_text("Swap custom width and height")
+                            .clicked()
+                        {
+                            paper_format_mut(app, mode).swap_dimensions();
+                        }
+                    });
                 });
-            });
-        ui.add_space(10.0);
+        };
+        if pinned {
+            egui::Frame::NONE
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().max(160.0));
+                    draw_dims_card(ui);
+                });
+        } else {
+            draw_dims_card(ui);
+            ui.add_space(10.0);
+        }
     });
 }
 
+fn draw_settings_scope_banner(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let page_count = app.session.doc.page_count().max(1);
+    if page_count <= 1 {
+        return;
+    }
+    let all_label = format!("All {page_count} Pages");
+    let options = [
+        SwitchOption::new(
+            None,
+            Some("This Page Only"),
+            "Update only the active page's dimensions, tint, rotation, or template",
+            true,
+        ),
+        SwitchOption::new(
+            None,
+            Some(all_label.as_str()),
+            "Apply paper style, tint, rotation, and size across every page",
+            true,
+        ),
+    ];
+    egui::Frame::NONE
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            crate::theme::studio_wrapped_row(ui, vec2(8.0, 4.0), 28.0, |ui| {
+                crate::theme::studio_row_label(
+                    ui,
+                    RichText::new("Apply to:").size(11.5).color(t.text_muted),
+                    28.0,
+                );
+                let (picked, _) = segmented_switch(
+                    ui,
+                    "nb_settings_scope_switch",
+                    &options,
+                    Some(usize::from(app.view.page_setup_apply_all)),
+                    SwitchLayout::Compact,
+                    t,
+                );
+                if let Some(idx) = picked {
+                    app.view.page_setup_apply_all = idx == 1;
+                }
+            });
+        });
+    ui.add_space(10.0);
+}
+
+fn draw_settings_custom_backdrop_banner(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    if app.view.page_setup_clear_custom {
+        return;
+    }
+    let is_pdf = app.session.doc.pdf_backdrop.is_some();
+    let is_img = app.session.doc.custom_image_backdrop.is_some();
+    if !is_pdf && !is_img {
+        return;
+    }
+    let kind_label = if is_pdf {
+        "Custom PDF backdrop active on this page"
+    } else {
+        "Custom image backdrop active on this page"
+    };
+    egui::Frame::NONE
+        .fill(t.accent_soft)
+        .stroke(Stroke::new(1.0, t.accent))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                let (ic_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                paint_icon(ui.painter(), ic_rect, Icon::Image, t.accent);
+                ui.label(
+                    RichText::new(kind_label)
+                        .size(11.5)
+                        .strong()
+                        .color(t.accent),
+                );
+                if compact_icon_button(ui, Icon::Paper, Some("Use Paper Template"), false, true, t)
+                    .on_hover_text(
+                        "Clear the imported backdrop and switch back to ruled/blank paper",
+                    )
+                    .clicked()
+                {
+                    app.view.page_setup_clear_custom = true;
+                    app.view.page_setup_custom_template_id = None;
+                }
+            });
+        });
+    ui.add_space(10.0);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_right_gallery(
     app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
     ui: &mut egui::Ui,
     gallery_outer: Rect,
+    flow_opacity: f32,
+    flow_offset_x: f32,
     t: &Tokens,
 ) -> Rect {
     let mut gallery_ui = ui.new_child(
@@ -1332,13 +2138,14 @@ fn draw_right_gallery(
     let pad_x = 16.0;
     let pad_y = 12.0;
     let content_w = (gallery_outer.width() - pad_x * 2.0 - 6.0).max(200.0);
-    let scroll_id = match BrowseSection::from_step(app.view.new_notebook_step) {
-        BrowseSection::Cover => "new_nb_cover_gallery_scroll",
-        BrowseSection::Paper => "new_nb_paper_gallery_scroll",
+    let section = BrowseSection::from_step(current_step(app, mode));
+    let scroll_salt = match section {
+        BrowseSection::Cover => "cover_gallery_scroll",
+        BrowseSection::Paper => "paper_gallery_scroll",
     };
 
     egui::ScrollArea::vertical()
-        .id_salt(scroll_id)
+        .id_salt((mode.id_salt(), scroll_salt))
         .auto_shrink([false, false])
         .show(&mut gallery_ui, |ui| {
             egui::Frame::NONE
@@ -1347,161 +2154,262 @@ fn draw_right_gallery(
                     ui.set_width(content_w);
                     ui.spacing_mut().item_spacing.y = 0.0;
 
-                    draw_custom_dimensions_collapse(app, ui, t);
+                    crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
+                        if mode == NotebookModalMode::Settings {
+                            draw_settings_scope_banner(app, ui, t);
+                            if section == BrowseSection::Paper {
+                                draw_settings_custom_backdrop_banner(app, ui, t);
+                            }
+                        }
 
-                    match BrowseSection::from_step(app.view.new_notebook_step) {
-                        BrowseSection::Cover => draw_cover_gallery(app, ui, t),
-                        BrowseSection::Paper => draw_paper_gallery(app, ui, t),
-                    }
+                        match section {
+                            BrowseSection::Cover => draw_cover_gallery(app, mode, ui, t),
+                            BrowseSection::Paper => draw_paper_gallery(app, mode, ui, t),
+                        }
+                    });
                 });
         });
 
     gallery_outer.shrink2(vec2(pad_x, pad_y))
 }
 
-fn draw_cover_gallery(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+fn draw_cover_gallery(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) {
     let cols = gallery_columns(ui.available_width());
 
-    draw_collapsible_category(ui, "cover_classic", "Classic Hardcovers", true, t, |ui| {
-        draw_card_grid(ui, NotebookCover::ALL, cols, |col_ui, &cover| {
-            let selected = app.view.new_notebook_cover == cover;
-            let tile_id = col_ui.make_persistent_id(("new_nb_cover_classic", cover.label()));
-            if draw_gallery_card(
-                col_ui,
-                tile_id,
-                cover.label(),
-                cover.description(),
-                selected,
-                t,
-                |ui, thumb_rect, border_col| {
-                    let book = fit_proportional_rect(thumb_rect, 3, 4);
-                    paint_hardcover_book_cover(ui.painter(), book, cover, None, border_col);
-                },
-            )
-            .clicked()
-            {
-                app.view.new_notebook_cover = cover;
-                app.view.cover_color_draft.set_color(cover.primary_color());
-                app.view.cover_color_draft.open = false;
-            }
-        });
-    });
-
-    ui.add_space(16.0);
-
-    draw_collapsible_category(ui, "cover_palette", "Studio Palette", true, t, |ui| {
-        draw_card_grid(ui, CUSTOM_COVER_QUICK_HEXES, cols, |col_ui, &(name, hex)| {
-            let Some(swatch_color) = Color::from_hex(hex) else {
-                return;
-            };
-            let cover = NotebookCover::from_color(swatch_color);
-            let selected = app.view.new_notebook_cover == cover;
-            let tile_id = col_ui.make_persistent_id(("new_nb_cover_palette", hex));
-            let tip = format!("{name} ({hex})");
-            if draw_gallery_card(
-                col_ui,
-                tile_id,
-                name,
-                &tip,
-                selected,
-                t,
-                |ui, thumb_rect, border_col| {
-                    let book = fit_proportional_rect(thumb_rect, 3, 4);
-                    paint_hardcover_book_cover(ui.painter(), book, cover, None, border_col);
-                },
-            )
-            .clicked()
-            {
-                app.view.new_notebook_cover = cover;
-                app.view.cover_color_draft.set_color(swatch_color);
-            }
-        });
-    });
-
-    ui.add_space(16.0);
-
-    draw_collapsible_category(ui, "cover_custom", "Custom Color", true, t, |ui| {
-        draw_inline_custom_cover_studio(
-            ui,
-            &mut app.view.new_notebook_cover,
-            &mut app.view.cover_color_draft,
-            t,
-        );
-    });
-}
-
-fn draw_paper_gallery(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let cols = gallery_columns(ui.available_width());
-    let (eff_w, eff_h) = app.view.new_notebook_format.effective_dimensions();
-    let preview_colors = app.view.new_notebook_color.resolved_colors(
-        app.session.prefs.theme,
-        app.session.prefs.auto_contrast_with_theme,
+    let custom_state_id = ui.make_persistent_id((
+        "notebook_gallery_cat_open",
+        (mode.id_salt(), "cover_custom"),
+    ));
+    draw_collapsible_category(
+        ui,
+        (mode.id_salt(), "cover_classic"),
+        "Classic Hardcovers",
+        true,
+        t,
+        |ui| {
+            draw_card_grid(ui, NotebookCover::ALL, cols, |col_ui, &cand| {
+                let selected = cover(app, mode) == cand;
+                let tile_id =
+                    col_ui.make_persistent_id((mode.id_salt(), "cover_classic", cand.label()));
+                if draw_gallery_card(
+                    col_ui,
+                    tile_id,
+                    cand.label(),
+                    cand.description(),
+                    selected,
+                    t,
+                    |ui, thumb_rect, border_col| {
+                        let book = fit_proportional_rect(thumb_rect, 3, 4);
+                        paint_hardcover_book_cover(ui.painter(), book, cand, None, border_col);
+                    },
+                )
+                .clicked()
+                {
+                    *cover_mut(app, mode) = cand;
+                    app.view.cover_color_draft.set_color(cand.primary_color());
+                    app.view.cover_color_draft.open = false;
+                    col_ui.ctx().data_mut(|d| {
+                        d.insert_temp(custom_state_id, false);
+                        d.insert_temp(custom_state_id.with("prev_draft"), false);
+                    });
+                }
+            });
+        },
     );
 
-    for (cat_idx, &(cat_title, templates)) in PAPER_CATEGORIES.iter().enumerate() {
-        if cat_idx > 0 {
-            ui.add_space(16.0);
-        }
-        draw_collapsible_category(
-            ui,
-            cat_title,
-            cat_title,
-            true,
-            t,
-            |ui| {
-                draw_card_grid(ui, templates, cols, |col_ui, &template| {
-                    let selected = app.view.new_notebook_template == template
-                        && app.view.new_notebook_custom_template_id.is_none();
-                    let tile_id = col_ui.make_persistent_id(("new_nb_paper_tile", template.label()));
+    ui.add_space(16.0);
+
+    draw_collapsible_category(
+        ui,
+        (mode.id_salt(), "cover_palette"),
+        "Studio Palette",
+        true,
+        t,
+        |ui| {
+            draw_card_grid(
+                ui,
+                CUSTOM_COVER_QUICK_HEXES,
+                cols,
+                |col_ui, &(name, hex)| {
+                    let Some(swatch_color) = Color::from_hex(hex) else {
+                        return;
+                    };
+                    let cand_cover = NotebookCover::from_color(swatch_color);
+                    let selected = cover(app, mode) == cand_cover;
+                    let tile_id = col_ui.make_persistent_id((mode.id_salt(), "cover_palette", hex));
+                    let tip = format!("{name} ({hex})");
                     if draw_gallery_card(
                         col_ui,
                         tile_id,
-                        template.label(),
-                        template.description(),
+                        name,
+                        &tip,
                         selected,
                         t,
                         |ui, thumb_rect, border_col| {
-                            let sheet_rect = fit_proportional_rect(thumb_rect, eff_w, eff_h);
-                            ui.painter().rect_filled(
-                                sheet_rect.translate(vec2(0.0, 2.0)),
-                                4.0,
-                                Color32::from_black_alpha(if t.is_dark { 65 } else { 20 }),
-                            );
-                            paint_paper_preview_colors(
+                            let book = fit_proportional_rect(thumb_rect, 3, 4);
+                            paint_hardcover_book_cover(
                                 ui.painter(),
-                                sheet_rect,
-                                template,
-                                preview_colors,
+                                book,
+                                cand_cover,
+                                None,
                                 border_col,
                             );
                         },
                     )
                     .clicked()
                     {
-                        app.view.new_notebook_template = template;
-                        app.view.new_notebook_custom_template_id = None;
+                        *cover_mut(app, mode) = cand_cover;
+                        app.view.cover_color_draft.set_color(swatch_color);
                     }
-                });
-            },
-        );
+                },
+            );
+        },
+    );
+
+    ui.add_space(16.0);
+
+    let prev_draft_id = custom_state_id.with("prev_draft");
+    if ui.ctx().data(|d| d.get_temp::<bool>(prev_draft_id)) != Some(true)
+        && app.view.cover_color_draft.open
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(custom_state_id, true));
+    }
+    let mut done_clicked = false;
+    let (custom_open, custom_header_clicked) = draw_collapsible_category_with_toggle(
+        ui,
+        (mode.id_salt(), "cover_custom"),
+        "Custom Color",
+        true,
+        t,
+        |ui| {
+            let mut cover_val = cover(app, mode);
+            done_clicked = draw_inline_custom_cover_studio(
+                ui,
+                &mut cover_val,
+                &mut app.view.cover_color_draft,
+                t,
+            );
+            *cover_mut(app, mode) = cover_val;
+        },
+    );
+    if done_clicked {
+        ui.ctx().data_mut(|d| d.insert_temp(custom_state_id, false));
+        app.view.cover_color_draft.open = false;
+    } else if custom_header_clicked {
+        app.view.cover_color_draft.open = custom_open;
+    }
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(prev_draft_id, app.view.cover_color_draft.open));
+}
+
+fn draw_paper_gallery(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+) {
+    let cols = gallery_columns(ui.available_width());
+    let (eff_w, eff_h) = paper_effective_dims(app, mode);
+    let preview_colors = paper_color(app, mode).resolved_colors(
+        app.session.prefs.theme,
+        app.session.prefs.auto_contrast_with_theme,
+    );
+    let turns = if mode == NotebookModalMode::Settings {
+        app.view.page_setup_quarter_turns.rem_euclid(4)
+    } else {
+        0
+    };
+    let has_doc_backdrop = mode == NotebookModalMode::Settings
+        && !app.view.page_setup_clear_custom
+        && (app.session.doc.pdf_backdrop.is_some()
+            || app.session.doc.custom_image_backdrop.is_some());
+
+    for (cat_idx, &(cat_title, templates)) in PAPER_CATEGORIES.iter().enumerate() {
+        if cat_idx > 0 {
+            ui.add_space(16.0);
+        }
+        draw_collapsible_category(ui, (mode.id_salt(), cat_title), cat_title, true, t, |ui| {
+            draw_card_grid(ui, templates, cols, |col_ui, &template| {
+                let selected = paper_template(app, mode) == template
+                    && custom_template_id(app, mode).is_none()
+                    && !has_doc_backdrop;
+                let tile_id =
+                    col_ui.make_persistent_id((mode.id_salt(), "paper_tile", template.label()));
+                if draw_gallery_card(
+                    col_ui,
+                    tile_id,
+                    template.label(),
+                    template.description(),
+                    selected,
+                    t,
+                    |ui, thumb_rect, border_col| {
+                        let sheet_rect = fit_proportional_rect(thumb_rect, eff_w, eff_h);
+                        ui.painter().rect_filled(
+                            sheet_rect.translate(vec2(0.0, 2.0)),
+                            4.0,
+                            Color32::from_black_alpha(if t.is_dark { 65 } else { 20 }),
+                        );
+                        paint_paper_preview_colors_rotated(
+                            ui.painter(),
+                            sheet_rect,
+                            template,
+                            preview_colors,
+                            border_col,
+                            turns,
+                        );
+                    },
+                )
+                .clicked()
+                {
+                    *paper_template_mut(app, mode) = template;
+                    *custom_template_id_mut(app, mode) = None;
+                    if mode == NotebookModalMode::Settings {
+                        app.view.page_setup_clear_custom = true;
+                    }
+                }
+            });
+        });
     }
 
     ui.add_space(16.0);
 
-    draw_collapsible_category(ui, "paper_custom", "Custom Templates", true, t, |ui| {
-        draw_custom_templates_section(app, ui, TemplatePickerTarget::NewNotebook, t);
-    });
+    draw_collapsible_category(
+        ui,
+        (mode.id_salt(), "paper_custom"),
+        "Custom Templates",
+        true,
+        t,
+        |ui| {
+            draw_custom_templates_section(app, ui, mode.template_target(), t);
+        },
+    );
 }
 
 fn draw_collapsible_category(
     ui: &mut egui::Ui,
-    id_key: &str,
+    id_key: impl std::hash::Hash + std::fmt::Debug,
     title: &str,
     default_open: bool,
     t: &Tokens,
     add_body: impl FnOnce(&mut egui::Ui),
 ) {
-    let state_id = ui.make_persistent_id(("new_nb_cat_open", id_key));
+    let _ = draw_collapsible_category_with_toggle(ui, id_key, title, default_open, t, add_body);
+}
+
+fn draw_collapsible_category_with_toggle(
+    ui: &mut egui::Ui,
+    id_key: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    default_open: bool,
+    t: &Tokens,
+    add_body: impl FnOnce(&mut egui::Ui),
+) -> (bool, bool) {
+    let state_id = ui.make_persistent_id(("notebook_gallery_cat_open", id_key));
     let mut is_open = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(state_id))
@@ -1509,7 +2417,8 @@ fn draw_collapsible_category(
 
     let header_w = ui.available_width().max(120.0);
     let (header_rect, resp) = ui.allocate_exact_size(vec2(header_w, 24.0), Sense::click());
-    if resp.clicked() {
+    let clicked = resp.clicked();
+    if clicked {
         is_open = !is_open;
         ui.ctx().data_mut(|d| d.insert_temp(state_id, is_open));
     }
@@ -1524,23 +2433,19 @@ fn draw_collapsible_category(
                 t.border.gamma_multiply(0.28),
             );
         }
-        // Crisp disclosure triangle (▾ open, ▸ collapsed)
-        let cx = header_rect.left() + 6.0;
+        let cx = header_rect.left() + 8.0;
         let cy = header_rect.center().y;
-        let tri = if is_open {
-            vec![
-                pos2(cx - 4.0, cy - 2.0),
-                pos2(cx + 4.0, cy - 2.0),
-                pos2(cx, cy + 3.0),
-            ]
+        let icon = if is_open {
+            Icon::ChevronDown
         } else {
-            vec![
-                pos2(cx - 2.0, cy - 4.0),
-                pos2(cx + 3.0, cy),
-                pos2(cx - 2.0, cy + 4.0),
-            ]
+            Icon::NextPage
         };
-        p.add(egui::Shape::convex_polygon(tri, t.text_muted, Stroke::NONE));
+        paint_icon(
+            p,
+            Rect::from_center_size(pos2(cx, cy), vec2(12.0, 12.0)),
+            icon,
+            t.text_muted,
+        );
 
         let galley = p.layout_no_wrap(title.to_string(), FontId::proportional(13.0), t.text);
         p.galley(
@@ -1554,6 +2459,7 @@ fn draw_collapsible_category(
         ui.add_space(8.0);
         add_body(ui);
     }
+    (is_open, clicked)
 }
 
 const fn gallery_columns(avail_w: f32) -> usize {
@@ -1612,14 +2518,14 @@ fn draw_gallery_card(
 
     let frame_resp = egui::Frame::NONE
         .fill(card_fill)
-        .stroke(card_stroke)
         .corner_radius(10.0)
         .inner_margin(Margin::symmetric(6, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.set_min_height(110.0);
             ui.vertical_centered(|ui| {
-                let thumb_w = ui.available_width().clamp(54.0, 82.0);
-                let (thumb_rect, _) = ui.allocate_exact_size(vec2(thumb_w, 86.0), Sense::hover());
+                let thumb_w = ui.available_width().clamp(56.0, 88.0);
+                let (thumb_rect, _) = ui.allocate_exact_size(vec2(thumb_w, 88.0), Sense::hover());
                 paint_thumb(ui, thumb_rect, style.border_color);
                 ui.add_space(7.0);
                 ui.add(
@@ -1634,6 +2540,8 @@ fn draw_gallery_card(
             });
         })
         .response;
+    ui.painter()
+        .rect_stroke(frame_resp.rect, 10.0, card_stroke, egui::StrokeKind::Inside);
 
     let click_resp = ui
         .interact(frame_resp.rect, id, Sense::click())
@@ -1644,16 +2552,43 @@ fn draw_gallery_card(
     click_resp
 }
 
+fn draw_add_page_button(ui: &mut egui::Ui, can_edit: bool, t: &Tokens) -> bool {
+    let add_btn_id = ui.make_persistent_id("nb_settings_add_page_with_style_btn");
+    let resp = secondary_action_button_rejectable(
+        ui,
+        "+ Add Page with Style",
+        can_edit,
+        true,
+        Some(add_btn_id),
+        t,
+    )
+    .on_hover_text(if can_edit {
+        "Insert a new page styled with these dimensions and template"
+    } else {
+        "Disabled in Read-Only mode"
+    });
+    if resp.clicked() {
+        if can_edit {
+            crate::motion::clear_reject_shake(ui.ctx(), add_btn_id);
+            return true;
+        }
+        crate::motion::trigger_reject_shake(ui.ctx(), add_btn_id);
+    }
+    false
+}
+
 fn draw_footer_bar(
     app: &PaperCraftApp,
+    mode: NotebookModalMode,
     ui: &mut egui::Ui,
     footer_box: Rect,
-    show_summary: bool,
+    desktop_wide: bool,
     t: &Tokens,
-) -> (bool, bool, Rect) {
+) -> (bool, bool, bool, Rect) {
     let inner = footer_box.shrink2(vec2(EDGE_PAD, EDGE_PAD));
     let mut cancel_clicked = false;
-    let mut create_clicked = false;
+    let mut primary_clicked = false;
+    let mut add_page_clicked = false;
 
     let mut f_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1662,58 +2597,290 @@ fn draw_footer_bar(
     );
     f_ui.spacing_mut().item_spacing.x = 8.0;
 
-    if primary_action_button(&mut f_ui, "Create Notebook", true, t).clicked() {
-        create_clicked = true;
+    let read_only = mode == NotebookModalMode::Settings && app.session.is_read_only();
+    let can_save = !read_only;
+    let page_count = app.session.doc.page_count().max(1);
+    let primary_label = match mode {
+        NotebookModalMode::New => "Create Notebook",
+        NotebookModalMode::Settings => {
+            if page_count > 1 && app.view.page_setup_apply_all {
+                "Apply to All Pages"
+            } else {
+                "Save Changes"
+            }
+        }
+    };
+    let primary_id = f_ui.make_persistent_id((mode.id_salt(), "primary_cta_btn"));
+    let primary_resp = primary_action_button_rejectable(
+        &mut f_ui,
+        primary_label,
+        can_save,
+        true,
+        Some(primary_id),
+        t,
+    );
+    let primary_resp = if read_only {
+        primary_resp.on_hover_text("Disabled in Read-Only mode")
+    } else {
+        primary_resp
+    };
+    if primary_resp.clicked() {
+        if can_save {
+            crate::motion::clear_reject_shake(f_ui.ctx(), primary_id);
+            primary_clicked = true;
+        } else {
+            crate::motion::trigger_reject_shake(f_ui.ctx(), primary_id);
+        }
     }
+
     if secondary_action_button(&mut f_ui, "Cancel", true, t).clicked() {
         cancel_clicked = true;
     }
 
-    if show_summary {
-        let summary = build_summary_line(app);
+    if desktop_wide {
         f_ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(summary)
-                        .size(11.0)
-                        .color(t.text_muted),
-                )
-                .truncate(),
-            );
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if mode == NotebookModalMode::Settings && draw_add_page_button(ui, !read_only, t) {
+                add_page_clicked = true;
+            }
+            if ui.available_width() >= 90.0 {
+                if let Some(ref err) = app.view.template_import_error {
+                    ui.add(
+                        egui::Label::new(RichText::new(err).size(11.0).color(t.danger_fg))
+                            .truncate(),
+                    );
+                } else {
+                    let summary = build_summary_line(app, mode);
+                    ui.add(
+                        egui::Label::new(RichText::new(summary).size(11.0).color(t.text_muted))
+                            .truncate(),
+                    );
+                }
+            }
         });
     }
 
-    (cancel_clicked, create_clicked, inner)
+    (cancel_clicked, primary_clicked, add_page_clicked, inner)
 }
 
-fn build_summary_line(app: &PaperCraftApp) -> String {
-    let (w, h) = app.view.new_notebook_format.effective_dimensions();
-    let preset_name = page_size_display_label(
-        app.view.new_notebook_format.preset,
-        app.view.new_notebook_format.orientation,
-    );
-    format!(
-        "{} · {} · {} · {} ({w} × {h} pt) ({})",
-        app.view.new_notebook_cover.display_label(),
-        active_paper_style_label(app),
-        app.view.new_notebook_color.label(),
-        preset_name,
-        app.view.new_notebook_format.orientation.label(),
-    )
-}
-
-fn active_paper_style_label(app: &PaperCraftApp) -> String {
-    if let Some(ref tpl_id) = app.view.new_notebook_custom_template_id
-        && let Some(tpl) = app
-            .session
-            .prefs
-            .custom_templates
-            .iter()
-            .find(|item| &item.id == tpl_id)
-    {
-        return tpl.name.clone();
+fn build_summary_line(app: &PaperCraftApp, mode: NotebookModalMode) -> String {
+    let (w, h) = paper_effective_dims(app, mode);
+    let fmt = paper_format(app, mode);
+    let preset_name = page_size_display_label(fmt.preset, fmt.orientation);
+    let sel_cover = cover(app, mode);
+    let sel_color = paper_color(app, mode);
+    let style = active_paper_style_label(app, mode);
+    if mode == NotebookModalMode::Settings {
+        let turns = app.view.page_setup_quarter_turns.rem_euclid(4);
+        let rot_suffix = if turns != 0 {
+            format!(" · +{}°", turns * 90)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} · {style} · {} · {preset_name} ({w} × {h} pt){rot_suffix}",
+            sel_cover.display_label(),
+            sel_color.label(),
+        )
+    } else {
+        format!(
+            "{} · {style} · {} · {preset_name} ({w} × {h} pt) ({})",
+            sel_cover.display_label(),
+            sel_color.label(),
+            fmt.orientation.label(),
+        )
     }
-    app.view.new_notebook_template.label().to_string()
+}
+
+fn current_step(app: &PaperCraftApp, mode: NotebookModalMode) -> usize {
+    match mode {
+        NotebookModalMode::New => app.view.new_notebook_step,
+        NotebookModalMode::Settings => app.view.notebook_settings_step,
+    }
+}
+
+fn set_step(app: &mut PaperCraftApp, mode: NotebookModalMode, step: usize) {
+    match mode {
+        NotebookModalMode::New => app.view.new_notebook_step = step.min(1),
+        NotebookModalMode::Settings => app.view.notebook_settings_step = step.min(1),
+    }
+}
+
+fn title_ref(app: &PaperCraftApp, mode: NotebookModalMode) -> &str {
+    match mode {
+        NotebookModalMode::New => &app.view.new_notebook_title,
+        NotebookModalMode::Settings => &app.view.notebook_title_draft,
+    }
+}
+
+fn title_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut String {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_title,
+        NotebookModalMode::Settings => &mut app.view.notebook_title_draft,
+    }
+}
+
+fn cover(app: &PaperCraftApp, mode: NotebookModalMode) -> NotebookCover {
+    match mode {
+        NotebookModalMode::New => app.view.new_notebook_cover,
+        NotebookModalMode::Settings => app.view.notebook_cover_draft,
+    }
+}
+
+fn cover_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut NotebookCover {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_cover,
+        NotebookModalMode::Settings => &mut app.view.notebook_cover_draft,
+    }
+}
+
+fn paper_format(app: &PaperCraftApp, mode: NotebookModalMode) -> &PageFormatDraft {
+    match mode {
+        NotebookModalMode::New => &app.view.new_notebook_format,
+        NotebookModalMode::Settings => &app.view.page_setup_format,
+    }
+}
+
+fn paper_format_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut PageFormatDraft {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_format,
+        NotebookModalMode::Settings => &mut app.view.page_setup_format,
+    }
+}
+
+fn paper_effective_dims(app: &PaperCraftApp, mode: NotebookModalMode) -> (u32, u32) {
+    match mode {
+        NotebookModalMode::New => app.view.new_notebook_format.effective_dimensions(),
+        NotebookModalMode::Settings => page_setup_effective_dims(app),
+    }
+}
+
+fn paper_color(app: &PaperCraftApp, mode: NotebookModalMode) -> PaperColor {
+    match mode {
+        NotebookModalMode::New => app.view.new_notebook_color,
+        NotebookModalMode::Settings => app.view.page_setup_color,
+    }
+}
+
+fn paper_color_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut PaperColor {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_color,
+        NotebookModalMode::Settings => &mut app.view.page_setup_color,
+    }
+}
+
+fn paper_template(app: &PaperCraftApp, mode: NotebookModalMode) -> PaperTemplate {
+    match mode {
+        NotebookModalMode::New => app.view.new_notebook_template,
+        NotebookModalMode::Settings => app.view.page_setup_template,
+    }
+}
+
+fn paper_template_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut PaperTemplate {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_template,
+        NotebookModalMode::Settings => &mut app.view.page_setup_template,
+    }
+}
+
+fn custom_template_id(app: &PaperCraftApp, mode: NotebookModalMode) -> Option<&str> {
+    match mode {
+        NotebookModalMode::New => app.view.new_notebook_custom_template_id.as_deref(),
+        NotebookModalMode::Settings => app.view.page_setup_custom_template_id.as_deref(),
+    }
+}
+
+fn custom_template_id_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut Option<String> {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_custom_template_id,
+        NotebookModalMode::Settings => &mut app.view.page_setup_custom_template_id,
+    }
+}
+
+fn folder_ref(app: &PaperCraftApp, mode: NotebookModalMode) -> &str {
+    match mode {
+        NotebookModalMode::New => &app.view.new_notebook_folder,
+        NotebookModalMode::Settings => &app.view.notebook_folder_draft,
+    }
+}
+
+fn folder_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut String {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_folder,
+        NotebookModalMode::Settings => &mut app.view.notebook_folder_draft,
+    }
+}
+
+fn favorite_ref(app: &PaperCraftApp, mode: NotebookModalMode) -> bool {
+    match mode {
+        NotebookModalMode::New => app.view.new_notebook_favorite,
+        NotebookModalMode::Settings => app.view.notebook_favorite_draft,
+    }
+}
+
+fn favorite_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut bool {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_favorite,
+        NotebookModalMode::Settings => &mut app.view.notebook_favorite_draft,
+    }
+}
+
+fn tags_ref(app: &PaperCraftApp, mode: NotebookModalMode) -> &[String] {
+    match mode {
+        NotebookModalMode::New => &app.view.new_notebook_tags,
+        NotebookModalMode::Settings => &app.view.notebook_tags_draft,
+    }
+}
+
+fn tags_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut Vec<String> {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_tags,
+        NotebookModalMode::Settings => &mut app.view.notebook_tags_draft,
+    }
+}
+
+fn tag_input_ref(app: &PaperCraftApp, mode: NotebookModalMode) -> &str {
+    match mode {
+        NotebookModalMode::New => &app.view.new_notebook_tag_input,
+        NotebookModalMode::Settings => &app.view.notebook_tag_input_draft,
+    }
+}
+
+fn tag_input_mut(app: &mut PaperCraftApp, mode: NotebookModalMode) -> &mut String {
+    match mode {
+        NotebookModalMode::New => &mut app.view.new_notebook_tag_input,
+        NotebookModalMode::Settings => &mut app.view.notebook_tag_input_draft,
+    }
+}
+
+fn active_paper_style_label(app: &PaperCraftApp, mode: NotebookModalMode) -> String {
+    match mode {
+        NotebookModalMode::New => {
+            if let Some(ref tpl_id) = app.view.new_notebook_custom_template_id
+                && let Some(tpl) = app
+                    .session
+                    .prefs
+                    .custom_templates
+                    .iter()
+                    .find(|item| &item.id == tpl_id)
+            {
+                return tpl.name.clone();
+            }
+            app.view.new_notebook_template.label().to_string()
+        }
+        NotebookModalMode::Settings => {
+            if app.view.page_setup_custom_template_id.is_none() && !app.view.page_setup_clear_custom
+            {
+                if app.session.doc.pdf_backdrop.is_some() {
+                    return "PDF Backdrop".to_string();
+                }
+                if app.session.doc.custom_image_backdrop.is_some() {
+                    return "Custom Backdrop".to_string();
+                }
+            }
+            page_setup_style_label(app)
+        }
+    }
 }
 
 fn page_size_display_label(
@@ -1730,9 +2897,11 @@ fn page_size_display_label(
 fn fit_proportional_rect(container: Rect, width: u32, height: u32) -> Rect {
     let w = width.max(1) as f32;
     let h = height.max(1) as f32;
-    let scale = (container.width() / w).min(container.height() / h);
-    let rw = (w * scale).clamp(16.0, container.width());
-    let rh = (h * scale).clamp(16.0, container.height());
+    let cw = container.width().max(1.0);
+    let ch = container.height().max(1.0);
+    let scale = (cw / w).min(ch / h);
+    let rw = (w * scale).max(16.0_f32.min(cw)).min(cw);
+    let rh = (h * scale).max(16.0_f32.min(ch)).min(ch);
     Rect::from_center_size(container.center(), vec2(rw, rh))
 }
 
@@ -1838,11 +3007,15 @@ mod tests {
     }
 
     #[test]
-    fn goodnotes_modal_switches_between_cover_and_paper_galleries_and_creates_notebook() {
+    fn split_pane_new_notebook_modal_switches_between_cover_and_paper_galleries_and_creates_notebook()
+     {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
         app.session
-            .execute("notebook.setMetadata", &json!({ "index": 0, "tags": ["exam"] }))
+            .execute(
+                "notebook.setMetadata",
+                &json!({ "index": 0, "tags": ["exam"] }),
+            )
             .unwrap();
 
         modal::open(&mut app, ActiveModal::NewNotebook);
@@ -1858,8 +3031,32 @@ mod tests {
         assert!(joined.contains("New Notebook"), "got: {joined}");
         assert!(joined.contains("Classic Hardcovers"), "got: {joined}");
         assert!(joined.contains("Studio Palette"), "got: {joined}");
-        assert!(joined.contains("Custom Color"), "got: {joined}");
         assert!(joined.contains("Create Notebook"), "got: {joined}");
+
+        let mut scroll_gallery = |delta_y: f32, time: f64| {
+            let mut events = vec![egui::Event::PointerMoved(pos2(800.0, 420.0))];
+            if delta_y.abs() > 0.1 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta_y),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let shapes = run_frame(&ctx, &mut app, events, time);
+            let mut out = Vec::new();
+            collect_texts(&shapes, &mut out);
+            out.join(" | ")
+        };
+        let _ = scroll_gallery(-500.0, 0.22);
+        let scrolled_joined = scroll_gallery(0.0, 0.24);
+        assert!(
+            scrolled_joined.contains("Custom Color"),
+            "got: {scrolled_joined}"
+        );
+        let _ = scroll_gallery(500.0, 0.26);
+        let _ = scroll_gallery(0.0, 0.28);
 
         // Pick a cover from the Cover gallery.
         click_label(&ctx, &mut app, "Sage Green", 0.30);
@@ -1877,7 +3074,10 @@ mod tests {
         }
         let paper_joined = paper_texts.join(" | ");
         assert!(paper_joined.contains("Essentials"), "got: {paper_joined}");
-        assert!(paper_joined.contains("Writing & Study"), "got: {paper_joined}");
+        assert!(
+            paper_joined.contains("Writing & Study"),
+            "got: {paper_joined}"
+        );
         assert!(paper_joined.contains("Planners"), "got: {paper_joined}");
         assert!(paper_joined.contains("Specialty"), "got: {paper_joined}");
 
@@ -1906,5 +3106,154 @@ mod tests {
         assert!(app.session.doc.favorite);
         assert_eq!(app.session.doc.tags, vec!["exam", "math", "notes"]);
         assert_eq!(app.session.doc.page_dimensions(0), Some((1684, 1190)));
+    }
+
+    #[test]
+    fn split_pane_settings_modal_edits_cover_paper_size_rotation_tags_and_applies_to_pages() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        let _ = app.session.execute("page.add", &json!({}));
+        let _ = app.session.execute("page.select", &json!({ "index": 0 }));
+        app.session
+            .execute(
+                "notebook.setMetadata",
+                &json!({
+                    "index": 0,
+                    "folder_path": "School/Fall",
+                    "favorite": false,
+                    "tags": ["draft", "physics"],
+                }),
+            )
+            .unwrap();
+
+        modal::open(&mut app, ActiveModal::NotebookSettings);
+        assert_eq!(app.view.notebook_settings_step, 0);
+
+        let mut texts = Vec::new();
+        for i in 0..5 {
+            let shapes = run_frame(&ctx, &mut app, Vec::new(), 0.02 + f64::from(i) * 0.04);
+            texts.clear();
+            collect_texts(&shapes, &mut texts);
+        }
+        let joined = texts.join(" | ");
+        assert!(joined.contains("Notebook Settings"), "got: {joined}");
+        assert!(joined.contains("Classic Hardcovers"), "got: {joined}");
+        assert!(joined.contains("Studio Palette"), "got: {joined}");
+        assert!(joined.contains("Move to Trash"), "got: {joined}");
+        assert!(joined.contains("+ Add Page with Style"), "got: {joined}");
+        assert!(joined.contains("Save Changes"), "got: {joined}");
+        assert!(joined.contains("Rotate 90°"), "got: {joined}");
+        assert!(joined.contains("Apply to:"), "got: {joined}");
+        assert!(joined.contains("All 2 Pages"), "got: {joined}");
+
+        // Rename tag inline & pick Sage Green cover.
+        click_label(&ctx, &mut app, "#draft", 0.30);
+        assert_eq!(app.view.tag_edit_index, Some(0));
+        app.view.tag_edit_draft = "final".to_string();
+        app.view.notebook_title_draft = "Honors Physics".to_string();
+        app.view.notebook_favorite_draft = true;
+        click_label(&ctx, &mut app, "Sage Green", 0.50);
+
+        // Rotate 90° and apply across all pages, then switch to Paper gallery & pick Grid.
+        click_label(&ctx, &mut app, "Rotate 90°", 0.72);
+        assert_eq!(app.view.page_setup_quarter_turns, 1);
+        click_label(&ctx, &mut app, "All 2 Pages", 0.94);
+        assert!(app.view.page_setup_apply_all);
+
+        click_label(&ctx, &mut app, PaperTemplate::RuledNarrow.label(), 1.16);
+        assert_eq!(app.view.notebook_settings_step, 1);
+        click_label(&ctx, &mut app, PaperTemplate::Grid.label(), 1.40);
+        assert_eq!(app.view.page_setup_template, PaperTemplate::Grid);
+
+        click_label(&ctx, &mut app, "Apply to All Pages", 1.65);
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.doc.title, "Honors Physics");
+        assert_eq!(app.session.doc.cover, NotebookCover::SageGreen);
+        assert!(app.session.doc.favorite);
+        assert_eq!(app.session.doc.tags, vec!["final", "physics"]);
+        assert_eq!(app.session.doc.paper_template, PaperTemplate::Grid);
+    }
+
+    #[test]
+    fn custom_size_dimensions_bar_stays_pinned_above_scrollable_gallery() {
+        let mut app = PaperCraftApp::default();
+        crate::modal::open(&mut app, ActiveModal::NewNotebook);
+        app.view
+            .new_notebook_format
+            .select_preset(PageResolutionPreset::Custom);
+        app.view.new_notebook_step = 1;
+        let ctx = egui::Context::default();
+
+        let render_once =
+            |app: &mut PaperCraftApp, t: f64, scroll_pos: Pos2, scroll_delta_y: f32| {
+                let mut events = Vec::new();
+                if scroll_delta_y.abs() > 0.1 {
+                    events.push(egui::Event::PointerMoved(scroll_pos));
+                    events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, scroll_delta_y),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let mut body_rect = Rect::NOTHING;
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                        time: Some(t),
+                        predicted_dt: 0.04,
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_light_visuals(ui.ctx());
+                        let metrics = super::show(app, ui, 1.0, 1.0, true);
+                        body_rect = metrics.body_rect;
+                    },
+                );
+                let shapes = out.shapes.clone();
+                out.drop_without_applying_deltas();
+                (body_rect, shapes)
+            };
+
+        let mut body_rect = Rect::NOTHING;
+        let mut shapes = Vec::new();
+        for i in 0..8 {
+            let (r, s) = render_once(
+                &mut app,
+                0.02 + f64::from(i) * 0.08,
+                pos2(720.0, 420.0),
+                0.0,
+            );
+            body_rect = r;
+            shapes = s;
+        }
+        let width_pos_before = find_label_center(&shapes, "Width").expect("Width label");
+        let blank_pos_before = find_label_center(&shapes, "Blank").expect("Blank template label");
+        assert!(
+            width_pos_before.y < body_rect.top(),
+            "Custom Size Width bar ({width_pos_before:?}) must be pinned strictly above gallery body ({body_rect:?})"
+        );
+
+        let (_, scrolled_shapes) = render_once(&mut app, 0.72, body_rect.center(), -240.0);
+        let (_, settled_shapes) = render_once(&mut app, 0.80, body_rect.center(), 0.0);
+        let width_pos_after = find_label_center(&settled_shapes, "Width")
+            .or_else(|| find_label_center(&scrolled_shapes, "Width"))
+            .expect("Width label after scroll");
+        assert!(
+            (width_pos_after.y - width_pos_before.y).abs() <= 0.5,
+            "Custom Size bar must remain pinned while gallery scrolls (before={}, after={})",
+            width_pos_before.y,
+            width_pos_after.y
+        );
+        if let Some(blank_pos_after) = find_label_center(&settled_shapes, "Blank") {
+            assert!(
+                blank_pos_after.y <= blank_pos_before.y - 20.0,
+                "gallery content should scroll upward beneath pinned bar (before={}, after={})",
+                blank_pos_before.y,
+                blank_pos_after.y
+            );
+        }
     }
 }

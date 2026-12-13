@@ -1487,6 +1487,9 @@ fn sync_page_stroke_cache_context(
         if app.view.cached_page_key != page_key {
             app.view.clear_selection();
             app.view.text_style_open = false;
+            app.view.text_link_editor_open = false;
+            app.view.text_link_draft = None;
+            app.view.text_link_input.clear();
         }
         app.mesh_cache.clear();
         app.canvas_cache.committed.key = None;
@@ -4284,6 +4287,7 @@ fn handle_drawing_input(
 
     if app.session.is_read_only() {
         clear_ruler_drag(app);
+        app.view.ruler_active = false;
         app.view.text_insert_mode = false;
         app.view.text_editing = false;
         app.view.shape_insert_mode = false;
@@ -5647,13 +5651,22 @@ fn text_rotation_handle_center(
         let bounds = Rect::from_min_size(origin, box_size);
         return rotation_handle_center_in_clip(bounds, clip_rect);
     }
-    let bottom_handle =
-        origin + rot * Vec2::new(box_size.x * 0.5, box_size.y + SELECTION_ROTATE_HANDLE_OFFSET);
+    let bottom_handle = origin
+        + rot
+            * Vec2::new(
+                box_size.x * 0.5,
+                box_size.y + SELECTION_ROTATE_HANDLE_OFFSET,
+            );
     let top_handle = origin + rot * Vec2::new(box_size.x * 0.5, -SELECTION_ROTATE_HANDLE_OFFSET);
     let margin = SELECTION_ROTATE_HANDLE_RADIUS + 6.0;
-    let fits_below =
-        !clip_rect.bottom().is_finite() || bottom_handle.y + margin <= clip_rect.bottom();
-    let fits_above = !clip_rect.top().is_finite() || top_handle.y - margin >= clip_rect.top();
+    let fits = |pt: Pos2| {
+        (!clip_rect.left().is_finite() || pt.x - margin >= clip_rect.left())
+            && (!clip_rect.right().is_finite() || pt.x + margin <= clip_rect.right())
+            && (!clip_rect.top().is_finite() || pt.y - margin >= clip_rect.top())
+            && (!clip_rect.bottom().is_finite() || pt.y + margin <= clip_rect.bottom())
+    };
+    let fits_below = fits(bottom_handle);
+    let fits_above = fits(top_handle);
     if fits_below || !fits_above {
         bottom_handle
     } else {
@@ -6433,14 +6446,13 @@ fn handle_selection_input(
                 force,
                 ..
             } => {
-                let secondary_on_active_drag = app.view.selection_drag.as_ref().is_some_and(
-                    |drag| {
+                let secondary_on_active_drag =
+                    app.view.selection_drag.as_ref().is_some_and(|drag| {
                         drag.touch_id != Some(id)
                             && (app.view.touch_constraint_active
                                 || (matches!(drag.mode, crate::SelectionDragMode::Rotate { .. })
                                     && !app.stylus.is_pen_touch(id, force)))
-                    },
-                );
+                    });
                 if secondary_on_active_drag {
                     app.view.touch_constraint_active = true;
                     active_rotate_snap = true;
@@ -6970,10 +6982,10 @@ fn non_text_corner_handles(bounds: Rect) -> [Pos2; 4] {
 
 fn non_text_side_handles(bounds: Rect) -> [(Pos2, Vec2); 4] {
     let frame = bounds.expand(SELECTION_SIDE_HANDLE_OFFSET);
-    let pill_h = (frame.height() - 18.0)
-        .clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
-    let pill_w = (frame.width() - 18.0)
-        .clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
+    let pill_h =
+        (frame.height() - 18.0).clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
+    let pill_w =
+        (frame.width() - 18.0).clamp(SELECTION_SIDE_HANDLE_MIN_LEN, SELECTION_SIDE_HANDLE_MAX_LEN);
     let th = SELECTION_SIDE_HANDLE_THICKNESS;
     [
         (pos2(frame.left(), frame.center().y), Vec2::new(th, pill_h)),
@@ -8458,10 +8470,9 @@ fn update_selection_drag(
                     - std::f32::consts::PI;
                 let raw_delta_deg = f64::from(raw_delta_rad.to_degrees());
                 let target_delta_deg = if rotate_snap {
-                    let target_abs = ((*start_base_degrees + raw_delta_deg)
-                        / ROTATE_SNAP_STEP_DEGREES)
-                        .round()
-                        * ROTATE_SNAP_STEP_DEGREES;
+                    let target_abs =
+                        ((*start_base_degrees + raw_delta_deg) / ROTATE_SNAP_STEP_DEGREES).round()
+                            * ROTATE_SNAP_STEP_DEGREES;
                     normalize_signed_degrees(target_abs - *start_base_degrees)
                 } else {
                     raw_delta_deg
@@ -9559,6 +9570,9 @@ fn auto_continue_list_on_enter(old_text: &str, new_text: &str) -> Option<(String
     if new_text.as_bytes().get(prefix) != Some(&b'\n') {
         return None;
     }
+    if old_text.get(prefix..) != new_text.get(prefix + 1..) {
+        return None;
+    }
     let line_start = old_text[..prefix].rfind('\n').map_or(0, |idx| idx + 1);
     let prev_line = &old_text[line_start..prefix];
     let (kind_opt, p_len) = parse_list_line_prefix(prev_line);
@@ -10020,7 +10034,14 @@ fn render_inline_text_editor(
         app.view.text_prev_draft = app.view.text_draft.clone();
     }
 
-    if !has_explicit_max_width && output.galley.size().x + 4.0 > box_w && box_w + 0.5 < max_width_px
+    let growth_pad = if alignment_draft != TextAlignment::Left {
+        0.0
+    } else {
+        4.0
+    };
+    if !has_explicit_max_width
+        && output.galley.size().x + growth_pad > box_w + 0.5
+        && box_w + 0.5 < max_width_px
     {
         ctx.request_repaint();
     }
@@ -12043,7 +12064,10 @@ fn ruler_snap_preview(
     resp: &egui::Response,
     xf: Affine2,
 ) -> Option<RulerSnapVisual> {
-    if !app.view.ruler_active || !matches!(app.session.active_tool, ToolKind::Pen(_)) {
+    if !app.view.ruler_active
+        || app.session.is_read_only()
+        || !matches!(app.session.active_tool, ToolKind::Pen(_))
+    {
         return None;
     }
     if let Some(edge) = app.view.ruler_stroke_edge
@@ -12318,7 +12342,7 @@ fn paint_ruler(
     t: &Tokens,
     snap_preview: Option<RulerSnapVisual>,
 ) {
-    if !app.view.ruler_active {
+    if !app.view.ruler_active || app.session.is_read_only() {
         return;
     }
     let (center, direction, normal, half_length, half_width) = ruler_geometry(app);
@@ -13066,6 +13090,13 @@ fn paint_committed_page_scene(
                                 egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                 Color32::WHITE,
                             );
+                            // Keep handle alive in egui context memory so texture isn't freed before frame draw.
+                            p.ctx().data_mut(|d| {
+                                d.insert_temp(
+                                    egui::Id::unique("papercraft_live_hl_shape_tex"),
+                                    tex,
+                                );
+                            });
                         }
                     }
                 }
@@ -14945,8 +14976,12 @@ mod tests {
         let bounds = selected_objects_bounds(&app, &painter, xf).expect("shape bounds");
         let frame_rect = bounds.expand(SELECTION_FRAME_PAD);
 
-        let [(left_mid, left_size), (right_mid, _), (top_mid, top_size), (bottom_mid, _)] =
-            non_text_side_handles(bounds);
+        let [
+            (left_mid, left_size),
+            (right_mid, _),
+            (top_mid, top_size),
+            (bottom_mid, _),
+        ] = non_text_side_handles(bounds);
         let corner_handles = non_text_corner_handles(bounds);
         let rotate_pos = non_text_rotation_handle_center(bounds);
 
@@ -17644,6 +17679,8 @@ mod tests {
         let mut app = setup_editor_app(&ctx);
         crate::activate_select_tool(&mut app);
 
+        const Y_OFF: f64 = 120.0;
+
         // Background image covering the cell area (bottom layer).
         let mut bg_img = papercraft_doc::SavedElement::built_ins()
             .into_iter()
@@ -17651,7 +17688,7 @@ mod tests {
             .and_then(|el| el.images.into_iter().next())
             .expect("built-in sticker image");
         bg_img.x = 80.0;
-        bg_img.y = 80.0;
+        bg_img.y = 80.0 + Y_OFF;
         bg_img.width = 460.0;
         bg_img.height = 360.0;
         let mut next = (*app.session.doc).clone();
@@ -17666,9 +17703,9 @@ mod tests {
                 &serde_json::json!({
                     "kind": "Rectangle",
                     "x1": 140.0,
-                    "y1": 140.0,
+                    "y1": 140.0 + Y_OFF,
                     "x2": 380.0,
-                    "y2": 330.0,
+                    "y2": 330.0 + Y_OFF,
                     "curve": 8.0,
                 }),
             )
@@ -17679,7 +17716,7 @@ mod tests {
                 &serde_json::json!({
                     "text": "Weekly\nReview",
                     "x": 180.0,
-                    "y": 175.0,
+                    "y": 175.0 + Y_OFF,
                     "size": 24.0,
                 }),
             )
@@ -17695,8 +17732,8 @@ mod tests {
         let mut doc_mut = (*app.session.doc).clone();
         let hl_id = doc_mut.alloc_stroke_id();
         let hl_pts = vec![
-            StrokeSample::from_xy_pressure(170.0, 195.0, 0.7),
-            StrokeSample::from_xy_pressure(310.0, 195.0, 0.7),
+            StrokeSample::from_xy_pressure(170.0, 195.0 + Y_OFF, 0.7),
+            StrokeSample::from_xy_pressure(310.0, 195.0 + Y_OFF, 0.7),
         ];
         doc_mut.strokes.push(std::sync::Arc::new(InkStroke::new(
             hl_id,
@@ -17705,11 +17742,11 @@ mod tests {
             hl_pts,
         )));
 
-        // Small ink stroke inside the rectangle below the text.
+        // Small ink stroke inside the rectangle below the text (clear of Text(0)'s rotate handle).
         let ink_id = doc_mut.alloc_stroke_id();
         let ink_pts = vec![
-            StrokeSample::from_xy_pressure(190.0, 305.0, 0.7),
-            StrokeSample::from_xy_pressure(280.0, 305.0, 0.7),
+            StrokeSample::from_xy_pressure(285.0, 305.0 + Y_OFF, 0.7),
+            StrokeSample::from_xy_pressure(360.0, 305.0 + Y_OFF, 0.7),
         ];
         doc_mut.strokes.push(std::sync::Arc::new(InkStroke::new(
             ink_id,
@@ -17753,25 +17790,25 @@ mod tests {
         };
 
         // 1. Clicking on "Weekly" inside the unfilled rectangle & over highlighter & image selects Text(0).
-        click(&ctx, &mut app, 0.032, to_scr(198.0, 190.0));
+        click(&ctx, &mut app, 0.032, to_scr(198.0, 190.0 + Y_OFF));
         assert_eq!(app.view.selected_object, Some(SelectedObject::Text(0)));
 
-        // 2. Clicking on the ink stroke inside the unfilled rectangle & over image selects Stroke(ink_id).
-        click(&ctx, &mut app, 0.048, to_scr(235.0, 305.0));
-        assert_eq!(
-            app.view.selected_object,
-            Some(SelectedObject::Stroke(ink_id))
-        );
-
-        // 3. Clicking on the highlighter outside the text selects Highlighter stroke.
-        click(&ctx, &mut app, 0.064, to_scr(300.0, 195.0));
+        // 2. Clicking on the highlighter outside the text selects Highlighter stroke.
+        click(&ctx, &mut app, 0.048, to_scr(300.0, 195.0 + Y_OFF));
         assert_eq!(
             app.view.selected_object,
             Some(SelectedObject::Stroke(hl_id))
         );
 
+        // 3. Clicking on the ink stroke inside the unfilled rectangle & over image selects Stroke(ink_id).
+        click(&ctx, &mut app, 0.064, to_scr(325.0, 305.0 + Y_OFF));
+        assert_eq!(
+            app.view.selected_object,
+            Some(SelectedObject::Stroke(ink_id))
+        );
+
         // 4. Clicking on the rectangle's outline border selects Shape(0).
-        click(&ctx, &mut app, 0.080, to_scr(380.0, 210.0));
+        click(&ctx, &mut app, 0.080, to_scr(220.0, 330.0 + Y_OFF));
         assert_eq!(app.view.selected_object, Some(SelectedObject::Shape(0)));
 
         // 5. Make the enclosing rectangle FILLED (translucent card) -> clicking "Weekly" STILL picks Text(0)!
@@ -17784,15 +17821,15 @@ mod tests {
                 }),
             )
             .unwrap();
-        click(&ctx, &mut app, 0.096, to_scr(198.0, 190.0));
+        click(&ctx, &mut app, 0.096, to_scr(198.0, 190.0 + Y_OFF));
         assert_eq!(app.view.selected_object, Some(SelectedObject::Text(0)));
 
         // 6. Clicking empty filled interior away from text/strokes selects the filled Shape(0).
-        click(&ctx, &mut app, 0.112, to_scr(350.0, 255.0));
+        click(&ctx, &mut app, 0.112, to_scr(350.0, 255.0 + Y_OFF));
         assert_eq!(app.view.selected_object, Some(SelectedObject::Shape(0)));
 
         // 7. Double-clicking "Weekly" while Shape(0) is selected opens inline text editing for Text(0)!
-        let text_pt = to_scr(198.0, 190.0);
+        let text_pt = to_scr(198.0, 190.0 + Y_OFF);
         let mut send_btn = |t: f64, pressed: bool| {
             run_editor_frame_with_hooks(
                 &ctx,
@@ -17827,9 +17864,9 @@ mod tests {
                 &serde_json::json!({
                     "kind": "Rectangle",
                     "x1": 430.0,
-                    "y1": 160.0,
+                    "y1": 160.0 + Y_OFF,
                     "x2": 480.0,
-                    "y2": 210.0,
+                    "y2": 210.0 + Y_OFF,
                     "fill_color": { "r": 0.9, "g": 0.3, "b": 0.3, "a": 0.8 },
                 }),
             )
@@ -17840,14 +17877,14 @@ mod tests {
                 &serde_json::json!({
                     "kind": "Rectangle",
                     "x1": 400.0,
-                    "y1": 120.0,
+                    "y1": 120.0 + Y_OFF,
                     "x2": 580.0,
-                    "y2": 320.0,
+                    "y2": 320.0 + Y_OFF,
                     "fill_color": { "r": 0.2, "g": 0.4, "b": 0.9, "a": 0.3 },
                 }),
             )
             .unwrap();
-        click(&ctx, &mut app, 1.100, to_scr(455.0, 185.0));
+        click(&ctx, &mut app, 1.100, to_scr(455.0, 185.0 + Y_OFF));
         assert_eq!(
             app.view.selected_object,
             Some(SelectedObject::Shape(1)),
@@ -17861,7 +17898,7 @@ mod tests {
                 &serde_json::json!({
                     "text": "Hi",
                     "x": 100.0,
-                    "y": 500.0,
+                    "y": 500.0 + Y_OFF,
                     "size": 24.0,
                     "max_width": 360.0,
                 }),
@@ -17873,20 +17910,20 @@ mod tests {
                 &serde_json::json!({
                     "kind": "Rectangle",
                     "x1": 340.0,
-                    "y1": 502.0,
+                    "y1": 502.0 + Y_OFF,
                     "x2": 390.0,
-                    "y2": 532.0,
+                    "y2": 532.0 + Y_OFF,
                     "fill_color": { "r": 0.1, "g": 0.6, "b": 0.8, "a": 0.9 },
                 }),
             )
             .unwrap();
-        click(&ctx, &mut app, 1.500, to_scr(365.0, 517.0));
+        click(&ctx, &mut app, 1.500, to_scr(365.0, 517.0 + Y_OFF));
         assert_eq!(
             app.view.selected_object,
             Some(SelectedObject::Shape(3)),
             "small shape sitting inside empty trailing margin of wide text box must be selected"
         );
-        click(&ctx, &mut app, 1.900, to_scr(108.0, 514.0));
+        click(&ctx, &mut app, 1.900, to_scr(108.0, 514.0 + Y_OFF));
         assert_eq!(
             app.view.selected_object,
             Some(SelectedObject::Text(1)),
@@ -19266,7 +19303,10 @@ mod tests {
             0.048,
             vec![egui::Event::PointerMoved(pos2(600.0, 400.0))],
         );
-        assert_eq!(out_hover.platform_output.cursor_icon, egui::CursorIcon::None);
+        assert_eq!(
+            out_hover.platform_output.cursor_icon,
+            egui::CursorIcon::None
+        );
         out_hover.drop_without_applying_deltas();
 
         // Primary drag draws ephemeral laser samples without panning or mutating the notebook.
@@ -19321,22 +19361,35 @@ mod tests {
             &ctx,
             &mut app,
             4.6,
-            vec![
-                egui::Event::PointerMoved(pos2(600.0, 400.0)),
-                egui::Event::PointerButton {
-                    pos: pos2(600.0, 400.0),
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::PointerMoved(pos2(640.0, 425.0)),
-                egui::Event::PointerButton {
-                    pos: pos2(640.0, 425.0),
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
+            vec![egui::Event::PointerMoved(pos2(600.0, 400.0))],
+        );
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            4.616,
+            vec![egui::Event::PointerButton {
+                pos: pos2(600.0, 400.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            4.632,
+            vec![egui::Event::PointerMoved(pos2(640.0, 425.0))],
+        );
+        run_editor_frame(
+            &ctx,
+            &mut app,
+            4.648,
+            vec![egui::Event::PointerButton {
+                pos: pos2(640.0, 425.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
         );
         assert!((app.view.pan[0] - (initial_pan[0] + 40.0)).abs() < 0.5);
         assert!((app.view.pan[1] - (initial_pan[1] + 25.0)).abs() < 0.5);

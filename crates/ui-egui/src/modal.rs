@@ -51,30 +51,7 @@ struct DialogSpec {
     min_body_height: f32,
 }
 
-#[derive(Clone, Copy)]
-struct ModalStepSpec {
-    label: &'static str,
-    short_label: &'static str,
-    icon: Icon,
-}
-
-const NOTEBOOK_SECTION_STEPS: &[ModalStepSpec] = &[
-    ModalStepSpec {
-        label: "Details & Cover",
-        short_label: "Details",
-        icon: Icon::Notebook,
-    },
-    ModalStepSpec {
-        label: "Size & Orientation",
-        short_label: "Size",
-        icon: Icon::FitPage,
-    },
-    ModalStepSpec {
-        label: "Paper & Templates",
-        short_label: "Paper",
-        icon: Icon::Paper,
-    },
-];
+const NOTEBOOK_GALLERY_SECTION_COUNT: usize = 2;
 
 impl ActiveModal {
     pub(crate) const fn id_tag(self) -> u8 {
@@ -126,7 +103,7 @@ impl ActiveModal {
                 icon: Icon::Notebook,
                 title: "Notebook Settings",
                 subtitle: "Update notebook details, cover finish, page dimensions, and paper style.",
-                width: 680.0,
+                width: crate::new_notebook_modal::NEW_NOTEBOOK_MODAL_WIDTH,
                 min_body_height: 524.0,
             },
             Self::ConfirmDeleteNotebook => DialogSpec {
@@ -310,6 +287,9 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
     if target != ActiveModal::ConfirmReorderPage {
         app.view.pending_page_reorder = None;
     }
+    if target != ActiveModal::InfinitePresetEditor {
+        crate::infinite_preset_modal::restore_snapshot_if_pending(app);
+    }
     app.view.tag_edit_index = None;
     app.view.tag_edit_draft.clear();
     app.view.tag_edit_focus_pending = false;
@@ -454,6 +434,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         ActiveModal::AddAccount => {
             app.view.account.server_url = app.session.preferred_server_url().to_string();
             app.view.account.invalidate_probe_if_url_changed();
+            app.view.account.new_profile_name.clear();
             app.view.account.select_local_new_name.clear();
             app.view.account.select_local_error = None;
             app.view.account.select_local_focus_pending =
@@ -546,6 +527,12 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.export_page_range_draft.clear();
     app.view.export_print_mode = false;
     app.view.export_feedback = None;
+    app.view.transfer_merge_whole_notebook = None;
+    app.view.transfer_pages_list.clear();
+    app.view.transfer_new_title.clear();
+    app.view.rename_notebook_index = None;
+    app.view.rename_notebook_draft.clear();
+    app.view.rename_notebook_focus_pending = false;
     app.view.save_sticker_targets.clear();
     app.view.save_sticker_preview = None;
     app.view.save_sticker_focus_pending = false;
@@ -665,20 +652,23 @@ fn show_inner_with_motion(
             export_modal::render_body,
             export_modal::render_footer,
         ),
-        ActiveModal::NewNotebook => crate::new_notebook_modal::show(
+        ActiveModal::NewNotebook => crate::new_notebook_modal::show_with_flow(
             app,
             ui,
             motion.eased,
             motion.backdrop_eased,
             motion.interactive,
+            motion.flow_opacity,
+            motion.flow_offset_x,
         ),
-        ActiveModal::NotebookSettings => show_dialog(
+        ActiveModal::NotebookSettings => crate::new_notebook_modal::show_settings_with_flow(
             app,
             ui,
-            active,
-            motion,
-            customization_modals::render_notebook_settings_body,
-            customization_modals::render_notebook_settings_footer,
+            motion.eased,
+            motion.backdrop_eased,
+            motion.interactive,
+            motion.flow_opacity,
+            motion.flow_offset_x,
         ),
         ActiveModal::ConfirmDeleteNotebook => show_dialog(
             app,
@@ -868,45 +858,16 @@ fn render_app_update_footer(_app: &mut PaperCraftApp, _ui: &mut egui::Ui, _t: &T
     true
 }
 
-fn modal_steps(active: ActiveModal) -> Option<&'static [ModalStepSpec]> {
-    match active {
-        ActiveModal::NotebookSettings => Some(NOTEBOOK_SECTION_STEPS),
-        ActiveModal::NewNotebook
-        | ActiveModal::Export
-        | ActiveModal::ConfirmDeleteNotebook
-        | ActiveModal::ConfirmReorderPage
-        | ActiveModal::AccountSync
-        | ActiveModal::AddAccount
-        | ActiveModal::FirstAccessNickname
-        | ActiveModal::SelectLocalAccount
-        | ActiveModal::ConvertLocalAccount
-        | ActiveModal::TransferPages
-        | ActiveModal::NewFolder
-        | ActiveModal::RenameFolder
-        | ActiveModal::RenameNotebook
-        | ActiveModal::DeleteFolder
-        | ActiveModal::FolderColor
-        | ActiveModal::TagColor
-        | ActiveModal::AppUpdate
-        | ActiveModal::KeyboardShortcuts
-        | ActiveModal::WelcomeBanner
-        | ActiveModal::FirstNotebookDataNotice
-        | ActiveModal::InfiniteTheme
-        | ActiveModal::InfinitePresetEditor
-        | ActiveModal::SaveSticker => None,
-    }
-}
-
 fn active_step_index(app: &PaperCraftApp, active: ActiveModal) -> usize {
     match active {
         ActiveModal::NewNotebook => app
             .view
             .new_notebook_step
-            .min(NOTEBOOK_SECTION_STEPS.len().saturating_sub(1)),
+            .min(NOTEBOOK_GALLERY_SECTION_COUNT.saturating_sub(1)),
         ActiveModal::NotebookSettings => app
             .view
             .notebook_settings_step
-            .min(NOTEBOOK_SECTION_STEPS.len().saturating_sub(1)),
+            .min(NOTEBOOK_GALLERY_SECTION_COUNT.saturating_sub(1)),
         ActiveModal::SaveSticker => match app.view.save_sticker_step {
             crate::SaveStickerStep::ChooseCollection => 0,
             crate::SaveStickerStep::CreateCollection => 1,
@@ -915,8 +876,9 @@ fn active_step_index(app: &PaperCraftApp, active: ActiveModal) -> usize {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn set_active_step_index(app: &mut PaperCraftApp, active: ActiveModal, step: usize) {
-    let clamped = step.min(NOTEBOOK_SECTION_STEPS.len().saturating_sub(1));
+    let clamped = step.min(NOTEBOOK_GALLERY_SECTION_COUNT.saturating_sub(1));
     match active {
         ActiveModal::NewNotebook => {
             app.view.new_notebook_step = clamped;
@@ -977,14 +939,12 @@ fn show_dialog(
         spec.subtitle = "Name your new collection to save this sticker inside it.";
         spec.width = 460.0;
     }
-    if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing()
-    {
+    if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing() {
         spec.title = "Edit Theme Preset";
         spec.subtitle = "Update this preset's name, UI color, surface tint, or icon color.";
     }
     let subtitle_override = dialog_subtitle_override(app, active);
     let tag = active.id_tag();
-    let steps = modal_steps(active);
     let current_step = active_step_index(app, active);
     let ctx = ui.ctx().clone();
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -1009,7 +969,6 @@ fn show_dialog(
     let dialog_width = spec.width.min(max_dialog_w).floor_ui();
     let inner_w = (dialog_width - margin_xf * 2.0 - 2.0).max(160.0).floor_ui();
 
-    let step_gap = if short_vp { 6.0 } else { 10.0 };
     let section_gap = if short_vp { 6.0 } else { 12.0 };
     let outer_v_pad = if short_vp {
         16.0
@@ -1022,12 +981,7 @@ fn show_dialog(
     let fallback_chrome_h = f32::from(margin_y) * 2.0
         + 4.0
         + if show_subtitle { 38.0 } else { 28.0 }
-        + if steps.is_some() {
-            30.0 + step_gap * 2.0
-        } else {
-            section_gap
-        }
-        + section_gap * 3.0
+        + section_gap * 4.0
         + 30.0;
     let use_dynamic_chrome = short_vp || narrow_vp || viewport.height() < 640.0;
     let chrome_cache_id = ui.make_persistent_id((
@@ -1036,7 +990,7 @@ fn show_dialog(
         (inner_w / 32.0).floor() as i32,
         (viewport.height() / 32.0).floor() as i32,
     ));
-    let desktop_chrome_reserve = if steps.is_some() { 268.0 } else { 240.0 };
+    let desktop_chrome_reserve = 240.0;
     let cached_chrome_h = if use_dynamic_chrome {
         ctx.data(|d| d.get_temp::<f32>(chrome_cache_id))
             .filter(|h| h.is_finite() && *h > 40.0)
@@ -1164,27 +1118,7 @@ fn show_dialog(
                     should_close = true;
                 }
 
-                if let Some(step_list) = steps {
-                    ui.add_space(step_gap);
-                    let picked = if active == ActiveModal::NotebookSettings {
-                        draw_dialog_tabs(
-                            ui,
-                            app.view.modal_open_seq,
-                            tag,
-                            step_list,
-                            current_step,
-                            &t,
-                        )
-                    } else {
-                        draw_dialog_stepper(ui, tag, step_list, current_step, inner_w, &t)
-                    };
-                    if let Some(picked_step) = picked {
-                        set_active_step_index(app, active, picked_step);
-                    }
-                    ui.add_space(step_gap);
-                } else {
-                    ui.add_space(section_gap);
-                }
+                ui.add_space(section_gap);
                 draw_modal_divider(ui, inner_w, &t);
                 ui.add_space(section_gap);
 
@@ -1741,7 +1675,8 @@ fn modal_pill_action_button(
         paint_rect.center().x - galley.size().x * 0.5,
         paint_rect.center().y - galley.size().y * 0.5,
     );
-    ui.painter().galley(text_pos, galley, final_fg);
+    ui.painter()
+        .galley_with_override_text_color(text_pos, galley, final_fg);
     if spec.enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -1825,246 +1760,6 @@ pub(crate) fn danger_action_button(
         .corner_radius(7.0)
         .min_size(egui::vec2(0.0, 30.0));
     add_modal_action_button(ui, btn, enabled)
-}
-
-fn draw_dialog_tabs(
-    ui: &mut egui::Ui,
-    modal_seq: u64,
-    tag: u8,
-    tabs: &[ModalStepSpec],
-    current_tab: usize,
-    t: &Tokens,
-) -> Option<usize> {
-    if tabs.is_empty() {
-        return None;
-    }
-    let narrow_tabs = ui.available_width() < 500.0;
-    let options: Vec<crate::icons::SwitchOption<'_>> = tabs
-        .iter()
-        .map(|tab| {
-            if narrow_tabs {
-                crate::icons::SwitchOption::new(None, Some(tab.short_label), tab.label, true)
-            } else {
-                crate::icons::SwitchOption::new(Some(tab.icon), Some(tab.label), tab.label, true)
-            }
-        })
-        .collect();
-    let (picked, _) = crate::icons::segmented_switch(
-        ui,
-        ("modal_section_tabs", tag, modal_seq),
-        &options,
-        Some(current_tab.min(options.len().saturating_sub(1))),
-        crate::icons::SwitchLayout::EqualWidth,
-        t,
-    );
-    picked
-}
-
-fn draw_dialog_stepper(
-    ui: &mut egui::Ui,
-    tag: u8,
-    steps: &[ModalStepSpec],
-    current_step: usize,
-    inner_w: f32,
-    t: &Tokens,
-) -> Option<usize> {
-    if steps.is_empty() {
-        return None;
-    }
-    let mut picked = None;
-    egui::Frame::NONE
-        .fill(t.toolbar_bg)
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(9.0)
-        .inner_margin(egui::Margin::symmetric(5, 4))
-        .show(ui, |ui| {
-            let count = steps.len().max(1);
-            let gap = 6.0_f32;
-            let track_w = (inner_w - 12.0).max(150.0).floor_ui();
-            let raw_pill_w = ((track_w - gap * ((count - 1) as f32)) / (count as f32)).max(40.0);
-            let pill_w =
-                (raw_pill_w / egui::emath::GUI_ROUNDING).floor() * egui::emath::GUI_ROUNDING;
-            let pill_h = 30.0_f32;
-            let (track_rect, _) =
-                ui.allocate_exact_size(egui::vec2(track_w, pill_h), egui::Sense::hover());
-
-            let mut step_rects = Vec::with_capacity(count);
-            let mut responses = Vec::with_capacity(count);
-            for (idx, step) in steps.iter().enumerate() {
-                let x = track_rect.left() + (pill_w + gap) * idx as f32;
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(x, track_rect.top()),
-                    egui::vec2(pill_w, pill_h),
-                );
-                let resp = ui
-                    .interact(
-                        rect,
-                        ui.make_persistent_id(("modal_step_pill", tag, idx)),
-                        egui::Sense::click(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("Step {} of {}: {}", idx + 1, count, step.label));
-                if resp.clicked() {
-                    picked = Some(idx);
-                }
-                step_rects.push(rect);
-                responses.push(resp);
-            }
-
-            // Paint completed & hover pill backgrounds first.
-            for (idx, rect) in step_rects.iter().enumerate() {
-                let is_active = idx == current_step;
-                let is_completed = idx < current_step;
-                let hover_t = crate::motion::hover_factor(
-                    ui.ctx(),
-                    ui.make_persistent_id(("modal_step_hov", tag, idx)),
-                    responses[idx].hovered() && !is_active,
-                );
-                let base_fill = if is_completed {
-                    t.accent_soft.gamma_multiply(0.42)
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let fill = crate::motion::lerp_color(base_fill, t.field_bg, hover_t * 0.72);
-                let border_col = if is_completed {
-                    t.accent.gamma_multiply(0.45)
-                } else if hover_t > 0.05 {
-                    t.border.gamma_multiply(hover_t)
-                } else {
-                    Color32::TRANSPARENT
-                };
-                if fill != Color32::TRANSPARENT || border_col != Color32::TRANSPARENT {
-                    ui.painter().rect(
-                        *rect,
-                        egui::CornerRadius::same(7),
-                        fill,
-                        egui::Stroke::new(1.0, border_col),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            }
-
-            // Smoothly sliding active step pill across the stepper track.
-            if let Some(&target_r) = step_rects.get(current_step) {
-                let pill_track_id = ui.make_persistent_id(("modal_stepper_track", tag));
-                let rel_x0 = target_r.left() - track_rect.left();
-                let rel_x1 = target_r.right() - track_rect.left();
-                let anim_x0 = track_rect.left()
-                    + ui.ctx().animate_value_with_time(
-                        pill_track_id.with("x0"),
-                        rel_x0,
-                        crate::motion::MICRO_DURATION_S,
-                    );
-                let anim_x1 = track_rect.left()
-                    + ui.ctx().animate_value_with_time(
-                        pill_track_id.with("x1"),
-                        rel_x1,
-                        crate::motion::MICRO_DURATION_S,
-                    );
-                let sliding_rect = egui::Rect::from_min_max(
-                    egui::pos2(anim_x0, target_r.top()),
-                    egui::pos2(anim_x1, target_r.bottom()),
-                );
-                ui.painter().rect(
-                    sliding_rect,
-                    egui::CornerRadius::same(7),
-                    t.field_bg,
-                    egui::Stroke::new(1.2, t.accent),
-                    egui::StrokeKind::Inside,
-                );
-            }
-
-            // Paint circular step badges, icons, and labels crisp on top.
-            for (idx, step) in steps.iter().enumerate() {
-                let rect = step_rects[idx];
-                let is_active = idx == current_step;
-                let is_completed = idx < current_step;
-                let compact_pill = pill_w < 165.0;
-
-                let badge_center = egui::pos2(
-                    rect.left() + if compact_pill { 14.0 } else { 18.0 },
-                    rect.center().y,
-                );
-                let badge_r = if compact_pill { 8.0_f32 } else { 9.0_f32 };
-                let badge_rect = egui::Rect::from_center_size(
-                    badge_center,
-                    egui::vec2(badge_r * 2.0, badge_r * 2.0),
-                );
-                if is_active {
-                    ui.painter().circle_filled(badge_center, badge_r, t.accent);
-                    ui.painter().text(
-                        badge_center,
-                        egui::Align2::CENTER_CENTER,
-                        (idx + 1).to_string(),
-                        egui::FontId::proportional(10.5),
-                        t.on_accent,
-                    );
-                } else if is_completed {
-                    ui.painter()
-                        .circle_filled(badge_center, badge_r, t.accent_soft);
-                    paint_icon(ui.painter(), badge_rect.shrink(3.5), Icon::Check, t.accent);
-                } else {
-                    ui.painter().circle(
-                        badge_center,
-                        badge_r,
-                        t.field_bg,
-                        egui::Stroke::new(1.0, t.border),
-                    );
-                    ui.painter().text(
-                        badge_center,
-                        egui::Align2::CENTER_CENTER,
-                        (idx + 1).to_string(),
-                        egui::FontId::proportional(10.5),
-                        t.text_muted,
-                    );
-                }
-
-                let fg = if is_active {
-                    t.text
-                } else if is_completed {
-                    t.accent
-                } else {
-                    t.text_muted
-                };
-                let label_color = if is_active { t.text } else { fg };
-                let label_left = if compact_pill {
-                    badge_rect.right() + 5.0
-                } else {
-                    let icon_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + 39.0, rect.center().y),
-                        egui::vec2(14.0, 14.0),
-                    );
-                    paint_icon(ui.painter(), icon_rect, step.icon, fg);
-                    icon_rect.right() + 6.0
-                };
-                let label_text = if compact_pill {
-                    step.short_label
-                } else {
-                    step.label
-                };
-                let pill_painter = ui
-                    .painter()
-                    .with_clip_rect(rect.shrink2(egui::vec2(3.0, 0.0)));
-                let max_label_w = (rect.right() - 4.0 - label_left).max(8.0);
-                let job = egui::text::LayoutJob::single_section(
-                    label_text.to_owned(),
-                    egui::TextFormat {
-                        font_id: egui::FontId::proportional(if compact_pill { 11.5 } else { 12.0 }),
-                        color: label_color,
-                        ..Default::default()
-                    },
-                );
-                let mut truncated_job = job;
-                truncated_job.wrap = egui::text::TextWrapping::truncate_at_width(max_label_w);
-                let galley = pill_painter.layout_job(truncated_job);
-                pill_painter.galley(
-                    egui::pos2(label_left, rect.center().y - galley.size().y * 0.5),
-                    galley,
-                    label_color,
-                );
-            }
-        });
-    picked
 }
 
 /// Renders an outlined or primary dialog action button with a small Lucide icon + text label.
@@ -2200,7 +1895,7 @@ pub(crate) fn step_action_button_rejectable(
         egui::vec2(icon_sz, icon_sz),
     );
     paint_icon(ui.painter(), icon_rect, spec.icon, final_fg);
-    ui.painter().galley(
+    ui.painter().galley_with_override_text_color(
         egui::pos2(text_x, paint_rect.center().y - galley.size().y * 0.5),
         galley,
         final_fg,
@@ -2404,11 +2099,11 @@ mod tests {
             "NewNotebook custom cover footer was not cleanly separated below body"
         );
 
-        // Verify every step across NewNotebook (0..=2) and NotebookSettings (0..=2)
+        // Verify every step across NewNotebook (0..=1) and NotebookSettings (0..=1)
         // stays unclipped, centered, and fits cleanly inside a 1280×800 viewport.
         let stepped_cases = [
-            (ActiveModal::NewNotebook, 3usize),
-            (ActiveModal::NotebookSettings, 3usize),
+            (ActiveModal::NewNotebook, 2usize),
+            (ActiveModal::NotebookSettings, 2usize),
         ];
         for (modal, total_steps) in stepped_cases {
             let mut step_heights = Vec::with_capacity(total_steps);
@@ -2468,8 +2163,8 @@ mod tests {
     #[test]
     fn stepped_modals_keep_identical_height_when_navigating_across_steps() {
         for (modal, total_steps) in [
-            (ActiveModal::NewNotebook, 3usize),
-            (ActiveModal::NotebookSettings, 3usize),
+            (ActiveModal::NewNotebook, 2usize),
+            (ActiveModal::NotebookSettings, 2usize),
         ] {
             let ctx = egui::Context::default();
             let mut app = PaperCraftApp::default();
@@ -3013,7 +2708,7 @@ mod tests {
                         .new_notebook_format
                         .select_preset(papercraft_doc::PageResolutionPreset::Custom);
                 } else if frame == 24 {
-                    app.view.new_notebook_step = 2;
+                    app.view.new_notebook_step = 0;
                 } else if frame == 34 {
                     close(app);
                 }
@@ -3131,7 +2826,7 @@ mod tests {
                         if modal == ActiveModal::NewNotebook && frame == 10 {
                             app.view.new_notebook_step = 1;
                         } else if modal == ActiveModal::NotebookSettings && frame == 10 {
-                            app.view.notebook_settings_step = 2;
+                            app.view.notebook_settings_step = 1;
                         } else if modal == ActiveModal::AccountSync && frame == 10 {
                             app.view.account.tab = crate::account_modal::AuthTab::CreateAccount;
                         } else if frame == 36 {

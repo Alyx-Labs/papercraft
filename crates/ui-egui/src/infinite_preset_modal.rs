@@ -62,9 +62,9 @@ const DARK_ICON_COLOR: Color = Color::new(27.0 / 255.0, 32.0 / 255.0, 40.0 / 255
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PresetEditorTab {
     #[default]
-    UiColor,
-    IconColor,
-    CanvasColor,
+    Ui,
+    Icon,
+    Canvas,
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +87,7 @@ pub struct InfinitePresetEditorDraft {
     pub(crate) canvas_hsv: [f32; 3],
     pub(crate) canvas_hex_draft: String,
     pub(crate) canvas_synced_rgb: [u8; 3],
+    pub(crate) error_message: Option<String>,
     pub(crate) restore_snapshot: Option<(UiTheme, InfiniteThemeConfig)>,
 }
 
@@ -100,7 +101,7 @@ impl Default for InfinitePresetEditorDraft {
         let [cr, cg, cb, _] = canvas_seed.to_rgba8();
         Self {
             editing_id: None,
-            active_tab: PresetEditorTab::UiColor,
+            active_tab: PresetEditorTab::Ui,
             name: String::new(),
             focus_name_pending: false,
             base_theme: UiTheme::Dark,
@@ -117,6 +118,7 @@ impl Default for InfinitePresetEditorDraft {
             canvas_hsv: canvas_seed.to_hsv(),
             canvas_hex_draft: canvas_seed.to_hex(),
             canvas_synced_rgb: [cr, cg, cb],
+            error_message: None,
             restore_snapshot: None,
         }
     }
@@ -236,7 +238,7 @@ fn seed_new_draft(app: &mut PaperCraftApp) {
         .unwrap_or_else(|| default_icon_for_base(prev_theme));
     let mut draft = InfinitePresetEditorDraft {
         editing_id: None,
-        active_tab: PresetEditorTab::UiColor,
+        active_tab: PresetEditorTab::Ui,
         name: String::new(),
         focus_name_pending: true,
         base_theme: prev_theme,
@@ -258,6 +260,7 @@ fn seed_new_draft(app: &mut PaperCraftApp) {
 
 /// Opens the centered preset editor modal to create a new Infinite theme preset.
 pub(crate) fn open_new(app: &mut PaperCraftApp) {
+    restore_snapshot_if_pending(app);
     seed_new_draft(app);
     apply_live_preview(app);
     crate::modal::open(app, crate::modal::ActiveModal::InfinitePresetEditor);
@@ -265,6 +268,7 @@ pub(crate) fn open_new(app: &mut PaperCraftApp) {
 
 /// Opens the centered preset editor modal to edit an existing saved Infinite theme preset.
 pub(crate) fn open_edit(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
+    restore_snapshot_if_pending(app);
     let prev_theme = app.session.prefs.theme;
     let prev_inf = app.session.prefs.infinite_theme.sanitized();
     let clean = preset.sanitized();
@@ -273,13 +277,13 @@ pub(crate) fn open_edit(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
         .unwrap_or_else(|| default_icon_for_base(clean.base_theme));
     let mut draft = InfinitePresetEditorDraft {
         editing_id: Some(clean.id),
-        active_tab: PresetEditorTab::UiColor,
+        active_tab: PresetEditorTab::Ui,
         name: clean.name,
         focus_name_pending: true,
         base_theme: clean.base_theme,
         tint_intensity: clean.tint_intensity,
         auto_contrast: clean.auto_contrast,
-        icon_color_touched: true,
+        icon_color_touched: clean.icon_color.is_some(),
         canvas_color_custom: clean.canvas_color.is_some(),
         restore_snapshot: Some((prev_theme, prev_inf)),
         ..InfinitePresetEditorDraft::default()
@@ -382,18 +386,19 @@ fn commit_preset(app: &mut PaperCraftApp) -> bool {
     }
     payload.insert("apply".to_string(), json!(true));
 
-    if app
-        .session
-        .execute(
-            "theme.saveInfinitePreset",
-            &serde_json::Value::Object(payload),
-        )
-        .is_ok()
-    {
-        app.view.infinite_preset_editor.restore_snapshot = None;
-        true
-    } else {
-        false
+    match app.session.execute(
+        "theme.saveInfinitePreset",
+        &serde_json::Value::Object(payload),
+    ) {
+        Ok(_) => {
+            app.view.infinite_preset_editor.restore_snapshot = None;
+            app.view.infinite_preset_editor.error_message = None;
+            true
+        }
+        Err(err) => {
+            app.view.infinite_preset_editor.error_message = Some(err.to_string());
+            false
+        }
     }
 }
 
@@ -434,19 +439,18 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                         .color(t.text),
                 );
                 ui.add_space(4.0);
-                if draw_name_input(ui, name_input_id, left_w, &mut app.view.infinite_preset_editor)
-                {
+                if draw_name_input(
+                    ui,
+                    name_input_id,
+                    left_w,
+                    &mut app.view.infinite_preset_editor,
+                ) {
                     should_submit = true;
                 }
             });
             ui.vertical(|ui| {
                 ui.set_width(right_w);
-                ui.label(
-                    RichText::new("Base mode")
-                        .size(11.5)
-                        .strong()
-                        .color(t.text),
-                );
+                ui.label(RichText::new("Base mode").size(11.5).strong().color(t.text));
                 ui.add_space(4.0);
                 if draw_base_mode_switch(ui, &mut app.view.infinite_preset_editor.base_theme, t) {
                     base_mode_changed = true;
@@ -467,12 +471,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Base mode")
-                    .size(11.5)
-                    .strong()
-                    .color(t.text),
-            );
+            ui.label(RichText::new("Base mode").size(11.5).strong().color(t.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if draw_base_mode_switch(ui, &mut app.view.infinite_preset_editor.base_theme, t) {
                     base_mode_changed = true;
@@ -488,7 +487,9 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                 .infinite_preset_editor
                 .sync_icon_picker(next_default_icon);
         }
-        app.view.infinite_preset_editor.sync_derived_canvas_if_auto();
+        app.view
+            .infinite_preset_editor
+            .sync_derived_canvas_if_auto();
         draft_changed = true;
     }
 
@@ -516,9 +517,9 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         ),
     ];
     let active_tab_idx = Some(match app.view.infinite_preset_editor.active_tab {
-        PresetEditorTab::UiColor => 0,
-        PresetEditorTab::IconColor => 1,
-        PresetEditorTab::CanvasColor => 2,
+        PresetEditorTab::Ui => 0,
+        PresetEditorTab::Icon => 1,
+        PresetEditorTab::Canvas => 2,
     });
     let (clicked_tab, _) = segmented_switch(
         ui,
@@ -529,9 +530,9 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         t,
     );
     match clicked_tab {
-        Some(0) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::UiColor,
-        Some(1) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::IconColor,
-        Some(2) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::CanvasColor,
+        Some(0) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Ui,
+        Some(1) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Icon,
+        Some(2) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Canvas,
         _ => {}
     }
 
@@ -540,13 +541,11 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     section_frame(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let tab_changed = match app.view.infinite_preset_editor.active_tab {
-            PresetEditorTab::UiColor => {
-                render_ui_color_tab(ui, &mut app.view.infinite_preset_editor, t)
-            }
-            PresetEditorTab::IconColor => {
+            PresetEditorTab::Ui => render_ui_color_tab(ui, &mut app.view.infinite_preset_editor, t),
+            PresetEditorTab::Icon => {
                 render_icon_color_tab(ui, &mut app.view.infinite_preset_editor, t)
             }
-            PresetEditorTab::CanvasColor => {
+            PresetEditorTab::Canvas => {
                 render_canvas_color_tab(ui, &mut app.view.infinite_preset_editor, t)
             }
         };
@@ -567,12 +566,19 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     {
         app.view.infinite_preset_editor.auto_contrast =
             !app.view.infinite_preset_editor.auto_contrast;
-        app.view.infinite_preset_editor.sync_derived_canvas_if_auto();
+        app.view
+            .infinite_preset_editor
+            .sync_derived_canvas_if_auto();
         draft_changed = true;
     }
 
     if draft_changed {
+        app.view.infinite_preset_editor.error_message = None;
         apply_live_preview(app);
+    }
+    if let Some(ref err) = app.view.infinite_preset_editor.error_message {
+        ui.add_space(6.0);
+        ui.label(RichText::new(err).size(11.5).color(t.danger_fg));
     }
     if should_submit {
         return commit_preset(app);
@@ -761,9 +767,7 @@ fn render_canvas_color_tab(
 fn draw_match_ui_button(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     let label = "Match UI";
     let font = FontId::proportional(11.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, t.text);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, t.text);
     let icon_sz = 12.0;
     let gap = 5.0;
     let pad_x = 8.0;
@@ -788,7 +792,7 @@ fn draw_match_ui_button(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
             Vec2::splat(icon_sz),
         );
         paint_icon(p, icon_rect, Icon::Reset, fg);
-        p.galley(
+        p.galley_with_override_text_color(
             pos2(
                 icon_rect.right() + gap,
                 rect.center().y - galley.size().y * 0.5,
@@ -851,6 +855,9 @@ fn draw_name_input(
         draft.focus_name_pending = false;
     }
     crate::record_text_edit_snapshot(ui.ctx(), &resp, &draft.name, false, false);
+    if resp.changed() {
+        draft.error_message = None;
+    }
     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
@@ -1278,11 +1285,8 @@ fn draw_tint_slider(
             },
         )
         .clamp(0.0, 1.0);
-    let hover_t = crate::motion::hover_factor(
-        ui.ctx(),
-        id.with("hov"),
-        resp.hovered() && !is_dragging,
-    );
+    let hover_t =
+        crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered() && !is_dragging);
     let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("act"), is_dragging);
     let active_t = hover_t.max(drag_t);
 
@@ -1371,11 +1375,8 @@ fn checkbox_row(
     let outer = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let (box_rect, box_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-        let hover_t = crate::motion::hover_factor(
-            ui.ctx(),
-            box_resp.id.with("hov"),
-            box_resp.hovered(),
-        );
+        let hover_t =
+            crate::motion::hover_factor(ui.ctx(), box_resp.id.with("hov"), box_resp.hovered());
         if ui.is_rect_visible(box_rect) {
             let p = ui.painter();
             let fill = if checked {

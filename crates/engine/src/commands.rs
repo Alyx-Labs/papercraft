@@ -16,7 +16,7 @@ use papercraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
     CustomPaperTemplate, CustomPenPreset, CustomTemplateKind, DEFAULT_TEXT_LETTER_SPACING,
     DEFAULT_TEXT_LINE_SPACING, Document, EmbeddedPdf, EraserMode, GeometricShape, HighlighterMode,
-    InkStroke, InfiniteThemeConfig, InfiniteThemePreset, LibrarySortBy, LibraryViewMode,
+    InfiniteThemeConfig, InfiniteThemePreset, InkStroke, LibrarySortBy, LibraryViewMode,
     MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_CUSTOM_TEMPLATE_PDF_BYTES,
     MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN, MAX_ELEMENT_SHAPES,
     MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM, MAX_IMAGE_PNG_BYTES,
@@ -816,6 +816,8 @@ struct UpdateImageParams {
     height: Option<f64>,
     #[serde(default)]
     angle_degrees: Option<f64>,
+    #[serde(default)]
+    record_history: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq)]
@@ -862,6 +864,8 @@ struct UpdateSelectionParams {
     clear_fill: Option<bool>,
     #[serde(default)]
     line_style: Option<ShapeLineStyle>,
+    #[serde(default)]
+    record_history: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -978,6 +982,8 @@ struct SetWildcardColorParams {
     color: Option<Color>,
     color_hex: Option<String>,
     apply_to_pen: Option<bool>,
+    #[serde(default)]
+    persist: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -988,6 +994,8 @@ struct SetPaletteColorParams {
     color: Option<Color>,
     color_hex: Option<String>,
     apply_to_pen: Option<bool>,
+    #[serde(default)]
+    persist: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1249,6 +1257,8 @@ struct CreateNotebookParams {
 
 #[derive(Default, Deserialize)]
 struct RenameNotebookParams {
+    #[serde(default)]
+    index: Option<usize>,
     title: Option<String>,
     cover: Option<NotebookCover>,
     cover_hex: Option<String>,
@@ -1454,7 +1464,6 @@ fn is_active_doc_edit_command(id: &str) -> bool {
             | "page.applyTemplateAll"
             | "page.batchDuplicate"
             | "page.batchRemove"
-            | "notebook.rename"
     )
 }
 
@@ -1593,7 +1602,10 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             "theme.saveInfinitePreset"
             | "theme.applyInfinitePreset"
             | "theme.deleteInfinitePreset" => session.is_sync_theme_enabled(),
-            "pen.setDrawAndHold" | "pen.setScribbleToErase" => params
+            "pen.setDrawAndHold"
+            | "pen.setScribbleToErase"
+            | "palette.setWildcard"
+            | "palette.setColor" => params
                 .get("persist")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
@@ -2480,7 +2492,9 @@ fn cmd_image_update(session: &mut Session, id: &str, params: &Value) -> Result<V
     };
     *target = Arc::new(image);
     next.sync_active_to_pages();
-    session.history.record("Edit Image", before);
+    if p.record_history.unwrap_or(true) {
+        session.history.record("Edit Image", before);
+    }
     session.doc = Arc::new(next);
     session.mark_active_dirty();
     session.bump_revision();
@@ -2853,7 +2867,9 @@ fn cmd_update_selection(
     }
 
     next.sync_active_to_pages();
-    session.history.record("Edit Selection", before);
+    if p.record_history.unwrap_or(true) {
+        session.history.record("Edit Selection", before);
+    }
     session.doc = Arc::new(next);
     session.mark_active_dirty();
     session.bump_revision();
@@ -4092,6 +4108,12 @@ fn cmd_library_folder_rename(
     if old_clean.is_empty() || new_clean.is_empty() {
         return Err(invalid(id, "old_path and new_path must not be empty"));
     }
+    if folder_matches_prefix(&new_clean, &old_clean).is_some_and(|suffix| !suffix.is_empty()) {
+        return Err(invalid(
+            id,
+            "cannot move a folder inside itself or one of its subfolders",
+        ));
+    }
     let color_update =
         parse_optional_folder_color(id, p.color, p.color_hex.as_deref(), p.clear_color)?;
     session.sync_active_notebook_slot();
@@ -4104,6 +4126,24 @@ fn cmd_library_folder_rename(
             format!("{new_clean}/{suffix}")
         })
     };
+
+    for path in session
+        .prefs
+        .library_folders
+        .iter()
+        .map(String::as_str)
+        .chain(session.notebooks.iter().map(|nb| nb.folder_path.as_str()))
+    {
+        if let Some(remapped) = rewrite(path)
+            && (remapped.split('/').count() > papercraft_doc::MAX_FOLDER_DEPTH
+                || remapped.chars().count() > papercraft_doc::MAX_FOLDER_PATH_CHARS)
+        {
+            return Err(invalid(
+                id,
+                "renaming this folder would exceed the maximum folder depth or path length",
+            ));
+        }
+    }
 
     let mut updated_folders = Vec::with_capacity(session.prefs.library_folders.len() + 1);
     for folder in &session.prefs.library_folders {
@@ -4125,6 +4165,7 @@ fn cmd_library_folder_rename(
         if let Some(replaced) = rewrite(&session.notebooks[idx].folder_path) {
             let mut next = (*session.notebooks[idx]).clone();
             next.folder_path = sanitize_folder_path(&replaced);
+            next.meta_updated_at_ms = now.max(next.meta_updated_at_ms);
             next.updated_at_ms = now.max(next.updated_at_ms);
             let arc = Arc::new(next);
             session.notebooks[idx] = Arc::clone(&arc);
@@ -4186,6 +4227,7 @@ fn cmd_library_folder_delete(
         if folder_matches_prefix(&session.notebooks[idx].folder_path, &target).is_some() {
             let mut next = (*session.notebooks[idx]).clone();
             next.folder_path = dest.clone();
+            next.meta_updated_at_ms = now.max(next.meta_updated_at_ms);
             next.updated_at_ms = now.max(next.updated_at_ms);
             let arc = Arc::new(next);
             session.notebooks[idx] = Arc::clone(&arc);
@@ -4610,25 +4652,44 @@ fn cmd_notebook_rename(
     if p.title.is_none() && cover_override.is_none() {
         return Err(invalid(id, "provide `title`, `cover`, and/or `cover_hex`"));
     }
-    let before = Arc::clone(&session.doc);
-    let mut next = (*session.doc).clone();
+    session.sync_active_notebook_slot();
+    let idx = p.index.unwrap_or(session.active_notebook);
+    let Some(existing_arc) = session.notebooks.get(idx).cloned() else {
+        return Err(invalid(id, "notebook index out of bounds"));
+    };
+    if session.is_notebook_read_only(idx) {
+        return Err(invalid(id, "notebook is in read-only mode"));
+    }
+    let mut next = (*existing_arc).clone();
     if let Some(ref raw) = p.title {
         next.title = sanitize_notebook_title(raw);
     }
     if let Some(cover) = cover_override {
         next.cover = cover;
     }
-    if next != *before {
+    if next != *existing_arc {
         let now = papercraft_sync_protocol::now_unix_ms();
         next.meta_updated_at_ms = now.max(next.meta_updated_at_ms);
         next.updated_at_ms = now.max(next.updated_at_ms);
-        session.history.record("Notebook Metadata", before);
-        session.doc = Arc::new(next);
-        session.mark_active_dirty();
+        let updated = Arc::new(next);
+        session.notebooks[idx] = Arc::clone(&updated);
+        if idx == session.active_notebook {
+            session.history.record("Notebook Metadata", existing_arc);
+            session.doc = Arc::clone(&updated);
+            session.mark_active_dirty();
+        } else {
+            let count = session.notebooks.len();
+            session.library.mark_dirty(idx, count);
+            session.sync_mark_slot_dirty(idx);
+        }
         session.bump_revision();
         let _ = session.save_library();
     }
-    Ok(json!({ "title": session.doc.title, "cover": session.doc.cover }))
+    let (title, cover) = session.notebooks.get(idx).map_or_else(
+        || (session.doc.title.clone(), session.doc.cover),
+        |nb| (nb.title.clone(), nb.cover),
+    );
+    Ok(json!({ "title": title, "cover": cover }))
 }
 
 fn cmd_notebook_delete(
@@ -6207,7 +6268,9 @@ fn cmd_palette_set_wildcard(
         apply_target_pen_color(session, target, clean_color);
     }
 
-    let _ = session.save_prefs();
+    if p.persist.unwrap_or(true) {
+        let _ = session.save_prefs();
+    }
     Ok(json!({
         "target": target,
         "color": clean_color,
@@ -6268,7 +6331,9 @@ fn cmd_palette_set_color(
         .prefs
         .palette_by_id(&target_preset_id)
         .map_or(0, |pal| pal.colors(target).len());
-    let _ = session.save_prefs();
+    if p.persist.unwrap_or(true) {
+        let _ = session.save_prefs();
+    }
     Ok(json!({
         "preset_id": target_preset_id,
         "target": target,
@@ -6786,7 +6851,10 @@ fn validate_optional_theme_color(
     if let Some(c) = color
         && (!c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite())
     {
-        return Err(invalid(id, format!("{color_field} channels must be finite")));
+        return Err(invalid(
+            id,
+            format!("{color_field} channels must be finite"),
+        ));
     }
     if let Some(raw_hex) = hex {
         let Some(parsed) = Color::from_hex(raw_hex.trim()) else {
@@ -6844,7 +6912,9 @@ fn apply_infinite_theme_updates(
         infinite.custom_color = None;
     }
     if let Some(c) = next_ui_color {
-        infinite.custom_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
+        infinite.custom_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
+            c,
+        ));
     }
     if let Some(raw_tint) = p.infinite_tint_intensity {
         infinite.tint_intensity =
@@ -6857,13 +6927,17 @@ fn apply_infinite_theme_updates(
         infinite.icon_color = None;
     }
     if let Some(c) = next_icon_color {
-        infinite.icon_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
+        infinite.icon_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
+            c,
+        ));
     }
     if p.clear_infinite_canvas_color == Some(true) {
         infinite.canvas_color = None;
     }
     if let Some(c) = next_canvas_color {
-        infinite.canvas_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(c));
+        infinite.canvas_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
+            c,
+        ));
     }
 }
 
@@ -7005,8 +7079,12 @@ fn cmd_theme_save_infinite_preset(
         }
     };
 
-    let requested_icon_color =
-        parse_optional_clearable_color(id, p.clear_icon_color, p.icon_color, p.icon_color_hex.as_deref())?;
+    let requested_icon_color = parse_optional_clearable_color(
+        id,
+        p.clear_icon_color,
+        p.icon_color,
+        p.icon_color_hex.as_deref(),
+    )?;
     let requested_canvas_color = parse_optional_clearable_color(
         id,
         p.clear_canvas_color,

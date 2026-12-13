@@ -1,16 +1,23 @@
 //! Reusable Page Size & Orientation picker component shared by New Notebook and Page Setup dialogs.
 
+#[cfg(test)]
 use egui::{CornerRadius, Rect, Sense, Stroke, StrokeKind, vec2};
-use papercraft_doc::{PageOrientation, PageResolutionPreset, PaperTemplate, ResolvedPaperColors};
+use papercraft_doc::{PageOrientation, PageResolutionPreset};
+#[cfg(test)]
+use papercraft_doc::{PaperTemplate, ResolvedPaperColors};
 
+#[cfg(test)]
 use crate::customization_modals::{
     PreviewGridTileSpec, draw_preview_grid, draw_preview_grid_tile,
     paint_paper_preview_colors_rotated,
 };
+#[cfg(test)]
 use crate::icons::{
     Icon, SwitchLayout, SwitchOption, compact_icon_button, section_card_header, segmented_switch,
 };
+#[cfg(test)]
 use crate::inspector::card_frame;
+#[cfg(test)]
 use crate::theme::{Tokens, to_color32};
 
 /// Draft state for choosing a page size preset, orientation, and custom dimensions.
@@ -126,6 +133,7 @@ impl PageFormatDraft {
 }
 
 /// Visual presentation context passed from the hosting dialog into [`render_page_format_picker`].
+#[cfg(test)]
 pub struct PageFormatPreviewContext<'a> {
     pub id_prefix: &'a str,
     pub paper_colors: ResolvedPaperColors,
@@ -137,6 +145,7 @@ pub struct PageFormatPreviewContext<'a> {
     pub rotate_turns: Option<&'a mut i32>,
 }
 
+#[cfg(test)]
 fn preset_display_title(
     preset: PageResolutionPreset,
     orientation: PageOrientation,
@@ -148,6 +157,7 @@ fn preset_display_title(
     }
 }
 
+#[cfg(test)]
 fn preset_ratio_badge(preset: PageResolutionPreset, orientation: PageOrientation) -> &'static str {
     if preset == PageResolutionPreset::Widescreen && orientation == PageOrientation::Portrait {
         "9:16"
@@ -156,6 +166,7 @@ fn preset_ratio_badge(preset: PageResolutionPreset, orientation: PageOrientation
     }
 }
 
+#[cfg(test)]
 fn fit_proportional_rect(container: Rect, width: u32, height: u32) -> Rect {
     let w = (width.max(64)) as f32;
     let h = (height.max(64)) as f32;
@@ -165,6 +176,7 @@ fn fit_proportional_rect(container: Rect, width: u32, height: u32) -> Rect {
     Rect::from_center_size(container.center(), vec2(rw, rh))
 }
 
+#[cfg(test)]
 fn paint_badge_pill(
     ui: &mut egui::Ui,
     text: &str,
@@ -196,6 +208,7 @@ fn paint_badge_pill(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn paint_preset_mini_sheet(
     painter: &egui::Painter,
@@ -286,6 +299,7 @@ fn paint_preset_mini_sheet(
 
 /// Renders the shared Page Size & Orientation picker (live preview, orientation switch, preset
 /// card grid, and inline Custom dimensions bar). Returns `true` when any value changed.
+#[cfg(test)]
 pub fn render_page_format_picker(
     ui: &mut egui::Ui,
     t: &Tokens,

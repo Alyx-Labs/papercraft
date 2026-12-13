@@ -1166,9 +1166,17 @@ impl Stylus {
         {
             match hover {
                 PendingHoverAction::Move(pos) => {
+                    self.pen_in_proximity = true;
+                    if pos.x.is_finite() && pos.y.is_finite() {
+                        self.last_pen_pos = Some(pos);
+                    }
                     raw_input.events.push(egui::Event::PointerMoved(pos));
                 }
                 PendingHoverAction::Exit => {
+                    self.last_pen_pos = None;
+                    if !self.pen_in_contact && self.os_pen_id.is_none() {
+                        self.pen_in_proximity = false;
+                    }
                     let already_gone =
                         matches!(raw_input.events.last(), Some(egui::Event::PointerGone));
                     if !already_gone {
@@ -1888,18 +1896,33 @@ impl Stylus {
             out.push(egui::Event::PointerGone);
         }
 
+        self.finalize_pen_frame_state(os_pen_id, has_pen_hook, &out);
+        raw_input.events = out;
+    }
+
+    fn finalize_pen_frame_state(
+        &mut self,
+        os_pen_id: Option<u64>,
+        has_pen_hook: bool,
+        out: &[egui::Event],
+    ) {
         if has_pen_hook && os_pen_id.is_none() && !self.pen_in_contact && !self.pen_in_proximity {
             self.active_pen_touch_ids
-                .retain(|id| batch_has_touch_id(&out, *id));
+                .retain(|id| batch_has_touch_id(out, *id));
             if self.hover_pen_id.is_none() {
                 self.phantom_hover_touch_ids
-                    .retain(|id| batch_has_touch_id(&out, *id));
+                    .retain(|id| batch_has_touch_id(out, *id));
             }
         }
         if os_pen_id.is_none() && !self.has_live_pen_touch() && !self.pen_in_contact {
             self.last_pen_touch_id = None;
         }
-        raw_input.events = out;
+        if !self.pen_in_proximity
+            && !self.has_live_pen_touch()
+            && self.emulated_primary_down_by_touch.is_none()
+        {
+            self.last_pen_pos = None;
+        }
     }
 
     fn inject_synthetic_touches(&mut self, raw_input: &mut egui::RawInput) {

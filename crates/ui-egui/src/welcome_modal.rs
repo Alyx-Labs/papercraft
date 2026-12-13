@@ -182,14 +182,19 @@ pub(crate) fn show_illustrated_modal(
     let ctx = ui.ctx().clone();
     let full_viewport = ctx.content_rect();
     let viewport = crate::safe_viewport_rect(app, &ctx);
-    let max_dialog_w = if viewport.width() >= 332.0 {
-        if viewport.width() < 440.0 {
-            (viewport.width() - 16.0).max(280.0)
+    let vw = if viewport.width().is_finite() {
+        viewport.width().max(120.0)
+    } else {
+        320.0
+    };
+    let max_dialog_w = if vw >= 332.0 {
+        if vw < 440.0 {
+            (vw - 16.0).max(280.0)
         } else {
-            (viewport.width() - 32.0).max(300.0)
+            (vw - 32.0).max(300.0)
         }
     } else {
-        (viewport.width() - 16.0).clamp(240.0, viewport.width())
+        (vw - 16.0).max(240.0).min(vw)
     };
     let dialog_width = PREFERRED_WIDTH.min(max_dialog_w).floor_ui();
     let est_bottom_inner =

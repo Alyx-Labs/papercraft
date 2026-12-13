@@ -197,6 +197,8 @@ pub struct ColorPickerState {
     opened_this_frame: bool,
     pub preset_name_draft: String,
     request_focus_name_edit: bool,
+    drag_history_recorded: bool,
+    drag_needs_persist: bool,
 }
 
 impl Default for ColorPickerState {
@@ -213,6 +215,8 @@ impl Default for ColorPickerState {
             opened_this_frame: false,
             preset_name_draft: String::new(),
             request_focus_name_edit: false,
+            drag_history_recorded: false,
+            drag_needs_persist: false,
         }
     }
 }
@@ -300,6 +304,32 @@ impl ColorPickerState {
     fn clear_name_draft(&mut self) {
         self.preset_name_draft.clear();
         self.request_focus_name_edit = false;
+        self.drag_history_recorded = false;
+        self.drag_needs_persist = false;
+    }
+
+    fn resolve_drag_step(&mut self, changed: bool, dragging: bool) -> (bool, bool, bool) {
+        if changed {
+            let record_history = !self.drag_history_recorded;
+            if dragging {
+                self.drag_history_recorded = true;
+                self.drag_needs_persist = true;
+                (record_history, false, false)
+            } else {
+                self.drag_history_recorded = false;
+                self.drag_needs_persist = false;
+                (record_history, true, false)
+            }
+        } else if !dragging && self.drag_needs_persist {
+            self.drag_history_recorded = false;
+            self.drag_needs_persist = false;
+            (false, true, true)
+        } else {
+            if !dragging {
+                self.drag_history_recorded = false;
+            }
+            (false, true, false)
+        }
     }
 
     pub fn sync_from_color(&mut self, color: Color) {
@@ -319,6 +349,21 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     if !app.view.color_picker.open {
         return;
     }
+    let active_tool = app.session.active_tool;
+    let stale = if app.view.color_picker.is_laser_wildcard_mode() {
+        active_tool != ToolKind::LaserPointer
+    } else {
+        app.session.is_read_only()
+            || (matches!(active_tool, ToolKind::Eraser | ToolKind::LaserPointer)
+                && !app.view.text_insert_mode
+                && !app.view.shape_insert_mode
+                && !app.view.text_editing)
+    };
+    if stale {
+        flush_pending_color_persist(app);
+        app.view.color_picker.close();
+        return;
+    }
 
     let ctx = ui.ctx().clone();
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -334,11 +379,12 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             && *confirm
         {
             *confirm = false;
+        } else {
+            flush_pending_color_persist(app);
+            commit_palette_name_draft(app);
+            app.view.color_picker.close();
             return;
         }
-        commit_palette_name_draft(app);
-        app.view.color_picker.close();
-        return;
     }
 
     let est_height: f32 = match &app.view.color_picker.mode {
@@ -446,6 +492,7 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 })
         });
     if clicked_outside {
+        flush_pending_color_persist(app);
         commit_palette_name_draft(app);
         app.view.color_picker.close();
     }
@@ -485,7 +532,6 @@ fn draw_popover_header(
         {
             back_clicked = true;
         }
-        ui.label(RichText::new(title).size(13.0).strong().color(t.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if icon_button(ui, Icon::Close, None, false, true, t)
                 .on_hover_text("Close color picker (Esc)")
@@ -493,6 +539,13 @@ fn draw_popover_header(
             {
                 close_clicked = true;
             }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(title).size(13.0).strong().color(t.text))
+                        .truncate()
+                        .selectable(false),
+                );
+            });
         });
     });
     ui.add(egui::Label::new(RichText::new(subtitle).size(10.5).color(t.text_muted)).wrap());
@@ -501,47 +554,46 @@ fn draw_popover_header(
 
 fn render_wildcard_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let target = app.view.color_picker.target;
-    let (title, subtitle) =
-        if crate::toolbar::is_shape_color_context(app) && target == PaletteTarget::Ink {
-            match app.view.shape_color_target {
-                crate::ShapeColorTarget::Border => (
-                    "Shape Border Color",
-                    "Custom outline color for shapes — independent of palettes.",
-                ),
-                crate::ShapeColorTarget::Fill => (
-                    "Shape Fill Color",
-                    "Custom interior fill color for shapes — independent of palettes.",
-                ),
-            }
-        } else {
-            match target {
-                PaletteTarget::Ink => (
-                    "Custom Color",
-                    "Standalone color for all pens — independent of palettes.",
-                ),
-                PaletteTarget::Highlighter => (
-                    "Highlighter Custom Color",
-                    "Standalone highlighter color — independent of palettes.",
-                ),
-            }
-        };
+    let (title, subtitle) = if crate::toolbar::is_shape_color_context(app)
+        && (!app.view.shape_insert_mode || target == PaletteTarget::Ink)
+    {
+        match app.view.shape_color_target {
+            crate::ShapeColorTarget::Border => (
+                "Shape Border Color",
+                "Custom outline color for shapes — independent of palettes.",
+            ),
+            crate::ShapeColorTarget::Fill => (
+                "Shape Fill Color",
+                "Custom interior fill color for shapes — independent of palettes.",
+            ),
+        }
+    } else {
+        match target {
+            PaletteTarget::Ink => (
+                "Custom Color",
+                "Standalone color for all pens — independent of palettes.",
+            ),
+            PaletteTarget::Highlighter => (
+                "Highlighter Custom Color",
+                "Standalone highlighter color — independent of palettes.",
+            ),
+        }
+    };
     let (_, close_clicked) = draw_popover_header(ui, title, subtitle, None, t);
     if close_clicked {
+        flush_pending_color_persist(app);
         app.view.color_picker.close();
         return;
     }
     ui.add_space(8.0);
 
-    let mut color_changed =
-        draw_sv_square(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_WILDCARD, t);
-    ui.add_space(6.0);
-    color_changed |= draw_hue_bar(ui, &mut app.view.color_picker, t);
-    ui.add_space(6.0);
-    color_changed |= draw_alpha_row(ui, &mut app.view.color_picker, t);
-    ui.add_space(8.0);
-    color_changed |= draw_preview_and_hex_row(ui, &mut app.view.color_picker, t);
-
-    if color_changed {
+    let (color_changed, dragging) =
+        draw_picker_sliders(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_WILDCARD, t);
+    let (record_history, persist_now, flush_only) = app
+        .view
+        .color_picker
+        .resolve_drag_step(color_changed, dragging);
+    if color_changed || flush_only {
         let picked = app.view.color_picker.current_color();
         let _ = app.session.execute(
             "palette.setWildcard",
@@ -549,10 +601,13 @@ fn render_wildcard_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
                 "target": palette_target_str(target),
                 "color": picked,
                 "apply_to_pen": false,
+                "persist": persist_now,
             }),
         );
-        app.view.color_dock.selected_wildcard = Some(target);
-        apply_color_to_target(app, picked);
+        if color_changed {
+            app.view.color_dock.selected_wildcard = Some(target);
+            apply_color_to_target_with_history(app, picked, record_history);
+        }
     }
 }
 
@@ -571,10 +626,11 @@ fn render_laser_wildcard_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
     ui.add_space(8.0);
 
     app.view.color_picker.alpha = 1.0;
-    let mut color_changed =
+    let (mut color_changed, _) =
         draw_sv_square(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_WILDCARD, t);
     ui.add_space(6.0);
-    color_changed |= draw_hue_bar(ui, &mut app.view.color_picker, t);
+    let (hue_changed, _) = draw_hue_bar(ui, &mut app.view.color_picker, t);
+    color_changed |= hue_changed;
     ui.add_space(8.0);
     color_changed |= draw_preview_and_hex_row(ui, &mut app.view.color_picker, t);
 
@@ -613,20 +669,19 @@ fn render_edit_swatch_mode(
         t,
     );
     if close_clicked {
+        flush_pending_color_persist(app);
         app.view.color_picker.close();
         return;
     }
     ui.add_space(8.0);
 
-    let mut color_changed = draw_sv_square(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_SWATCH, t);
-    ui.add_space(6.0);
-    color_changed |= draw_hue_bar(ui, &mut app.view.color_picker, t);
-    ui.add_space(6.0);
-    color_changed |= draw_alpha_row(ui, &mut app.view.color_picker, t);
-    ui.add_space(8.0);
-    color_changed |= draw_preview_and_hex_row(ui, &mut app.view.color_picker, t);
-
-    if color_changed {
+    let (color_changed, dragging) =
+        draw_picker_sliders(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_SWATCH, t);
+    let (record_history, persist_now, flush_only) = app
+        .view
+        .color_picker
+        .resolve_drag_step(color_changed, dragging);
+    if color_changed || flush_only {
         let picked = app.view.color_picker.current_color();
         let _ = app.session.execute(
             "palette.setColor",
@@ -636,9 +691,12 @@ fn render_edit_swatch_mode(
                 "index": slot_index,
                 "color": picked,
                 "apply_to_pen": false,
+                "persist": persist_now,
             }),
         );
-        apply_color_to_target(app, picked);
+        if color_changed {
+            apply_color_to_target_with_history(app, picked, record_history);
+        }
     }
 
     ui.add_space(8.0);
@@ -906,12 +964,16 @@ fn render_palettes_mode(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
         } else {
             let new_name = next_unique_palette_name(&presets, "My Palette");
             let seed_color = app.view.color_picker.current_color();
+            let seed_field = match target {
+                PaletteTarget::Ink => "ink_colors",
+                PaletteTarget::Highlighter => "highlighter_colors",
+            };
             if let Ok(res) = app.session.execute(
                 "palette.savePreset",
                 &json!({
                     "name": new_name,
                     "copy_from_active": false,
-                    "seed_color": seed_color,
+                    seed_field: [seed_color],
                     "select": true,
                 }),
             ) && let Some(new_id) = res["id"].as_str().map(str::to_string)
@@ -1173,12 +1235,14 @@ fn render_palette_editor_mode(
     let (back_clicked, close_clicked) =
         draw_popover_header(ui, "Edit Palette", subtitle, Some("Back to palettes"), t);
     if back_clicked {
+        flush_pending_color_persist(app);
         commit_palette_name_draft(app);
         app.view.color_picker.clear_name_draft();
         app.view.color_picker.mode = ColorPopoverMode::Palettes;
         return;
     }
     if close_clicked {
+        flush_pending_color_persist(app);
         commit_palette_name_draft(app);
         app.view.color_picker.close();
         return;
@@ -1356,16 +1420,16 @@ fn render_palette_editor_mode(
     }
 
     ui.add_space(6.0);
-    let mut color_changed = draw_sv_square(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_EDITOR, t);
-    ui.add_space(6.0);
-    color_changed |= draw_hue_bar(ui, &mut app.view.color_picker, t);
-    ui.add_space(6.0);
-    color_changed |= draw_alpha_row(ui, &mut app.view.color_picker, t);
-    ui.add_space(8.0);
-    color_changed |= draw_preview_and_hex_row(ui, &mut app.view.color_picker, t);
-
-    if color_changed {
-        next_confirm = false;
+    let (color_changed, dragging) =
+        draw_picker_sliders(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_EDITOR, t);
+    let (record_history, persist_now, flush_only) = app
+        .view
+        .color_picker
+        .resolve_drag_step(color_changed, dragging);
+    if color_changed || flush_only {
+        if color_changed {
+            next_confirm = false;
+        }
         let picked = app.view.color_picker.current_color();
         let _ = app.session.execute(
             "palette.setColor",
@@ -1375,9 +1439,12 @@ fn render_palette_editor_mode(
                 "index": active_slot,
                 "color": picked,
                 "apply_to_pen": false,
+                "persist": persist_now,
             }),
         );
-        apply_color_to_target(app, picked);
+        if color_changed {
+            apply_color_to_target_with_history(app, picked, record_history);
+        }
     }
 
     ui.add_space(8.0);
@@ -1485,14 +1552,20 @@ fn next_distinct_swatch_color(current: Color, existing: &[Color]) -> Color {
     if !existing.iter().any(|&c| same_rgba(c, clean)) {
         return clean;
     }
-    let [mut h, mut s, mut v] = clean.to_hsv();
-    s = s.max(0.80);
-    v = v.max(0.90);
-    for _ in 0..8 {
-        h = (h + 0.14).rem_euclid(1.0);
-        let candidate = Color::from_hsv(h, s, v, clean.a);
-        if !existing.iter().any(|&c| same_rgba(c, candidate)) {
-            return candidate;
+    let [base_h, base_s, base_v] = clean.to_hsv();
+    let sv_passes = [
+        (base_s.max(0.80), base_v.max(0.90)),
+        (0.55, 0.78),
+        (0.90, 0.62),
+    ];
+    let steps = papercraft_doc::MAX_PALETTE_COLORS * 2;
+    for (s, v) in sv_passes {
+        for step in 1..=steps {
+            let h = (base_h + step as f32 * 0.618_034).rem_euclid(1.0);
+            let candidate = Color::from_hsv(h, s, v, clean.a);
+            if !existing.iter().any(|&c| same_rgba(c, candidate)) {
+                return candidate;
+            }
         }
     }
     clean
@@ -1522,6 +1595,15 @@ pub(crate) fn paint_sv_square_picker(
     hsv: &mut [f32; 3],
     t: &Tokens,
 ) -> bool {
+    paint_sv_square_picker_with_drag(ui, size, hsv, t).0
+}
+
+fn paint_sv_square_picker_with_drag(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    hsv: &mut [f32; 3],
+    t: &Tokens,
+) -> (bool, bool) {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let hue = hsv[0].rem_euclid(1.0);
 
@@ -1582,11 +1664,14 @@ pub(crate) fn paint_sv_square_picker(
     if (resp.clicked() || resp.dragged())
         && let Some(pos) = resp.interact_pointer_pos()
     {
-        hsv[1] = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        hsv[2] = (1.0 - (pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        return true;
+        let next_s = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let next_v = (1.0 - (pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        let changed = (next_s - hsv[1]).abs() > 1e-4 || (next_v - hsv[2]).abs() > 1e-4;
+        hsv[1] = next_s;
+        hsv[2] = next_v;
+        return (changed || resp.clicked(), resp.dragged());
     }
-    false
+    (false, resp.dragged())
 }
 
 /// Paints an interactive rainbow hue slider (`0.0..=1.0`), horizontal or vertical.
@@ -1597,6 +1682,16 @@ pub(crate) fn paint_hue_bar_picker(
     hue_01: &mut f32,
     t: &Tokens,
 ) -> bool {
+    paint_hue_bar_picker_with_drag(ui, size, vertical, hue_01, t).0
+}
+
+fn paint_hue_bar_picker_with_drag(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    vertical: bool,
+    hue_01: &mut f32,
+    t: &Tokens,
+) -> (bool, bool) {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     if ui.is_rect_visible(rect) {
         paint_hue_bar_visuals(ui.painter(), rect, vertical, *hue_01, t);
@@ -1610,10 +1705,12 @@ pub(crate) fn paint_hue_bar_picker(
         } else {
             (pos.x - rect.left()) / rect.width().max(1.0)
         };
-        *hue_01 = frac.clamp(0.0, 1.0);
-        return true;
+        let next_h = frac.clamp(0.0, 1.0);
+        let changed = (next_h - *hue_01).abs() > 1e-4;
+        *hue_01 = next_h;
+        return (changed || resp.clicked(), resp.dragged());
     }
-    false
+    (false, resp.dragged())
 }
 
 fn paint_hue_bar_visuals(p: &egui::Painter, rect: Rect, vertical: bool, hue_01: f32, t: &Tokens) {
@@ -1682,29 +1779,50 @@ fn paint_hue_bar_visuals(p: &egui::Painter, rect: Rect, vertical: bool, hue_01: 
     );
 }
 
+fn draw_picker_sliders(
+    ui: &mut egui::Ui,
+    state: &mut ColorPickerState,
+    sv_height: f32,
+    t: &Tokens,
+) -> (bool, bool) {
+    let (sv_changed, sv_drag) = draw_sv_square(ui, state, sv_height, t);
+    ui.add_space(6.0);
+    let (hue_changed, hue_drag) = draw_hue_bar(ui, state, t);
+    ui.add_space(6.0);
+    let (alpha_changed, alpha_drag) = draw_alpha_row(ui, state, t);
+    ui.add_space(8.0);
+    let hex_changed = draw_preview_and_hex_row(ui, state, t);
+    (
+        sv_changed || hue_changed || alpha_changed || hex_changed,
+        sv_drag || hue_drag || alpha_drag,
+    )
+}
+
 fn draw_sv_square(
     ui: &mut egui::Ui,
     state: &mut ColorPickerState,
     height: f32,
     t: &Tokens,
-) -> bool {
+) -> (bool, bool) {
     let w = responsive_popover_width(ui);
-    if paint_sv_square_picker(ui, Vec2::new(w, height), &mut state.hsv, t) {
+    let (changed, dragging) =
+        paint_sv_square_picker_with_drag(ui, Vec2::new(w, height), &mut state.hsv, t);
+    if changed {
         state.hex_draft = format_hex_draft(state.current_color());
-        return true;
     }
-    false
+    (changed, dragging)
 }
 
-fn draw_hue_bar(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -> bool {
+fn draw_hue_bar(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -> (bool, bool) {
     let w = responsive_popover_width(ui);
-    if paint_hue_bar_picker(
+    let (changed, dragging) = paint_hue_bar_picker_with_drag(
         ui,
         Vec2::new(w, HUE_BAR_HEIGHT),
         false,
         &mut state.hsv[0],
         t,
-    ) {
+    );
+    if changed {
         // Boost low saturation/brightness so picking a hue from Black or Grey gives a vivid color.
         let was_dark = state.hsv[2] < 0.35;
         if was_dark || state.hsv[1] < 0.35 {
@@ -1714,13 +1832,13 @@ fn draw_hue_bar(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -> 
             state.hsv[2] = 0.95;
         }
         state.hex_draft = format_hex_draft(state.current_color());
-        return true;
     }
-    false
+    (changed, dragging)
 }
 
-fn draw_alpha_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -> bool {
+fn draw_alpha_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -> (bool, bool) {
     let mut changed = false;
+    let mut dragging = false;
     let rgb = Color::from_hsv(state.hsv[0], state.hsv[1], state.hsv[2], 1.0);
     let [r, g, b, _] = rgb.to_rgba8();
     let row_w = responsive_popover_width(ui);
@@ -1797,6 +1915,9 @@ fn draw_alpha_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -
             );
         }
 
+        if bar_resp.dragged() {
+            dragging = true;
+        }
         if (bar_resp.clicked() || bar_resp.dragged())
             && let Some(pos) = bar_resp.interact_pointer_pos()
         {
@@ -1825,6 +1946,9 @@ fn draw_alpha_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -
                 .suffix("%")
                 .speed(1.0),
         );
+        if pct_resp.dragged() {
+            dragging = true;
+        }
         if pct_resp.changed() && pct.is_finite() {
             let next_alpha = (pct.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0);
             if (next_alpha - state.alpha).abs() > 1e-4 {
@@ -1837,7 +1961,7 @@ fn draw_alpha_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -
             "Opacity percentage (0%–100%) — double-click to type or drag to adjust transparency",
         );
     });
-    changed
+    (changed, dragging)
 }
 
 fn draw_preview_and_hex_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: &Tokens) -> bool {
@@ -2030,14 +2154,79 @@ fn draw_danger_button(
     resp
 }
 
+fn flush_pending_color_persist(app: &mut PaperCraftApp) {
+    if !app.view.color_picker.drag_needs_persist {
+        return;
+    }
+    app.view.color_picker.drag_needs_persist = false;
+    app.view.color_picker.drag_history_recorded = false;
+    let target = app.view.color_picker.target;
+    let picked = app.view.color_picker.current_color();
+    match &app.view.color_picker.mode {
+        ColorPopoverMode::Wildcard => {
+            let _ = app.session.execute(
+                "palette.setWildcard",
+                &json!({
+                    "target": palette_target_str(target),
+                    "color": picked,
+                    "apply_to_pen": false,
+                    "persist": true,
+                }),
+            );
+        }
+        ColorPopoverMode::EditSwatch {
+            preset_id,
+            slot_index,
+        } => {
+            let _ = app.session.execute(
+                "palette.setColor",
+                &json!({
+                    "preset_id": preset_id,
+                    "target": palette_target_str(target),
+                    "index": slot_index,
+                    "color": picked,
+                    "apply_to_pen": false,
+                    "persist": true,
+                }),
+            );
+        }
+        ColorPopoverMode::PaletteEditor {
+            preset_id,
+            selected_slot,
+            ..
+        } => {
+            let _ = app.session.execute(
+                "palette.setColor",
+                &json!({
+                    "preset_id": preset_id,
+                    "target": palette_target_str(target),
+                    "index": selected_slot,
+                    "color": picked,
+                    "apply_to_pen": false,
+                    "persist": true,
+                }),
+            );
+        }
+        ColorPopoverMode::LaserWildcard | ColorPopoverMode::Palettes => {}
+    }
+}
+
 fn apply_color_to_target(app: &mut PaperCraftApp, color: Color) {
+    apply_color_to_target_with_history(app, color, true);
+}
+
+fn apply_color_to_target_with_history(app: &mut PaperCraftApp, color: Color, record_history: bool) {
     if app.view.text_insert_mode || app.view.text_editing {
         crate::toolbar::apply_draft_text_color(app, color);
         return;
     }
     if crate::toolbar::is_shape_color_context(app) {
-        if app.view.color_picker.target == PaletteTarget::Ink {
-            crate::toolbar::apply_shape_color_from_dock(app, Some(color));
+        if !app.view.shape_insert_mode || app.view.color_picker.target == PaletteTarget::Ink {
+            crate::toolbar::apply_shape_color_from_dock_with_history(
+                app,
+                Some(color),
+                record_history,
+            );
         }
         return;
     }
@@ -2046,7 +2235,7 @@ fn apply_color_to_target(app: &mut PaperCraftApp, color: Color) {
             let targets = crate::toolbar::selected_targets_json(&app.view.selected_objects);
             let _ = app.session.execute(
                 "selection.update",
-                &json!({ "targets": targets, "color": color }),
+                &json!({ "targets": targets, "color": color, "record_history": record_history }),
             );
             return;
         }
@@ -2054,15 +2243,18 @@ fn apply_color_to_target(app: &mut PaperCraftApp, color: Color) {
             return;
         };
         let _ = match selected {
-            crate::SelectedObject::Stroke(id) => app
-                .session
-                .execute("stroke.update", &json!({ "id": id.0, "color": color })),
-            crate::SelectedObject::Shape(index) => app
-                .session
-                .execute("shape.update", &json!({ "index": index, "color": color })),
-            crate::SelectedObject::Text(index) => app
-                .session
-                .execute("text.update", &json!({ "index": index, "color": color })),
+            crate::SelectedObject::Stroke(id) => app.session.execute(
+                "stroke.update",
+                &json!({ "id": id.0, "color": color, "record_history": record_history }),
+            ),
+            crate::SelectedObject::Shape(index) => app.session.execute(
+                "shape.update",
+                &json!({ "index": index, "color": color, "record_history": record_history }),
+            ),
+            crate::SelectedObject::Text(index) => app.session.execute(
+                "text.update",
+                &json!({ "index": index, "color": color, "record_history": record_history }),
+            ),
             crate::SelectedObject::Image(_) => Ok(serde_json::Value::Null),
         };
         return;
@@ -2443,7 +2635,7 @@ mod tests {
                         .fade_in(false)
                         .fixed_pos(pos2(10.0, 10.0))
                         .show(ui.ctx(), |ui| {
-                            changed |= draw_hue_bar(ui, &mut state, &t);
+                            changed |= draw_hue_bar(ui, &mut state, &t).0;
                         });
                 },
             );

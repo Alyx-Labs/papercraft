@@ -5479,6 +5479,7 @@ fn render_local_profile_rename_row(
         } else {
             app.view.account.renaming_profile_id = None;
             app.view.account.error_message = None;
+            app.flush_web_storage(true);
         }
     };
     let rename_id_salt = format!("acct_rename_profile_input_{profile_id}");
@@ -6998,7 +6999,7 @@ pub(crate) fn fixed_secondary_button_rejectable(
         paint_rect.center().x - galley.size().x * 0.5,
         paint_rect.center().y - galley.size().y * 0.5,
     );
-    painter.galley(text_pos, galley, fg);
+    painter.galley_with_override_text_color(text_pos, galley, fg);
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -9644,12 +9645,14 @@ mod tests {
                         "{theme:?} {cfg:?} altered notebook_status_badge_style for {status:?}"
                     );
                 }
-                let (_, syncing_fg) = super::status_badge_style(SyncConnectionState::Syncing, &shifted);
+                let (_, syncing_fg) =
+                    super::status_badge_style(SyncConnectionState::Syncing, &shifted);
                 assert_ne!(
                     syncing_fg, shifted.accent,
                     "Syncing color must stay fixed sync blue rather than adopting theme accent"
                 );
-                let dot_pink = super::header_status_dot_color(SyncConnectionState::Synced, &shifted);
+                let dot_pink =
+                    super::header_status_dot_color(SyncConnectionState::Synced, &shifted);
                 assert!(
                     dot_pink.g() > dot_pink.r(),
                     "Synced header status dot must remain distinctly green under {cfg:?}: {dot_pink:?}"

@@ -144,7 +144,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                     scope,
                     LibraryScope::All | LibraryScope::Folder(_) | LibraryScope::Unfiled
                 );
-            let show_empty = matching.is_empty() && subfolders.is_empty() && !show_create_card;
+            let show_empty = matching.is_empty() && !show_folders_section && !show_create_card;
             let view_key = (
                 app.session.prefs.library_view_mode,
                 app.session.prefs.library_sort_by,
@@ -245,35 +245,34 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         if show_folders_section {
                             draw_folders_section_heading(ui, &t);
                             ui.add_space(10.0);
-                            folder_tile_rects = if app.session.prefs.library_view_mode
-                                == LibraryViewMode::List
-                            {
-                                draw_subfolder_list(
-                                    app,
-                                    ui,
-                                    &FolderListSpec {
-                                        nodes: &subfolders,
-                                        parent_path: folder_parent_path,
-                                        show_new_folder_row: can_add_folder_here,
-                                        list_w: layout.content_w,
-                                    },
-                                    &t,
-                                )
-                            } else {
-                                draw_subfolder_tiles(
-                                    app,
-                                    ui,
-                                    &FolderGridSpec {
-                                        nodes: &subfolders,
-                                        parent_path: folder_parent_path,
-                                        show_new_folder_card: can_add_folder_here,
-                                        cols: layout.cols,
-                                        tile_w: layout.card_w,
-                                        gap: CARD_GAP,
-                                    },
-                                    &t,
-                                )
-                            };
+                            folder_tile_rects =
+                                if app.session.prefs.library_view_mode == LibraryViewMode::List {
+                                    draw_subfolder_list(
+                                        app,
+                                        ui,
+                                        &FolderListSpec {
+                                            nodes: &subfolders,
+                                            parent_path: folder_parent_path,
+                                            show_new_folder_row: can_add_folder_here,
+                                            list_w: layout.content_w,
+                                        },
+                                        &t,
+                                    )
+                                } else {
+                                    draw_subfolder_tiles(
+                                        app,
+                                        ui,
+                                        &FolderGridSpec {
+                                            nodes: &subfolders,
+                                            parent_path: folder_parent_path,
+                                            show_new_folder_card: can_add_folder_here,
+                                            cols: layout.cols,
+                                            tile_w: layout.card_w,
+                                            gap: CARD_GAP,
+                                        },
+                                        &t,
+                                    )
+                                };
                             if !matching.is_empty() || show_create_card {
                                 ui.add_space(22.0);
                                 draw_notebooks_section_heading(ui, layout.content_w, &t);
@@ -440,43 +439,118 @@ enum CachedBrandLogo {
     Failed,
 }
 
-fn brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let cache_id = egui::Id::unique("papercraft-brand-logo-128");
-    if let Some(cached) = ctx.data_mut(|d| d.get_temp::<CachedBrandLogo>(cache_id)) {
+#[derive(Clone, Default)]
+struct BrandLogoCache {
+    target_px: [u32; 2],
+    state: Option<CachedBrandLogo>,
+}
+
+fn resize_rgba_lanczos3_premultiplied(
+    mut decoded: image::RgbaImage,
+    target_w: u32,
+    target_h: u32,
+) -> egui::ColorImage {
+    let src_w = decoded.width();
+    let src_h = decoded.height();
+    if src_w == 0 || src_h == 0 || (target_w == src_w && target_h == src_h) {
+        return egui::ColorImage::from_rgba_unmultiplied(
+            [src_w as usize, src_h as usize],
+            decoded.as_raw(),
+        );
+    }
+    for px in decoded.pixels_mut() {
+        let a = u16::from(px[3]);
+        px[0] = ((u16::from(px[0]) * a + 127) / 255) as u8;
+        px[1] = ((u16::from(px[1]) * a + 127) / 255) as u8;
+        px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
+    }
+    let mut resized = image::imageops::resize(
+        &decoded,
+        target_w,
+        target_h,
+        image::imageops::FilterType::Lanczos3,
+    );
+    for px in resized.pixels_mut() {
+        let a = px[3];
+        px[0] = px[0].min(a);
+        px[1] = px[1].min(a);
+        px[2] = px[2].min(a);
+    }
+    egui::ColorImage::from_rgba_premultiplied(
+        [target_w as usize, target_h as usize],
+        resized.as_raw(),
+    )
+}
+
+fn brand_logo_texture_for_px(
+    ctx: &egui::Context,
+    target_px: [u32; 2],
+) -> Option<egui::TextureHandle> {
+    let clamped_px = [target_px[0].clamp(1, 128), target_px[1].clamp(1, 128)];
+    let cache_id = egui::Id::unique("papercraft-brand-logo-cache");
+    if let Some(cached) = ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<BrandLogoCache>(cache_id);
+        (cache.target_px == clamped_px)
+            .then(|| cache.state.clone())
+            .flatten()
+    }) {
         return match cached {
             CachedBrandLogo::Ready(tex) => Some(tex),
             CachedBrandLogo::Failed => None,
         };
     }
+
     const LOGO_PNG: &[u8] =
         include_bytes!("../../../apps/papercraft/assets/branding/papercraft-128.png");
-    let decoded = match image::load_from_memory(LOGO_PNG) {
-        Ok(img) => img.into_rgba8(),
+    let (state, out) = match image::load_from_memory(LOGO_PNG) {
+        Ok(img) => {
+            let decoded = img.into_rgba8();
+            let color_image =
+                resize_rgba_lanczos3_premultiplied(decoded, clamped_px[0], clamped_px[1]);
+            let tex = ctx.load_texture(
+                format!("papercraft-brand-logo-{}x{}", clamped_px[0], clamped_px[1]),
+                color_image,
+                egui::TextureOptions::LINEAR,
+            );
+            (CachedBrandLogo::Ready(tex.clone()), Some(tex))
+        }
         Err(err) => {
             log::warn!("Could not decode embedded PaperCraft logo PNG: {err}");
-            ctx.data_mut(|d| d.insert_temp(cache_id, CachedBrandLogo::Failed));
-            return None;
+            (CachedBrandLogo::Failed, None)
         }
     };
-    let size = [decoded.width() as usize, decoded.height() as usize];
-    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw());
-    let tex = ctx.load_texture(
-        "papercraft-brand-logo",
-        color_image,
-        egui::TextureOptions::LINEAR,
-    );
-    ctx.data_mut(|d| d.insert_temp(cache_id, CachedBrandLogo::Ready(tex.clone())));
-    Some(tex)
+
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<BrandLogoCache>(cache_id);
+        *cache = BrandLogoCache {
+            target_px: clamped_px,
+            state: Some(state),
+        };
+    });
+    out
+}
+
+#[cfg(test)]
+fn brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let placement = crate::icons::snap_icon_rect_to_pixels(
+        Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(BRAND_BADGE_SIZE)),
+        ctx.pixels_per_point(),
+    )?;
+    brand_logo_texture_for_px(ctx, placement.raster_px)
 }
 
 fn draw_home_brand_badge(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     let (badge_rect, resp) = ui.allocate_exact_size(Vec2::splat(BRAND_BADGE_SIZE), Sense::hover());
-    if let Some(logo_tex) = brand_logo_texture(ui.ctx()) {
-        egui::Image::new(egui::load::SizedTexture::new(
+    let ppp = ui.painter().pixels_per_point();
+    if let Some(placement) = crate::icons::snap_icon_rect_to_pixels(badge_rect, ppp)
+        && let Some(logo_tex) = brand_logo_texture_for_px(ui.ctx(), placement.raster_px)
+    {
+        ui.painter().image(
             logo_tex.id(),
-            logo_tex.size_vec2(),
-        ))
-        .paint_at(ui, badge_rect);
+            placement.paint_rect,
+            Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
     } else {
         ui.painter()
             .rect_filled(badge_rect, CornerRadius::same(9), t.header_active_bg);
@@ -951,12 +1025,14 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
     });
 
     let rect = match pos {
-        papercraft_doc::ToolbarPosition::Top => egui::Panel::top("papercraft_home_header")
-            .show_separator_line(false)
-            .frame(horiz_frame)
-            .show(ui, |ui| draw_home_header_horizontal(app, ui, t))
-            .response
-            .rect,
+        papercraft_doc::ToolbarPosition::Top => {
+            egui::Panel::top("papercraft_home_header")
+                .show_separator_line(false)
+                .frame(horiz_frame)
+                .show(ui, |ui| draw_home_header_horizontal(app, ui, t))
+                .response
+                .rect
+        }
         papercraft_doc::ToolbarPosition::Bottom => {
             egui::Panel::bottom("papercraft_home_header_bottom")
                 .show_separator_line(false)
@@ -965,16 +1041,18 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
                 .response
                 .rect
         }
-        papercraft_doc::ToolbarPosition::Left => egui::Panel::left("papercraft_home_header_left")
-            .resizable(false)
-            .show_separator_line(false)
-            .exact_size(VERTICAL_HOME_HEADER_WIDTH)
-            .frame(vert_frame)
-            .show(ui, |ui| {
-                draw_home_header_vertical(app, ui, SidebarEdge::Left, t);
-            })
-            .response
-            .rect,
+        papercraft_doc::ToolbarPosition::Left => {
+            egui::Panel::left("papercraft_home_header_left")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(VERTICAL_HOME_HEADER_WIDTH)
+                .frame(vert_frame)
+                .show(ui, |ui| {
+                    draw_home_header_vertical(app, ui, SidebarEdge::Left, t);
+                })
+                .response
+                .rect
+        }
         papercraft_doc::ToolbarPosition::Right => {
             egui::Panel::right("papercraft_home_header_right")
                 .resizable(false)
@@ -1032,7 +1110,7 @@ fn draw_search_input_inner(
         t.header_fg_muted.gamma_multiply(0.55),
         hover_t,
     );
-    let focus_stroke = if t.is_dark { t.accent } else { t.header_fg };
+    let focus_stroke = t.accent;
     let stroke = Stroke::new(
         crate::motion::lerp_f32(1.0, 1.5, focus_t),
         crate::motion::lerp_color(rest_stroke, focus_stroke, focus_t),
@@ -1516,9 +1594,7 @@ fn draw_library_section_header(
 
     if show_notice && let Some(description) = info.scope.description() {
         ui.add_space(6.0);
-        ui.add(
-            egui::Label::new(RichText::new(description).size(12.0).color(t.text_muted)).wrap(),
-        );
+        ui.add(egui::Label::new(RichText::new(description).size(12.0).color(t.text_muted)).wrap());
     }
 
     if clicks.import_pdf {
@@ -1564,6 +1640,7 @@ fn draw_library_utility_bar(
             .clicked()
             {
                 app.view.library_search.clear();
+                crate::mark_text_edit_programmatically_mutated(ui.ctx());
             }
         }
     };
@@ -1793,6 +1870,7 @@ struct CardInteraction {
 
 struct NotebookMenuCtx<'a> {
     idx: usize,
+    read_only: bool,
     doc: &'a Document,
     folder_tree: &'a [FolderNode],
 }
@@ -1805,15 +1883,19 @@ fn draw_notebook_context_menu(
 ) {
     if menu_item(ui, Icon::Notebook, "Open Notebook", true, false, t).clicked() {
         out.open = true;
+        ui.close();
     }
-    if menu_item(ui, Icon::Edit, "Rename...", true, false, t).clicked() {
+    if menu_item(ui, Icon::Edit, "Rename...", !menu_ctx.read_only, false, t).clicked() {
         out.rename = true;
+        ui.close();
     }
     if menu_item(ui, Icon::Settings, "Notebook Settings...", true, false, t).clicked() {
         out.settings = true;
+        ui.close();
     }
     if menu_item(ui, Icon::Export, "Export Notebook...", true, false, t).clicked() {
         out.export = true;
+        ui.close();
     }
     let fav_label = if menu_ctx.doc.favorite {
         "Remove Favorite"
@@ -1822,6 +1904,7 @@ fn draw_notebook_context_menu(
     };
     if menu_item(ui, Icon::Star, fav_label, true, false, t).clicked() {
         out.favorite = true;
+        ui.close();
     }
     ui.add_space(4.0);
     move_to_folder_menu_contents(
@@ -1836,6 +1919,7 @@ fn draw_notebook_context_menu(
     if menu_item(ui, Icon::Trash, "Move to Trash...", true, true, t).clicked() {
         out.deferred
             .push(LibraryAction::TrashNotebook(menu_ctx.idx));
+        ui.close();
     }
 }
 
@@ -1858,6 +1942,7 @@ fn apply_notebook_card_interaction(
             .execute("notebook.select", &json!({ "index": idx }))
             .is_ok()
         {
+            crate::sync_view_to_active_notebook(app);
             modal::open(app, ActiveModal::NotebookSettings);
         }
     } else if action.export {
@@ -1866,6 +1951,7 @@ fn apply_notebook_card_interaction(
             .execute("notebook.select", &json!({ "index": idx }))
             .is_ok()
         {
+            crate::sync_view_to_active_notebook(app);
             app.view.export_target_pages = None;
             app.view.export_print_mode = false;
             app.view.export_format = crate::FileDialogKind::Pcraft;
@@ -2036,6 +2122,7 @@ fn handle_notebook_drag_and_menu(
         drag_eval.suppress_long_touch_menu || egui::DragAndDrop::has_any_payload(ui.ctx()),
     )
     .width(menu_w)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
         draw_notebook_context_menu(ui, spec.menu_ctx, spec.t, interaction);
     });
@@ -2137,14 +2224,14 @@ fn draw_notebook_list_row(
             });
             let page_count = doc.page_count();
             let total_strokes = doc.total_stroke_count();
+            let paper_kind = notebook_paper_kind_label(&doc);
             ui.add(
                 egui::Label::new(
                     RichText::new(format!(
-                        "{} {}  •  {}  •  {} strokes",
-                        page_count,
-                        if page_count == 1 { "page" } else { "pages" },
-                        doc.paper_template.label(),
-                        total_strokes
+                        "{}  •  {}  •  {}",
+                        plural(page_count, "page", "pages"),
+                        paper_kind,
+                        plural(total_strokes, "stroke", "strokes"),
                     ))
                     .size(11.0)
                     .color(t.text_muted),
@@ -2153,6 +2240,7 @@ fn draw_notebook_list_row(
             );
         },
     );
+    let read_only = app.session.is_notebook_read_only(idx);
     let require_hold = crate::touch_drag::use_touch_hold_to_drag(ui, app);
     let info_resp = ui.interact(
         info_box.response.rect,
@@ -2174,6 +2262,7 @@ fn draw_notebook_list_row(
         NotebookDragMenuSpec {
             menu_ctx: NotebookMenuCtx {
                 idx,
+                read_only,
                 doc: &doc,
                 folder_tree,
             },
@@ -2189,19 +2278,23 @@ fn draw_notebook_list_row(
         ui.spacing_mut().item_spacing.x = 6.0;
         if compact_list {
             let more_resp = icon_button(ui, Icon::More, None, false, true, t)
-                .on_hover_text("Notebook actions: settings, move, duplicate, or delete");
-            egui::Popup::menu(&more_resp).width(menu_w).show(|ui| {
-                draw_notebook_context_menu(
-                    ui,
-                    NotebookMenuCtx {
-                        idx,
-                        doc: &doc,
-                        folder_tree,
-                    },
-                    t,
-                    &mut interaction,
-                );
-            });
+                .on_hover_text("Notebook actions: settings, export, favorite, move, or delete");
+            egui::Popup::menu(&more_resp)
+                .width(menu_w)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    draw_notebook_context_menu(
+                        ui,
+                        NotebookMenuCtx {
+                            idx,
+                            read_only,
+                            doc: &doc,
+                            folder_tree,
+                        },
+                        t,
+                        &mut interaction,
+                    );
+                });
             if icon_button(ui, Icon::Star, None, doc.favorite, true, t)
                 .on_hover_text(if doc.favorite {
                     "Remove from Favorites"
@@ -2232,16 +2325,19 @@ fn draw_notebook_list_row(
             }
             let move_resp = icon_button(ui, Icon::MoveToFolder, None, false, true, t)
                 .on_hover_text("Move notebook to a folder");
-            egui::Popup::menu(&move_resp).width(menu_w).show(|ui| {
-                move_to_folder_menu_contents(
-                    ui,
-                    idx,
-                    &doc.folder_path,
-                    folder_tree,
-                    t,
-                    &mut interaction.deferred,
-                );
-            });
+            egui::Popup::menu(&move_resp)
+                .width(menu_w)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    move_to_folder_menu_contents(
+                        ui,
+                        idx,
+                        &doc.folder_path,
+                        folder_tree,
+                        t,
+                        &mut interaction.deferred,
+                    );
+                });
             if draw_card_open_pill(ui, hover_t, t).clicked() {
                 interaction.open = true;
             }
@@ -2350,7 +2446,7 @@ fn draw_empty_scope_state(ui: &mut egui::Ui, scope: &LibraryScope, t: &Tokens) {
     let (title, description) = match scope {
         LibraryScope::Favorites => (
             "No favorite notebooks yet".to_string(),
-            "Click the star on any notebook card, or drag a notebook onto Favorites in the sidebar."
+            "Open a notebook's menu and choose Mark Favorite, or drag a notebook onto Favorites in the sidebar."
                 .to_string(),
         ),
         LibraryScope::Unfiled => (
@@ -2577,8 +2673,7 @@ fn draw_notebook_card(
         return (Rect::NOTHING, Rect::NOTHING);
     };
     let status = app.session.notebook_sync_status(idx);
-    let (status_label, _, _, _) =
-        crate::account_modal::notebook_status_badge_style(status, t);
+    let (status_label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
     let hover_id = ui.make_persistent_id(("papercraft_home_card_hover", idx));
     let open_id = ui.make_persistent_id(("papercraft_home_card_open", idx));
     let more_id = ui.make_persistent_id(("papercraft_home_card_more", idx));
@@ -2706,19 +2801,24 @@ fn draw_notebook_card(
     );
     let more_resp = draw_notebook_card_more_button(ui, more_rect, more_id, t);
     let more_clicked = more_resp.clicked();
+    let read_only = app.session.is_notebook_read_only(idx);
     let card_menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
-    egui::Popup::menu(&more_resp).width(card_menu_w).show(|ui| {
-        draw_notebook_context_menu(
-            ui,
-            NotebookMenuCtx {
-                idx,
-                doc: &doc,
-                folder_tree,
-            },
-            t,
-            &mut interaction,
-        );
-    });
+    egui::Popup::menu(&more_resp)
+        .width(card_menu_w)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            draw_notebook_context_menu(
+                ui,
+                NotebookMenuCtx {
+                    idx,
+                    read_only,
+                    doc: &doc,
+                    folder_tree,
+                },
+                t,
+                &mut interaction,
+            );
+        });
 
     let tip = if require_hold {
         format!(
@@ -2738,6 +2838,7 @@ fn draw_notebook_card(
         NotebookDragMenuSpec {
             menu_ctx: NotebookMenuCtx {
                 idx,
+                read_only,
                 doc: &doc,
                 folder_tree,
             },
@@ -5348,11 +5449,7 @@ mod tests {
                 draw_notebook_card(&mut app, ui, 0, 260.0, &folder_tree, &inf_t);
             });
 
-            fn has_bordered_badge(
-                shape: &egui::Shape,
-                fill: Color32,
-                border: Color32,
-            ) -> bool {
+            fn has_bordered_badge(shape: &egui::Shape, fill: Color32, border: Color32) -> bool {
                 match shape {
                     egui::Shape::Rect(r) => {
                         r.fill == fill
@@ -5360,9 +5457,9 @@ mod tests {
                             && r.stroke.width >= 0.9
                             && (r.rect.width() - 18.0).abs() <= 0.5
                     }
-                    egui::Shape::Vec(items) => {
-                        items.iter().any(|item| has_bordered_badge(item, fill, border))
-                    }
+                    egui::Shape::Vec(items) => items
+                        .iter()
+                        .any(|item| has_bordered_badge(item, fill, border)),
                     _ => false,
                 }
             }
@@ -5375,13 +5472,17 @@ mod tests {
             }
 
             assert!(
-                out.shapes
-                    .iter()
-                    .any(|c| has_bordered_badge(&c.shape, expected_fill, expected_border)),
+                out.shapes.iter().any(|c| has_bordered_badge(
+                    &c.shape,
+                    expected_fill,
+                    expected_border
+                )),
                 "expected 18px bordered sync icon badge on notebook card in {base_theme:?}"
             );
             assert!(
-                !out.shapes.iter().any(|c| has_sync_dot(&c.shape, expected_fg)),
+                !out.shapes
+                    .iter()
+                    .any(|c| has_sync_dot(&c.shape, expected_fg)),
                 "notebook card must render bordered sync icon badge instead of sync circle dot"
             );
             let primitives = ctx.tessellate(out.shapes.clone(), 1.0);
@@ -6210,8 +6311,14 @@ mod tests {
         );
         let left_open_home = app.view.last_home_rect.expect("expected last_home_rect");
         assert!(
-            (left_open_home.width() - left_home_rect.width()).abs() <= 1.0,
-            "opening Left Profile overlay must not squeeze Home central area: before={left_home_rect:?}, after={left_open_home:?}"
+            (left_open_m.content_rect.width() - left_m.content_rect.width()).abs() <= 1.0,
+            "opening Left Profile overlay must not squeeze Home central area: before={:?}, after={:?}",
+            left_m.content_rect,
+            left_open_m.content_rect
+        );
+        assert!(
+            left_open_home.left() >= left_drawer.right() - 1.0,
+            "last_home_rect ({left_open_home:?}) should avoid open Left Profile drawer ({left_drawer:?})"
         );
 
         // Right position: tab strip on Right + 52px vertical Home rail + Library sidebar on Left edge.
@@ -6258,8 +6365,14 @@ mod tests {
         );
         let right_open_home = app.view.last_home_rect.expect("expected last_home_rect");
         assert!(
-            (right_open_home.width() - right_home_rect.width()).abs() <= 1.0,
-            "opening Right Profile overlay must not squeeze Home central area: before={right_home_rect:?}, after={right_open_home:?}"
+            (right_open_m.content_rect.width() - right_m.content_rect.width()).abs() <= 1.0,
+            "opening Right Profile overlay must not squeeze Home central area: before={:?}, after={:?}",
+            right_m.content_rect,
+            right_open_m.content_rect
+        );
+        assert!(
+            right_open_home.right() <= right_drawer.left() + 1.0,
+            "last_home_rect ({right_open_home:?}) should avoid open Right Profile drawer ({right_drawer:?})"
         );
     }
 
@@ -7214,7 +7327,10 @@ mod tests {
 
         assert_eq!(m.folder_tile_rects.len(), 1);
         let folder_row = m.folder_tile_rects[0];
-        assert!(folder_row.height() < 72.0, "folder must render as a compact list row");
+        assert!(
+            folder_row.height() < 72.0,
+            "folder must render as a compact list row"
+        );
         assert!(
             folder_row.width() > 600.0,
             "folder list row must span full list width (got {})",
@@ -7310,7 +7426,7 @@ mod tests {
             .execute("notebook.rename", &json!({ "title": "Daily Notebook" }))
             .unwrap();
         app.session
-            .execute("page.setTemplate", &json!({ "template": "grid" }))
+            .execute("page.setTemplate", &json!({ "template": "Grid" }))
             .unwrap();
         app.session.execute("page.add", &json!({})).unwrap();
 
@@ -7696,10 +7812,74 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(
-            trash_texts
-                .iter()
-                .any(|(s, _)| s.contains("30 days")),
+            trash_texts.iter().any(|(s, _)| s.contains("30 days")),
             "expected Trash scope to keep its 30-day expiry notice, got {trash_texts:?}"
         );
+    }
+
+    #[test]
+    fn home_brand_badge_resizes_1_to_1_and_replaces_stale_scale_without_leaking() {
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+        let mut seen_tex_ids = std::collections::HashSet::new();
+        for (ppp, expected_px) in [(1.0_f32, 36usize), (1.25, 45), (2.0, 72)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 80.0))),
+                    viewports: std::iter::once((
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(ppp),
+                            ..Default::default()
+                        },
+                    ))
+                    .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.add_space(3.3);
+                    let _ = draw_home_brand_badge(ui, &t);
+                },
+            );
+            let effective_ppp = out.pixels_per_point;
+            let primitives = ctx.tessellate(out.shapes.clone(), effective_ppp);
+            out.drop_without_applying_deltas();
+
+            let logo_tex = brand_logo_texture(&ctx).expect("brand logo texture should load");
+            seen_tex_ids.insert(logo_tex.id());
+            assert_eq!(logo_tex.size(), [expected_px, expected_px]);
+
+            let mut badge_quads = 0usize;
+            for clipped in &primitives {
+                let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
+                    continue;
+                };
+                if mesh.texture_id != logo_tex.id() {
+                    continue;
+                }
+                for quad in mesh.vertices.as_chunks::<4>().0 {
+                    badge_quads += 1;
+                    let mut b = Rect::NOTHING;
+                    for v in quad {
+                        b.extend_with(v.pos);
+                        let px_x = v.pos.x * effective_ppp;
+                        let px_y = v.pos.y * effective_ppp;
+                        assert!(
+                            (px_x - px_x.round()).abs() < 1e-2
+                                && (px_y - px_y.round()).abs() < 1e-2,
+                            "unaligned badge vertex at ppp={effective_ppp}: ({px_x}, {px_y})"
+                        );
+                    }
+                    assert_eq!((b.width() * effective_ppp).round() as usize, expected_px);
+                    assert_eq!((b.height() * effective_ppp).round() as usize, expected_px);
+                }
+            }
+            assert_eq!(badge_quads, 1);
+            assert!(
+                ctx.tex_manager().read().num_allocated() <= 3,
+                "brand logo cache leaked old-scale textures at ppp={ppp}"
+            );
+        }
+        assert_eq!(seen_tex_ids.len(), 3);
     }
 }

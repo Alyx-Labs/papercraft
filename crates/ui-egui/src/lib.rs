@@ -97,7 +97,7 @@ pub(crate) fn display_version_label() -> String {
 }
 
 /// Top-level workspace screen mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AppScreen {
     #[default]
     Home,
@@ -3804,15 +3804,19 @@ impl PaperCraftApp {
             }
             return;
         }
-        if self.view.color_picker.open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.view.color_picker.close();
+        let popover_handles_escape = self.view.color_picker.open
+            || self.view.elements_popover_open
+            || self.view.smoothing_popover_open
+            || self.view.snap_popover_open;
+        if popover_handles_escape && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             return;
         }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        let popup_open = egui::Popup::is_any_open(ctx);
         // Extract shortcut actions inside `ctx.input` first so dispatching never runs while holding ContextImpl's RwLock.
-        let action = ctx.input(|i| self.detect_keyboard_shortcut(i));
+        let action = ctx.input(|i| self.detect_keyboard_shortcut(i, popup_open));
         if let Some(action) = action {
             self.execute_keyboard_shortcut(ctx, action);
         }
@@ -3825,6 +3829,9 @@ impl PaperCraftApp {
         }
         if self.view.text_insert_mode {
             self.view.text_insert_mode = false;
+            self.view.text_link_editor_open = false;
+            self.view.text_link_draft = None;
+            self.view.text_link_input.clear();
             return true;
         }
         if self.view.shape_insert_mode {
@@ -3842,9 +3849,15 @@ impl PaperCraftApp {
         false
     }
 
-    fn detect_home_shortcut(&self, i: &egui::InputState) -> Option<KeyboardShortcutAction> {
+    fn detect_home_shortcut(
+        &self,
+        i: &egui::InputState,
+        popup_open: bool,
+    ) -> Option<KeyboardShortcutAction> {
         if i.modifiers.command && i.key_pressed(egui::Key::N) {
             Some(KeyboardShortcutAction::HomeNewNotebook)
+        } else if i.key_pressed(egui::Key::Escape) && !popup_open && self.view.inspector_open {
+            Some(KeyboardShortcutAction::HomeCloseInspector)
         } else if i.key_pressed(egui::Key::Escape) && !self.view.library_search.is_empty() {
             Some(KeyboardShortcutAction::HomeClearSearch)
         } else {
@@ -3852,7 +3865,11 @@ impl PaperCraftApp {
         }
     }
 
-    fn detect_keyboard_shortcut(&self, i: &egui::InputState) -> Option<KeyboardShortcutAction> {
+    fn detect_keyboard_shortcut(
+        &self,
+        i: &egui::InputState,
+        popup_open: bool,
+    ) -> Option<KeyboardShortcutAction> {
         if is_shortcuts_toggle_pressed(i) {
             return Some(KeyboardShortcutAction::ToggleKeyboardShortcuts);
         }
@@ -3863,11 +3880,12 @@ impl PaperCraftApp {
             if i.key_pressed(egui::Key::Escape)
                 && self.view.inspector_open
                 && (self.view.account.pending_delete_profile_id.is_some()
-                    || self.view.account.pending_forget_server_key.is_some())
+                    || self.view.account.pending_forget_server_key.is_some()
+                    || self.view.account.pending_unsynced_switch.is_some())
             {
                 return Some(KeyboardShortcutAction::HomeClearPendingAccountConfirm);
             }
-            return self.detect_home_shortcut(i);
+            return self.detect_home_shortcut(i, popup_open);
         }
         let has_escape_target = self.view.text_editing
             || self.view.text_insert_mode
@@ -3986,6 +4004,10 @@ impl PaperCraftApp {
             KeyboardShortcutAction::HomeClearPendingAccountConfirm => {
                 self.view.account.clear_pending_delete_profile();
                 self.view.account.clear_pending_forget_server();
+                self.view.account.clear_pending_unsynced_switch();
+            }
+            KeyboardShortcutAction::HomeCloseInspector => {
+                self.view.inspector_open = false;
             }
             KeyboardShortcutAction::HomeClearSearch => {
                 self.view.library_search.clear();
@@ -4057,9 +4079,16 @@ impl PaperCraftApp {
                     self.view.text_insert_mode = false;
                     self.view.clear_selection();
                     self.view.text_style_open = false;
+                    self.view.text_link_editor_open = false;
+                    self.view.text_link_draft = None;
+                    self.view.text_link_input.clear();
                     self.view.shape_insert_mode = false;
                     self.view.clear_shape_drag();
+                    self.view.smoothing_popover_open = false;
+                    self.view.elements_popover_open = false;
                     self.view.snap_popover_open = false;
+                    color_picker::commit_palette_name_draft(self);
+                    self.view.color_picker.close();
                     let _ = self
                         .session
                         .execute("tool.select", &json!({ "tool": target_tool }));
@@ -4106,6 +4135,12 @@ impl PaperCraftApp {
                 };
                 if let Some(next_idx) = target {
                     canvas::commit_pending_text(self);
+                    self.view.clear_selection();
+                    self.view.clear_shape_drag();
+                    self.view.text_link_editor_open = false;
+                    self.view.text_link_draft = None;
+                    self.view.text_link_input.clear();
+                    let _ = self.close_open_popovers();
                     if self
                         .session
                         .execute("page.select", &json!({ "index": next_idx }))
@@ -4123,6 +4158,7 @@ enum KeyboardShortcutAction {
     OpenNotebookDialog,
     HomeNewNotebook,
     HomeClearPendingAccountConfirm,
+    HomeCloseInspector,
     HomeClearSearch,
     EditorEscape,
     ActivateSelectTool,
@@ -4475,8 +4511,15 @@ impl PaperCraftApp {
                 self.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
                 self.view.motion.toolbar_auto_hide.last_toolbar_rect = egui::Rect::NOTHING;
                 self.view.motion.toolbar_auto_hide.last_avail_rect = egui::Rect::NOTHING;
+                self.view.motion.toolbar_auto_hide.last_edge_click_rects = [egui::Rect::NOTHING; 3];
+                self.view.motion.toolbar_auto_hide.hover_open = false;
+                self.view.motion.toolbar_auto_hide.activated_by_stylus = false;
                 self.view.motion.toolbar_auto_hide.position_menu_open = false;
                 self.view.motion.toolbar_auto_hide.tab_strip_hold = false;
+                self.view.motion.toolbar_auto_hide.pinned_by_click = false;
+                self.view.motion.toolbar_auto_hide.was_hovered_in_toolbar = false;
+                self.view.motion.toolbar_auto_hide.linger_remaining_s = 0.0;
+                self.view.motion.toolbar_auto_hide.reveal = 0.0;
                 home::show(self, ui);
                 tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
                 let home_rect = self
@@ -5269,7 +5312,9 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.text_style_open = false;
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
+    app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
+    app.view.color_picker.close();
     app.view.ruler_active = false;
     app.view.ruler_initialized = false;
     app.view.ruler_depth = 0.0;
@@ -5328,6 +5373,7 @@ pub(crate) fn activate_select_tool(app: &mut PaperCraftApp) {
     app.view.selection_drag = None;
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
+    app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
@@ -6186,6 +6232,7 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.text_style_open = false;
     app.view.shape_insert_mode = false;
     app.view.clear_shape_drag();
+    app.view.smoothing_popover_open = false;
     app.view.snap_popover_open = false;
     app.view.ruler_active = false;
     app.view.ruler_drag_mode = None;
@@ -11472,8 +11519,8 @@ mod tests {
         let modals: &[(modal::ActiveModal, usize)] = &[
             (modal::ActiveModal::NewNotebook, 0),
             (modal::ActiveModal::NewNotebook, 1),
-            (modal::ActiveModal::NewNotebook, 2),
             (modal::ActiveModal::NotebookSettings, 0),
+            (modal::ActiveModal::NotebookSettings, 1),
             (modal::ActiveModal::Export, 0),
             (modal::ActiveModal::NewFolder, 0),
             (modal::ActiveModal::AccountSync, 0),

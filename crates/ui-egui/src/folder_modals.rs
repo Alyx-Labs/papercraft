@@ -130,6 +130,9 @@ pub(crate) fn open_folder_color(app: &mut PaperCraftApp, path: &str) {
 /// Opens the Folder Color dialog for `path` with the custom HSV/Hex picker expanded.
 pub(crate) fn open_folder_color_custom(app: &mut PaperCraftApp, path: &str) {
     open_folder_color(app, path);
+    if app.view.folder_dialog_color.is_none() {
+        app.view.folder_dialog_color = Some(app.view.folder_color_draft.current_color());
+    }
     app.view.folder_color_draft.custom_open = true;
 }
 
@@ -146,6 +149,9 @@ pub(crate) fn open_tag_color(app: &mut PaperCraftApp, tag: &str) {
 /// Opens the Tag Color dialog for `tag` with the custom HSV/Hex picker expanded.
 pub(crate) fn open_tag_color_custom(app: &mut PaperCraftApp, tag: &str) {
     open_tag_color(app, tag);
+    if app.view.tag_dialog_color.is_none() {
+        app.view.tag_dialog_color = Some(app.view.tag_color_draft.current_color());
+    }
     app.view.tag_color_draft.custom_open = true;
 }
 
@@ -345,7 +351,8 @@ fn draw_color_section(
         let custom_preview = selected
             .filter(|c| !is_preset_folder_color(*c))
             .unwrap_or_else(|| draft.current_color());
-        let custom_tip = "Custom color — Click to pick any color using HSV sliders or a #RRGGBB hex code";
+        let custom_tip =
+            "Custom color — Click to pick any color using HSV sliders or a #RRGGBB hex code";
         if crate::toolbar::wildcard_dot_sized(
             ui,
             dot_size,
@@ -743,12 +750,33 @@ fn rename_validation(app: &PaperCraftApp) -> Result<String, String> {
     if path_within(&app.view.folder_dialog_parent, target) {
         return Err("A folder can't be moved inside itself.".to_string());
     }
-    validate_folder_name(
+    let known = known_library_folders(app);
+    let new_path = validate_folder_name(
         &app.view.folder_dialog_name,
         &app.view.folder_dialog_parent,
-        &known_library_folders(app),
+        &known,
         Some(target),
-    )
+    )?;
+    for folder in &known {
+        if path_within(folder, target)
+            && !folder.eq_ignore_ascii_case(target)
+            && let Some(remapped) = remap_path(folder, target, &new_path)
+        {
+            if folder_depth(&remapped) > papercraft_doc::MAX_FOLDER_DEPTH {
+                return Err(format!(
+                    "Moving this folder would push a subfolder past the maximum depth of {} subfolders.",
+                    papercraft_doc::MAX_FOLDER_DEPTH
+                ));
+            }
+            if remapped.chars().count() > papercraft_doc::MAX_FOLDER_PATH_CHARS {
+                return Err(format!(
+                    "Renaming would push a subfolder past the {}-character path limit.",
+                    papercraft_doc::MAX_FOLDER_PATH_CHARS
+                ));
+            }
+        }
+    }
+    Ok(new_path)
 }
 
 /// Renders the Rename Folder dialog body. Returns `true` when the modal should close.
@@ -857,29 +885,20 @@ fn submit_rename_notebook(app: &mut PaperCraftApp) -> bool {
         return false;
     };
     let trimmed = app.view.rename_notebook_draft.trim();
-    if trimmed.is_empty() || idx >= app.session.notebooks.len() {
-        return false;
-    }
-    let clean = trimmed.to_string();
-    let prev_active = app.session.active_notebook;
-    if app
-        .session
-        .execute("notebook.select", &json!({ "index": idx }))
-        .is_err()
+    if trimmed.is_empty()
+        || idx >= app.session.notebooks.len()
+        || app.session.is_notebook_read_only(idx)
     {
         return false;
     }
+    let clean = trimmed.to_string();
     let renamed = app
         .session
-        .execute("notebook.rename", &json!({ "title": clean }))
+        .execute("notebook.rename", &json!({ "index": idx, "title": clean }))
         .is_ok();
-    if prev_active != idx && prev_active < app.session.notebooks.len() {
-        let _ = app
-            .session
-            .execute("notebook.select", &json!({ "index": prev_active }));
-    }
-    if renamed {
-        crate::sync_view_to_active_notebook(app);
+    if renamed && idx == app.session.active_notebook {
+        app.view.notebook_title_draft = app.session.doc.title.clone();
+        app.view.export_path_stem = crate::inspector::title_to_export_stem(&app.session.doc.title);
     }
     renamed
 }
@@ -890,6 +909,10 @@ pub(crate) fn render_rename_notebook_body(
     ui: &mut egui::Ui,
     t: &Tokens,
 ) -> bool {
+    let read_only = app
+        .view
+        .rename_notebook_index
+        .is_some_and(|idx| app.session.is_notebook_read_only(idx));
     let current_title = app
         .view
         .rename_notebook_index
@@ -903,16 +926,20 @@ pub(crate) fn render_rename_notebook_body(
         t,
     );
     let id = ui.make_persistent_id("papercraft_rename_notebook_input");
-    let resp = ui.add_sized(
-        [ui.available_width(), 32.0],
-        egui::TextEdit::singleline(&mut app.view.rename_notebook_draft)
-            .id(id)
-            .hint_text("Notebook title...")
-            .char_limit(80)
-            .margin(Margin::symmetric(8, 2))
-            .align(egui::Align2::LEFT_CENTER),
-    );
-    if app.view.rename_notebook_focus_pending {
+    let resp = ui
+        .add_enabled_ui(!read_only, |ui| {
+            ui.add_sized(
+                [ui.available_width(), 32.0],
+                egui::TextEdit::singleline(&mut app.view.rename_notebook_draft)
+                    .id(id)
+                    .hint_text("Notebook title...")
+                    .char_limit(80)
+                    .margin(Margin::symmetric(8, 2))
+                    .align(egui::Align2::LEFT_CENTER),
+            )
+        })
+        .inner;
+    if app.view.rename_notebook_focus_pending && !read_only {
         resp.request_focus();
         app.view.rename_notebook_focus_pending = false;
     }
@@ -924,7 +951,14 @@ pub(crate) fn render_rename_notebook_body(
         false,
     );
     let trimmed = app.view.rename_notebook_draft.trim();
-    if trimmed.is_empty() {
+    if read_only {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("This notebook is in Read-Only mode and cannot be renamed.")
+                .size(11.5)
+                .color(t.danger_fg),
+        );
+    } else if trimmed.is_empty() {
         ui.add_space(4.0);
         ui.label(
             RichText::new("Enter a title for this notebook.")
@@ -932,7 +966,7 @@ pub(crate) fn render_rename_notebook_body(
                 .color(t.danger_fg),
         );
     }
-    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let enter = !read_only && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if enter {
         if !trimmed.is_empty() && submit_rename_notebook(app) {
             crate::motion::clear_reject_shake(ui.ctx(), rename_notebook_cta_id());
@@ -950,10 +984,9 @@ pub(crate) fn render_rename_notebook_footer(
     t: &Tokens,
 ) -> bool {
     let valid = !app.view.rename_notebook_draft.trim().is_empty()
-        && app
-            .view
-            .rename_notebook_index
-            .is_some_and(|idx| idx < app.session.notebooks.len());
+        && app.view.rename_notebook_index.is_some_and(|idx| {
+            idx < app.session.notebooks.len() && !app.session.is_notebook_read_only(idx)
+        });
     let mut close = false;
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1193,19 +1226,26 @@ fn render_color_footer(
     close
 }
 
+fn folder_exists(app: &PaperCraftApp, path: &str) -> bool {
+    !path.is_empty()
+        && folder_tree(app)
+            .into_iter()
+            .any(|node| node.path.eq_ignore_ascii_case(path))
+}
+
 /// Renders the Folder Color dialog footer. Returns `true` when the modal should close.
 pub(crate) fn render_folder_color_footer(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     t: &Tokens,
 ) -> bool {
-    let exists = !app.view.folder_dialog_target.is_empty();
+    let exists = folder_exists(app, &app.view.folder_dialog_target);
     render_color_footer(ui, exists, t, || submit_folder_color(app))
 }
 
 fn submit_folder_color(app: &mut PaperCraftApp) -> bool {
     let target = app.view.folder_dialog_target.clone();
-    if target.is_empty() {
+    if !folder_exists(app, &target) {
         return false;
     }
     apply_folder_color_command(app, &target, app.view.folder_dialog_color)
@@ -1350,7 +1390,7 @@ pub(crate) fn render_delete_folder_footer(
     ui: &mut egui::Ui,
     t: &Tokens,
 ) -> bool {
-    let exists = !app.view.folder_dialog_target.is_empty();
+    let exists = folder_exists(app, &app.view.folder_dialog_target);
     let mut close = false;
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1369,7 +1409,7 @@ pub(crate) fn render_delete_folder_footer(
 
 fn submit_delete_folder(app: &mut PaperCraftApp) -> bool {
     let target = app.view.folder_dialog_target.clone();
-    if target.is_empty() {
+    if !folder_exists(app, &target) {
         return false;
     }
     let parent = folder_parent(&target).to_string();

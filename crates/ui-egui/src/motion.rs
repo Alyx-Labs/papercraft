@@ -874,6 +874,8 @@ impl CameraGlide {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarAutoHideState {
     pub reveal: f32,
+    pub hover_open: bool,
+    pub activated_by_stylus: bool,
     pub pinned_by_click: bool,
     pub was_hovered_in_toolbar: bool,
     pub position_menu_open: bool,
@@ -884,6 +886,7 @@ pub struct ToolbarAutoHideState {
     pub last_avail_rect: egui::Rect,
     pub last_toolbar_rect: egui::Rect,
     pub last_handle_rect: egui::Rect,
+    pub last_edge_click_rects: [egui::Rect; 3],
     pub prev_enabled: bool,
     pub initialized: bool,
 }
@@ -892,6 +895,8 @@ impl Default for ToolbarAutoHideState {
     fn default() -> Self {
         Self {
             reveal: 1.0,
+            hover_open: false,
+            activated_by_stylus: false,
             pinned_by_click: false,
             was_hovered_in_toolbar: false,
             position_menu_open: false,
@@ -902,6 +907,7 @@ impl Default for ToolbarAutoHideState {
             last_avail_rect: egui::Rect::NOTHING,
             last_toolbar_rect: egui::Rect::NOTHING,
             last_handle_rect: egui::Rect::NOTHING,
+            last_edge_click_rects: [egui::Rect::NOTHING; 3],
             prev_enabled: false,
             initialized: false,
         }

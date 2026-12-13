@@ -1133,11 +1133,17 @@ impl Session {
         let mut saw_pending = false;
         let mut saw_synced = false;
         for meta in &self.sync.manifest.folders {
-            if meta.deleted_at_ms.is_some() || !within(&meta.path) {
+            if !within(&meta.path) {
                 continue;
             }
             if meta.status == EntitySyncStatus::SyncError {
                 return EntitySyncStatus::SyncError;
+            }
+            if meta.deleted_at_ms.is_some() {
+                if meta.cloud_dirty || meta.status == EntitySyncStatus::PendingPush {
+                    saw_pending = true;
+                }
+                continue;
             }
             if meta.cloud_dirty
                 || meta.server_version == 0
@@ -3838,6 +3844,7 @@ pub(crate) fn merge_studio_prefs(
         target.ui_scale = incoming.ui_scale;
         target.toolbar_position = incoming.toolbar_position;
         target.toolbar_position_customized = incoming_explicit_toolbar;
+        target.toolbar_auto_hide = incoming.toolbar_auto_hide;
         target.dock_presets_pinned = incoming.dock_presets_pinned;
         target.show_sticker_names = incoming.show_sticker_names;
         target.pen_sizes = incoming.pen_sizes;
@@ -3858,6 +3865,18 @@ pub(crate) fn merge_studio_prefs(
         target.library_view_mode = incoming.library_view_mode;
         target.library_sort_by = incoming.library_sort_by;
         target.library_sort_ascending = incoming.library_sort_ascending;
+        target.auto_check_updates = incoming.auto_check_updates;
+        target.auto_create_desktop_shortcut = incoming.auto_create_desktop_shortcut;
+    } else {
+        for preset in incoming.infinite_theme_presets {
+            if !target
+                .infinite_theme_presets
+                .iter()
+                .any(|p| p.id == preset.id)
+            {
+                target.infinite_theme_presets.push(preset);
+            }
+        }
     }
     *target = target.sanitized();
 }
@@ -7337,6 +7356,14 @@ mod tests {
             papercraft_doc::ToolbarPosition::Bottom
         );
         assert!(!dev_b_push.prefs.snap_to_grid);
+        dev_b
+            .apply_sync_outcome(make_ack_prefs_outcome(
+                acct.user.clone(),
+                3,
+                dev_b_push.content_hash,
+                3,
+            ))
+            .unwrap();
 
         // Device C (Laptop, switches ON) logs in -> adopts server's Light, Infinite tint, auto-contrast, and Bottom!
         let mut dev_c = Session::open_web_cache(None);

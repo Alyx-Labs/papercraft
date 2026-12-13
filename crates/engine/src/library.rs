@@ -917,7 +917,7 @@ pub fn write_document_snapshot(path: &Path, doc: &Document) -> Result<(), String
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use papercraft_doc::{NotebookCover, PenSettings, StrokeSample};
+    use papercraft_doc::{NotebookCover, PenSettings, StrokeSample, UiTheme};
     use serde_json::json;
 
     struct TempDirGuard(PathBuf);
@@ -1384,7 +1384,10 @@ mod tests {
         assert!(reopened.prefs.infinite_theme.canvas_color.is_none());
 
         reopened
-            .execute("theme.set", &json!({ "infinite_canvas_color_hex": "#1E293B" }))
+            .execute(
+                "theme.set",
+                &json!({ "infinite_canvas_color_hex": "#1E293B" }),
+            )
             .unwrap();
         assert!(reopened.prefs.infinite_theme.canvas_color.is_some());
 
@@ -1446,10 +1449,7 @@ mod tests {
         );
         assert!(
             reopened
-                .execute(
-                    "theme.set",
-                    &json!({ "infinite_color_hex": "not-a-hex" })
-                )
+                .execute("theme.set", &json!({ "infinite_color_hex": "not-a-hex" }))
                 .is_err()
         );
         assert!(
@@ -1676,7 +1676,11 @@ mod tests {
             reopened.prefs.infinite_theme_presets[1].base_theme,
             UiTheme::Dark
         );
-        assert!(reopened.prefs.infinite_theme_presets[1].canvas_color.is_none());
+        assert!(
+            reopened.prefs.infinite_theme_presets[1]
+                .canvas_color
+                .is_none()
+        );
 
         reopened
             .execute("theme.deleteInfinitePreset", &json!({ "id": preset_a_id }))

@@ -458,7 +458,11 @@ fn draw_infinite_preset_row(
                                 if ui.is_rect_visible(sw_rect) {
                                     let p = ui.painter();
                                     let clean = preset.color.sanitized().with_alpha(1.0);
-                                    p.rect_filled(sw_rect, CornerRadius::same(6), to_color32(clean));
+                                    p.rect_filled(
+                                        sw_rect,
+                                        CornerRadius::same(6),
+                                        to_color32(clean),
+                                    );
                                     let rim = if t.is_dark {
                                         egui::Color32::from_white_alpha(44)
                                     } else {
@@ -478,8 +482,10 @@ fn draw_infinite_preset_row(
                                         } else {
                                             egui::Color32::WHITE
                                         };
-                                        let check_r =
-                                            Rect::from_center_size(sw_rect.center(), Vec2::splat(12.0));
+                                        let check_r = Rect::from_center_size(
+                                            sw_rect.center(),
+                                            Vec2::splat(12.0),
+                                        );
                                         paint_icon(p, check_r, Icon::Check, check_col);
                                     }
                                     // Subtle corner badge showing custom icon color or Light/Dark base
@@ -489,16 +495,15 @@ fn draw_infinite_preset_row(
                                         to_color32(ic.sanitized().with_alpha(1.0))
                                     } else {
                                         match preset.base_theme {
-                                            UiTheme::Light => egui::Color32::from_rgb(0xF8, 0xFA, 0xFC),
-                                            UiTheme::Dark => egui::Color32::from_rgb(0x1E, 0x22, 0x2A),
+                                            UiTheme::Light => {
+                                                egui::Color32::from_rgb(0xF8, 0xFA, 0xFC)
+                                            }
+                                            UiTheme::Dark => {
+                                                egui::Color32::from_rgb(0x1E, 0x22, 0x2A)
+                                            }
                                         }
                                     };
-                                    p.circle(
-                                        badge_center,
-                                        4.0,
-                                        badge_fill,
-                                        Stroke::new(1.0, fill),
-                                    );
+                                    p.circle(badge_center, 4.0, badge_fill, Stroke::new(1.0, fill));
                                 }
 
                                 let meta = format!(
@@ -626,6 +631,20 @@ fn draw_appearance_controls(
         }
         Some(2) => {
             if !infinite_enabled
+                && let Some(matched) = user_presets.iter().find(|p| {
+                    p.matches_active(
+                        p.base_theme,
+                        papercraft_doc::InfiniteThemeConfig {
+                            enabled: true,
+                            ..infinite
+                        },
+                    )
+                })
+            {
+                let _ = app
+                    .session
+                    .execute("theme.applyInfinitePreset", &json!({ "id": matched.id }));
+            } else if !infinite_enabled
                 && !infinite.is_customized()
                 && let Some(first) = user_presets.first()
             {
@@ -1783,7 +1802,7 @@ fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
             SettingsTab::Pen,
             Icon::FountainPen,
             "Pen",
-            "Touch palm rejection, stylus shortcuts, and snap to grid & alignment guides",
+            "Touch palm rejection, scribble to erase, and stylus shortcuts",
         ),
         (
             SettingsTab::Appearance,
@@ -1900,9 +1919,7 @@ fn show_inner_with_outer_w(
     let reveal = crate::motion::panel_reveal_factor(ui.ctx(), reveal_id, panel_open);
     let content_opacity = crate::motion::panel_content_opacity(reveal);
 
-    let frame = Frame::new()
-        .fill(t.panel_bg)
-        .inner_margin(Margin::same(12));
+    let frame = Frame::new().fill(t.panel_bg).inner_margin(Margin::same(12));
 
     let base_panel = match edge {
         crate::icons::SidebarEdge::Left => egui::Panel::left("papercraft_inspector_left"),
@@ -1941,6 +1958,9 @@ pub(crate) fn show_home_overlay_on_edge(
     edge: crate::icons::SidebarEdge,
     avail_rect: Rect,
 ) -> Option<Rect> {
+    if !avail_rect.is_finite() || !avail_rect.is_positive() {
+        return None;
+    }
     let t = Tokens::for_prefs(&app.session.prefs);
     let open = app.view.inspector_open;
     let reveal_id = ui.make_persistent_id("papercraft_inspector_reveal");
@@ -1958,13 +1978,6 @@ pub(crate) fn show_home_overlay_on_edge(
         pos2(drawer_x, avail_rect.top()),
         Vec2::new(drawer_w, avail_rect.height().max(1.0)),
     );
-
-    if open
-        && app.view.active_modal.is_none()
-        && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape))
-    {
-        app.view.inspector_open = false;
-    }
 
     // Subtle backdrop scrim only on the uncovered portion of `avail_rect` so it never
     // fights with the drawer area's z-order and cleanly closes the drawer on click.
@@ -1993,6 +2006,8 @@ pub(crate) fn show_home_overlay_on_edge(
         let scrim_id = ui.make_persistent_id("papercraft_home_drawer_scrim");
         egui::Area::new(scrim_id)
             .order(egui::Order::Middle)
+            .constrain(false)
+            .fade_in(false)
             .interactable(open && app.view.active_modal.is_none())
             .fixed_pos(scrim_rect.min)
             .show(ui.ctx(), |ui| {
@@ -2028,11 +2043,12 @@ pub(crate) fn show_home_overlay_on_edge(
         crate::icons::SidebarEdge::Left => ui.make_persistent_id("papercraft_inspector_left"),
         crate::icons::SidebarEdge::Right => ui.make_persistent_id("papercraft_inspector"),
     };
-    let frame = Frame::new()
-        .fill(t.panel_bg)
-        .inner_margin(Margin::same(12));
+    let frame = Frame::new().fill(t.panel_bg).inner_margin(Margin::same(12));
     egui::Area::new(area_id)
         .order(egui::Order::Middle)
+        .constrain(false)
+        .fade_in(false)
+        .default_size(drawer_rect.size())
         .interactable(open)
         .fixed_pos(drawer_rect.min)
         .show(ui.ctx(), |ui| {
@@ -2360,7 +2376,11 @@ mod auto_contrast_ui_tests {
         for cs in shapes {
             visit(&cs.shape, needle, &mut out);
         }
-        out.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+        out.sort_by(|a, b| {
+            a.top()
+                .total_cmp(&b.top())
+                .then(a.left().total_cmp(&b.left()))
+        });
         out
     }
 
@@ -2458,7 +2478,7 @@ mod auto_contrast_ui_tests {
             .expect("Icon Color tab in centered modal");
         let shapes_icon_tab = click_at(ctx, app, icon_tab_r.center(), time_s);
         assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Hex").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Custom").is_none());
+        assert!(find_exact_text_rect_in_shapes(&shapes_icon_tab, "Custom").is_none());
 
         let canvas_tab_r = find_text_rect_in_shapes(&shapes_icon_tab, "Canvas")
             .expect("Canvas tab in centered modal");
@@ -2691,7 +2711,7 @@ mod tests {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
+                    egui::vec2(1280.0, 960.0),
                 )),
                 ..Default::default()
             };
@@ -2915,7 +2935,7 @@ mod tests {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
+                    egui::vec2(1280.0, 960.0),
                 )),
                 ..Default::default()
             };
@@ -3811,8 +3831,9 @@ mod tests {
                 auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, wide_input(), &mut time_s);
 
             let panel_left_min = 1440.0 - DEFAULT_INSPECTOR_WIDTH;
-            let settings_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Settings")
-                .expect("Settings title");
+            let settings_r =
+                auto_contrast_ui_tests::find_exact_text_rect_in_shapes(&shapes, "Settings")
+                    .expect("Settings title");
             let subtitle_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
                 &shapes,
                 "Hardware stylus shortcuts, studio appearance, and system info.",
@@ -3927,20 +3948,25 @@ mod tests {
         );
         assert!(app.session.prefs.toolbar_auto_hide);
 
+        let shapes_on = run_frame(&ctx, &mut app, &mut time_s, Vec::new());
+        let auto_hide_r_on =
+            auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes_on, "Auto-hide toolbar")
+                .expect("Auto-hide toolbar switch label after auto-hide");
+        let click_pos_on = auto_hide_r_on.center();
         let _ = run_frame(
             &ctx,
             &mut app,
             &mut time_s,
             vec![
-                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerMoved(click_pos_on),
                 egui::Event::PointerButton {
-                    pos: click_pos,
+                    pos: click_pos_on,
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
                 egui::Event::PointerButton {
-                    pos: click_pos,
+                    pos: click_pos_on,
                     button: egui::PointerButton::Primary,
                     pressed: false,
                     modifiers: egui::Modifiers::NONE,

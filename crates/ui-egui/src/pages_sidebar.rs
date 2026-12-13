@@ -118,7 +118,12 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> SidebarM
         drag_drop_target = show_contents(app, ui, &t, &mut metrics);
     }) {
         metrics.panel_rect = panel_resp.response.rect;
-        crate::paint_sidebar_inner_edge(ui, metrics.panel_rect, crate::icons::SidebarEdge::Left, &t);
+        crate::paint_sidebar_inner_edge(
+            ui,
+            metrics.panel_rect,
+            crate::icons::SidebarEdge::Left,
+            &t,
+        );
     }
     if panel_open != prev_open {
         app.view.pages_sidebar_open = panel_open;
@@ -762,36 +767,39 @@ fn draw_thumbnail_grid(
         let start = row_idx * grid_cols;
         let end = (start + grid_cols).min(visible_indices.len());
         let pair = &visible_indices[start..end];
-        ui.columns(grid_cols, |cols| {
-            for (col_idx, &page_idx) in pair.iter().enumerate() {
-                let Some(page) = app.session.doc.with_resolved_page(page_idx, Clone::clone) else {
-                    continue;
-                };
-                let tile = draw_page_tile(
-                    app,
-                    &mut cols[col_idx],
-                    TileRenderArgs {
-                        page: &page,
-                        page_idx,
-                        total_pages,
-                        selected: page_idx == active_idx,
-                    },
-                    &mut interaction,
-                    t,
-                );
-                let tile_rect = tile.tile_rect;
-                if measured_chrome_h.is_none() {
-                    let tile_sheet_h = tile_sheet_height(&app.session.doc, page_idx, sheet_w);
-                    measured_chrome_h = Some((tile_rect.height() - tile_sheet_h).max(20.0));
+        ui.push_id(row_idx, |ui| {
+            ui.columns(grid_cols, |cols| {
+                for (col_idx, &page_idx) in pair.iter().enumerate() {
+                    let Some(page) = app.session.doc.with_resolved_page(page_idx, Clone::clone)
+                    else {
+                        continue;
+                    };
+                    let tile = draw_page_tile(
+                        app,
+                        &mut cols[col_idx],
+                        TileRenderArgs {
+                            page: &page,
+                            page_idx,
+                            total_pages,
+                            selected: page_idx == active_idx,
+                        },
+                        &mut interaction,
+                        t,
+                    );
+                    let tile_rect = tile.tile_rect;
+                    if measured_chrome_h.is_none() {
+                        let tile_sheet_h = tile_sheet_height(&app.session.doc, page_idx, sheet_w);
+                        measured_chrome_h = Some((tile_rect.height() - tile_sheet_h).max(20.0));
+                    }
+                    if row_idx == 0 && col_idx == 0 {
+                        tiles.first_tile_rect = tile_rect;
+                        tiles.first_bookmark_rect = tile.bookmark_rect;
+                    }
+                    if page_idx == active_idx {
+                        tiles.active_tile_rect = tile_rect;
+                    }
                 }
-                if row_idx == 0 && col_idx == 0 {
-                    tiles.first_tile_rect = tile_rect;
-                    tiles.first_bookmark_rect = tile.bookmark_rect;
-                }
-                if page_idx == active_idx {
-                    tiles.active_tile_rect = tile_rect;
-                }
-            }
+            });
         });
     }
 
@@ -813,12 +821,15 @@ fn draw_thumbnail_grid(
     if tiles.active_tile_rect == egui::Rect::NOTHING
         && let Some(vis_pos) = visible_indices.iter().position(|&idx| idx == active_idx)
     {
-        let r = vis_pos / 2;
-        let c = vis_pos % 2;
-        let x = content_origin.x + (c as f32) * (col_w + col_gap);
-        let y = content_origin.y + row_tops[r];
-        tiles.active_tile_rect =
-            egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(col_w, row_heights[r]));
+        let cols = grid_cols.max(1);
+        let r = vis_pos / cols;
+        let c = vis_pos % cols;
+        if let (Some(&y_off), Some(&row_h)) = (row_tops.get(r), row_heights.get(r)) {
+            let x = content_origin.x + (c as f32) * (col_w + col_gap);
+            let y = content_origin.y + y_off;
+            tiles.active_tile_rect =
+                egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(col_w, row_h));
+        }
     }
 
     if escape_pressed || touch_cancelled {

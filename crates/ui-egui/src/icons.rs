@@ -1,5 +1,7 @@
 //! Semantic icon registry backed by vendored Lucide outline SVGs and custom tool SVGs.
 
+use std::collections::HashMap;
+
 use egui::{
     Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2, pos2,
 };
@@ -289,13 +291,19 @@ fn icon_outline_svg(icon: Icon) -> Option<&'static str> {
     match icon {
         Icon::Select => Some(include_str!("../assets/icons/tools/outline/select.svg")),
         Icon::Lasso => Some(include_str!("../assets/icons/tools/outline/lasso.svg")),
-        Icon::FountainPen => Some(include_str!("../assets/icons/tools/outline/fountain-pen.svg")),
+        Icon::FountainPen => Some(include_str!(
+            "../assets/icons/tools/outline/fountain-pen.svg"
+        )),
         Icon::BallPen => Some(include_str!("../assets/icons/tools/outline/ball-pen.svg")),
         Icon::BrushPen => Some(include_str!("../assets/icons/tools/outline/brush-pen.svg")),
         Icon::Pencil => Some(include_str!("../assets/icons/tools/outline/pencil.svg")),
-        Icon::Highlighter => Some(include_str!("../assets/icons/tools/outline/highlighter.svg")),
+        Icon::Highlighter => Some(include_str!(
+            "../assets/icons/tools/outline/highlighter.svg"
+        )),
         Icon::Eraser => Some(include_str!("../assets/icons/tools/outline/eraser.svg")),
-        Icon::LaserPointer => Some(include_str!("../assets/icons/tools/outline/laser-pointer.svg")),
+        Icon::LaserPointer => Some(include_str!(
+            "../assets/icons/tools/outline/laser-pointer.svg"
+        )),
         Icon::Text => Some(include_str!("../assets/icons/tools/outline/text.svg")),
         Icon::ShapeTool => Some(include_str!("../assets/icons/tools/outline/shapes.svg")),
         Icon::Ruler => Some(include_str!("../assets/icons/tools/outline/ruler.svg")),
@@ -437,9 +445,18 @@ fn apply_dynamic_tool_color(icon: Icon, raw_svg: &str, rgb: [u8; 3]) -> String {
         .replace("__PC_CARD__", &rgb_hex(pal.text_card_bg))
 }
 
+fn apply_thin_lucide_stroke(svg: &str) -> String {
+    if svg.contains("stroke-width=\"1.35\"") {
+        svg.replace("stroke-width=\"1.35\"", "stroke-width=\"1.15\"")
+    } else {
+        svg.replace("stroke-width=\"2\"", "stroke-width=\"1.15\"")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum IconAssetVariant {
     Lucide,
+    LucideThin,
     ToolOutline,
     ToolColor(MulticolorOutline),
     ToolColorDynamic {
@@ -449,113 +466,398 @@ enum IconAssetVariant {
 }
 
 const DYNAMIC_ICON_CACHE_CAPACITY: usize = 8;
+const MAX_ICON_RASTER_PX: u32 = 512;
+const MAX_ICON_CACHE_ENTRIES: usize = 256;
+const MAX_ICON_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const STALE_SCALE_GRACE_PASSES: u64 = 2;
+const MAX_HOT_SIZES_PER_ICON: usize = 2;
+
+/// Clamps `pixels_per_point` (`native_pixels_per_point * ui_scale`) to a valid finite range.
+pub(crate) fn sanitize_pixels_per_point(ppp: f32) -> f32 {
+    if ppp.is_finite() && ppp > 0.0 {
+        ppp.clamp(0.1, 16.0)
+    } else {
+        1.0
+    }
+}
+
+fn ppp_milli(ppp: f32) -> u32 {
+    (sanitize_pixels_per_point(ppp) * 1000.0)
+        .round()
+        .clamp(100.0, 16_000.0) as u32
+}
+
+/// Pixel-aligned icon placement and target raster dimensions in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SnappedIconPlacement {
+    pub paint_rect: Rect,
+    pub raster_px: [u32; 2],
+}
+
+fn is_finite_positive_rect(rect: Rect) -> bool {
+    rect.min.x.is_finite()
+        && rect.min.y.is_finite()
+        && rect.max.x.is_finite()
+        && rect.max.y.is_finite()
+        && rect.width().is_finite()
+        && rect.height().is_finite()
+        && rect.width() > 0.0
+        && rect.height() > 0.0
+}
+
+/// Snaps `rect` onto the physical pixel grid centered on `rect.center()` with uniform physical size.
+pub(crate) fn snap_icon_rect_to_pixels(
+    rect: Rect,
+    pixels_per_point: f32,
+) -> Option<SnappedIconPlacement> {
+    if !is_finite_positive_rect(rect) {
+        return None;
+    }
+    let ppp = sanitize_pixels_per_point(pixels_per_point);
+    let w = rect.width();
+    let h = rect.height();
+    let (disp_w_px, disp_h_px) = if (w - h).abs() <= 1e-3 {
+        let side = (w * ppp).round().max(1.0);
+        (side, side)
+    } else {
+        ((w * ppp).round().max(1.0), (h * ppp).round().max(1.0))
+    };
+    if !disp_w_px.is_finite() || !disp_h_px.is_finite() {
+        return None;
+    }
+
+    let max_disp_px = disp_w_px.max(disp_h_px);
+    let raster_px = if max_disp_px <= MAX_ICON_RASTER_PX as f32 {
+        [disp_w_px as u32, disp_h_px as u32]
+    } else {
+        let scale = MAX_ICON_RASTER_PX as f32 / max_disp_px;
+        let rw = ((disp_w_px * scale).round() as u32).clamp(1, MAX_ICON_RASTER_PX);
+        let rh = ((disp_h_px * scale).round() as u32).clamp(1, MAX_ICON_RASTER_PX);
+        [rw, rh]
+    };
+
+    let center = rect.center();
+    if !center.x.is_finite() || !center.y.is_finite() {
+        return None;
+    }
+    let min_x_px = (center.x * ppp - disp_w_px * 0.5).round();
+    let min_y_px = (center.y * ppp - disp_h_px * 0.5).round();
+    let paint_rect = Rect::from_min_size(
+        pos2(min_x_px / ppp, min_y_px / ppp),
+        Vec2::new(disp_w_px / ppp, disp_h_px / ppp),
+    );
+    is_finite_positive_rect(paint_rect).then_some(SnappedIconPlacement {
+        paint_rect,
+        raster_px,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct IconCacheKey {
+    icon: Icon,
+    variant: IconAssetVariant,
+    size_px: [u32; 2],
+}
+
+#[derive(Clone)]
+struct IconCacheEntry {
+    texture: CachedIconTexture,
+    byte_size: usize,
+    last_used_pass: u64,
+    last_used_seq: u64,
+    last_used_ppp_milli: u32,
+}
 
 #[derive(Clone, Default)]
-struct DynamicIconLru {
-    entries: Vec<([u8; 3], egui::TextureHandle)>,
+struct IconTextureCache {
+    entries: HashMap<IconCacheKey, IconCacheEntry>,
+    total_bytes: usize,
+    use_seq: u64,
+    active_ppp_milli: u32,
+    last_sweep_pass: Option<u64>,
+}
+
+impl IconTextureCache {
+    fn remove_key(&mut self, key: &IconCacheKey) {
+        if let Some(removed) = self.entries.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.byte_size);
+        }
+    }
+
+    fn evict_stale_scale_entries(&mut self, current_pass: u64, current_ppp_milli: u32) {
+        let stale: Vec<IconCacheKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                entry.last_used_ppp_milli != current_ppp_milli
+                    && current_pass.saturating_sub(entry.last_used_pass) >= STALE_SCALE_GRACE_PASSES
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for key in stale {
+            self.remove_key(&key);
+        }
+    }
+
+    fn evict_stale_multi_size_entries(&mut self, current_pass: u64) {
+        let mut counts: HashMap<(Icon, IconAssetVariant), usize> = HashMap::new();
+        for key in self.entries.keys() {
+            *counts.entry((key.icon, key.variant)).or_insert(0) += 1;
+        }
+        let mut removals: Vec<IconCacheKey> = Vec::new();
+        for (group, total_count) in counts {
+            if total_count <= MAX_HOT_SIZES_PER_ICON {
+                continue;
+            }
+            let mut candidates: Vec<(u64, IconCacheKey)> = self
+                .entries
+                .iter()
+                .filter(|(k, e)| {
+                    (k.icon, k.variant) == group
+                        && current_pass.saturating_sub(e.last_used_pass) >= STALE_SCALE_GRACE_PASSES
+                })
+                .map(|(k, e)| (e.last_used_seq, *k))
+                .collect();
+            candidates.sort_unstable_by_key(|(seq, _)| *seq);
+            let mut remaining = total_count;
+            for (_, key) in candidates {
+                if remaining <= MAX_HOT_SIZES_PER_ICON {
+                    break;
+                }
+                removals.push(key);
+                remaining -= 1;
+            }
+        }
+        for key in removals {
+            self.remove_key(&key);
+        }
+    }
+
+    fn maybe_sweep(&mut self, current_pass: u64, current_ppp_milli: u32) {
+        self.active_ppp_milli = current_ppp_milli;
+        if self.last_sweep_pass == Some(current_pass) {
+            return;
+        }
+        self.last_sweep_pass = Some(current_pass);
+        self.evict_stale_scale_entries(current_pass, current_ppp_milli);
+        self.evict_stale_multi_size_entries(current_pass);
+    }
+
+    fn get_and_touch(
+        &mut self,
+        key: IconCacheKey,
+        current_pass: u64,
+        current_ppp_milli: u32,
+    ) -> Option<CachedIconTexture> {
+        let entry = self.entries.get_mut(&key)?;
+        self.use_seq = self.use_seq.saturating_add(1);
+        entry.last_used_pass = current_pass;
+        entry.last_used_seq = self.use_seq;
+        entry.last_used_ppp_milli = current_ppp_milli;
+        Some(entry.texture.clone())
+    }
+
+    fn evict_excess_dynamic_colors(&mut self, keep_key: IconCacheKey, outline: MulticolorOutline) {
+        let mut matching: Vec<(u64, IconCacheKey)> = self
+            .entries
+            .iter()
+            .filter(|(k, _)| {
+                k.icon == keep_key.icon
+                    && matches!(
+                        k.variant,
+                        IconAssetVariant::ToolColorDynamic { outline: o, .. } if o == outline
+                    )
+            })
+            .map(|(k, e)| (e.last_used_seq, *k))
+            .collect();
+        if matching.len() <= DYNAMIC_ICON_CACHE_CAPACITY {
+            return;
+        }
+        matching.sort_unstable_by_key(|(seq, _)| *seq);
+        let mut excess = matching.len() - DYNAMIC_ICON_CACHE_CAPACITY;
+        for (_, key) in matching {
+            if excess == 0 {
+                break;
+            }
+            if key == keep_key {
+                continue;
+            }
+            self.remove_key(&key);
+            excess -= 1;
+        }
+    }
+
+    fn enforce_budget(&mut self, keep_key: IconCacheKey, current_pass: u64) {
+        while self.entries.len() > MAX_ICON_CACHE_ENTRIES || self.total_bytes > MAX_ICON_CACHE_BYTES
+        {
+            let victim = self
+                .entries
+                .iter()
+                .filter(|(k, _)| **k != keep_key)
+                .min_by_key(|(_, entry)| {
+                    (entry.last_used_pass >= current_pass, entry.last_used_seq)
+                })
+                .map(|(k, _)| *k);
+            let Some(victim) = victim else {
+                break;
+            };
+            self.remove_key(&victim);
+        }
+    }
+
+    fn insert(
+        &mut self,
+        key: IconCacheKey,
+        texture: CachedIconTexture,
+        byte_size: usize,
+        current_pass: u64,
+        current_ppp_milli: u32,
+    ) {
+        self.use_seq = self.use_seq.saturating_add(1);
+        self.active_ppp_milli = current_ppp_milli;
+        if let Some(prev) = self.entries.insert(
+            key,
+            IconCacheEntry {
+                texture,
+                byte_size,
+                last_used_pass: current_pass,
+                last_used_seq: self.use_seq,
+                last_used_ppp_milli: current_ppp_milli,
+            },
+        ) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.byte_size);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(byte_size);
+
+        if let IconAssetVariant::ToolColorDynamic { outline, .. } = key.variant {
+            self.evict_excess_dynamic_colors(key, outline);
+        }
+        self.enforce_budget(key, current_pass);
+    }
+}
+
+fn prepare_icon_svg_and_name(
+    icon: Icon,
+    variant: IconAssetVariant,
+    size_px: [u32; 2],
+) -> (String, String) {
+    let w = size_px[0];
+    let h = size_px[1];
+    match variant {
+        IconAssetVariant::ToolColorDynamic { outline, rgb } => {
+            let recolored = apply_dynamic_tool_color(icon, icon_svg(icon), rgb);
+            let svg = recolored.replace("currentColor", outline.hex());
+            let name = format!(
+                "papercraft-tool-{icon:?}-{outline:?}-{:02x}{:02x}{:02x}-{w}x{h}",
+                rgb[0], rgb[1], rgb[2]
+            );
+            (svg, name)
+        }
+        IconAssetVariant::ToolColor(mode) => (
+            icon_svg(icon).replace("currentColor", mode.hex()),
+            format!("papercraft-tool-{icon:?}-{mode:?}-{w}x{h}"),
+        ),
+        IconAssetVariant::ToolOutline => {
+            let outline_svg = icon_outline_svg(icon).unwrap_or_else(|| icon_svg(icon));
+            (
+                outline_svg.replace("currentColor", "#ffffff"),
+                format!("papercraft-tool-outline-{icon:?}-{w}x{h}"),
+            )
+        }
+        IconAssetVariant::Lucide => (
+            icon_svg(icon).replace("currentColor", "#ffffff"),
+            format!("papercraft-lucide-{icon:?}-{w}x{h}"),
+        ),
+        IconAssetVariant::LucideThin => {
+            let replaced = icon_svg(icon).replace("currentColor", "#ffffff");
+            (
+                apply_thin_lucide_stroke(&replaced),
+                format!("papercraft-lucide-thin-{icon:?}-{w}x{h}"),
+            )
+        }
+    }
+}
+
+fn rasterize_icon_svg(
+    icon: Icon,
+    variant: IconAssetVariant,
+    size_px: [u32; 2],
+) -> Option<(egui::ColorImage, String)> {
+    let w = size_px[0].clamp(1, MAX_ICON_RASTER_PX);
+    let h = size_px[1].clamp(1, MAX_ICON_RASTER_PX);
+    let (svg, tex_name) = prepare_icon_svg_and_name(icon, variant, [w, h]);
+    match egui_extras::image::load_svg_bytes_with_size(
+        svg.as_bytes(),
+        egui::SizeHint::Size {
+            width: w,
+            height: h,
+            maintain_aspect_ratio: false,
+        },
+        &Default::default(),
+    ) {
+        Ok(image) => Some((image, tex_name)),
+        Err(error) => {
+            log::warn!("Could not render embedded SVG {icon:?} ({w}x{h}): {error}");
+            None
+        }
+    }
+}
+
+fn icon_cache_id() -> egui::Id {
+    egui::Id::unique("papercraft-svg-icon-cache")
 }
 
 fn icon_texture(
     ctx: &egui::Context,
     icon: Icon,
     variant: IconAssetVariant,
+    size_px: [u32; 2],
+    pixels_per_point: f32,
 ) -> Option<egui::TextureHandle> {
-    if let IconAssetVariant::ToolColorDynamic { outline, rgb } = variant {
-        let lru_id = egui::Id::unique(("papercraft-svg-dyn", icon, outline));
-        let mut lru = ctx
-            .data_mut(|data| data.get_temp::<DynamicIconLru>(lru_id))
-            .unwrap_or_default();
-        if let Some(pos) = lru.entries.iter().position(|(c, _)| *c == rgb) {
-            let entry = lru.entries.remove(pos);
-            let tex = entry.1.clone();
-            lru.entries.push(entry);
-            ctx.data_mut(|data| data.insert_temp(lru_id, lru));
-            return Some(tex);
-        }
+    let clamped_px = [
+        size_px[0].clamp(1, MAX_ICON_RASTER_PX),
+        size_px[1].clamp(1, MAX_ICON_RASTER_PX),
+    ];
+    let key = IconCacheKey {
+        icon,
+        variant,
+        size_px: clamped_px,
+    };
+    let current_pass = ctx.cumulative_pass_nr();
+    let current_ppp = ppp_milli(pixels_per_point);
+    let cache_id = icon_cache_id();
 
-        let recolored = apply_dynamic_tool_color(icon, icon_svg(icon), rgb);
-        let svg = recolored.replace("currentColor", outline.hex());
-        let image = match egui_extras::image::load_svg_bytes_with_size(
-            svg.as_bytes(),
-            egui::SizeHint::Width(96),
-            &Default::default(),
-        ) {
-            Ok(image) => image,
-            Err(error) => {
-                log::warn!("Could not render dynamic embedded SVG {icon:?}: {error}");
-                return None;
-            }
-        };
-        let tex_name = format!(
-            "papercraft-tool-{icon:?}-{outline:?}-{:02x}{:02x}{:02x}",
-            rgb[0], rgb[1], rgb[2]
-        );
-        let texture = ctx.load_texture(tex_name, image, egui::TextureOptions::LINEAR);
-        if lru.entries.len() >= DYNAMIC_ICON_CACHE_CAPACITY {
-            let _ = lru.entries.remove(0);
-        }
-        lru.entries.push((rgb, texture.clone()));
-        ctx.data_mut(|data| data.insert_temp(lru_id, lru));
-        return Some(texture);
-    }
-
-    let cache_id = egui::Id::unique(("papercraft-svg", icon, variant));
-    if let Some(cached) = ctx.data_mut(|data| data.get_temp::<CachedIconTexture>(cache_id)) {
+    let hit = ctx.data_mut(|data| {
+        let cache = data.get_temp_mut_or_default::<IconTextureCache>(cache_id);
+        cache.maybe_sweep(current_pass, current_ppp);
+        cache.get_and_touch(key, current_pass, current_ppp)
+    });
+    if let Some(cached) = hit {
         return match cached {
             CachedIconTexture::Ready(texture) => Some(texture),
             CachedIconTexture::Failed => None,
         };
     }
 
-    // Monochrome Lucide and inactive tool outline assets replace currentColor with white
-    // so Painter's tint applies the active theme color. Active multi-color tool SVGs
-    // replace currentColor with an adaptive light/dark ink while preserving colored fills.
-    let (raw_svg, current_hex, size_hint, tex_name) = match variant {
-        IconAssetVariant::ToolColor(mode) => (
-            icon_svg(icon),
-            mode.hex(),
-            egui::SizeHint::Width(96),
-            format!("papercraft-tool-{icon:?}-{mode:?}"),
-        ),
-        IconAssetVariant::ToolOutline => {
-            let outline_svg = match icon_outline_svg(icon) {
-                Some(svg) => svg,
-                None => icon_svg(icon),
-            };
+    let (entry, result) =
+        if let Some((image, tex_name)) = rasterize_icon_svg(icon, variant, clamped_px) {
+            let byte_size = image.size[0]
+                .saturating_mul(image.size[1])
+                .saturating_mul(4);
+            let texture = ctx.load_texture(tex_name, image, egui::TextureOptions::LINEAR);
             (
-                outline_svg,
-                "#ffffff",
-                egui::SizeHint::Width(96),
-                format!("papercraft-tool-outline-{icon:?}"),
+                CachedIconTexture::Ready(texture.clone()),
+                (byte_size, Some(texture)),
             )
-        }
-        IconAssetVariant::Lucide => (
-            icon_svg(icon),
-            "#ffffff",
-            egui::SizeHint::Width(72),
-            format!("papercraft-lucide-{icon:?}"),
-        ),
-        IconAssetVariant::ToolColorDynamic { .. } => unreachable!(),
-    };
-    let svg = raw_svg.replace("currentColor", current_hex);
-    let image = match egui_extras::image::load_svg_bytes_with_size(
-        svg.as_bytes(),
-        size_hint,
-        &Default::default(),
-    ) {
-        Ok(image) => image,
-        Err(error) => {
-            log::warn!("Could not render embedded SVG {icon:?}: {error}");
-            ctx.data_mut(|data| data.insert_temp(cache_id, CachedIconTexture::Failed));
-            return None;
-        }
-    };
+        } else {
+            (CachedIconTexture::Failed, (0, None))
+        };
 
-    let texture = ctx.load_texture(tex_name, image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|data| {
-        data.insert_temp(cache_id, CachedIconTexture::Ready(texture.clone()));
+        let cache = data.get_temp_mut_or_default::<IconTextureCache>(cache_id);
+        cache.insert(key, entry, result.0, current_pass, current_ppp);
     });
-    Some(texture)
+    result.1
 }
 
 /// Paints an embedded SVG icon centered inside `rect`, optionally recoloring the primary
@@ -567,6 +869,18 @@ pub fn paint_icon_styled(
     color: Color32,
     active: bool,
     dynamic_color: Option<Color32>,
+) {
+    paint_icon_styled_ex(painter, rect, icon, color, active, dynamic_color, false);
+}
+
+fn paint_icon_styled_ex(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: Icon,
+    color: Color32,
+    active: bool,
+    dynamic_color: Option<Color32>,
+    thin_lucide: bool,
 ) {
     let (variant, tint) = if icon.is_multicolor() && active {
         let [_, _, _, alpha] = color.to_srgba_unmultiplied();
@@ -584,13 +898,19 @@ pub fn paint_icon_styled(
         (variant, Color32::from_white_alpha(alpha))
     } else if icon.is_multicolor() {
         (IconAssetVariant::ToolOutline, color)
+    } else if thin_lucide {
+        (IconAssetVariant::LucideThin, color)
     } else {
         (IconAssetVariant::Lucide, color)
     };
-    if let Some(texture) = icon_texture(painter.ctx(), icon, variant) {
+    let ppp = painter.pixels_per_point();
+    let Some(placement) = snap_icon_rect_to_pixels(rect, ppp) else {
+        return;
+    };
+    if let Some(texture) = icon_texture(painter.ctx(), icon, variant, placement.raster_px, ppp) {
         painter.image(
             texture.id(),
-            rect,
+            placement.paint_rect,
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             tint,
         );
@@ -865,6 +1185,7 @@ pub fn icon_button_rejectable(
             enabled,
             opts,
             dynamic_color: None,
+            thin_lucide: false,
         },
         &style,
         t,
@@ -930,6 +1251,7 @@ pub fn sized_borderless_icon_button_with_color(
             enabled,
             opts: RejectClickOptions::default(),
             dynamic_color,
+            thin_lucide: false,
         },
         &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, true),
         t,
@@ -995,6 +1317,7 @@ pub fn compact_icon_button_rejectable(
             enabled,
             opts,
             dynamic_color: None,
+            thin_lucide: false,
         },
         &ButtonStyle::compact(),
         t,
@@ -1046,6 +1369,32 @@ pub fn toolbar_icon_button(
     )
 }
 
+/// Toolbar button variant using finer stroke weight (`1.15` vs `2.0`) for utility icons
+/// inside the main editor toolbar row so their line weight matches the tool strip.
+pub(crate) fn toolbar_thin_icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: Option<&str>,
+    selected: bool,
+    enabled: bool,
+    t: &Tokens,
+) -> Response {
+    draw_styled_icon_button_with_opts(
+        ui,
+        icon,
+        label,
+        ButtonInteractState {
+            selected,
+            enabled,
+            opts: RejectClickOptions::default(),
+            dynamic_color: None,
+            thin_lucide: true,
+        },
+        &ButtonStyle::toolbar(),
+        t,
+    )
+}
+
 /// Tactile toolbar button that fits its label closely and truncates with an
 /// ellipsis once it reaches `max_width`.
 pub fn max_width_icon_button(
@@ -1074,6 +1423,7 @@ struct ButtonInteractState {
     enabled: bool,
     opts: RejectClickOptions,
     dynamic_color: Option<Color32>,
+    thin_lucide: bool,
 }
 
 fn draw_styled_icon_button(
@@ -1094,6 +1444,7 @@ fn draw_styled_icon_button(
             enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: None,
+            thin_lucide: false,
         },
         style,
         t,
@@ -1188,11 +1539,14 @@ fn draw_styled_icon_button_with_opts(
         let rest_stroke = crate::motion::lerp_color(rest_stroke_base, hover_stroke, hover_t);
         let base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
         let (base_foreground, base_icon_foreground) = if !enabled {
-            (base_color, if style.on_header {
-                t.header_fg_muted.gamma_multiply(0.55)
-            } else {
-                t.icon_fg_muted.gamma_multiply(0.55)
-            })
+            (
+                base_color,
+                if style.on_header {
+                    t.header_fg_muted.gamma_multiply(0.55)
+                } else {
+                    t.icon_fg_muted.gamma_multiply(0.55)
+                },
+            )
         } else if style.on_header && !t.is_dark && text_rest == Color32::WHITE {
             let quiet = text_rest.gamma_multiply(0.92);
             let hovered_fg = crate::motion::lerp_color(quiet, text_rest, hover_t);
@@ -1257,13 +1611,14 @@ fn draw_styled_icon_button_with_opts(
             }
             None => Rect::from_center_size(paint_rect.center(), Vec2::splat(icon_dim)),
         };
-        paint_icon_styled(
+        paint_icon_styled_ex(
             painter,
             icon_rect,
             icon,
             icon_foreground,
             selected,
             state.dynamic_color,
+            state.thin_lucide,
         );
     }
     if enabled {
@@ -2576,12 +2931,13 @@ pub fn section_card_header(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle:
 #[cfg(test)]
 mod tests {
     use super::{
-        Icon, MulticolorOutline, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize,
-        SwitchLayout, SwitchOption, TOOLBAR_CONTROL_HEIGHT, TOOLBAR_ICON_DIM,
-        max_width_icon_button, max_width_icon_button_width, paint_icon, paint_icon_with_active,
-        segmented_switch, segmented_switch_grid, segmented_switch_grid_size, sidebar_edge_button,
-        sidebar_edge_button_sized, sidebar_edge_button_sized_width, sidebar_edge_button_width,
-        toggle_switch, toggle_switch_row, toggle_switch_row_enabled, toolbar_icon_button,
+        Icon, IconAssetVariant, MulticolorOutline, SidebarEdge, SidebarEdgeButtonSpec,
+        SidebarEdgeSize, SwitchLayout, SwitchOption, TOOLBAR_CONTROL_HEIGHT, TOOLBAR_ICON_DIM,
+        icon_texture, max_width_icon_button, max_width_icon_button_width, paint_icon,
+        paint_icon_with_active, segmented_switch, segmented_switch_grid,
+        segmented_switch_grid_size, sidebar_edge_button, sidebar_edge_button_sized,
+        sidebar_edge_button_sized_width, sidebar_edge_button_width, toggle_switch,
+        toggle_switch_row, toggle_switch_row_enabled, toolbar_icon_button,
     };
     use crate::theme::Tokens;
     use egui::{Color32, Pos2, RawInput, Rect, Vec2, epaint::Primitive, pos2};
@@ -3602,7 +3958,9 @@ mod tests {
             MulticolorOutline::from_foreground(light_fg),
             MulticolorOutline::LightInk
         );
-        assert!(TOOLBAR_ICON_DIM >= 24.0);
+        const {
+            assert!(TOOLBAR_ICON_DIM >= 24.0);
+        }
         assert_eq!(
             MulticolorOutline::from_foreground(light_disabled),
             MulticolorOutline::LightInk
@@ -3611,7 +3969,10 @@ mod tests {
 
     #[test]
     fn dynamic_tool_colors_recolor_primary_swatches_and_preserve_secondary_parts() {
-        use super::{DynamicToolPalette, apply_dynamic_tool_color, icon_outline_svg, icon_svg, paint_icon_styled};
+        use super::{
+            DynamicToolPalette, apply_dynamic_tool_color, icon_outline_svg, icon_svg,
+            paint_icon_styled,
+        };
 
         let dynamic_tools = [
             Icon::FountainPen,
@@ -3682,6 +4043,11 @@ mod tests {
 
         // Every tool SVG pair shares an identical normalized viewBox tighter than 0 0 24 24
         // so visual dimensions match the side toolbar Lucide icons.
+        fn extract_vb(s: &str) -> &str {
+            let start = s.find("viewBox=\"").expect("viewBox") + 9;
+            let end = start + s[start..].find('"').expect("viewBox end");
+            &s[start..end]
+        }
         for icon in [
             Icon::Select,
             Icon::Lasso,
@@ -3700,11 +4066,6 @@ mod tests {
         ] {
             let color_svg = icon_svg(icon);
             let outline_svg = icon_outline_svg(icon).expect("tool outline svg");
-            let extract_vb = |s: &str| -> &str {
-                let start = s.find("viewBox=\"").expect("viewBox") + 9;
-                let end = start + s[start..].find('"').expect("viewBox end");
-                &s[start..end]
-            };
             let vb_c = extract_vb(color_svg);
             let vb_o = extract_vb(outline_svg);
             assert_eq!(vb_c, vb_o, "mismatched viewBox for {icon:?}");
@@ -3736,6 +4097,364 @@ mod tests {
             out.shapes.len() >= dynamic_tools.len(),
             "expected painted mesh for every dynamic tool icon"
         );
+        // Thin toolbar utility Lucide icons rasterize cleanly without touching rest-of-app icons.
+        for util_icon in [
+            Icon::PageLock,
+            Icon::PageLockOpen,
+            Icon::ClearPage,
+            Icon::Export,
+        ] {
+            assert!(
+                icon_texture(&ctx, util_icon, IconAssetVariant::LucideThin, [25, 25], 1.0)
+                    .is_some(),
+                "expected LucideThin texture for {util_icon:?}"
+            );
+            assert!(
+                icon_svg(util_icon).contains("stroke-width=\"1.35\""),
+                "rest-of-app Lucide SVG {util_icon:?} should keep base 1.35 stroke-width"
+            );
+            assert!(
+                super::apply_thin_lucide_stroke(icon_svg(util_icon))
+                    .contains("stroke-width=\"1.15\""),
+                "LucideThin helper must thin {util_icon:?} to 1.15 stroke-width"
+            );
+        }
         out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn icons_snap_to_physical_pixels_and_rasterize_1_to_1_across_scales_and_zooms() {
+        let mut meshes_seen = 0usize;
+        for (native_ppp, zoom_factor) in [
+            (1.0_f32, 1.0_f32),
+            (1.25, 1.0),
+            (1.5, 1.0),
+            (1.75, 1.0),
+            (2.0, 1.0),
+            (1.0, 0.75),
+            (1.25, 1.25),
+            (1.5, 2.0),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(zoom_factor);
+            let rect_a = Rect::from_min_size(pos2(20.0, 20.0), Vec2::splat(15.0));
+            let rect_b = Rect::from_min_size(pos2(54.3, 20.7), Vec2::splat(15.0));
+            let tool_rect = Rect::from_min_size(pos2(90.5, 18.5), Vec2::splat(25.0));
+            let out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 100.0))),
+                    viewports: std::iter::once((
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(native_ppp),
+                            ..Default::default()
+                        },
+                    ))
+                    .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    paint_icon(ui.painter(), rect_a, Icon::Settings, Color32::WHITE);
+                    paint_icon(ui.painter(), rect_b, Icon::Settings, Color32::WHITE);
+                    paint_icon_with_active(
+                        ui.painter(),
+                        tool_rect,
+                        Icon::FountainPen,
+                        Color32::BLACK,
+                        true,
+                    );
+                },
+            );
+            let effective_ppp = out.pixels_per_point;
+            let primitives = ctx.tessellate(out.shapes.clone(), effective_ppp);
+            out.drop_without_applying_deltas();
+
+            let mut settings_tex_ids = Vec::new();
+            let tex_mgr = ctx.tex_manager();
+            let tex_guard = tex_mgr.read();
+            for clipped in &primitives {
+                let Primitive::Mesh(mesh) = &clipped.primitive else {
+                    continue;
+                };
+                if mesh.texture_id == egui::TextureId::Managed(0) {
+                    continue;
+                }
+                let meta = tex_guard
+                    .meta(mesh.texture_id)
+                    .expect("icon texture metadata should exist");
+                for quad in mesh.vertices.as_chunks::<4>().0 {
+                    meshes_seen += 1;
+                    let mut bounds = Rect::NOTHING;
+                    for v in quad {
+                        bounds.extend_with(v.pos);
+                        let px_x = v.pos.x * effective_ppp;
+                        let px_y = v.pos.y * effective_ppp;
+                        assert!(
+                            (px_x - px_x.round()).abs() < 1e-2
+                                && (px_y - px_y.round()).abs() < 1e-2,
+                            "expected integer physical pixel vertex at ppp={effective_ppp}, got ({px_x}, {px_y})"
+                        );
+                    }
+                    let phys_w = (bounds.width() * effective_ppp).round() as usize;
+                    let phys_h = (bounds.height() * effective_ppp).round() as usize;
+                    assert_eq!(
+                        phys_w, phys_h,
+                        "square icon became non-square at ppp={effective_ppp}"
+                    );
+                    assert_eq!(
+                        meta.size,
+                        [phys_w, phys_h],
+                        "expected 1:1 texture-to-display size at ppp={effective_ppp}"
+                    );
+                    if phys_w == (15.0 * effective_ppp).round() as usize {
+                        settings_tex_ids.push(mesh.texture_id);
+                    }
+                }
+            }
+            assert_eq!(settings_tex_ids.len(), 2);
+            assert_eq!(
+                settings_tex_ids[0], settings_tex_ids[1],
+                "sibling icons at different fractional offsets must share 1 cached TextureId"
+            );
+        }
+        assert!(meshes_seen >= 24);
+    }
+
+    #[test]
+    fn rasterized_icons_preserve_continuous_strokes_at_desktop_scales() {
+        for (icon, variant, [w, h]) in [
+            (Icon::Settings, IconAssetVariant::Lucide, [15, 15]),
+            (Icon::Settings, IconAssetVariant::Lucide, [19, 19]),
+            (Icon::PageLock, IconAssetVariant::LucideThin, [25, 25]),
+            (Icon::FountainPen, IconAssetVariant::ToolOutline, [25, 25]),
+            (
+                Icon::FountainPen,
+                IconAssetVariant::ToolColor(MulticolorOutline::DarkInk),
+                [31, 31],
+            ),
+        ] {
+            let (image, _) = super::rasterize_icon_svg(icon, variant, [w, h])
+                .expect("icon SVG must rasterize at target physical size");
+            assert_eq!(image.size, [w as usize, h as usize]);
+            assert!(
+                image.pixels.iter().any(|p| p.a() > 160),
+                "expected solid stroke coverage for {icon:?} at {w}x{h}"
+            );
+        }
+
+        // Left border of PageLock (`M9 20.5H5.5a2 2 0 0 1-2-2v-14...`) runs vertically along x≈3.5/24
+        // and should remain unbroken on every row across the middle 45% of height even at 25x25.
+        let (lock_img, _) =
+            super::rasterize_icon_svg(Icon::PageLock, IconAssetVariant::LucideThin, [25, 25])
+                .expect("PageLock raster");
+        let y_start = (lock_img.height() * 25) / 100;
+        let y_end = (lock_img.height() * 70) / 100;
+        for y in y_start..=y_end {
+            let max_alpha = (1..=6).map(|x| lock_img[(x, y)].a()).max().unwrap_or(0);
+            assert!(
+                max_alpha >= 96,
+                "broken vertical stroke in PageLock row {y}: max_alpha={max_alpha}"
+            );
+        }
+
+        // Settings top slider bar (`M19 7h-9`) runs horizontally around y≈7/24 across x≈10..19
+        // (`[6.25..11.875]` in 15px grid, so pixel columns 7..=11 sit cleanly inside the stroke body).
+        let (settings_img, _) =
+            super::rasterize_icon_svg(Icon::Settings, IconAssetVariant::Lucide, [15, 15])
+                .expect("Settings 15x15 raster");
+        for x in 7..=11 {
+            let max_alpha = (2..=6).map(|y| settings_img[(x, y)].a()).max().unwrap_or(0);
+            assert!(
+                max_alpha >= 96,
+                "broken horizontal stroke in Settings col {x}: max_alpha={max_alpha}"
+            );
+        }
+    }
+
+    #[test]
+    fn icon_cache_evicts_stale_scales_intermediate_sizes_and_dynamic_colors_without_leaking() {
+        let ctx = egui::Context::default();
+        let icons = [
+            (Icon::Undo, false, None),
+            (Icon::Settings, false, None),
+            (Icon::ClearPage, false, None),
+            (Icon::Select, true, None),
+            (Icon::Eraser, true, None),
+            (
+                Icon::FountainPen,
+                true,
+                Some(Color32::from_rgb(37, 99, 235)),
+            ),
+        ];
+        let scales = [1.0_f32, 1.15, 1.25, 1.35, 1.5, 1.75, 2.0, 2.5];
+        let mut alloc_counts = Vec::new();
+        for &ppp in &scales {
+            for frame in 0..=super::STALE_SCALE_GRACE_PASSES {
+                let out = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 80.0))),
+                        viewports: std::iter::once((
+                            egui::ViewportId::ROOT,
+                            egui::ViewportInfo {
+                                native_pixels_per_point: Some(ppp),
+                                ..Default::default()
+                            },
+                        ))
+                        .collect(),
+                        time: Some((alloc_counts.len() as f64) * 0.1 + frame as f64 * 0.02),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        for (idx, &(icon, active, dyn_color)) in icons.iter().enumerate() {
+                            let r = Rect::from_min_size(
+                                pos2(8.0 + idx as f32 * 32.0, 8.0),
+                                Vec2::splat(20.0),
+                            );
+                            super::paint_icon_styled(
+                                ui.painter(),
+                                r,
+                                icon,
+                                Color32::WHITE,
+                                active,
+                                dyn_color,
+                            );
+                        }
+                    },
+                );
+                out.drop_without_applying_deltas();
+            }
+            alloc_counts.push(ctx.tex_manager().read().num_allocated());
+        }
+
+        let cache_len = ctx.data(|d| {
+            d.get_temp::<super::IconTextureCache>(super::icon_cache_id())
+                .map_or(0, |c| c.entries.len())
+        });
+        assert_eq!(
+            cache_len,
+            icons.len(),
+            "stale textures from prior scales must be evicted so only active scale remains"
+        );
+        let max_alloc = alloc_counts.iter().copied().max().unwrap_or(0);
+        let final_alloc = alloc_counts.last().copied().unwrap_or(0);
+        assert!(
+            final_alloc <= max_alloc && final_alloc <= icons.len() + 2,
+            "TextureManager leaked old-DPI textures: alloc_counts={alloc_counts:?}"
+        );
+
+        // Resizing one icon through 12 sizes at constant scale evicts intermediate sizes
+        // while keeping 2 concurrently-drawn sizes warm.
+        for size in 14..=25 {
+            let out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 80.0))),
+                    viewports: std::iter::once((
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(1.0),
+                            ..Default::default()
+                        },
+                    ))
+                    .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(size as f32));
+                    paint_icon(ui.painter(), r, Icon::Search, Color32::WHITE);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        for _ in 0..=super::STALE_SCALE_GRACE_PASSES {
+            let out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 80.0))),
+                    viewports: std::iter::once((
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(1.0),
+                            ..Default::default()
+                        },
+                    ))
+                    .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    let r1 = Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(15.0));
+                    let r2 = Rect::from_min_size(pos2(40.0, 10.0), Vec2::splat(25.0));
+                    paint_icon(ui.painter(), r1, Icon::Search, Color32::WHITE);
+                    paint_icon(ui.painter(), r2, Icon::Search, Color32::WHITE);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        let search_entries: Vec<[u32; 2]> = ctx.data(|d| {
+            d.get_temp::<super::IconTextureCache>(super::icon_cache_id())
+                .map(|c| {
+                    c.entries
+                        .keys()
+                        .filter(|k| k.icon == Icon::Search && k.variant == IconAssetVariant::Lucide)
+                        .map(|k| k.size_px)
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        assert_eq!(search_entries.len(), 2, "got {search_entries:?}");
+        assert!(search_entries.contains(&[15, 15]));
+        assert!(search_entries.contains(&[25, 25]));
+
+        // Sweeping 20 dynamic tool colors keeps entries bounded by DYNAMIC_ICON_CACHE_CAPACITY.
+        for i in 0_u8..20 {
+            let dyn_c = Color32::from_rgb(20 + i.saturating_mul(10), 80, 220 - i.saturating_mul(8));
+            let _ = icon_texture(
+                &ctx,
+                Icon::FountainPen,
+                IconAssetVariant::ToolColorDynamic {
+                    outline: MulticolorOutline::DarkInk,
+                    rgb: [dyn_c.r(), dyn_c.g(), dyn_c.b()],
+                },
+                [25, 25],
+                1.0,
+            );
+        }
+        let dyn_count = ctx.data(|d| {
+            d.get_temp::<super::IconTextureCache>(super::icon_cache_id())
+                .map_or(0, |c| {
+                    c.entries
+                        .keys()
+                        .filter(|k| {
+                            k.icon == Icon::FountainPen
+                                && matches!(
+                                    k.variant,
+                                    IconAssetVariant::ToolColorDynamic {
+                                        outline: MulticolorOutline::DarkInk,
+                                        ..
+                                    }
+                                )
+                        })
+                        .count()
+                })
+        });
+        assert_eq!(dyn_count, super::DYNAMIC_ICON_CACHE_CAPACITY);
+
+        // Hostile rects and scale factors never panic and cap raster size cleanly.
+        for bad_rect in [
+            Rect::from_min_size(pos2(f32::NAN, 10.0), Vec2::splat(16.0)),
+            Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(f32::INFINITY)),
+            Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(-5.0)),
+            Rect::from_min_size(pos2(10.0, 10.0), Vec2::ZERO),
+        ] {
+            assert!(super::snap_icon_rect_to_pixels(bad_rect, 1.0).is_none());
+        }
+        for bad_ppp in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -2.0] {
+            assert_eq!(super::sanitize_pixels_per_point(bad_ppp), 1.0);
+        }
+        let huge = super::snap_icon_rect_to_pixels(
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(100_000.0)),
+            2.0,
+        )
+        .expect("huge finite rect should clamp raster pixels instead of panicking");
+        assert!(huge.raster_px[0] <= super::MAX_ICON_RASTER_PX);
+        assert!(huge.raster_px[1] <= super::MAX_ICON_RASTER_PX);
     }
 }
