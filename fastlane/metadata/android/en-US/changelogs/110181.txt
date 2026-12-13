@@ -1,0 +1,6 @@
+What's new in 0.11.1-rc.1 (dev pre-release):
+- Background desktop autosave & coordinated atomic file writes
+- Read-only recovery mode & instance locking to protect notebooks
+- Hardened Web IndexedDB cross-tab locking, GC & clipboard paste
+- Synchronized Android lifecycle flushes & streamed file exports
+- Multi-server account directory isolation & updated Asuka preset
