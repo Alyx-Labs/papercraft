@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,12 +8,33 @@ use std::time::Duration;
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoverySummary, normalize_server_url, sanitize_device_name,
 };
+use sha2::{Digest, Sha256};
 
 use crate::types::{
     ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspaceTarget, GLOBAL_SYNC_FILE, GlobalSyncState,
     MAX_PROFILE_NICKNAME_LEN, MAX_REMEMBERED_SERVER_ACCOUNTS, PROFILES_DIR,
-    RememberedServerAccount, SYNC_MANIFEST_FILE, SyncError, SyncManifest,
+    RememberedServerAccount, SYNC_MANIFEST_FILE, SYNC_MANIFEST_SCHEMA_VERSION, SyncError,
+    SyncManifest,
 };
+
+pub const WORKSPACE_LOCK_FILE: &str = ".papercraft.lock";
+
+const RENAME_BACKOFF_MS: &[u64] = &[15, 25, 45, 75, 110, 150, 230];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreLoadOutcome<T> {
+    Loaded(T),
+    Missing,
+    Corrupt(String),
+    NewerSchema { found: u32, supported: u32 },
+}
+
+#[derive(Debug)]
+pub enum WorkspaceLockOutcome {
+    Acquired(fs::File),
+    Busy,
+    Unavailable(String),
+}
 
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -24,10 +46,37 @@ pub fn sanitize_client_id(raw: &str) -> String {
         .collect()
 }
 
+fn fallback_os_device_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Windows Desktop"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macOS"
+    }
+    #[cfg(target_os = "android")]
+    {
+        "Android Device"
+    }
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "android")
+    ))]
+    {
+        if cfg!(target_os = "linux") {
+            "Linux Desktop"
+        } else {
+            "Desktop"
+        }
+    }
+}
+
 pub fn default_device_name() -> String {
     let raw = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "Windows Desktop".to_string());
+        .unwrap_or_else(|_| fallback_os_device_name().to_string());
     sanitize_device_name(&raw)
 }
 
@@ -66,10 +115,120 @@ pub fn account_library_dir(root_dir: &Path, user_id: &str) -> PathBuf {
         .join(sanitize_account_dir_segment(user_id))
 }
 
+/// Returns the isolated local cache directory for `(server_url, user_id)` so identically named
+/// accounts across distinct self-hosted servers cannot collide.
+pub fn account_library_dir_for_server(root_dir: &Path, server_url: &str, user_id: &str) -> PathBuf {
+    let norm = normalize_server_url(server_url)
+        .unwrap_or_else(|_| server_url.trim().to_string())
+        .to_ascii_lowercase();
+    let mut hasher = Sha256::new();
+    hasher.update(norm.as_bytes());
+    let digest = hasher.finalize();
+    let mut hash16 = String::with_capacity(16);
+    for b in &digest[..8] {
+        let _ = write!(&mut hash16, "{b:02x}");
+    }
+    root_dir.join(ACCOUNTS_DIR).join(format!(
+        "{}__{hash16}",
+        sanitize_account_dir_segment(user_id)
+    ))
+}
+
+/// Resolves the offline-first local cache directory for `(server_url, user_id)`, reusing a
+/// pre-existing legacy `accounts/<user_id>` directory when it belongs to `server_url` (or is
+/// unstamped from older versions) while isolating distinct servers.
+pub fn resolve_account_library_dir(root_dir: &Path, server_url: &str, user_id: &str) -> PathBuf {
+    let norm = normalize_server_url(server_url).unwrap_or_else(|_| server_url.trim().to_string());
+    let scoped = account_library_dir_for_server(root_dir, &norm, user_id);
+    if scoped.exists() {
+        return scoped;
+    }
+    let legacy = account_library_dir(root_dir, user_id);
+    if legacy.exists() {
+        match load_manifest_checked(&legacy) {
+            StoreLoadOutcome::Loaded(m)
+                if m.server_url
+                    .as_deref()
+                    .is_some_and(|owner| !owner.eq_ignore_ascii_case(&norm)) =>
+            {
+                return scoped;
+            }
+            _ => return legacy,
+        }
+    }
+    scoped
+}
+
+/// Returns `true` when removing `candidate` for `(server_url, user_id)` cannot delete another
+/// server's cache or an unreadable/newer-schema directory.
+pub fn can_safely_delete_account_dir(
+    root_dir: &Path,
+    server_url: &str,
+    user_id: &str,
+    candidate: &Path,
+) -> bool {
+    let norm = normalize_server_url(server_url).unwrap_or_else(|_| server_url.trim().to_string());
+    let scoped = account_library_dir_for_server(root_dir, &norm, user_id);
+    if candidate == scoped {
+        return true;
+    }
+    let legacy = account_library_dir(root_dir, user_id);
+    if candidate != legacy {
+        return false;
+    }
+    match load_manifest_checked(candidate) {
+        StoreLoadOutcome::Loaded(m) => m
+            .server_url
+            .as_deref()
+            .is_none_or(|owner| owner.eq_ignore_ascii_case(&norm)),
+        StoreLoadOutcome::Missing => true,
+        StoreLoadOutcome::Corrupt(_) | StoreLoadOutcome::NewerSchema { .. } => false,
+    }
+}
+
 pub fn profile_library_dir(root_dir: &Path, local_profile_id: &str) -> PathBuf {
     root_dir
         .join(PROFILES_DIR)
         .join(sanitize_account_dir_segment(local_profile_id))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn try_acquire_workspace_lock(root_dir: &Path) -> WorkspaceLockOutcome {
+    if let Err(err) = fs::create_dir_all(root_dir) {
+        return WorkspaceLockOutcome::Unavailable(format!(
+            "failed to prepare `{}`: {err}",
+            root_dir.display()
+        ));
+    }
+    let lock_path = root_dir.join(WORKSPACE_LOCK_FILE);
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = match opts.open(&lock_path) {
+        Ok(f) => f,
+        Err(err) => {
+            return WorkspaceLockOutcome::Unavailable(format!(
+                "failed to open `{}`: {err}",
+                lock_path.display()
+            ));
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => WorkspaceLockOutcome::Acquired(file),
+        Err(fs::TryLockError::WouldBlock) => WorkspaceLockOutcome::Busy,
+        Err(fs::TryLockError::Error(err)) => {
+            WorkspaceLockOutcome::Unavailable(format!("workspace lock failed: {err}"))
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn try_acquire_workspace_lock(_root_dir: &Path) -> WorkspaceLockOutcome {
+    WorkspaceLockOutcome::Unavailable("workspace file lock unsupported on wasm32".to_string())
 }
 
 fn unique_temp_path(path: &Path) -> PathBuf {
@@ -89,7 +248,39 @@ fn write_and_sync_file(file: &mut fs::File, bytes: &[u8]) -> std::io::Result<()>
     }
 }
 
-pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) {}
+
+fn open_temp_file_for_atomic_write(tmp: &Path, private_mode: bool) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    if private_mode {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private_mode;
+    let file = opts.open(tmp)?;
+    #[cfg(unix)]
+    if private_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(tmp, fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
+
+fn write_bytes_atomic_impl(path: &Path, bytes: &[u8], private_mode: bool) -> Result<(), SyncError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -97,7 +288,7 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
             .map_err(|e| SyncError::Io(format!("failed to create `{}`: {e}", parent.display())))?;
     }
     let tmp = unique_temp_path(path);
-    let mut file = fs::File::create(&tmp)
+    let mut file = open_temp_file_for_atomic_write(&tmp, private_mode)
         .map_err(|e| SyncError::Io(format!("failed to create `{}`: {e}", tmp.display())))?;
     if let Err(err) = write_and_sync_file(&mut file, bytes) {
         drop(file);
@@ -109,16 +300,19 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
     }
     drop(file);
 
-    // Retry replacement briefly on Windows to survive transient antivirus/indexer locks
+    // Retry replacement on Windows to survive transient antivirus/indexer locks
     // without ever deleting the existing destination file before rename succeeds.
     let mut last_err = None;
-    for attempt in 0..5_u32 {
+    for attempt in 0..=RENAME_BACKOFF_MS.len() {
         match fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                sync_parent_dir(path);
+                return Ok(());
+            }
             Err(err) => {
                 last_err = Some(err);
-                if attempt < 4 {
-                    std::thread::sleep(Duration::from_millis(15 * u64::from(attempt + 1)));
+                if let Some(&delay_ms) = RENAME_BACKOFF_MS.get(attempt) {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
                 }
             }
         }
@@ -132,6 +326,42 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
         "failed to commit `{}`: {err_detail}",
         path.display()
     )))
+}
+
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
+    write_bytes_atomic_impl(path, bytes, false)
+}
+
+/// Atomically writes sensitive local data (such as cached credentials) with `0600` POSIX permissions.
+pub fn write_bytes_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
+    write_bytes_atomic_impl(path, bytes, true)
+}
+
+/// Moves `src` to `dst`, retrying transient locks and falling back to an atomic copy-then-remove
+/// for regular files if cross-volume or lingering locks prevent `fs::rename`.
+pub fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..=RENAME_BACKOFF_MS.len() {
+        match fs::rename(src, dst) {
+            Ok(()) => {
+                sync_parent_dir(dst);
+                return Ok(());
+            }
+            Err(err) => {
+                last_err = Some(err);
+                if let Some(&delay_ms) = RENAME_BACKOFF_MS.get(attempt) {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+            }
+        }
+    }
+    if fs::symlink_metadata(src).is_ok_and(|meta| meta.is_file()) {
+        let bytes = fs::read(src)?;
+        write_bytes_atomic(dst, &bytes).map_err(std::io::Error::other)?;
+        fs::remove_file(src)?;
+        return Ok(());
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
 
 pub fn sanitize_remembered_accounts(
@@ -198,15 +428,31 @@ fn sanitize_cached_sessions(entries: Vec<ActiveAccountSession>) -> Vec<ActiveAcc
     cleaned
 }
 
-pub fn load_global_state(root_dir: &Path) -> GlobalSyncState {
-    let device = default_device_name();
+pub fn load_global_state_checked(root_dir: &Path) -> StoreLoadOutcome<GlobalSyncState> {
     let path = root_dir.join(GLOBAL_SYNC_FILE);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return GlobalSyncState::with_defaults(device);
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return StoreLoadOutcome::Missing,
+        Err(err) => {
+            log::warn!(
+                "Failed reading global sync state `{}`: {err}",
+                path.display()
+            );
+            return StoreLoadOutcome::Corrupt(format!(
+                "failed to read `{}`: {err}",
+                path.display()
+            ));
+        }
     };
-    let Ok(mut parsed) = serde_json::from_str::<GlobalSyncState>(&raw) else {
-        log::warn!("Ignoring malformed sync state file `{}`", path.display());
-        return GlobalSyncState::with_defaults(device);
+    let mut parsed = match serde_json::from_str::<GlobalSyncState>(&raw) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            log::warn!(
+                "Ignoring malformed sync state file `{}`: {err}",
+                path.display()
+            );
+            return StoreLoadOutcome::Corrupt(format!("malformed `{GLOBAL_SYNC_FILE}`: {err}"));
+        }
     };
     parsed.server_url =
         normalize_server_url(&parsed.server_url).unwrap_or_else(|_| DEFAULT_SERVER_URL.to_string());
@@ -250,29 +496,69 @@ pub fn load_global_state(root_dir: &Path) -> GlobalSyncState {
     parsed.client_id = sanitize_client_id(&parsed.client_id);
     parsed.sanitize_release_notices();
     parsed.sanitize_preference_sync_flags();
-    parsed
+    StoreLoadOutcome::Loaded(parsed)
+}
+
+pub fn load_global_state(root_dir: &Path) -> GlobalSyncState {
+    match load_global_state_checked(root_dir) {
+        StoreLoadOutcome::Loaded(parsed) => parsed,
+        StoreLoadOutcome::Missing
+        | StoreLoadOutcome::Corrupt(_)
+        | StoreLoadOutcome::NewerSchema { .. } => {
+            GlobalSyncState::with_defaults(default_device_name())
+        }
+    }
 }
 
 pub fn save_global_state(root_dir: &Path, state: &GlobalSyncState) -> Result<(), SyncError> {
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|e| SyncError::Io(format!("failed to serialize global sync state: {e}")))?;
-    write_bytes_atomic(&root_dir.join(GLOBAL_SYNC_FILE), &bytes)
+    write_bytes_atomic_private(&root_dir.join(GLOBAL_SYNC_FILE), &bytes)
+}
+
+pub fn load_manifest_checked(library_dir: &Path) -> StoreLoadOutcome<SyncManifest> {
+    let path = library_dir.join(SYNC_MANIFEST_FILE);
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return StoreLoadOutcome::Missing,
+        Err(err) => {
+            log::warn!("Failed reading sync manifest `{}`: {err}", path.display());
+            return StoreLoadOutcome::Corrupt(format!(
+                "failed to read `{SYNC_MANIFEST_FILE}`: {err}"
+            ));
+        }
+    };
+    let mut manifest = match serde_json::from_str::<SyncManifest>(&raw) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            log::warn!("Malformed sync manifest `{}`: {err}", path.display());
+            return StoreLoadOutcome::Corrupt(format!("malformed `{SYNC_MANIFEST_FILE}`: {err}"));
+        }
+    };
+    if manifest.schema_version > SYNC_MANIFEST_SCHEMA_VERSION {
+        return StoreLoadOutcome::NewerSchema {
+            found: manifest.schema_version,
+            supported: SYNC_MANIFEST_SCHEMA_VERSION,
+        };
+    }
+    manifest.migrate_if_needed();
+    if let Some(ref mut url) = manifest.server_url {
+        if let Ok(norm) = normalize_server_url(url) {
+            *url = norm;
+        } else if url.trim().is_empty() {
+            manifest.server_url = None;
+        }
+    }
+    StoreLoadOutcome::Loaded(manifest)
 }
 
 pub fn load_manifest(library_dir: &Path) -> SyncManifest {
-    let path = library_dir.join(SYNC_MANIFEST_FILE);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return SyncManifest::default();
-    };
-    let mut manifest = serde_json::from_str::<SyncManifest>(&raw).unwrap_or_else(|err| {
-        log::warn!(
-            "Resetting malformed sync manifest `{}`: {err}",
-            path.display()
-        );
-        SyncManifest::default()
-    });
-    manifest.migrate_if_needed();
-    manifest
+    match load_manifest_checked(library_dir) {
+        StoreLoadOutcome::Loaded(manifest) => manifest,
+        StoreLoadOutcome::Missing
+        | StoreLoadOutcome::Corrupt(_)
+        | StoreLoadOutcome::NewerSchema { .. } => SyncManifest::default(),
+    }
 }
 
 pub fn save_manifest(library_dir: &Path, manifest: &SyncManifest) -> Result<(), SyncError> {

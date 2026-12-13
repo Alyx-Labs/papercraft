@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="library/active_session.json" />
+    <exclude domain="file" path="library/logs" />
+    <exclude domain="file" path="library/accounts" />
+</full-backup-content>

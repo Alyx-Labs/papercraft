@@ -775,6 +775,10 @@ pub struct SyncManifest {
     pub tombstones: Vec<NotebookTombstone>,
     #[serde(default)]
     pub last_sync_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_url: Option<String>,
+    #[serde(default)]
+    pub last_trash_wall_ms: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_notebook_id: String,
 }
@@ -794,6 +798,8 @@ impl Default for SyncManifest {
             folders: Vec::new(),
             tombstones: Vec::new(),
             last_sync_at_ms: None,
+            server_url: None,
+            last_trash_wall_ms: 0,
             active_notebook_id: String::new(),
         }
     }

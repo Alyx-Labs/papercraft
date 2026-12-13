@@ -181,8 +181,14 @@ struct TempPrintFile {
 #[cfg(target_os = "linux")]
 impl TempPrintFile {
     fn create(pdf_bytes: &[u8]) -> Result<Self, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+
         static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
-        let dir = std::env::temp_dir();
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
         let pid = std::process::id();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -194,6 +200,7 @@ impl TempPrintFile {
             match std::fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
+                .mode(0o600)
                 .open(&path)
             {
                 Ok(mut file) => {

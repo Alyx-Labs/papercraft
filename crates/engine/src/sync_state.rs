@@ -12,14 +12,16 @@ use papercraft_sync::{
     ActiveAccountSession, ActiveWorkspaceTarget, DocumentMergeBase, EntitySyncStatus,
     FIRST_NOTEBOOK_DATA_NOTICE_REVISION, FolderSyncMeta, GLOBAL_SYNC_FILE, GlobalSyncState,
     INFINITE_THEME_NOTICE_REVISION, LocalNotebookSnapshot, LocalProfile, MergeDecision, MergeKind,
-    OwnerId, PageElementFingerprints, RememberedServerAccount, RemoteNotebookUpdate, SyncBatch,
-    SyncConnectionState, SyncCycleOutcome, SyncManifest, SyncStatusSummary, SyncedAppearancePrefs,
-    SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION, account_library_dir,
+    OwnerId, PageElementFingerprints, RememberedServerAccount, RemoteNotebookUpdate,
+    SYNC_MANIFEST_FILE, StoreLoadOutcome, SyncBatch, SyncConnectionState, SyncCycleOutcome,
+    SyncManifest, SyncStatusSummary, SyncedAppearancePrefs, SyncedToolbarPrefs,
+    WELCOME_BANNER_NOTICE_REVISION, WorkspaceLockOutcome, can_safely_delete_account_dir,
     compute_document_page_elements, default_device_name, effective_notice_revision,
-    load_global_state, load_manifest, merge_documents_three_way, outcome_from_full_pull,
-    profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,
-    sanitize_profile_nickname, sanitize_release_version, sanitize_remembered_accounts,
-    save_global_state, save_manifest, strip_conflict_copy_suffix,
+    load_global_state_checked, load_manifest, load_manifest_checked, merge_documents_three_way,
+    outcome_from_full_pull, profile_library_dir, rename_with_retry, resolve_account_library_dir,
+    sanitize_account_dir_segment, sanitize_client_id, sanitize_profile_nickname,
+    sanitize_release_version, sanitize_remembered_accounts, save_global_state, save_manifest,
+    strip_conflict_copy_suffix, try_acquire_workspace_lock,
 };
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
@@ -33,6 +35,7 @@ use uuid::Uuid;
 use crate::library::{
     LIBRARY_MARKER_FILE, LibraryInitMode, LibraryState, STUDIO_PREFS_FILE, TrashedNotebook,
     count_ncraft_files_in_dir, seed_starter_library_prefs, starter_documents,
+    sweep_stale_temp_files,
 };
 use crate::web_storage::{
     WebPersistTracker, WebStorageDelta, WebStorageLoadedState, build_tracker_from_loaded_state,
@@ -112,6 +115,9 @@ impl ReleaseNoticeKind {
 #[derive(Clone, Debug)]
 pub(crate) struct SessionSyncState {
     pub(crate) desktop_root: Option<PathBuf>,
+    pub(crate) desktop_lock: Option<Arc<fs::File>>,
+    pub(crate) root_storage_locked: bool,
+    pub(crate) root_lock_reason: Option<String>,
     pub(crate) track_manifest: bool,
     pub(crate) web_cache_enabled: bool,
     pub(crate) web_local_bundles: HashMap<String, CachedLibraryBundle>,
@@ -143,6 +149,9 @@ impl Default for SessionSyncState {
     fn default() -> Self {
         Self {
             desktop_root: None,
+            desktop_lock: None,
+            root_storage_locked: false,
+            root_lock_reason: None,
             track_manifest: false,
             web_cache_enabled: false,
             web_local_bundles: HashMap::new(),
@@ -408,17 +417,111 @@ impl Session {
         Self::open_desktop_library(root_dir)
     }
 
+    fn open_desktop_workspace_dir(
+        workspace_dir: &Path,
+        root_locked: bool,
+        root_reason: Option<String>,
+    ) -> (Self, bool, StoreLoadOutcome<SyncManifest>) {
+        let manifest_outcome = load_manifest_checked(workspace_dir);
+        let (locked, reason, last_trash_wall_ms) = match &manifest_outcome {
+            StoreLoadOutcome::Loaded(m) => (root_locked, root_reason, m.last_trash_wall_ms),
+            StoreLoadOutcome::Missing => (root_locked, root_reason, 0),
+            StoreLoadOutcome::Corrupt(err) => (
+                true,
+                root_reason.or_else(|| {
+                    Some(format!(
+                        "Could not read `{SYNC_MANIFEST_FILE}` ({err}); original file preserved untouched."
+                    ))
+                }),
+                0,
+            ),
+            StoreLoadOutcome::NewerSchema { found, supported } => (
+                true,
+                root_reason.or_else(|| {
+                    Some(format!(
+                        "`{SYNC_MANIFEST_FILE}` uses newer schema v{found} (this build supports v{supported})."
+                    ))
+                }),
+                0,
+            ),
+        };
+        let (session, is_placeholder) = Self::open_library_mode_with_lock(
+            workspace_dir.to_path_buf(),
+            LibraryInitMode::EmptyClean,
+            locked,
+            reason,
+            last_trash_wall_ms,
+        );
+        if !session.is_local_storage_locked() && !locked {
+            sweep_stale_temp_files(workspace_dir);
+            sweep_stale_temp_files(&workspace_dir.join(TRASH_SUBDIR));
+        }
+        (session, is_placeholder, manifest_outcome)
+    }
+
     /// Opens the desktop library root, restoring either an Offline-First cached server account
     /// (if previously active) or the active local profile.
     pub fn open_desktop_library(root_dir: PathBuf) -> Self {
-        let _ = fs::create_dir_all(&root_dir);
+        let (desktop_lock, mut root_locked, mut root_reason) =
+            match try_acquire_workspace_lock(&root_dir) {
+                WorkspaceLockOutcome::Acquired(file) => (Some(Arc::new(file)), false, None),
+                WorkspaceLockOutcome::Busy => (
+                    None,
+                    true,
+                    Some(
+                        "Another PaperCraft window is currently using this library folder. Opened in read-only mode to protect existing data."
+                            .to_string(),
+                    ),
+                ),
+                WorkspaceLockOutcome::Unavailable(err) => (
+                    None,
+                    true,
+                    Some(format!(
+                        "Library folder `{}` is not writable ({err}).",
+                        root_dir.display()
+                    )),
+                ),
+            };
+
         let global_path = root_dir.join(GLOBAL_SYNC_FILE);
-        let first_access = !global_path.exists() && !has_legacy_root_library(&root_dir);
-        let legacy_file_cleanup = global_path.is_file()
-            && fs::read_to_string(&global_path).is_ok_and(|raw| {
-                raw.contains("\"session\"") || raw.contains("\"active_workspace\"")
-            });
-        let mut global = load_global_state(&root_dir);
+        let global_outcome = load_global_state_checked(&root_dir);
+        let global_corrupt_or_newer = matches!(
+            global_outcome,
+            StoreLoadOutcome::Corrupt(_) | StoreLoadOutcome::NewerSchema { .. }
+        );
+        let first_access = !global_corrupt_or_newer
+            && !global_path.exists()
+            && !has_legacy_root_library(&root_dir);
+        let legacy_file_cleanup = matches!(global_outcome, StoreLoadOutcome::Loaded(_))
+            && global_path.is_file()
+            && fs::read_to_string(&global_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .is_some_and(|v| v.get("session").is_some_and(|s| !s.is_null()));
+
+        let mut global = match global_outcome {
+            StoreLoadOutcome::Loaded(parsed) => parsed,
+            StoreLoadOutcome::Missing => GlobalSyncState::with_defaults(default_device_name()),
+            StoreLoadOutcome::Corrupt(err) => {
+                root_locked = true;
+                root_reason.get_or_insert_with(|| {
+                    format!(
+                        "Could not read `{GLOBAL_SYNC_FILE}` ({err}); original file preserved untouched."
+                    )
+                });
+                GlobalSyncState::with_defaults(default_device_name())
+            }
+            StoreLoadOutcome::NewerSchema { found, supported } => {
+                root_locked = true;
+                root_reason.get_or_insert_with(|| {
+                    format!(
+                        "`{GLOBAL_SYNC_FILE}` uses newer schema v{found} (this build supports v{supported})."
+                    )
+                });
+                GlobalSyncState::with_defaults(default_device_name())
+            }
+        };
+
         let mut save_global = first_access || legacy_file_cleanup;
         if first_access {
             global.needs_initial_nickname = true;
@@ -427,11 +530,19 @@ impl Session {
             global.client_id = Uuid::new_v4().to_string();
             save_global = true;
         }
-        if ensure_desktop_default_profile(&root_dir, &mut global) {
+        if ensure_desktop_default_profile(&root_dir, &mut global, !root_locked) {
             save_global = true;
         }
-        if save_global {
-            let _ = save_global_state(&root_dir, &global);
+        let mut initial_global_write_err = None;
+        if save_global
+            && !root_locked
+            && let Err(err) = save_global_state(&root_dir, &global)
+        {
+            log::warn!("Failed saving global sync state: {err}");
+            initial_global_write_err = Some(err.to_string());
+        }
+        if !root_locked && desktop_lock.is_some() {
+            sweep_stale_temp_files(&root_dir);
         }
 
         if let ActiveWorkspaceTarget::Cloud {
@@ -440,30 +551,54 @@ impl Session {
         } = global.active_workspace
             && let Some(cached_acct) = global.cached_server_session(server_url, user_id).cloned()
         {
-            let acct_dir = account_library_dir(&root_dir, &cached_acct.user.user_id);
-            let (mut session, is_placeholder) =
-                Self::open_library_mode(acct_dir, LibraryInitMode::EmptyClean);
+            let acct_dir = resolve_account_library_dir(
+                &root_dir,
+                &cached_acct.server_url,
+                &cached_acct.user.user_id,
+            );
+            let (mut session, is_placeholder, manifest_outcome) =
+                Self::open_desktop_workspace_dir(&acct_dir, root_locked, root_reason.clone());
             let uid = cached_acct.user.user_id.clone();
             session.sync.desktop_root = Some(root_dir);
+            session.sync.desktop_lock = desktop_lock;
+            session.sync.root_storage_locked = root_locked;
+            session.sync.root_lock_reason = root_reason;
             session.sync.track_manifest = true;
             session.sync.global = global;
             session.sync.active_server_session = Some(cached_acct);
             session.sync.connection = SyncConnectionState::Offline;
-            session.sync_init_from_disk(is_placeholder, OwnerId::CloudUser(uid));
+            if let Some(err) = initial_global_write_err {
+                session.record_local_write_error(err);
+            }
+            session.sync_init_from_loaded_manifest(
+                is_placeholder,
+                OwnerId::CloudUser(uid),
+                manifest_outcome,
+            );
             return session;
         }
 
         let pid = ensure_default_profile_in_global(&mut global);
         let prof_dir = profile_library_dir(&root_dir, &pid);
-        let (mut session, is_placeholder) =
-            Self::open_library_mode(prof_dir, LibraryInitMode::EmptyClean);
+        let (mut session, is_placeholder, manifest_outcome) =
+            Self::open_desktop_workspace_dir(&prof_dir, root_locked, root_reason.clone());
 
         session.sync.desktop_root = Some(root_dir);
+        session.sync.desktop_lock = desktop_lock;
+        session.sync.root_storage_locked = root_locked;
+        session.sync.root_lock_reason = root_reason;
         session.sync.track_manifest = true;
         session.sync.global = global;
         session.sync.active_server_session = None;
         session.sync.connection = SyncConnectionState::SignedOut;
-        session.sync_init_from_disk(is_placeholder, OwnerId::LocalProfile(pid));
+        if let Some(err) = initial_global_write_err {
+            session.record_local_write_error(err);
+        }
+        session.sync_init_from_loaded_manifest(
+            is_placeholder,
+            OwnerId::LocalProfile(pid),
+            manifest_outcome,
+        );
         session
     }
 
@@ -599,7 +734,7 @@ impl Session {
             return self.cloud_pending_changes_count();
         }
         if let Some(ref root) = self.sync.desktop_root {
-            let dir = account_library_dir(root, user_id);
+            let dir = resolve_account_library_dir(root, server_url, user_id);
             if dir.exists() {
                 return load_manifest(&dir).pending_changes_count();
             }
@@ -736,7 +871,7 @@ impl Session {
             );
         }
         if let Some(ref root) = self.sync.desktop_root {
-            let dir = account_library_dir(root, user_id);
+            let dir = resolve_account_library_dir(root, server_url, user_id);
             if dir.exists() {
                 return count_ncraft_files_in_dir(&dir);
             }
@@ -1384,16 +1519,18 @@ impl Session {
         if user_id.trim().is_empty() {
             return Err("server user_id must not be empty".to_string());
         }
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
         let norm_url = normalize_server_url(server_url).map_err(|e| e.to_string())?;
         let clean_uid = user_id.trim().to_string();
         let was_active = self.sync.active_server_session.as_ref().is_some_and(|s| {
             s.user.user_id == clean_uid && s.server_url.eq_ignore_ascii_case(&norm_url)
         });
-        let had_disk_cache = self
-            .sync
-            .desktop_root
-            .as_ref()
-            .is_some_and(|root| account_library_dir(root, &clean_uid).exists());
+        let had_disk_cache =
+            self.sync.desktop_root.as_ref().is_some_and(|root| {
+                resolve_account_library_dir(root, &norm_url, &clean_uid).exists()
+            });
         let web_key = cloud_account_cache_key(&norm_url, &clean_uid);
         let had_web_cache = self.sync.web_cloud_bundles.remove(&web_key).is_some();
         if self.sync.web_cache_enabled {
@@ -1417,8 +1554,10 @@ impl Session {
             .global
             .forget_server_account(&norm_url, &clean_uid);
         if let Some(ref root) = self.sync.desktop_root {
-            let acct_dir = account_library_dir(root, &clean_uid);
-            if acct_dir.exists() {
+            let acct_dir = resolve_account_library_dir(root, &norm_url, &clean_uid);
+            if acct_dir.exists()
+                && can_safely_delete_account_dir(root, &norm_url, &clean_uid, &acct_dir)
+            {
                 let _ = fs::remove_dir_all(acct_dir);
             }
         }
@@ -1497,6 +1636,9 @@ impl Session {
     /// Deletes a local profile from this device (allowed anytime while in a cloud session, or while
     /// at least one other local profile remains when viewing locally).
     pub fn delete_local_profile(&mut self, profile_id: &str) -> Result<(), String> {
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
         if self.sync.global.needs_initial_nickname {
             return Err("local profile not found".to_string());
         }
@@ -1708,6 +1850,9 @@ impl Session {
 
     fn init_cloud_session_from_storage(&self, auth: &ActiveAccountSession) -> Self {
         let keep_root = self.sync.desktop_root.clone();
+        let keep_lock = self.sync.desktop_lock.clone();
+        let keep_root_locked = self.sync.root_storage_locked;
+        let keep_root_reason = self.sync.root_lock_reason.clone();
         let keep_web_enabled = self.sync.web_cache_enabled;
         let keep_web_locals = self.sync.web_local_bundles.clone();
         let keep_web_clouds = self.sync.web_cloud_bundles.clone();
@@ -1718,10 +1863,16 @@ impl Session {
         let owner = OwnerId::CloudUser(uid.clone());
 
         if let Some(ref root) = keep_root {
-            let acct_dir = account_library_dir(root, &uid);
-            let (mut next, is_placeholder) =
-                Self::open_library_mode(acct_dir, LibraryInitMode::EmptyClean);
+            let acct_dir = resolve_account_library_dir(root, &auth.server_url, &uid);
+            let (mut next, is_placeholder, manifest_outcome) = Self::open_desktop_workspace_dir(
+                &acct_dir,
+                keep_root_locked,
+                keep_root_reason.clone(),
+            );
             next.sync.desktop_root = Some(root.clone());
+            next.sync.desktop_lock = keep_lock;
+            next.sync.root_storage_locked = keep_root_locked;
+            next.sync.root_lock_reason = keep_root_reason;
             next.sync.web_cache_enabled = keep_web_enabled;
             next.sync.web_local_bundles = keep_web_locals;
             next.sync.web_cloud_bundles = keep_web_clouds;
@@ -1729,7 +1880,8 @@ impl Session {
             next.sync.pending_web_delta = keep_web_delta;
             next.sync.global = keep_global;
             next.sync.track_manifest = true;
-            next.sync_init_from_disk(is_placeholder, owner);
+            next.sync.active_server_session = Some(auth.clone());
+            next.sync_init_from_loaded_manifest(is_placeholder, owner, manifest_outcome);
             return next;
         }
 
@@ -1815,6 +1967,9 @@ impl Session {
         self.sync.global.active_workspace = ActiveWorkspaceTarget::Local;
 
         let keep_root = self.sync.desktop_root.clone();
+        let keep_lock = self.sync.desktop_lock.clone();
+        let keep_root_locked = self.sync.root_storage_locked;
+        let keep_root_reason = self.sync.root_lock_reason.clone();
         let keep_web_enabled = self.sync.web_cache_enabled;
         let keep_web_bundles = self.sync.web_local_bundles.clone();
         let keep_web_clouds = self.sync.web_cloud_bundles.clone();
@@ -1829,10 +1984,18 @@ impl Session {
         let mut next = Self::default();
         next.notebooks.clear();
         next.library = LibraryState::default();
+        if keep_root_locked {
+            next.library.storage_status.active = true;
+            next.library.storage_status.storage_locked = true;
+            next.library.storage_status.lock_reason = keep_root_reason.clone();
+        }
         let mut blank = Document::default();
         blank.sync_active_to_pages();
         next.doc = Arc::new(blank);
         next.sync.desktop_root = keep_root;
+        next.sync.desktop_lock = keep_lock;
+        next.sync.root_storage_locked = keep_root_locked;
+        next.sync.root_lock_reason = keep_root_reason;
         next.sync.web_cache_enabled = keep_web_enabled;
         next.sync.web_local_bundles = keep_web_bundles;
         next.sync.web_cloud_bundles = keep_web_clouds;
@@ -1968,9 +2131,11 @@ impl Session {
             self.flush_active_workspace_to_storage();
         }
 
-        if let Some(ref root) = self.sync.desktop_root {
+        if !self.is_local_storage_locked()
+            && let Some(ref root) = self.sync.desktop_root
+        {
             let src_dir = profile_library_dir(root, source_profile_id);
-            let dst_dir = account_library_dir(root, &auth.user.user_id);
+            let dst_dir = resolve_account_library_dir(root, &auth.server_url, &auth.user.user_id);
             if src_dir.exists()
                 && let Err(err) = migrate_local_profile_dir_to_cloud_account(&src_dir, &dst_dir)
             {
@@ -2112,9 +2277,25 @@ impl Session {
             self.library.promote_view_dirty_to_dirty();
             self.sync_flush_dirty_flags_to_manifest();
             self.sync_reconcile_folders();
-            let _ = self.save_library();
-            let _ = self.save_prefs();
-            self.sync_persist_manifest();
+            if !self.is_local_storage_locked() {
+                let mut err_msg: Option<String> = None;
+                if let Err(err) = self.save_library() {
+                    err_msg = Some(err);
+                }
+                if !self.library.storage_status.prefs_locked
+                    && let Err(err) = self.save_prefs()
+                {
+                    err_msg.get_or_insert(err);
+                }
+                if let Err(err) = self.persist_manifest_checked() {
+                    err_msg.get_or_insert(err);
+                }
+                if let Some(err) = err_msg {
+                    self.record_local_write_error(err);
+                } else {
+                    self.clear_local_write_error();
+                }
+            }
             self.save_current_web_bundle();
         }
         self.capture_active_web_delta_into_pending(true);
@@ -2123,6 +2304,9 @@ impl Session {
     fn load_local_profile_workspace(&mut self, profile_id: &str) {
         let owner = OwnerId::LocalProfile(profile_id.to_string());
         if let Some(root) = self.sync.desktop_root.clone() {
+            let keep_lock = self.sync.desktop_lock.clone();
+            let keep_root_locked = self.sync.root_storage_locked;
+            let keep_root_reason = self.sync.root_lock_reason.clone();
             let keep_global = self.sync.global.clone();
             let keep_web_enabled = self.sync.web_cache_enabled;
             let keep_web_locals = self.sync.web_local_bundles.clone();
@@ -2130,10 +2314,16 @@ impl Session {
             let keep_web_tracker = std::mem::take(&mut self.sync.web_tracker);
             let keep_web_delta = std::mem::take(&mut self.sync.pending_web_delta);
             let prof_dir = profile_library_dir(&root, profile_id);
-            let (next_session, is_placeholder) =
-                Self::open_library_mode(prof_dir, LibraryInitMode::EmptyClean);
+            let (next_session, is_placeholder, manifest_outcome) = Self::open_desktop_workspace_dir(
+                &prof_dir,
+                keep_root_locked,
+                keep_root_reason.clone(),
+            );
             *self = next_session;
             self.sync.desktop_root = Some(root);
+            self.sync.desktop_lock = keep_lock;
+            self.sync.root_storage_locked = keep_root_locked;
+            self.sync.root_lock_reason = keep_root_reason;
             self.sync.web_cache_enabled = keep_web_enabled;
             self.sync.web_local_bundles = keep_web_locals;
             self.sync.web_cloud_bundles = keep_web_clouds;
@@ -2143,7 +2333,7 @@ impl Session {
             self.sync.global = keep_global;
             self.sync.active_server_session = None;
             self.sync.connection = SyncConnectionState::SignedOut;
-            self.sync_init_from_disk(is_placeholder, owner);
+            self.sync_init_from_loaded_manifest(is_placeholder, owner, manifest_outcome);
             self.bump_revision();
             return;
         }
@@ -2209,12 +2399,19 @@ impl Session {
 
         if let Some(ref root) = self.sync.desktop_root {
             let src_dir = profile_library_dir(root, source_profile_id);
-            let (mut src_sess, is_placeholder) =
-                Self::open_library_mode(src_dir, LibraryInitMode::EmptyClean);
+            let (mut src_sess, is_placeholder) = Self::open_library_mode_with_lock(
+                src_dir,
+                LibraryInitMode::EmptyClean,
+                self.is_local_storage_locked(),
+                None,
+                0,
+            );
             if !is_placeholder {
                 src_sess.sync.track_manifest = true;
                 src_sess.sync_reconcile_slots();
-                let _ = src_sess.save_library();
+                if !self.is_local_storage_locked() {
+                    let _ = src_sess.save_library();
+                }
                 docs = src_sess.notebooks.iter().map(|d| (**d).clone()).collect();
             }
             prefs = src_sess.prefs.clone();
@@ -2263,7 +2460,9 @@ impl Session {
             del.delete_workspaces.insert(ws_key);
             self.sync.pending_web_delta.merge(del);
         }
-        if let Some(ref root) = self.sync.desktop_root {
+        if !self.is_local_storage_locked()
+            && let Some(ref root) = self.sync.desktop_root
+        {
             let dir = profile_library_dir(root, profile_id);
             if dir.exists() {
                 let _ = fs::remove_dir_all(dir);
@@ -2786,12 +2985,35 @@ impl Session {
         }
     }
 
-    fn sync_init_from_disk(&mut self, is_placeholder: bool, owner: OwnerId) {
-        let Some(ref lib_dir) = self.library.dir else {
+    fn sync_init_from_loaded_manifest(
+        &mut self,
+        is_placeholder: bool,
+        owner: OwnerId,
+        manifest_outcome: StoreLoadOutcome<SyncManifest>,
+    ) {
+        if self.library.dir.is_none() {
             return;
+        }
+        self.sync.manifest = match manifest_outcome {
+            StoreLoadOutcome::Loaded(m) => m,
+            StoreLoadOutcome::Missing => SyncManifest::default(),
+            StoreLoadOutcome::Corrupt(_) | StoreLoadOutcome::NewerSchema { .. } => {
+                SyncManifest::default()
+            }
         };
-        self.sync.manifest = load_manifest(lib_dir);
         self.sync.manifest.owner_id = Some(owner);
+        if !self.is_local_storage_locked()
+            && let Some(ref acct) = self.sync.active_server_session
+            && self.sync.manifest.server_url.as_deref() != Some(acct.server_url.as_str())
+        {
+            self.sync.manifest.server_url = Some(acct.server_url.clone());
+        }
+        let merged_wall = self
+            .library
+            .trash_last_wall_ms
+            .max(self.sync.manifest.last_trash_wall_ms);
+        self.library.trash_last_wall_ms = merged_wall;
+        self.sync.manifest.last_trash_wall_ms = merged_wall;
         let count = self.notebooks.len();
         self.sync.slot_ids = vec![String::new(); count];
         self.sync.slot_dirty_hash = vec![false; count];
@@ -3120,23 +3342,51 @@ impl Session {
         self.sync.slot_placeholder_blank.resize(count, false);
     }
 
-    fn sync_persist_global_state(&self) {
+    pub(crate) fn persist_global_state_checked(&mut self) -> Result<(), String> {
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
         if let Some(ref root) = self.sync.desktop_root
             && let Err(err) = save_global_state(root, &self.sync.global)
         {
-            log::warn!("Failed saving global sync state: {err}");
+            let msg = err.to_string();
+            log::warn!("Failed saving global sync state: {msg}");
+            self.record_local_write_error(msg.clone());
+            return Err(msg);
         }
+        Ok(())
     }
 
-    pub(crate) fn sync_persist_manifest(&self) {
-        if !self.sync.track_manifest {
+    fn sync_persist_global_state(&mut self) {
+        if self.is_local_storage_locked() {
             return;
+        }
+        let _ = self.persist_global_state_checked();
+    }
+
+    pub(crate) fn persist_manifest_checked(&mut self) -> Result<(), String> {
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
+        if !self.sync.track_manifest {
+            return Ok(());
         }
         if let Some(ref dir) = self.library.dir
             && let Err(err) = save_manifest(dir, &self.sync.manifest)
         {
-            log::warn!("Failed saving sync manifest: {err}");
+            let msg = err.to_string();
+            log::warn!("Failed saving sync manifest: {msg}");
+            self.record_local_write_error(msg.clone());
+            return Err(msg);
         }
+        Ok(())
+    }
+
+    pub(crate) fn sync_persist_manifest(&mut self) {
+        if !self.sync.track_manifest || self.is_local_storage_locked() {
+            return;
+        }
+        let _ = self.persist_manifest_checked();
     }
 
     fn ack_accepted_uploads(
@@ -4096,7 +4346,11 @@ fn recover_existing_desktop_profiles(root_dir: &Path, global: &mut GlobalSyncSta
     true
 }
 
-fn ensure_desktop_default_profile(root_dir: &Path, global: &mut GlobalSyncState) -> bool {
+fn ensure_desktop_default_profile(
+    root_dir: &Path,
+    global: &mut GlobalSyncState,
+    allow_disk_writes: bool,
+) -> bool {
     if !global.local_profiles.is_empty() {
         let before = global.active_local_profile_id.clone();
         let resolved = ensure_default_profile_in_global(global);
@@ -4107,7 +4361,7 @@ fn ensure_desktop_default_profile(root_dir: &Path, global: &mut GlobalSyncState)
     }
     let pid = ensure_default_profile_in_global(global);
     let target_dir = profile_library_dir(root_dir, &pid);
-    if !target_dir.exists() {
+    if allow_disk_writes && !target_dir.exists() {
         migrate_legacy_root_library(root_dir, &target_dir);
     }
     true
@@ -4133,7 +4387,13 @@ fn migrate_legacy_root_library(root_dir: &Path, target_dir: &Path) {
     if !has_legacy_root_library(root_dir) {
         return;
     }
-    let _ = fs::create_dir_all(target_dir);
+    if let Err(err) = fs::create_dir_all(target_dir) {
+        log::warn!(
+            "Failed preparing profile directory `{}` during migration: {err}",
+            target_dir.display()
+        );
+        return;
+    }
     for fixed in [
         LIBRARY_MARKER_FILE,
         STUDIO_PREFS_FILE,
@@ -4142,7 +4402,19 @@ fn migrate_legacy_root_library(root_dir: &Path, target_dir: &Path) {
     ] {
         let src = root_dir.join(fixed);
         if src.exists() {
-            let _ = fs::rename(&src, target_dir.join(fixed));
+            let dst = target_dir.join(fixed);
+            let res = if src.is_dir() {
+                fs::rename(&src, &dst)
+            } else {
+                rename_with_retry(&src, &dst)
+            };
+            if let Err(err) = res {
+                log::warn!(
+                    "Failed migrating legacy item `{}` to `{}`: {err}",
+                    src.display(),
+                    dst.display()
+                );
+            }
         }
     }
     if let Ok(entries) = fs::read_dir(root_dir) {
@@ -4157,7 +4429,14 @@ fn migrate_legacy_root_library(root_dir: &Path, target_dir: &Path) {
                     })
                 && let Some(name) = path.file_name()
             {
-                let _ = fs::rename(&path, target_dir.join(name));
+                let dst = target_dir.join(name);
+                if let Err(err) = rename_with_retry(&path, &dst) {
+                    log::warn!(
+                        "Failed migrating legacy notebook `{}` to `{}`: {err}",
+                        path.display(),
+                        dst.display()
+                    );
+                }
             }
         }
     }
@@ -4355,7 +4634,7 @@ mod tests {
     use papercraft_sync::{
         ActiveAccountSession, EntitySyncStatus, FIRST_NOTEBOOK_DATA_NOTICE_REVISION,
         INFINITE_THEME_NOTICE_REVISION, RemoteNotebookUpdate, SyncCycleOutcome,
-        WELCOME_BANNER_NOTICE_REVISION, account_library_dir,
+        WELCOME_BANNER_NOTICE_REVISION, resolve_account_library_dir,
     };
     use papercraft_sync_protocol::{
         RemoteNotebookRecord, SyncPullResponse, UserProfile, canonical_document_body_hash,
@@ -4540,16 +4819,14 @@ mod tests {
         session.enter_online_server_session(acct.clone(), pull);
         assert!(session.is_signed_in());
         assert!(session.is_viewing_cloud());
-        assert_eq!(
-            session.library_dir(),
-            Some(account_library_dir(&dir.0, "user-a").as_path())
-        );
+        let acct_dir = resolve_account_library_dir(&dir.0, "http://127.0.0.1:8787", "user-a");
+        assert_eq!(session.library_dir(), Some(acct_dir.as_path()));
         assert!(has_notebook_title(&session, "Cloud Lecture Notes"));
         assert!(!has_notebook_title(&session, "Offline Sketchbook"));
         assert_eq!(session.cloud_pending_changes_count(), 0);
         assert_eq!(session.notebook_sync_status(0), EntitySyncStatus::Synced);
 
-        // Creating a notebook while offline enters local queue and persists under accounts/<user_id>.
+        // Creating a notebook while offline enters local queue and persists under the server account cache dir.
         session
             .execute(
                 "notebook.create",
@@ -4559,7 +4836,6 @@ mod tests {
         let batch = session.prepare_sync_batch().unwrap();
         assert!(!batch.force_overwrite);
         assert_eq!(batch.local_docs.len(), 1);
-        let acct_dir = account_library_dir(&dir.0, "user-a");
         assert!(acct_dir.is_dir());
 
         // Reopening desktop while offline restores the Offline-First cloud session and pending queue!
@@ -5062,7 +5338,7 @@ mod tests {
         assert!(session.local_profiles().is_empty());
         assert!(session.is_viewing_cloud());
         assert!(has_notebook_title(&session, "Mechanics"));
-        let cloud_dir = account_library_dir(&dir.0, "user-bruno");
+        let cloud_dir = resolve_account_library_dir(&dir.0, "http://127.0.0.1:8787", "user-bruno");
         assert!(
             cloud_dir.is_dir(),
             "local notebooks must remain on device as the Offline-First server cache"
@@ -5106,6 +5382,7 @@ mod tests {
         let after = session.local_discovery_report();
         assert_eq!(after.unsynced_local_accounts, 1);
         assert_eq!(after.total_local_notebooks, session.notebooks.len());
+        drop(session);
 
         let reopened = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened.needs_initial_nickname());
@@ -5132,6 +5409,7 @@ mod tests {
             desktop.welcome_banner_seen_revision(),
             WELCOME_BANNER_NOTICE_REVISION
         );
+        drop(desktop);
 
         let reopened_desktop = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened_desktop.should_show_welcome_banner());
@@ -5140,6 +5418,7 @@ mod tests {
             reopened_desktop
                 .should_show_welcome_banner_for_revision(WELCOME_BANNER_NOTICE_REVISION + 1)
         );
+        drop(reopened_desktop);
 
         // Existing users from prior releases (either `seen = true` alone or an older `seen_version`
         // without `seen_revision`) do not see the banner again on normal app updates.
@@ -5199,6 +5478,7 @@ mod tests {
             desktop.first_notebook_data_notice_seen_revision(),
             FIRST_NOTEBOOK_DATA_NOTICE_REVISION
         );
+        drop(desktop);
 
         let reopened_desktop = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened_desktop.should_show_first_notebook_data_notice());
@@ -5207,6 +5487,7 @@ mod tests {
                 FIRST_NOTEBOOK_DATA_NOTICE_REVISION + 1
             )
         );
+        drop(reopened_desktop);
 
         for (seen_version, label) in [(None, "legacy bool"), (Some("0.8.3"), "prior version")] {
             let mut legacy = papercraft_sync::load_global_state(&dir.0);
@@ -5274,6 +5555,7 @@ mod tests {
             desktop.infinite_theme_notice_seen_revision(),
             INFINITE_THEME_NOTICE_REVISION
         );
+        drop(desktop);
 
         let reopened_desktop = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened_desktop.should_show_infinite_theme_notice());
@@ -5281,6 +5563,7 @@ mod tests {
             reopened_desktop
                 .should_show_infinite_theme_notice_for_revision(INFINITE_THEME_NOTICE_REVISION + 1)
         );
+        drop(reopened_desktop);
 
         for (seen_version, label) in [(None, "legacy bool"), (Some("0.8.3"), "prior version")] {
             let mut legacy = papercraft_sync::load_global_state(&dir.0);
@@ -6086,16 +6369,18 @@ mod tests {
             .unwrap();
         assert!(!session.skip_account_picker_on_startup());
         assert!(session.should_show_startup_account_picker());
+        drop(session);
 
-        let reopened = Session::open_desktop_library(dir.0.clone());
+        let mut reopened = Session::open_desktop_library(dir.0.clone());
         assert!(!reopened.skip_account_picker_on_startup());
         assert!(reopened.should_show_startup_account_picker());
 
-        session
+        reopened
             .execute("profile.setStartupPicker", &json!({ "skip": true }))
             .unwrap();
-        assert!(session.skip_account_picker_on_startup());
-        assert!(!session.should_show_startup_account_picker());
+        assert!(reopened.skip_account_picker_on_startup());
+        assert!(!reopened.should_show_startup_account_picker());
+        drop(reopened);
 
         let reopened_skip = Session::open_desktop_library(dir.0.clone());
         assert!(reopened_skip.skip_account_picker_on_startup());
@@ -6523,6 +6808,7 @@ mod tests {
             .execute("notebook.select", &json!({ "index": older_idx }))
             .unwrap();
         session.flush_active_workspace_to_storage();
+        drop(session);
 
         let reopened = Session::open_desktop_library(dir.0.clone());
         assert_eq!(reopened.notebooks.len(), 2);
@@ -7581,5 +7867,109 @@ mod tests {
             crate::web_storage::merge_global_states_for_commit(&tab2.sync.global, &global1);
         assert!(!merged.sync_theme);
         assert!(merged.sync_toolbar_position);
+    }
+
+    #[test]
+    fn second_desktop_instance_opens_read_only_until_first_drops() {
+        let dir = temp_dir("single_instance_lock");
+        let mut first = Session::open_desktop_library(dir.0.clone());
+        assert!(!first.is_local_storage_locked());
+        first
+            .execute("notebook.create", &json!({ "title": "Primary Owner" }))
+            .unwrap();
+        first.save_library().unwrap();
+
+        let mut second = Session::open_desktop_library(dir.0.clone());
+        assert!(second.is_local_storage_locked());
+        assert!(
+            second
+                .local_storage_status()
+                .lock_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("Another PaperCraft window"))
+        );
+        assert!(second.save_library().is_err());
+
+        drop(second);
+        drop(first);
+
+        let third = Session::open_desktop_library(dir.0.clone());
+        assert!(!third.is_local_storage_locked());
+        assert!(third.notebooks.iter().any(|d| d.title == "Primary Owner"));
+    }
+
+    #[test]
+    fn multi_server_same_user_id_isolates_caches_and_forgetting_one_preserves_other() {
+        let dir = temp_dir("multi_server_iso");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+
+        let mut acct_alpha = fake_account("shared-uid", "u@alpha.example", "shared");
+        acct_alpha.server_url = "http://alpha.example:8787".to_string();
+        session.enter_online_server_session(acct_alpha.clone(), empty_pull_for(&acct_alpha, 0));
+        session
+            .execute("notebook.create", &json!({ "title": "Alpha Note" }))
+            .unwrap();
+        session.save_library().unwrap();
+        let alpha_dir =
+            resolve_account_library_dir(&dir.0, &acct_alpha.server_url, &acct_alpha.user.user_id);
+
+        let mut acct_beta = fake_account("shared-uid", "u@beta.example", "shared");
+        acct_beta.server_url = "http://beta.example:8787".to_string();
+        session.enter_online_server_session(acct_beta.clone(), empty_pull_for(&acct_beta, 0));
+        session
+            .execute("notebook.create", &json!({ "title": "Beta Note" }))
+            .unwrap();
+        session.save_library().unwrap();
+        let beta_dir =
+            resolve_account_library_dir(&dir.0, &acct_beta.server_url, &acct_beta.user.user_id);
+
+        assert_ne!(alpha_dir, beta_dir);
+        assert!(alpha_dir.is_dir());
+        assert!(beta_dir.is_dir());
+
+        assert!(
+            session
+                .forget_server_account(&acct_beta.server_url, "shared-uid")
+                .unwrap()
+        );
+        assert!(!beta_dir.exists());
+        assert!(alpha_dir.is_dir());
+
+        session
+            .switch_to_cached_server_account(&acct_alpha.server_url, "shared-uid")
+            .unwrap();
+        assert!(session.notebooks.iter().any(|d| d.title == "Alpha Note"));
+        assert!(!session.notebooks.iter().any(|d| d.title == "Beta Note"));
+    }
+
+    #[test]
+    fn newer_schema_manifest_locks_storage_without_overwriting() {
+        let dir = temp_dir("future_manifest_lock");
+        let profile_id = {
+            let mut session = Session::open_desktop_library(dir.0.clone());
+            session
+                .execute("notebook.create", &json!({ "title": "Protected Notes" }))
+                .unwrap();
+            session.save_library().unwrap();
+            session
+                .active_local_profile()
+                .unwrap()
+                .local_profile_id
+                .clone()
+        };
+
+        let prof_dir = papercraft_sync::profile_library_dir(&dir.0, &profile_id);
+        let manifest_path = prof_dir.join(papercraft_sync::SYNC_MANIFEST_FILE);
+        let future_manifest = papercraft_sync::SyncManifest {
+            schema_version: papercraft_sync::types::SYNC_MANIFEST_SCHEMA_VERSION + 10,
+            ..Default::default()
+        };
+        let original_bytes = serde_json::to_vec(&future_manifest).unwrap();
+        std::fs::write(&manifest_path, &original_bytes).unwrap();
+
+        let mut reopened = Session::open_desktop_library(dir.0.clone());
+        assert!(reopened.is_local_storage_locked());
+        reopened.flush_for_exit();
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), original_bytes);
     }
 }

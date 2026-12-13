@@ -1104,6 +1104,7 @@ fn maybe_apply_pending_sync_outcome(
     let prev_active_title = app.session.doc.title.clone();
     let prev_active_cover = app.session.doc.cover;
     let prev_rev = app.session.revision;
+    app.drain_background_autosave();
     if let Err(err) = app.session.apply_sync_outcome(outcome) {
         app.session.record_sync_failure(false, err);
         app.view.account.clear_transient_auth_status();

@@ -19,7 +19,9 @@ pub use commands::{
     PackageImportSummary, PdfExportJob, PdfImportMode, PreparedPdfImport,
     prepare_pdf_import_from_bytes, prepare_pdf_import_from_path,
 };
-pub use library::{TrashedNotebook, default_library_dir};
+pub use library::{
+    AutosaveJob, LocalStorageStatus, PathIoCoordinator, TrashedNotebook, default_library_dir,
+};
 pub use papercraft_compose::{
     PdfDocumentSummary, PdfError, PdfExportStep, PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF,
     ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage, SvgDocumentInfo,

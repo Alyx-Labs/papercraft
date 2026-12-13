@@ -26,10 +26,13 @@ pub use merge::{
     strip_conflict_copy_suffix,
 };
 pub use store::{
-    account_library_dir, default_device_name, inspect_local_accounts_in_library, load_global_state,
-    load_manifest, profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,
-    sanitize_profile_nickname, sanitize_remembered_accounts, save_global_state, save_manifest,
-    write_bytes_atomic,
+    StoreLoadOutcome, WORKSPACE_LOCK_FILE, WorkspaceLockOutcome, account_library_dir,
+    account_library_dir_for_server, can_safely_delete_account_dir, default_device_name,
+    inspect_local_accounts_in_library, load_global_state, load_global_state_checked, load_manifest,
+    load_manifest_checked, profile_library_dir, rename_with_retry, resolve_account_library_dir,
+    sanitize_account_dir_segment, sanitize_client_id, sanitize_profile_nickname,
+    sanitize_remembered_accounts, save_global_state, save_manifest, try_acquire_workspace_lock,
+    write_bytes_atomic, write_bytes_atomic_private,
 };
 pub use types::{
     ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspaceTarget, EntitySyncStatus,
@@ -337,5 +340,123 @@ mod tests {
         assert_eq!(legacy.first_notebook_data_notice_seen_revision, 1);
         assert!(legacy.infinite_theme_notice_seen);
         assert_eq!(legacy.infinite_theme_notice_seen_revision, 1);
+    }
+
+    #[test]
+    fn checked_loaders_distinguish_missing_corrupt_and_newer_schema() {
+        let dir = temp_dir("checked_loaders");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        assert_eq!(
+            crate::load_global_state_checked(&dir.0),
+            crate::StoreLoadOutcome::Missing
+        );
+        assert_eq!(
+            crate::load_manifest_checked(&dir.0),
+            crate::StoreLoadOutcome::Missing
+        );
+
+        let global_path = dir.0.join(crate::GLOBAL_SYNC_FILE);
+        let manifest_path = dir.0.join(crate::SYNC_MANIFEST_FILE);
+        std::fs::write(&global_path, b"{truncated json").unwrap();
+        std::fs::write(&manifest_path, b"{bad manifest").unwrap();
+        assert!(matches!(
+            crate::load_global_state_checked(&dir.0),
+            crate::StoreLoadOutcome::Corrupt(_)
+        ));
+        assert!(matches!(
+            crate::load_manifest_checked(&dir.0),
+            crate::StoreLoadOutcome::Corrupt(_)
+        ));
+        assert_eq!(std::fs::read(&global_path).unwrap(), b"{truncated json");
+        assert_eq!(std::fs::read(&manifest_path).unwrap(), b"{bad manifest");
+
+        let future = crate::SyncManifest {
+            schema_version: crate::types::SYNC_MANIFEST_SCHEMA_VERSION + 4,
+            ..Default::default()
+        };
+        std::fs::write(&manifest_path, serde_json::to_vec(&future).unwrap()).unwrap();
+        assert_eq!(
+            crate::load_manifest_checked(&dir.0),
+            crate::StoreLoadOutcome::NewerSchema {
+                found: crate::types::SYNC_MANIFEST_SCHEMA_VERSION + 4,
+                supported: crate::types::SYNC_MANIFEST_SCHEMA_VERSION,
+            }
+        );
+    }
+
+    #[test]
+    fn server_scoped_account_dirs_isolate_servers_and_protect_legacy() {
+        let dir = temp_dir("scoped_account_dirs");
+        let uid = "user-shared-42";
+        let dir_a = crate::resolve_account_library_dir(&dir.0, "http://alpha.example:8787", uid);
+        let dir_b = crate::resolve_account_library_dir(&dir.0, "http://beta.example:8787", uid);
+        assert_ne!(dir_a, dir_b);
+
+        // Pre-existing legacy `accounts/<user_id>` unstamped dir is reused when present,
+        // and once stamped with server A, server B uses its own scoped path and cannot delete A's dir.
+        let legacy = account_library_dir(&dir.0, uid);
+        std::fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(
+            crate::resolve_account_library_dir(&dir.0, "http://alpha.example:8787", uid),
+            legacy
+        );
+        let manifest_a = crate::SyncManifest {
+            server_url: Some("http://alpha.example:8787".to_string()),
+            ..Default::default()
+        };
+        save_manifest(&legacy, &manifest_a).unwrap();
+
+        assert_eq!(
+            crate::resolve_account_library_dir(&dir.0, "http://alpha.example:8787", uid),
+            legacy
+        );
+        assert_ne!(
+            crate::resolve_account_library_dir(&dir.0, "http://beta.example:8787", uid),
+            legacy
+        );
+        assert!(!crate::can_safely_delete_account_dir(
+            &dir.0,
+            "http://beta.example:8787",
+            uid,
+            &legacy
+        ));
+        assert!(crate::can_safely_delete_account_dir(
+            &dir.0,
+            "http://alpha.example:8787",
+            uid,
+            &legacy
+        ));
+    }
+
+    #[test]
+    fn workspace_lock_blocks_second_holder_until_dropped() {
+        let dir = temp_dir("workspace_lock");
+        let first = crate::try_acquire_workspace_lock(&dir.0);
+        let lock1 = match first {
+            crate::WorkspaceLockOutcome::Acquired(f) => f,
+            other => panic!("expected first lock acquisition, got {other:?}"),
+        };
+        assert!(matches!(
+            crate::try_acquire_workspace_lock(&dir.0),
+            crate::WorkspaceLockOutcome::Busy
+        ));
+        drop(lock1);
+        assert!(matches!(
+            crate::try_acquire_workspace_lock(&dir.0),
+            crate::WorkspaceLockOutcome::Acquired(_)
+        ));
+    }
+
+    #[test]
+    fn rename_with_retry_replaces_existing_destination() {
+        let dir = temp_dir("rename_retry");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let src = dir.0.join("src.tmp");
+        let dst = dir.0.join("dst.json");
+        std::fs::write(&src, b"new payload").unwrap();
+        std::fs::write(&dst, b"old payload").unwrap();
+        crate::rename_with_retry(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new payload");
     }
 }

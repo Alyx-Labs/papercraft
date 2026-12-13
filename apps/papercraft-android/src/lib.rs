@@ -354,6 +354,9 @@ mod android_entry {
             })),
             poll_back_pressed: Some(Box::new(papercraft_tablet::android::take_back_pressed)),
             poll_lifecycle_flush: Some(Box::new(papercraft_tablet::android::take_lifecycle_flush)),
+            notify_lifecycle_flush_complete: Some(Box::new(
+                papercraft_tablet::android::mark_lifecycle_flush_complete,
+            )),
             poll_text_edit_events: Some(Box::new(|| {
                 papercraft_tablet::android::drain_text_edit_events()
                     .into_iter()

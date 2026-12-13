@@ -50,9 +50,9 @@ pub mod welcome_modal;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc;
 
@@ -525,6 +525,8 @@ pub struct ViewState {
     pub library_search: String,
     pub library_show_trash: bool,
     pub last_autosave_s: f64,
+    pub last_view_dirty_sync_s: f64,
+    pub autosave_backoff_s: f64,
     pub last_trash_cleanup_s: f64,
     pub zoom: f32,
     pub pan: [f64; 2],
@@ -771,6 +773,8 @@ impl Default for ViewState {
             library_search: String::new(),
             library_show_trash: false,
             last_autosave_s: 0.0,
+            last_view_dirty_sync_s: 0.0,
+            autosave_backoff_s: 0.0,
             last_trash_cleanup_s: 0.0,
             zoom: 1.0,
             pan: [40.0, 24.0],
@@ -1276,6 +1280,7 @@ pub type NotifyWritingActiveFn = Box<dyn FnMut(bool)>;
 pub type SafeInsetsFn = Box<dyn Fn() -> SafeAreaInsets>;
 pub type PollBackPressedFn = Box<dyn FnMut() -> bool>;
 pub type PollLifecycleFlushFn = Box<dyn FnMut() -> bool>;
+pub type NotifyLifecycleFlushCompleteFn = Box<dyn FnMut()>;
 
 /// Rasterized PNG payload for a single page handed off to browser direct printing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1397,6 +1402,7 @@ pub struct PlatformHooks {
     pub safe_insets: Option<SafeInsetsFn>,
     pub poll_back_pressed: Option<PollBackPressedFn>,
     pub poll_lifecycle_flush: Option<PollLifecycleFlushFn>,
+    pub notify_lifecycle_flush_complete: Option<NotifyLifecycleFlushCompleteFn>,
     pub poll_text_edit_events: Option<PollTextEditEventsFn>,
     pub sync_ime_session: Option<SyncImeSessionFn>,
     pub show_soft_keyboard: Option<ShowSoftKeyboardFn>,
@@ -1414,20 +1420,24 @@ pub struct PlatformHooks {
     pub set_fullscreen: Option<SetFullscreenFn>,
 }
 
-type AutosaveJob = (usize, PathBuf, Arc<Document>);
+use papercraft_engine::AutosaveJob;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct BackgroundAutosave {
     tx: Option<mpsc::Sender<Vec<AutosaveJob>>>,
-    failed_rx: mpsc::Receiver<(usize, PathBuf)>,
+    failed_rx: mpsc::Receiver<(usize, PathBuf, String)>,
+    completed_ok_count: Arc<AtomicU64>,
+    last_seen_ok: u64,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl BackgroundAutosave {
-    fn start() -> Result<Self, Vec<AutosaveJob>> {
+    fn start(path_io: Arc<papercraft_engine::PathIoCoordinator>) -> Result<Self, Vec<AutosaveJob>> {
         let (tx, rx) = mpsc::channel::<Vec<AutosaveJob>>();
-        let (failed_tx, failed_rx) = mpsc::channel::<(usize, PathBuf)>();
+        let (failed_tx, failed_rx) = mpsc::channel::<(usize, PathBuf, String)>();
+        let completed_ok_count = Arc::new(AtomicU64::new(0));
+        let worker_ok_count = Arc::clone(&completed_ok_count);
         let handle = std::thread::Builder::new()
             .name("papercraft-autosave".to_string())
             .spawn(move || {
@@ -1435,7 +1445,7 @@ impl BackgroundAutosave {
                     while let Ok(more) = rx.try_recv() {
                         batch.extend(more);
                     }
-                    flush_autosave_batch(batch, &failed_tx);
+                    flush_autosave_batch(batch, &path_io, &failed_tx, &worker_ok_count);
                 }
             })
             .ok();
@@ -1443,6 +1453,8 @@ impl BackgroundAutosave {
             Some(handle) => Ok(Self {
                 tx: Some(tx),
                 failed_rx,
+                completed_ok_count,
+                last_seen_ok: 0,
                 handle: Some(handle),
             }),
             None => Err(Vec::new()),
@@ -1466,10 +1478,17 @@ impl BackgroundAutosave {
         }
     }
 
-    fn requeue_failures(&self, session: &mut Session) {
-        while let Ok((slot_idx, path)) = self.failed_rx.try_recv() {
+    fn requeue_failures(&mut self, session: &mut Session) -> (bool, bool) {
+        let current_ok = self.completed_ok_count.load(Ordering::Relaxed);
+        let had_ok = current_ok > self.last_seen_ok;
+        self.last_seen_ok = current_ok;
+        let mut had_err = false;
+        while let Ok((slot_idx, path, err)) = self.failed_rx.try_recv() {
+            had_err = true;
             session.mark_slot_dirty_if_matching(slot_idx, &path);
+            session.record_local_write_error(err);
         }
+        (had_ok, had_err)
     }
 
     fn shutdown(&mut self, session: &mut Session) {
@@ -1477,7 +1496,7 @@ impl BackgroundAutosave {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        self.requeue_failures(session);
+        let _ = self.requeue_failures(session);
     }
 }
 
@@ -1486,7 +1505,9 @@ struct BackgroundAutosave;
 
 #[cfg(target_arch = "wasm32")]
 impl BackgroundAutosave {
-    fn start() -> Result<Self, Vec<AutosaveJob>> {
+    fn start(
+        _path_io: Arc<papercraft_engine::PathIoCoordinator>,
+    ) -> Result<Self, Vec<AutosaveJob>> {
         Err(Vec::new())
     }
 
@@ -1494,31 +1515,61 @@ impl BackgroundAutosave {
         Err(_jobs)
     }
 
-    fn requeue_failures(&self, _session: &mut Session) {}
+    fn requeue_failures(&mut self, _session: &mut Session) -> (bool, bool) {
+        (false, false)
+    }
 
     fn shutdown(&mut self, _session: &mut Session) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn flush_autosave_batch(jobs: Vec<AutosaveJob>, failed_tx: &mpsc::Sender<(usize, PathBuf)>) {
-    // Keep only the latest snapshot per file path when multiple edits accumulated.
-    let mut latest_by_path: HashMap<PathBuf, (usize, Arc<Document>)> = HashMap::new();
-    for (slot_idx, path, doc) in jobs {
-        latest_by_path.insert(path, (slot_idx, doc));
+fn flush_autosave_batch(
+    jobs: Vec<AutosaveJob>,
+    path_io: &papercraft_engine::PathIoCoordinator,
+    failed_tx: &mpsc::Sender<(usize, PathBuf, String)>,
+    completed_ok_count: &AtomicU64,
+) {
+    // Keep only the latest epoch snapshot per file path when multiple edits accumulated.
+    let mut latest_by_path: HashMap<PathBuf, (usize, u64, Arc<Document>)> = HashMap::new();
+    for job in jobs {
+        match latest_by_path.entry(job.path) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if entry.get().1 <= job.epoch {
+                    entry.insert((job.slot_idx, job.epoch, job.doc));
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((job.slot_idx, job.epoch, job.doc));
+            }
+        }
     }
-    for (path, (slot_idx, doc)) in latest_by_path {
-        if papercraft_engine::library::write_document_snapshot(&path, &doc).is_err() {
-            let _ = failed_tx.send((slot_idx, path));
+    for (path, (slot_idx, epoch, doc)) in latest_by_path {
+        match path_io.write_document_if_current(&path, epoch, &doc) {
+            Ok(true) => {
+                completed_ok_count.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(false) => {}
+            Err(err) => {
+                let _ = failed_tx.send((slot_idx, path, err));
+            }
         }
     }
 }
 
-fn write_jobs_sync(session: &mut Session, jobs: Vec<AutosaveJob>) {
-    for (slot_idx, path, doc) in jobs {
-        if papercraft_engine::library::write_document_snapshot(&path, &doc).is_err() {
-            session.mark_slot_dirty_if_matching(slot_idx, &path);
+fn write_jobs_sync(session: &mut Session, jobs: Vec<AutosaveJob>) -> bool {
+    let path_io = session.path_io_coordinator();
+    let mut had_err = false;
+    for job in jobs {
+        if let Err(err) = path_io.write_document_if_current(&job.path, job.epoch, &job.doc) {
+            had_err = true;
+            session.mark_slot_dirty_if_matching(job.slot_idx, &job.path);
+            session.record_local_write_error(err);
         }
     }
+    if !had_err && !session.has_dirty_notebooks() {
+        session.clear_local_write_error();
+    }
+    had_err
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1793,6 +1844,8 @@ pub struct PaperCraftApp {
     web_storage_low_quota_dismissed: bool,
     web_storage_cross_tab_error_dismissed: bool,
     web_storage_decode_error_dismissed: bool,
+    local_storage_prefs_warning_dismissed: bool,
+    local_storage_decode_warning_dismissed: bool,
     pending_web_storage_updates: VecDeque<PendingWebStorageApply>,
     pub(crate) web_tab_visible: bool,
     pub(crate) last_viewport_focused: bool,
@@ -1916,6 +1969,8 @@ impl PaperCraftApp {
             web_storage_low_quota_dismissed: false,
             web_storage_cross_tab_error_dismissed: false,
             web_storage_decode_error_dismissed: false,
+            local_storage_prefs_warning_dismissed: false,
+            local_storage_decode_warning_dismissed: false,
             pending_web_storage_updates: VecDeque::new(),
             web_tab_visible: true,
             last_viewport_focused: true,
@@ -4346,10 +4401,23 @@ impl PaperCraftApp {
         self.set_fullscreen(ctx, next);
     }
 
-    pub(crate) fn flush_pending_autosaves(&mut self) {
+    pub(crate) fn drain_background_autosave(&mut self) {
         if let Some(mut worker) = self.autosave.take() {
             worker.shutdown(&mut self.session);
         }
+    }
+
+    pub(crate) fn retry_local_storage_writes(&mut self) {
+        self.drain_background_autosave();
+        self.view.autosave_backoff_s = 0.0;
+        self.view.last_autosave_s = -100.0;
+        if let Err(err) = self.session.retry_local_storage_writes() {
+            self.session.record_local_write_error(err);
+        }
+    }
+
+    pub(crate) fn flush_pending_autosaves(&mut self) {
+        self.drain_background_autosave();
         self.session.flush_for_exit();
     }
 
@@ -4399,29 +4467,59 @@ impl PaperCraftApp {
     }
 
     fn pump_background_autosave(&mut self, now_s: f64) {
-        if let Some(worker) = &self.autosave {
-            worker.requeue_failures(&mut self.session);
+        if let Some(worker) = self.autosave.as_mut() {
+            let (had_ok, had_err) = worker.requeue_failures(&mut self.session);
+            if had_err {
+                self.view.autosave_backoff_s = if self.view.autosave_backoff_s <= 0.0 {
+                    3.0
+                } else {
+                    (self.view.autosave_backoff_s * 2.0).min(15.0)
+                };
+                self.view.last_autosave_s = now_s;
+            } else if had_ok && !self.session.has_dirty_notebooks() {
+                self.session.clear_local_write_error();
+                self.view.autosave_backoff_s = 0.0;
+            }
         }
+        if self.session.is_local_storage_locked() {
+            return;
+        }
+        let min_interval = if self.view.autosave_backoff_s > 0.0 {
+            self.view.autosave_backoff_s
+        } else {
+            1.5
+        };
         if self.session.has_dirty_notebooks()
             && self.session.live_stroke.is_none()
             && self.session.live_eraser.is_none()
-            && now_s - self.view.last_autosave_s >= 1.5
+            && now_s - self.view.last_autosave_s >= min_interval
         {
             if let Ok(jobs) = self.session.take_dirty_notebook_snapshots()
                 && !jobs.is_empty()
             {
                 if self.autosave.is_none()
-                    && let Ok(worker) = BackgroundAutosave::start()
+                    && let Ok(worker) =
+                        BackgroundAutosave::start(self.session.path_io_coordinator())
                 {
                     self.autosave = Some(worker);
                 }
-                if let Some(worker) = &mut self.autosave {
-                    if let Err(unsent) = worker.enqueue(jobs) {
-                        self.autosave = None;
-                        write_jobs_sync(&mut self.session, unsent);
+                let sync_err = if let Some(worker) = &mut self.autosave {
+                    match worker.enqueue(jobs) {
+                        Ok(()) => false,
+                        Err(unsent) => {
+                            self.autosave = None;
+                            write_jobs_sync(&mut self.session, unsent)
+                        }
                     }
                 } else {
-                    write_jobs_sync(&mut self.session, jobs);
+                    write_jobs_sync(&mut self.session, jobs)
+                };
+                if sync_err {
+                    self.view.autosave_backoff_s = if self.view.autosave_backoff_s <= 0.0 {
+                        3.0
+                    } else {
+                        (self.view.autosave_backoff_s * 2.0).min(15.0)
+                    };
                 }
             }
             self.view.last_autosave_s = now_s;
@@ -4584,6 +4682,9 @@ impl PaperCraftApp {
             .is_some_and(|poll| poll())
         {
             self.flush_for_suspend();
+            if let Some(notify) = self.hooks.notify_lifecycle_flush_complete.as_mut() {
+                notify();
+            }
         }
         pdf_view::pump_completed_renders_with_worker(&ctx, self.hooks.web_pdf_worker.as_mut());
         #[cfg(not(target_arch = "wasm32"))]
@@ -4602,6 +4703,10 @@ impl PaperCraftApp {
                 .session
                 .execute("notebook.trash.cleanupExpired", &serde_json::Value::Null);
             self.view.last_trash_cleanup_s = now_s;
+        }
+        if now_s - self.view.last_view_dirty_sync_s >= 30.0 {
+            self.session.promote_view_dirty_for_autosave();
+            self.view.last_view_dirty_sync_s = now_s;
         }
         self.stylus
             .update_for_frame(self.frame_counter, &events, now_ms);
@@ -4781,7 +4886,7 @@ impl PaperCraftApp {
         if let Some(name) = self.view.pdf_import_in_flight.as_deref() {
             render_importing_pdf_banner(&ctx, banner_bounds, name, &tokens);
         }
-        render_web_storage_banner(self, &ctx, banner_bounds, &tokens);
+        render_storage_banner(self, &ctx, banner_bounds, &tokens);
         if ctx.output(|o| o.cursor_icon != egui::CursorIcon::None && o.cursor_image.is_some()) {
             ctx.set_cursor_image(None);
         }
@@ -5295,12 +5400,63 @@ impl eframe::App for PaperCraftApp {
     }
 }
 
-enum WebStorageBannerKind {
-    Error { message: String, allow_retry: bool },
-    Warning { message: String, dismiss_target: u8 },
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StorageRetryTarget {
+    None,
+    Web,
+    Local,
 }
 
-fn resolve_web_storage_banner(app: &PaperCraftApp) -> Option<WebStorageBannerKind> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StorageDismissTarget {
+    WebCrossTab,
+    WebLowQuota,
+    WebDecode,
+    LocalPrefs,
+    LocalDecode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StorageBannerKind {
+    Error {
+        message: String,
+        retry: StorageRetryTarget,
+    },
+    Warning {
+        message: String,
+        dismiss: StorageDismissTarget,
+    },
+}
+
+fn resolve_storage_error_banner(app: &PaperCraftApp) -> Option<StorageBannerKind> {
+    let local = app.session.local_storage_status();
+    if local.storage_locked {
+        let message = local
+            .lock_reason
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(
+                || "Local storage is in read-only recovery mode to protect existing files. Export a .pcraftpkg backup before making changes.".to_string(),
+                |s| format!("Local storage is read-only ({s}). Export a .pcraftpkg backup if needed."),
+            );
+        return Some(StorageBannerKind::Error {
+            message,
+            retry: StorageRetryTarget::None,
+        });
+    }
+    if local.has_unsaved_write_error {
+        let detail = local
+            .last_write_error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(String::new, |s| format!(" ({s})"));
+        return Some(StorageBannerKind::Error {
+            message: format!(
+                "Could not save changes to local storage{detail}. Retry or export a .pcraftpkg backup before closing."
+            ),
+            retry: StorageRetryTarget::Local,
+        });
+    }
     let status = app.web_storage_status.as_ref()?;
     if status.storage_locked {
         let detail = status
@@ -5308,11 +5464,11 @@ fn resolve_web_storage_banner(app: &PaperCraftApp) -> Option<WebStorageBannerKin
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .map_or_else(String::new, |s| format!(" ({s})"));
-        return Some(WebStorageBannerKind::Error {
+        return Some(StorageBannerKind::Error {
             message: format!(
                 "Browser storage is in read-only recovery mode to protect existing data{detail}. Export a .pcraftpkg backup or reload after updating."
             ),
-            allow_retry: false,
+            retry: StorageRetryTarget::None,
         });
     }
     if status.has_unsaved_error {
@@ -5321,34 +5477,64 @@ fn resolve_web_storage_banner(app: &PaperCraftApp) -> Option<WebStorageBannerKin
         } else {
             "Could not save changes to browser storage. Export a .pcraftpkg backup before closing this tab.".to_string()
         };
-        return Some(WebStorageBannerKind::Error {
-            message,
-            allow_retry: app.hooks.retry_web_storage_write.is_some(),
-        });
+        let retry = if app.hooks.retry_web_storage_write.is_some() {
+            StorageRetryTarget::Web
+        } else {
+            StorageRetryTarget::None
+        };
+        return Some(StorageBannerKind::Error { message, retry });
     }
     if status.backend == WebStorageBackend::MemoryOnly {
-        return Some(WebStorageBannerKind::Error {
+        return Some(StorageBannerKind::Error {
             message: "Browser storage is unavailable (private mode or blocked). Export a .pcraftpkg backup before closing this tab.".to_string(),
-            allow_retry: false,
+            retry: StorageRetryTarget::None,
         });
     }
+    None
+}
+
+fn resolve_storage_warning_banner(app: &PaperCraftApp) -> Option<StorageBannerKind> {
+    let local = app.session.local_storage_status();
+    if local.prefs_locked && !app.local_storage_prefs_warning_dismissed {
+        let detail = local
+            .prefs_error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(String::new, |s| format!(" ({s})"));
+        return Some(StorageBannerKind::Warning {
+            message: format!(
+                "Preferences file could not be loaded{detail}; original file was preserved untouched and settings are read-only."
+            ),
+            dismiss: StorageDismissTarget::LocalPrefs,
+        });
+    }
+    let decode_issues = local.total_decode_issue_count();
+    if decode_issues > 0 && !app.local_storage_decode_warning_dismissed {
+        return Some(StorageBannerKind::Warning {
+            message: format!(
+                "Some local library files ({decode_issues}) could not be loaded and were left untouched on disk. Export a .pcraftpkg backup if needed."
+            ),
+            dismiss: StorageDismissTarget::LocalDecode,
+        });
+    }
+    let status = app.web_storage_status.as_ref()?;
     if let Some(ref err_msg) = status.cross_tab_error
         && !app.web_storage_cross_tab_error_dismissed
     {
-        return Some(WebStorageBannerKind::Warning {
+        return Some(StorageBannerKind::Warning {
             message: format!(
                 "Live cross-tab sync hit a storage error ({err_msg}). Reload this tab or export a .pcraftpkg backup if changes look out of date."
             ),
-            dismiss_target: 1,
+            dismiss: StorageDismissTarget::WebCrossTab,
         });
     }
     if status.decode_error_count > 0 && !app.web_storage_decode_error_dismissed {
-        return Some(WebStorageBannerKind::Warning {
+        return Some(StorageBannerKind::Warning {
             message: format!(
                 "Some stored browser records ({}) could not be decoded and were preserved untouched. Export a .pcraftpkg backup.",
                 status.decode_error_count
             ),
-            dismiss_target: 3,
+            dismiss: StorageDismissTarget::WebDecode,
         });
     }
     if status.is_low_quota() && !app.web_storage_low_quota_dismissed {
@@ -5359,14 +5545,18 @@ fn resolve_web_storage_banner(app: &PaperCraftApp) -> Option<WebStorageBannerKin
             .remaining_bytes()
             .map(inspector::format_storage_bytes)
             .unwrap_or_else(|| "low space".to_string());
-        return Some(WebStorageBannerKind::Warning {
+        return Some(StorageBannerKind::Warning {
             message: format!(
                 "Browser storage is running low ({pct}% used · {free} free). Clear Trash or export a .pcraftpkg backup."
             ),
-            dismiss_target: 2,
+            dismiss: StorageDismissTarget::WebLowQuota,
         });
     }
     None
+}
+
+fn resolve_storage_banner(app: &PaperCraftApp) -> Option<StorageBannerKind> {
+    resolve_storage_error_banner(app).or_else(|| resolve_storage_warning_banner(app))
 }
 
 fn active_banner_bounds(
@@ -5389,13 +5579,13 @@ fn active_banner_bounds(
     }
 }
 
-fn render_web_storage_banner(
+fn render_storage_banner(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
     rect: egui::Rect,
     t: &theme::Tokens,
 ) {
-    let Some(banner) = resolve_web_storage_banner(app) else {
+    let Some(banner) = resolve_storage_banner(app) else {
         return;
     };
 
@@ -5406,7 +5596,7 @@ fn render_web_storage_banner(
     };
     let max_w = (rect.width() - 32.0).clamp(240.0, 620.0);
 
-    egui::Area::new(egui::Id::unique("papercraft_web_storage_banner"))
+    egui::Area::new(egui::Id::unique("papercraft_storage_banner"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(egui::pos2(rect.center().x, rect.top() + top_offset))
@@ -5414,8 +5604,8 @@ fn render_web_storage_banner(
         .show(ctx, |ui| {
             ui.set_max_width(max_w);
             let (fill, border_color, icon_color) = match &banner {
-                WebStorageBannerKind::Error { .. } => (t.danger_bg, t.danger_border, t.danger_fg),
-                WebStorageBannerKind::Warning { .. } => (t.panel_bg, t.warning_fg, t.warning_fg),
+                StorageBannerKind::Error { .. } => (t.danger_bg, t.danger_border, t.danger_fg),
+                StorageBannerKind::Warning { .. } => (t.panel_bg, t.warning_fg, t.warning_fg),
             };
             egui::Frame::NONE
                 .fill(fill)
@@ -5434,16 +5624,29 @@ fn render_web_storage_banner(
                             icon_color,
                         );
                         let msg = match &banner {
-                            WebStorageBannerKind::Error { message, .. }
-                            | WebStorageBannerKind::Warning { message, .. } => message,
+                            StorageBannerKind::Error { message, .. }
+                            | StorageBannerKind::Warning { message, .. } => message,
                         };
                         ui.add(
                             egui::Label::new(egui::RichText::new(msg).size(12.0).color(t.text))
                                 .wrap(),
                         );
                         match banner {
-                            WebStorageBannerKind::Error { allow_retry, .. } => {
-                                if allow_retry
+                            StorageBannerKind::Error { retry, .. } => {
+                                let can_retry = match retry {
+                                    StorageRetryTarget::None => false,
+                                    StorageRetryTarget::Web => {
+                                        app.hooks.retry_web_storage_write.is_some()
+                                    }
+                                    StorageRetryTarget::Local => true,
+                                };
+                                let hover = match retry {
+                                    StorageRetryTarget::Local => {
+                                        "Retry saving pending changes to local storage"
+                                    }
+                                    _ => "Retry saving pending changes to browser storage",
+                                };
+                                if can_retry
                                     && icons::compact_icon_button(
                                         ui,
                                         icons::Icon::RotateCw,
@@ -5452,16 +5655,25 @@ fn render_web_storage_banner(
                                         true,
                                         t,
                                     )
-                                    .on_hover_text(
-                                        "Retry saving pending changes to browser storage",
-                                    )
+                                    .on_hover_text(hover)
                                     .clicked()
-                                    && let Some(retry) = app.hooks.retry_web_storage_write.as_mut()
                                 {
-                                    retry();
+                                    match retry {
+                                        StorageRetryTarget::Web => {
+                                            if let Some(cb) =
+                                                app.hooks.retry_web_storage_write.as_mut()
+                                            {
+                                                cb();
+                                            }
+                                        }
+                                        StorageRetryTarget::Local => {
+                                            app.retry_local_storage_writes();
+                                        }
+                                        StorageRetryTarget::None => {}
+                                    }
                                 }
                             }
-                            WebStorageBannerKind::Warning { dismiss_target, .. } => {
+                            StorageBannerKind::Warning { dismiss, .. } => {
                                 if icons::compact_icon_button(
                                     ui,
                                     icons::Icon::Close,
@@ -5473,12 +5685,22 @@ fn render_web_storage_banner(
                                 .on_hover_text("Dismiss notice")
                                 .clicked()
                                 {
-                                    if dismiss_target == 1 {
-                                        app.web_storage_cross_tab_error_dismissed = true;
-                                    } else if dismiss_target == 3 {
-                                        app.web_storage_decode_error_dismissed = true;
-                                    } else {
-                                        app.web_storage_low_quota_dismissed = true;
+                                    match dismiss {
+                                        StorageDismissTarget::WebCrossTab => {
+                                            app.web_storage_cross_tab_error_dismissed = true;
+                                        }
+                                        StorageDismissTarget::WebDecode => {
+                                            app.web_storage_decode_error_dismissed = true;
+                                        }
+                                        StorageDismissTarget::WebLowQuota => {
+                                            app.web_storage_low_quota_dismissed = true;
+                                        }
+                                        StorageDismissTarget::LocalPrefs => {
+                                            app.local_storage_prefs_warning_dismissed = true;
+                                        }
+                                        StorageDismissTarget::LocalDecode => {
+                                            app.local_storage_decode_warning_dismissed = true;
+                                        }
                                     }
                                 }
                             }
@@ -12166,25 +12388,32 @@ mod tests {
     #[test]
     fn background_autosave_enqueue_returns_unsent_jobs_when_worker_channel_closes() {
         let (tx, rx) = mpsc::channel::<Vec<AutosaveJob>>();
-        let (_failed_tx, failed_rx) = mpsc::channel::<(usize, PathBuf)>();
+        let (_failed_tx, failed_rx) = mpsc::channel::<(usize, PathBuf, String)>();
         drop(rx);
 
         let mut worker = BackgroundAutosave {
             tx: Some(tx),
             failed_rx,
+            completed_ok_count: Arc::new(AtomicU64::new(0)),
+            last_seen_ok: 0,
             handle: None,
         };
         let path = PathBuf::from("unsent-note.pcraft");
         let doc = Arc::new(Document::default());
-        let jobs = vec![(0_usize, path.clone(), Arc::clone(&doc))];
+        let jobs = vec![AutosaveJob {
+            slot_idx: 0_usize,
+            path: path.clone(),
+            epoch: 1,
+            doc: Arc::clone(&doc),
+        }];
 
         let returned = worker
             .enqueue(jobs)
             .expect_err("closed autosave receiver must return unsent jobs");
         assert!(worker.tx.is_none());
         assert_eq!(returned.len(), 1);
-        assert_eq!(returned[0].0, 0);
-        assert_eq!(returned[0].1, path);
+        assert_eq!(returned[0].slot_idx, 0);
+        assert_eq!(returned[0].path, path);
 
         // Subsequent enqueue with `tx == None` also returns jobs rather than dropping them.
         let again = worker
@@ -12358,5 +12587,81 @@ mod tests {
         <PaperCraftApp as eframe::App>::raw_input_hook(&mut web_app, &web_ctx, &mut web_raw);
         run_text_step(&web_ctx, web_raw, &mut web_draft, false);
         assert_eq!(web_draft, "Web Clipboard");
+    }
+
+    #[test]
+    fn resolve_storage_banner_covers_local_recovery_write_error_and_dismissible_warnings() {
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_banner_tests_{}_{}",
+            std::process::id(),
+            papercraft_sync_protocol::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(dir.clone());
+
+        // 1. Healthy session shows no banner, and write errors show a Retry banner.
+        let primary = Session::open_desktop_library(dir.clone());
+        let profile_id = primary
+            .active_local_profile()
+            .unwrap()
+            .local_profile_id
+            .clone();
+        let mut app = PaperCraftApp::new(primary, PlatformHooks::default());
+        assert!(resolve_storage_banner(&app).is_none());
+
+        app.session
+            .record_local_write_error("disk full".to_string());
+        assert!(matches!(
+            resolve_storage_banner(&app),
+            Some(StorageBannerKind::Error {
+                retry: StorageRetryTarget::Local,
+                ..
+            })
+        ));
+        app.session.clear_local_write_error();
+        assert!(resolve_storage_banner(&app).is_none());
+
+        // 2. Concurrent instance holding lock forces read-only error banner.
+        let secondary = Session::open_desktop_library(dir.clone());
+        let locked_app = PaperCraftApp::new(secondary, PlatformHooks::default());
+        assert!(matches!(
+            resolve_storage_banner(&locked_app),
+            Some(StorageBannerKind::Error {
+                retry: StorageRetryTarget::None,
+                ..
+            })
+        ));
+        drop(locked_app);
+        drop(app);
+
+        // 3. Corrupt studio_prefs.json and corrupt notebook emit dismissible warnings.
+        let prof_dir = papercraft_sync::profile_library_dir(&dir, &profile_id);
+        std::fs::write(prof_dir.join("studio_prefs.json"), b"{bad").unwrap();
+        std::fs::write(prof_dir.join("broken.ncraft"), b"bad").unwrap();
+        let warned_session = Session::open_desktop_library(dir);
+        let mut warned_app = PaperCraftApp::new(warned_session, PlatformHooks::default());
+        assert!(matches!(
+            resolve_storage_banner(&warned_app),
+            Some(StorageBannerKind::Warning {
+                dismiss: StorageDismissTarget::LocalPrefs,
+                ..
+            })
+        ));
+        warned_app.local_storage_prefs_warning_dismissed = true;
+        assert!(matches!(
+            resolve_storage_banner(&warned_app),
+            Some(StorageBannerKind::Warning {
+                dismiss: StorageDismissTarget::LocalDecode,
+                ..
+            })
+        ));
+        warned_app.local_storage_decode_warning_dismissed = true;
+        assert!(resolve_storage_banner(&warned_app).is_none());
     }
 }

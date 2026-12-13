@@ -3153,6 +3153,34 @@ fn cmd_set_template(session: &mut Session, id: &str, params: &Value) -> Result<V
     }))
 }
 
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn sanitize_io_path(id: &str, raw: &str) -> Result<PathBuf, EngineError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_PATH_LEN || trimmed.contains('\0') {
@@ -3177,12 +3205,18 @@ fn sanitize_io_path(id: &str, raw: &str) -> Result<PathBuf, EngineError> {
             "parent directory traversal (`..`) is not allowed",
         ));
     }
-    let has_name = path
+    let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|s| !s.is_empty());
-    if !has_name {
-        return Err(invalid(id, "file path must include a valid file name"));
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid(id, "file path must include a valid file name"))?;
+    let trimmed_name = file_name.trim_end_matches([' ', '.']);
+    let first_segment = trimmed_name.split('.').next().unwrap_or("");
+    if trimmed_name.is_empty() || is_windows_reserved_device_name(first_segment) {
+        return Err(invalid(
+            id,
+            "file path uses a reserved operating-system device name",
+        ));
     }
     Ok(path.to_path_buf())
 }
@@ -3750,7 +3784,7 @@ fn cmd_page_transfer(
 
     session.sync_active_notebook_slot();
     session.bump_revision();
-    let _ = session.save_library();
+    session.persist_library_best_effort();
     let dest_pages = session
         .notebooks
         .get(target_idx)
@@ -3788,7 +3822,7 @@ fn ensure_folder_tracked_in_prefs(session: &mut Session, folder_path: &str) {
     if normalized != session.prefs.library_folders {
         session.prefs.library_folders = normalized;
         session.prefs = session.prefs.sanitized();
-        let _ = session.save_prefs();
+        session.persist_prefs_best_effort();
         session.sync_mark_prefs_dirty();
     }
 }
@@ -3889,7 +3923,7 @@ fn cmd_notebook_create(
     session.doc = arc_doc;
     session.history.clear();
     session.bump_revision();
-    let _ = session.save_library();
+    session.persist_library_best_effort();
     Ok(json!({
         "notebookIndex": session.active_notebook,
         "notebookCount": session.notebooks.len(),
@@ -3965,7 +3999,7 @@ fn cmd_notebook_set_metadata(
         session.library.mark_dirty(idx, session.notebooks.len());
         session.sync_mark_slot_dirty(idx);
         session.bump_revision();
-        let _ = session.save_library();
+        session.persist_library_best_effort();
     }
     let meta_doc = &session.notebooks[idx];
     Ok(json!({
@@ -4043,7 +4077,7 @@ fn cmd_notebook_merge(
     };
 
     session.bump_revision();
-    let _ = session.save_library();
+    session.persist_library_best_effort();
     Ok(json!({
         "targetNotebookIndex": final_target_idx,
         "pageCount": page_count,
@@ -4088,7 +4122,7 @@ fn cmd_library_folder_create(
         session.prefs.set_folder_color(&clean, Some(color));
     }
     session.prefs = session.prefs.sanitized();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "path": clean,
@@ -4156,7 +4190,7 @@ fn cmd_library_folder_rename(
         session.prefs.set_folder_color(&new_clean, next_color);
     }
     session.prefs = session.prefs.sanitized();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
 
     let count = session.notebooks.len();
     let now = papercraft_sync_protocol::now_unix_ms();
@@ -4178,7 +4212,7 @@ fn cmd_library_folder_rename(
         }
     }
     if moved_notebooks > 0 {
-        let _ = session.save_library();
+        session.persist_library_best_effort();
     }
     session.bump_revision();
     Ok(json!({
@@ -4218,7 +4252,7 @@ fn cmd_library_folder_delete(
         .retain(|folder| folder_matches_prefix(folder, &target).is_none());
     session.prefs.remove_folder_colors(&target);
     session.prefs = session.prefs.sanitized();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
 
     let count = session.notebooks.len();
     let now = papercraft_sync_protocol::now_unix_ms();
@@ -4240,7 +4274,7 @@ fn cmd_library_folder_delete(
         }
     }
     if relocated > 0 {
-        let _ = session.save_library();
+        session.persist_library_best_effort();
     }
     session.bump_revision();
     Ok(json!({
@@ -4283,7 +4317,7 @@ fn cmd_library_folder_set_color(
     let changed = session.prefs.set_folder_color(&clean, next_color);
     session.prefs = session.prefs.sanitized();
     if changed {
-        let _ = session.save_prefs();
+        session.persist_prefs_best_effort();
         session.bump_revision();
     }
     let saved = session.prefs.folder_color(&clean);
@@ -4322,7 +4356,7 @@ fn cmd_library_tag_set_color(
     let changed = session.prefs.set_tag_color(&clean, next_color);
     session.prefs = session.prefs.sanitized();
     if changed {
-        let _ = session.save_prefs();
+        session.persist_prefs_best_effort();
         session.bump_revision();
     }
     let saved = session.prefs.tag_color(&clean);
@@ -4355,7 +4389,7 @@ fn cmd_library_set_view_prefs(
         session.prefs.library_sort_ascending = asc;
     }
     session.prefs = session.prefs.sanitized();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "viewMode": session.prefs.library_view_mode,
@@ -4498,7 +4532,7 @@ fn cmd_template_save_from_image(
             "custom templates storage budget exceeded; remove older custom templates first",
         ));
     }
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "id": clean_tpl.id,
@@ -4591,7 +4625,7 @@ fn cmd_template_save_from_pdf(
             "custom templates storage budget exceeded; remove older custom templates first",
         ));
     }
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "id": clean_tpl.id,
@@ -4619,7 +4653,7 @@ fn cmd_template_delete(
         return Err(invalid(id, format!("unknown custom template `{clean_id}`")));
     };
     session.prefs.custom_templates.remove(pos);
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "deleted": clean_id,
@@ -4683,7 +4717,7 @@ fn cmd_notebook_rename(
             session.sync_mark_slot_dirty(idx);
         }
         session.bump_revision();
-        let _ = session.save_library();
+        session.persist_library_best_effort();
     }
     let (title, cover) = session.notebooks.get(idx).map_or_else(
         || (session.doc.title.clone(), session.doc.cover),
@@ -4890,7 +4924,7 @@ fn insert_loaded_document(
     session.bump_revision();
     session.touch_cloud_dirty_clock_if_needed();
     if persist_now {
-        let _ = session.save_library();
+        session.persist_library_best_effort();
     }
     let clean_source = source_name.map(str::trim).filter(|s| !s.is_empty());
     session.last_export_status = Some(match clean_source {
@@ -5166,7 +5200,7 @@ fn commit_pdf_into_active(
     session.bump_revision();
     session.touch_cloud_dirty_clock_if_needed();
     if persist_now {
-        let _ = session.save_library();
+        session.persist_library_best_effort();
     }
     session.last_export_status = Some(format!(
         "Inserted {inserted_pages} PDF {} from `{pdf_name}`.",
@@ -5589,7 +5623,7 @@ impl Session {
 
         crate::sync_state::merge_studio_prefs(&mut self.prefs, pkg.prefs, true);
         self.apply_pen_size_preferences();
-        let _ = self.save_prefs();
+        self.persist_prefs_best_effort();
         if !self.notebooks.is_empty() {
             let idx = self.active_notebook.min(self.notebooks.len() - 1);
             self.active_notebook = idx;
@@ -5598,7 +5632,7 @@ impl Session {
         self.history.clear();
         self.sync_reconcile_slots();
         self.sync_mark_prefs_dirty();
-        let _ = self.save_library();
+        self.persist_library_best_effort();
         self.sync_persist_manifest();
         self.save_current_web_bundle();
         self.bump_revision();
@@ -5947,7 +5981,7 @@ fn remember_pen_size(session: &mut Session, kind: PenKind, size: f32) {
     }
     *saved_size = size;
     session.sync_mark_prefs_dirty();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
 }
 
 fn remember_pen_smoothing(session: &mut Session, kind: PenKind, smoothing: &SmoothingConfig) {
@@ -5960,7 +5994,7 @@ fn remember_pen_smoothing(session: &mut Session, kind: PenKind, smoothing: &Smoo
     }
     *saved = clean;
     session.sync_mark_prefs_dirty();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
 }
 
 fn apply_buffer_patches(sm: &mut SmoothingConfig, p: &SetSmoothingParams) {
@@ -6269,7 +6303,7 @@ fn cmd_palette_set_wildcard(
     }
 
     if p.persist.unwrap_or(true) {
-        let _ = session.save_prefs();
+        session.persist_prefs_best_effort();
     }
     Ok(json!({
         "target": target,
@@ -6332,7 +6366,7 @@ fn cmd_palette_set_color(
         .palette_by_id(&target_preset_id)
         .map_or(0, |pal| pal.colors(target).len());
     if p.persist.unwrap_or(true) {
-        let _ = session.save_prefs();
+        session.persist_prefs_best_effort();
     }
     Ok(json!({
         "preset_id": target_preset_id,
@@ -6385,7 +6419,7 @@ fn cmd_palette_remove_color(
     };
     session.prefs.sync_active_palettes();
 
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     Ok(json!({
         "preset_id": target_preset_id,
         "target": target,
@@ -6428,7 +6462,7 @@ fn cmd_palette_reset(
         other => return Err(invalid(id, format!("unknown palette target `{other}`"))),
     }
     session.prefs.sync_active_palettes();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     Ok(json!({
         "preset_id": target_id,
         "inkCount": session.prefs.ink_palette.len(),
@@ -6448,7 +6482,7 @@ fn cmd_palette_select_preset(
     }
     session.prefs.active_palette_id = req_id.clone();
     session.prefs.sync_active_palettes();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     Ok(json!({
         "active_id": req_id,
         "preset": session.prefs.active_palette(),
@@ -6600,7 +6634,7 @@ fn cmd_palette_save_preset(
         .palette_by_id(&preset_id)
         .cloned()
         .ok_or_else(|| invalid(id, "failed to store color palette preset"))?;
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     Ok(json!({
         "id": saved.id,
         "preset": saved,
@@ -6642,7 +6676,7 @@ fn cmd_palette_delete_preset(
     }
     session.prefs.sync_active_palettes();
 
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     Ok(json!({
         "deleted_id": req_id,
         "active_id": session.prefs.active_palette_id,
@@ -6744,7 +6778,7 @@ fn cmd_preset_save(session: &mut Session, id: &str, params: &Value) -> Result<Va
         session.set_active_custom_preset(kind, Some(saved.id.clone()));
     }
 
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     Ok(json!({
         "id": saved.id,
         "preset": saved,
@@ -6810,7 +6844,7 @@ fn cmd_preset_delete(
     };
     session.prefs.custom_presets.remove(pos);
     session.clear_active_custom_preset_by_id(&req_id);
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     Ok(json!({
         "deleted": req_id,
         "count": session.prefs.custom_presets.len()
@@ -7035,7 +7069,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         session.prefs.dock_presets_pinned = dock_presets_pinned;
     }
     if p.persist.unwrap_or(true) {
-        let _ = session.save_prefs();
+        session.persist_prefs_best_effort();
         session.bump_revision();
     }
     Ok(json!({
@@ -7173,7 +7207,7 @@ fn cmd_theme_save_infinite_preset(
         session.prefs.infinite_theme = saved.to_infinite_config();
     }
 
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "preset": saved,
@@ -7208,7 +7242,7 @@ fn cmd_theme_apply_infinite_preset(
     };
     session.prefs.theme = preset.base_theme;
     session.prefs.infinite_theme = preset.to_infinite_config();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "preset": preset,
@@ -7242,7 +7276,7 @@ fn cmd_theme_delete_infinite_preset(
         ));
     };
     session.prefs.infinite_theme_presets.remove(pos);
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "deleted": req_id,
@@ -7271,7 +7305,7 @@ fn cmd_updates_set_auto_check(
 ) -> Result<Value, EngineError> {
     let p: SetAutoCheckUpdatesParams = parse_params(id, params)?;
     session.prefs.auto_check_updates = p.enabled;
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "auto_check_updates": session.prefs.auto_check_updates,
@@ -7290,7 +7324,7 @@ fn cmd_updates_set_desktop_shortcut(
 ) -> Result<Value, EngineError> {
     let p: SetDesktopShortcutParams = parse_params(id, params)?;
     session.prefs.auto_create_desktop_shortcut = p.enabled;
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "auto_create_desktop_shortcut": session.prefs.auto_create_desktop_shortcut,
@@ -7334,7 +7368,7 @@ fn cmd_stylus_set_buttons(
         session.prefs.stylus_buttons.eraser_end = action;
     }
     session.prefs.stylus_buttons = session.prefs.stylus_buttons.sanitized();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "barrel_button": session.prefs.stylus_buttons.barrel_button,
@@ -7355,7 +7389,7 @@ fn cmd_stylus_set_input_mode(
 ) -> Result<Value, EngineError> {
     let p: SetStylusInputModeParams = parse_params(id, params)?;
     session.prefs.stylus_only_drawing = p.stylus_only_drawing;
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "stylus_only_drawing": session.prefs.stylus_only_drawing,
@@ -7406,7 +7440,7 @@ fn cmd_pen_set_draw_and_hold(
         session.prefs.draw_and_hold_delay_ms = delay_ms;
     }
     if p.persist.unwrap_or(true) {
-        let _ = session.save_prefs();
+        session.persist_prefs_best_effort();
     }
     session.bump_revision();
     Ok(json!({
@@ -7447,7 +7481,7 @@ fn cmd_pen_set_scribble_to_erase(
         live.scribble_erase_plan = None;
     }
     if p.persist.unwrap_or(true) {
-        let _ = session.save_prefs();
+        session.persist_prefs_best_effort();
     }
     session.bump_revision();
     Ok(json!({
@@ -7485,7 +7519,7 @@ fn cmd_canvas_set_snap_settings(
     if let Some(snap_to_alignment_guides) = p.snap_to_alignment_guides {
         session.prefs.snap_to_alignment_guides = snap_to_alignment_guides;
     }
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "snap_to_grid": session.prefs.snap_to_grid,
@@ -7518,7 +7552,7 @@ fn cmd_selection_set_lock_proportions(
     if let Some(locked) = p.locked {
         session.prefs.lock_proportions_on_resize = locked;
     }
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "lock_proportions_on_resize": session.prefs.lock_proportions_on_resize,
@@ -8840,7 +8874,7 @@ fn store_saved_element(
     );
     validate_studio_prefs_storage(&next_prefs, id)?;
     session.prefs = next_prefs;
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(session.prefs.saved_elements.len())
 }
@@ -8960,7 +8994,7 @@ fn cmd_element_delete(
         return Err(invalid(id, format!("unknown saved element `{}`", p.id)));
     };
     session.prefs.saved_elements.remove(pos);
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "deleted_id": req_id,
@@ -9014,7 +9048,7 @@ fn cmd_element_rename(
     }
     validate_studio_prefs_storage(&next_prefs, id)?;
     session.prefs = next_prefs;
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "id": req_id,
@@ -9065,7 +9099,7 @@ fn cmd_element_folder_create(
     let mut folders = session.prefs.sticker_folders.clone();
     folders.push(clean.clone());
     session.prefs.sticker_folders = sanitize_library_folders(&folders);
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({ "path": clean, "created": true }))
 }
@@ -9146,7 +9180,7 @@ fn cmd_element_folder_rename(
         normalize_sticker_folders_and_elements(&updated_folders, &mut next_prefs.saved_elements);
     validate_studio_prefs_storage(&next_prefs, id)?;
     session.prefs = next_prefs;
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "oldPath": old_clean,
@@ -9192,7 +9226,7 @@ fn cmd_element_folder_delete(
         .prefs
         .sticker_folders
         .retain(|folder| folder_path_suffix(folder, &clean).is_none());
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({ "path": clean, "moved_to_unfiled": moved }))
 }
@@ -9230,7 +9264,7 @@ fn cmd_element_set_folder(
         &session.prefs.sticker_folders,
         &mut session.prefs.saved_elements,
     );
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     let canonical_folder = session
         .prefs
@@ -9249,7 +9283,7 @@ fn cmd_element_set_view_prefs(
     let p: SetElementViewPrefsParams = parse_params(id, params)?;
     session.prefs.show_sticker_names = p.show_names;
     session.prefs = session.prefs.sanitized();
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "show_names": session.prefs.show_sticker_names,
@@ -9343,7 +9377,7 @@ fn cmd_element_import_pack(
     );
     validate_studio_prefs_storage(&next_prefs, id)?;
     session.prefs = next_prefs;
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "imported": imported_count,
@@ -9402,7 +9436,7 @@ fn cmd_style_favorite_save(
     }
     .sanitized();
     session.prefs.style_favorites.push(fav.clone());
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "favorite": fav,
@@ -9439,7 +9473,7 @@ fn cmd_style_favorite_apply(
     }
     remember_pen_size(session, fav.kind, fav.size);
     session.set_active_tool(ToolKind::Pen(fav.kind));
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({ "favorite": fav }))
 }
@@ -9460,7 +9494,7 @@ fn cmd_style_favorite_delete(
         return Err(invalid(id, format!("unknown style favorite `{}`", p.id)));
     };
     session.prefs.style_favorites.remove(pos);
-    let _ = session.save_prefs();
+    session.persist_prefs_best_effort();
     session.bump_revision();
     Ok(json!({
         "deleted_id": req_id,
@@ -9680,5 +9714,21 @@ mod tests {
         assert_eq!(session.trashed_notebooks[0].doc.title, "WeirdTrash");
         assert!(session.trashed_notebooks[0].deleted_at_ms <= now_after);
         assert!(session.trashed_notebooks[0].deleted_at_ms >= 0);
+    }
+
+    #[test]
+    fn sanitize_io_path_rejects_windows_reserved_device_names() {
+        for bad in ["CON", "con.txt", "NUL.pcraft", "com1.pdf", "LPT9"] {
+            assert!(
+                super::sanitize_io_path("export.pdf", bad).is_err(),
+                "expected `{bad}` to be rejected"
+            );
+        }
+        for good in ["console.pcraft", "common.pdf", "notes_com10.pcraft"] {
+            assert!(
+                super::sanitize_io_path("export.pdf", good).is_ok(),
+                "expected `{good}` to be accepted"
+            );
+        }
     }
 }

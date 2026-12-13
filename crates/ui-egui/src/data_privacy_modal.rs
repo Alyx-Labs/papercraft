@@ -460,6 +460,7 @@ mod tests {
         );
         dismiss_and_continue(&mut first_app);
         assert_eq!(first_app.view.active_modal, Some(ActiveModal::NewNotebook));
+        drop(first_app);
 
         // 2. Reopening skips both modals.
         let same_release = Session::open_desktop_library(dir.clone());
@@ -467,6 +468,7 @@ mod tests {
         assert_eq!(same_app.view.active_modal, None);
         crate::modal::open(&mut same_app, ActiveModal::NewNotebook);
         assert_eq!(same_app.view.active_modal, Some(ActiveModal::NewNotebook));
+        drop(same_app);
 
         // 3. Updating from a prior release after dismissing stays dismissed until revision is bumped.
         let mut upgraded = papercraft_sync::load_global_state(&dir);

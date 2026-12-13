@@ -632,6 +632,7 @@ mod tests {
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_appearance_sliders_visible(&ctx, &mut app, viewport, &mut time);
+        drop(app);
 
         // 2. Reopening does not show InfiniteTheme again when opening a notebook.
         let same_session = Session::open_desktop_library(dir.clone());
@@ -641,6 +642,7 @@ mod tests {
         assert_eq!(same_app.view.screen, crate::AppScreen::Editor);
         assert_eq!(same_app.view.active_modal, None);
         assert!(!same_app.view.inspector_open);
+        drop(same_app);
 
         // 3. Updating from a prior release does not re-show InfiniteTheme unless revision is bumped.
         verify_infinite_theme_stays_hidden_across_normal_updates(&dir);

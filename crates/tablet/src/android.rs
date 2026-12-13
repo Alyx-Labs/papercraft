@@ -4,7 +4,8 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteArray, JObject, JString, JValue, JValueOwned};
@@ -35,6 +36,8 @@ struct AndroidPlatformState {
     fullscreen: bool,
     pending_back_presses: u32,
     pending_lifecycle_flush: bool,
+    lifecycle_flush_seq: u64,
+    completed_lifecycle_flush_seq: u64,
     connected_devices: Vec<ConnectedPenDevice>,
     devices_dirty: bool,
     last_pen_wall_time: Option<std::time::Instant>,
@@ -43,10 +46,15 @@ struct AndroidPlatformState {
 static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
 static ACTIVITY_REF: OnceLock<Global<JObject<'static>>> = OnceLock::new();
 static PLATFORM_STATE: OnceLock<Mutex<AndroidPlatformState>> = OnceLock::new();
+static LIFECYCLE_FLUSH_CV: OnceLock<Condvar> = OnceLock::new();
 static REPAINT_WAKER: OnceLock<Mutex<Option<RepaintWaker>>> = OnceLock::new();
 
 fn state_lock() -> &'static Mutex<AndroidPlatformState> {
     PLATFORM_STATE.get_or_init(|| Mutex::new(AndroidPlatformState::default()))
+}
+
+fn lifecycle_flush_cv() -> &'static Condvar {
+    LIFECYCLE_FLUSH_CV.get_or_init(Condvar::new)
 }
 
 fn repaint_waker_lock() -> &'static Mutex<Option<RepaintWaker>> {
@@ -61,11 +69,17 @@ pub fn set_repaint_waker(waker: RepaintWaker) {
 }
 
 fn request_repaint() {
+    let _ = trigger_repaint();
+}
+
+fn trigger_repaint() -> bool {
     if let Ok(guard) = repaint_waker_lock().lock()
         && let Some(waker) = guard.as_ref()
     {
         waker();
+        return true;
     }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -199,10 +213,21 @@ extern "system" fn native_on_lifecycle_flush<'local>(
 ) {
     unowned_env
         .with_env(|_env| -> jni::errors::Result<()> {
-            if let Ok(mut guard) = state_lock().lock() {
+            let target_seq = state_lock().lock().ok().map(|mut guard| {
+                guard.lifecycle_flush_seq = guard.lifecycle_flush_seq.wrapping_add(1);
                 guard.pending_lifecycle_flush = true;
+                guard.lifecycle_flush_seq
+            });
+            if trigger_repaint()
+                && let Some(target) = target_seq
+                && let Ok(guard) = state_lock().lock()
+            {
+                let _ = lifecycle_flush_cv().wait_timeout_while(
+                    guard,
+                    Duration::from_millis(500),
+                    |g| g.completed_lifecycle_flush_seq != target,
+                );
             }
-            request_repaint();
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
@@ -712,6 +737,13 @@ pub fn take_lifecycle_flush() -> bool {
         .lock()
         .map(|mut g| std::mem::take(&mut g.pending_lifecycle_flush))
         .unwrap_or(false)
+}
+
+pub fn mark_lifecycle_flush_complete() {
+    if let Ok(mut guard) = state_lock().lock() {
+        guard.completed_lifecycle_flush_seq = guard.lifecycle_flush_seq;
+        lifecycle_flush_cv().notify_all();
+    }
 }
 
 pub fn poll_file_events() -> Vec<AndroidFileEvent> {

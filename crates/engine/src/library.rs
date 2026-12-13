@@ -1,8 +1,10 @@
 //! Optional on-disk `.pcraft` library persistence for desktop sessions.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use papercraft_color::Color;
@@ -11,7 +13,9 @@ use papercraft_doc::{
     sanitize_library_folders, sanitize_library_tag_colors, sanitize_notebook_tags,
     sanitize_notebook_title,
 };
-use papercraft_format::{load_document_bytes, save_document_bytes};
+use papercraft_format::{
+    FormatError, load_document_bytes, save_document_bytes, save_document_bytes_fast,
+};
 use uuid::Uuid;
 
 use crate::{MAX_NOTEBOOKS, Session};
@@ -21,8 +25,200 @@ pub(crate) const STUDIO_PREFS_FILE: &str = "studio_prefs.json";
 const MAX_PREFS_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const TRASH_DIR: &str = "trash";
 const TRASH_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const MAX_PLAUSIBLE_WALL_JUMP_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 const MAX_TRASH_NOTEBOOKS: usize = 256;
 const MAX_TRASH_SCAN_FILES: usize = 4096;
+const MAX_REPORTED_DECODE_FILES: usize = 32;
+
+/// Native/desktop persistence health and Golden Rule 6 recovery state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalStorageStatus {
+    pub active: bool,
+    pub storage_locked: bool,
+    pub lock_reason: Option<String>,
+    pub prefs_locked: bool,
+    pub prefs_error: Option<String>,
+    pub has_unsaved_write_error: bool,
+    pub last_write_error: Option<String>,
+    pub corrupt_notebook_files: Vec<String>,
+    pub newer_version_notebook_files: Vec<String>,
+    pub corrupt_trash_files: Vec<String>,
+    pub truncated_notebook_count: usize,
+}
+
+impl LocalStorageStatus {
+    #[must_use]
+    pub fn total_decode_issue_count(&self) -> usize {
+        self.corrupt_notebook_files
+            .len()
+            .saturating_add(self.newer_version_notebook_files.len())
+            .saturating_add(self.corrupt_trash_files.len())
+            .saturating_add(usize::from(self.truncated_notebook_count > 0))
+    }
+
+    #[must_use]
+    pub fn has_any_issue(&self) -> bool {
+        self.storage_locked
+            || self.prefs_locked
+            || self.has_unsaved_write_error
+            || self.total_decode_issue_count() > 0
+    }
+}
+
+/// Snapshot scheduled for off-thread background autosave, stamped with a per-path epoch.
+#[derive(Clone, Debug)]
+pub struct AutosaveJob {
+    pub slot_idx: usize,
+    pub path: PathBuf,
+    pub epoch: u64,
+    pub doc: Arc<Document>,
+}
+
+#[derive(Default)]
+struct PathCoordinatorEntry {
+    io_lock: Mutex<()>,
+    epoch: AtomicU64,
+}
+
+/// Serializes filesystem writes, renames, and deletions per target path and rejects stale
+/// background autosave snapshots superseded by newer synchronous edits or deletions.
+#[derive(Debug, Default)]
+pub struct PathIoCoordinator {
+    paths: Mutex<HashMap<PathBuf, Arc<PathCoordinatorEntry>>>,
+}
+
+impl PathIoCoordinator {
+    fn entry_for(&self, path: &Path) -> Arc<PathCoordinatorEntry> {
+        let mut guard = self
+            .paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = guard.get(path) {
+            Arc::clone(existing)
+        } else {
+            let created = Arc::new(PathCoordinatorEntry::default());
+            guard.insert(path.to_path_buf(), Arc::clone(&created));
+            created
+        }
+    }
+
+    /// Advances and returns the monotonic epoch for `path`.
+    #[must_use]
+    pub fn bump_epoch(&self, path: &Path) -> u64 {
+        self.entry_for(path)
+            .epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1)
+    }
+
+    /// Writes `doc` atomically to `path` only if `expected_epoch` is still the latest epoch
+    /// queued for `path`. Returns `Ok(false)` when a newer write/delete superseded this snapshot.
+    pub fn write_document_if_current(
+        &self,
+        path: &Path,
+        expected_epoch: u64,
+        doc: &Document,
+    ) -> Result<bool, String> {
+        let entry = self.entry_for(path);
+        if entry.epoch.load(Ordering::Acquire) != expected_epoch {
+            return Ok(false);
+        }
+        let mut snapshot = doc.clone();
+        snapshot.sync_active_to_pages();
+        let bytes = save_document_bytes_fast(&snapshot)
+            .map_err(|err| format!("failed to serialize notebook: {err}"))?;
+
+        let _io_guard = entry
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if entry.epoch.load(Ordering::Acquire) != expected_epoch {
+            return Ok(false);
+        }
+        papercraft_sync::write_bytes_atomic(path, &bytes)
+            .map_err(|err| format!("failed to write `{}`: {err}", path.display()))?;
+        Ok(true)
+    }
+
+    /// Synchronously advances `path`'s epoch, serializes `doc`, and writes atomically under the
+    /// per-path I/O lock so in-flight background jobs can never clobber it.
+    pub fn write_document_sync(&self, path: &Path, doc: &Document) -> Result<(), String> {
+        let entry = self.entry_for(path);
+        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let mut snapshot = doc.clone();
+        snapshot.sync_active_to_pages();
+        let bytes = save_document_bytes_fast(&snapshot)
+            .map_err(|err| format!("failed to serialize notebook: {err}"))?;
+
+        let _io_guard = entry
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        papercraft_sync::write_bytes_atomic(path, &bytes)
+            .map_err(|err| format!("failed to write `{}`: {err}", path.display()))
+    }
+
+    /// Synchronously writes pre-encoded bytes to `path` while invalidating older epochs.
+    pub fn write_bytes_sync(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        let entry = self.entry_for(path);
+        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let _io_guard = entry
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        papercraft_sync::write_bytes_atomic(path, bytes)
+            .map_err(|err| format!("failed to write `{}`: {err}", path.display()))
+    }
+
+    /// Synchronously invalidates `path`'s epoch and removes it on disk if present.
+    pub fn remove_file_sync(&self, path: &Path) -> std::io::Result<()> {
+        let entry = self.entry_for(path);
+        entry.epoch.fetch_add(1, Ordering::AcqRel);
+        let _io_guard = entry
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Synchronously invalidates both endpoints and renames `src` to `dst` in deadlock-free
+    /// sorted lock order.
+    pub fn rename_file_sync(&self, src: &Path, dst: &Path) -> std::io::Result<()> {
+        if src == dst {
+            return Ok(());
+        }
+        let e_src = self.entry_for(src);
+        let e_dst = self.entry_for(dst);
+        e_src.epoch.fetch_add(1, Ordering::AcqRel);
+        e_dst.epoch.fetch_add(1, Ordering::AcqRel);
+        let (first, second) = if src <= dst {
+            (&e_src, &e_dst)
+        } else {
+            (&e_dst, &e_src)
+        };
+        let _g1 = first
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g2 = second
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        papercraft_sync::rename_with_retry(src, dst)
+    }
+}
+
+impl std::fmt::Debug for PathCoordinatorEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PathCoordinatorEntry")
+            .field("epoch", &self.epoch.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
 
 /// A notebook held for recovery after it is removed from the active library.
 #[derive(Clone, Debug)]
@@ -40,6 +236,9 @@ pub(crate) struct LibraryState {
     pub(crate) slot_dirty: Vec<bool>,
     pub(crate) slot_view_dirty: Vec<bool>,
     pub(crate) next_seq: u64,
+    pub(crate) io_coordinator: Arc<PathIoCoordinator>,
+    pub(crate) storage_status: LocalStorageStatus,
+    pub(crate) trash_last_wall_ms: i64,
 }
 
 impl LibraryState {
@@ -96,8 +295,9 @@ impl LibraryState {
         if index < self.slot_files.len()
             && let Some(path) = self.slot_files.remove(index)
             && self.dir.is_some()
+            && !self.storage_status.storage_locked
         {
-            let _ = fs::remove_file(path);
+            let _ = self.io_coordinator.remove_file_sync(&path);
         }
         if index < self.slot_dirty.len() {
             self.slot_dirty.remove(index);
@@ -125,16 +325,154 @@ impl LibraryState {
     }
 }
 
-/// Returns the default portable PaperCraft library directory.
+/// Returns the default PaperCraft library directory, falling back to an OS-standard writable
+/// user-data location when the portable directory beside a system-installed binary is read-only.
 ///
-/// - Standalone executables (Windows `.exe`, raw Unix binary): `<exe_dir>/library`
-/// - Linux AppImage (`APPIMAGE` env var set): `<appimage_dir>/library` (never the read-only mount)
+/// - Standalone executables (Windows `.exe`, raw Unix binary): `<exe_dir>/library` (or OS user data fallback if fresh & read-only)
+/// - Linux AppImage (`APPIMAGE` env var set): `<appimage_dir>/library` (or XDG user data fallback if read-only)
 /// - macOS `.app` bundle (`*.app/Contents/MacOS/*`): `~/Library/Application Support/PaperCraft/library`
 pub fn default_library_dir() -> Option<PathBuf> {
     let exe_path = std::env::current_exe().ok()?;
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    resolve_library_dir(&exe_path, appimage.as_deref(), home.as_deref())
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let fallback = os_fallback_library_dir_from_env(
+        std::env::consts::OS,
+        local_app_data.as_deref(),
+        app_data.as_deref(),
+        xdg_data_home.as_deref(),
+        home.as_deref(),
+    );
+    resolve_library_dir_with_fallback(
+        &exe_path,
+        appimage.as_deref(),
+        home.as_deref(),
+        fallback.as_deref(),
+        probe_dir_writable,
+    )
+}
+
+fn non_empty_path(p: Option<&Path>) -> Option<&Path> {
+    p.filter(|d| !d.as_os_str().is_empty())
+}
+
+fn os_fallback_library_dir_from_env(
+    target_os: &str,
+    local_app_data: Option<&Path>,
+    app_data: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    match target_os {
+        "windows" => non_empty_path(local_app_data)
+            .or_else(|| non_empty_path(app_data))
+            .map(|base| base.join("PaperCraft").join("library")),
+        "macos" => non_empty_path(home).map(|h| {
+            h.join("Library")
+                .join("Application Support")
+                .join("PaperCraft")
+                .join("library")
+        }),
+        _ => non_empty_path(xdg_data_home)
+            .map(|xdg| xdg.join("papercraft").join("library"))
+            .or_else(|| {
+                non_empty_path(home).map(|h| {
+                    h.join(".local")
+                        .join("share")
+                        .join("papercraft")
+                        .join("library")
+                })
+            }),
+    }
+}
+
+fn has_existing_library_data(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    for marker in [
+        papercraft_sync::GLOBAL_SYNC_FILE,
+        papercraft_sync::PROFILES_DIR,
+        papercraft_sync::ACCOUNTS_DIR,
+        LIBRARY_MARKER_FILE,
+        STUDIO_PREFS_FILE,
+        papercraft_sync::SYNC_MANIFEST_FILE,
+    ] {
+        if dir.join(marker).exists() {
+            return true;
+        }
+    }
+    fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries
+            .flatten()
+            .take(64)
+            .any(|entry| is_notebook_file(&entry.path()))
+    })
+}
+
+fn probe_dir_writable(dir: &Path) -> bool {
+    let existing_anchor = if dir.exists() {
+        if !dir.is_dir() {
+            return false;
+        }
+        dir.to_path_buf()
+    } else {
+        let Some(found) = dir
+            .ancestors()
+            .find(|anc| !anc.as_os_str().is_empty() && anc.exists())
+        else {
+            return false;
+        };
+        if !found.is_dir() {
+            return false;
+        }
+        found.to_path_buf()
+    };
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let probe_path = existing_anchor.join(format!(
+        ".papercraft-dir-probe-{}-{nanos}",
+        std::process::id()
+    ));
+    match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe_path)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe_path);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn resolve_library_dir_with_fallback<F>(
+    exe_path: &Path,
+    appimage: Option<&Path>,
+    home: Option<&Path>,
+    fallback: Option<&Path>,
+    probe_writable: F,
+) -> Option<PathBuf>
+where
+    F: Fn(&Path) -> bool,
+{
+    let primary = resolve_library_dir(exe_path, appimage, home)?;
+    if has_existing_library_data(&primary) {
+        return Some(primary);
+    }
+    if probe_writable(&primary) {
+        return Some(primary);
+    }
+    if let Some(fb) = fallback.filter(|p| !p.as_os_str().is_empty() && *p != primary.as_path()) {
+        return Some(fb.to_path_buf());
+    }
+    Some(primary)
 }
 
 fn resolve_library_dir(
@@ -307,15 +645,76 @@ pub(crate) fn count_ncraft_files_in_dir(dir: &Path) -> usize {
     count
 }
 
+#[derive(Default)]
+struct LibraryDecodeReport {
+    corrupt_notebook_files: Vec<String>,
+    newer_version_notebook_files: Vec<String>,
+    truncated_notebook_count: usize,
+}
+
+fn push_bounded_file_name(list: &mut Vec<String>, path: &Path) {
+    if list.len() >= MAX_REPORTED_DECODE_FILES {
+        return;
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map_or_else(|| path.display().to_string(), str::to_string);
+    if !list.iter().any(|existing| existing == &name) {
+        list.push(name);
+    }
+}
+
+fn is_atomic_temp_filename(name: &str) -> bool {
+    let Some((_, suffix)) = name.rsplit_once(".tmp.") else {
+        return false;
+    };
+    let mut parts = suffix.split('.');
+    let Some(pid) = parts.next() else {
+        return false;
+    };
+    let Some(seq) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && !pid.is_empty()
+        && pid.chars().all(|c| c.is_ascii_digit())
+        && !seq.is_empty()
+        && seq.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Removes orphaned `.tmp.<pid>.<seq>` atomic-write staging files from `dir` when the caller
+/// holds the exclusive workspace lock and storage is not in read-only recovery mode.
+pub(crate) fn sweep_stale_temp_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(MAX_TRASH_SCAN_FILES) {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_atomic_temp_filename(name) {
+            continue;
+        }
+        if fs::symlink_metadata(&path)
+            .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 struct LoadedEntry {
     modified: SystemTime,
     path: PathBuf,
     doc: Document,
 }
 
-fn read_library_entries(dir: &Path) -> Vec<LoadedEntry> {
+fn read_library_entries_with_report(dir: &Path) -> (Vec<LoadedEntry>, LibraryDecodeReport) {
+    let mut report = LibraryDecodeReport::default();
     let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+        return (Vec::new(), report);
     };
     let mut loaded = Vec::new();
     for entry in entries.flatten() {
@@ -324,13 +723,33 @@ fn read_library_entries(dir: &Path) -> Vec<LoadedEntry> {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
+            log::warn!("Skipping unreadable notebook metadata `{}`", path.display());
+            push_bounded_file_name(&mut report.corrupt_notebook_files, &path);
             continue;
         };
-        let Ok(raw) = fs::read(&path) else {
-            continue;
+        let raw = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                log::warn!("Failed reading notebook `{}`: {err}", path.display());
+                push_bounded_file_name(&mut report.corrupt_notebook_files, &path);
+                continue;
+            }
         };
-        let Ok(mut doc) = load_document_bytes(&raw) else {
-            continue;
+        let mut doc = match load_document_bytes(&raw) {
+            Ok(doc) => doc,
+            Err(FormatError::UnsupportedVersion(ver)) => {
+                log::warn!(
+                    "Skipping newer-version notebook `{}` (schema/binary v{ver})",
+                    path.display()
+                );
+                push_bounded_file_name(&mut report.newer_version_notebook_files, &path);
+                continue;
+            }
+            Err(err) => {
+                log::warn!("Skipping corrupted notebook `{}`: {err}", path.display());
+                push_bounded_file_name(&mut report.corrupt_notebook_files, &path);
+                continue;
+            }
         };
         doc.title = sanitize_notebook_title(&doc.title);
         doc.sync_active_to_pages();
@@ -369,14 +788,22 @@ fn read_library_entries(dir: &Path) -> Vec<LoadedEntry> {
             .then_with(|| a.doc.id.cmp(&b.doc.id))
             .then_with(|| a.path.cmp(&b.path))
     });
-    loaded.truncate(MAX_NOTEBOOKS);
-    loaded
+    if loaded.len() > MAX_NOTEBOOKS {
+        report.truncated_notebook_count = loaded.len() - MAX_NOTEBOOKS;
+        log::warn!(
+            "Library `{}` contains {} notebooks; truncating active view to {MAX_NOTEBOOKS}",
+            dir.display(),
+            loaded.len()
+        );
+        loaded.truncate(MAX_NOTEBOOKS);
+    }
+    (loaded, report)
 }
 
 fn write_document_file(path: &Path, doc: &Document) -> Result<(), String> {
     let mut snapshot = doc.clone();
     snapshot.sync_active_to_pages();
-    let bytes = save_document_bytes(&snapshot)
+    let bytes = save_document_bytes_fast(&snapshot)
         .map_err(|err| format!("failed to serialize notebook: {err}"))?;
     papercraft_sync::write_bytes_atomic(path, &bytes)
         .map_err(|err| format!("failed to write `{}`: {err}", path.display()))
@@ -390,12 +817,29 @@ fn parse_trash_filename(path: &Path) -> Option<i64> {
     parts.next().is_none().then_some(deleted_at_ms)
 }
 
-fn read_trash_entries(dir: &Path) -> Vec<TrashedNotebook> {
+fn read_trash_entries_with_report(
+    dir: &Path,
+    allow_disk_cleanup: bool,
+    last_trash_wall_ms: i64,
+) -> (Vec<TrashedNotebook>, Vec<String>, i64) {
+    let mut corrupt_trash = Vec::new();
     let trash_dir = dir.join(TRASH_DIR);
-    let Ok(entries) = fs::read_dir(&trash_dir) else {
-        return Vec::new();
-    };
     let now_ms = unix_now_ms();
+    let clock_jumped = last_trash_wall_ms > 0
+        && now_ms.saturating_sub(last_trash_wall_ms) > MAX_PLAUSIBLE_WALL_JUMP_MS;
+    if clock_jumped {
+        log::warn!(
+            "Skipping automatic Trash expiration due to forward clock jump ({last_trash_wall_ms} -> {now_ms})"
+        );
+    }
+    let next_wall_ms = if clock_jumped {
+        last_trash_wall_ms
+    } else {
+        now_ms.max(last_trash_wall_ms)
+    };
+    let Ok(entries) = fs::read_dir(&trash_dir) else {
+        return (Vec::new(), corrupt_trash, next_wall_ms);
+    };
     let mut paths: Vec<(i64, PathBuf)> = entries
         .flatten()
         .take(MAX_TRASH_SCAN_FILES)
@@ -412,18 +856,29 @@ fn read_trash_entries(dir: &Path) -> Vec<TrashedNotebook> {
 
     let mut loaded = Vec::new();
     for (deleted_at_ms, path) in paths {
-        if now_ms.saturating_sub(deleted_at_ms) >= TRASH_RETENTION_MS {
-            let _ = fs::remove_file(path);
+        let expired = now_ms.saturating_sub(deleted_at_ms) >= TRASH_RETENTION_MS;
+        if expired && allow_disk_cleanup && !clock_jumped {
+            let _ = fs::remove_file(&path);
             continue;
         }
         if loaded.len() >= MAX_TRASH_NOTEBOOKS {
             continue;
         }
-        let Ok(raw) = fs::read(&path) else {
-            continue;
+        let raw = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                log::warn!("Failed reading Trash item `{}`: {err}", path.display());
+                push_bounded_file_name(&mut corrupt_trash, &path);
+                continue;
+            }
         };
-        let Ok(mut doc) = load_document_bytes(&raw) else {
-            continue;
+        let mut doc = match load_document_bytes(&raw) {
+            Ok(doc) => doc,
+            Err(err) => {
+                log::warn!("Skipping unreadable Trash item `{}`: {err}", path.display());
+                push_bounded_file_name(&mut corrupt_trash, &path);
+                continue;
+            }
         };
         doc.title = sanitize_notebook_title(&doc.title);
         doc.sync_active_to_pages();
@@ -435,35 +890,64 @@ fn read_trash_entries(dir: &Path) -> Vec<TrashedNotebook> {
             path: Some(path),
         });
     }
-    loaded
+    (loaded, corrupt_trash, next_wall_ms)
 }
 
 fn unix_now_ms() -> i64 {
     papercraft_sync_protocol::now_unix_ms()
 }
 
-fn load_prefs_file(dir: &Path) -> UserStudioConfig {
+enum PrefsLoadOutcome {
+    Loaded(Box<UserStudioConfig>),
+    Missing,
+    Corrupt(String),
+}
+
+fn load_prefs_file_checked(dir: &Path, allow_writes: bool) -> PrefsLoadOutcome {
     let path = dir.join(STUDIO_PREFS_FILE);
-    let Ok(meta) = fs::metadata(&path) else {
-        return UserStudioConfig::default();
+    let meta = match fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return PrefsLoadOutcome::Missing,
+        Err(err) => {
+            log::warn!("Failed reading `{}` metadata: {err}", path.display());
+            return PrefsLoadOutcome::Corrupt(format!(
+                "failed to read `{STUDIO_PREFS_FILE}`: {err}"
+            ));
+        }
     };
     if meta.len() > MAX_PREFS_FILE_BYTES {
-        return UserStudioConfig::default();
+        log::warn!(
+            "Preserving oversized `{}` ({} bytes > {MAX_PREFS_FILE_BYTES})",
+            path.display(),
+            meta.len()
+        );
+        return PrefsLoadOutcome::Corrupt(format!(
+            "`{STUDIO_PREFS_FILE}` exceeds the 20 MiB limit"
+        ));
     }
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return UserStudioConfig::default();
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            log::warn!("Failed reading `{}`: {err}", path.display());
+            return PrefsLoadOutcome::Corrupt(format!(
+                "failed to read `{STUDIO_PREFS_FILE}`: {err}"
+            ));
+        }
     };
     match serde_json::from_str::<UserStudioConfig>(&raw) {
         Ok(cfg) => {
             let needs_migration =
                 cfg.infinite_starter_presets_rev < papercraft_doc::INFINITE_PRESETS_MIGRATION_REV;
             let clean = cfg.sanitized();
-            if needs_migration {
+            if needs_migration && allow_writes {
                 let _ = write_prefs_file(dir, &clean);
             }
-            clean
+            PrefsLoadOutcome::Loaded(Box::new(clean))
         }
-        Err(_) => UserStudioConfig::default(),
+        Err(err) => {
+            log::warn!("Preserving malformed `{}`: {err}", path.display());
+            PrefsLoadOutcome::Corrupt(format!("malformed `{STUDIO_PREFS_FILE}`: {err}"))
+        }
     }
 }
 
@@ -495,14 +979,78 @@ impl Session {
     }
 
     pub(crate) fn open_library_mode(dir: PathBuf, mode: LibraryInitMode) -> (Self, bool) {
-        if fs::create_dir_all(&dir).is_err() {
-            return (Self::with_empty_library(None), false);
+        Self::open_library_mode_with_lock(dir, mode, false, None, 0)
+    }
+
+    pub(crate) fn open_library_mode_with_lock(
+        dir: PathBuf,
+        mode: LibraryInitMode,
+        inherited_storage_locked: bool,
+        inherited_lock_reason: Option<String>,
+        last_trash_wall_ms: i64,
+    ) -> (Self, bool) {
+        let mut storage_locked = inherited_storage_locked;
+        let mut lock_reason = inherited_lock_reason;
+        if !storage_locked && let Err(err) = fs::create_dir_all(&dir) {
+            storage_locked = true;
+            lock_reason.get_or_insert_with(|| {
+                format!(
+                    "Library folder `{}` is not writable ({err}).",
+                    dir.display()
+                )
+            });
+            if !dir.is_dir() {
+                let mut status = LocalStorageStatus {
+                    active: true,
+                    storage_locked: true,
+                    lock_reason,
+                    ..Default::default()
+                };
+                status.active = true;
+                return (Self::with_empty_library_and_status(None, status), false);
+            }
+        }
+        if !dir.is_dir() {
+            let status = LocalStorageStatus {
+                active: true,
+                storage_locked: true,
+                lock_reason: lock_reason.or_else(|| {
+                    Some(format!(
+                        "Library folder `{}` could not be opened.",
+                        dir.display()
+                    ))
+                }),
+                ..Default::default()
+            };
+            return (Self::with_empty_library_and_status(None, status), false);
         }
 
-        let prefs = load_prefs_file(&dir);
+        let (prefs, prefs_locked, prefs_error) =
+            match load_prefs_file_checked(&dir, !storage_locked) {
+                PrefsLoadOutcome::Loaded(cfg) => (*cfg, false, None),
+                PrefsLoadOutcome::Missing => (UserStudioConfig::default(), false, None),
+                PrefsLoadOutcome::Corrupt(err) => (UserStudioConfig::default(), true, Some(err)),
+            };
+
         let marker = dir.join(LIBRARY_MARKER_FILE);
         let marker_exists = marker.exists();
-        let loaded = read_library_entries(&dir);
+        let (loaded, decode_report) = read_library_entries_with_report(&dir);
+        let (trashed_notebooks, corrupt_trash_files, next_trash_wall_ms) =
+            read_trash_entries_with_report(&dir, !storage_locked, last_trash_wall_ms);
+
+        let status = LocalStorageStatus {
+            active: true,
+            storage_locked,
+            lock_reason,
+            prefs_locked,
+            prefs_error,
+            has_unsaved_write_error: false,
+            last_write_error: None,
+            corrupt_notebook_files: decode_report.corrupt_notebook_files,
+            newer_version_notebook_files: decode_report.newer_version_notebook_files,
+            corrupt_trash_files,
+            truncated_notebook_count: decode_report.truncated_notebook_count,
+        };
 
         if loaded.is_empty() {
             if mode == LibraryInitMode::BlankPlaceholderOnly && !marker_exists {
@@ -512,13 +1060,16 @@ impl Session {
                 };
                 session.apply_pen_size_preferences();
                 session.library = LibraryState {
-                    dir: Some(dir.clone()),
+                    dir: Some(dir),
                     slot_files: vec![None],
                     slot_dirty: vec![false],
                     slot_view_dirty: vec![false],
                     next_seq: 0,
+                    io_coordinator: Arc::new(PathIoCoordinator::default()),
+                    storage_status: status,
+                    trash_last_wall_ms: next_trash_wall_ms,
                 };
-                session.trashed_notebooks = read_trash_entries(&dir);
+                session.trashed_notebooks = trashed_notebooks;
                 return (session, true);
             }
             let mut session = Self {
@@ -527,16 +1078,20 @@ impl Session {
             };
             session.apply_pen_size_preferences();
             session.replace_notebooks_for_library(Vec::new(), Some(dir));
-            if let Some(ref library_dir) = session.library.dir {
-                session.trashed_notebooks = read_trash_entries(library_dir);
+            session.library.storage_status = status;
+            session.library.trash_last_wall_ms = next_trash_wall_ms;
+            session.trashed_notebooks = trashed_notebooks;
+            if !storage_locked {
+                let _ = session.save_library();
+                if !marker_exists {
+                    let _ = papercraft_sync::write_bytes_atomic(&marker, b"1");
+                }
             }
-            let _ = session.save_library();
-            let _ = fs::write(&marker, b"1");
             return (session, false);
         }
 
-        if !marker_exists {
-            let _ = fs::write(&marker, b"1");
+        if !marker_exists && !storage_locked {
+            let _ = papercraft_sync::write_bytes_atomic(&marker, b"1");
         }
 
         let mut docs = Vec::with_capacity(loaded.len());
@@ -559,16 +1114,18 @@ impl Session {
             slot_dirty: vec![false; count],
             slot_view_dirty: vec![false; count],
             next_seq: count as u64,
+            io_coordinator: Arc::new(PathIoCoordinator::default()),
+            storage_status: status,
+            trash_last_wall_ms: next_trash_wall_ms,
         };
-        if let Some(ref library_dir) = session.library.dir {
-            session.trashed_notebooks = read_trash_entries(library_dir);
-        }
+        session.trashed_notebooks = trashed_notebooks;
         (session, false)
     }
 
-    fn with_empty_library(dir: Option<PathBuf>) -> Self {
+    fn with_empty_library_and_status(dir: Option<PathBuf>, status: LocalStorageStatus) -> Self {
         let mut session = Self::default();
         session.replace_notebooks_for_library(Vec::new(), dir);
+        session.library.storage_status = status;
         session
     }
 
@@ -598,6 +1155,9 @@ impl Session {
             slot_dirty: vec![dir.is_some(); count],
             slot_view_dirty: vec![false; count],
             next_seq: 0,
+            io_coordinator: Arc::clone(&self.library.io_coordinator),
+            storage_status: self.library.storage_status.clone(),
+            trash_last_wall_ms: self.library.trash_last_wall_ms,
         };
         if let Some(ref lib_dir) = dir {
             for idx in 0..count {
@@ -626,29 +1186,126 @@ impl Session {
         self.library.dir.is_some() && self.library.has_dirty()
     }
 
+    /// Returns the shared per-path I/O coordinator for serializing writes and deletions.
+    #[must_use]
+    pub fn path_io_coordinator(&self) -> Arc<PathIoCoordinator> {
+        Arc::clone(&self.library.io_coordinator)
+    }
+
+    /// Returns the current local disk persistence status and any Golden Rule 6 warnings.
+    #[must_use]
+    pub fn local_storage_status(&self) -> &LocalStorageStatus {
+        &self.library.storage_status
+    }
+
+    /// Returns `true` when local filesystem writes are paused in read-only recovery mode.
+    #[must_use]
+    pub fn is_local_storage_locked(&self) -> bool {
+        self.library.storage_status.storage_locked || self.sync.root_storage_locked
+    }
+
+    /// Promotes any view-only dirty slots (such as last viewed page) for the next autosave pass.
+    pub fn promote_view_dirty_for_autosave(&mut self) {
+        if !self.is_local_storage_locked() {
+            self.library.promote_view_dirty_to_dirty();
+        }
+    }
+
+    pub fn record_local_write_error(&mut self, err: String) {
+        if self.is_local_storage_locked() {
+            return;
+        }
+        self.library.storage_status.has_unsaved_write_error = true;
+        self.library.storage_status.last_write_error = Some(err);
+    }
+
+    pub fn clear_local_write_error(&mut self) {
+        self.library.storage_status.has_unsaved_write_error = false;
+        self.library.storage_status.last_write_error = None;
+    }
+
+    /// Attempts an immediate synchronous flush of pending local documents, prefs, and manifests.
+    pub fn retry_local_storage_writes(&mut self) -> Result<(), String> {
+        if self.is_local_storage_locked() {
+            return Err(self
+                .library
+                .storage_status
+                .lock_reason
+                .clone()
+                .unwrap_or_else(|| "Local storage is in read-only recovery mode.".to_string()));
+        }
+        self.library.promote_view_dirty_to_dirty();
+        self.save_library()?;
+        if !self.library.storage_status.prefs_locked {
+            self.save_prefs()?;
+        }
+        self.persist_manifest_checked()?;
+        self.persist_global_state_checked()?;
+        self.clear_local_write_error();
+        Ok(())
+    }
+
     /// Saves custom palettes and user pen presets to `studio_prefs.json` when persistence is enabled.
     pub fn save_prefs(&self) -> Result<(), String> {
+        if self.library.storage_status.storage_locked || self.sync.root_storage_locked {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
+        if self.library.storage_status.prefs_locked {
+            return Err("Preferences are preserved in read-only recovery mode.".to_string());
+        }
         let Some(ref dir) = self.library.dir else {
             return Ok(());
         };
         write_prefs_file(dir, &self.prefs)
     }
 
-    /// Collects `(slot_index, path, doc_snapshot)` for all dirty notebooks and clears their
-    /// dirty flags so callers can write snapshots off the UI thread.
-    pub fn take_dirty_notebook_snapshots(
-        &mut self,
-    ) -> Result<Vec<(usize, PathBuf, Arc<Document>)>, String> {
+    pub(crate) fn persist_prefs_best_effort(&mut self) {
+        if self.library.dir.is_none()
+            || self.is_local_storage_locked()
+            || self.library.storage_status.prefs_locked
+        {
+            return;
+        }
+        match self.save_prefs() {
+            Ok(()) => {
+                if !self.has_dirty_notebooks() {
+                    self.clear_local_write_error();
+                }
+            }
+            Err(err) => {
+                log::warn!("Failed saving preferences: {err}");
+                self.record_local_write_error(err);
+            }
+        }
+    }
+
+    pub(crate) fn persist_library_best_effort(&mut self) {
+        if self.library.dir.is_none() || self.is_local_storage_locked() {
+            return;
+        }
+        if let Err(err) = self.save_library() {
+            log::warn!("Failed saving library notebooks: {err}");
+        }
+    }
+
+    /// Collects [`AutosaveJob`] snapshots for all dirty notebooks and clears their dirty flags
+    /// so callers can write snapshots off the UI thread with epoch-based race protection.
+    pub fn take_dirty_notebook_snapshots(&mut self) -> Result<Vec<AutosaveJob>, String> {
         self.sync_active_notebook_slot();
+        if self.is_local_storage_locked() {
+            return Ok(Vec::new());
+        }
         let Some(dir) = self.library.dir.clone() else {
             return Ok(Vec::new());
         };
-        fs::create_dir_all(&dir).map_err(|err| {
-            format!(
+        if let Err(err) = fs::create_dir_all(&dir) {
+            let msg = format!(
                 "failed to prepare library folder `{}`: {err}",
                 dir.display()
-            )
-        })?;
+            );
+            self.record_local_write_error(msg.clone());
+            return Err(msg);
+        }
 
         let count = self.notebooks.len();
         self.library.sync_len(count);
@@ -667,9 +1324,15 @@ impl Session {
                     allocated
                 }
             };
+            let epoch = self.library.io_coordinator.bump_epoch(&path);
             self.library.slot_dirty[idx] = false;
             self.library.slot_view_dirty[idx] = false;
-            out.push((idx, path, Arc::clone(&self.notebooks[idx])));
+            out.push(AutosaveJob {
+                slot_idx: idx,
+                path,
+                epoch,
+                doc: Arc::clone(&self.notebooks[idx]),
+            });
         }
         Ok(out)
     }
@@ -698,22 +1361,36 @@ impl Session {
 
     /// Saves all dirty notebooks in `self.notebooks` to `self.library_dir()`.
     pub fn save_library(&mut self) -> Result<usize, String> {
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
         let snapshots = self.take_dirty_notebook_snapshots()?;
         let mut saved = 0usize;
-        for (idx, (_, path, doc)) in snapshots.iter().enumerate() {
-            if let Err(err) = write_document_file(path, doc) {
-                for (rem_slot, rem_path, _) in &snapshots[idx..] {
-                    self.mark_slot_dirty_if_matching(*rem_slot, rem_path);
+        for (idx, job) in snapshots.iter().enumerate() {
+            if let Err(err) = self
+                .library
+                .io_coordinator
+                .write_document_if_current(&job.path, job.epoch, &job.doc)
+            {
+                for rem in &snapshots[idx..] {
+                    self.mark_slot_dirty_if_matching(rem.slot_idx, &rem.path);
                 }
+                self.record_local_write_error(err.clone());
                 return Err(err);
             }
             saved = saved.saturating_add(1);
+        }
+        if !snapshots.is_empty() {
+            self.clear_local_write_error();
         }
         Ok(saved)
     }
 
     /// Moves an active notebook into the 30-day recovery area without discarding its pages.
     pub(crate) fn move_notebook_to_trash(&mut self, index: usize) -> Result<(), String> {
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
         self.cleanup_expired_trash();
         if index >= self.notebooks.len() {
             return Err("notebook index out of bounds".to_string());
@@ -761,20 +1438,28 @@ impl Session {
             let Some(path) = path else {
                 return Err("could not allocate a file name in Trash".to_string());
             };
-            papercraft_sync::write_bytes_atomic(&path, &bytes)
+            self.library
+                .io_coordinator
+                .write_bytes_sync(&path, &bytes)
                 .map_err(|err| format!("failed to save notebook in Trash: {err}"))?;
 
             if let Some(source) = self.library.slot_files.get(index).and_then(Option::as_ref)
                 && source.exists()
-                && let Err(err) = fs::remove_file(source)
+                && let Err(err) = self.library.io_coordinator.remove_file_sync(source)
             {
-                let _ = fs::remove_file(&path);
+                let _ = self.library.io_coordinator.remove_file_sync(&path);
                 return Err(format!(
                     "failed to remove the notebook from the library: {err}"
                 ));
             }
             trash_entry.path = Some(path);
         }
+        self.library.trash_last_wall_ms = deleted_at_ms.max(self.library.trash_last_wall_ms);
+        self.sync.manifest.last_trash_wall_ms = self
+            .sync
+            .manifest
+            .last_trash_wall_ms
+            .max(self.library.trash_last_wall_ms);
         self.trashed_notebooks.push(trash_entry);
         Ok(())
     }
@@ -785,6 +1470,9 @@ impl Session {
         mut doc: Document,
         deleted_at_ms: i64,
     ) -> Result<(), String> {
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
         if self.trashed_notebooks.len() >= MAX_TRASH_NOTEBOOKS {
             return Err(
                 "Trash is full. Restore an item or wait for expired items to clear before importing more trash."
@@ -822,7 +1510,9 @@ impl Session {
             let Some(path) = path else {
                 return Err("could not allocate a file name in Trash".to_string());
             };
-            write_document_snapshot(&path, &doc_arc)?;
+            self.library
+                .io_coordinator
+                .write_document_sync(&path, &doc_arc)?;
             trash_entry.path = Some(path);
         }
         self.trashed_notebooks.push(trash_entry);
@@ -831,6 +1521,9 @@ impl Session {
 
     /// Restores a notebook from Trash and makes it the active notebook.
     pub(crate) fn restore_trashed_notebook(&mut self, index: usize) -> Result<(), String> {
+        if self.is_local_storage_locked() {
+            return Err("Local storage is in read-only recovery mode.".to_string());
+        }
         if self.notebooks.len() >= MAX_NOTEBOOKS {
             return Err(format!(
                 "library is limited to {MAX_NOTEBOOKS} open notebooks"
@@ -845,7 +1538,11 @@ impl Session {
             .get(index)
             .cloned()
             .ok_or_else(|| "trash item is no longer available".to_string())?;
-        if unix_now_ms().saturating_sub(entry.deleted_at_ms) >= TRASH_RETENTION_MS {
+        if unix_now_ms().saturating_sub(entry.deleted_at_ms) >= TRASH_RETENTION_MS
+            && !(self.library.trash_last_wall_ms > 0
+                && unix_now_ms().saturating_sub(self.library.trash_last_wall_ms)
+                    > MAX_PLAUSIBLE_WALL_JUMP_MS)
+        {
             self.cleanup_expired_trash();
             return Err("this notebook has expired from Trash".to_string());
         }
@@ -867,13 +1564,19 @@ impl Session {
             let path = self.library.alloc_file_path(&dir);
             if let Some(source) = entry.path.as_ref() {
                 if source.exists() {
-                    fs::rename(source, &path)
+                    self.library
+                        .io_coordinator
+                        .rename_file_sync(source, &path)
                         .map_err(|err| format!("failed to restore notebook from Trash: {err}"))?;
                 } else {
-                    write_document_file(&path, &entry.doc)?;
+                    self.library
+                        .io_coordinator
+                        .write_document_sync(&path, &entry.doc)?;
                 }
             } else {
-                write_document_file(&path, &entry.doc)?;
+                self.library
+                    .io_coordinator
+                    .write_document_sync(&path, &entry.doc)?;
             }
             Some(path)
         } else {
@@ -902,18 +1605,39 @@ impl Session {
 
     /// Removes items whose 30-day recovery period has ended.
     pub(crate) fn cleanup_expired_trash(&mut self) {
+        if self.is_local_storage_locked() {
+            return;
+        }
         let now_ms = unix_now_ms();
+        let last_wall = self.library.trash_last_wall_ms;
+        if last_wall > 0 && now_ms.saturating_sub(last_wall) > MAX_PLAUSIBLE_WALL_JUMP_MS {
+            log::warn!(
+                "Skipping automatic Trash purge due to forward wall-clock jump ({last_wall} -> {now_ms})"
+            );
+            return;
+        }
+        self.library.trash_last_wall_ms = now_ms.max(last_wall);
+        let mut removed_any = false;
         let mut keep = Vec::with_capacity(self.trashed_notebooks.len());
         for entry in self.trashed_notebooks.drain(..) {
             if now_ms.saturating_sub(entry.deleted_at_ms) >= TRASH_RETENTION_MS {
                 if let Some(path) = entry.path.as_ref() {
-                    let _ = fs::remove_file(path);
+                    let _ = self.library.io_coordinator.remove_file_sync(path);
                 }
+                removed_any = true;
             } else {
                 keep.push(entry);
             }
         }
         self.trashed_notebooks = keep;
+        if self.sync.track_manifest
+            && (!self.trashed_notebooks.is_empty() || removed_any)
+            && (removed_any
+                || now_ms.saturating_sub(self.sync.manifest.last_trash_wall_ms) >= 3_600_000)
+        {
+            self.sync.manifest.last_trash_wall_ms = self.library.trash_last_wall_ms;
+            self.sync_persist_manifest();
+        }
     }
 }
 
@@ -2033,16 +2757,18 @@ mod tests {
 
         let snaps = session.take_dirty_notebook_snapshots().unwrap();
         assert_eq!(snaps.len(), 1);
-        let (slot_idx, ref path, ref doc) = snaps[0];
+        let slot_idx = snaps[0].slot_idx;
+        let path = snaps[0].path.clone();
+        let doc = snaps[0].doc.clone();
         assert_eq!(doc.paper_template, papercraft_doc::PaperTemplate::Dotted);
         assert!(session.take_dirty_notebook_snapshots().unwrap().is_empty());
 
-        write_document_snapshot(path, doc).unwrap();
+        write_document_snapshot(&path, &doc).unwrap();
 
         session.mark_slot_dirty_if_matching(slot_idx, Path::new("wrong-slot-path.pcraft"));
         assert!(session.take_dirty_notebook_snapshots().unwrap().is_empty());
 
-        session.mark_slot_dirty_if_matching(slot_idx, path);
+        session.mark_slot_dirty_if_matching(slot_idx, &path);
         assert_eq!(session.take_dirty_notebook_snapshots().unwrap().len(), 1);
 
         let reopened = Session::open_library(dir.0.clone());
@@ -2072,7 +2798,8 @@ mod tests {
             .unwrap();
         let shifted_snaps = session.take_dirty_notebook_snapshots().unwrap();
         assert_eq!(shifted_snaps.len(), 1);
-        let (orig_idx, orig_path, _) = shifted_snaps[0].clone();
+        let orig_idx = shifted_snaps[0].slot_idx;
+        let orig_path = shifted_snaps[0].path.clone();
         assert_eq!(orig_idx, 1);
 
         // Deleting slot 0 shifts slot 1 down to index 0 while the async save is in flight.
@@ -2083,8 +2810,8 @@ mod tests {
         session.mark_slot_dirty_if_matching(orig_idx, &orig_path);
         let recovered = session.take_dirty_notebook_snapshots().unwrap();
         assert_eq!(recovered.len(), 1);
-        assert_eq!(recovered[0].0, 0);
-        assert_eq!(recovered[0].1, orig_path);
+        assert_eq!(recovered[0].slot_idx, 0);
+        assert_eq!(recovered[0].path, orig_path);
     }
 
     #[test]
@@ -2512,11 +3239,49 @@ mod tests {
         std::fs::write(prof_dir.join("nb_empty.ncraft"), b"").unwrap();
         std::fs::write(prof_dir.join("nb_0001.ncraft.tmp.99.0"), b"stale temp").unwrap();
 
-        let reopened = Session::open_desktop_library(dir);
+        let reopened = Session::open_desktop_library(dir.clone());
         assert!(
             reopened.notebooks.iter().any(|d| d.title == "Intact Notes"),
             "valid notebooks must still load when sibling files are corrupted"
         );
+        assert!(reopened.is_local_storage_locked());
+        assert!(reopened.local_storage_status().prefs_locked);
+        assert!(
+            reopened
+                .local_storage_status()
+                .corrupt_notebook_files
+                .iter()
+                .any(|f| f == "nb_empty.ncraft")
+        );
+        assert!(
+            reopened
+                .local_storage_status()
+                .newer_version_notebook_files
+                .iter()
+                .any(|f| f == "nb_corrupt.ncraft")
+        );
+        // Golden Rule 6: corrupt / newer-version files must remain untouched on disk.
+        assert_eq!(
+            std::fs::read(dir.join(papercraft_sync::GLOBAL_SYNC_FILE)).unwrap(),
+            b"{truncated json"
+        );
+        assert_eq!(
+            std::fs::read(prof_dir.join(papercraft_sync::SYNC_MANIFEST_FILE)).unwrap(),
+            b"not json"
+        );
+        assert_eq!(
+            std::fs::read(prof_dir.join(STUDIO_PREFS_FILE)).unwrap(),
+            b""
+        );
+        assert_eq!(
+            std::fs::read(prof_dir.join("nb_corrupt.ncraft")).unwrap(),
+            b"NCFT\xff\x00bad"
+        );
+        assert_eq!(
+            std::fs::read(prof_dir.join("nb_empty.ncraft")).unwrap(),
+            b""
+        );
+        drop(reopened);
 
         // Also test opening when NO valid notebooks survive alongside corrupt state.
         for entry in std::fs::read_dir(&prof_dir).unwrap().flatten() {
@@ -2718,6 +3483,130 @@ mod tests {
                     &json!({ "id": second_id, "name": "Studio Beta Renamed" }),
                 )
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn path_io_coordinator_rejects_stale_epochs_after_sync_write() {
+        let guard = temp_lib_dir("path_io_epoch");
+        let path = guard.0.join("note.pcraft");
+        let coord = PathIoCoordinator::default();
+        let stale_epoch = coord.bump_epoch(&path);
+
+        let doc_v1 = Document {
+            title: "Stale Snapshot".to_string(),
+            ..Default::default()
+        };
+        let doc_v2 = Document {
+            title: "Newer Sync Write".to_string(),
+            ..Default::default()
+        };
+
+        coord.write_document_sync(&path, &doc_v2).unwrap();
+        let wrote_stale = coord
+            .write_document_if_current(&path, stale_epoch, &doc_v1)
+            .unwrap();
+        assert!(!wrote_stale);
+
+        let bytes = std::fs::read(&path).unwrap();
+        let reloaded = load_document_bytes(&bytes).unwrap();
+        assert_eq!(reloaded.title, "Newer Sync Write");
+    }
+
+    #[test]
+    fn resolve_library_dir_with_fallback_protects_existing_and_falls_back_when_unwritable() {
+        let guard = temp_lib_dir("fallback_dir");
+        let exe_dir = guard.0.join("readonly_install");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let exe_path = exe_dir.join("papercraft.exe");
+        let fallback_dir = guard.0.join("appdata_library");
+
+        // Fresh install in read-only folder falls back to OS user data dir.
+        let resolved_fresh =
+            resolve_library_dir_with_fallback(&exe_path, None, None, Some(&fallback_dir), |_| {
+                false
+            });
+        assert_eq!(resolved_fresh.as_deref(), Some(fallback_dir.as_path()));
+
+        // Writable install folder stays beside the executable.
+        let resolved_writable =
+            resolve_library_dir_with_fallback(&exe_path, None, None, Some(&fallback_dir), |_| true);
+        assert_eq!(resolved_writable, Some(exe_dir.join("library")));
+
+        // Pre-existing data beside the executable stays there even if probe fails.
+        let primary = exe_dir.join("library");
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::write(primary.join(LIBRARY_MARKER_FILE), b"").unwrap();
+        let resolved_existing =
+            resolve_library_dir_with_fallback(&exe_path, None, None, Some(&fallback_dir), |_| {
+                false
+            });
+        assert_eq!(resolved_existing, Some(primary));
+    }
+
+    #[test]
+    fn trash_forward_clock_jump_skips_automatic_expiration() {
+        let guard = temp_lib_dir("trash_clock_jump");
+        let trash_dir = guard.0.join(TRASH_DIR);
+        std::fs::create_dir_all(&trash_dir).unwrap();
+        let item_path = trash_dir.join("trash_1000_1.pcraft");
+        let doc = Document {
+            title: "Protected From Clock Jump".to_string(),
+            ..Default::default()
+        };
+        std::fs::write(&item_path, save_document_bytes_fast(&doc).unwrap()).unwrap();
+
+        let (loaded, corrupt, next_wall_ms) =
+            read_trash_entries_with_report(&guard.0, true, 1_000_000);
+        assert!(corrupt.is_empty());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].doc.title, "Protected From Clock Jump");
+        assert!(item_path.exists());
+        assert_eq!(next_wall_ms, 1_000_000);
+    }
+
+    #[test]
+    fn oversized_and_corrupt_prefs_remain_untouched_across_save_prefs() {
+        let guard = temp_lib_dir("prefs_lock_guard");
+        let profile_id = {
+            let session = Session::open_desktop_library(guard.0.clone());
+            session.save_prefs().unwrap();
+            session
+                .active_local_profile()
+                .unwrap()
+                .local_profile_id
+                .clone()
+        };
+        let prof_dir = papercraft_sync::profile_library_dir(&guard.0, &profile_id);
+        let prefs_path = prof_dir.join(STUDIO_PREFS_FILE);
+
+        // 1. Corrupt bytes stay untouched when reopened and saved.
+        std::fs::write(&prefs_path, b"{not valid studio prefs").unwrap();
+        {
+            let reopened = Session::open_desktop_library(guard.0.clone());
+            assert!(reopened.local_storage_status().prefs_locked);
+            assert!(reopened.save_prefs().is_err());
+            assert_eq!(
+                std::fs::read(&prefs_path).unwrap(),
+                b"{not valid studio prefs"
+            );
+        }
+
+        // 2. Oversized (> 20 MiB) file also locks prefs without overwriting or OOM.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .create(true)
+            .open(&prefs_path)
+            .unwrap();
+        file.set_len(MAX_PREFS_FILE_BYTES + 1).unwrap();
+        drop(file);
+
+        let oversized = Session::open_desktop_library(guard.0.clone());
+        assert!(oversized.local_storage_status().prefs_locked);
+        assert_eq!(
+            std::fs::metadata(&prefs_path).unwrap().len(),
+            MAX_PREFS_FILE_BYTES + 1
         );
     }
 }

@@ -35,9 +35,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.androidgamesdk.GameActivity
 import com.google.androidgamesdk.gametextinput.State
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
 
@@ -48,6 +51,8 @@ class MainActivity : GameActivity() {
         private const val ACTION_HISTORICAL_MOVE = -2
         private const val IME_SESSION_FLAG_PASSWORD = 1
         private const val IME_SESSION_FLAG_MULTILINE = 2
+        private const val KEY_PENDING_SAVE_PATH = "papercraft_pending_save_path"
+        private const val PENDING_EXPORT_PREFIX = "pending_export_"
 
         init {
             System.loadLibrary("papercraft_android")
@@ -79,7 +84,7 @@ class MainActivity : GameActivity() {
     private var lastImeOptions: Int = 0
 
     @Volatile
-    private var pendingSaveBytes: ByteArray? = null
+    private var pendingSavePath: String? = null
 
     @Volatile
     private var smallestScreenWidthDp: Int = 0
@@ -203,6 +208,17 @@ class MainActivity : GameActivity() {
         enableUnbufferedStylusDispatch()
         if (savedInstanceState == null) {
             queueIncomingIntent(intent)
+            sweepStalePendingExports()
+        } else {
+            pendingSavePath = savedInstanceState.getString(KEY_PENDING_SAVE_PATH)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val path = pendingSavePath
+        if (path != null) {
+            outState.putString(KEY_PENDING_SAVE_PATH, path)
         }
     }
 
@@ -245,10 +261,27 @@ class MainActivity : GameActivity() {
     override fun onDestroy() {
         activityDestroyed = true
         pendingExternalUri = null
-        fileIoExecutor.shutdownNow()
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
         im?.unregisterInputDeviceListener(inputListener)
-        pendingSaveBytes = null
+        val pendingPath = pendingSavePath
+        if (!isChangingConfigurations) {
+            pendingSavePath = null
+            if (pendingPath != null) {
+                try {
+                    File(pendingPath).delete()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        fileIoExecutor.shutdown()
+        try {
+            if (!fileIoExecutor.awaitTermination(500, TimeUnit.MILLISECONDS)) {
+                fileIoExecutor.shutdownNow()
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            fileIoExecutor.shutdownNow()
+        }
         super.onDestroy()
     }
 
@@ -388,17 +421,103 @@ class MainActivity : GameActivity() {
         }
     }
 
-    fun saveDocumentBytes(_mimeType: String, suggestedName: String, bytes: ByteArray) {
-        pendingSaveBytes = bytes
-        runOnUiThread {
-            try {
-                createDocLauncher.launch(suggestedName.ifBlank { "Quick_Notes" })
-            } catch (t: Throwable) {
-                pendingSaveBytes = null
-                if (rustBridgeReady) {
-                    safeNativeCall {
-                        nativeOnFileResult(false, "Error: Failed to start export (${t.message ?: "unknown"})")
+    private fun sweepStalePendingExports() {
+        if (activityDestroyed) return
+        try {
+            fileIoExecutor.execute {
+                val files = cacheDir.listFiles() ?: return@execute
+                for (f in files) {
+                    if (f.isFile && f.name.startsWith(PENDING_EXPORT_PREFIX) && f.name.endsWith(".bin")) {
+                        try {
+                            f.delete()
+                        } catch (_: Throwable) {
+                        }
                     }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun deleteStagedExportQuietly(path: String?) {
+        if (path == null) return
+        try {
+            fileIoExecutor.execute {
+                try {
+                    File(path).delete()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+            try {
+                File(path).delete()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun saveDocumentBytes(_mimeType: String, suggestedName: String, bytes: ByteArray) {
+        if (activityDestroyed) return
+        val nameHint = suggestedName.ifBlank { "Quick_Notes" }
+        try {
+            fileIoExecutor.execute {
+                var stagedFile: File? = null
+                try {
+                    val file = File(cacheDir, "${PENDING_EXPORT_PREFIX}${System.nanoTime()}.bin")
+                    stagedFile = file
+                    FileOutputStream(file).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    val prev = pendingSavePath
+                    pendingSavePath = file.absolutePath
+                    if (prev != null && prev != file.absolutePath) {
+                        try {
+                            File(prev).delete()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    runOnUiThread {
+                        if (activityDestroyed) {
+                            val unclaimed = pendingSavePath
+                            if (unclaimed == file.absolutePath) {
+                                pendingSavePath = null
+                            }
+                            deleteStagedExportQuietly(file.absolutePath)
+                            return@runOnUiThread
+                        }
+                        try {
+                            createDocLauncher.launch(nameHint)
+                        } catch (t: Throwable) {
+                            if (pendingSavePath == file.absolutePath) {
+                                pendingSavePath = null
+                            }
+                            deleteStagedExportQuietly(file.absolutePath)
+                            if (rustBridgeReady) {
+                                safeNativeCall {
+                                    nativeOnFileResult(false, "Error: Failed to start export (${t.message ?: "unknown"})")
+                                }
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    stagedFile?.let { f ->
+                        try {
+                            f.delete()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    if (!activityDestroyed && rustBridgeReady) {
+                        safeNativeCall {
+                            nativeOnFileResult(false, "Error: Failed to stage export (${t.message ?: "I/O error"})")
+                        }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            if (!activityDestroyed && rustBridgeReady) {
+                safeNativeCall {
+                    nativeOnFileResult(false, "Error: Failed to start export (${t.message ?: "executor error"})")
                 }
             }
         }
@@ -589,27 +708,62 @@ class MainActivity : GameActivity() {
 
         createDocLauncher =
             registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
-                val payload = pendingSaveBytes
-                pendingSaveBytes = null
-                if (uri == null || payload == null) {
+                val stagedPath = pendingSavePath
+                pendingSavePath = null
+                if (uri == null || stagedPath == null) {
+                    deleteStagedExportQuietly(stagedPath)
                     if (rustBridgeReady) {
                         safeNativeCall { nativeOnFileResult(true, "") }
                     }
                     return@registerForActivityResult
                 }
+                if (activityDestroyed) {
+                    try {
+                        File(stagedPath).delete()
+                    } catch (_: Throwable) {
+                    }
+                    return@registerForActivityResult
+                }
                 try {
-                    contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(payload)
-                        stream.flush()
-                    } ?: throw IllegalStateException("Output stream unavailable")
-                    val name = queryDisplayName(uri) ?: "file"
-                    if (rustBridgeReady) {
-                        safeNativeCall { nativeOnFileResult(false, "Saved $name.") }
+                    fileIoExecutor.execute {
+                        val stagedFile = File(stagedPath)
+                        try {
+                            FileInputStream(stagedFile).use { input ->
+                                contentResolver.openOutputStream(uri)?.use { output ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read <= 0) break
+                                        output.write(buffer, 0, read)
+                                    }
+                                    output.flush()
+                                } ?: throw IllegalStateException("Output stream unavailable")
+                            }
+                            val name = queryDisplayName(uri) ?: "file"
+                            if (!activityDestroyed && rustBridgeReady) {
+                                safeNativeCall { nativeOnFileResult(false, "Saved $name.") }
+                            }
+                        } catch (t: Throwable) {
+                            if (!activityDestroyed && rustBridgeReady) {
+                                safeNativeCall {
+                                    nativeOnFileResult(false, "Error: Could not write file (${t.message ?: "I/O error"})")
+                                }
+                            }
+                        } finally {
+                            try {
+                                stagedFile.delete()
+                            } catch (_: Throwable) {
+                            }
+                        }
                     }
                 } catch (t: Throwable) {
-                    if (rustBridgeReady) {
+                    try {
+                        File(stagedPath).delete()
+                    } catch (_: Throwable) {
+                    }
+                    if (!activityDestroyed && rustBridgeReady) {
                         safeNativeCall {
-                            nativeOnFileResult(false, "Error: Could not write file (${t.message ?: "I/O error"})")
+                            nativeOnFileResult(false, "Error: Could not write file (${t.message ?: "executor error"})")
                         }
                     }
                 }

@@ -1060,7 +1060,7 @@ mod tests {
         use papercraft_doc::{PenSettings, StrokeSample, UiTheme};
         use papercraft_engine::Session;
         use papercraft_sync::{
-            GLOBAL_SYNC_FILE, SyncHttpClient, account_library_dir, profile_library_dir,
+            GLOBAL_SYNC_FILE, SyncHttpClient, profile_library_dir, resolve_account_library_dir,
             run_sync_cycle,
         };
         use papercraft_sync_protocol::{LoginRequest, RegisterRequest};
@@ -1112,7 +1112,7 @@ mod tests {
         let uid = auth1.user.user_id.clone();
         pc1.complete_local_account_conversion(&prof1, auth1, pull1);
 
-        let pc1_cloud_dir = account_library_dir(&pc1_dir.0, &uid);
+        let pc1_cloud_dir = resolve_account_library_dir(&pc1_dir.0, &srv.base_url, &uid);
         assert!(
             !prof1_dir.exists(),
             "source local profile dir should be migrated into accounts/<user_id>"
@@ -1141,7 +1141,7 @@ mod tests {
             .unwrap();
         let (pull2, _) = client.pull_with_refresh(&mut auth2, 0).unwrap();
         pc2_init.enter_online_server_session(auth2, pull2);
-        let pc2_cloud_dir = account_library_dir(&pc2_dir.0, &uid);
+        let pc2_cloud_dir = resolve_account_library_dir(&pc2_dir.0, &srv.base_url, &uid);
         assert_eq!(pc2_init.library_dir(), Some(pc2_cloud_dir.as_path()));
         assert_eq!(pc2_init.prefs.theme, UiTheme::Dark);
         drop(pc2_init);

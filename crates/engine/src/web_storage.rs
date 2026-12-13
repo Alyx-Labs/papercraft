@@ -651,7 +651,10 @@ impl WebSelfCommitTracker {
 
         if delta.global.is_some() && committed_revs.global_rev > 0 {
             let orig_base_rev = delta.global_base_rev.unwrap_or(0);
-            let prev = self.global.as_ref().map(|c| (c.min_base_rev, c.committed_rev));
+            let prev = self
+                .global
+                .as_ref()
+                .map(|c| (c.min_base_rev, c.committed_rev));
             self.global = Some(SelfCommittedScalar {
                 min_base_rev: chained_min_base_rev(prev, orig_base_rev),
                 committed_rev: committed_revs.global_rev,
@@ -743,7 +746,10 @@ impl WebStorageRemotePatch {
     /// Coalesces `newer` onto `self`, keeping deletions and latest revisions aligned.
     pub fn merge(&mut self, newer: Self) {
         self.revisions.global_rev = self.revisions.global_rev.max(newer.revisions.global_rev);
-        self.revisions.blobs_gc_gen = self.revisions.blobs_gc_gen.max(newer.revisions.blobs_gc_gen);
+        self.revisions.blobs_gc_gen = self
+            .revisions
+            .blobs_gc_gen
+            .max(newer.revisions.blobs_gc_gen);
         if let Some(global) = newer.global {
             self.global = Some(global);
         }
@@ -4958,8 +4964,18 @@ mod tests {
                 workspaces: vec![WebStorageLoadedWorkspace {
                     workspace_key: ws_key,
                     meta: decode_detached_workspace(ws_json, &blobs).unwrap(),
-                    notebooks: notebooks_by_ws.remove(&format!("cloud:{}", cloud_account_cache_key(server_url, "user-ipv6"))).unwrap(),
-                    trash: trash_by_ws.remove(&format!("cloud:{}", cloud_account_cache_key(server_url, "user-ipv6"))).unwrap(),
+                    notebooks: notebooks_by_ws
+                        .remove(&format!(
+                            "cloud:{}",
+                            cloud_account_cache_key(server_url, "user-ipv6")
+                        ))
+                        .unwrap(),
+                    trash: trash_by_ws
+                        .remove(&format!(
+                            "cloud:{}",
+                            cloud_account_cache_key(server_url, "user-ipv6")
+                        ))
+                        .unwrap(),
                 }],
                 revisions: StorageRevisionRegistry::default(),
             };
@@ -4988,8 +5004,10 @@ mod tests {
 
         let doc = build_rich_test_doc("nb-gc", "GC Test");
         let mut cache = BlobHashCache::default();
-        let (_, initial_blobs) = encode_detached_notebook(&doc, &mut cache, &HashSet::new()).unwrap();
-        let mut known_blobs: HashSet<String> = initial_blobs.iter().map(|(h, _)| h.clone()).collect();
+        let (_, initial_blobs) =
+            encode_detached_notebook(&doc, &mut cache, &HashSet::new()).unwrap();
+        let mut known_blobs: HashSet<String> =
+            initial_blobs.iter().map(|(h, _)| h.clone()).collect();
         let deleted_hash = initial_blobs[0].0.clone();
         let mut local_gc_gen = 0u64;
 
@@ -5045,11 +5063,20 @@ mod tests {
             put_notebooks: HashMap::from([
                 (("local:p1".to_string(), "nb-big".to_string()), big_doc),
                 (("local:p1".to_string(), "nb-keep".to_string()), keep_doc),
-                (("local:p2".to_string(), "nb-p2".to_string()), Arc::new(Document::new(1000, 1400))),
+                (
+                    ("local:p2".to_string(), "nb-p2".to_string()),
+                    Arc::new(Document::new(1000, 1400)),
+                ),
             ]),
             put_trash: HashMap::from([
-                (("local:p1".to_string(), "tr-1".to_string()), (100, Arc::clone(&trash_doc))),
-                (("local:p2".to_string(), "tr-2".to_string()), (200, trash_doc)),
+                (
+                    ("local:p1".to_string(), "tr-1".to_string()),
+                    (100, Arc::clone(&trash_doc)),
+                ),
+                (
+                    ("local:p2".to_string(), "tr-2".to_string()),
+                    (200, trash_doc),
+                ),
             ]),
             ..Default::default()
         };
@@ -5074,21 +5101,55 @@ mod tests {
         deletions.delete_workspaces.insert("local:p2".to_string());
 
         assert!(failed.cancel_superseded_by_deletions(&deletions));
-        assert!(!failed.put_notebooks.contains_key(&("local:p1".to_string(), "nb-big".to_string())));
-        assert!(!failed.notebook_bases.contains_key(&("local:p1".to_string(), "nb-big".to_string())));
-        assert!(!failed.notebook_edit_gens.contains_key(&("local:p1".to_string(), "nb-big".to_string())));
-        assert!(!failed.notebook_base_revs.contains_key(&("local:p1".to_string(), "nb-big".to_string())));
-        assert!(!failed.put_trash.contains_key(&("local:p1".to_string(), "tr-1".to_string())));
+        assert!(
+            !failed
+                .put_notebooks
+                .contains_key(&("local:p1".to_string(), "nb-big".to_string()))
+        );
+        assert!(
+            !failed
+                .notebook_bases
+                .contains_key(&("local:p1".to_string(), "nb-big".to_string()))
+        );
+        assert!(
+            !failed
+                .notebook_edit_gens
+                .contains_key(&("local:p1".to_string(), "nb-big".to_string()))
+        );
+        assert!(
+            !failed
+                .notebook_base_revs
+                .contains_key(&("local:p1".to_string(), "nb-big".to_string()))
+        );
+        assert!(
+            !failed
+                .put_trash
+                .contains_key(&("local:p1".to_string(), "tr-1".to_string()))
+        );
         assert!(!failed.put_workspaces.contains_key("local:p2"));
-        assert!(!failed.put_notebooks.contains_key(&("local:p2".to_string(), "nb-p2".to_string())));
-        assert!(!failed.put_trash.contains_key(&("local:p2".to_string(), "tr-2".to_string())));
+        assert!(
+            !failed
+                .put_notebooks
+                .contains_key(&("local:p2".to_string(), "nb-p2".to_string()))
+        );
+        assert!(
+            !failed
+                .put_trash
+                .contains_key(&("local:p2".to_string(), "tr-2".to_string()))
+        );
         // Unrelated put entries survive.
         assert!(failed.put_workspaces.contains_key("local:p1"));
-        assert!(failed.put_notebooks.contains_key(&("local:p1".to_string(), "nb-keep".to_string())));
+        assert!(
+            failed
+                .put_notebooks
+                .contains_key(&("local:p1".to_string(), "nb-keep".to_string()))
+        );
 
         // Extracting deletions yields an urgent deletion-only delta while leaving `deletions`
         // free of `delete_*` sets if any puts remained.
-        let extracted = deletions.take_deletions_only().expect("deletions extracted");
+        let extracted = deletions
+            .take_deletions_only()
+            .expect("deletions extracted");
         assert!(extracted.urgent);
         assert_eq!(extracted.delete_notebooks.len(), 1);
         assert_eq!(extracted.delete_trash.len(), 1);

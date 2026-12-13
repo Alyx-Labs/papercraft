@@ -12,12 +12,12 @@ use js_sys::{Array, Date, Promise, Reflect, Uint8Array};
 use papercraft_doc::Document;
 use papercraft_engine::web_storage::{
     BlobHashCache, CommittedNotebookAck, DETACHED_DOC_MAGIC, StorageRevisionRegistry,
-    WebStorageCommitAck, WebStorageDelta, WebStorageLoadedState, WebStorageLoadedWorkspace,
-    WebStorageRemotePatch, WebWorkspaceMetaSnapshot, WebSelfCommitTracker, cloud_workspace_key,
-    decode_detached_notebook, decode_detached_workspace, document_merge_base_from_doc,
-    encode_detached_notebook, encode_detached_workspace, extract_detached_notebook_blob_hashes,
-    extract_detached_workspace_blob_hashes, merge_global_states_for_commit,
-    merge_workspace_meta_for_commit, migrate_legacy_web_cache_json,
+    WebSelfCommitTracker, WebStorageCommitAck, WebStorageDelta, WebStorageLoadedState,
+    WebStorageLoadedWorkspace, WebStorageRemotePatch, WebWorkspaceMetaSnapshot,
+    cloud_workspace_key, decode_detached_notebook, decode_detached_workspace,
+    document_merge_base_from_doc, encode_detached_notebook, encode_detached_workspace,
+    extract_detached_notebook_blob_hashes, extract_detached_workspace_blob_hashes,
+    merge_global_states_for_commit, merge_workspace_meta_for_commit, migrate_legacy_web_cache_json,
     reconcile_concurrent_notebook_commit, reconcile_known_blobs_for_gc_gen, scoped_item_key,
     split_scoped_item_key, workspace_key_prefix_bounds,
 };
@@ -985,7 +985,8 @@ impl WebStorageController {
             let Ok(revs_json) = serde_json::to_string(&revs) else {
                 return;
             };
-            let write_res = match write_global_and_revs_to_idb(&db, &global_json, &revs_json).await {
+            let write_res = match write_global_and_revs_to_idb(&db, &global_json, &revs_json).await
+            {
                 Ok(()) => Ok(()),
                 Err(err) if err.invalid_state => {
                     if let Ok(db2) = ctrl.reconnect_db().await {
@@ -1266,7 +1267,12 @@ impl WebStorageController {
         let Some(db) = db_opt else {
             let mut st = self.inner.borrow_mut();
             st.in_flight = false;
-            requeue_failed_delta(&mut st, delta, IdbOpError::transient("IndexedDB closed"), true);
+            requeue_failed_delta(
+                &mut st,
+                delta,
+                IdbOpError::transient("IndexedDB closed"),
+                true,
+            );
             return;
         };
         let encoded = match encoded_res {
@@ -1405,7 +1411,11 @@ impl WebStorageController {
                         .unwrap_or_else(|| {
                             "Browser storage is locked in read-only recovery mode.".to_string()
                         });
-                    return (delta, FlushFinishMeta::default(), Err(IdbOpError::plain(msg)));
+                    return (
+                        delta,
+                        FlushFinishMeta::default(),
+                        Err(IdbOpError::plain(msg)),
+                    );
                 }
                 let mut db = match ctrl.ensure_open_db().await {
                     Ok(db) => db,
@@ -1544,8 +1554,7 @@ impl WebStorageController {
                         };
                         if let Ok(re_encoded) = re_encoded_res {
                             encoded = re_encoded;
-                            new_hashes =
-                                encoded.put_blobs.iter().map(|(h, _)| h.clone()).collect();
+                            new_hashes = encoded.put_blobs.iter().map(|(h, _)| h.clone()).collect();
                             res = write_encoded_delta_to_idb(&db, &encoded).await;
                         }
                     }
@@ -1678,7 +1687,14 @@ impl WebStorageController {
                         && st.peer_tabs.is_empty()
                         && !st.storage_locked
                         && st.decode_error_count == 0;
-                    (more, est_due, try_persist, can_gc, None, emergency_gc_needed)
+                    (
+                        more,
+                        est_due,
+                        try_persist,
+                        can_gc,
+                        None,
+                        emergency_gc_needed,
+                    )
                 }
                 Err(err) => {
                     let should_auto_retry = err.transient
@@ -3112,12 +3128,8 @@ async fn reconcile_notebooks_for_commit(
                 read_notebook_doc_from_idb(state.db, ws_key, nb_id, &mut state.blob_cache).await
         {
             state.fetched_hashes.extend(fetched);
-            let resolved = reconcile_concurrent_notebook_commit(
-                &local_doc,
-                &idb_doc,
-                effective_base,
-                now_ms,
-            );
+            let resolved =
+                reconcile_concurrent_notebook_commit(&local_doc, &idb_doc, effective_base, now_ms);
             delta
                 .put_notebooks
                 .insert(key.clone(), Arc::new(resolved.merged_doc.clone()));
@@ -3576,7 +3588,8 @@ where
     open_req.set_onupgradeneeded(Some(on_upgrade.as_ref().unchecked_ref()));
 
     let blocked_timed_out = Rc::new(Cell::new(false));
-    let open_promise = idb_open_promise(&open_req, Rc::clone(&blocked_timed_out), on_blocked_notify);
+    let open_promise =
+        idb_open_promise(&open_req, Rc::clone(&blocked_timed_out), on_blocked_notify);
     let result_val = resolve_idb_promise(open_promise, "IndexedDB open failed").await;
     open_req.set_onupgradeneeded(None);
     drop(on_upgrade);
@@ -4088,9 +4101,7 @@ struct FullIdbReadOutcome {
     decode_errors: Vec<String>,
 }
 
-async fn read_full_idb_state(
-    db: &web_sys::IdbDatabase,
-) -> Result<FullIdbReadOutcome, IdbOpError> {
+async fn read_full_idb_state(db: &web_sys::IdbDatabase) -> Result<FullIdbReadOutcome, IdbOpError> {
     let tx = open_tx(db, &ALL_STORES, web_sys::IdbTransactionMode::Readonly)?;
     let meta = store_from_tx(&tx, STORE_META)?;
     let workspaces = store_from_tx(&tx, STORE_WORKSPACES)?;
@@ -4503,11 +4514,14 @@ async fn execute_atomic_blob_gc(
     let mut guard = barrier.borrow_mut();
     guard.closures.clear();
     tx_res?;
-    Ok(guard.surviving_blobs.take().map(|surviving_blobs| GcOutcome {
-        surviving_blobs,
-        deleted_count: guard.deleted_count,
-        updated_revs: guard.updated_revs.take(),
-    }))
+    Ok(guard
+        .surviving_blobs
+        .take()
+        .map(|surviving_blobs| GcOutcome {
+            surviving_blobs,
+            deleted_count: guard.deleted_count,
+            updated_revs: guard.updated_revs.take(),
+        }))
 }
 
 fn apply_delta_to_fallback_mirror(mirror: &mut FallbackMirror, delta: &WebStorageDelta) {
