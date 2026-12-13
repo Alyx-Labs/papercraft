@@ -13,9 +13,9 @@ use papercraft_doc::Document;
 use papercraft_engine::web_storage::{
     BlobHashCache, CommittedNotebookAck, DETACHED_DOC_MAGIC, StorageRevisionRegistry,
     WebStorageCommitAck, WebStorageDelta, WebStorageLoadedState, WebStorageLoadedWorkspace,
-    WebStorageRemotePatch, WebWorkspaceMetaSnapshot, cloud_workspace_key, decode_detached_notebook,
-    decode_detached_workspace, document_merge_base_from_doc, encode_detached_notebook,
-    encode_detached_workspace, extract_detached_notebook_blob_hashes,
+    WebStorageRemotePatch, WebWorkspaceMetaSnapshot, WebSelfCommitTracker, cloud_workspace_key,
+    decode_detached_notebook, decode_detached_workspace, document_merge_base_from_doc,
+    encode_detached_notebook, encode_detached_workspace, extract_detached_notebook_blob_hashes,
     extract_detached_workspace_blob_hashes, merge_global_states_for_commit,
     merge_workspace_meta_for_commit, migrate_legacy_web_cache_json,
     reconcile_concurrent_notebook_commit, reconcile_known_blobs_for_gc_gen, scoped_item_key,
@@ -267,6 +267,7 @@ struct WebStorageInner {
     reload_queued: bool,
     tab_visible: bool,
     known_revisions: StorageRevisionRegistry,
+    self_commits: WebSelfCommitTracker,
     known_trash_ids: HashMap<String, HashSet<String>>,
     persisted: Option<bool>,
     usage_bytes: Option<u64>,
@@ -568,6 +569,7 @@ impl WebStorageController {
             reload_queued: false,
             tab_visible,
             known_revisions: StorageRevisionRegistry::default(),
+            self_commits: WebSelfCommitTracker::default(),
             known_trash_ids: HashMap::new(),
             persisted: None,
             usage_bytes: None,
@@ -1440,15 +1442,20 @@ impl WebStorageController {
                     );
                 }
 
-                let (known_revs, blob_cache_snapshot) = {
+                let (known_revs, blob_cache_snapshot, self_commits_snapshot) = {
                     let st = ctrl.inner.borrow();
-                    (st.known_revisions.clone(), st.blob_cache.clone())
+                    (
+                        st.known_revisions.clone(),
+                        st.blob_cache.clone(),
+                        st.self_commits.clone(),
+                    )
                 };
                 let (reconcile_cache, reconcile_hashes, mut echo, reconciled_committed) = {
                     let mut reconcile = CommitReconcileState {
                         db: &db,
                         idb_revs: &idb_revs,
                         blob_cache: blob_cache_snapshot,
+                        self_commits: self_commits_snapshot,
                         fetched_hashes: Vec::new(),
                         echo_patch: WebStorageRemotePatch::default(),
                         committed_notebooks: HashMap::new(),
@@ -1640,6 +1647,8 @@ impl WebStorageController {
                     st.known_revisions.merge_max(&revs_for_msg);
                     let msg = build_commit_sync_message(&st.tab_id, &delta, &revs_for_msg);
                     st.broadcast_msg(msg);
+                    st.self_commits
+                        .record_commit(&delta, &revs_for_msg, commit_ack.as_ref());
                     // Emit CommitAck strictly before any echo RemotePatch so `Session`
                     // preserves pre-reconcile merge bases for edits made during flush.
                     if let Some(ack) = commit_ack {
@@ -1701,13 +1710,15 @@ impl WebStorageController {
         if let Some(delay_ms) = retry_delay_ms {
             self.schedule_transient_retry(delay_ms);
         }
-        if need_followup_reload {
-            self.schedule_remote_reload();
-        }
         if has_more_pending {
             self.start_async_idb_flush();
         } else if can_gc {
             self.schedule_gc(GC_IDLE_DELAY_MS);
+        }
+        let should_reload =
+            need_followup_reload || std::mem::take(&mut self.inner.borrow_mut().reload_queued);
+        if should_reload {
+            self.schedule_remote_reload();
         }
     }
 
@@ -1902,6 +1913,9 @@ impl WebStorageController {
         if has_more_pending {
             self.start_async_idb_flush();
         }
+        if std::mem::take(&mut self.inner.borrow_mut().reload_queued) {
+            self.schedule_remote_reload();
+        }
     }
 
     async fn refresh_storage_manager_state(&self, request_persist: bool) {
@@ -1957,7 +1971,7 @@ impl WebStorageController {
             if st.backend != WebStorageBackend::IndexedDb || st.storage_locked {
                 return;
             }
-            if st.reload_in_flight {
+            if st.in_flight || st.reload_in_flight {
                 st.reload_queued = true;
                 return;
             }
@@ -1977,6 +1991,16 @@ impl WebStorageController {
 
     async fn execute_remote_reload_loop(&self) {
         loop {
+            {
+                let mut st = self.inner.borrow_mut();
+                if st.in_flight {
+                    st.reload_queued = true;
+                    st.reload_in_flight = false;
+                    st.cross_tab_syncing = false;
+                    st.emit_status();
+                    break;
+                }
+            }
             let Ok(db) = self.ensure_open_db().await else {
                 let mut st = self.inner.borrow_mut();
                 st.reload_in_flight = false;
@@ -2020,6 +2044,13 @@ impl WebStorageController {
             match reload_res {
                 Ok(Some(mut loaded_patch)) => {
                     let mut st = self.inner.borrow_mut();
+                    if st.in_flight {
+                        st.reload_queued = true;
+                        st.reload_in_flight = false;
+                        st.cross_tab_syncing = false;
+                        st.emit_status();
+                        break;
+                    }
                     for (hash, arc) in &loaded_patch.loaded_blobs {
                         st.known_blobs.insert(hash.clone());
                         st.remember_blob(hash.clone(), arc);
@@ -2079,7 +2110,12 @@ impl WebStorageController {
             }
             let more = {
                 let mut st = self.inner.borrow_mut();
-                if st.reload_queued {
+                if st.in_flight {
+                    st.reload_in_flight = false;
+                    st.cross_tab_syncing = false;
+                    st.emit_status();
+                    false
+                } else if st.reload_queued {
                     true
                 } else {
                     st.reload_in_flight = false;
@@ -2977,6 +3013,7 @@ struct CommitReconcileState<'a> {
     db: &'a web_sys::IdbDatabase,
     idb_revs: &'a StorageRevisionRegistry,
     blob_cache: HashMap<String, Weak<Vec<u8>>>,
+    self_commits: WebSelfCommitTracker,
     fetched_hashes: Vec<String>,
     echo_patch: WebStorageRemotePatch,
     committed_notebooks: HashMap<(String, String), CommittedNotebookAck>,
@@ -2986,7 +3023,9 @@ async fn reconcile_delta_with_newer_idb(
     state: &mut CommitReconcileState<'_>,
     delta: &mut WebStorageDelta,
 ) {
-    let global_base_rev = delta.global_base_rev.unwrap_or(0);
+    let global_base_rev = state
+        .self_commits
+        .resolve_global_base_rev(delta.global_base_rev.unwrap_or(0));
     if let Some(ref mut local_global) = delta.global
         && state.idb_revs.global_rev > global_base_rev
         && let Ok(Some(idb_global)) = read_global_state_from_idb(state.db).await
@@ -2998,7 +3037,10 @@ async fn reconcile_delta_with_newer_idb(
 
     let ws_keys: Vec<String> = delta.put_workspaces.keys().cloned().collect();
     for ws_key in ws_keys {
-        let base_meta_rev = delta.workspace_base_revs.get(&ws_key).copied().unwrap_or(0);
+        let base_meta_rev = state.self_commits.resolve_workspace_meta_base_rev(
+            &ws_key,
+            delta.workspace_base_revs.get(&ws_key).copied().unwrap_or(0),
+        );
         let idb_rev = state
             .idb_revs
             .workspace_rev(&ws_key)
@@ -3049,7 +3091,13 @@ async fn reconcile_notebooks_for_commit(
             continue;
         };
         let edit_gen = delta.notebook_edit_gens.get(&key).copied().unwrap_or(0);
-        let base_nb_rev = delta.notebook_base_revs.get(&key).copied().unwrap_or(0);
+        let raw_base_nb_rev = delta.notebook_base_revs.get(&key).copied().unwrap_or(0);
+        let (effective_base_rev, effective_base) = state.self_commits.resolve_notebook_base(
+            ws_key,
+            nb_id,
+            raw_base_nb_rev,
+            delta.notebook_bases.get(&key),
+        );
         let pre_reconcile_base = document_merge_base_from_doc(&local_doc);
         let idb_nb = state
             .idb_revs
@@ -3059,7 +3107,7 @@ async fn reconcile_notebooks_for_commit(
             .unwrap_or(0);
 
         let mut echoed_in_patch = false;
-        if idb_nb > base_nb_rev
+        if idb_nb > effective_base_rev
             && let Ok((Some(idb_doc), fetched)) =
                 read_notebook_doc_from_idb(state.db, ws_key, nb_id, &mut state.blob_cache).await
         {
@@ -3067,7 +3115,7 @@ async fn reconcile_notebooks_for_commit(
             let resolved = reconcile_concurrent_notebook_commit(
                 &local_doc,
                 &idb_doc,
-                delta.notebook_bases.get(&key),
+                effective_base,
                 now_ms,
             );
             delta
@@ -3108,7 +3156,7 @@ async fn reconcile_notebooks_for_commit(
             CommittedNotebookAck {
                 edit_gen,
                 base: pre_reconcile_base,
-                pre_commit_base_rev: base_nb_rev,
+                pre_commit_base_rev: effective_base_rev,
                 echoed_in_patch,
             },
         );

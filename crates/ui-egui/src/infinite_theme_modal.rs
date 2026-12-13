@@ -81,7 +81,7 @@ pub(crate) fn maybe_open_release_notice(app: &mut PaperCraftApp) {
     }
 }
 
-/// Applies the Light Pink onboarding preset when Infinite is not yet enabled or during initial
+/// Applies the Asuka onboarding preset when Infinite is not yet enabled or during initial
 /// onboarding before customization, marks the notice seen, opens Appearance settings, and closes.
 pub(crate) fn activate_and_close(app: &mut PaperCraftApp) {
     let should_apply_onboarding = !app.session.prefs.infinite_theme.enabled
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.prefs.infinite_theme.enabled);
 
-        // Re-open and click CTA -> applies Light Pink onboarding preset, keeps Appearance open, closes modal.
+        // Re-open and click CTA -> applies Asuka onboarding preset, keeps Appearance open, closes modal.
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
         let cta_rect =
@@ -391,7 +391,7 @@ mod tests {
                 .infinite_theme
                 .icon_color
                 .map(papercraft_color::Color::to_hex),
-            Some("#FF0096".to_string())
+            Some("#CD0909".to_string())
         );
         assert_eq!(
             app.session
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(app.view.active_modal, None);
 
         // When already enabled and switched back to custom Dark manually, CTA preserves user's
-        // custom theme instead of re-applying onboarding Light Pink, and Close X also preserves it.
+        // custom theme instead of re-applying onboarding Asuka, and Close X also preserves it.
         app.session
             .execute(
                 "theme.set",
@@ -619,7 +619,7 @@ mod tests {
                 .infinite_theme
                 .icon_color
                 .map(papercraft_color::Color::to_hex),
-            Some("#FF0096".to_string())
+            Some("#CD0909".to_string())
         );
         assert_eq!(
             app.session
@@ -689,7 +689,7 @@ mod tests {
                 .infinite_theme
                 .icon_color
                 .map(papercraft_color::Color::to_hex),
-            Some("#FF0096".to_string())
+            Some("#CD0909".to_string())
         );
         assert_eq!(
             app.session

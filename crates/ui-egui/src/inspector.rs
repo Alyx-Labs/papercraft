@@ -2521,7 +2521,7 @@ mod auto_contrast_ui_tests {
             starter_names,
             vec![
                 "Orange Dark",
-                "Light Pink",
+                "Asuka",
                 "Discord Dark",
                 "Spotify Dark",
                 "Nord",
@@ -2532,7 +2532,7 @@ mod auto_contrast_ui_tests {
         );
         let orange_row_r = find_text_rect_in_shapes(shapes_inf, "Orange Dark")
             .expect("first curated starter preset Orange Dark");
-        assert!(find_text_rect_in_shapes(shapes_inf, "Light Pink").is_some());
+        assert!(find_text_rect_in_shapes(shapes_inf, "Asuka").is_some());
         assert!(find_text_rect_in_shapes(shapes_inf, "Discord Dark").is_some());
         assert!(find_text_rect_in_shapes(shapes_inf, "Spotify Dark").is_some());
 
@@ -2781,7 +2781,7 @@ mod auto_contrast_ui_tests {
                 shapes_starter_tab
             } else {
                 let anchor_r = find_text_rect_in_shapes(&shapes_starter_tab, "Orange Dark")
-                    .or_else(|| find_text_rect_in_shapes(&shapes_starter_tab, "Light Pink"))
+                    .or_else(|| find_text_rect_in_shapes(&shapes_starter_tab, "Asuka"))
                     .expect("Visible starter preset row before scroll");
                 let mut wheel = base_input();
                 wheel

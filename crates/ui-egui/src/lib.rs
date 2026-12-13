@@ -1803,6 +1803,7 @@ pub struct PaperCraftApp {
     last_default_toolbar_check_rev: u64,
     last_compact_phone_observed: bool,
     last_egui_copy_text: Option<String>,
+    suppress_next_page_paste: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1925,6 +1926,7 @@ impl PaperCraftApp {
             last_default_toolbar_check_rev: 0,
             last_compact_phone_observed: false,
             last_egui_copy_text: None,
+            suppress_next_page_paste: false,
         };
         app.apply_platform_default_toolbar_position_if_needed();
         app.last_default_toolbar_check_rev = app.session.revision;
@@ -3541,6 +3543,27 @@ impl PaperCraftApp {
         delta
     }
 
+    /// Returns `true` when the active canvas is ready to receive an external clipboard paste
+    /// (Editor view without modals, active inline text/link editors, read-only lock, or widget focus).
+    #[must_use]
+    pub fn can_accept_canvas_clipboard_paste(&self) -> bool {
+        self.view.screen == AppScreen::Editor
+            && self.view.active_modal.is_none()
+            && !self.view.text_editing
+            && !self.view.text_link_editor_open
+            && !self.session.is_read_only()
+            && !self
+                .last_ctx
+                .as_ref()
+                .is_some_and(egui::Context::egui_wants_keyboard_input)
+    }
+
+    /// Marks the next keyboard-triggered canvas paste to be skipped once because a platform
+    /// clipboard image paste listener already claimed the event asynchronously.
+    pub fn suppress_next_canvas_paste(&mut self) {
+        self.suppress_next_page_paste = true;
+    }
+
     pub(crate) fn flush_web_storage(&mut self, force_urgent: bool) {
         let now_ms = papercraft_sync_protocol::now_unix_ms() as f64;
         if self.session.live_stroke.is_some() || self.session.live_eraser.is_some() {
@@ -3650,6 +3673,17 @@ impl PaperCraftApp {
                 WebStorageEvent::SyncTrigger(reason) => {
                     sync_worker::handle_web_sync_trigger(self, ctx, reason);
                 }
+            }
+        }
+
+        while matches!(
+            self.pending_web_storage_updates.front(),
+            Some(PendingWebStorageApply::CommitAck(_))
+        ) {
+            if let Some(PendingWebStorageApply::CommitAck(ack)) =
+                self.pending_web_storage_updates.pop_front()
+            {
+                self.session.acknowledge_web_storage_commit(*ack);
             }
         }
 
@@ -4760,6 +4794,7 @@ impl PaperCraftApp {
     }
 
     fn handle_page_clipboard_events(&mut self, ctx: &egui::Context, events: &[egui::Event]) {
+        let suppress_paste = std::mem::take(&mut self.suppress_next_page_paste);
         let can_use_canvas_clipboard = self.view.screen == AppScreen::Editor
             && self.view.active_modal.is_none()
             && !self.view.text_editing
@@ -4780,7 +4815,7 @@ impl PaperCraftApp {
         if !read_only && events.iter().any(|e| matches!(e, egui::Event::Cut)) {
             let _ = copy_selection(self, Some(ctx), true);
         }
-        if !read_only && paste_triggered {
+        if !read_only && paste_triggered && !suppress_paste {
             let _ = trigger_paste_on_page(self, events);
         }
     }
@@ -9798,6 +9833,185 @@ mod tests {
         app.poll_web_storage_events(&ctx);
         assert!(app.pending_web_storage_updates.is_empty());
         assert_eq!(app.session.doc.strokes.len(), 3);
+    }
+
+    #[test]
+    fn commit_ack_applies_during_writing_cooldown_while_remote_patch_waits() {
+        let mut session = Session::open_web_storage(None);
+        session
+            .complete_first_access_nickname("CooldownAck")
+            .unwrap();
+        let ws_key = session.active_web_workspace_key().unwrap();
+        let nb_id = session.doc.id.clone();
+        let init_delta = session.take_web_storage_delta(false);
+        ack_web_delta_cleanly(&mut session, &init_delta, 1);
+
+        let key = (ws_key.clone(), nb_id.clone());
+        let mut remote_doc = (*session.doc).clone();
+        let r_sid = remote_doc.alloc_stroke_id();
+        let r_pts = vec![
+            papercraft_doc::StrokeSample::from_xy_pressure(240.0, 240.0, 0.5),
+            papercraft_doc::StrokeSample::from_xy_pressure(280.0, 280.0, 0.7),
+        ];
+        remote_doc
+            .strokes
+            .push(Arc::new(papercraft_doc::InkStroke::new(
+                r_sid,
+                papercraft_doc::PenSettings::fountain_pen(),
+                r_pts.clone(),
+                r_pts,
+            )));
+        remote_doc.sync_active_to_pages();
+
+        let pending_events = Arc::new(std::sync::Mutex::new(Vec::<WebStorageEvent>::new()));
+        let poll_events = Arc::clone(&pending_events);
+        let hooks = PlatformHooks {
+            poll_web_storage_events: Some(Box::new(move || {
+                if let Ok(mut guard) = poll_events.lock() {
+                    std::mem::take(&mut *guard)
+                } else {
+                    Vec::new()
+                }
+            })),
+            ..PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let ctx = egui::Context::default();
+        app.view.screen = AppScreen::Editor;
+
+        // Draw a stroke via command, drain delta1 (base_rev=1), then finish a live stroke so
+        // `can_apply_live_document_updates_now` is false during the 350ms cooldown window.
+        app.session
+            .begin_live_stroke(papercraft_doc::StrokeSample::from_xy_pressure(
+                20.0, 20.0, 0.5,
+            ));
+        app.sync_writing_activity(&ctx);
+        let _ = app.session.finish_live_stroke();
+        app.sync_writing_activity(&ctx);
+        assert!(!can_apply_live_document_updates_now(&app));
+
+        let delta1 = app.session.take_web_storage_delta(false);
+        assert_eq!(delta1.notebook_base_revs.get(&key).copied(), Some(1));
+
+        let mut revs2 = papercraft_engine::web_storage::StorageRevisionRegistry::default();
+        revs2
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert(nb_id.clone(), 2);
+        let mut committed = HashMap::new();
+        committed.insert(
+            key.clone(),
+            papercraft_engine::web_storage::CommittedNotebookAck {
+                edit_gen: delta1.notebook_edit_gens.get(&key).copied().unwrap_or(0),
+                base: papercraft_engine::web_storage::document_merge_base_from_doc(
+                    delta1.put_notebooks.get(&key).unwrap(),
+                ),
+                pre_commit_base_rev: 1,
+                echoed_in_patch: false,
+            },
+        );
+        let ack = papercraft_engine::web_storage::WebStorageCommitAck {
+            revisions: revs2,
+            committed_notebooks: committed,
+            deleted_notebooks: std::collections::HashSet::new(),
+            echoed_global: false,
+            echoed_workspaces: std::collections::HashSet::new(),
+        };
+
+        let mut revs3 = papercraft_engine::web_storage::StorageRevisionRegistry::default();
+        revs3
+            .workspaces
+            .entry(ws_key)
+            .or_default()
+            .notebooks
+            .insert(nb_id, 3);
+        let mut remote_patch = papercraft_engine::web_storage::WebStorageRemotePatch {
+            revisions: revs3,
+            ..Default::default()
+        };
+        remote_patch.put_notebooks.insert(key.clone(), remote_doc);
+
+        {
+            let mut guard = pending_events.lock().unwrap();
+            guard.push(WebStorageEvent::CommitAck(Box::new(ack)));
+            guard.push(WebStorageEvent::RemotePatch(Box::new(remote_patch)));
+        }
+
+        // During cooldown, leading CommitAck must apply immediately while RemotePatch waits.
+        app.poll_web_storage_events(&ctx);
+        assert_eq!(app.pending_web_storage_updates.len(), 1);
+        assert!(matches!(
+            app.pending_web_storage_updates.front(),
+            Some(PendingWebStorageApply::RemotePatch(_))
+        ));
+
+        // A follow-up undo during cooldown already observes base_rev=2 from the applied CommitAck.
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        let delta2 = app.session.take_web_storage_delta(false);
+        assert_eq!(delta2.notebook_base_revs.get(&key).copied(), Some(2));
+        assert_eq!(app.session.doc.strokes.len(), 0);
+
+        // Once cooldown elapses, the queued RemotePatch applies cleanly.
+        app.last_writing_activity_ms = (papercraft_sync_protocol::now_unix_ms() as f64)
+            - (LIVE_WRITING_SYNC_COOLDOWN_MS + 100.0);
+        app.poll_web_storage_events(&ctx);
+        assert!(app.pending_web_storage_updates.is_empty());
+        assert_eq!(app.session.doc.strokes.len(), 1);
+    }
+
+    #[test]
+    fn web_canvas_paste_suppression_blocks_stale_inapp_clipboard_paste_once() {
+        let mut app = PaperCraftApp::new(Session::default(), PlatformHooks::default());
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        open_notebook_in_editor(&mut app, 0);
+
+        assert!(app.can_accept_canvas_clipboard_paste());
+
+        app.view.screen = AppScreen::Home;
+        assert!(!app.can_accept_canvas_clipboard_paste());
+        app.view.screen = AppScreen::Editor;
+
+        app.view.text_editing = true;
+        assert!(!app.can_accept_canvas_clipboard_paste());
+        app.view.text_editing = false;
+
+        app.view.active_modal = Some(modal::ActiveModal::Export);
+        assert!(!app.can_accept_canvas_clipboard_paste());
+        app.view.active_modal = None;
+
+        app.session
+            .execute("editor.setReadOnly", &json!({ "readOnly": true }))
+            .unwrap();
+        assert!(!app.can_accept_canvas_clipboard_paste());
+        app.session
+            .execute("editor.setReadOnly", &json!({ "readOnly": false }))
+            .unwrap();
+        assert!(app.can_accept_canvas_clipboard_paste());
+
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 80.0, "y1": 80.0, "x2": 180.0, "y2": 150.0 }),
+            )
+            .unwrap();
+        app.view.selected_object = Some(SelectedObject::Shape(0));
+        app.view.selected_objects = vec![SelectedObject::Shape(0)];
+        assert!(copy_selection(&mut app, None, false));
+        assert!(app.session.clipboard.is_some());
+
+        let ctx = egui::Context::default();
+        app.suppress_next_canvas_paste();
+        app.view.paste_requested = true;
+        app.handle_page_clipboard_events(&ctx, &[]);
+        assert_eq!(app.session.doc.shapes.len(), 1);
+
+        // Suppression is one-shot; a subsequent Ctrl+V without suppression pastes normally.
+        app.view.paste_requested = true;
+        app.handle_page_clipboard_events(&ctx, &[]);
+        assert_eq!(app.session.doc.shapes.len(), 2);
     }
 
     #[test]

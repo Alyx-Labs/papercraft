@@ -43,6 +43,15 @@ PaperCraft is a cross-platform note-taking and handwriting application written i
    - Persist files safely using atomic temp-file replacement (`papercraft_sync::write_bytes_atomic` for `.pcraft`, `studio_prefs.json`, `active_session.json`, and `sync_manifest.json`); if a file fails to parse or comes from a newer schema, return an explicit error and preserve the original bytes on disk instead of overwriting or truncating them.
    - Add backward-compatibility deserialization and roundtrip tests with real legacy payloads whenever changing persisted models or containers, and verify them before release.
 
+## Web IndexedDB Persistence Rules
+
+1. **Scoped key safety (IPv6-safe)**: Parse composite `<workspace_key>::<item_id>` keys exclusively via `split_scoped_item_key` (`rsplit_once("::")`) and sanitize item IDs (`sanitize_notebook_id`, `sanitize_trash_id` to `[A-Za-z0-9_-]`) so IPv6 cloud server URLs never collide with the delimiter.
+2. **Cross-tab locking and GC integrity**: Serialize IndexedDB commits, legacy `localStorage` migrations, and orphan blob GC through `IDB_COMMIT_LOCK_NAME`. Whenever blob GC deletes any blob, atomically increment `StorageRevisionRegistry::blobs_gc_gen` in the same `readwrite` transaction and invalidate/refresh `known_blobs` before encoding commits whenever `blobs_gc_gen` advances.
+3. **Read-only recovery (`storage_locked`)**: Never overwrite corrupt `meta/"global"` or `meta/"schema"` payloads, missing-global-with-orphans states, or records from a newer `DB_VERSION`; enter read-only recovery mode (`storage_locked = true`) instead, and pause blob GC whenever any record fails to decode.
+4. **Connection lifecycle and schema upgrades**: Always attach `onversionchange` and `onclose` handlers to `IdbDatabase`, handle `onblocked` cleanly instead of silently falling back, and add explicit `old_version` migration blocks before bumping `DB_VERSION`.
+5. **Quota deadlock prevention**: Under `QuotaExceededError`, ensure newer deletions cancel superseded `put_*` entries in `failed_delta` and can flush ahead of blocked writes to reclaim space.
+6. **Leak-free WASM timers and unload safety**: Never use `Closure::forget()` for debounce, retry, GC, or heartbeat timers—use RAII wrappers (`ManagedTimeout`, `ManagedInterval`), and keep `beforeunload` / `pagehide` checks synced with in-memory `Session` dirty state without unlocked revision overwrites when peer tabs are active.
+
 ## Verification Workflow
 
 1. **Finish sequential edits before heavy checks**: When handling multiple requests or queued follow-ups in sequence, keep applying all requested edits first; light, scoped checks (`cargo check -p <crate>` or a focused crate test) are fine when needed, while heavy workspace-wide commands wait until no pending requests remain.

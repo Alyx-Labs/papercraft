@@ -8054,7 +8054,7 @@ impl InfiniteThemePreset {
     }
 }
 
-/// Built-in starter preset ID applied during initial Infinite theme onboarding.
+/// Built-in starter preset ID (`Asuka`, formerly `Light Pink`) applied during initial Infinite theme onboarding.
 pub const BUILTIN_INFINITE_LIGHT_PINK_ID: &str = "starter_light_pink";
 
 /// Monotonic revision for starter Infinite theme preset migrations so legacy seeded
@@ -8112,14 +8112,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             [0xFF, 0xFF, 0xFF],
             [0x59, 0x59, 0x59],
         ),
-        starter_preset(
-            BUILTIN_INFINITE_LIGHT_PINK_ID,
-            "Light Pink",
-            UiTheme::Light,
-            [0xFF, 0xFF, 0xFF],
-            [0xFF, 0x00, 0x96],
-            [0xCD, 0x09, 0x09],
-        ),
+        onboarding_infinite_theme_preset(),
         starter_preset(
             "starter_discord_dark",
             "Discord Dark",
@@ -8187,15 +8180,15 @@ pub fn find_starter_infinite_preset(id: &str) -> Option<InfiniteThemePreset> {
         .find(|preset| preset.id == id)
 }
 
-/// Returns the built-in Starter Preset (`Light Pink`) applied during Infinite theme onboarding.
+/// Returns the built-in Starter Preset (`Asuka`) applied during Infinite theme onboarding.
 #[must_use]
 pub fn onboarding_infinite_theme_preset() -> InfiniteThemePreset {
     starter_preset(
         BUILTIN_INFINITE_LIGHT_PINK_ID,
-        "Light Pink",
+        "Asuka",
         UiTheme::Light,
         [0xFF, 0xFF, 0xFF],
-        [0xFF, 0x00, 0x96],
+        [0xCD, 0x09, 0x09],
         [0xCD, 0x09, 0x09],
     )
 }
@@ -11184,7 +11177,7 @@ mod tests {
             starter_names,
             vec![
                 "Orange Dark",
-                "Light Pink",
+                "Asuka",
                 "Discord Dark",
                 "Spotify Dark",
                 "Nord",
@@ -11200,11 +11193,12 @@ mod tests {
         }
         let onboard = onboarding_infinite_theme_preset();
         assert_eq!(onboard.id, BUILTIN_INFINITE_LIGHT_PINK_ID);
+        assert_eq!(onboard.name, "Asuka");
         assert_eq!(onboard.base_theme, UiTheme::Light);
         assert_eq!(onboard.color.to_hex(), "#FFFFFF");
         assert_eq!(
             onboard.icon_color.map(Color::to_hex).as_deref(),
-            Some("#FF0096")
+            Some("#CD0909")
         );
         assert_eq!(
             onboard.canvas_color.map(Color::to_hex).as_deref(),

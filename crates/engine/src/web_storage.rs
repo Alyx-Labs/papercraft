@@ -550,6 +550,170 @@ impl StorageRevisionRegistry {
     }
 }
 
+#[derive(Clone, Debug)]
+struct SelfCommittedScalar {
+    min_base_rev: u64,
+    committed_rev: u64,
+    had_reconcile: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SelfCommittedNotebook {
+    min_base_rev: u64,
+    committed_rev: u64,
+    pre_reconcile_base: DocumentMergeBase,
+    had_reconcile: bool,
+}
+
+fn resolve_scalar_base_rev(entry: Option<&SelfCommittedScalar>, delta_base_rev: u64) -> u64 {
+    if let Some(committed) = entry
+        && !committed.had_reconcile
+        && delta_base_rev >= committed.min_base_rev
+        && delta_base_rev < committed.committed_rev
+    {
+        return committed.committed_rev;
+    }
+    delta_base_rev
+}
+
+fn chained_min_base_rev(prev: Option<(u64, u64)>, orig_base_rev: u64) -> u64 {
+    prev.filter(|&(min_base, committed)| orig_base_rev >= min_base && orig_base_rev < committed)
+        .map_or(orig_base_rev, |(min_base, _)| min_base)
+}
+
+/// Runtime tracker of uninterrupted IndexedDB commits made by the current browser tab so queued
+/// or follow-up deltas never falsely reconcile against this tab's own prior commits before
+/// `CommitAck` is drained back into [`Session`].
+#[derive(Clone, Debug, Default)]
+pub struct WebSelfCommitTracker {
+    global: Option<SelfCommittedScalar>,
+    workspace_meta: HashMap<String, SelfCommittedScalar>,
+    notebooks: HashMap<(String, String), SelfCommittedNotebook>,
+}
+
+impl WebSelfCommitTracker {
+    /// Returns the effective IndexedDB `global_rev` base for a delta whose captured base revision
+    /// is `delta_base_rev`.
+    #[must_use]
+    pub fn resolve_global_base_rev(&self, delta_base_rev: u64) -> u64 {
+        resolve_scalar_base_rev(self.global.as_ref(), delta_base_rev)
+    }
+
+    /// Returns the effective IndexedDB workspace `meta_rev` base for `ws_key`.
+    #[must_use]
+    pub fn resolve_workspace_meta_base_rev(&self, ws_key: &str, delta_base_rev: u64) -> u64 {
+        resolve_scalar_base_rev(self.workspace_meta.get(ws_key), delta_base_rev)
+    }
+
+    /// Resolves `(effective_base_rev, effective_merge_base)` for `(ws_key, nb_id)`, folding
+    /// uninterrupted self-commits into the comparison base while preserving any pre-reconcile
+    /// snapshot for follow-up deltas created before `CommitAck` arrived.
+    #[must_use]
+    pub fn resolve_notebook_base<'a>(
+        &'a self,
+        ws_key: &str,
+        nb_id: &str,
+        delta_base_rev: u64,
+        delta_base: Option<&'a DocumentMergeBase>,
+    ) -> (u64, Option<&'a DocumentMergeBase>) {
+        let entry = self
+            .notebooks
+            .iter()
+            .find(|((ws, id), _)| ws == ws_key && id == nb_id)
+            .map(|(_, committed)| committed);
+        if let Some(committed) = entry
+            && delta_base_rev >= committed.min_base_rev
+            && delta_base_rev < committed.committed_rev
+        {
+            if !committed.had_reconcile {
+                return (committed.committed_rev, Some(&committed.pre_reconcile_base));
+            }
+            return (delta_base_rev, Some(&committed.pre_reconcile_base));
+        }
+        (delta_base_rev, delta_base)
+    }
+
+    /// Records a durable commit of `delta` at `committed_revs` (with optional reconcile receipt
+    /// `ack`) so subsequent deltas emitted from stale session base revisions remain coherent.
+    pub fn record_commit(
+        &mut self,
+        delta: &WebStorageDelta,
+        committed_revs: &StorageRevisionRegistry,
+        ack: Option<&WebStorageCommitAck>,
+    ) {
+        for ws_key in &delta.delete_workspaces {
+            self.workspace_meta.remove(ws_key);
+            self.notebooks.retain(|(ws, _), _| ws != ws_key);
+        }
+        for key in &delta.delete_notebooks {
+            self.notebooks.remove(key);
+        }
+
+        if delta.global.is_some() && committed_revs.global_rev > 0 {
+            let orig_base_rev = delta.global_base_rev.unwrap_or(0);
+            let prev = self.global.as_ref().map(|c| (c.min_base_rev, c.committed_rev));
+            self.global = Some(SelfCommittedScalar {
+                min_base_rev: chained_min_base_rev(prev, orig_base_rev),
+                committed_rev: committed_revs.global_rev,
+                had_reconcile: ack.is_some_and(|a| a.echoed_global),
+            });
+        }
+
+        for ws_key in delta.put_workspaces.keys() {
+            if delta.delete_workspaces.contains(ws_key) {
+                continue;
+            }
+            let committed_rev = committed_revs.workspace_meta_rev(ws_key);
+            if committed_rev == 0 {
+                continue;
+            }
+            let orig_base_rev = delta.workspace_base_revs.get(ws_key).copied().unwrap_or(0);
+            let prev = self
+                .workspace_meta
+                .get(ws_key)
+                .map(|c| (c.min_base_rev, c.committed_rev));
+            self.workspace_meta.insert(
+                ws_key.clone(),
+                SelfCommittedScalar {
+                    min_base_rev: chained_min_base_rev(prev, orig_base_rev),
+                    committed_rev,
+                    had_reconcile: ack.is_some_and(|a| a.echoed_workspaces.contains(ws_key)),
+                },
+            );
+        }
+
+        for (key, doc) in &delta.put_notebooks {
+            if delta.delete_workspaces.contains(&key.0) || delta.delete_notebooks.contains(key) {
+                continue;
+            }
+            let committed_rev = committed_revs.notebook_rev(&key.0, &key.1);
+            if committed_rev == 0 {
+                continue;
+            }
+            let orig_base_rev = delta.notebook_base_revs.get(key).copied().unwrap_or(0);
+            let (pre_reconcile_base, had_reconcile) = ack
+                .and_then(|a| a.committed_notebooks.get(key))
+                .map_or_else(
+                    || (document_merge_base_from_doc(doc), false),
+                    |info| (info.base.clone(), info.echoed_in_patch),
+                );
+            let prev = self
+                .notebooks
+                .get(key)
+                .map(|c| (c.min_base_rev, c.committed_rev));
+            self.notebooks.insert(
+                key.clone(),
+                SelfCommittedNotebook {
+                    min_base_rev: chained_min_base_rev(prev, orig_base_rev),
+                    committed_rev,
+                    pre_reconcile_base,
+                    had_reconcile,
+                },
+            );
+        }
+    }
+}
+
 /// Selective remote IndexedDB patch delivered to a sibling tab for hot-reload and live merge.
 #[derive(Clone, Debug, Default)]
 pub struct WebStorageRemotePatch {
@@ -4931,5 +5095,296 @@ mod tests {
         assert_eq!(extracted.delete_workspaces.len(), 1);
         assert!(deletions.is_empty());
         assert!(deletions.take_deletions_only().is_none());
+    }
+
+    fn draw_test_stroke(session: &mut Session, x1: f64, y1: f64, x2: f64, y2: f64) {
+        session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "points": [
+                        { "x": x1, "y": y1, "pressure": 0.5 },
+                        { "x": x2, "y": y2, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+    }
+
+    fn build_single_nb_commit_ack(
+        ws_key: &str,
+        nb_id: &str,
+        delta: &WebStorageDelta,
+        nb_rev: u64,
+        pre_reconcile_base: DocumentMergeBase,
+        pre_commit_base_rev: u64,
+        echoed_in_patch: bool,
+    ) -> (StorageRevisionRegistry, WebStorageCommitAck) {
+        let key = (ws_key.to_string(), nb_id.to_string());
+        let mut revs = StorageRevisionRegistry::default();
+        revs.workspaces
+            .entry(ws_key.to_string())
+            .or_default()
+            .notebooks
+            .insert(nb_id.to_string(), nb_rev);
+        let mut committed_notebooks = HashMap::new();
+        committed_notebooks.insert(
+            key.clone(),
+            CommittedNotebookAck {
+                edit_gen: delta.notebook_edit_gens.get(&key).copied().unwrap_or(0),
+                base: pre_reconcile_base,
+                pre_commit_base_rev,
+                echoed_in_patch,
+            },
+        );
+        let ack = WebStorageCommitAck {
+            revisions: revs.clone(),
+            committed_notebooks,
+            deleted_notebooks: HashSet::new(),
+            echoed_global: false,
+            echoed_workspaces: HashSet::new(),
+        };
+        (revs, ack)
+    }
+
+    #[test]
+    fn self_commit_tracker_prevents_false_reconcile_and_preserves_undo_history() {
+        let mut nb0 = Document::new(1000, 1400);
+        nb0.id = "nb-0".to_string();
+        let mut nb1 = Document::new(1000, 1400);
+        nb1.id = "nb-1".to_string();
+        let (ws_key, mut state) = make_two_notebook_loaded_state("p1", nb0, nb1);
+        state
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 1);
+
+        let mut session = Session::open_web_storage(Some(state));
+        let key = (ws_key.clone(), "nb-0".to_string());
+
+        // Draw 3 strokes, flush delta1 while CommitAck is still in-flight.
+        draw_test_stroke(&mut session, 10.0, 10.0, 40.0, 40.0);
+        draw_test_stroke(&mut session, 60.0, 60.0, 90.0, 90.0);
+        draw_test_stroke(&mut session, 110.0, 110.0, 140.0, 140.0);
+        assert_eq!(session.doc.strokes.len(), 3);
+        assert!(session.history.can_undo());
+
+        let delta1 = session.take_web_storage_delta(false);
+        assert_eq!(delta1.notebook_base_revs.get(&key).copied(), Some(1));
+        let delta1_doc = Arc::clone(delta1.put_notebooks.get(&key).unwrap());
+
+        // User presses Undo before delta1's CommitAck arrives; delta2 captures stale base_rev=1.
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.doc.strokes.len(), 2);
+        assert!(session.history.can_undo());
+        assert!(session.history.can_redo());
+
+        let delta2 = session.take_web_storage_delta(false);
+        assert_eq!(delta2.notebook_base_revs.get(&key).copied(), Some(1));
+        let delta2_doc = Arc::clone(delta2.put_notebooks.get(&key).unwrap());
+
+        // IndexedDB commits delta1 cleanly to rev 2 and records self-commit metadata.
+        let mut tracker = WebSelfCommitTracker::default();
+        let (revs2, ack1) = build_single_nb_commit_ack(
+            &ws_key,
+            "nb-0",
+            &delta1,
+            2,
+            document_merge_base_from_doc(&delta1_doc),
+            1,
+            false,
+        );
+        tracker.record_commit(&delta1, &revs2, Some(&ack1));
+
+        // When delta2 flushes with stale base_rev=1 against IDB rev=2 (no peer edits),
+        // `resolve_notebook_base` promotes effective_base_rev to 2 so no false reconcile runs.
+        let (eff_rev2, _eff_base2) = tracker.resolve_notebook_base(
+            &ws_key,
+            "nb-0",
+            delta2.notebook_base_revs.get(&key).copied().unwrap_or(0),
+            delta2.notebook_bases.get(&key),
+        );
+        assert_eq!(eff_rev2, 2);
+        assert!(!(2 > eff_rev2));
+
+        let (revs3, ack2) = build_single_nb_commit_ack(
+            &ws_key,
+            "nb-0",
+            &delta2,
+            3,
+            document_merge_base_from_doc(&delta2_doc),
+            eff_rev2,
+            false,
+        );
+        tracker.record_commit(&delta2, &revs3, Some(&ack2));
+
+        // Draining both clean ACKs keeps all 2 remaining strokes and intact Undo/Redo history.
+        session.acknowledge_web_storage_commit(ack1);
+        session.acknowledge_web_storage_commit(ack2);
+        assert_eq!(session.doc.strokes.len(), 2);
+        assert!(session.history.can_undo());
+        assert!(session.history.can_redo());
+
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.doc.strokes.len(), 1);
+        session.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(session.doc.strokes.len(), 2);
+        session.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(session.doc.strokes.len(), 3);
+    }
+
+    #[test]
+    fn self_commit_tracker_still_reconciles_peer_edits_and_preserves_local_undo() {
+        let mut nb0 = Document::new(1000, 1400);
+        nb0.id = "nb-0".to_string();
+        let mut nb1 = Document::new(1000, 1400);
+        nb1.id = "nb-1".to_string();
+        let (ws_key, mut state) = make_two_notebook_loaded_state("p1", nb0, nb1);
+        state
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 1);
+
+        let mut session = Session::open_web_storage(Some(state));
+        let key = (ws_key.clone(), "nb-0".to_string());
+
+        draw_test_stroke(&mut session, 10.0, 10.0, 40.0, 40.0);
+        draw_test_stroke(&mut session, 60.0, 60.0, 90.0, 90.0);
+        let delta1 = session.take_web_storage_delta(false);
+        let delta1_doc = Arc::clone(delta1.put_notebooks.get(&key).unwrap());
+
+        session.execute("edit.undo", &json!({})).unwrap();
+        let delta2 = session.take_web_storage_delta(false);
+        let delta2_doc = Arc::clone(delta2.put_notebooks.get(&key).unwrap());
+
+        let mut tracker = WebSelfCommitTracker::default();
+        let (revs2, ack1) = build_single_nb_commit_ack(
+            &ws_key,
+            "nb-0",
+            &delta1,
+            2,
+            document_merge_base_from_doc(&delta1_doc),
+            1,
+            false,
+        );
+        tracker.record_commit(&delta1, &revs2, Some(&ack1));
+
+        // Peer tab writes an additional stroke on top of IDB rev 2 -> rev 3 ([S1, S2, S_peer]).
+        let mut idb_doc_rev3 = (*delta1_doc).clone();
+        let sid = idb_doc_rev3.alloc_stroke_id();
+        let pts = vec![
+            StrokeSample::from_xy_pressure(300.0, 300.0, 0.5),
+            StrokeSample::from_xy_pressure(350.0, 350.0, 0.7),
+        ];
+        idb_doc_rev3.strokes.push(Arc::new(InkStroke::new(
+            sid,
+            PenSettings::fountain_pen(),
+            pts.clone(),
+            pts,
+        )));
+        idb_doc_rev3.sync_active_to_pages();
+
+        let (eff_rev2, eff_base2) = tracker.resolve_notebook_base(
+            &ws_key,
+            "nb-0",
+            delta2.notebook_base_revs.get(&key).copied().unwrap_or(0),
+            delta2.notebook_bases.get(&key),
+        );
+        assert_eq!(eff_rev2, 2);
+        assert!(3 > eff_rev2);
+
+        let resolved =
+            reconcile_concurrent_notebook_commit(&delta2_doc, &idb_doc_rev3, eff_base2, 5_000);
+        // Preserves peer's stroke while honoring local undo of S2 -> [S1, S_peer].
+        assert_eq!(resolved.merged_doc.strokes.len(), 2);
+    }
+
+    #[test]
+    fn self_commit_tracker_after_reconciled_commit_keeps_peer_work_and_local_undo() {
+        let mut nb0 = Document::new(1000, 1400);
+        nb0.id = "nb-0".to_string();
+        let mut nb1 = Document::new(1000, 1400);
+        nb1.id = "nb-1".to_string();
+        let (ws_key, mut state) = make_two_notebook_loaded_state("p1", nb0, nb1);
+        state
+            .revisions
+            .workspaces
+            .entry(ws_key.clone())
+            .or_default()
+            .notebooks
+            .insert("nb-0".to_string(), 1);
+
+        let mut peer_doc = state.workspaces[0].notebooks.get("nb-0").unwrap().clone();
+        let peer_sid = peer_doc.alloc_stroke_id();
+        let peer_pts = vec![
+            StrokeSample::from_xy_pressure(400.0, 400.0, 0.5),
+            StrokeSample::from_xy_pressure(460.0, 460.0, 0.7),
+        ];
+        peer_doc.strokes.push(Arc::new(InkStroke::new(
+            peer_sid,
+            PenSettings::fountain_pen(),
+            peer_pts.clone(),
+            peer_pts,
+        )));
+        peer_doc.sync_active_to_pages();
+
+        let mut session = Session::open_web_storage(Some(state));
+        let key = (ws_key.clone(), "nb-0".to_string());
+
+        draw_test_stroke(&mut session, 10.0, 10.0, 40.0, 40.0);
+        draw_test_stroke(&mut session, 60.0, 60.0, 90.0, 90.0);
+        let delta1 = session.take_web_storage_delta(false);
+        let delta1_doc = Arc::clone(delta1.put_notebooks.get(&key).unwrap());
+
+        session.execute("edit.undo", &json!({})).unwrap();
+        let delta2 = session.take_web_storage_delta(false);
+        let delta2_doc = Arc::clone(delta2.put_notebooks.get(&key).unwrap());
+
+        // delta1 reconciles with peer's rev 2 commit -> IDB reaches rev 3 with [S_peer, S1, S2].
+        let resolved1 = reconcile_concurrent_notebook_commit(
+            &delta1_doc,
+            &peer_doc,
+            delta1.notebook_bases.get(&key),
+            5_000,
+        );
+        assert_eq!(resolved1.merged_doc.strokes.len(), 3);
+
+        let mut tracker = WebSelfCommitTracker::default();
+        let (revs3, ack1) = build_single_nb_commit_ack(
+            &ws_key,
+            "nb-0",
+            &delta1,
+            3,
+            document_merge_base_from_doc(&delta1_doc),
+            1,
+            true,
+        );
+        tracker.record_commit(&delta1, &revs3, Some(&ack1));
+
+        // Follow-up delta2 still has base_rev=1; because delta1 reconciled peer content, tracker
+        // keeps effective_base_rev=1 (<3) and supplies delta1's pre-reconcile base so 3-way
+        // merge removes S2 while keeping S_peer and S1.
+        let (eff_rev2, eff_base2) = tracker.resolve_notebook_base(
+            &ws_key,
+            "nb-0",
+            delta2.notebook_base_revs.get(&key).copied().unwrap_or(0),
+            delta2.notebook_bases.get(&key),
+        );
+        assert_eq!(eff_rev2, 1);
+        assert!(3 > eff_rev2);
+
+        let resolved2 = reconcile_concurrent_notebook_commit(
+            &delta2_doc,
+            &resolved1.merged_doc,
+            eff_base2,
+            6_000,
+        );
+        assert_eq!(resolved2.merged_doc.strokes.len(), 2);
     }
 }

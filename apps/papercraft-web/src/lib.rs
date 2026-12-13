@@ -110,10 +110,6 @@ mod web {
                     let print_events = Arc::clone(&file_events);
                     let print_ctx = Arc::clone(&ctx_slot);
                     let poll_events = Arc::clone(&file_events);
-                    web_files::install_clipboard_image_paste_listener(
-                        Arc::clone(&file_events),
-                        Arc::clone(&ctx_slot),
-                    );
                     web_fullscreen::install_fullscreen_listeners(Arc::clone(&ctx_slot));
                     web_print::install_print_shortcut_guard();
                     let fullscreen_ctx = Arc::clone(&ctx_slot);
@@ -238,6 +234,21 @@ mod web {
                                 .ok()
                                 .map(|mut a| a.drain_pending_web_session_for_unload())
                         }),
+                    );
+                    let paste_app = std::rc::Rc::clone(&shared_app);
+                    web_files::install_clipboard_image_paste_listener(
+                        Arc::clone(&file_events),
+                        Arc::clone(&ctx_slot),
+                        move || {
+                            paste_app.try_borrow_mut().is_ok_and(|mut a| {
+                                if a.can_accept_canvas_clipboard_paste() {
+                                    a.suppress_next_canvas_paste();
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                        },
                     );
                     Ok(Box::new(SharedWebApp(shared_app)))
                 }),

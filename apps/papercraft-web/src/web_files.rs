@@ -153,28 +153,92 @@ pub fn trigger_open_image_file(events: SharedFileEvents, ctx: SharedEguiCtx) {
     );
 }
 
-pub fn install_clipboard_image_paste_listener(events: SharedFileEvents, ctx: SharedEguiCtx) {
+fn is_supported_pasted_image_file(mime: &str, name: &str) -> bool {
+    let clean_mime = mime.trim().to_ascii_lowercase();
+    if clean_mime.starts_with("image/") {
+        return true;
+    }
+    let ext = name
+        .rsplit('.')
+        .next()
+        .filter(|e| name.contains('.') && !e.is_empty())
+        .map(str::to_ascii_lowercase);
+    ext.is_some_and(|e| {
+        matches!(
+            e.as_str(),
+            "png"
+                | "svg"
+                | "svgz"
+                | "jpg"
+                | "jpeg"
+                | "jfif"
+                | "webp"
+                | "gif"
+                | "bmp"
+                | "dib"
+                | "ico"
+                | "tif"
+                | "tiff"
+                | "tga"
+                | "pnm"
+                | "ppm"
+                | "pgm"
+                | "pbm"
+                | "qoi"
+        )
+    })
+}
+
+fn default_pasted_image_name(raw_name: &str, mime: &str) -> String {
+    if !raw_name.trim().is_empty() {
+        return raw_name.to_string();
+    }
+    if mime.to_ascii_lowercase().contains("svg") {
+        "pasted.svg".to_string()
+    } else {
+        "pasted.png".to_string()
+    }
+}
+
+pub fn install_clipboard_image_paste_listener(
+    events: SharedFileEvents,
+    ctx: SharedEguiCtx,
+    mut claim_canvas_paste: impl FnMut() -> bool + 'static,
+) {
     let Some(window) = web_sys::window() else {
         return;
     };
     let target: &web_sys::EventTarget = window.as_ref();
+    let opts = web_sys::AddEventListenerOptions::new();
+    opts.set_capture(true);
     let closure = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(
         move |event: web_sys::ClipboardEvent| {
             let Some(data) = event.clipboard_data() else {
                 return;
             };
-            let mut image_file: Option<web_sys::File> = None;
+            let mut image_file: Option<(web_sys::File, String)> = None;
             let items = data.items();
             for idx in 0..items.length() {
                 let Some(item) = items.get(idx) else {
                     continue;
                 };
                 if item.kind() == "file"
-                    && item.type_().starts_with("image/")
                     && let Ok(Some(file)) = item.get_as_file()
                 {
-                    image_file = Some(file);
-                    break;
+                    let item_mime = item.type_();
+                    let file_mime = file.type_();
+                    let file_name = file.name();
+                    if is_supported_pasted_image_file(&item_mime, &file_name)
+                        || is_supported_pasted_image_file(&file_mime, &file_name)
+                    {
+                        let effective_mime = if !file_mime.trim().is_empty() {
+                            file_mime
+                        } else {
+                            item_mime
+                        };
+                        image_file = Some((file, effective_mime));
+                        break;
+                    }
                 }
             }
             if image_file.is_none()
@@ -184,40 +248,57 @@ pub fn install_clipboard_image_paste_listener(events: SharedFileEvents, ctx: Sha
                     let Some(file) = files.get(idx) else {
                         continue;
                     };
-                    if file.type_().starts_with("image/") {
-                        image_file = Some(file);
+                    let file_mime = file.type_();
+                    let file_name = file.name();
+                    if is_supported_pasted_image_file(&file_mime, &file_name) {
+                        image_file = Some((file, file_mime));
                         break;
                     }
                 }
             }
-            let Some(file) = image_file else {
+            let Some((file, mime)) = image_file else {
                 return;
             };
+            if !claim_canvas_paste() {
+                return;
+            }
+            event.prevent_default();
+            event.stop_propagation();
+
+            let raw_name = file.name();
+            let array_buffer_promise = file.array_buffer();
             let events_ref = Arc::clone(&events);
             let ctx_ref = Arc::clone(&ctx);
             spawn_local(async move {
-                match read_web_file_bytes(&file).await {
-                    Ok((name, bytes)) => {
-                        let safe_name = if name.trim().is_empty() {
-                            "pasted.png".to_string()
-                        } else {
-                            name
-                        };
+                match JsFuture::from(array_buffer_promise).await {
+                    Ok(buffer) => {
+                        let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
                         push_file_event(
                             &events_ref,
                             &ctx_ref,
                             AsyncFileEvent::Opened(PickedOpenFile::Bytes {
-                                name: safe_name,
+                                name: default_pasted_image_name(&raw_name, &mime),
                                 bytes,
                             }),
                         );
                     }
-                    Err(msg) => push_file_event(&events_ref, &ctx_ref, AsyncFileEvent::Error(msg)),
+                    Err(err) => push_file_event(
+                        &events_ref,
+                        &ctx_ref,
+                        AsyncFileEvent::Error(format_js_error(
+                            "failed reading pasted image bytes",
+                            &err,
+                        )),
+                    ),
                 }
             });
         },
     );
-    let _ = target.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref());
+    let _ = target.add_event_listener_with_callback_and_add_event_listener_options(
+        "paste",
+        closure.as_ref().unchecked_ref(),
+        &opts,
+    );
     closure.forget();
 }
 

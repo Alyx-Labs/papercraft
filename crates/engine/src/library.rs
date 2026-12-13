@@ -1754,7 +1754,7 @@ mod tests {
                     .infinite_theme
                     .icon_color
                     .map(papercraft_color::Color::to_hex),
-                Some("#FF0096".to_string())
+                Some("#CD0909".to_string())
             );
             assert_eq!(
                 session
