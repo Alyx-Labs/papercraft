@@ -2789,7 +2789,7 @@ fn paint_folder_tile_footer(
     // Left inline bordered sync icon badge + folder title + count summary
     let text_left = footer_rect.left() + 14.0;
     let text_w = (arrow_rect.left() - 10.0 - text_left).max(32.0);
-    let badge_size = 18.0_f32;
+    let badge_size = crate::home::INLINE_NOTEBOOK_SYNC_BADGE_SIZE;
     let badge_slot = badge_size + 6.0;
     let title_w = (text_w - badge_slot).max(20.0);
     let title_galley = truncated_galley(ui, node.name(), 14.5, palette.title_color, title_w);
@@ -2799,7 +2799,7 @@ fn paint_folder_tile_footer(
     let badge_rect = Rect::from_center_size(
         pos2(
             text_left + badge_size * 0.5,
-            text_top + title_galley.size().y * 0.5,
+            crate::home::inline_title_optical_center_y(&title_galley, text_top),
         ),
         Vec2::splat(badge_size),
     );
@@ -3183,7 +3183,7 @@ fn draw_folder_list_row(
 
         let text_left = badge_rect.right() + 12.0;
         let text_w = (text_right - text_left).max(40.0);
-        let sync_badge_size = 18.0_f32;
+        let sync_badge_size = crate::home::INLINE_NOTEBOOK_SYNC_BADGE_SIZE;
         let sync_badge_slot = sync_badge_size + 6.0;
         let title_w = (text_w - sync_badge_slot).max(20.0);
         let title_color = if has_color {
@@ -3198,7 +3198,7 @@ fn draw_folder_list_row(
         let sync_badge_rect = Rect::from_center_size(
             pos2(
                 text_left + sync_badge_size * 0.5,
-                text_top + title_galley.size().y * 0.5,
+                crate::home::inline_title_optical_center_y(&title_galley, text_top),
             ),
             Vec2::splat(sync_badge_size),
         );
@@ -4433,7 +4433,10 @@ mod tests {
                             if r.fill == fill
                                 && r.stroke.color == border
                                 && r.stroke.width >= 0.9
-                                && (r.rect.width() - 18.0).abs() <= 0.5 =>
+                                && (r.rect.width()
+                                    - crate::home::INLINE_NOTEBOOK_SYNC_BADGE_SIZE)
+                                    .abs()
+                                    <= 0.5 =>
                         {
                             1
                         }

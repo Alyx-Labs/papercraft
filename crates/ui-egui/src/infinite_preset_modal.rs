@@ -93,7 +93,7 @@ pub struct InfinitePresetEditorDraft {
 
 impl Default for InfinitePresetEditorDraft {
     fn default() -> Self {
-        let seed = Color::from_rgba8(0x24, 0x5F, 0x7C, 0xFF);
+        let seed = Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF);
         let [r, g, b, _] = seed.to_rgba8();
         let icon_seed = WHITE_ICON_COLOR;
         let [ir, ig, ib, _] = icon_seed.to_rgba8();
@@ -232,7 +232,7 @@ fn seed_new_draft(app: &mut PaperCraftApp) {
     let prev_inf = app.session.prefs.infinite_theme.sanitized();
     let seed_color = prev_inf
         .custom_color
-        .unwrap_or_else(|| Color::from_rgba8(0x24, 0x5F, 0x7C, 0xFF));
+        .unwrap_or_else(|| Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF));
     let seed_icon = prev_inf
         .icon_color
         .unwrap_or_else(|| default_icon_for_base(prev_theme));
@@ -846,7 +846,7 @@ fn draw_name_input(
             .id(id)
             .desired_width(width)
             .char_limit(MAX_INFINITE_PRESET_NAME_LEN)
-            .hint_text("e.g. Ocean Dusk")
+            .hint_text("e.g. Midnight Violet")
             .margin(Margin::symmetric(8, 5))
             .align(egui::Align2::LEFT_CENTER),
     );

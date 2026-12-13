@@ -7976,7 +7976,7 @@ impl Default for InfiniteThemePreset {
             id: String::new(),
             name: "Custom Color".to_string(),
             base_theme: UiTheme::Dark,
-            color: Color::from_rgba8(0x24, 0x5F, 0x7C, 0xFF),
+            color: Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF),
             tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
             auto_contrast: true,
             icon_color: None,
@@ -8054,10 +8054,24 @@ impl InfiniteThemePreset {
     }
 }
 
-/// Curated initial Infinite theme presets so first-time users can explore custom studio themes right away.
+/// Monotonic revision for starter Infinite theme preset migrations so legacy example presets
+/// are replaced once without resurrecting presets a user later deletes.
+pub const INFINITE_PRESETS_MIGRATION_REV: u32 = 1;
+
+/// Deserialization default when reading legacy configs that predate `infinite_starter_presets_rev`.
 #[must_use]
-pub fn default_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
-    vec![
+pub const fn default_legacy_infinite_presets_rev() -> u32 {
+    0
+}
+
+const LEGACY_STARTER_INFINITE_PRESET_IDS: &[&str] = &[
+    "starter_ocean_dusk",
+    "starter_rose_paper",
+    "starter_forest_study",
+];
+
+fn legacy_starter_infinite_theme_presets() -> [InfiniteThemePreset; 3] {
+    [
         InfiniteThemePreset {
             id: "starter_ocean_dusk".to_string(),
             name: "Ocean Dusk".to_string(),
@@ -8089,6 +8103,101 @@ pub fn default_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             canvas_color: None,
         },
     ]
+}
+
+/// Curated initial Infinite theme presets offering five distinct, colorful Light and Dark palettes.
+#[must_use]
+pub fn default_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
+    vec![
+        InfiniteThemePreset {
+            id: "starter_midnight_violet".to_string(),
+            name: "Midnight Violet".to_string(),
+            base_theme: UiTheme::Dark,
+            color: Color::from_rgba8(0x7C, 0x3A, 0xED, 0xFF),
+            tint_intensity: 75.0,
+            auto_contrast: true,
+            icon_color: Some(Color::from_rgba8(0xED, 0xE9, 0xFE, 0xFF)),
+            canvas_color: None,
+        },
+        InfiniteThemePreset {
+            id: "starter_cyber_cyan".to_string(),
+            name: "Cyber Cyan".to_string(),
+            base_theme: UiTheme::Dark,
+            color: Color::from_rgba8(0x06, 0xB6, 0xD4, 0xFF),
+            tint_intensity: 70.0,
+            auto_contrast: true,
+            icon_color: Some(Color::from_rgba8(0xCF, 0xFA, 0xFE, 0xFF)),
+            canvas_color: None,
+        },
+        InfiniteThemePreset {
+            id: "starter_cobalt_sky".to_string(),
+            name: "Cobalt Sky".to_string(),
+            base_theme: UiTheme::Light,
+            color: Color::from_rgba8(0x25, 0x63, 0xEB, 0xFF),
+            tint_intensity: 75.0,
+            auto_contrast: true,
+            icon_color: Some(Color::from_rgba8(0x1D, 0x4E, 0xD8, 0xFF)),
+            canvas_color: None,
+        },
+        InfiniteThemePreset {
+            id: "starter_sunset_coral".to_string(),
+            name: "Sunset Coral".to_string(),
+            base_theme: UiTheme::Light,
+            color: Color::from_rgba8(0xF9, 0x73, 0x16, 0xFF),
+            tint_intensity: 72.0,
+            auto_contrast: true,
+            icon_color: Some(Color::from_rgba8(0xC2, 0x41, 0x0C, 0xFF)),
+            canvas_color: None,
+        },
+        InfiniteThemePreset {
+            id: "starter_aurora_magenta".to_string(),
+            name: "Aurora Magenta".to_string(),
+            base_theme: UiTheme::Dark,
+            color: Color::from_rgba8(0xEC, 0x48, 0x99, 0xFF),
+            tint_intensity: 72.0,
+            auto_contrast: true,
+            icon_color: Some(Color::from_rgba8(0xFC, 0xE7, 0xF3, 0xFF)),
+            canvas_color: None,
+        },
+    ]
+}
+
+/// Migrates legacy starter Infinite presets once (`rev < INFINITE_PRESETS_MIGRATION_REV`),
+/// replacing the removed starter IDs with the 5 curated colorful presets while preserving custom presets.
+pub fn migrate_infinite_appearance_presets(
+    rev: &mut u32,
+    presets: &mut Vec<InfiniteThemePreset>,
+    theme: &mut UiTheme,
+    infinite_theme: &mut InfiniteThemeConfig,
+) {
+    if *rev >= INFINITE_PRESETS_MIGRATION_REV {
+        *presets = sanitize_infinite_theme_presets(presets);
+        return;
+    }
+    let clean_infinite = infinite_theme.sanitized();
+    let legacy = legacy_starter_infinite_theme_presets();
+    let had_legacy_active = legacy
+        .iter()
+        .any(|old| old.matches_active(*theme, clean_infinite));
+    let starters = default_infinite_theme_presets();
+    let custom_tail: Vec<InfiniteThemePreset> = presets
+        .iter()
+        .filter(|item| {
+            !LEGACY_STARTER_INFINITE_PRESET_IDS.contains(&item.id.as_str())
+                && !starters.iter().any(|cur| cur.id == item.id)
+        })
+        .cloned()
+        .collect();
+    let mut next = starters;
+    next.extend(custom_tail);
+    *presets = sanitize_infinite_theme_presets(&next);
+    if had_legacy_active && let Some(first) = presets.first() {
+        *theme = first.base_theme;
+        *infinite_theme = first.to_infinite_config();
+    } else {
+        *infinite_theme = clean_infinite;
+    }
+    *rev = INFINITE_PRESETS_MIGRATION_REV;
 }
 
 /// Concrete canvas paper background, ruling line, and margin colors for rendering.
@@ -8772,6 +8881,8 @@ pub struct UserStudioConfig {
     pub infinite_theme: InfiniteThemeConfig,
     #[serde(default = "default_infinite_theme_presets")]
     pub infinite_theme_presets: Vec<InfiniteThemePreset>,
+    #[serde(default = "default_legacy_infinite_presets_rev")]
+    pub infinite_starter_presets_rev: u32,
     pub auto_contrast_with_theme: bool,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
@@ -8858,6 +8969,7 @@ impl Default for UserStudioConfig {
             theme: UiTheme::default(),
             infinite_theme: InfiniteThemeConfig::default(),
             infinite_theme_presets: default_infinite_theme_presets(),
+            infinite_starter_presets_rev: INFINITE_PRESETS_MIGRATION_REV,
             auto_contrast_with_theme: false,
             ui_scale: Self::DEFAULT_UI_SCALE,
             toolbar_position: ToolbarPosition::default(),
@@ -9323,12 +9435,22 @@ impl UserStudioConfig {
         let sticker_folders =
             normalize_sticker_folders_and_elements(&self.sticker_folders, &mut saved_elements);
 
-        let infinite_theme_presets = sanitize_infinite_theme_presets(&self.infinite_theme_presets);
+        let mut infinite_starter_presets_rev = self.infinite_starter_presets_rev;
+        let mut migrated_theme = self.theme;
+        let mut migrated_infinite_theme = self.infinite_theme.sanitized();
+        let mut infinite_theme_presets = self.infinite_theme_presets.clone();
+        migrate_infinite_appearance_presets(
+            &mut infinite_starter_presets_rev,
+            &mut infinite_theme_presets,
+            &mut migrated_theme,
+            &mut migrated_infinite_theme,
+        );
 
         Self {
-            theme: self.theme,
-            infinite_theme: self.infinite_theme.sanitized(),
+            theme: migrated_theme,
+            infinite_theme: migrated_infinite_theme,
             infinite_theme_presets,
+            infinite_starter_presets_rev,
             auto_contrast_with_theme: self.auto_contrast_with_theme,
             ui_scale: Self::sanitize_ui_scale(self.ui_scale),
             toolbar_position: self.toolbar_position,
@@ -10959,11 +11081,95 @@ mod tests {
         assert!(!clean_presets[0].matches_active(UiTheme::Light, mismatched_canvas));
     }
 
+    fn assert_legacy_starter_presets_migrate_cleanly() {
+        let legacy_json = serde_json::json!({
+            "theme": "Dark",
+            "infinite_theme": {
+                "enabled": true,
+                "custom_color": Color::from_rgba8(0x05, 0x96, 0x69, 0xFF),
+                "tint_intensity": 60.0,
+                "auto_contrast": true,
+                "icon_color": Color::from_rgba8(0xD1, 0xFA, 0xE5, 0xFF)
+            },
+            "infinite_theme_presets": [
+                {
+                    "id": "starter_ocean_dusk",
+                    "name": "Ocean Dusk",
+                    "base_theme": "Dark",
+                    "color": Color::from_rgba8(0x24, 0x5F, 0x7C, 0xFF),
+                    "tint_intensity": 55.0
+                },
+                {
+                    "id": "starter_rose_paper",
+                    "name": "Rose Paper",
+                    "base_theme": "Light",
+                    "color": Color::from_rgba8(0xE1, 0x1D, 0x48, 0xFF),
+                    "tint_intensity": 35.0
+                },
+                {
+                    "id": "starter_forest_study",
+                    "name": "Forest Study",
+                    "base_theme": "Dark",
+                    "color": Color::from_rgba8(0x05, 0x96, 0x69, 0xFF),
+                    "tint_intensity": 60.0
+                },
+                {
+                    "id": "user_custom_1",
+                    "name": "My Studio",
+                    "base_theme": "Light",
+                    "color": Color::from_rgba8(0x0E, 0xA5, 0xE9, 0xFF),
+                    "tint_intensity": 65.0
+                }
+            ]
+        })
+        .to_string();
+
+        let decoded: UserStudioConfig =
+            serde_json::from_str(&legacy_json).expect("deserialize legacy prefs");
+        assert_eq!(decoded.infinite_starter_presets_rev, 0);
+
+        let migrated = decoded.sanitized();
+        assert_eq!(
+            migrated.infinite_starter_presets_rev,
+            INFINITE_PRESETS_MIGRATION_REV
+        );
+        let names: Vec<&str> = migrated
+            .infinite_theme_presets
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Midnight Violet",
+                "Cyber Cyan",
+                "Cobalt Sky",
+                "Sunset Coral",
+                "Aurora Magenta",
+                "My Studio",
+            ]
+        );
+        assert!(
+            migrated
+                .infinite_theme_presets
+                .first()
+                .expect("first preset")
+                .matches_active(migrated.theme, migrated.infinite_theme),
+            "active legacy Forest Study should transition seamlessly to Midnight Violet"
+        );
+
+        // Once migrated, deleting all presets remains respected across subsequent sanitizations.
+        let mut emptied = migrated;
+        emptied.infinite_theme_presets.clear();
+        assert!(emptied.sanitized().infinite_theme_presets.is_empty());
+    }
+
     #[test]
     fn infinite_theme_defaults_sanitizes_hostile_values_and_roundtrips() {
         assert_infinite_theme_defaults();
         assert_infinite_theme_sanitization();
         assert_infinite_theme_roundtrip_and_presets();
+        assert_legacy_starter_presets_migrate_cleanly();
     }
 
     #[test]

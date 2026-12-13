@@ -3038,6 +3038,7 @@ impl Session {
                 out.theme = defaults.theme;
                 out.infinite_theme = defaults.infinite_theme;
                 out.infinite_theme_presets = defaults.infinite_theme_presets;
+                out.infinite_starter_presets_rev = defaults.infinite_starter_presets_rev;
                 out.auto_contrast_with_theme = defaults.auto_contrast_with_theme;
             }
         }
@@ -3058,6 +3059,7 @@ impl Session {
             incoming.theme = self.prefs.theme;
             incoming.infinite_theme = self.prefs.infinite_theme.sanitized();
             incoming.infinite_theme_presets = self.prefs.infinite_theme_presets.clone();
+            incoming.infinite_starter_presets_rev = self.prefs.infinite_starter_presets_rev;
             incoming.auto_contrast_with_theme = self.prefs.auto_contrast_with_theme;
         }
         if !self.sync.global.sync_toolbar_position {
@@ -3765,6 +3767,7 @@ pub(crate) fn merge_studio_prefs(
     incoming: UserStudioConfig,
     overwrite_appearance: bool,
 ) {
+    let incoming = incoming.sanitized();
     let incoming_explicit_toolbar = incoming.has_explicit_toolbar_position();
     let mut combined_folders = target.library_folders.clone();
     combined_folders.extend(incoming.library_folders);
@@ -3840,6 +3843,9 @@ pub(crate) fn merge_studio_prefs(
         target.theme = incoming.theme;
         target.infinite_theme = incoming.infinite_theme;
         target.infinite_theme_presets = incoming.infinite_theme_presets;
+        target.infinite_starter_presets_rev = target
+            .infinite_starter_presets_rev
+            .max(incoming.infinite_starter_presets_rev);
         target.auto_contrast_with_theme = incoming.auto_contrast_with_theme;
         target.ui_scale = incoming.ui_scale;
         target.toolbar_position = incoming.toolbar_position;
@@ -7397,7 +7403,7 @@ mod tests {
             .unwrap()
             .prefs_push
             .expect("infinite preset push when sync_theme is enabled");
-        assert_eq!(dev_c_preset_push.prefs.infinite_theme_presets.len(), 4);
+        assert_eq!(dev_c_preset_push.prefs.infinite_theme_presets.len(), 6);
         assert_eq!(
             dev_c_preset_push
                 .prefs

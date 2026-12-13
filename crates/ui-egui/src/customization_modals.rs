@@ -2435,14 +2435,18 @@ mod tests {
                     step as f64 + f64::from(frame) * 0.05,
                 );
             }
-            let rot = text_rect(&shapes, "Rotate 90°").unwrap_or(Rect::NOTHING);
+            assert!(
+                text_rect(&shapes, "Rotate 90°").is_none(),
+                "NotebookSettings top bar must match NewNotebook without Rotate 90°"
+            );
+            let top_std = text_rect(&shapes, "Standard").unwrap_or(Rect::NOTHING);
             let add = text_rect(&shapes, "+ Add Page with Style").unwrap_or(Rect::NOTHING);
             let label = text_rect(&shapes, "Apply to:").unwrap_or(Rect::NOTHING);
             let single = text_rect(&shapes, "This Page Only").unwrap_or(Rect::NOTHING);
             let all = text_rect(&shapes, "All 12 Pages").unwrap_or(Rect::NOTHING);
             let cancel = text_rect(&shapes, "Cancel").unwrap_or(Rect::NOTHING);
             let save = text_rect(&shapes, "Apply to All Pages").unwrap_or(Rect::NOTHING);
-            for r in [rot, add, label, single, all, cancel, save] {
+            for r in [top_std, add, label, single, all, cancel, save] {
                 assert!(r.is_positive(), "missing control text on step {step}");
             }
             assert!((label.center().y - single.center().y).abs() <= 1.5);
@@ -2451,7 +2455,7 @@ mod tests {
             assert!((add.center().y - save.center().y).abs() <= 1.5);
             assert!(add.right() < cancel.left(), "{add:?} overlaps {cancel:?}");
             assert!(cancel.right() < save.left());
-            assert!(rot.bottom() < label.top());
+            assert!(top_std.bottom() < label.top());
             assert!(all.bottom() < save.top());
         }
     }
@@ -2462,24 +2466,11 @@ mod tests {
         let mut app = PaperCraftApp::default();
         modal::open(&mut app, modal::ActiveModal::NotebookSettings);
         app.view.notebook_settings_step = 1;
-        let _ = run_page_setup_modal_frame(&ctx, &mut app, Vec::new(), 0.05);
-        assert_eq!(app.view.page_setup_quarter_turns, 0);
-
-        for (step, expected_deg) in [(1, "90°"), (2, "180°"), (3, "270°")] {
-            click_page_setup_label(&ctx, &mut app, "Rotate 90°", 0.2 * f64::from(step));
-            assert_eq!(app.view.page_setup_quarter_turns, step);
-            let shapes =
-                run_page_setup_modal_frame(&ctx, &mut app, Vec::new(), 0.2 * f64::from(step) + 0.1);
-            let mut texts = Vec::new();
-            collect_shape_texts(&shapes, &mut texts);
-            assert!(
-                texts.iter().any(|t| t == expected_deg),
-                "expected rotation badge {expected_deg:?} in {texts:?}"
-            );
-        }
-
-        click_page_setup_label(&ctx, &mut app, "Rotate 90°", 0.9);
-        assert_eq!(app.view.page_setup_quarter_turns, 0);
+        let shapes = run_page_setup_modal_frame(&ctx, &mut app, Vec::new(), 0.05);
+        assert!(
+            find_modal_label_center(&shapes, "Rotate 90°").is_none(),
+            "NotebookSettings keeps the same top bar structure as NewNotebook without Rotate 90°"
+        );
 
         // Verify RuledNarrow red margin line rotates left -> top -> right -> bottom across 0..4 turns.
         let colors = PaperColor::WarmCream.resolved_colors(UiTheme::Light, false);

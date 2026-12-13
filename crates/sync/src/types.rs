@@ -1,7 +1,8 @@
 use crate::merge::{DocumentMergeBase, PageElementFingerprints};
 use papercraft_doc::{
-    Document, InfiniteThemeConfig, InfiniteThemePreset, ToolbarPosition, UiTheme, UserStudioConfig,
-    sanitize_infinite_theme_presets,
+    Document, INFINITE_PRESETS_MIGRATION_REV, InfiniteThemeConfig, InfiniteThemePreset,
+    ToolbarPosition, UiTheme, UserStudioConfig, default_legacy_infinite_presets_rev,
+    migrate_infinite_appearance_presets,
 };
 use papercraft_sync_protocol::{
     AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, LocalFolderChange,
@@ -682,6 +683,8 @@ pub struct SyncedAppearancePrefs {
     pub infinite_theme: InfiniteThemeConfig,
     #[serde(default = "papercraft_doc::default_infinite_theme_presets")]
     pub infinite_theme_presets: Vec<InfiniteThemePreset>,
+    #[serde(default = "default_legacy_infinite_presets_rev")]
+    pub infinite_starter_presets_rev: u32,
     #[serde(default)]
     pub auto_contrast_with_theme: bool,
 }
@@ -689,19 +692,40 @@ pub struct SyncedAppearancePrefs {
 impl SyncedAppearancePrefs {
     #[must_use]
     pub fn from_prefs(prefs: &UserStudioConfig) -> Self {
+        let mut rev = prefs.infinite_starter_presets_rev;
+        let mut theme = prefs.theme;
+        let mut infinite_theme = prefs.infinite_theme.sanitized();
+        let mut presets = prefs.infinite_theme_presets.clone();
+        migrate_infinite_appearance_presets(
+            &mut rev,
+            &mut presets,
+            &mut theme,
+            &mut infinite_theme,
+        );
         Self {
-            theme: prefs.theme,
-            infinite_theme: prefs.infinite_theme.sanitized(),
-            infinite_theme_presets: sanitize_infinite_theme_presets(&prefs.infinite_theme_presets),
+            theme,
+            infinite_theme,
+            infinite_theme_presets: presets,
+            infinite_starter_presets_rev: rev.max(INFINITE_PRESETS_MIGRATION_REV),
             auto_contrast_with_theme: prefs.auto_contrast_with_theme,
         }
     }
 
     pub fn apply_to(&self, prefs: &mut UserStudioConfig) {
-        prefs.theme = self.theme;
-        prefs.infinite_theme = self.infinite_theme.sanitized();
-        prefs.infinite_theme_presets =
-            sanitize_infinite_theme_presets(&self.infinite_theme_presets);
+        let mut rev = self.infinite_starter_presets_rev;
+        let mut theme = self.theme;
+        let mut infinite_theme = self.infinite_theme.sanitized();
+        let mut presets = self.infinite_theme_presets.clone();
+        migrate_infinite_appearance_presets(
+            &mut rev,
+            &mut presets,
+            &mut theme,
+            &mut infinite_theme,
+        );
+        prefs.theme = theme;
+        prefs.infinite_theme = infinite_theme;
+        prefs.infinite_theme_presets = presets;
+        prefs.infinite_starter_presets_rev = rev;
         prefs.auto_contrast_with_theme = self.auto_contrast_with_theme;
     }
 }
@@ -788,9 +812,12 @@ impl SyncManifest {
     /// reconciliation pass to backfill timestamps across devices.
     pub fn migrate_if_needed(&mut self) -> bool {
         if let Some(ref mut app) = self.synced_appearance {
-            app.infinite_theme = app.infinite_theme.sanitized();
-            app.infinite_theme_presets =
-                sanitize_infinite_theme_presets(&app.infinite_theme_presets);
+            migrate_infinite_appearance_presets(
+                &mut app.infinite_starter_presets_rev,
+                &mut app.infinite_theme_presets,
+                &mut app.theme,
+                &mut app.infinite_theme,
+            );
         }
         if self.schema_version >= SYNC_MANIFEST_SCHEMA_VERSION {
             return false;

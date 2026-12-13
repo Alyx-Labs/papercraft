@@ -1966,6 +1966,22 @@ fn apply_notebook_card_interaction(
 }
 
 const NOTEBOOK_SYNC_BADGE_SIZE: f32 = 22.0;
+pub(crate) const INLINE_NOTEBOOK_SYNC_BADGE_SIZE: f32 = 20.0;
+
+pub(crate) fn inline_title_optical_center_y(galley: &egui::Galley, title_top: f32) -> f32 {
+    if let Some(first_row) = galley.rows.first()
+        && let Some(first_glyph) =
+            first_row.row.glyphs.iter().find(|g| {
+                !g.chr.is_whitespace() && g.pos.y.is_finite() && g.font_ascent.is_finite()
+            })
+    {
+        let baseline_y = title_top + first_row.pos.y + first_glyph.pos.y;
+        // Center on cap-height/x-height band above baseline rather than including blank descender room.
+        baseline_y - first_glyph.font_ascent * 0.38
+    } else {
+        title_top + galley.size().y * 0.5
+    }
+}
 
 pub(crate) fn paint_notebook_sync_icon_badge(
     painter: &egui::Painter,
@@ -1973,18 +1989,49 @@ pub(crate) fn paint_notebook_sync_icon_badge(
     status: EntitySyncStatus,
     t: &Tokens,
 ) {
+    let side_pts = badge_rect.width().min(badge_rect.height());
+    let center = badge_rect.center();
+    if !side_pts.is_finite() || side_pts <= 0.0 || !center.x.is_finite() || !center.y.is_finite() {
+        return;
+    }
+
+    let ppp = crate::icons::sanitize_pixels_per_point(painter.pixels_per_point());
+    let badge_side_px = (side_pts * ppp).round().max(4.0);
+    let min_x_px = (center.x * ppp - badge_side_px * 0.5).round();
+    let min_y_px = (center.y * ppp - badge_side_px * 0.5).round();
+    let snapped_badge = Rect::from_min_size(
+        pos2(min_x_px / ppp, min_y_px / ppp),
+        Vec2::splat(badge_side_px / ppp),
+    );
+
     let (_, fg, fill, border) = crate::account_modal::notebook_status_badge_style(status, t);
     let icon = crate::account_modal::notebook_status_sync_icon(status);
-    let radius = (badge_rect.height() * 0.5).round().clamp(1.0, 255.0) as u8;
+    let radius = ((badge_side_px / ppp) * 0.5).ceil().clamp(1.0, 255.0) as u8;
     painter.rect(
-        badge_rect,
+        snapped_badge,
         CornerRadius::same(radius),
         fill,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
-    let icon_size = (badge_rect.height() - 7.0).clamp(10.5, 14.0);
-    let icon_rect = Rect::from_center_size(badge_rect.center(), Vec2::splat(icon_size));
+
+    // Match physical pixel parity between badge diameter and inner icon size so padding
+    // on top/bottom/left/right is exact across 100%, 125%, 150%, and 200% scaling.
+    let badge_px_i = badge_side_px as i32;
+    let ring_pad_px = (4.0 * ppp).round().max(2.0) as i32;
+    let max_icon_px = (badge_px_i - ring_pad_px).max(4);
+    let min_icon_px = (12.0 * ppp).round() as i32;
+    let target_icon_px = (badge_side_px * 0.78).round() as i32;
+    let mut icon_px_i = target_icon_px.clamp(min_icon_px.min(max_icon_px), max_icon_px);
+    if (badge_px_i - icon_px_i).rem_euclid(2) != 0 {
+        if icon_px_i < max_icon_px {
+            icon_px_i += 1;
+        } else if icon_px_i > 1 {
+            icon_px_i -= 1;
+        }
+    }
+    let icon_size = icon_px_i.max(1) as f32 / ppp;
+    let icon_rect = Rect::from_center_size(snapped_badge.center(), Vec2::splat(icon_size));
     paint_icon(painter, icon_rect, icon, fg);
 }
 
@@ -2743,10 +2790,11 @@ fn draw_notebook_card(
         );
     }
 
-    let text_w = (more_rect.left() - 10.0 - actions_rect.left()).max(32.0);
+    let text_left = actions_rect.left();
+    let text_w = (more_rect.left() - 10.0 - text_left).max(32.0);
     let text_rect = Rect::from_min_max(
         actions_rect.left_top(),
-        pos2(actions_rect.left() + text_w, actions_rect.bottom()),
+        pos2(text_left + text_w, actions_rect.bottom()),
     );
     {
         let mut info_ui = ui.new_child(
@@ -2757,39 +2805,66 @@ fn draw_notebook_card(
         if drag_vis.is_drag_source {
             info_ui.multiply_opacity(0.45);
         }
-        info_ui.set_width(text_w);
-        info_ui.set_max_width(text_w);
-        info_ui.spacing_mut().item_spacing.y = 3.0;
 
+        let badge_size = INLINE_NOTEBOOK_SYNC_BADGE_SIZE;
+        let badge_slot = badge_size + 6.0;
+        let title_w = (text_w - badge_slot).max(20.0);
         let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
-        info_ui.horizontal(|row| {
-            row.spacing_mut().item_spacing.x = 6.0;
-            let (badge_rect, badge_resp) =
-                row.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-            if row.is_rect_visible(badge_rect) {
-                paint_notebook_sync_icon_badge(row.painter(), badge_rect, status, t);
-            }
-            badge_resp.on_hover_text(format!("Sync status: {status_label}"));
-            row.add(
-                egui::Label::new(
-                    RichText::new(&doc.title)
-                        .size(14.0)
-                        .strong()
-                        .color(title_color),
-                )
-                .truncate(),
-            );
-        });
         let page_count = doc.page_count();
         let page_noun = if page_count == 1 { "page" } else { "pages" };
         let paper_kind = notebook_paper_kind_label(&doc);
-        info_ui.add(
-            egui::Label::new(
-                RichText::new(format!("{page_count} {page_noun} · {paper_kind}"))
-                    .size(11.5)
-                    .color(t.text_muted),
-            )
-            .truncate(),
+
+        let title_galley = egui::WidgetText::from(
+            RichText::new(&doc.title)
+                .size(14.0)
+                .strong()
+                .color(title_color),
+        )
+        .into_galley(
+            &info_ui,
+            Some(egui::TextWrapMode::Truncate),
+            title_w,
+            egui::TextStyle::Body,
+        );
+        let sub_galley = egui::WidgetText::from(
+            RichText::new(format!("{page_count} {page_noun} · {paper_kind}"))
+                .size(11.5)
+                .color(t.text_muted),
+        )
+        .into_galley(
+            &info_ui,
+            Some(egui::TextWrapMode::Truncate),
+            text_w,
+            egui::TextStyle::Body,
+        );
+
+        let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
+        let text_top = actions_rect.top() + ((actions_rect.height() - stack_h) * 0.5).max(0.0);
+        let badge_rect = Rect::from_center_size(
+            pos2(
+                text_left + badge_size * 0.5,
+                inline_title_optical_center_y(&title_galley, text_top),
+            ),
+            Vec2::splat(badge_size),
+        );
+        if info_ui.is_rect_visible(badge_rect) {
+            paint_notebook_sync_icon_badge(info_ui.painter(), badge_rect, status, t);
+        }
+        let badge_id = info_ui.make_persistent_id(("papercraft_home_card_sync_badge", idx));
+        info_ui
+            .interact(badge_rect, badge_id, Sense::hover())
+            .on_hover_text(format!("Sync status: {status_label}"));
+
+        let p = info_ui.painter();
+        p.galley(
+            pos2(text_left + badge_slot, text_top),
+            title_galley.clone(),
+            title_color,
+        );
+        p.galley(
+            pos2(text_left, text_top + title_galley.size().y + 3.0),
+            sub_galley,
+            t.text_muted,
         );
     }
 
@@ -5455,7 +5530,7 @@ mod tests {
                         r.fill == fill
                             && r.stroke.color == border
                             && r.stroke.width >= 0.9
-                            && (r.rect.width() - 18.0).abs() <= 0.5
+                            && (r.rect.width() - INLINE_NOTEBOOK_SYNC_BADGE_SIZE).abs() <= 0.5
                     }
                     egui::Shape::Vec(items) => items
                         .iter()
@@ -5477,7 +5552,7 @@ mod tests {
                     expected_fill,
                     expected_border
                 )),
-                "expected 18px bordered sync icon badge on notebook card in {base_theme:?}"
+                "expected 20px bordered sync icon badge on notebook card in {base_theme:?}"
             );
             assert!(
                 !out.shapes
@@ -5499,6 +5574,166 @@ mod tests {
                 "expected sync icon mesh tinted with fixed {expected_fg:?} on notebook card"
             );
         }
+    }
+
+    #[test]
+    fn sync_badge_centers_icon_symmetrically_across_scales_and_aligns_with_card_title() {
+        let t = Tokens::dark();
+        let (_, expected_fg, expected_fill, expected_border) =
+            crate::account_modal::notebook_status_badge_style(EntitySyncStatus::PendingPush, &t);
+
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            for size in [INLINE_NOTEBOOK_SYNC_BADGE_SIZE, NOTEBOOK_SYNC_BADGE_SIZE] {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(ppp);
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 120.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let rect = Rect::from_center_size(pos2(33.3, 41.7), Vec2::splat(size));
+                        paint_notebook_sync_icon_badge(
+                            ui.painter(),
+                            rect,
+                            EntitySyncStatus::PendingPush,
+                            &t,
+                        );
+                    },
+                );
+                let effective_ppp = out.pixels_per_point;
+                let badge_rect = out
+                    .shapes
+                    .iter()
+                    .find_map(|c| match &c.shape {
+                        egui::Shape::Rect(r)
+                            if r.fill == expected_fill && r.stroke.color == expected_border =>
+                        {
+                            Some(r.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("expected snapped sync badge rect");
+
+                let expected_px = (size * effective_ppp).round();
+                assert!(
+                    (badge_rect.width() * effective_ppp - expected_px).abs() <= 1e-3
+                        && (badge_rect.height() * effective_ppp - expected_px).abs() <= 1e-3,
+                    "badge rect {badge_rect:?} not snapped to {expected_px}px at ppp={effective_ppp}"
+                );
+
+                let primitives = ctx.tessellate(out.shapes.clone(), effective_ppp);
+                out.drop_without_applying_deltas();
+                let icon_rect = primitives
+                    .iter()
+                    .find_map(|clipped| {
+                        let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
+                            return None;
+                        };
+                        if mesh.texture_id == egui::TextureId::default()
+                            || !mesh.vertices.iter().any(|v| v.color == expected_fg)
+                        {
+                            return None;
+                        }
+                        let mut b = Rect::NOTHING;
+                        for v in &mesh.vertices {
+                            b.extend_with(v.pos);
+                        }
+                        Some(b)
+                    })
+                    .expect("expected tinted sync icon mesh");
+
+                let left_pad = icon_rect.left() - badge_rect.left();
+                let right_pad = badge_rect.right() - icon_rect.right();
+                let top_pad = icon_rect.top() - badge_rect.top();
+                let bottom_pad = badge_rect.bottom() - icon_rect.bottom();
+                assert!(
+                    (left_pad - right_pad).abs() * effective_ppp <= 0.05
+                        && (top_pad - bottom_pad).abs() * effective_ppp <= 0.05,
+                    "sync icon asymmetric inside badge at ppp={effective_ppp}, size={size}: L={left_pad}, R={right_pad}, T={top_pad}, B={bottom_pad}"
+                );
+                assert!(
+                    icon_rect.width() >= size * 0.72,
+                    "expected larger inner sync icon (>=72% of badge={size}), got {}",
+                    icon_rect.width()
+                );
+            }
+        }
+
+        // Verify card title and 20px sync badge sit vertically aligned with optical title bounds.
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        let _ = app
+            .session
+            .execute("notebook.rename", &json!({ "title": "Daily Notebook" }));
+        let expected_title = app.session.doc.title.clone();
+        let card_status = app.session.notebook_sync_status(0);
+        let (_, _, card_fill, card_border) =
+            crate::account_modal::notebook_status_badge_style(card_status, &t);
+        let folder_tree = Vec::new();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 280.0))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                draw_notebook_card(&mut app, ui, 0, 260.0, &folder_tree, &t);
+            },
+        );
+        fn find_card_rects(
+            shape: &egui::Shape,
+            expected_title: &str,
+            card_fill: Color32,
+            card_border: Color32,
+            badge_r: &mut Rect,
+            title_r: &mut Rect,
+        ) {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.fill == card_fill
+                        && r.stroke.color == card_border
+                        && (r.rect.width() - INLINE_NOTEBOOK_SYNC_BADGE_SIZE).abs() <= 0.5 =>
+                {
+                    *badge_r = r.rect;
+                }
+                egui::Shape::Text(txt) if txt.galley.text() == expected_title => {
+                    *title_r = Rect::from_min_size(txt.pos, txt.galley.size());
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        find_card_rects(
+                            item,
+                            expected_title,
+                            card_fill,
+                            card_border,
+                            badge_r,
+                            title_r,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut badge_r = Rect::NOTHING;
+        let mut title_r = Rect::NOTHING;
+        for c in &out.shapes {
+            find_card_rects(
+                &c.shape,
+                &expected_title,
+                card_fill,
+                card_border,
+                &mut badge_r,
+                &mut title_r,
+            );
+        }
+        out.drop_without_applying_deltas();
+        assert!(badge_r.is_positive() && title_r.is_positive());
+        assert!(
+            (badge_r.center().y - title_r.center().y).abs() <= 2.5
+                && badge_r.right() < title_r.left(),
+            "sync badge {badge_r:?} must align cleanly inline before title {title_r:?}"
+        );
     }
 
     #[test]

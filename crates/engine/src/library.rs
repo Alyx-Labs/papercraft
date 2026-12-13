@@ -453,9 +453,18 @@ fn load_prefs_file(dir: &Path) -> UserStudioConfig {
     let Ok(raw) = fs::read_to_string(&path) else {
         return UserStudioConfig::default();
     };
-    serde_json::from_str::<UserStudioConfig>(&raw)
-        .map(|cfg| cfg.sanitized())
-        .unwrap_or_default()
+    match serde_json::from_str::<UserStudioConfig>(&raw) {
+        Ok(cfg) => {
+            let needs_migration =
+                cfg.infinite_starter_presets_rev < papercraft_doc::INFINITE_PRESETS_MIGRATION_REV;
+            let clean = cfg.sanitized();
+            if needs_migration {
+                let _ = write_prefs_file(dir, &clean);
+            }
+            clean
+        }
+        Err(_) => UserStudioConfig::default(),
+    }
 }
 
 fn write_prefs_file(dir: &Path, prefs: &UserStudioConfig) -> Result<(), String> {
@@ -1728,7 +1737,7 @@ mod tests {
 
         let (preset_a_id, preset_b_id) = {
             let mut session = Session::open_library(dir.clone());
-            assert_eq!(session.prefs.infinite_theme_presets.len(), 3);
+            assert_eq!(session.prefs.infinite_theme_presets.len(), 5);
             let starter_ids: Vec<String> = session
                 .prefs
                 .infinite_theme_presets
@@ -1749,6 +1758,88 @@ mod tests {
         };
 
         assert_infinite_presets_reopen_delete_and_limit(dir, &preset_a_id, &preset_b_id);
+    }
+
+    #[test]
+    fn legacy_starter_infinite_presets_migrate_on_library_reopen_without_resurrecting() {
+        let guard = temp_lib_dir("legacy_starter_preset_migration");
+        let dir = guard.0.clone();
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy_prefs = serde_json::json!({
+            "theme": "Dark",
+            "infinite_theme": {
+                "enabled": true,
+                "custom_color": papercraft_color::Color::from_rgba8(0x05, 0x96, 0x69, 0xFF),
+                "tint_intensity": 60.0,
+                "auto_contrast": true,
+                "icon_color": papercraft_color::Color::from_rgba8(0xD1, 0xFA, 0xE5, 0xFF)
+            },
+            "infinite_theme_presets": [
+                {
+                    "id": "starter_ocean_dusk",
+                    "name": "Ocean Dusk",
+                    "base_theme": "Dark",
+                    "color": papercraft_color::Color::from_rgba8(0x24, 0x5F, 0x7C, 0xFF),
+                    "tint_intensity": 55.0
+                },
+                {
+                    "id": "starter_rose_paper",
+                    "name": "Rose Paper",
+                    "base_theme": "Light",
+                    "color": papercraft_color::Color::from_rgba8(0xE1, 0x1D, 0x48, 0xFF),
+                    "tint_intensity": 35.0
+                },
+                {
+                    "id": "starter_forest_study",
+                    "name": "Forest Study",
+                    "base_theme": "Dark",
+                    "color": papercraft_color::Color::from_rgba8(0x05, 0x96, 0x69, 0xFF),
+                    "tint_intensity": 60.0
+                }
+            ]
+        });
+        std::fs::write(
+            dir.join(STUDIO_PREFS_FILE),
+            serde_json::to_string_pretty(&legacy_prefs).unwrap(),
+        )
+        .unwrap();
+
+        let mut migrated = Session::open_library(dir.clone());
+        let names: Vec<&str> = migrated
+            .prefs
+            .infinite_theme_presets
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Midnight Violet",
+                "Cyber Cyan",
+                "Cobalt Sky",
+                "Sunset Coral",
+                "Aurora Magenta",
+            ]
+        );
+        assert_eq!(
+            migrated.prefs.infinite_starter_presets_rev,
+            papercraft_doc::INFINITE_PRESETS_MIGRATION_REV
+        );
+
+        // User deletes one of the new starters; reopening must keep it deleted.
+        let delete_id = migrated.prefs.infinite_theme_presets[0].id.clone();
+        migrated
+            .execute("theme.deleteInfinitePreset", &json!({ "id": delete_id }))
+            .unwrap();
+        let reopened = Session::open_library(dir);
+        assert_eq!(reopened.prefs.infinite_theme_presets.len(), 4);
+        assert!(
+            reopened
+                .prefs
+                .infinite_theme_presets
+                .iter()
+                .all(|p| p.name != "Midnight Violet")
+        );
     }
 
     #[test]

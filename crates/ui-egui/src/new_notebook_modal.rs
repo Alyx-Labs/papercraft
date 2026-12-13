@@ -3,16 +3,14 @@
 //!
 //! Structure on desktop/tablet (`width >= 660 px`):
 //! - **Left sidebar** (`t.panel_bg`): dialog title, notebook title input, interactive **Cover** and
-//!   **Paper** preview switcher cards, organization controls (Folder, Favorite, inline-editable Tags),
-//!   and (in Notebook Settings) quick Trash / Merge actions.
+//!   **Paper** preview switcher cards, and bottom-docked organization controls (Folder, Favorite,
+//!   inline-editable Tags).
 //! - **Right main pane** (`t.field_bg`): top format bar (Page Size dropdown, Paper Color dropdown,
-//!   Portrait/Landscape orientation toggle, optional `Rotate 90°` button in Settings, close `×`),
-//!   optional inline custom dimensions strip, optional page-scope switch / custom backdrop banner in
-//!   Settings, scrollable categorized Cover or Paper gallery, and sticky footer.
+//!   Portrait/Landscape orientation toggle, close `×`), optional inline custom dimensions strip,
+//!   optional page-scope switch / custom backdrop banner in Settings, scrollable categorized Cover or
+//!   Paper gallery, and sticky footer.
 //!
 //! Automatically adapts to a compact single-column vertical layout on phones and narrow viewports.
-
-use std::sync::Arc;
 
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -42,8 +40,8 @@ use crate::library_folders::{
     known_library_folders, library_tags_with_counts, picker_option_row,
 };
 use crate::modal::{
-    ActiveModal, ModalMetrics, close, danger_action_button, primary_action_button_rejectable,
-    secondary_action_button, secondary_action_button_rejectable,
+    ActiveModal, ModalMetrics, close, primary_action_button_rejectable, secondary_action_button,
+    secondary_action_button_rejectable,
 };
 use crate::page_format_picker::PageFormatDraft;
 use crate::theme::{Tokens, studio_combo_box};
@@ -332,14 +330,7 @@ fn show_mode_with_flow(
     });
 
     if interactive {
-        if outcome.open_delete_modal {
-            app.view.pending_delete_notebook = Some(Arc::clone(&app.session.doc));
-            crate::modal::open(app, ActiveModal::ConfirmDeleteNotebook);
-        } else if outcome.open_merge_modal {
-            app.view.transfer_merge_whole_notebook = Some(app.session.active_notebook);
-            app.view.transfer_merge_delete_source = false;
-            crate::modal::open(app, ActiveModal::TransferPages);
-        } else if outcome.add_page_clicked {
+        if outcome.add_page_clicked {
             if add_page_with_style_from_draft(app) {
                 close(app);
             }
@@ -380,8 +371,6 @@ struct LayoutOutcome {
     close_clicked: bool,
     primary_clicked: bool,
     add_page_clicked: bool,
-    open_delete_modal: bool,
-    open_merge_modal: bool,
     close_btn_rect: Rect,
     body_rect: Rect,
     footer_rect: Rect,
@@ -393,8 +382,6 @@ impl Default for LayoutOutcome {
             close_clicked: false,
             primary_clicked: false,
             add_page_clicked: false,
-            open_delete_modal: false,
-            open_merge_modal: false,
             close_btn_rect: Rect::NOTHING,
             body_rect: Rect::NOTHING,
             footer_rect: Rect::NOTHING,
@@ -436,15 +423,14 @@ fn draw_split_layout(
     );
     p.vline(sep_x + 0.5, full_rect.y_range(), Stroke::new(1.0, t.border));
 
-    // Left sidebar: title, name field, Cover & Paper switcher cards, Folder/Favorite/Tags, and Settings actions.
+    // Left sidebar: title, name field, Cover & Paper switcher cards, and bottom-docked Folder/Favorite/Tags.
     let mut left_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(left_rect)
             .layout(Layout::top_down(Align::Min)),
     );
     left_ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-    let (open_delete_modal, open_merge_modal) =
-        draw_left_sidebar(app, mode, &mut left_ui, left_w, inner_h, t);
+    draw_left_sidebar(app, mode, &mut left_ui, left_w, inner_h, t);
 
     // Right main pane: top format bar, optional custom dims/scope banners, scrollable gallery, footer.
     let mut right_ui = ui.new_child(
@@ -529,8 +515,6 @@ fn draw_split_layout(
         close_clicked: close_clicked || cancel_clicked,
         primary_clicked,
         add_page_clicked,
-        open_delete_modal,
-        open_merge_modal,
         close_btn_rect,
         body_rect,
         footer_rect,
@@ -613,8 +597,6 @@ fn draw_compact_layout(
     scroll_ui.set_clip_rect(scroll_outer.intersect(root_ui.clip_rect()));
 
     let mut add_page_clicked = false;
-    let mut open_delete_modal = false;
-    let mut open_merge_modal = false;
 
     egui::ScrollArea::vertical()
         .id_salt((mode.id_salt(), "compact_scroll"))
@@ -660,9 +642,6 @@ fn draw_compact_layout(
                         draw_page_size_combo(app, mode, ui, 118.0, t);
                         draw_paper_color_combo(app, mode, ui, 116.0, t);
                         draw_orientation_toggle(app, mode, ui, t);
-                        if mode == NotebookModalMode::Settings {
-                            draw_rotate_page_control(app, ui, true, t);
-                        }
                     });
 
                     crate::motion::show_flow_content(ui, flow_opacity, flow_offset_x, |ui| {
@@ -697,15 +676,9 @@ fn draw_compact_layout(
                     if mode == NotebookModalMode::Settings {
                         ui.add_space(2.0);
                         let read_only = app.session.is_read_only();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                            if draw_add_page_button(ui, !read_only, t) {
-                                add_page_clicked = true;
-                            }
-                            let (del, merge) = draw_settings_notebook_actions(app, ui, t);
-                            open_delete_modal |= del;
-                            open_merge_modal |= merge;
-                        });
+                        if draw_add_page_button(ui, !read_only, t) {
+                            add_page_clicked = true;
+                        }
                     }
                     if let Some(ref err) = app.view.template_import_error {
                         ui.add_space(6.0);
@@ -730,11 +703,74 @@ fn draw_compact_layout(
         close_clicked: close_clicked || cancel_clicked,
         primary_clicked,
         add_page_clicked,
-        open_delete_modal,
-        open_merge_modal,
         close_btn_rect,
         body_rect,
         footer_rect,
+    }
+}
+
+fn draw_sidebar_header_and_cards(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    content_w: f32,
+    t: &Tokens,
+) {
+    // Sidebar Header
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (badge_rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+        ui.painter().rect_filled(badge_rect, 6.0, t.accent_soft);
+        paint_icon(
+            ui.painter(),
+            badge_rect.shrink(4.5),
+            Icon::Notebook,
+            t.accent,
+        );
+        ui.label(
+            RichText::new(mode.title())
+                .size(15.0)
+                .strong()
+                .color(t.text),
+        );
+    });
+
+    ui.add_space(12.0);
+    draw_title_input_block(app, mode, ui, t);
+
+    ui.add_space(12.0);
+    let section = BrowseSection::from_step(current_step(app, mode));
+
+    // Cover Preview Switcher Card
+    ui.label(RichText::new("Cover").size(11.5).strong().color(
+        if section == BrowseSection::Cover {
+            t.accent
+        } else {
+            t.text_muted
+        },
+    ));
+    ui.add_space(5.0);
+    if draw_sidebar_cover_card(app, mode, ui, content_w, section == BrowseSection::Cover, t)
+        .clicked()
+    {
+        set_step(app, mode, BrowseSection::Cover.as_step());
+    }
+
+    ui.add_space(12.0);
+
+    // Paper Preview Switcher Card
+    ui.label(RichText::new("Paper").size(11.5).strong().color(
+        if section == BrowseSection::Paper {
+            t.accent
+        } else {
+            t.text_muted
+        },
+    ));
+    ui.add_space(5.0);
+    if draw_sidebar_paper_card(app, mode, ui, content_w, section == BrowseSection::Paper, t)
+        .clicked()
+    {
+        set_step(app, mode, BrowseSection::Paper.as_step());
     }
 }
 
@@ -745,11 +781,14 @@ fn draw_left_sidebar(
     left_w: f32,
     inner_h: f32,
     t: &Tokens,
-) -> (bool, bool) {
+) {
     let pad_x = 14.0;
+    let pad_y = 14.0;
+    let min_mid_gap = 14.0;
     let content_w = (left_w - pad_x * 2.0).max(160.0);
-    let mut open_delete_modal = false;
-    let mut open_merge_modal = false;
+    let avail_inner_h = (inner_h - pad_y * 2.0).max(0.0);
+    let bottom_h_id = ui.make_persistent_id((mode.id_salt(), "left_sidebar_bottom_h"));
+    let cached_bottom_h: Option<f32> = ui.ctx().data(|d| d.get_temp(bottom_h_id));
 
     egui::ScrollArea::vertical()
         .id_salt((mode.id_salt(), "left_sidebar_scroll"))
@@ -757,84 +796,28 @@ fn draw_left_sidebar(
         .show(ui, |ui| {
             ui.set_min_height(inner_h);
             egui::Frame::NONE
-                .inner_margin(Margin::symmetric(pad_x as i8, 14))
+                .inner_margin(Margin::symmetric(pad_x as i8, pad_y as i8))
                 .show(ui, |ui| {
                     ui.set_width(content_w);
                     ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Sidebar Header
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let (badge_rect, _) =
-                            ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                        ui.painter().rect_filled(badge_rect, 6.0, t.accent_soft);
-                        paint_icon(
-                            ui.painter(),
-                            badge_rect.shrink(4.5),
-                            Icon::Notebook,
-                            t.accent,
-                        );
-                        ui.label(
-                            RichText::new(mode.title())
-                                .size(15.0)
-                                .strong()
-                                .color(t.text),
-                        );
-                    });
+                    let content_start_y = ui.cursor().top();
+                    draw_sidebar_header_and_cards(app, mode, ui, content_w, t);
+                    let top_used_h = (ui.cursor().top() - content_start_y).max(0.0);
 
-                    ui.add_space(12.0);
-                    draw_title_input_block(app, mode, ui, t);
-
-                    ui.add_space(12.0);
-                    let section = BrowseSection::from_step(current_step(app, mode));
-
-                    // Cover Preview Switcher Card
-                    ui.label(RichText::new("Cover").size(11.5).strong().color(
-                        if section == BrowseSection::Cover {
-                            t.accent
-                        } else {
-                            t.text_muted
-                        },
-                    ));
-                    ui.add_space(5.0);
-                    if draw_sidebar_cover_card(
-                        app,
-                        mode,
-                        ui,
-                        content_w,
-                        section == BrowseSection::Cover,
-                        t,
-                    )
-                    .clicked()
-                    {
-                        set_step(app, mode, BrowseSection::Cover.as_step());
+                    // Dock Folder / Favorite / Tags to the sidebar bottom with flex middle spacing
+                    // while collapsing gracefully to `min_mid_gap` + scroll when content overflows.
+                    let flex_gap = match cached_bottom_h {
+                        Some(bottom_h) => (avail_inner_h - top_used_h - bottom_h)
+                            .floor_ui()
+                            .max(min_mid_gap),
+                        None => min_mid_gap,
+                    };
+                    if flex_gap > 0.0 {
+                        ui.add_space(flex_gap);
                     }
 
-                    ui.add_space(12.0);
-
-                    // Paper Preview Switcher Card
-                    ui.label(RichText::new("Paper").size(11.5).strong().color(
-                        if section == BrowseSection::Paper {
-                            t.accent
-                        } else {
-                            t.text_muted
-                        },
-                    ));
-                    ui.add_space(5.0);
-                    if draw_sidebar_paper_card(
-                        app,
-                        mode,
-                        ui,
-                        content_w,
-                        section == BrowseSection::Paper,
-                        t,
-                    )
-                    .clicked()
-                    {
-                        set_step(app, mode, BrowseSection::Paper.as_step());
-                    }
-
-                    ui.add_space(14.0);
+                    let bottom_start_y = ui.cursor().top();
                     let (sep_rect, _) =
                         ui.allocate_exact_size(vec2(content_w, 1.0), Sense::hover());
                     ui.painter().hline(
@@ -846,54 +829,22 @@ fn draw_left_sidebar(
 
                     draw_organization_controls(app, mode, ui, t);
 
-                    if mode == NotebookModalMode::Settings {
-                        ui.add_space(14.0);
-                        let (sep2_rect, _) =
-                            ui.allocate_exact_size(vec2(content_w, 1.0), Sense::hover());
-                        ui.painter().hline(
-                            sep2_rect.x_range(),
-                            sep2_rect.center().y,
-                            Stroke::new(1.0, t.border),
-                        );
-                        ui.add_space(10.0);
-                        let (del, merge) = draw_settings_notebook_actions(app, ui, t);
-                        open_delete_modal = del;
-                        open_merge_modal = merge;
+                    let actual_bottom_h = (ui.cursor().top() - bottom_start_y).max(0.0);
+                    let changed = match cached_bottom_h {
+                        Some(prev) => (prev - actual_bottom_h).abs() > 0.5,
+                        None => true,
+                    };
+                    if changed {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(bottom_h_id, actual_bottom_h));
+                        if cached_bottom_h.is_none() && ui.is_visible() {
+                            ui.ctx().request_discard("left_sidebar_bottom_layout");
+                        } else {
+                            ui.ctx().request_repaint();
+                        }
                     }
                 });
         });
-
-    (open_delete_modal, open_merge_modal)
-}
-
-fn draw_settings_notebook_actions(
-    app: &PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) -> (bool, bool) {
-    let read_only = app.session.is_read_only();
-    let can_merge = !read_only && app.session.notebooks.len() > 1;
-    let mut open_delete = false;
-    let mut open_merge = false;
-
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        if danger_action_button(ui, "Move to Trash", !read_only, t)
-            .on_hover_text("Move this notebook to Trash (recoverable for 30 days)")
-            .clicked()
-        {
-            open_delete = true;
-        }
-        if app.session.notebooks.len() > 1
-            && secondary_action_button(ui, "Merge...", can_merge, t)
-                .on_hover_text("Append all pages of this notebook onto another notebook")
-                .clicked()
-        {
-            open_merge = true;
-        }
-    });
-
-    (open_delete, open_merge)
 }
 
 fn draw_title_input_block(
@@ -1340,7 +1291,7 @@ fn draw_organization_controls(
 
     let add_btn_id = ui.make_persistent_id((mode.id_salt(), "tag_add_btn"));
     let can_add = can_accept_tag_input(tag_input_ref(app, mode), tags_ref(app, mode));
-    let add_btn_w = 56.0;
+    let add_btn_w = crate::icons::compact_icon_button_width(ui, "Add");
     let input_w = (avail_w - add_btn_w - 6.0).max(80.0);
 
     let mut tag_enter = false;
@@ -1349,7 +1300,7 @@ fn draw_organization_controls(
         ui.spacing_mut().item_spacing.x = 6.0;
         let tag_buf = tag_input_mut(app, mode);
         let tag_resp = ui.add_sized(
-            [input_w, 26.0],
+            [input_w, 28.0],
             egui::TextEdit::singleline(tag_buf)
                 .id(ui.make_persistent_id((mode.id_salt(), "sidebar_tag_input")))
                 .margin(Margin::symmetric(8, 3))
@@ -1396,182 +1347,12 @@ fn draw_organization_controls(
         }
     }
 
-    // Active tag chips (clickable for inline rename)
+    // Active tag chips (clickable for inline rename), explicitly row-packed so `Frame`
+    // containers wrap predictably within `avail_w` inside `left_sidebar_scroll`.
     let tag_snapshot = tags_ref(app, mode).to_vec();
     if !tag_snapshot.is_empty() {
         ui.add_space(6.0);
-        let mut remove_idx = None;
-        let mut start_edit_idx = None;
-        let mut cancel_edit = false;
-        let mut commit_edit = false;
-
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            for (idx, tag_ref) in tag_snapshot.iter().enumerate() {
-                if app.view.tag_edit_index == Some(idx) {
-                    let edit_id = ui.make_persistent_id((mode.id_salt(), "inline_tag_edit", idx));
-                    let save_btn_id =
-                        ui.make_persistent_id((mode.id_salt(), "inline_tag_save", idx));
-                    let valid_edit =
-                        can_commit_inline_tag_edit(&tag_snapshot, idx, &app.view.tag_edit_draft);
-                    let box_w = (avail_w - 64.0).clamp(64.0, 130.0);
-                    egui::Frame::NONE
-                        .fill(t.field_bg)
-                        .stroke(Stroke::new(1.2, t.accent))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(5, 2))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                let edit_resp = ui.add_sized(
-                                    [box_w, 20.0],
-                                    egui::TextEdit::singleline(&mut app.view.tag_edit_draft)
-                                        .id(edit_id)
-                                        .frame(egui::Frame::NONE)
-                                        .margin(Margin::ZERO)
-                                        .align(Align2::LEFT_CENTER)
-                                        .font(FontId::proportional(11.0)),
-                                );
-                                if app.view.tag_edit_focus_pending {
-                                    edit_resp.request_focus();
-                                    app.view.tag_edit_focus_pending = false;
-                                }
-                                crate::record_text_edit_snapshot(
-                                    ui.ctx(),
-                                    &edit_resp,
-                                    &app.view.tag_edit_draft,
-                                    false,
-                                    false,
-                                );
-                                if edit_resp.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                {
-                                    commit_edit = true;
-                                }
-                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                    cancel_edit = true;
-                                }
-
-                                let ok_resp = compact_icon_button_rejectable(
-                                    ui,
-                                    Icon::Check,
-                                    None,
-                                    true,
-                                    valid_edit,
-                                    RejectClickOptions {
-                                        allow_reject_click: true,
-                                        explicit_id: Some(save_btn_id),
-                                    },
-                                    t,
-                                )
-                                .on_hover_text(if valid_edit {
-                                    "Save tag edit"
-                                } else {
-                                    "Enter a unique non-empty tag name"
-                                });
-                                if ok_resp.clicked() {
-                                    commit_edit = true;
-                                }
-                                if chip_close_button(ui, "Cancel tag edit", t.text_muted, t)
-                                    .clicked()
-                                {
-                                    cancel_edit = true;
-                                }
-                            });
-                        });
-                } else {
-                    let tag_color = app.session.prefs.tag_color(tag_ref);
-                    let vis = folder_visual_colors(tag_color, t);
-                    let border_color = if tag_color.is_some() {
-                        vis.icon
-                    } else {
-                        t.accent
-                    };
-                    egui::Frame::NONE
-                        .fill(vis.soft_fill)
-                        .stroke(Stroke::new(1.0, border_color))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(format!("#{tag_ref}"))
-                                                .size(10.5)
-                                                .strong()
-                                                .color(vis.selected_text),
-                                        )
-                                        .sense(Sense::click()),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Click to rename tag")
-                                    .clicked()
-                                {
-                                    start_edit_idx = Some(idx);
-                                }
-                                if chip_close_button(ui, "Remove tag", vis.selected_text, t)
-                                    .clicked()
-                                {
-                                    remove_idx = Some(idx);
-                                }
-                            });
-                        });
-                }
-            }
-        });
-
-        if cancel_edit {
-            app.view.tag_edit_index = None;
-            app.view.tag_edit_draft.clear();
-            app.view.tag_edit_focus_pending = false;
-        } else if commit_edit {
-            let save_btn_id = ui.make_persistent_id((
-                mode.id_salt(),
-                "inline_tag_save",
-                app.view.tag_edit_index.unwrap_or(0),
-            ));
-            let mut tags_val = std::mem::take(tags_mut(app, mode));
-            let accepted = try_commit_active_tag_edit(
-                &mut tags_val,
-                &mut app.view.tag_edit_index,
-                &mut app.view.tag_edit_draft,
-                &mut app.view.tag_edit_focus_pending,
-            );
-            *tags_mut(app, mode) = tags_val;
-            if accepted {
-                crate::motion::clear_reject_shake(ui.ctx(), save_btn_id);
-            } else {
-                crate::motion::trigger_reject_shake(ui.ctx(), save_btn_id);
-            }
-        } else if let Some(idx) = start_edit_idx {
-            let mut tags_val = std::mem::take(tags_mut(app, mode));
-            let _ = try_commit_active_tag_edit(
-                &mut tags_val,
-                &mut app.view.tag_edit_index,
-                &mut app.view.tag_edit_draft,
-                &mut app.view.tag_edit_focus_pending,
-            );
-            if idx < tags_val.len() {
-                app.view.tag_edit_index = Some(idx);
-                app.view.tag_edit_draft = tags_val[idx].clone();
-                app.view.tag_edit_focus_pending = true;
-            }
-            *tags_mut(app, mode) = tags_val;
-        } else if let Some(rm_idx) = remove_idx {
-            if rm_idx < tags_ref(app, mode).len() {
-                tags_mut(app, mode).remove(rm_idx);
-            }
-            if app.view.tag_edit_index == Some(rm_idx) {
-                app.view.tag_edit_index = None;
-                app.view.tag_edit_draft.clear();
-            } else if let Some(edit_i) = app.view.tag_edit_index
-                && edit_i > rm_idx
-            {
-                app.view.tag_edit_index = Some(edit_i - 1);
-            }
-        }
+        draw_active_tag_chips(app, mode, ui, avail_w, &tag_snapshot, t);
     }
 
     // Quick 1-click library tag suggestions
@@ -1618,6 +1399,254 @@ fn draw_organization_controls(
     }
 }
 
+fn measure_tag_chip_width(ui: &egui::Ui, tag_ref: &str, editing: bool, avail_w: f32) -> f32 {
+    if editing {
+        let box_w = (avail_w - 64.0).clamp(64.0, 130.0);
+        // Frame padding (10) + inner gaps (6) + Save icon button (~26) + close icon (16) + stroke (2)
+        (box_w + 60.0).min(avail_w)
+    } else {
+        let text_w =
+            egui::WidgetText::from(RichText::new(format!("#{tag_ref}")).size(10.5).strong())
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                )
+                .size()
+                .x;
+        // Frame padding (12) + inner gap (3) + close icon (16) + stroke/rounding margin (4)
+        (text_w + 35.0).ceil().min(avail_w)
+    }
+}
+
+fn pack_tag_chip_rows(
+    ui: &egui::Ui,
+    tags: &[String],
+    edit_index: Option<usize>,
+    avail_w: f32,
+    chip_gap: f32,
+) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row_w = 0.0_f32;
+    for (idx, tag_ref) in tags.iter().enumerate() {
+        let chip_w = measure_tag_chip_width(ui, tag_ref, edit_index == Some(idx), avail_w);
+        let fits_current = rows
+            .last()
+            .is_some_and(|_| row_w + chip_gap + chip_w <= avail_w + 0.5);
+        if fits_current && let Some(last) = rows.last_mut() {
+            last.push(idx);
+            row_w += chip_gap + chip_w;
+        } else {
+            rows.push(vec![idx]);
+            row_w = chip_w;
+        }
+    }
+    rows
+}
+
+fn draw_tag_chip_inline_edit(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    tag_snapshot: &[String],
+    idx: usize,
+    t: &Tokens,
+) -> (bool, bool) {
+    let mut cancel_edit = false;
+    let mut commit_edit = false;
+    let edit_id = ui.make_persistent_id((mode.id_salt(), "inline_tag_edit", idx));
+    let save_btn_id = ui.make_persistent_id((mode.id_salt(), "inline_tag_save", idx));
+    let valid_edit = can_commit_inline_tag_edit(tag_snapshot, idx, &app.view.tag_edit_draft);
+    let box_w = (avail_w - 64.0).clamp(64.0, 130.0);
+    egui::Frame::NONE
+        .fill(t.field_bg)
+        .stroke(Stroke::new(1.2, t.accent))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(5, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let edit_resp = ui.add_sized(
+                    [box_w, 20.0],
+                    egui::TextEdit::singleline(&mut app.view.tag_edit_draft)
+                        .id(edit_id)
+                        .frame(egui::Frame::NONE)
+                        .margin(Margin::ZERO)
+                        .align(Align2::LEFT_CENTER)
+                        .font(FontId::proportional(11.0)),
+                );
+                if app.view.tag_edit_focus_pending {
+                    edit_resp.request_focus();
+                    app.view.tag_edit_focus_pending = false;
+                }
+                crate::record_text_edit_snapshot(
+                    ui.ctx(),
+                    &edit_resp,
+                    &app.view.tag_edit_draft,
+                    false,
+                    false,
+                );
+                if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    commit_edit = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel_edit = true;
+                }
+
+                let ok_resp = compact_icon_button_rejectable(
+                    ui,
+                    Icon::Check,
+                    None,
+                    true,
+                    valid_edit,
+                    RejectClickOptions {
+                        allow_reject_click: true,
+                        explicit_id: Some(save_btn_id),
+                    },
+                    t,
+                )
+                .on_hover_text(if valid_edit {
+                    "Save tag edit"
+                } else {
+                    "Enter a unique non-empty tag name"
+                });
+                if ok_resp.clicked() {
+                    commit_edit = true;
+                }
+                if chip_close_button(ui, "Cancel tag edit", t.text_muted, t).clicked() {
+                    cancel_edit = true;
+                }
+            });
+        });
+    (cancel_edit, commit_edit)
+}
+
+fn draw_active_tag_chips(
+    app: &mut PaperCraftApp,
+    mode: NotebookModalMode,
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    tag_snapshot: &[String],
+    t: &Tokens,
+) {
+    let chip_gap = 4.0;
+    let rows = pack_tag_chip_rows(ui, tag_snapshot, app.view.tag_edit_index, avail_w, chip_gap);
+    let mut remove_idx = None;
+    let mut start_edit_idx = None;
+    let mut cancel_edit = false;
+    let mut commit_edit = false;
+
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = chip_gap;
+        for row in &rows {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = chip_gap;
+                for &idx in row {
+                    let tag_ref = &tag_snapshot[idx];
+                    if app.view.tag_edit_index == Some(idx) {
+                        let (cancel, commit) =
+                            draw_tag_chip_inline_edit(app, mode, ui, avail_w, tag_snapshot, idx, t);
+                        cancel_edit |= cancel;
+                        commit_edit |= commit;
+                    } else {
+                        let tag_color = app.session.prefs.tag_color(tag_ref);
+                        let vis = folder_visual_colors(tag_color, t);
+                        let border_color = if tag_color.is_some() {
+                            vis.icon
+                        } else {
+                            t.accent
+                        };
+                        egui::Frame::NONE
+                            .fill(vis.soft_fill)
+                            .stroke(Stroke::new(1.0, border_color))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!("#{tag_ref}"))
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .color(vis.selected_text),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text("Click to rename tag")
+                                        .clicked()
+                                    {
+                                        start_edit_idx = Some(idx);
+                                    }
+                                    if chip_close_button(ui, "Remove tag", vis.selected_text, t)
+                                        .clicked()
+                                    {
+                                        remove_idx = Some(idx);
+                                    }
+                                });
+                            });
+                    }
+                }
+            });
+        }
+    });
+
+    if cancel_edit {
+        app.view.tag_edit_index = None;
+        app.view.tag_edit_draft.clear();
+        app.view.tag_edit_focus_pending = false;
+    } else if commit_edit {
+        let save_btn_id = ui.make_persistent_id((
+            mode.id_salt(),
+            "inline_tag_save",
+            app.view.tag_edit_index.unwrap_or(0),
+        ));
+        let mut tags_val = std::mem::take(tags_mut(app, mode));
+        let accepted = try_commit_active_tag_edit(
+            &mut tags_val,
+            &mut app.view.tag_edit_index,
+            &mut app.view.tag_edit_draft,
+            &mut app.view.tag_edit_focus_pending,
+        );
+        *tags_mut(app, mode) = tags_val;
+        if accepted {
+            crate::motion::clear_reject_shake(ui.ctx(), save_btn_id);
+        } else {
+            crate::motion::trigger_reject_shake(ui.ctx(), save_btn_id);
+        }
+    } else if let Some(idx) = start_edit_idx {
+        let mut tags_val = std::mem::take(tags_mut(app, mode));
+        let _ = try_commit_active_tag_edit(
+            &mut tags_val,
+            &mut app.view.tag_edit_index,
+            &mut app.view.tag_edit_draft,
+            &mut app.view.tag_edit_focus_pending,
+        );
+        if idx < tags_val.len() {
+            app.view.tag_edit_index = Some(idx);
+            app.view.tag_edit_draft = tags_val[idx].clone();
+            app.view.tag_edit_focus_pending = true;
+        }
+        *tags_mut(app, mode) = tags_val;
+    } else if let Some(rm_idx) = remove_idx {
+        if rm_idx < tags_ref(app, mode).len() {
+            tags_mut(app, mode).remove(rm_idx);
+        }
+        if app.view.tag_edit_index == Some(rm_idx) {
+            app.view.tag_edit_index = None;
+            app.view.tag_edit_draft.clear();
+        } else if let Some(edit_i) = app.view.tag_edit_index
+            && edit_i > rm_idx
+        {
+            app.view.tag_edit_index = Some(edit_i - 1);
+        }
+    }
+}
+
 fn draw_right_top_bar(
     app: &mut PaperCraftApp,
     mode: NotebookModalMode,
@@ -1650,50 +1679,10 @@ fn draw_right_top_bar(
             ui.spacing_mut().item_spacing.x = 8.0;
             let close_resp = icon_button(ui, Icon::Close, None, false, true, t)
                 .on_hover_text("Close dialog (Esc)");
-            if mode == NotebookModalMode::Settings {
-                draw_rotate_page_control(app, ui, !tight_bar, t);
-            }
             draw_orientation_toggle(app, mode, ui, t);
             (close_resp.clicked(), close_resp.rect)
         })
         .inner
-}
-
-fn draw_rotate_page_control(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    show_label: bool,
-    t: &Tokens,
-) {
-    let turns = app.view.page_setup_quarter_turns.rem_euclid(4);
-    if turns != 0 {
-        let deg = turns * 90;
-        egui::Frame::NONE
-            .fill(t.accent_soft)
-            .stroke(Stroke::new(1.0, t.accent.gamma_multiply(0.55)))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(6, 2))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(format!("{deg}°"))
-                        .size(10.5)
-                        .strong()
-                        .color(t.accent),
-                );
-            });
-    }
-    let label = if show_label {
-        Some("Rotate 90°")
-    } else {
-        None
-    };
-    if compact_icon_button(ui, Icon::RotateCw, label, turns != 0, true, t)
-        .on_hover_text("Rotate page 90° clockwise (swaps width & height and turns strokes)")
-        .clicked()
-    {
-        app.view.page_setup_quarter_turns = (turns + 1).rem_euclid(4);
-        app.view.page_setup_format.swap_dimensions();
-    }
 }
 
 fn draw_page_size_combo(
@@ -2670,26 +2659,12 @@ fn build_summary_line(app: &PaperCraftApp, mode: NotebookModalMode) -> String {
     let sel_cover = cover(app, mode);
     let sel_color = paper_color(app, mode);
     let style = active_paper_style_label(app, mode);
-    if mode == NotebookModalMode::Settings {
-        let turns = app.view.page_setup_quarter_turns.rem_euclid(4);
-        let rot_suffix = if turns != 0 {
-            format!(" · +{}°", turns * 90)
-        } else {
-            String::new()
-        };
-        format!(
-            "{} · {style} · {} · {preset_name} ({w} × {h} pt){rot_suffix}",
-            sel_cover.display_label(),
-            sel_color.label(),
-        )
-    } else {
-        format!(
-            "{} · {style} · {} · {preset_name} ({w} × {h} pt) ({})",
-            sel_cover.display_label(),
-            sel_color.label(),
-            fmt.orientation.label(),
-        )
-    }
+    format!(
+        "{} · {style} · {} · {preset_name} ({w} × {h} pt) ({})",
+        sel_cover.display_label(),
+        sel_color.label(),
+        fmt.orientation.label(),
+    )
 }
 
 fn current_step(app: &PaperCraftApp, mode: NotebookModalMode) -> usize {
@@ -3109,7 +3084,7 @@ mod tests {
     }
 
     #[test]
-    fn split_pane_settings_modal_edits_cover_paper_size_rotation_tags_and_applies_to_pages() {
+    fn split_pane_settings_modal_edits_cover_paper_size_tags_and_applies_to_pages() {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
         let _ = app.session.execute("page.add", &json!({}));
@@ -3139,10 +3114,11 @@ mod tests {
         assert!(joined.contains("Notebook Settings"), "got: {joined}");
         assert!(joined.contains("Classic Hardcovers"), "got: {joined}");
         assert!(joined.contains("Studio Palette"), "got: {joined}");
-        assert!(joined.contains("Move to Trash"), "got: {joined}");
+        assert!(!joined.contains("Move to Trash"), "got: {joined}");
+        assert!(!joined.contains("Merge..."), "got: {joined}");
+        assert!(!joined.contains("Rotate 90°"), "got: {joined}");
         assert!(joined.contains("+ Add Page with Style"), "got: {joined}");
         assert!(joined.contains("Save Changes"), "got: {joined}");
-        assert!(joined.contains("Rotate 90°"), "got: {joined}");
         assert!(joined.contains("Apply to:"), "got: {joined}");
         assert!(joined.contains("All 2 Pages"), "got: {joined}");
 
@@ -3154,18 +3130,17 @@ mod tests {
         app.view.notebook_favorite_draft = true;
         click_label(&ctx, &mut app, "Sage Green", 0.50);
 
-        // Rotate 90° and apply across all pages, then switch to Paper gallery & pick Grid.
-        click_label(&ctx, &mut app, "Rotate 90°", 0.72);
-        assert_eq!(app.view.page_setup_quarter_turns, 1);
-        click_label(&ctx, &mut app, "All 2 Pages", 0.94);
+        // Apply across all pages, switch to Paper gallery & pick Grid.
+        assert_eq!(app.view.page_setup_quarter_turns, 0);
+        click_label(&ctx, &mut app, "All 2 Pages", 0.72);
         assert!(app.view.page_setup_apply_all);
 
-        click_label(&ctx, &mut app, PaperTemplate::RuledNarrow.label(), 1.16);
+        click_label(&ctx, &mut app, PaperTemplate::RuledNarrow.label(), 0.96);
         assert_eq!(app.view.notebook_settings_step, 1);
-        click_label(&ctx, &mut app, PaperTemplate::Grid.label(), 1.40);
+        click_label(&ctx, &mut app, PaperTemplate::Grid.label(), 1.20);
         assert_eq!(app.view.page_setup_template, PaperTemplate::Grid);
 
-        click_label(&ctx, &mut app, "Apply to All Pages", 1.65);
+        click_label(&ctx, &mut app, "Apply to All Pages", 1.45);
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.doc.title, "Honors Physics");
         assert_eq!(app.session.doc.cover, NotebookCover::SageGreen);
@@ -3253,6 +3228,152 @@ mod tests {
                 "gallery content should scroll upward beneath pinned bar (before={}, after={})",
                 blank_pos_before.y,
                 blank_pos_after.y
+            );
+        }
+    }
+
+    #[test]
+    fn left_sidebar_docks_organization_block_to_bottom_and_adapts_layout() {
+        let render_at = |ctx: &egui::Context,
+                         app: &mut PaperCraftApp,
+                         mode: NotebookModalMode,
+                         size: Vec2,
+                         t: f64|
+         -> (Rect, Vec<egui::epaint::ClippedShape>) {
+            let mut footer_rect = Rect::NOTHING;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    time: Some(t),
+                    predicted_dt: 0.04,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let metrics = match mode {
+                        NotebookModalMode::New => super::show(app, ui, 1.0, 1.0, true),
+                        NotebookModalMode::Settings => {
+                            super::show_settings_with_flow(app, ui, 1.0, 1.0, true, 1.0, 0.0)
+                        }
+                    };
+                    footer_rect = metrics.footer_rect;
+                },
+            );
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            (footer_rect, shapes)
+        };
+
+        for mode in [NotebookModalMode::New, NotebookModalMode::Settings] {
+            let ctx = egui::Context::default();
+            let mut app = PaperCraftApp::default();
+            let mode_name = mode.title();
+            modal::open(&mut app, mode.active_modal());
+
+            let (mut footer_rect, mut shapes) = (Rect::NOTHING, Vec::new());
+            for i in 0..4 {
+                (footer_rect, shapes) = render_at(
+                    &ctx,
+                    &mut app,
+                    mode,
+                    vec2(1280.0, 800.0),
+                    0.02 + f64::from(i) * 0.05,
+                );
+            }
+
+            let mut texts = Vec::new();
+            collect_texts(&shapes, &mut texts);
+            let joined = texts.join(" | ");
+            assert!(
+                !joined.contains("Rotate 90°"),
+                "mode={mode_name} got: {joined}"
+            );
+            assert!(
+                !joined.contains("Move to Trash"),
+                "mode={mode_name} got: {joined}"
+            );
+            assert!(
+                !joined.contains("Merge..."),
+                "mode={mode_name} got: {joined}"
+            );
+
+            let paper_pos = find_label_center(&shapes, "Paper").expect("Paper card label");
+            let folder_before = find_label_center(&shapes, "Folder").expect("Folder label");
+            let tags_input_before =
+                find_label_center(&shapes, "Add tags...").expect("Tags input hint");
+            let modal_bottom = footer_rect.bottom();
+
+            assert!(
+                folder_before.y > paper_pos.y + 40.0,
+                "expected flexible gap docking Folder ({}) below Paper ({}) in {mode_name}",
+                folder_before.y,
+                paper_pos.y
+            );
+            assert!(
+                modal_bottom - tags_input_before.y <= 48.0,
+                "Tags input ({}) should be docked near modal bottom ({modal_bottom}) in {mode_name}",
+                tags_input_before.y
+            );
+
+            // Adding wrapped tags grows the organization block upward while staying bottom-docked.
+            *tags_mut(&mut app, mode) = vec![
+                "exam".to_string(),
+                "physics".to_string(),
+                "calculus".to_string(),
+                "laboratory".to_string(),
+                "notes".to_string(),
+                "final".to_string(),
+            ];
+            for i in 0..4 {
+                (footer_rect, shapes) = render_at(
+                    &ctx,
+                    &mut app,
+                    mode,
+                    vec2(1280.0, 800.0),
+                    0.30 + f64::from(i) * 0.05,
+                );
+            }
+            let folder_after = find_label_center(&shapes, "Folder").expect("Folder after tags");
+            let last_chip_after = find_label_center(&shapes, "#final").unwrap_or_else(|| {
+                let mut all = Vec::new();
+                collect_texts(&shapes, &mut all);
+                panic!(
+                    "expected #final tag chip; folder_before={folder_before:?}, folder_after={folder_after:?}, footer={footer_rect:?}, texts={}",
+                    all.join(" | ")
+                );
+            });
+            assert!(
+                folder_after.y < folder_before.y - 10.0,
+                "Folder should shift up as bottom block grows (before={}, after={})",
+                folder_before.y,
+                folder_after.y
+            );
+            assert!(
+                footer_rect.bottom() - last_chip_after.y <= 48.0,
+                "bottom tag row ({}) must remain docked near modal bottom ({})",
+                last_chip_after.y,
+                footer_rect.bottom()
+            );
+
+            // Opening inline New Folder keeps bottom block clean without overlapping top cards.
+            app.view.folder_picker_new_open = true;
+            for i in 0..4 {
+                (_, shapes) = render_at(
+                    &ctx,
+                    &mut app,
+                    mode,
+                    vec2(1280.0, 560.0),
+                    0.60 + f64::from(i) * 0.05,
+                );
+            }
+            let paper_short = find_label_center(&shapes, "Paper").expect("Paper in short viewport");
+            let folder_short =
+                find_label_center(&shapes, "Folder").expect("Folder in short viewport");
+            assert!(
+                folder_short.y > paper_short.y + 10.0,
+                "short viewport must not overlap Folder ({}) with Paper ({})",
+                folder_short.y,
+                paper_short.y
             );
         }
     }

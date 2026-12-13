@@ -423,7 +423,7 @@ fn draw_infinite_preset_row(
         .fill(fill)
         .stroke(Stroke::new(stroke_w, border))
         .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(8, 6))
+        .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -449,7 +449,7 @@ fn draw_infinite_preset_row(
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let row_w = ui.available_width().max(48.0);
                         let inner = ui.allocate_ui_with_layout(
-                            Vec2::new(row_w, 30.0),
+                            Vec2::new(row_w, 26.0),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -730,7 +730,7 @@ fn draw_appearance_controls(
                     });
                 });
 
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 if user_presets.is_empty() {
                     ui.add(
                         egui::Label::new(
@@ -743,27 +743,37 @@ fn draw_appearance_controls(
                         .wrap(),
                     );
                 } else {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        for preset in &user_presets {
-                            let is_active = preset.matches_active(current, infinite);
-                            match draw_infinite_preset_row(ui, preset, is_active, t) {
-                                PresetRowAction::Apply => {
-                                    apply_preset_id = Some(preset.id.clone());
+                    let mut render_rows = |ui: &mut egui::Ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            for preset in &user_presets {
+                                let is_active = preset.matches_active(current, infinite);
+                                match draw_infinite_preset_row(ui, preset, is_active, t) {
+                                    PresetRowAction::Apply => {
+                                        apply_preset_id = Some(preset.id.clone());
+                                    }
+                                    PresetRowAction::Edit => {
+                                        edit_preset = Some(preset.clone());
+                                    }
+                                    PresetRowAction::Delete => {
+                                        delete_preset_id = Some(preset.id.clone());
+                                    }
+                                    PresetRowAction::None => {}
                                 }
-                                PresetRowAction::Edit => {
-                                    edit_preset = Some(preset.clone());
-                                }
-                                PresetRowAction::Delete => {
-                                    delete_preset_id = Some(preset.id.clone());
-                                }
-                                PresetRowAction::None => {}
                             }
-                        }
-                    });
+                        });
+                    };
+                    if user_presets.len() > 6 {
+                        egui::ScrollArea::vertical()
+                            .id_salt("infinite_theme_presets_list_scroll")
+                            .max_height(240.0)
+                            .show(ui, render_rows);
+                    } else {
+                        render_rows(ui);
+                    }
                 }
 
-                ui.add_space(7.0);
+                ui.add_space(5.0);
                 ui.label(
                     RichText::new("UI only · documents unchanged")
                         .size(10.5)
@@ -2425,14 +2435,19 @@ mod auto_contrast_ui_tests {
         );
         assert!(find_text_rect_in_shapes(&shapes_off, "Theme Presets").is_none());
 
-        // Select Infinite -> sidebar shows the 3 starter presets + New Preset button (no inline sliders).
+        // Select Infinite -> sidebar shows the 5 colorful starter presets + New Preset button (no inline sliders).
         let shapes_inf = click_at(ctx, app, infinite_r.center(), time_s);
         assert!(app.session.prefs.infinite_theme.enabled);
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 3);
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 5);
         assert!(find_text_rect_in_shapes(&shapes_inf, "Theme Presets").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Ocean Dusk").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Rose Paper").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_inf, "Forest Study").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Midnight Violet").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Cyber Cyan").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Cobalt Sky").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Sunset Coral").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Aurora Magenta").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Ocean Dusk").is_none());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Rose Paper").is_none());
+        assert!(find_text_rect_in_shapes(&shapes_inf, "Forest Study").is_none());
         assert!(find_text_rect_in_shapes(&shapes_inf, "Surface tint").is_none());
         let new_preset_r = find_text_rect_in_shapes(&shapes_inf, "New Preset")
             .expect("New Preset button inside Infinite sidebar");
@@ -2533,7 +2548,7 @@ mod auto_contrast_ui_tests {
         green: Color,
     ) {
         assert_eq!(app.view.active_modal, None);
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 4);
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 6);
         let saved = app.session.prefs.infinite_theme_presets.last().unwrap();
         assert_eq!(saved.name, "Ocean Daylight");
         assert_eq!(saved.base_theme, UiTheme::Light);
@@ -2576,9 +2591,9 @@ mod auto_contrast_ui_tests {
         time_s: &mut f64,
         forest_backdrop: egui::Color32,
     ) {
-        // Click starter preset "Ocean Dusk" in the sidebar to switch back to Dark + Auto-contrast ON.
-        let starter_row_r = find_text_rect_in_shapes(shapes_saved, "Ocean Dusk")
-            .expect("Ocean Dusk starter preset row");
+        // Click starter preset "Midnight Violet" in the sidebar to switch back to Dark + Auto-contrast ON.
+        let starter_row_r = find_text_rect_in_shapes(shapes_saved, "Midnight Violet")
+            .expect("Midnight Violet starter preset row");
         let shapes_switched = click_at(ctx, app, starter_row_r.center(), time_s);
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         assert!(app.session.prefs.infinite_theme.auto_contrast);
@@ -2610,7 +2625,7 @@ mod auto_contrast_ui_tests {
         assert_eq!(app.view.active_modal, None);
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
-        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 4);
+        assert_eq!(app.session.prefs.infinite_theme_presets.len(), 6);
 
         // Auto-adapt and Sync theme toggles remain visible below.
         assert!(
@@ -3845,8 +3860,9 @@ mod tests {
             let new_preset_r =
                 auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "New Preset")
                     .expect("New Preset button must fit cleanly");
-            let ocean_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Ocean Dusk")
-                .expect("Starter preset Ocean Dusk");
+            let violet_r =
+                auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Midnight Violet")
+                    .expect("Starter preset Midnight Violet");
             let hint_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
                 &shapes,
                 "UI only · documents unchanged",
@@ -3863,7 +3879,7 @@ mod tests {
                 ("subtitle", subtitle_r),
                 ("Theme Presets", presets_hdr_r),
                 ("New Preset", new_preset_r),
-                ("Ocean Dusk", ocean_r),
+                ("Midnight Violet", violet_r),
                 ("Infinite hint", hint_r),
                 ("Auto-adapt", auto_adapt_r),
             ] {
