@@ -4,7 +4,10 @@
 //! behind [`MathRenderBackend`] so the rendering engine can be swapped without touching the
 //! document schema, storage format, engine commands, or UI layers.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 
 use papercraft_color::Color;
 use papercraft_doc::{MAX_IMAGE_SVG_BYTES, MAX_MATH_LATEX_CHARS};
@@ -19,11 +22,14 @@ use crate::svg::normalize_and_validate_svg;
 pub const DEFAULT_MATH_FONT_SIZE_PT: f64 = 32.0;
 /// Default outer padding in page points around compiled equation SVGs.
 pub const DEFAULT_MATH_PADDING_PT: f64 = 4.0;
+/// Compact outer padding in page points used for inline formulas embedded in normal text.
+pub const INLINE_MATH_PADDING_PT: f64 = 1.5;
 
 const MAX_MATH_LATEX_BYTES: usize = 16 * 1024;
 const MAX_MATH_NESTING_DEPTH: usize = 32;
 const MAX_MATH_COMMANDS: usize = 512;
 const MAX_PMB_COMMANDS: usize = 8;
+const MATH_SVG_CACHE_CAPACITY: usize = 128;
 
 /// Normalized LaTeX formula detected from pasted clipboard text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +52,7 @@ pub struct RenderedMathSvg {
     pub svg_bytes: Vec<u8>,
     pub intrinsic_width: f64,
     pub intrinsic_height: f64,
+    pub baseline_from_top: f64,
 }
 
 /// Errors produced while validating or rendering a LaTeX math equation.
@@ -165,7 +172,7 @@ pub fn detect_pasted_latex_formula(raw: &str) -> Option<DetectedLatexFormula> {
     if validate_latex_input(&candidate).is_err() {
         return None;
     }
-    compile_with_ratex(&candidate, Color::BLACK, style).ok()?;
+    compile_with_ratex(&candidate, Color::BLACK, style, DEFAULT_MATH_PADDING_PT).ok()?;
 
     Some(DetectedLatexFormula {
         latex: candidate,
@@ -173,7 +180,7 @@ pub fn detect_pasted_latex_formula(raw: &str) -> Option<DetectedLatexFormula> {
     })
 }
 
-const fn style_for_display(display_mode: bool) -> MathStyle {
+pub(crate) const fn style_for_display(display_mode: bool) -> MathStyle {
     if display_mode {
         MathStyle::Display
     } else {
@@ -534,24 +541,128 @@ fn has_prose_words(text: &str) -> bool {
     false
 }
 
+type MathSvgCacheKey = (String, [u8; 4], bool, u16);
+type MathSvgCacheEntry = (
+    MathSvgCacheKey,
+    Result<Arc<RenderedMathSvg>, MathRenderError>,
+);
+
+thread_local! {
+    static MATH_SVG_CACHE: RefCell<VecDeque<MathSvgCacheEntry>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+pub(crate) fn compile_math_svg_uncached(
+    latex: &str,
+    color: Color,
+    display_mode: bool,
+    padding_pt: f64,
+) -> Result<RenderedMathSvg, MathRenderError> {
+    let trimmed = validate_latex_input(latex)?;
+    let clean_color = color.sanitized();
+    let style = style_for_display(display_mode);
+    let safe_pad = if padding_pt.is_finite() {
+        padding_pt.clamp(0.0, 32.0)
+    } else {
+        DEFAULT_MATH_PADDING_PT
+    };
+    let (raw_svg, baseline_fraction) = compile_with_ratex(trimmed, clean_color, style, safe_pad)?;
+    let info = normalize_and_validate_svg(&raw_svg.into_bytes(), MAX_IMAGE_SVG_BYTES)
+        .map_err(|err| MathRenderError::RenderFailed(format!("Generated SVG invalid: {err}")))?;
+    let baseline_from_top = if info.intrinsic_height.is_finite() && info.intrinsic_height > 0.0 {
+        (info.intrinsic_height * baseline_fraction).clamp(0.0, info.intrinsic_height)
+    } else {
+        0.0
+    };
+    Ok(RenderedMathSvg {
+        svg_bytes: info.svg_bytes,
+        intrinsic_width: info.intrinsic_width,
+        intrinsic_height: info.intrinsic_height,
+        baseline_from_top,
+    })
+}
+
+pub(crate) fn compile_math_svg_cached(
+    latex: &str,
+    color: Color,
+    display_mode: bool,
+    padding_pt: f64,
+) -> Result<Arc<RenderedMathSvg>, MathRenderError> {
+    let trimmed = validate_latex_input(latex)?;
+    let clean_color = color.sanitized();
+    let safe_pad = if padding_pt.is_finite() {
+        padding_pt.clamp(0.0, 32.0)
+    } else {
+        DEFAULT_MATH_PADDING_PT
+    };
+    let key: MathSvgCacheKey = (
+        trimmed.to_string(),
+        clean_color.to_rgba8(),
+        display_mode,
+        (safe_pad * 10.0).round() as u16,
+    );
+    if let Some(hit) = MATH_SVG_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(k, _)| k == &key)
+            && let Some(entry) = cache.remove(pos)
+        {
+            let val = entry.1.clone();
+            cache.push_back(entry);
+            return Some(val);
+        }
+        None
+    }) {
+        return hit;
+    }
+    let compiled =
+        compile_math_svg_uncached(trimmed, clean_color, display_mode, safe_pad).map(Arc::new);
+    MATH_SVG_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.len() >= MATH_SVG_CACHE_CAPACITY {
+            cache.pop_front();
+        }
+        cache.push_back((key, compiled.clone()));
+    });
+    compiled
+}
+
 impl MathRenderBackend for RatexBackend {
     fn render_svg(&self, req: &MathRenderRequest<'_>) -> Result<RenderedMathSvg, MathRenderError> {
         let trimmed = validate_latex_input(req.latex)?;
         let clean_color = req.color.sanitized();
-        let style = if req.display_mode {
-            MathStyle::Display
-        } else {
-            MathStyle::Text
-        };
-        let raw_svg = compile_with_ratex(trimmed, clean_color, style)?;
-        let info = normalize_and_validate_svg(&raw_svg.into_bytes(), MAX_IMAGE_SVG_BYTES).map_err(
-            |err| MathRenderError::RenderFailed(format!("Generated SVG invalid: {err}")),
+        let (unwrapped, explicit_display) = strip_math_delimiters(trimmed);
+        if explicit_display.is_some() {
+            let compiled = compile_math_svg_cached(
+                &unwrapped,
+                clean_color,
+                req.display_mode,
+                DEFAULT_MATH_PADDING_PT,
+            )?;
+            return Ok((*compiled).clone());
+        }
+        if crate::math_layout::text_has_mixed_math_delimiters(trimmed) {
+            let segments = crate::math_layout::scan_mixed_math_segments(trimmed);
+            if segments.iter().any(|s| {
+                matches!(
+                    s.kind,
+                    crate::math_layout::MixedMathSegmentKind::InlineMath
+                        | crate::math_layout::MixedMathSegmentKind::DisplayMath
+                )
+            }) {
+                return crate::math_layout::render_mixed_text_math_svg(
+                    trimmed,
+                    clean_color,
+                    req.display_mode,
+                );
+            }
+        }
+        let compiled = compile_math_svg_cached(
+            trimmed,
+            clean_color,
+            req.display_mode,
+            DEFAULT_MATH_PADDING_PT,
         )?;
-        Ok(RenderedMathSvg {
-            svg_bytes: info.svg_bytes,
-            intrinsic_width: info.intrinsic_width,
-            intrinsic_height: info.intrinsic_height,
-        })
+        Ok((*compiled).clone())
     }
 }
 
@@ -559,11 +670,12 @@ fn compile_with_ratex(
     trimmed_latex: &str,
     color: Color,
     style: MathStyle,
-) -> Result<String, MathRenderError> {
+    padding_pt: f64,
+) -> Result<(String, f64), MathRenderError> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            compile_with_ratex_inner(trimmed_latex, color, style)
+            compile_with_ratex_inner(trimmed_latex, color, style, padding_pt)
         }))
         .unwrap_or_else(|_| {
             Err(MathRenderError::RenderFailed(
@@ -573,7 +685,7 @@ fn compile_with_ratex(
     }
     #[cfg(target_arch = "wasm32")]
     {
-        compile_with_ratex_inner(trimmed_latex, color, style)
+        compile_with_ratex_inner(trimmed_latex, color, style, padding_pt)
     }
 }
 
@@ -581,7 +693,8 @@ fn compile_with_ratex_inner(
     trimmed_latex: &str,
     color: Color,
     style: MathStyle,
-) -> Result<String, MathRenderError> {
+    padding_pt: f64,
+) -> Result<(String, f64), MathRenderError> {
     let ast = parse(trimmed_latex)
         .map_err(|err| MathRenderError::ParseFailed(clean_ratex_error(&err.to_string())))?;
 
@@ -599,9 +712,17 @@ fn compile_with_ratex_inner(
         return Err(MathRenderError::EmptyInput);
     }
 
+    let em = DEFAULT_MATH_FONT_SIZE_PT;
+    let vb_h = (display_list.height + display_list.depth) * em + 2.0 * padding_pt;
+    let baseline_fraction = if vb_h.is_finite() && vb_h > 0.0 {
+        ((padding_pt + display_list.height * em) / vb_h).clamp(0.0, 1.0)
+    } else {
+        0.8
+    };
+
     let svg_opts = SvgOptions {
         font_size: DEFAULT_MATH_FONT_SIZE_PT,
-        padding: DEFAULT_MATH_PADDING_PT,
+        padding: padding_pt,
         embed_glyphs: true,
         font_dir: String::new(),
         ..SvgOptions::default()
@@ -612,7 +733,7 @@ fn compile_with_ratex_inner(
             "Equation rendered to empty output.".to_string(),
         ));
     }
-    Ok(svg)
+    Ok((svg, baseline_fraction))
 }
 
 fn clean_ratex_error(raw: &str) -> String {
@@ -648,7 +769,7 @@ fn is_blocked_command(cmd: &str) -> bool {
     )
 }
 
-fn validate_latex_input(raw: &str) -> Result<&str, MathRenderError> {
+pub(crate) fn validate_latex_input(raw: &str) -> Result<&str, MathRenderError> {
     if raw.len() > MAX_MATH_LATEX_BYTES {
         return Err(MathRenderError::InputTooLong);
     }

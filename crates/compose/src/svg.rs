@@ -1329,6 +1329,55 @@ fn emit_pdf_group_vectors(
     }
 }
 
+/// Emits raw `svg_bytes` directly as PDF vector paths inside `page_box = [x, y, width, height]`
+/// rotated around its center by `angle_degrees` when vector-compatible.
+pub fn try_append_svg_bytes_pdf_vectors(
+    out: &mut String,
+    svg_bytes: &[u8],
+    page_box: [f64; 4],
+    angle_degrees: f64,
+    states: &mut Vec<(bool, u8)>,
+) -> bool {
+    let Some(tree) = parse_svg_tree(svg_bytes) else {
+        return false;
+    };
+    if !tree_is_pdf_vector_compatible(&tree) {
+        return false;
+    }
+    let src_w = f64::from(tree.size().width());
+    let src_h = f64::from(tree.size().height());
+    let [x, y, width, height] = page_box;
+    if !src_w.is_finite()
+        || !src_h.is_finite()
+        || src_w <= 0.0
+        || src_h <= 0.0
+        || !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+    {
+        return false;
+    }
+    let sx = width / src_w;
+    let sy = height / src_h;
+    let center_x = x + width * 0.5;
+    let center_y = y + height * 0.5;
+    let (sin, cos) = angle_degrees.to_radians().sin_cos();
+    let a = sx * cos;
+    let b = sx * sin;
+    let c = -sy * sin;
+    let d = sy * cos;
+    let e = center_x - 0.5 * width * cos + 0.5 * height * sin;
+    let f = center_y - 0.5 * width * sin - 0.5 * height * cos;
+    let _ = writeln!(
+        out,
+        "q {a:.6} {b:.6} {c:.6} {d:.6} {e:.4} {f:.4} cm 0 0 {src_w:.3} {src_h:.3} re W n"
+    );
+    emit_pdf_group_vectors(out, tree.root(), 1.0, states, 0);
+    out.push_str("Q\n");
+    true
+}
+
 /// Emits `image.svg_bytes` directly as PDF vector paths when vector-compatible, returning `true`
 /// if emitted (so no raster Image XObject is required).
 pub fn try_append_svg_pdf_vectors(
@@ -1337,34 +1386,13 @@ pub fn try_append_svg_pdf_vectors(
     states: &mut Vec<(bool, u8)>,
 ) -> bool {
     let clean = image.sanitized();
-    let Some(tree) = parse_svg_tree(&clean.svg_bytes) else {
-        return false;
-    };
-    if !tree_is_pdf_vector_compatible(&tree) {
-        return false;
-    }
-    let src_w = f64::from(tree.size().width());
-    let src_h = f64::from(tree.size().height());
-    if !src_w.is_finite() || !src_h.is_finite() || src_w <= 0.0 || src_h <= 0.0 {
-        return false;
-    }
-    let sx = clean.width / src_w;
-    let sy = clean.height / src_h;
-    let center = clean.center();
-    let (sin, cos) = clean.angle_degrees.to_radians().sin_cos();
-    let a = sx * cos;
-    let b = sx * sin;
-    let c = -sy * sin;
-    let d = sy * cos;
-    let e = center.x - 0.5 * clean.width * cos + 0.5 * clean.height * sin;
-    let f = center.y - 0.5 * clean.width * sin - 0.5 * clean.height * cos;
-    let _ = writeln!(
+    try_append_svg_bytes_pdf_vectors(
         out,
-        "q {a:.6} {b:.6} {c:.6} {d:.6} {e:.4} {f:.4} cm 0 0 {src_w:.3} {src_h:.3} re W n"
-    );
-    emit_pdf_group_vectors(out, tree.root(), 1.0, states, 0);
-    out.push_str("Q\n");
-    true
+        &clean.svg_bytes,
+        [clean.x, clean.y, clean.width, clean.height],
+        clean.angle_degrees,
+        states,
+    )
 }
 
 #[cfg(test)]

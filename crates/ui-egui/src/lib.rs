@@ -26,6 +26,7 @@ pub mod infinite_preset_modal;
 pub mod infinite_theme_modal;
 pub mod inspector;
 pub mod library_folders;
+pub(crate) mod math_highlight;
 pub mod math_modal;
 pub mod modal;
 pub mod motion;
@@ -8531,6 +8532,44 @@ mod tests {
         }
         assert_eq!(app.session.doc.images.len(), 2);
         assert_eq!(app.session.doc.texts.len(), 4);
+    }
+
+    #[test]
+    fn clipboard_paste_recognizes_mixed_prose_and_latex_immediately_on_text_items() {
+        let mut app = PaperCraftApp::default();
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        open_notebook_in_editor(&mut app, 0);
+
+        let mixed = "Ao modelar o traço livre, cada ponto possui coordenadas $(x, y)$ e pressão $p \\in [0, 1]$:\n\n$$B(t) = (1 - t)^3 P_0 + t^3 P_3, \\quad t \\in [0, 1]$$\n\nEspessura $w(p) = w_{\\min} + p^\\gamma$, com $\\gamma \\approx 1.4$ e $\\sqrt{(x_2 - x_1)^2} < \\epsilon$.";
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste(mixed.to_string())],
+        ));
+        assert!(app.session.doc.images.is_empty());
+        assert_eq!(app.session.doc.texts.len(), 1);
+        let pasted_layout = papercraft_engine::layout_mixed_text_item(
+            app.session.doc.width,
+            &app.session.doc.texts[0],
+            |c| c,
+        )
+        .expect("mixed prose + LaTeX paste should be immediately recognized for visual rendering");
+        assert_eq!(pasted_layout.math_count, 6);
+
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste("O total é R$50 e $100.".to_string())],
+        ));
+        assert_eq!(app.session.doc.texts.len(), 2);
+        assert!(
+            papercraft_engine::layout_mixed_text_item(
+                app.session.doc.width,
+                &app.session.doc.texts[1],
+                |c| c
+            )
+            .is_none(),
+            "currency text must remain literal plain text"
+        );
     }
 
     #[test]

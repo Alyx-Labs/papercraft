@@ -37,7 +37,7 @@ fn color_rgb_pdf(c: Color) -> String {
     format!("{:.4} {:.4} {:.4}", s.r, s.g, s.b)
 }
 
-fn xml_escape(raw: &str) -> String {
+pub(crate) fn xml_escape(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -910,6 +910,7 @@ fn append_svg_text_indices(
             let _ = writeln!(out, "  <g>");
         }
     }
+    let mut math_scope_idx: usize = 100_000;
     for &idx in indices {
         let Some(item) = texts.get(idx) else {
             continue;
@@ -957,6 +958,26 @@ fn append_svg_text_indices(
                 fmt_number(item.x),
                 fmt_number(item.y)
             );
+        }
+        if let Some(mixed) = crate::math_layout::layout_mixed_text_item(doc_width, &item, |c| c) {
+            append_svg_mixed_text_item(
+                out,
+                indent,
+                &item,
+                &mixed,
+                color,
+                &opacity,
+                &letter_spacing_attr,
+                primary_link.is_some(),
+                &mut math_scope_idx,
+            );
+            if has_rot {
+                let _ = writeln!(out, "{indent}</g>");
+            }
+            if primary_link.is_some() {
+                let _ = writeln!(out, "    </a>");
+            }
+            continue;
         }
         let max_w = item.effective_max_width(doc_width);
         let lines =
@@ -1063,6 +1084,107 @@ fn append_svg_text_indices(
         }
     }
     let _ = writeln!(out, "  </g>");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_svg_mixed_text_item(
+    out: &mut String,
+    indent: &str,
+    item: &TextItem,
+    mixed: &crate::math_layout::MixedTextLayout,
+    base_color: Color,
+    opacity: &str,
+    letter_spacing_attr: &str,
+    has_primary_link: bool,
+    math_scope_idx: &mut usize,
+) {
+    for line in &mixed.lines {
+        if let Some(kind) = line.list_kind {
+            append_svg_list_marker(
+                out,
+                indent,
+                kind,
+                item,
+                item.y + line.y_top,
+                line.indent_x,
+                base_color,
+                opacity,
+            );
+        }
+        let baseline = item.y + line.baseline_y;
+        for elem in &line.items {
+            match elem {
+                crate::math_layout::MixedLineItem::Text(run) => {
+                    let run_size = run.size.clamp(6.0, 120.0);
+                    let run_x = item.x + run.x;
+                    if let Some(hl) = run.highlight
+                        && hl.a > 0.0
+                        && run.width > 0.0
+                    {
+                        let _ = writeln!(
+                            out,
+                            "{indent}<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"2\" fill=\"{}\" fill-opacity=\"{:.3}\"/>",
+                            fmt_number(run_x - 1.0),
+                            fmt_number(baseline - f64::from(run_size) * 0.78),
+                            fmt_number(run.width + 2.0),
+                            fmt_number(f64::from(run_size) * 1.05),
+                            color_hex(hl),
+                            hl.a
+                        );
+                    }
+                    if run.text.is_empty() {
+                        continue;
+                    }
+                    let rc = run.color.sanitized();
+                    let run_op = if rc.a < 0.995 {
+                        format!(" fill-opacity=\"{:.3}\"", rc.a)
+                    } else {
+                        String::new()
+                    };
+                    let fw = if run.bold { " font-weight=\"700\"" } else { "" };
+                    let fs = if run.italic {
+                        " font-style=\"italic\""
+                    } else {
+                        ""
+                    };
+                    let td = if run.underline || has_primary_link {
+                        " text-decoration=\"underline\""
+                    } else {
+                        ""
+                    };
+                    let _ = writeln!(
+                        out,
+                        "{indent}<text x=\"{}\" y=\"{}\" font-size=\"{}\" font-family=\"{}\" fill=\"{}\"{run_op}{letter_spacing_attr}{fw}{fs}{td} xml:space=\"preserve\">{}</text>",
+                        fmt_number(run_x),
+                        fmt_number(baseline),
+                        fmt_number(f64::from(run_size)),
+                        svg_font_family(run.font),
+                        color_hex(rc),
+                        xml_escape(&run.text),
+                    );
+                }
+                crate::math_layout::MixedLineItem::Math(mb) => {
+                    let mut ids = std::collections::HashSet::new();
+                    if let Ok(raw) = std::str::from_utf8(&mb.svg.svg_bytes) {
+                        crate::svg::collect_svg_ids(raw, &mut ids);
+                    }
+                    let img = papercraft_doc::PageImage {
+                        x: item.x + mb.x,
+                        y: item.y + mb.y,
+                        width: mb.width,
+                        height: mb.height,
+                        angle_degrees: 0.0,
+                        pixel_width: mb.svg.intrinsic_width.round().max(1.0) as u32,
+                        pixel_height: mb.svg.intrinsic_height.round().max(1.0) as u32,
+                        svg_bytes: Arc::new(mb.svg.svg_bytes.clone()),
+                        ..papercraft_doc::PageImage::default()
+                    };
+                    let _ = crate::svg::append_embedded_svg_item(out, &img, &ids, *math_scope_idx);
+                    *math_scope_idx += 1;
+                }
+            }
+        }
+    }
 }
 
 fn append_svg_shape_indices(
@@ -1639,6 +1761,12 @@ fn append_pdf_text(
             );
         }
 
+        if let Some(mixed) = crate::math_layout::layout_mixed_text_item(page_width, &item, |c| c) {
+            append_pdf_mixed_text_item(out, &item, &mixed, color, state, states);
+            out.push_str("Q\n");
+            continue;
+        }
+
         let mut cur_top = item.y;
         for line in &lines {
             let line_max_size = line
@@ -1791,6 +1919,172 @@ fn append_pdf_text(
         }
         out.push_str("Q\n");
     }
+}
+
+fn append_pdf_mixed_list_marker(
+    out: &mut String,
+    kind: papercraft_doc::ListItemKind,
+    item: &TextItem,
+    line_top: f64,
+    gutter_w: f64,
+    color: Color,
+    state: Option<usize>,
+) {
+    out.push_str("q\n");
+    if let Some(idx) = state {
+        let _ = writeln!(out, "/GS{idx} gs");
+    }
+    let rgb = color_rgb_pdf(color);
+    match kind {
+        papercraft_doc::ListItemKind::Bullet => {
+            let r = f64::from((item.size * 0.14).clamp(1.8, 6.0));
+            let bx = item.x + gutter_w * 0.45 - r;
+            let by = line_top + f64::from(item.size) * 0.55 - r;
+            let _ = writeln!(
+                out,
+                "{rgb} rg {bx:.2} {by:.2} {:.2} {:.2} re f",
+                r * 2.0,
+                r * 2.0
+            );
+        }
+        papercraft_doc::ListItemKind::Checkbox { checked } => {
+            let bsz = f64::from((item.size * 0.68).clamp(8.0, 44.0));
+            let bx = item.x + (gutter_w - bsz) * 0.4;
+            let by = line_top + f64::from(item.size) * 0.16;
+            let sw = (bsz * 0.11).max(1.1);
+            if checked {
+                let chk_rgb = if papercraft_color::relative_luminance(color) > 0.45 {
+                    "0.08 0.09 0.12"
+                } else {
+                    "1.0 1.0 1.0"
+                };
+                let _ = writeln!(out, "{rgb} rg {bx:.2} {by:.2} {bsz:.2} {bsz:.2} re f");
+                let _ = writeln!(
+                    out,
+                    "{chk_rgb} RG {:.2} w 1 J 1 j {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S",
+                    (bsz * 0.14).max(1.2),
+                    bx + bsz * 0.22,
+                    by + bsz * 0.54,
+                    bx + bsz * 0.44,
+                    by + bsz * 0.76,
+                    bx + bsz * 0.80,
+                    by + bsz * 0.28
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{rgb} RG {sw:.2} w {bx:.2} {by:.2} {bsz:.2} {bsz:.2} re S"
+                );
+            }
+        }
+    }
+    out.push_str("Q\n");
+}
+
+fn append_pdf_mixed_text_item(
+    out: &mut String,
+    item: &TextItem,
+    mixed: &crate::math_layout::MixedTextLayout,
+    base_color: Color,
+    state: Option<usize>,
+    states: &mut Vec<(bool, u8)>,
+) {
+    for line in &mixed.lines {
+        if let Some(kind) = line.list_kind {
+            append_pdf_mixed_list_marker(
+                out,
+                kind,
+                item,
+                item.y + line.y_top,
+                line.indent_x,
+                base_color,
+                state,
+            );
+        }
+        let baseline = item.y + line.baseline_y;
+        for elem in &line.items {
+            match elem {
+                crate::math_layout::MixedLineItem::Text(run) => {
+                    append_pdf_mixed_text_run(out, item, run, baseline, states);
+                }
+                crate::math_layout::MixedLineItem::Math(mb) => {
+                    let _ = crate::svg::try_append_svg_bytes_pdf_vectors(
+                        out,
+                        &mb.svg.svg_bytes,
+                        [item.x + mb.x, item.y + mb.y, mb.width, mb.height],
+                        0.0,
+                        states,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn append_pdf_mixed_text_run(
+    out: &mut String,
+    item: &TextItem,
+    run: &crate::math_layout::MixedTextRun,
+    baseline: f64,
+    states: &mut Vec<(bool, u8)>,
+) {
+    let run_size = run.size.clamp(6.0, 120.0);
+    let run_color = run.color.sanitized();
+    let run_x = item.x + run.x;
+    if let Some(hl) = run.highlight
+        && hl.a > 0.0
+        && run.width > 0.0
+    {
+        out.push_str("q\n");
+        if hl.a < 0.995 {
+            let h_state = register_pdf_state(states, false, hl.a);
+            let _ = writeln!(out, "/GS{h_state} gs");
+        }
+        let _ = writeln!(
+            out,
+            "{} rg {:.2} {:.2} {:.2} {:.2} re f\nQ",
+            color_rgb_pdf(hl),
+            run_x - 1.0,
+            baseline - f64::from(run_size) * 0.78,
+            run.width + 2.0,
+            f64::from(run_size) * 1.05
+        );
+    }
+    if run.text.is_empty() {
+        return;
+    }
+    let run_state = (run_color.a < 0.995).then(|| register_pdf_state(states, false, run_color.a));
+    out.push_str("q\n");
+    if let Some(idx) = run_state {
+        let _ = writeln!(out, "/GS{idx} gs");
+    }
+    let _ = writeln!(out, "{} rg", color_rgb_pdf(run_color));
+    let res = pdf_font_resource(run.font, run.bold, run.italic);
+    let _ = write!(out, "BT {res} {run_size:.2} Tf ");
+    if item.letter_spacing.abs() > 0.01 {
+        let _ = write!(out, "{:.2} Tc ", item.letter_spacing);
+    }
+    let _ = write!(out, "1 0 0 -1 ");
+    fmt_coord(out, run_x);
+    out.push(' ');
+    fmt_coord(out, baseline);
+    out.push_str(" Tm (");
+    append_pdf_literal_text(out, &run.text);
+    out.push_str(") Tj ET\n");
+    if run.underline && run.width > 0.0 {
+        let uy = baseline + f64::from((run_size * 0.14).max(1.5));
+        let lw = f64::from((run_size * 0.075).max(1.0));
+        let _ = writeln!(
+            out,
+            "{} RG {lw:.2} w {:.2} {:.2} m {:.2} {:.2} l S",
+            color_rgb_pdf(run_color),
+            run_x,
+            uy,
+            run_x + run.width,
+            uy
+        );
+    }
+    out.push_str("Q\n");
 }
 
 fn append_pdf_paper_dots(out: &mut String, dots: &[(f64, f64, f64)], color: Color) {

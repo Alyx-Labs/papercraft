@@ -589,7 +589,15 @@ fn draw_live_preview_card(
     short_vp: bool,
     t: &Tokens,
 ) {
-    let preview_h = if short_vp { 74.0 } else { 112.0 };
+    let preview_h = if short_vp {
+        74.0
+    } else if app.view.math_editor.latex.contains('\n')
+        && papercraft_engine::text_has_mixed_math_delimiters(&app.view.math_editor.latex)
+    {
+        148.0
+    } else {
+        112.0
+    };
     let (card_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, preview_h), Sense::hover());
     let bg = preview_backdrop_color(app, t);
     ui.painter().rect(
@@ -718,15 +726,26 @@ fn draw_latex_input(
         .inner_margin(Margin::symmetric(8, 6));
     let box_w = (inner_w - 18.0).max(140.0).floor();
     let mut output_opt = None;
+    let font_id = egui::TextStyle::Monospace.resolve(ui.style());
     frame.show(ui, |ui| {
         ui.set_width(box_w);
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+            let job = crate::math_highlight::build_math_modal_layout_job(
+                buf.as_str(),
+                wrap_width,
+                font_id.clone(),
+                t,
+            );
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
         let edit = egui::TextEdit::multiline(&mut app.view.math_editor.latex)
             .id(edit_id)
             .font(egui::TextStyle::Monospace)
             .desired_width(box_w)
             .desired_rows(rows)
             .char_limit(MAX_MATH_LATEX_CHARS)
-            .frame(egui::Frame::NONE);
+            .frame(egui::Frame::NONE)
+            .layouter(&mut layouter);
         let output = edit.show(ui);
         output_opt = Some(output);
     });
@@ -1247,5 +1266,55 @@ mod tests {
                 swatch.name
             );
         }
+    }
+
+    #[test]
+    fn open_from_text_item_supports_mixed_prose_and_latex_and_modal_layouter_preserves_text() {
+        let (ctx, mut app) = setup_editor_app();
+        let mixed = "Curva $(x, y)$ com $p \\in [0, 1]$:\n\n$$B(t) = (1-t)^3 P_0 + t^3 P_3$$";
+        app.session
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": mixed,
+                    "x": 120.0,
+                    "y": 140.0,
+                }),
+            )
+            .expect("insert mixed text");
+
+        open_from_text_item(&mut app, 0);
+        assert_eq!(app.view.math_editor.latex, mixed);
+        assert!(
+            app.view.math_editor.can_commit(),
+            "mixed prose + LaTeX must compile in equation modal without failing on `$`"
+        );
+        let inner = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(420.0, 128.0));
+        let (_tex_id, sz) = ensure_preview_texture(&mut app.view.math_editor, &ctx, inner)
+            .expect("mixed modal preview should rasterize");
+        assert!(sz.x > 20.0 && sz.y > 20.0);
+
+        let tokens = Tokens::light();
+        let font_id = egui::FontId::monospace(14.0);
+        let mixed_job = crate::math_highlight::build_math_modal_layout_job(
+            mixed,
+            400.0,
+            font_id.clone(),
+            &tokens,
+        );
+        assert_eq!(mixed_job.text, mixed);
+        assert!(mixed_job.sections.len() > 4);
+        assert!(
+            mixed_job
+                .sections
+                .iter()
+                .any(|s| s.format.background != Color32::TRANSPARENT)
+        );
+
+        let raw_latex = r"\frac{a^2 + b_1}{2}";
+        let raw_job =
+            crate::math_highlight::build_math_modal_layout_job(raw_latex, 400.0, font_id, &tokens);
+        assert_eq!(raw_job.text, raw_latex);
+        assert!(raw_job.sections.len() >= 5);
     }
 }

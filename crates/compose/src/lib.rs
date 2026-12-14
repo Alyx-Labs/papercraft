@@ -12,6 +12,7 @@
 
 pub mod export;
 pub mod math;
+pub mod math_layout;
 pub mod pdf;
 mod pdf_metadata;
 mod pdf_passthrough;
@@ -22,9 +23,14 @@ pub use export::{
     render_document_svg,
 };
 pub use math::{
-    DEFAULT_MATH_FONT_SIZE_PT, DEFAULT_MATH_PADDING_PT, DetectedLatexFormula, MathRenderBackend,
-    MathRenderError, MathRenderRequest, RenderedMathSvg, detect_pasted_latex_formula,
-    render_math_equation, strip_math_delimiters,
+    DEFAULT_MATH_FONT_SIZE_PT, DEFAULT_MATH_PADDING_PT, DetectedLatexFormula,
+    INLINE_MATH_PADDING_PT, MathRenderBackend, MathRenderError, MathRenderRequest, RenderedMathSvg,
+    detect_pasted_latex_formula, render_math_equation, strip_math_delimiters,
+};
+pub use math_layout::{
+    MAX_MIXED_MATH_SEGMENTS, MixedLayoutLine, MixedLineItem, MixedMathBox, MixedMathSegment,
+    MixedMathSegmentKind, MixedTextLayout, MixedTextRun, layout_mixed_text_item,
+    scan_mixed_math_segments, text_has_mixed_math_delimiters,
 };
 pub use pdf::{
     PdfDocumentSummary, PdfError, PdfPageMetrics, PdfPageRenderer, RenderedPdfPage,
@@ -55,7 +61,7 @@ static TEXT_FONT_BOLD: OnceLock<Option<fontdue::Font>> = OnceLock::new();
 static TEXT_FONT_ITALIC: OnceLock<Option<fontdue::Font>> = OnceLock::new();
 static TEXT_FONT_BOLD_ITALIC: OnceLock<Option<fontdue::Font>> = OnceLock::new();
 
-fn text_font() -> Option<&'static fontdue::Font> {
+pub(crate) fn text_font() -> Option<&'static fontdue::Font> {
     TEXT_FONT
         .get_or_init(|| {
             fontdue::Font::from_bytes(ROBOTO_REGULAR_TTF, fontdue::FontSettings::default()).ok()
@@ -63,7 +69,7 @@ fn text_font() -> Option<&'static fontdue::Font> {
         .as_ref()
 }
 
-fn text_font_variant(bold: bool, italic: bool) -> Option<&'static fontdue::Font> {
+pub(crate) fn text_font_variant(bold: bool, italic: bool) -> Option<&'static fontdue::Font> {
     match (bold, italic) {
         (false, false) => text_font(),
         (true, false) => TEXT_FONT_BOLD
@@ -128,7 +134,7 @@ fn blend_rasterized_glyph(
     }
 }
 
-fn char_advance_width(
+pub(crate) fn char_advance_width(
     font: &fontdue::Font,
     ch: char,
     item: &TextItem,
@@ -343,6 +349,10 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
     let size = item.size.clamp(6.0, 120.0);
     let angle = item.angle_degrees.to_radians();
     let (sin, cos) = angle.sin_cos();
+    if let Some(mixed) = math_layout::layout_mixed_text_item(doc_width, &item, |c| c) {
+        draw_mixed_text_item(surface, &item, &mixed, base_font, color, sin, cos);
+        return;
+    }
     let glyph_ctx = TextGlyphContext {
         origin_x: item.x,
         origin_y: item.y,
@@ -455,6 +465,183 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
                 surface.draw_line_aa(p0, p1, run_color, f64::from((run_size * 0.075).max(1.0)));
             }
         }
+    }
+}
+
+fn draw_mixed_text_item(
+    surface: &mut Surface,
+    item: &TextItem,
+    mixed: &math_layout::MixedTextLayout,
+    base_font: &fontdue::Font,
+    color: papercraft_color::Color,
+    sin: f64,
+    cos: f64,
+) {
+    for line in &mixed.lines {
+        if let Some(kind) = line.list_kind {
+            draw_text_list_marker(
+                surface,
+                kind,
+                item,
+                item.y + line.y_top,
+                line.indent_x,
+                line.base_size,
+                color,
+                sin,
+                cos,
+            );
+        }
+        let baseline = item.y + line.baseline_y;
+        for elem in &line.items {
+            match elem {
+                math_layout::MixedLineItem::Text(run) => {
+                    draw_mixed_text_run(surface, item, run, base_font, baseline, sin, cos);
+                }
+                math_layout::MixedLineItem::Math(mb) => {
+                    draw_mixed_math_box(surface, item, mb, sin, cos);
+                }
+            }
+        }
+    }
+}
+
+fn draw_mixed_text_run(
+    surface: &mut Surface,
+    item: &TextItem,
+    run: &math_layout::MixedTextRun,
+    base_font: &fontdue::Font,
+    baseline: f64,
+    sin: f64,
+    cos: f64,
+) {
+    let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
+    let run_color = run.color.sanitized();
+    let run_ctx = TextGlyphContext {
+        origin_x: item.x,
+        origin_y: item.y,
+        sin,
+        cos,
+        color: run_color,
+    };
+    let run_start_x = item.x + run.x;
+    let run_size = run.size.clamp(6.0, 120.0);
+    if let Some(hl) = run.highlight {
+        fill_local_rect_rotated(
+            surface,
+            run_start_x - 1.0,
+            baseline - f64::from(run_size) * 0.85,
+            run.width + 2.0,
+            f64::from(run_size) * 1.05,
+            hl,
+            item.x,
+            item.y,
+            sin,
+            cos,
+        );
+    }
+    let mut pen_x = run_start_x;
+    for ch in run.text.chars() {
+        let repeats = if ch == '\t' { 4 } else { 1 };
+        let glyph_ch = if ch == '\t' { ' ' } else { ch };
+        for _ in 0..repeats {
+            let (metrics, bitmap) = rfont.rasterize(glyph_ch, run_size);
+            let advance = if run.font == papercraft_doc::TextFont::Monospace {
+                run_size * 0.62
+            } else {
+                metrics.advance_width
+            };
+            let left = pen_x
+                + f64::from((advance - metrics.advance_width) * 0.5)
+                + f64::from(metrics.xmin);
+            let top = baseline - f64::from(metrics.ymin) - metrics.height as f64;
+            blend_rasterized_glyph(surface, &metrics, &bitmap, left, top, &run_ctx);
+            pen_x += f64::from(advance + item.letter_spacing);
+        }
+    }
+    if run.underline && run.width > 0.0 {
+        let uy = baseline + f64::from((run_size * 0.14).max(1.5));
+        let p0 = rotate_about_text_origin(run_start_x, uy, item.x, item.y, sin, cos);
+        let p1 = rotate_about_text_origin(run_start_x + run.width, uy, item.x, item.y, sin, cos);
+        surface.draw_line_aa(p0, p1, run_color, f64::from((run_size * 0.075).max(1.0)));
+    }
+}
+
+fn draw_mixed_math_box(
+    surface: &mut Surface,
+    item: &TextItem,
+    mb: &math_layout::MixedMathBox,
+    sin: f64,
+    cos: f64,
+) {
+    let lx = item.x + mb.x;
+    let ly = item.y + mb.y;
+    let corners = [
+        rotate_about_text_origin(lx, ly, item.x, item.y, sin, cos),
+        rotate_about_text_origin(lx + mb.width, ly, item.x, item.y, sin, cos),
+        rotate_about_text_origin(lx + mb.width, ly + mb.height, item.x, item.y, sin, cos),
+        rotate_about_text_origin(lx, ly + mb.height, item.x, item.y, sin, cos),
+    ];
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for pt in corners {
+        min_x = min_x.min(pt.x);
+        min_y = min_y.min(pt.y);
+        max_x = max_x.max(pt.x);
+        max_y = max_y.max(pt.y);
+    }
+    let ix0 = (min_x.floor() as i32 - 1).max(0);
+    let iy0 = (min_y.floor() as i32 - 1).max(0);
+    let ix1 = (max_x.ceil() as i32 + 1).min(surface.width() as i32 - 1);
+    let iy1 = (max_y.ceil() as i32 + 1).min(surface.height() as i32 - 1);
+    if ix0 > ix1 || iy0 > iy1 {
+        return;
+    }
+    let out_w = (ix1 - ix0 + 1) as u32;
+    let out_h = (iy1 - iy0 + 1) as u32;
+    let center = rotate_about_text_origin(
+        lx + mb.width * 0.5,
+        ly + mb.height * 0.5,
+        item.x,
+        item.y,
+        sin,
+        cos,
+    );
+    let page_box = [
+        center.x - mb.width * 0.5,
+        center.y - mb.height * 0.5,
+        mb.width,
+        mb.height,
+    ];
+    let Some(rgba) = crate::svg::render_svg_transformed_unmultiplied(
+        &mb.svg.svg_bytes,
+        page_box,
+        item.angle_degrees,
+        [ix0, iy0],
+        out_w,
+        out_h,
+    ) else {
+        return;
+    };
+    let w_usize = out_w as usize;
+    for (idx, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        if px[3] == 0 {
+            continue;
+        }
+        let col = (idx % w_usize) as i32;
+        let row = (idx / w_usize) as i32;
+        surface.blend_pixel(
+            ix0 + col,
+            iy0 + row,
+            [
+                f32::from(px[0]) / 255.0,
+                f32::from(px[1]) / 255.0,
+                f32::from(px[2]) / 255.0,
+                f32::from(px[3]) / 255.0,
+            ],
+            BlendMode::Normal,
+        );
     }
 }
 
