@@ -54,6 +54,10 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 hayro = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "webp", "gif", "tiff", "tga", "pnm", "qoi"] }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+ratex-parser = "0.1"
+ratex-layout = "0.1"
+ratex-types = "0.1"
+ratex-svg = { version = "0.1", features = ["standalone", "embed-fonts"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

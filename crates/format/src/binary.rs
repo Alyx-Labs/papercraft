@@ -8,10 +8,10 @@ use papercraft_doc::{
     GeometricShape, InkStroke, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES,
     MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_PAGE_IMAGES,
     MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES, MAX_TAGS_PER_NOTEBOOK,
-    MAX_TEXT_SPANS, NotebookCover, NotebookPage, PageImage, PaperColor, PaperTemplate,
-    PdfPageBackdrop, PenKind, PenSettings, Point, PressureCurve, QuantizedSample, ShapeKind,
-    ShapeLineStyle, SmoothingConfig, StabilizerMode, StrokeId, StrokeSample, TextAlignment,
-    TextFont, TextItem, TextSpan, sanitize_folder_path, sanitize_notebook_id,
+    MAX_TEXT_SPANS, MathEquation, NotebookCover, NotebookPage, PageImage, PaperColor,
+    PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point, PressureCurve, QuantizedSample,
+    ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizerMode, StrokeId, StrokeSample,
+    TextAlignment, TextFont, TextItem, TextSpan, sanitize_folder_path, sanitize_notebook_id,
     sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
 };
 
@@ -259,6 +259,7 @@ const EXT_TAG_DOCUMENT_IDENTITY: u8 = 8;
 const EXT_TAG_ELEMENT_Z_ORDER: u8 = 9;
 const EXT_TAG_ELEMENT_GROUPS: u8 = 10;
 const EXT_TAG_IMAGE_SVGS: u8 = 11;
+const EXT_TAG_IMAGE_MATH: u8 = 12;
 
 fn write_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -549,6 +550,7 @@ fn read_page_image(r: &mut Reader<'_>) -> Result<Arc<PageImage>, FormatError> {
             pixel_height,
             png_bytes: Arc::new(png_bytes),
             svg_bytes: Arc::new(Vec::new()),
+            math: None,
             z_order: 0,
             group_id: 0,
         }
@@ -610,6 +612,7 @@ fn write_page_extensions(
         write_text_links_extension(out, pages);
         write_shapes_and_rich_text_extension(out, pages);
         write_image_svgs_extension(out, pages);
+        write_image_math_extension(out, pages);
     }
     write_pdf_backdrops_extension(out, &doc.pdf_documents, pages);
     write_library_meta_extension(out, doc);
@@ -1184,6 +1187,64 @@ fn read_image_svgs_extension(
     Ok(())
 }
 
+fn write_image_math_extension(out: &mut Vec<u8>, pages: &ResolvedPagesRef<'_>) {
+    let has_math = pages.iter().any(|p| {
+        p.images
+            .iter()
+            .take(MAX_PAGE_IMAGES)
+            .any(|im| im.sanitized().math.is_some())
+    });
+    if !has_math {
+        return;
+    }
+    out.push(EXT_TAG_IMAGE_MATH);
+    for page in pages.iter() {
+        let entries: Vec<(usize, MathEquation)> = page
+            .images
+            .iter()
+            .take(MAX_PAGE_IMAGES)
+            .enumerate()
+            .filter_map(|(idx, im)| im.sanitized().math.map(|m| (idx, m)))
+            .collect();
+        write_varint(out, entries.len() as u64);
+        for (idx, math) in entries {
+            write_varint(out, idx as u64);
+            write_str(out, &math.latex);
+            write_color_rgba(out, math.color);
+            out.push(u8::from(math.display_mode));
+        }
+    }
+}
+
+fn read_image_math_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+) -> Result<(), FormatError> {
+    for page in pages.iter_mut() {
+        let count = r.read_varint_usize(page.images.len(), "image math")?;
+        let max_idx = page.images.len().saturating_sub(1);
+        for _ in 0..count {
+            let idx = r.read_varint_usize(max_idx, "image math index")?;
+            let latex = r.read_str()?;
+            let color = read_color_rgba(r)?;
+            let flags = r.read_u8()?;
+            if let Some(slot) = page.images.get_mut(idx) {
+                let mut updated = slot.as_ref().clone();
+                updated.math = Some(
+                    MathEquation {
+                        latex,
+                        color,
+                        display_mode: (flags & 0x01) != 0,
+                    }
+                    .sanitized(),
+                );
+                *slot = Arc::new(updated.sanitized());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_page_extensions(
     r: &mut Reader<'_>,
     pages: &mut [NotebookPage],
@@ -1200,6 +1261,7 @@ fn read_page_extensions(
     let mut seen_element_z_order = false;
     let mut seen_element_groups = false;
     let mut seen_image_svgs = false;
+    let mut seen_image_math = false;
     while r.has_remaining() {
         let tag = r.read_u8()?;
         match tag {
@@ -1246,6 +1308,10 @@ fn read_page_extensions(
             EXT_TAG_IMAGE_SVGS if seen_objects && !seen_image_svgs => {
                 seen_image_svgs = true;
                 read_image_svgs_extension(r, pages)?;
+            }
+            EXT_TAG_IMAGE_MATH if seen_objects && !seen_image_math => {
+                seen_image_math = true;
+                read_image_math_extension(r, pages)?;
             }
             _ => {
                 return Err(FormatError::BinaryCorrupt(format!(
@@ -2442,5 +2508,56 @@ mod tests {
             assert!(shapes[1].fill_color.is_some());
             assert!(!shapes[2].is_highlighter);
         }
+    }
+
+    #[test]
+    fn math_equations_roundtrip_v1_json_and_v2_binary_without_affecting_non_math_docs() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><path d="M0 0 H40 V20 Z" fill="#1d4ed8"/></svg>"##;
+        let math_color = Color::from_rgba8(29, 78, 216, 255);
+        let mut doc = Document::default();
+        doc.pages[0].images.push(Arc::new(PageImage {
+            x: 32.0,
+            y: 48.0,
+            width: 140.0,
+            height: 70.0,
+            svg_bytes: Arc::new(svg.to_vec()),
+            math: Some(MathEquation {
+                latex: r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}".to_string(),
+                color: math_color,
+                display_mode: false,
+            }),
+            ..PageImage::default()
+        }));
+        doc.load_active_from_pages();
+
+        let encoded = encode_binary_v2(&doc).expect("v2 binary encodes math extension");
+        let decoded = decode_binary_v2(&encoded).expect("v2 binary decodes math extension");
+        let json_str = crate::save_document(&doc).expect("v1 JSON serializes math");
+        let json_decoded = crate::load_document(&json_str).expect("v1 JSON deserializes math");
+
+        for round in [&decoded, &json_decoded] {
+            assert_eq!(round.pages[0].images.len(), 1);
+            let img = &round.pages[0].images[0];
+            assert_eq!(img.svg_bytes.as_slice(), svg);
+            let math = img.math_equation().expect("math equation preserved");
+            assert_eq!(math.latex, r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}");
+            assert_eq!(math.color.to_rgba8(), math_color.to_rgba8());
+            assert!(!math.display_mode);
+        }
+
+        // Documents without math keep existing extension layout without EXT_TAG_IMAGE_MATH.
+        let mut plain_doc = Document::default();
+        plain_doc.pages[0].images.push(Arc::new(PageImage {
+            x: 10.0,
+            y: 10.0,
+            width: 50.0,
+            height: 50.0,
+            svg_bytes: Arc::new(svg.to_vec()),
+            ..PageImage::default()
+        }));
+        plain_doc.load_active_from_pages();
+        let plain_bin = encode_binary_v2(&plain_doc).expect("plain SVG encodes");
+        let plain_dec = decode_binary_v2(&plain_bin).expect("plain SVG decodes");
+        assert!(plain_dec.pages[0].images[0].math.is_none());
     }
 }

@@ -3386,6 +3386,7 @@ mod tests {
             pixel_height: 300,
             png_bytes: page_img,
             svg_bytes: Arc::new(Vec::new()),
+            math: None,
             z_order: 5,
             group_id: 0,
         }));

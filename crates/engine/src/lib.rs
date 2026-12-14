@@ -23,10 +23,12 @@ pub use library::{
     AutosaveJob, LocalStorageStatus, PathIoCoordinator, TrashedNotebook, default_library_dir,
 };
 pub use papercraft_compose::{
-    PdfDocumentSummary, PdfError, PdfExportStep, PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF,
-    ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage, SvgDocumentInfo,
-    looks_like_svg_bytes, normalize_and_validate_svg, render_pdf_page_png,
-    render_svg_to_rgba_premultiplied, with_pdf_renderer,
+    DetectedLatexFormula, MathRenderError, PdfDocumentSummary, PdfError, PdfExportStep,
+    PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF, ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF,
+    ROBOTO_REGULAR_TTF, RenderedMathSvg, RenderedPdfPage, SvgDocumentInfo,
+    detect_pasted_latex_formula, looks_like_svg_bytes, normalize_and_validate_svg,
+    render_math_equation, render_pdf_page_png, render_svg_to_rgba_premultiplied,
+    strip_math_delimiters, with_pdf_renderer,
 };
 pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
 

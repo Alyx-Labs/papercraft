@@ -3,7 +3,7 @@
 PaperCraft uses two complementary local SVG asset sets, both embedded at compile time through the semantic `Icon` registry in `crates/ui-egui/src/icons.rs`:
 
 1. **Lucide Outline UI Icons (`crates/ui-egui/assets/icons/lucide/`)**: Vendored from the official `icons/` directory at release `1.72.0` (with ISC license preserved). Their `24×24` view box, harmonized `1.35 px` outline (thinned to `1.15 px` for top-toolbar utility icons via `IconAssetVariant::LucideThin`), `currentColor`, and rounded caps/joins keep chrome, navigation, and settings controls visually consistent across light and dark themes.
-2. **Custom Tool Line-Art & Active Color SVGs (`crates/ui-egui/assets/icons/tools/` and `outline/`)**: Bespoke `24×24` vector pairs (`1.35 px` stroke weight, symmetric 45° geometry, rounded caps/joins) for the 14 primary canvas tools (`select.svg`, `lasso.svg`, `fountain-pen.svg`, `ball-pen.svg`, `brush-pen.svg`, `pencil.svg`, `highlighter.svg`, `eraser.svg`, `laser-pointer.svg`, `text.svg`, `shapes.svg`, `ruler.svg`, `image.svg`, `sticker.svg`). Inactive tools render from `outline/*.svg` as crisp `currentColor` line-art; when clicked/selected, they switch to their matching two-tone colored SVGs while preserving identical geometry and adapting `currentColor` external linework to light or dark surfaces.
+2. **Custom Tool Line-Art & Active Color SVGs (`crates/ui-egui/assets/icons/tools/` and `outline/`)**: Bespoke `24×24` vector pairs (`1.35 px` stroke weight, symmetric 45° geometry, rounded caps/joins) for the 15 primary canvas tools (`select.svg`, `lasso.svg`, `fountain-pen.svg`, `ball-pen.svg`, `brush-pen.svg`, `pencil.svg`, `highlighter.svg`, `eraser.svg`, `laser-pointer.svg`, `text.svg`, `shapes.svg`, `ruler.svg`, `image.svg`, `sticker.svg`, `equation.svg`). Inactive tools render from `outline/*.svg` as crisp `currentColor` line-art; when clicked/selected, they switch to their matching two-tone colored SVGs while preserving identical geometry and adapting `currentColor` external linework to light or dark surfaces.
 
 ## Adding or changing an icon
 
@@ -35,6 +35,7 @@ All vendored Lucide `1.72.0` SVG files use a unified `1.35 px` stroke weight (pr
 - `ruler.svg` (`Icon::Ruler`) — diagonal graduated straightedge ruler with warm amber two-tone fill when selected
 - `image.svg` (`Icon::Image`) — framed sky, amber sun, and emerald mountain landscape card
 - `sticker.svg` (`Icon::Sticker`) — circular smiling yellow sticker with rosy cheeks and curled peel corner
+- `equation.svg` (`Icon::Equation`) — soft indigo framed card with crisp serif summation symbol (`Σ`)
 
 ## Lucide `1.72.0` & Chrome SVG Notes (`crates/ui-egui/assets/icons/lucide/`)
 

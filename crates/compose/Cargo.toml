@@ -16,6 +16,10 @@ fontdue = "0.9.3"
 hayro.workspace = true
 image.workspace = true
 resvg.workspace = true
+ratex-parser.workspace = true
+ratex-layout.workspace = true
+ratex-types.workspace = true
+ratex-svg.workspace = true
 
 [lints]
 workspace = true

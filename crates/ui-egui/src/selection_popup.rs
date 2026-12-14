@@ -99,6 +99,7 @@ pub(crate) struct SelectionContext {
     pub kind: SelectionKind,
     #[cfg_attr(not(test), allow(dead_code))]
     pub objects: Vec<SelectedObject>,
+    pub single_image_is_math: bool,
     pub can_save_sticker: bool,
     pub can_group: bool,
     pub can_ungroup: bool,
@@ -151,10 +152,16 @@ impl SelectionContext {
                 .iter()
                 .all(|object| crate::selected_object_group_id(&app.session.doc, *object) > 0);
         let can_group = objects.len() >= 2 && !all_in_one_group;
+        let single_image_is_math = matches!(
+            kind,
+            SelectionKind::SingleImage(idx)
+                if app.session.doc.images.get(idx).is_some_and(|im| im.is_math())
+        );
         let can_ungroup = !group_ids.is_empty();
         Some(Self {
             kind,
             objects,
+            single_image_is_math,
             can_save_sticker,
             can_group,
             can_ungroup,
@@ -166,6 +173,8 @@ impl SelectionContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SelectionPopupAction {
     EditText(usize),
+    ConvertTextToMath(usize),
+    EditMath(usize),
     SaveAsSticker,
     Group,
     Ungroup,
@@ -204,7 +213,7 @@ pub(crate) struct SelectionPopupSpec {
 ///
 /// Color picking is handled by the floating color dock and is intentionally omitted here.
 pub(crate) fn build_selection_popup_spec(ctx: &SelectionContext) -> SelectionPopupSpec {
-    let mut primary_creation = Vec::with_capacity(4);
+    let mut primary_creation = Vec::with_capacity(5);
     if let SelectionKind::SingleText(index) = ctx.kind {
         primary_creation.push(SelectionPopupItem {
             action: SelectionPopupAction::EditText(index),
@@ -212,6 +221,25 @@ pub(crate) fn build_selection_popup_spec(ctx: &SelectionContext) -> SelectionPop
             label: "Edit Text",
             shortcut: None,
             tooltip: "Edit text (double-click)",
+            tone: ActionTone::Normal,
+        });
+        primary_creation.push(SelectionPopupItem {
+            action: SelectionPopupAction::ConvertTextToMath(index),
+            icon: Icon::Equation,
+            label: "Math",
+            shortcut: None,
+            tooltip: "Convert text to math equation",
+            tone: ActionTone::Normal,
+        });
+    } else if let SelectionKind::SingleImage(index) = ctx.kind
+        && ctx.single_image_is_math
+    {
+        primary_creation.push(SelectionPopupItem {
+            action: SelectionPopupAction::EditMath(index),
+            icon: Icon::Edit,
+            label: "Edit Equation",
+            shortcut: None,
+            tooltip: "Edit equation (double-click)",
             tone: ActionTone::Normal,
         });
     }
@@ -930,6 +958,12 @@ fn execute_action(app: &mut PaperCraftApp, ctx: &egui::Context, action: Selectio
                 crate::canvas::start_editing_text_item(app, index, &item);
             }
         }
+        SelectionPopupAction::ConvertTextToMath(index) => {
+            crate::math_modal::open_from_text_item(app, index);
+        }
+        SelectionPopupAction::EditMath(index) => {
+            crate::math_modal::open_edit(app, index);
+        }
         SelectionPopupAction::SaveAsSticker => {
             crate::sticker_modal::open_save_sticker(app);
         }
@@ -1027,6 +1061,7 @@ mod tests {
         let text_ctx = SelectionContext {
             kind: SelectionKind::SingleText(0),
             objects: vec![SelectedObject::Text(0)],
+            single_image_is_math: false,
             can_save_sticker: true,
             can_group: false,
             can_ungroup: false,
@@ -1042,6 +1077,7 @@ mod tests {
             text_actions,
             vec![
                 SelectionPopupAction::EditText(0),
+                SelectionPopupAction::ConvertTextToMath(0),
                 SelectionPopupAction::SaveAsSticker,
                 SelectionPopupAction::Cut,
                 SelectionPopupAction::Duplicate,
@@ -1068,6 +1104,7 @@ mod tests {
             let ctx = SelectionContext {
                 kind,
                 objects: vec![SelectedObject::Shape(0)],
+                single_image_is_math: false,
                 can_save_sticker: true,
                 can_group: false,
                 can_ungroup: false,
@@ -1100,6 +1137,32 @@ mod tests {
                 assert!(!item.label.to_ascii_lowercase().contains("color"));
             }
         }
+
+        let math_ctx = SelectionContext {
+            kind: SelectionKind::SingleImage(0),
+            objects: vec![SelectedObject::Image(0)],
+            single_image_is_math: true,
+            can_save_sticker: true,
+            can_group: false,
+            can_ungroup: false,
+        };
+        let math_spec = build_selection_popup_spec(&math_ctx);
+        let math_actions: Vec<SelectionPopupAction> = math_spec
+            .primary_groups
+            .iter()
+            .flatten()
+            .map(|i| i.action)
+            .collect();
+        assert_eq!(
+            math_actions,
+            vec![
+                SelectionPopupAction::EditMath(0),
+                SelectionPopupAction::SaveAsSticker,
+                SelectionPopupAction::Cut,
+                SelectionPopupAction::Duplicate,
+                SelectionPopupAction::Delete,
+            ]
+        );
     }
 
     #[test]
@@ -1360,5 +1423,33 @@ mod tests {
         click_point(&ctx, &mut app, edit_pos, &mut time);
         assert!(app.view.text_editing);
         assert_eq!(app.view.text_edit_index, Some(0));
+    }
+
+    #[test]
+    fn popup_math_button_opens_modal_prefilled_with_selected_text() {
+        let (ctx, mut app) = setup_editor_with_shape();
+        let mut time = 0.50_f64;
+        let formula = r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}";
+        app.session
+            .execute(
+                "text.insert",
+                &json!({ "text": formula, "x": 200.0, "y": 240.0 }),
+            )
+            .unwrap();
+        app.view.selected_object = Some(SelectedObject::Text(0));
+        app.view.selected_objects = vec![SelectedObject::Text(0)];
+        app.view.selected_text = Some(0);
+        settle_frames(&ctx, &mut app, 4, &mut time);
+
+        let math_pos =
+            primary_button_center_for_app(&app, SelectionPopupAction::ConvertTextToMath(0))
+                .expect("Math button in single-text selection popup");
+        click_point(&ctx, &mut app, math_pos, &mut time);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::EquationEditor)
+        );
+        assert_eq!(app.view.math_editor.convert_text_index, Some(0));
+        assert_eq!(app.view.math_editor.latex, formula);
     }
 }

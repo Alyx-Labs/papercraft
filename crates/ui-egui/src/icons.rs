@@ -129,6 +129,7 @@ pub enum Icon {
     Minus,
     Fullscreen,
     ExitFullscreen,
+    Equation,
 }
 
 impl Icon {
@@ -152,6 +153,7 @@ impl Icon {
                 | Self::Ruler
                 | Self::Image
                 | Self::Sticker
+                | Self::Equation
         )
     }
 
@@ -290,6 +292,7 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::Minus => include_str!("../assets/icons/lucide/minus.svg"),
         Icon::Fullscreen => include_str!("../assets/icons/lucide/maximize-2.svg"),
         Icon::ExitFullscreen => include_str!("../assets/icons/lucide/minimize-2.svg"),
+        Icon::Equation => include_str!("../assets/icons/tools/equation.svg"),
     }
 }
 
@@ -315,6 +318,7 @@ fn icon_outline_svg(icon: Icon) -> Option<&'static str> {
         Icon::Ruler => Some(include_str!("../assets/icons/tools/outline/ruler.svg")),
         Icon::Image => Some(include_str!("../assets/icons/tools/outline/image.svg")),
         Icon::Sticker => Some(include_str!("../assets/icons/tools/outline/sticker.svg")),
+        Icon::Equation => Some(include_str!("../assets/icons/tools/outline/equation.svg")),
         _ => None,
     }
 }
@@ -3100,6 +3104,7 @@ mod tests {
             (Icon::Minus, "Minus"),
             (Icon::Fullscreen, "Fullscreen"),
             (Icon::ExitFullscreen, "ExitFullscreen"),
+            (Icon::Equation, "Equation"),
         ]
     }
 
@@ -4038,6 +4043,7 @@ mod tests {
             Icon::Ruler,
             Icon::Image,
             Icon::Sticker,
+            Icon::Equation,
             Icon::Undo,
             Icon::Settings,
         ];
@@ -4110,6 +4116,7 @@ mod tests {
             Icon::Ruler,
             Icon::Image,
             Icon::Sticker,
+            Icon::Equation,
         ] {
             let color_svg = icon_svg(icon);
             let outline_svg = icon_outline_svg(icon).expect("tool outline svg");

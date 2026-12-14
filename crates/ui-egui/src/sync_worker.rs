@@ -2789,7 +2789,7 @@ mod tests {
                     status: "ok".to_string(),
                     service: "papercraft-server".to_string(),
                     version: env!("CARGO_PKG_VERSION").to_string(),
-                    protocol_version: 1,
+                    protocol_version: papercraft_sync_protocol::PROTOCOL_VERSION,
                     registration_open: true,
                     storage_engine: "redb".to_string(),
                     max_notebook_bytes: 1_048_576,

@@ -10,7 +10,8 @@ use papercraft_compose::{
     PdfDocumentSummary, PdfError, PdfExportSession, PdfExportStep, PdfPageRenderer,
     RenderedPdfPage, export_notebook_pdf, export_notebook_pdf_pages, inspect_pdf,
     looks_like_svg_bytes, normalize_and_validate_svg, render_document, render_document_svg,
-    render_pdf_page_rgba, render_svg_to_rgba_unmultiplied, with_pdf_renderer,
+    render_math_equation, render_pdf_page_rgba, render_svg_to_rgba_unmultiplied,
+    svg::parse_svg_tree, with_pdf_renderer,
 };
 use papercraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
@@ -23,18 +24,18 @@ use papercraft_doc::{
     MAX_IMAGE_SVG_BYTES, MAX_INFINITE_THEME_PRESETS, MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS,
     MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS,
     MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS, MAX_PALETTE_PRESETS, MAX_POLYGON_VERTICES,
-    MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, NotebookCover, NotebookPage,
-    NotebookPreset, PageImage, PageOrientation, PageResolutionPreset, PageSelectionClipboard,
-    PaletteTarget, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenPreset, PenSettings,
-    PressureCurve, PressureCurvePreset, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig,
-    StabilizationPreset, StabilizerMode, StrokeId, StrokeSample, StyleFavorite, StylusButtonAction,
-    StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme,
-    UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
-    folder_path_suffix, normalize_sticker_folders_and_elements, sanitize_folder_path,
-    sanitize_infinite_preset_name, sanitize_library_folders, sanitize_link_url,
-    sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name,
-    sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id, sanitize_preset_name,
-    sanitize_template_id,
+    MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, MathEquation, NotebookCover,
+    NotebookPage, NotebookPreset, PageImage, PageOrientation, PageResolutionPreset,
+    PageSelectionClipboard, PaletteTarget, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind,
+    PenPreset, PenSettings, PressureCurve, PressureCurvePreset, SavedElement, ShapeKind,
+    ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode, StrokeId, StrokeSample,
+    StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment, TextFont, TextItem,
+    TextSpan, ToolbarPosition, UiTheme, UserStudioConfig, base64_decode_bytes_unbounded,
+    base64_decode_bytes_with_limit, folder_path_suffix, normalize_sticker_folders_and_elements,
+    sanitize_folder_path, sanitize_infinite_preset_name, sanitize_library_folders,
+    sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title,
+    sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id,
+    sanitize_preset_name, sanitize_template_id,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -285,6 +286,16 @@ const COMMANDS: &[CommandSpec] = &[
         id: "image.update",
         label: "Edit Image",
         description: "Update the position, size, or rotation of a placed page image",
+    },
+    CommandSpec {
+        id: "math.insert",
+        label: "Insert Equation",
+        description: "Compile and place a standalone LaTeX math equation onto the active page",
+    },
+    CommandSpec {
+        id: "math.update",
+        label: "Edit Equation",
+        description: "Update the LaTeX formula, color, or style of a placed math equation",
     },
     CommandSpec {
         id: "selection.transform",
@@ -816,6 +827,40 @@ struct UpdateImageParams {
     height: Option<f64>,
     #[serde(default)]
     angle_degrees: Option<f64>,
+    #[serde(default)]
+    record_history: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct InsertMathParams {
+    latex: String,
+    #[serde(default)]
+    color: Option<Color>,
+    #[serde(default)]
+    display_mode: Option<bool>,
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    center_x: Option<f64>,
+    #[serde(default)]
+    center_y: Option<f64>,
+    #[serde(default)]
+    angle_degrees: Option<f64>,
+    #[serde(default)]
+    replace_text_index: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct UpdateMathParams {
+    index: usize,
+    #[serde(default)]
+    latex: Option<String>,
+    #[serde(default)]
+    color: Option<Color>,
+    #[serde(default)]
+    display_mode: Option<bool>,
     #[serde(default)]
     record_history: Option<bool>,
 }
@@ -1438,6 +1483,8 @@ fn is_active_doc_edit_command(id: &str) -> bool {
             | "shape.update"
             | "image.insert"
             | "image.update"
+            | "math.insert"
+            | "math.update"
             | "selection.transform"
             | "selection.update"
             | "selection.group"
@@ -1481,6 +1528,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "shape.update" => cmd_shape_update(session, id, params),
         "image.insert" => cmd_image_insert(session, id, params),
         "image.update" => cmd_image_update(session, id, params),
+        "math.insert" => cmd_math_insert(session, id, params),
+        "math.update" => cmd_math_update(session, id, params),
         "selection.transform" => cmd_transform_selection(session, id, params),
         "selection.update" => cmd_update_selection(session, id, params),
         "selection.group" => cmd_group_selection(session, id, params),
@@ -2402,6 +2451,7 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
                 pixel_height: px_h,
                 png_bytes: Arc::new(Vec::new()),
                 svg_bytes: Arc::new(info.svg_bytes),
+                math: None,
                 z_order: 0,
                 group_id: 0,
             }
@@ -2432,6 +2482,7 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
                 pixel_height: px_h,
                 png_bytes: Arc::new(png_bytes),
                 svg_bytes: Arc::new(Vec::new()),
+                math: None,
                 z_order: 0,
                 group_id: 0,
             }
@@ -2494,6 +2545,248 @@ fn cmd_image_update(session: &mut Session, id: &str, params: &Value) -> Result<V
     next.sync_active_to_pages();
     if p.record_history.unwrap_or(true) {
         session.history.record("Edit Image", before);
+    }
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+    Ok(json!({ "imageIndex": p.index }))
+}
+
+fn page_images_payload_bytes(images: &[Arc<PageImage>], skip_index: Option<usize>) -> usize {
+    images
+        .iter()
+        .enumerate()
+        .filter(|&(idx, _)| skip_index != Some(idx))
+        .map(|(_, img)| img.payload_byte_len())
+        .sum()
+}
+
+fn math_intrinsic_dimensions(image: &PageImage) -> (f64, f64) {
+    parse_svg_tree(&image.svg_bytes)
+        .map(|tree| {
+            let size = tree.size();
+            (
+                f64::from(size.width()).max(1.0),
+                f64::from(size.height()).max(1.0),
+            )
+        })
+        .unwrap_or_else(|| {
+            (
+                f64::from(image.pixel_width.max(1)),
+                f64::from(image.pixel_height.max(1)),
+            )
+        })
+}
+
+fn rebuild_math_page_image(
+    current: &PageImage,
+    next_math: MathEquation,
+    preserve_geometry: bool,
+    id: &str,
+) -> Result<PageImage, EngineError> {
+    let clean_math = next_math.sanitized();
+    let rendered =
+        render_math_equation(&clean_math.latex, clean_math.color, clean_math.display_mode)
+            .map_err(|err| invalid(id, err.to_string()))?;
+    let px_w = rendered
+        .intrinsic_width
+        .round()
+        .clamp(1.0, f64::from(MAX_IMAGE_PIXEL_DIM)) as u32;
+    let px_h = rendered
+        .intrinsic_height
+        .round()
+        .clamp(1.0, f64::from(MAX_IMAGE_PIXEL_DIM)) as u32;
+
+    let mut updated = current.clone();
+    if !preserve_geometry {
+        let (old_iw, old_ih) = math_intrinsic_dimensions(current);
+        let sx = (current.width / old_iw).clamp(0.05, 50.0);
+        let sy = (current.height / old_ih).clamp(0.05, 50.0);
+        let new_w = (rendered.intrinsic_width * sx).clamp(8.0, 8192.0);
+        let new_h = (rendered.intrinsic_height * sy).clamp(8.0, 8192.0);
+        let center = current.center();
+        updated.x = center.x - new_w * 0.5;
+        updated.y = center.y - new_h * 0.5;
+        updated.width = new_w;
+        updated.height = new_h;
+    }
+    updated.pixel_width = px_w;
+    updated.pixel_height = px_h;
+    updated.png_bytes = Arc::new(Vec::new());
+    updated.svg_bytes = Arc::new(rendered.svg_bytes);
+    updated.math = Some(clean_math);
+    Ok(updated.sanitized())
+}
+
+fn cmd_math_insert(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
+    let p: InsertMathParams = parse_params(id, params)?;
+    let replaced_item = match p.replace_text_index {
+        Some(text_idx) => {
+            let Some(item) = session.doc.texts.get(text_idx).cloned() else {
+                return Err(invalid(id, "text item does not exist on the active page"));
+            };
+            Some((text_idx, item))
+        }
+        None => None,
+    };
+    let replaced_text_idx = replaced_item.as_ref().map(|(idx, _)| *idx);
+    if session.doc.images.len() >= MAX_PAGE_IMAGES {
+        return Err(invalid(id, "active page image limit reached"));
+    }
+    for opt in [p.x, p.y, p.center_x, p.center_y, p.angle_degrees] {
+        if opt.is_some_and(|value| !value.is_finite()) {
+            return Err(invalid(id, "equation geometry values must be finite"));
+        }
+    }
+    let color = p
+        .color
+        .unwrap_or_else(|| {
+            replaced_item
+                .as_ref()
+                .map_or_else(|| session.active_pen().color, |(_, item)| item.color)
+        })
+        .sanitized();
+    let display_mode = p.display_mode.unwrap_or(true);
+    let clean_math = MathEquation {
+        latex: p.latex,
+        color,
+        display_mode,
+    }
+    .sanitized();
+    let rendered =
+        render_math_equation(&clean_math.latex, clean_math.color, clean_math.display_mode)
+            .map_err(|err| invalid(id, err.to_string()))?;
+
+    let used_bytes = page_images_payload_bytes(&session.doc.images, None);
+    if used_bytes.saturating_add(rendered.svg_bytes.len()) > MAX_PAGE_IMAGE_BYTES {
+        return Err(invalid(id, "active page total image payload limit reached"));
+    }
+
+    let page_w = f64::from(session.doc.width.max(64));
+    let page_h = f64::from(session.doc.height.max(64));
+    let nat_w = rendered.intrinsic_width.max(1.0);
+    let nat_h = rendered.intrinsic_height.max(1.0);
+    let max_w = (page_w * 0.80).max(64.0);
+    let max_h = (page_h * 0.60).max(64.0);
+    let scale = (max_w / nat_w).min(max_h / nat_h).min(1.0);
+    let width = (nat_w * scale).clamp(8.0, 8192.0);
+    let height = (nat_h * scale).clamp(8.0, 8192.0);
+    let max_x = (page_w - width).max(0.0);
+    let max_y = (page_h - height).max(0.0);
+    let x = match (p.x, p.center_x) {
+        (Some(x), _) => x,
+        (None, Some(cx)) => cx - width * 0.5,
+        (None, None) => replaced_item
+            .as_ref()
+            .map_or((page_w - width) * 0.5, |(_, item)| item.x),
+    }
+    .clamp(0.0, max_x);
+    let y = match (p.y, p.center_y) {
+        (Some(y), _) => y,
+        (None, Some(cy)) => cy - height * 0.5,
+        (None, None) => replaced_item
+            .as_ref()
+            .map_or((page_h - height) * 0.5, |(_, item)| item.y),
+    }
+    .clamp(0.0, max_y);
+    let px_w = rendered
+        .intrinsic_width
+        .round()
+        .clamp(1.0, f64::from(MAX_IMAGE_PIXEL_DIM)) as u32;
+    let px_h = rendered
+        .intrinsic_height
+        .round()
+        .clamp(1.0, f64::from(MAX_IMAGE_PIXEL_DIM)) as u32;
+
+    let mut image = PageImage {
+        x,
+        y,
+        width,
+        height,
+        angle_degrees: p.angle_degrees.unwrap_or_else(|| {
+            replaced_item
+                .as_ref()
+                .map_or(0.0, |(_, item)| item.angle_degrees)
+        }),
+        pixel_width: px_w,
+        pixel_height: px_h,
+        png_bytes: Arc::new(Vec::new()),
+        svg_bytes: Arc::new(rendered.svg_bytes),
+        math: Some(clean_math),
+        z_order: 0,
+        group_id: replaced_item.as_ref().map_or(0, |(_, item)| item.group_id),
+    }
+    .sanitized();
+
+    let before = Arc::clone(&session.doc);
+    let mut next = (*session.doc).clone();
+    let history_label = if let Some(text_idx) = replaced_text_idx {
+        let removed = next.texts.remove(text_idx);
+        image.z_order = if removed.z_order > 0 {
+            removed.z_order
+        } else {
+            next.alloc_z_order()
+        };
+        "Convert Text to Equation"
+    } else {
+        image.z_order = next.alloc_z_order();
+        "Insert Equation"
+    };
+    next.images.push(Arc::new(image));
+    next.sync_active_to_pages();
+    let image_count = next.images.len();
+    let image_index = image_count.saturating_sub(1);
+    session.history.record(history_label, before);
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+    let mut result = json!({
+        "imageIndex": image_index,
+        "imageCount": image_count,
+    });
+    if let Some(text_idx) = replaced_text_idx {
+        result["replacedTextIndex"] = json!(text_idx);
+    }
+    Ok(result)
+}
+
+fn cmd_math_update(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
+    let p: UpdateMathParams = parse_params(id, params)?;
+    let Some(current) = session.doc.images.get(p.index).cloned() else {
+        return Err(invalid(id, "equation does not exist on the active page"));
+    };
+    let Some(existing_math) = current.math_equation().cloned() else {
+        return Err(invalid(id, "selected image is not a math equation"));
+    };
+    let next_math = MathEquation {
+        latex: p.latex.unwrap_or_else(|| existing_math.latex.clone()),
+        color: p.color.unwrap_or(existing_math.color),
+        display_mode: p.display_mode.unwrap_or(existing_math.display_mode),
+    }
+    .sanitized();
+    let source_changed = next_math.latex != existing_math.latex
+        || next_math.display_mode != existing_math.display_mode;
+    let updated = rebuild_math_page_image(&current, next_math, !source_changed, id)?;
+
+    let used_other = page_images_payload_bytes(&session.doc.images, Some(p.index));
+    if used_other.saturating_add(updated.payload_byte_len()) > MAX_PAGE_IMAGE_BYTES {
+        return Err(invalid(id, "active page total image payload limit reached"));
+    }
+
+    let before = Arc::clone(&session.doc);
+    let mut next = (*session.doc).clone();
+    let Some(target) = next.images.get_mut(p.index) else {
+        return Err(invalid(id, "equation does not exist on the active page"));
+    };
+    *target = Arc::new(updated);
+    next.sync_active_to_pages();
+    if p.record_history.unwrap_or(true) {
+        let label = if source_changed {
+            "Edit Equation"
+        } else {
+            "Recolor Equation"
+        };
+        session.history.record(label, before);
     }
     session.doc = Arc::new(next);
     session.mark_active_dirty();
@@ -2804,6 +3097,28 @@ fn cmd_update_selection(
         }
     }
 
+    let mut updated_math_images: HashMap<usize, PageImage> = HashMap::new();
+    if let Some(color) = p.color {
+        let mut delta_used: isize = 0;
+        let base_used = page_images_payload_bytes(&session.doc.images, None) as isize;
+        for target in &p.targets {
+            if let TransformTarget::Image { index } = *target
+                && let Some(current) = session.doc.images.get(index)
+                && let Some(existing_math) = current.math_equation()
+            {
+                let mut next_math = existing_math.clone();
+                next_math.color = color;
+                let updated = rebuild_math_page_image(current, next_math, true, id)?;
+                delta_used +=
+                    updated.payload_byte_len() as isize - current.payload_byte_len() as isize;
+                if base_used.saturating_add(delta_used) > MAX_PAGE_IMAGE_BYTES as isize {
+                    return Err(invalid(id, "active page total image payload limit reached"));
+                }
+                updated_math_images.insert(index, updated);
+            }
+        }
+    }
+
     let object_count = p.targets.len();
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
@@ -2862,7 +3177,13 @@ fn cmd_update_selection(
                     *target = Arc::new(item.sanitized());
                 }
             }
-            TransformTarget::Image { .. } => {}
+            TransformTarget::Image { index } => {
+                if let Some(updated) = updated_math_images.remove(&index)
+                    && let Some(slot) = next.images.get_mut(index)
+                {
+                    *slot = Arc::new(updated);
+                }
+            }
         }
     }
 
@@ -9730,5 +10051,234 @@ mod tests {
                 "expected `{good}` to be accepted"
             );
         }
+    }
+
+    #[test]
+    fn math_commands_insert_resize_edit_and_recolor() {
+        let mut session = Session::default();
+        let blue = Color::from_rgba8(37, 99, 235, 255);
+        let red = Color::from_rgba8(220, 38, 38, 255);
+
+        let inserted = session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"\frac{a}{b}",
+                    "color": blue,
+                    "display_mode": true,
+                    "center_x": 300.0,
+                    "center_y": 400.0,
+                }),
+            )
+            .expect("math.insert succeeds");
+        assert_eq!(inserted["imageIndex"], 0);
+        assert_eq!(inserted["imageCount"], 1);
+        assert_eq!(session.doc.images.len(), 1);
+        let initial = session.doc.images[0].clone();
+        assert!(initial.is_math());
+        assert!(initial.is_svg());
+        assert_eq!(initial.math_equation().unwrap().latex, r"\frac{a}{b}");
+        assert!((initial.center().x - 300.0).abs() < 1e-6);
+        assert!((initial.center().y - 400.0).abs() < 1e-6);
+
+        // Resize equation block 2x, then edit formula: center & scale factor survive.
+        session
+            .execute(
+                "image.update",
+                &json!({
+                    "index": 0,
+                    "width": initial.width * 2.0,
+                    "height": initial.height * 2.0,
+                    "x": initial.center().x - initial.width,
+                    "y": initial.center().y - initial.height,
+                }),
+            )
+            .expect("image.update scales math");
+        let scaled = session.doc.images[0].clone();
+
+        session
+            .execute(
+                "math.update",
+                &json!({
+                    "index": 0,
+                    "latex": r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+                    "display_mode": false,
+                }),
+            )
+            .expect("math.update edits latex");
+        let edited = session.doc.images[0].clone();
+        assert_eq!(
+            edited.math_equation().unwrap().latex,
+            r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"
+        );
+        assert!(!edited.math_equation().unwrap().display_mode);
+        assert!((edited.center().x - scaled.center().x).abs() < 1e-6);
+        assert!((edited.center().y - scaled.center().y).abs() < 1e-6);
+        assert!(edited.width > scaled.width);
+
+        // Color-only math.update preserves exact bounding box & SVG payload updates.
+        session
+            .execute("math.update", &json!({ "index": 0, "color": red }))
+            .expect("math.update recolors");
+        let recolored = session.doc.images[0].clone();
+        assert_eq!(recolored.width, edited.width);
+        assert_eq!(recolored.height, edited.height);
+        assert_eq!(recolored.x, edited.x);
+        assert_eq!(recolored.y, edited.y);
+        assert_ne!(recolored.svg_bytes, edited.svg_bytes);
+        assert_eq!(
+            recolored.math_equation().unwrap().color.to_rgba8(),
+            red.to_rgba8()
+        );
+    }
+
+    #[test]
+    fn math_commands_duplicate_mixed_selection_recolor_undo_and_reject_non_math() {
+        let mut session = Session::default();
+        let red = Color::from_rgba8(220, 38, 38, 255);
+        let green = Color::from_rgba8(22, 163, 74, 255);
+
+        session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"E = mc^2",
+                    "color": red,
+                    "display_mode": true,
+                    "center_x": 300.0,
+                    "center_y": 400.0,
+                }),
+            )
+            .expect("math.insert succeeds");
+
+        // Duplicate & copy/paste preserve math metadata.
+        session
+            .execute(
+                "selection.duplicate",
+                &json!({ "targets": [{ "kind": "image", "index": 0 }] }),
+            )
+            .expect("duplicate math");
+        assert_eq!(session.doc.images.len(), 2);
+        assert_eq!(
+            session.doc.images[1].math_equation(),
+            session.doc.images[0].math_equation()
+        );
+
+        // Mixed selection.update recolors math equation + text while leaving plain SVG image intact.
+        let plain_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#000"/></svg>"##;
+        session
+            .execute(
+                "image.insert",
+                &json!({ "bytes": plain_svg.to_vec(), "x": 10.0, "y": 10.0 }),
+            )
+            .expect("plain SVG inserts");
+        session
+            .execute(
+                "text.insert",
+                &json!({ "text": "Title", "x": 20.0, "y": 20.0 }),
+            )
+            .expect("text inserts");
+        session
+            .execute(
+                "selection.update",
+                &json!({
+                    "targets": [
+                        { "kind": "image", "index": 0 },
+                        { "kind": "image", "index": 2 },
+                        { "kind": "text", "index": 0 },
+                    ],
+                    "color": green,
+                }),
+            )
+            .expect("mixed selection.update succeeds");
+        assert_eq!(
+            session.doc.images[0]
+                .math_equation()
+                .unwrap()
+                .color
+                .to_rgba8(),
+            green.to_rgba8()
+        );
+        assert_eq!(session.doc.images[2].svg_bytes.as_slice(), plain_svg);
+        assert_eq!(session.doc.texts[0].color.to_rgba8(), green.to_rgba8());
+
+        // math.update rejects non-math image.
+        assert!(
+            session
+                .execute("math.update", &json!({ "index": 2, "color": red }))
+                .is_err()
+        );
+
+        // Undo reverts selection.update back to red.
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(
+            session.doc.images[0]
+                .math_equation()
+                .unwrap()
+                .color
+                .to_rgba8(),
+            red.to_rgba8()
+        );
+    }
+
+    #[test]
+    fn math_insert_replace_text_index_converts_atomically_with_single_undo() {
+        let mut session = Session::default();
+        let color = Color::from_rgba8(30, 64, 175, 255);
+        session
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": r"\frac{a}{b}",
+                    "x": 180.0,
+                    "y": 220.0,
+                    "color": color,
+                    "angle_degrees": 12.5,
+                }),
+            )
+            .expect("insert source text");
+        assert_eq!(session.doc.texts.len(), 1);
+        assert!(session.doc.images.is_empty());
+
+        // Out-of-bounds replace_text_index is cleanly rejected without inserting an image.
+        assert!(
+            session
+                .execute(
+                    "math.insert",
+                    &json!({
+                        "latex": "x^2",
+                        "replace_text_index": 99,
+                    }),
+                )
+                .is_err()
+        );
+        assert_eq!(session.doc.texts.len(), 1);
+        assert!(session.doc.images.is_empty());
+
+        let result = session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"\frac{a}{b}",
+                    "color": color,
+                    "display_mode": true,
+                    "replace_text_index": 0,
+                }),
+            )
+            .expect("convert text to math");
+        assert_eq!(result["imageIndex"], 0);
+        assert_eq!(result["replacedTextIndex"], 0);
+        assert!(session.doc.texts.is_empty());
+        assert_eq!(session.doc.images.len(), 1);
+        let converted = &session.doc.images[0];
+        assert!(converted.is_math());
+        assert!((converted.x - 180.0).abs() < 1e-6);
+        assert!((converted.y - 220.0).abs() < 1e-6);
+        assert!((converted.angle_degrees - 12.5).abs() < 1e-6);
+
+        // Single undo restores the original TextItem and removes the converted math block.
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.doc.texts.len(), 1);
+        assert!(session.doc.images.is_empty());
     }
 }

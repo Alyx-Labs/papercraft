@@ -1975,6 +1975,8 @@ pub const MAX_PAGE_IMAGES: usize = 128;
 pub const MAX_IMAGE_PNG_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum SVG markup payload size for a single placed page SVG item (16 MiB).
 pub const MAX_IMAGE_SVG_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum UTF-8 character count stored in an equation's LaTeX source.
+pub const MAX_MATH_LATEX_CHARS: usize = 4096;
 /// Maximum combined PNG payload size for all images on a single page (64 MiB).
 pub const MAX_PAGE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum stored pixel dimension (width or height) for a placed page image.
@@ -2249,6 +2251,51 @@ pub struct PdfPageBackdrop {
     pub page_index: usize,
 }
 
+fn default_math_display_mode() -> bool {
+    true
+}
+
+/// Engine-agnostic LaTeX math equation source metadata stored alongside its rendered SVG.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MathEquation {
+    /// Raw LaTeX mathematical expression source.
+    pub latex: String,
+    /// Primary foreground color applied when rendering the equation.
+    pub color: Color,
+    /// Whether typeset in display style (`true`) or compact inline style (`false`).
+    #[serde(default = "default_math_display_mode")]
+    pub display_mode: bool,
+}
+
+impl Default for MathEquation {
+    fn default() -> Self {
+        Self {
+            latex: String::new(),
+            color: Color::BLACK,
+            display_mode: true,
+        }
+    }
+}
+
+impl MathEquation {
+    /// Strips disallowed control characters, bounds `latex` length, and sanitizes `color`.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let latex: String = self
+            .latex
+            .chars()
+            .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+            .take(MAX_MATH_LATEX_CHARS)
+            .collect();
+        Self {
+            latex,
+            color: self.color.sanitized(),
+            display_mode: self.display_mode,
+        }
+    }
+}
+
 /// A positioned, resizable, rotatable image or vector SVG item stored on a notebook page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -2275,6 +2322,10 @@ pub struct PageImage {
         with = "arc_svg_base64_bytes"
     )]
     pub svg_bytes: Arc<Vec<u8>>,
+    /// Optional engine-agnostic LaTeX math metadata when this vector item represents an equation.
+    /// The decoupled rendered vector output lives in `svg_bytes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub math: Option<MathEquation>,
     /// Monotonic per-page creation draw order (`0` indicates legacy default layer order).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub z_order: u64,
@@ -2295,6 +2346,7 @@ impl Default for PageImage {
             pixel_height: 1,
             png_bytes: Arc::new(Vec::new()),
             svg_bytes: Arc::new(Vec::new()),
+            math: None,
             z_order: 0,
             group_id: 0,
         }
@@ -2306,6 +2358,20 @@ impl PageImage {
     #[must_use]
     pub fn is_svg(&self) -> bool {
         !self.svg_bytes.is_empty()
+    }
+
+    /// Returns `true` when this item represents a LaTeX math equation.
+    #[must_use]
+    pub fn is_math(&self) -> bool {
+        self.math
+            .as_ref()
+            .is_some_and(|m| !m.latex.trim().is_empty())
+    }
+
+    /// Returns the equation metadata when this item represents a LaTeX math equation.
+    #[must_use]
+    pub fn math_equation(&self) -> Option<&MathEquation> {
+        self.math.as_ref().filter(|m| !m.latex.trim().is_empty())
     }
 
     /// Returns `true` when this item carries either raster PNG bytes or SVG vector markup.
@@ -2358,6 +2424,11 @@ impl PageImage {
             } else {
                 Arc::clone(&self.svg_bytes)
             },
+            math: self
+                .math
+                .as_ref()
+                .map(MathEquation::sanitized)
+                .filter(|m| !m.latex.trim().is_empty()),
             z_order: self.z_order,
             group_id: self.group_id,
         }
@@ -8450,6 +8521,7 @@ fn builtin_image_sticker(id: &str, name: &str, size: f64, png_bytes: &[u8]) -> S
             pixel_height,
             png_bytes: Arc::new(png_bytes.to_vec()),
             svg_bytes: Arc::new(Vec::new()),
+            math: None,
             z_order: 0,
             group_id: 0,
         }],
@@ -10097,6 +10169,7 @@ mod tests {
             pixel_height: 99999,
             png_bytes: Arc::new(vec![137, 80, 78, 71, 13, 10, 26, 10]),
             svg_bytes: Arc::new(Vec::new()),
+            math: None,
             z_order: 0,
             group_id: 0,
         };
@@ -10119,6 +10192,7 @@ mod tests {
             pixel_height: 2,
             png_bytes: Arc::new(vec![1, 2, 3, 4, 5]),
             svg_bytes: Arc::new(Vec::new()),
+            math: None,
             z_order: 0,
             group_id: 0,
         };
@@ -10140,6 +10214,40 @@ mod tests {
         assert_eq!(doc.page_count(), 2);
         assert_eq!(doc.pages[1].images.len(), 1);
         assert_eq!(doc.pages[1].images[0].as_ref(), &rotated);
+    }
+
+    #[test]
+    fn math_equation_sanitizes_and_deserializes_backward_compatibly() {
+        let huge = format!("a\x00\x07\nb\t{}", "x".repeat(MAX_MATH_LATEX_CHARS + 50));
+        let dirty = MathEquation {
+            latex: huge,
+            color: Color::new(f32::NAN, 0.5, 2.0, -1.0),
+            display_mode: false,
+        };
+        let clean = dirty.sanitized();
+        assert!(!clean.latex.contains('\0'));
+        assert!(!clean.latex.contains('\x07'));
+        assert!(clean.latex.contains('\n'));
+        assert!(clean.latex.contains('\t'));
+        assert_eq!(clean.latex.chars().count(), MAX_MATH_LATEX_CHARS);
+        assert!(!clean.display_mode);
+        assert!(clean.color.r.is_finite() && clean.color.b <= 1.0 && clean.color.a >= 0.0);
+
+        let legacy_json = r#"{"x":10.0,"y":20.0,"width":100.0,"height":50.0}"#;
+        let legacy: PageImage = serde_json::from_str(legacy_json).expect("legacy PageImage JSON");
+        assert!(legacy.math.is_none());
+        assert!(!legacy.is_math());
+
+        let blank_math = PageImage {
+            math: Some(MathEquation {
+                latex: "   \n\t ".to_string(),
+                color: Color::BLACK,
+                display_mode: true,
+            }),
+            ..PageImage::default()
+        };
+        assert!(!blank_math.is_math());
+        assert!(blank_math.sanitized().math.is_none());
     }
 
     #[test]

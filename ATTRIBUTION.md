@@ -37,6 +37,8 @@ All third-party assets embedded in the repository or compiled binaries retain th
 | **Ubuntu-Light** font | Embedded via `epaint_default_fonts` v0.37.0 (`egui` / `eframe` `default_fonts` feature) | Canonical Ltd. / Ubuntu font contributors (`https://design.ubuntu.com/font`) | Ubuntu Font Licence 1.0 | Upstream `epaint_default_fonts` `UFL.txt` |
 | **Hack-Regular** font | Embedded via `epaint_default_fonts` v0.37.0 | Source Foundry Authors (`https://github.com/source-foundry/Hack`), Bitstream Vera & DejaVu contributors | MIT License & Bitstream Vera License | Upstream `epaint_default_fonts` `Hack-Regular.txt` |
 | **egui-icons** (subset of `emoji-icon-font`) | Embedded via `epaint_default_fonts` v0.37.0 | John Slegers (`https://github.com/jslegers/emoji-icon-font`) | MIT License | Upstream `epaint_default_fonts` `emoji-icon-font-mit-license.txt` |
+| **RaTeX** math typesetting crates (`ratex-parser`, `ratex-layout`, `ratex-types`, `ratex-svg` v0.1.16) | `crates/compose` via Cargo dependencies | RaTeX Contributors (`https://github.com/erweixin/RaTeX`) | MIT License | Upstream `LICENSE` in `ratex-*` crates |
+| **KaTeX Fonts** (`KaTeX_*.ttf` math typography) | Embedded via `ratex-katex-fonts` v0.1.16 (`crates/compose`) | KaTeX Contributors (`https://katex.org/`) | SIL Open Font License 1.1 | Upstream `ratex-katex-fonts` `fonts/OFL.txt` & `fonts/FONT_NOTICE.txt` |
 
 ---
 

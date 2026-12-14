@@ -2255,7 +2255,22 @@ fn apply_color_to_target_with_history(app: &mut PaperCraftApp, color: Color, rec
                 "text.update",
                 &json!({ "index": index, "color": color, "record_history": record_history }),
             ),
-            crate::SelectedObject::Image(_) => Ok(serde_json::Value::Null),
+            crate::SelectedObject::Image(index) => {
+                if app
+                    .session
+                    .doc
+                    .images
+                    .get(index)
+                    .is_some_and(|im| im.is_math())
+                {
+                    app.session.execute(
+                        "math.update",
+                        &json!({ "index": index, "color": color, "record_history": record_history }),
+                    )
+                } else {
+                    Ok(serde_json::Value::Null)
+                }
+            }
         };
         return;
     }
@@ -3127,5 +3142,67 @@ mod tests {
             app.session.prefs.palette_by_id(&edit_id).unwrap().name,
             orig_name
         );
+    }
+
+    #[test]
+    fn picker_recolors_selected_math_equation_and_ignores_raster_image() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        let initial = Color::from_rgba8(15, 23, 42, 255);
+        app.session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"a^2 + b^2 = c^2",
+                    "color": initial,
+                    "display_mode": true,
+                    "center_x": 300.0,
+                    "center_y": 240.0,
+                }),
+            )
+            .expect("insert math");
+
+        let tiny_png: [u8; 67] = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        app.session
+            .execute(
+                "image.insert",
+                &json!({
+                    "bytes": tiny_png.as_slice(),
+                    "x": 100.0,
+                    "y": 100.0,
+                    "width": 60.0,
+                    "height": 60.0,
+                }),
+            )
+            .expect("insert raster png");
+
+        let _ = app
+            .session
+            .execute("tool.select", &json!({ "tool": "Select" }));
+        app.view.selected_object = Some(crate::SelectedObject::Image(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Image(0)];
+
+        let red = Color::from_rgba8(220, 38, 38, 255);
+        apply_color_to_target_with_history(&mut app, red, true);
+        let updated = &app.session.doc.images[0];
+        assert_eq!(
+            updated.math_equation().unwrap().color.to_rgba8(),
+            red.to_rgba8()
+        );
+        let svg_text = std::str::from_utf8(&updated.svg_bytes).unwrap();
+        assert!(svg_text.contains("rgb(220,38,38)"));
+
+        let raster_before = app.session.doc.images[1].png_bytes.clone();
+        app.view.selected_object = Some(crate::SelectedObject::Image(1));
+        app.view.selected_objects = vec![crate::SelectedObject::Image(1)];
+        apply_color_to_target_with_history(&mut app, Color::from_rgba8(37, 99, 235, 255), true);
+        assert!(app.session.doc.images[1].math_equation().is_none());
+        assert_eq!(app.session.doc.images[1].png_bytes, raster_before);
     }
 }

@@ -26,6 +26,7 @@ pub mod infinite_preset_modal;
 pub mod infinite_theme_modal;
 pub mod inspector;
 pub mod library_folders;
+pub mod math_modal;
 pub mod modal;
 pub mod motion;
 pub mod new_notebook_modal;
@@ -763,6 +764,7 @@ pub struct ViewState {
     pub fullscreen_fallback: bool,
     pub infinite_presets_tab: InfinitePresetTab,
     pub infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft,
+    pub math_editor: math_modal::MathEditorDraft,
 }
 
 impl Default for ViewState {
@@ -1003,6 +1005,7 @@ impl Default for ViewState {
             fullscreen_fallback: false,
             infinite_presets_tab: InfinitePresetTab::default(),
             infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft::default(),
+            math_editor: math_modal::MathEditorDraft::default(),
         }
     }
 }
@@ -6693,6 +6696,9 @@ pub(crate) fn trigger_paste_on_page(app: &mut PaperCraftApp, events: &[egui::Eve
         if let Some(inserted) = clipboard_images::try_insert_from_text(app, text) {
             return inserted;
         }
+        if math_modal::try_insert_pasted_latex(app, text) {
+            return true;
+        }
         return insert_text_on_page(app, text, None);
     }
     false
@@ -8473,6 +8479,58 @@ mod tests {
         assert_eq!(app.session.doc.images.len(), 3);
         assert_eq!(app.session.doc.texts.len(), 1);
         assert_eq!(app.session.doc.texts[0].text, "Plain pasted note");
+    }
+
+    #[test]
+    fn clipboard_paste_auto_converts_valid_latex_to_standalone_math_blocks() {
+        let mut app = PaperCraftApp::default();
+        app.view.screen = AppScreen::Editor;
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+        open_notebook_in_editor(&mut app, 0);
+
+        let bare = r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}";
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste(bare.to_string())],
+        ));
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.session.doc.texts.is_empty());
+        assert_eq!(app.session.doc.images.len(), 1);
+        assert!(app.session.doc.images[0].is_math());
+        assert_eq!(
+            app.session.doc.images[0].math_equation().unwrap().latex,
+            bare
+        );
+        assert!(
+            app.session.doc.images[0]
+                .math_equation()
+                .unwrap()
+                .display_mode
+        );
+        assert_eq!(app.view.selected_object, Some(SelectedObject::Image(0)));
+
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste("$E = mc^2$".to_string())],
+        ));
+        assert_eq!(app.session.doc.images.len(), 2);
+        let inline_math = app.session.doc.images[1].math_equation().unwrap();
+        assert_eq!(inline_math.latex, "E = mc^2");
+        assert!(!inline_math.display_mode);
+
+        for non_math in [
+            "$100",
+            r"C:\Users\alpha\notes.txt",
+            "Regular pasted paragraph",
+            r"Integrate using the formula \int_0^1 x dx",
+        ] {
+            assert!(trigger_paste_on_page(
+                &mut app,
+                &[egui::Event::Paste(non_math.to_string())],
+            ));
+        }
+        assert_eq!(app.session.doc.images.len(), 2);
+        assert_eq!(app.session.doc.texts.len(), 4);
     }
 
     #[test]
@@ -12281,6 +12339,7 @@ mod tests {
             (modal::ActiveModal::InfiniteTheme, 0),
             (modal::ActiveModal::InfinitePresetEditor, 0),
             (modal::ActiveModal::SaveSticker, 0),
+            (modal::ActiveModal::EquationEditor, 0),
         ];
         for (size, insets, label) in [
             (

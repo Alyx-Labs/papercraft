@@ -2297,7 +2297,20 @@ fn set_selected_color(app: &mut PaperCraftApp, color: Color) {
         crate::SelectedObject::Text(index) => app
             .session
             .execute("text.update", &json!({ "index": index, "color": color })),
-        crate::SelectedObject::Image(_) => Ok(serde_json::Value::Null),
+        crate::SelectedObject::Image(index) => {
+            if app
+                .session
+                .doc
+                .images
+                .get(index)
+                .is_some_and(|im| im.is_math())
+            {
+                app.session
+                    .execute("math.update", &json!({ "index": index, "color": color }))
+            } else {
+                Ok(serde_json::Value::Null)
+            }
+        }
     };
 }
 
@@ -2858,7 +2871,19 @@ fn color_dock_mode(app: &PaperCraftApp) -> Option<ColorDockMode> {
                     shape_channels: None,
                 })
             }
-            crate::SelectedObject::Image(_) => None,
+            crate::SelectedObject::Image(index) => app
+                .session
+                .doc
+                .images
+                .get(index)
+                .and_then(|im| im.math_equation())
+                .map(|math| ColorDockMode::Selection {
+                    color: Some(math.color.sanitized()),
+                    color_is_common: true,
+                    target: PaletteTarget::Ink,
+                    picker_kind: PenKind::FountainPen,
+                    shape_channels: None,
+                }),
         };
     }
     match app.session.active_tool {
@@ -4810,6 +4835,20 @@ fn push_selected_text_controls(
         }
     });
 
+    let math_active = app.view.active_modal == Some(crate::modal::ActiveModal::EquationEditor)
+        && app.view.math_editor.convert_text_index == Some(index);
+    flow.push(tray_icon_button_width(ui, "Math"), move |app, ui, t| {
+        if tray_icon_button(ui, Icon::Equation, Some("Math"), math_active, true, t)
+            .on_hover_text(
+                "Convert text to math — open the LaTeX equation editor pre-filled with this text",
+            )
+            .clicked()
+        {
+            app.view.text_link_editor_open = false;
+            crate::math_modal::open_from_text_item(app, index);
+        }
+    });
+
     if let Some(url) = existing_link {
         flow.push(tray_icon_button_width(ui, "Open"), move |app, ui, t| {
             if tray_icon_button(ui, Icon::ArrowShape, Some("Open"), false, true, t)
@@ -5248,7 +5287,13 @@ fn selected_object_color(app: &PaperCraftApp, object: crate::SelectedObject) -> 
         crate::SelectedObject::Text(index) => {
             app.session.doc.texts.get(index).map(|item| item.color)
         }
-        crate::SelectedObject::Image(_) => None,
+        crate::SelectedObject::Image(index) => app
+            .session
+            .doc
+            .images
+            .get(index)
+            .and_then(|im| im.math_equation())
+            .map(|math| math.color),
     }
 }
 
@@ -6006,6 +6051,19 @@ fn push_text_insert_controls(
             } else if app.view.text_editing {
                 app.view.text_editor_needs_focus = true;
             }
+        }
+    });
+
+    let math_active = app.view.active_modal == Some(crate::modal::ActiveModal::EquationEditor);
+    flow.push(tray_icon_button_width(ui, "Math"), move |app, ui, t| {
+        if tray_icon_button(ui, Icon::Equation, Some("Math"), math_active, true, t)
+            .on_hover_text(
+                "Math equation — insert a standalone LaTeX equation or convert current text",
+            )
+            .clicked()
+        {
+            app.view.text_link_editor_open = false;
+            crate::math_modal::open_from_text_editor(app);
         }
     });
     if app.view.text_link_editor_open {
@@ -13079,6 +13137,7 @@ mod tests {
             "Line ",
             "Letter ",
             "Link",
+            "Math",
             "Enter URL...",
             "Apply",
         ];
@@ -13462,6 +13521,10 @@ mod tests {
             assert!(
                 text_boxes.iter().any(|(txt, _)| txt.contains("Edit text")),
                 "expected Edit text button inside tray"
+            );
+            assert!(
+                text_boxes.iter().any(|(txt, _)| txt == "Math"),
+                "expected Math button inside selected text tray"
             );
             for hidden in ["Copy", "Cut", "Duplicate", "Save", "Paste", "Delete"] {
                 assert!(
@@ -20082,6 +20145,53 @@ mod tests {
         assert_eq!(active_primary_tool_idx(&app), None);
         assert!(color_dock_mode(&app).is_none());
         assert!(context_tray_mode(&app).is_none());
+    }
+
+    #[test]
+    fn color_dock_exposes_and_recolors_selected_math_equation() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        let dark = Color::from_rgba8(15, 23, 42, 255);
+        app.session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"\alpha + \beta",
+                    "color": dark,
+                    "display_mode": true,
+                    "center_x": 300.0,
+                    "center_y": 240.0,
+                }),
+            )
+            .expect("insert math");
+
+        let _ = app
+            .session
+            .execute("tool.select", &json!({ "tool": "Select" }));
+        app.view.selected_object = Some(crate::SelectedObject::Image(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Image(0)];
+
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::Selection {
+                color: Some(c),
+                color_is_common: true,
+                target: PaletteTarget::Ink,
+                picker_kind: PenKind::FountainPen,
+                shape_channels: None,
+            }) if c.to_rgba8() == dark.to_rgba8()
+        ));
+
+        let green = Color::from_rgba8(22, 163, 74, 255);
+        set_selected_color(&mut app, green);
+        assert_eq!(
+            app.session.doc.images[0]
+                .math_equation()
+                .unwrap()
+                .color
+                .to_rgba8(),
+            green.to_rgba8()
+        );
     }
 
     #[test]

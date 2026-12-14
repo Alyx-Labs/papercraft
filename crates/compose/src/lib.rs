@@ -11,6 +11,7 @@
 )]
 
 pub mod export;
+pub mod math;
 pub mod pdf;
 mod pdf_metadata;
 mod pdf_passthrough;
@@ -19,6 +20,11 @@ pub mod svg;
 pub use export::{
     PdfExportSession, PdfExportStep, export_notebook_pdf, export_notebook_pdf_pages,
     render_document_svg,
+};
+pub use math::{
+    DEFAULT_MATH_FONT_SIZE_PT, DEFAULT_MATH_PADDING_PT, DetectedLatexFormula, MathRenderBackend,
+    MathRenderError, MathRenderRequest, RenderedMathSvg, detect_pasted_latex_formula,
+    render_math_equation, strip_math_delimiters,
 };
 pub use pdf::{
     PdfDocumentSummary, PdfError, PdfPageMetrics, PdfPageRenderer, RenderedPdfPage,
@@ -1046,6 +1052,7 @@ pub fn render_document(
             pixel_height: surface.height(),
             png_bytes: std::sync::Arc::clone(&tpl.png_bytes),
             svg_bytes: std::sync::Arc::new(Vec::new()),
+            math: None,
             z_order: 0,
             group_id: 0,
         };
@@ -1280,6 +1287,7 @@ mod tests {
             pixel_height: 2,
             png_bytes: Arc::new(png_bytes),
             svg_bytes: Arc::new(Vec::new()),
+            math: None,
             z_order: 0,
             group_id: 0,
         }));

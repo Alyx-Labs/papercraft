@@ -7687,8 +7687,8 @@ mod tests {
     use egui::{Shape, epaint::ClippedShape};
     use papercraft_sync::ActiveAccountSession;
     use papercraft_sync_protocol::{
-        DEFAULT_SERVER_URL, LocalDiscoverySummary, ServerInfoResponse, SyncPullResponse,
-        UserProfile,
+        DEFAULT_SERVER_URL, LocalDiscoverySummary, PROTOCOL_VERSION, ServerInfoResponse,
+        SyncPullResponse, UserProfile,
     };
 
     fn collect_text(shapes: &[ClippedShape]) -> String {
@@ -8088,7 +8088,7 @@ mod tests {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                protocol_version: 1,
+                protocol_version: PROTOCOL_VERSION,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
@@ -8192,7 +8192,7 @@ mod tests {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                protocol_version: 1,
+                protocol_version: PROTOCOL_VERSION,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
@@ -8337,7 +8337,7 @@ mod tests {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                protocol_version: 1,
+                protocol_version: PROTOCOL_VERSION,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
@@ -8379,7 +8379,10 @@ mod tests {
             "{text_out}"
         );
         assert!(text_out.contains("Registration open"));
-        assert!(text_out.contains("Protocol v1"), "{text_out}");
+        assert!(
+            text_out.contains(&format!("Protocol v{PROTOCOL_VERSION}")),
+            "{text_out}"
+        );
         assert!(text_out.contains("Storage: redb"), "{text_out}");
         assert!(
             green_badges >= 2,
@@ -8401,7 +8404,7 @@ mod tests {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                protocol_version: 1,
+                protocol_version: PROTOCOL_VERSION,
                 registration_open: false,
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
@@ -8437,7 +8440,7 @@ mod tests {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                protocol_version: 1,
+                protocol_version: PROTOCOL_VERSION,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
@@ -8485,7 +8488,7 @@ mod tests {
                 status: "ok".to_string(),
                 service: "papercraft-server".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                protocol_version: 1,
+                protocol_version: PROTOCOL_VERSION,
                 registration_open: true,
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,

@@ -21,7 +21,11 @@ pub mod compatibility;
 
 pub use compatibility::ServerCompatibilityStatus;
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Sync wire protocol version.
+///
+/// v2 adds `PageImage::math` (JSON `math` field and binary v2 `EXT_TAG_IMAGE_MATH`) so older v1
+/// servers cannot silently strip LaTeX equation metadata during document re-serialization.
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -955,6 +959,17 @@ fn hash_page_images_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPa
                 hasher.update(&[0x53]);
                 hash_len_bytes(hasher, &clean.svg_bytes);
             }
+            if let Some(math) = &clean.math {
+                let c = math.color.sanitized();
+                let norm_f32 = |v: f32| if v == 0.0 { 0.0_f32 } else { v };
+                hasher.update(&[0x4D]);
+                hash_len_bytes(hasher, math.latex.as_bytes());
+                hasher.update(&norm_f32(c.r).to_bits().to_le_bytes());
+                hasher.update(&norm_f32(c.g).to_bits().to_le_bytes());
+                hasher.update(&norm_f32(c.b).to_bits().to_le_bytes());
+                hasher.update(&norm_f32(c.a).to_bits().to_le_bytes());
+                hasher.update(&[u8::from(math.display_mode)]);
+            }
         }
     }
 }
@@ -1441,6 +1456,7 @@ mod tests {
                 pixel_height: 4,
                 png_bytes: std::sync::Arc::new(vec![137, 80, 78, 71]),
                 svg_bytes: std::sync::Arc::new(Vec::new()),
+                math: None,
                 z_order: 1,
                 group_id: 0,
             }));
@@ -1566,6 +1582,7 @@ mod tests {
             pixel_height: 4,
             png_bytes: Arc::new(vec![137, 80, 78, 71, 1]),
             svg_bytes: Arc::new(Vec::new()),
+            math: None,
             z_order: 0,
             group_id: 0,
         }));
@@ -1681,5 +1698,86 @@ mod tests {
             canonical_document_hash(&doc_a),
             canonical_document_hash(&doc_png)
         );
+    }
+
+    #[test]
+    fn canonical_hashes_detect_math_equation_mutations() {
+        use std::sync::Arc;
+
+        use papercraft_doc::{MathEquation, PageImage};
+
+        let svg = br"<svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>".to_vec();
+        let mut base = Document::new(800, 1000);
+        base.images.push(Arc::new(PageImage {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 40.0,
+            svg_bytes: Arc::new(svg),
+            ..PageImage::default()
+        }));
+        base.sync_active_to_pages();
+        let base_doc = canonical_document_hash(&base);
+        let base_body = canonical_document_body_hash(&base);
+        let base_page = canonical_document_page_hashes(&base);
+
+        let mut with_math = base.clone();
+        with_math.images[0] = Arc::new(PageImage {
+            math: Some(MathEquation {
+                latex: "x^2".to_string(),
+                display_mode: true,
+                ..MathEquation::default()
+            }),
+            ..(*with_math.images[0]).clone()
+        });
+        with_math.sync_active_to_pages();
+        let math_doc = canonical_document_hash(&with_math);
+        let math_body = canonical_document_body_hash(&with_math);
+        let math_page = canonical_document_page_hashes(&with_math);
+        assert_ne!(math_doc, base_doc);
+        assert_ne!(math_body, base_body);
+        assert_ne!(math_page, base_page);
+
+        let mut changed_latex = with_math.clone();
+        changed_latex.images[0] = Arc::new(PageImage {
+            math: Some(MathEquation {
+                latex: "y^2".to_string(),
+                display_mode: true,
+                ..MathEquation::default()
+            }),
+            ..(*changed_latex.images[0]).clone()
+        });
+        changed_latex.sync_active_to_pages();
+        assert_ne!(canonical_document_hash(&changed_latex), math_doc);
+        assert_ne!(canonical_document_body_hash(&changed_latex), math_body);
+        assert_ne!(canonical_document_page_hashes(&changed_latex), math_page);
+
+        let mut changed_color = with_math.clone();
+        let mut red = MathEquation::default().color;
+        red.r = 0.86;
+        red.g = 0.15;
+        red.b = 0.15;
+        changed_color.images[0] = Arc::new(PageImage {
+            math: Some(MathEquation {
+                latex: "x^2".to_string(),
+                color: red,
+                display_mode: true,
+            }),
+            ..(*changed_color.images[0]).clone()
+        });
+        changed_color.sync_active_to_pages();
+        assert_ne!(canonical_document_hash(&changed_color), math_doc);
+
+        let mut changed_mode = with_math.clone();
+        changed_mode.images[0] = Arc::new(PageImage {
+            math: Some(MathEquation {
+                latex: "x^2".to_string(),
+                display_mode: false,
+                ..MathEquation::default()
+            }),
+            ..(*changed_mode.images[0]).clone()
+        });
+        changed_mode.sync_active_to_pages();
+        assert_ne!(canonical_document_hash(&changed_mode), math_doc);
     }
 }

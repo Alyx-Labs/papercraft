@@ -2167,7 +2167,7 @@ fn reset_text_draft_tracking(view: &mut crate::ViewState) {
     view.text_draft_dirty_since_ms = 0.0;
 }
 
-fn clear_inline_text_editor_state(app: &mut PaperCraftApp, close_style_popover: bool) {
+pub(crate) fn clear_inline_text_editor_state(app: &mut PaperCraftApp, close_style_popover: bool) {
     if close_style_popover {
         app.view.text_style_open = false;
     }
@@ -6289,12 +6289,29 @@ fn handle_selection_press(
                 .button_double_clicked(egui::PointerButton::Primary)
         })
         && selection_handle_for_app(app, &painter, xf, pos).is_none()
-        && let Some(SelectedObject::Text(index)) = object_at_screen_position(app, &painter, pos, xf)
-        && let Some(item) = app.session.doc.texts.get(index).cloned()
     {
-        app.view.selection_drag = None;
-        start_editing_text_item(app, index, &item);
-        return false;
+        match object_at_screen_position(app, &painter, pos, xf) {
+            Some(SelectedObject::Text(index)) => {
+                if let Some(item) = app.session.doc.texts.get(index).cloned() {
+                    app.view.selection_drag = None;
+                    start_editing_text_item(app, index, &item);
+                    return false;
+                }
+            }
+            Some(SelectedObject::Image(index))
+                if app
+                    .session
+                    .doc
+                    .images
+                    .get(index)
+                    .is_some_and(|im| im.is_math()) =>
+            {
+                app.view.selection_drag = None;
+                crate::math_modal::open_edit(app, index);
+                return false;
+            }
+            _ => {}
+        }
     }
     begin_selection_drag(
         app,
@@ -6422,12 +6439,28 @@ fn handle_selection_input(
                             .button_double_clicked(egui::PointerButton::Primary)
                     })
                     && selection_handle_for_app(app, &painter, xf, pos).is_none()
-                    && let Some(SelectedObject::Text(index)) =
-                        object_at_screen_position(app, &painter, pos, xf)
-                    && let Some(item) = app.session.doc.texts.get(index).cloned()
                 {
-                    start_editing_text_item(app, index, &item);
-                    return;
+                    match object_at_screen_position(app, &painter, pos, xf) {
+                        Some(SelectedObject::Text(index)) => {
+                            if let Some(item) = app.session.doc.texts.get(index).cloned() {
+                                start_editing_text_item(app, index, &item);
+                                return;
+                            }
+                        }
+                        Some(SelectedObject::Image(index))
+                            if app
+                                .session
+                                .doc
+                                .images
+                                .get(index)
+                                .is_some_and(|im| im.is_math()) =>
+                        {
+                            app.view.selection_drag = None;
+                            crate::math_modal::open_edit(app, index);
+                            return;
+                        }
+                        _ => {}
+                    }
                 }
             }
             egui::Event::PointerGone
