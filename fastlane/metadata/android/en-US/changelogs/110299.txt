@@ -1,0 +1,4 @@
+PaperCraft v0.11.2 Beta:
+- Split horizontal top/bottom toolbars into a compact scrollable dock on smartphones
+- Track unique sync server IDs and deduplicate remembered accounts across alias URLs
+- Show server URLs on inactive server account entries and prune deleted web workspaces
