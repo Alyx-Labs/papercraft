@@ -32,6 +32,7 @@ Always use clean SemVer tags **without** `-alpha` or `-beta` suffixes (for examp
   - **`< 0.11.0`** (`0.0.x–0.10.x`) -> **Alpha** (e.g. `v0.10.0-alpha` / `PaperCraft v0.10.0 Alpha`)
   - **`0.11.x–0.99.x`** -> **Beta** (e.g. `v0.11.0-beta` / `PaperCraft v0.11.0 Beta`)
   - **`>= 1.0.0`** -> **Stable** (e.g. `v1.0.0` / `PaperCraft v1.0.0`)
+- Public GitHub Release titles append `RELEASE_TITLE_SUFFIX` (currently `Beta`, e.g. `PaperCraft v0.11.1 Beta`) in [`.github/workflows/release.yml`](../.github/workflows/release.yml) while keeping the Git tag, `Cargo.toml`, updater manifests, and Discord logic unchanged; set `RELEASE_TITLE_SUFFIX: ""` to drop the suffix when PaperCraft is no longer in Beta.
 - Hyphenated tags (`vX.Y.Z-alpha.N`, `vX.Y.Z-beta.N`, `vX.Y.Z-rc.N`) remain reserved for private/opt-in GitHub **Pre-release** previews.
 
 ### Choosing `PATCH` vs. `MINOR` vs. `MAJOR`

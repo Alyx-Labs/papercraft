@@ -22,6 +22,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Appended to public GitHub Release titles (e.g. "PaperCraft v0.11.1 Beta")
+  # without changing the clean SemVer tag, updater manifests, or Discord output.
+  # Clear to "" once PaperCraft is no longer in Beta.
+  RELEASE_TITLE_SUFFIX: Beta
 
 jobs:
   resolve:
@@ -30,6 +34,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      release_title: ${{ steps.meta.outputs.release_title }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,8 +73,16 @@ jobs:
             is_pre="false"
           fi
 
+          title_suffix="$(printf '%s' "${RELEASE_TITLE_SUFFIX:-}" | tr '\r\n' '  ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          if [ "${is_pre}" = "false" ] && [ -n "${title_suffix}" ]; then
+            release_title="PaperCraft ${tag} ${title_suffix}"
+          else
+            release_title="PaperCraft ${tag}"
+          fi
+
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${is_pre}" >> "$GITHUB_OUTPUT"
+          echo "release_title=${release_title}" >> "$GITHUB_OUTPUT"
 
   desktop:
     name: Build Desktop (${{ matrix.target }})
@@ -864,7 +877,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
-          name: PaperCraft ${{ needs.resolve.outputs.tag }}
+          name: ${{ needs.resolve.outputs.release_title }}
           files: release-assets/*
           generate_release_notes: ${{ steps.release_notes.outputs.generate }}
           prerelease: ${{ needs.resolve.outputs.is_prerelease == 'true' }}

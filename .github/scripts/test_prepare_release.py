@@ -155,6 +155,20 @@ class PrepareReleaseTests(unittest.TestCase):
             self.assertTrue(chg.is_file())
             self.assertIn("Add verified release signing", chg.read_text(encoding="utf-8"))
 
+    def test_release_workflow_appends_beta_suffix_to_public_release_titles(self):
+        workflow = (
+            Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release.yml"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("RELEASE_TITLE_SUFFIX: Beta", workflow)
+        self.assertIn("release_title: ${{ steps.meta.outputs.release_title }}", workflow)
+        self.assertIn('if [ "${is_pre}" = "false" ] && [ -n "${title_suffix}" ]; then', workflow)
+        self.assertIn('release_title="PaperCraft ${tag} ${title_suffix}"', workflow)
+        self.assertIn('release_title="PaperCraft ${tag}"', workflow)
+        self.assertIn('echo "release_title=${release_title}" >> "$GITHUB_OUTPUT"', workflow)
+        self.assertIn("tag_name: ${{ needs.resolve.outputs.tag }}", workflow)
+        self.assertIn("name: ${{ needs.resolve.outputs.release_title }}", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()
