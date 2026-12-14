@@ -1,0 +1,5 @@
+What's new in 0.12.0-rc.2 (dev pre-release):
+- Added Intel macOS (x86_64) builds and auto-updater manifest support
+- Refined vector SVG/PDF math export, inline highlights, underlines, and sub-8pt formulas
+- Improved dark mode auto-contrast for math equations and cached zoom rendering
+- Smarter currency vs. math detection, multi-link hit testing, and group preservation
