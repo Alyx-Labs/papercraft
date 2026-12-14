@@ -138,23 +138,34 @@ pub struct ReleaseManifest {
 /// Returns the platform key used inside `ReleaseManifest.assets.<app>.<platform>`.
 #[must_use]
 pub fn current_platform_key() -> String {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    platform_key_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+#[must_use]
+fn platform_key_for(os: &str, arch: &str) -> String {
+    match (os, arch) {
         ("windows", "x86_64") => "windows-x86_64".to_string(),
         ("linux", "x86_64") => "linux-x86_64".to_string(),
         ("macos", "aarch64") => "macos-aarch64".to_string(),
-        (os, arch) => format!("{os}-{arch}"),
+        ("macos", "x86_64") => "macos-x86_64".to_string(),
+        (other_os, other_arch) => format!("{other_os}-{other_arch}"),
     }
 }
 
 /// Returns a human-readable label describing the host OS and CPU architecture.
 #[must_use]
 pub fn current_platform_label() -> String {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    platform_label_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+#[must_use]
+fn platform_label_for(os: &str, arch: &str) -> String {
+    match (os, arch) {
         ("windows", "x86_64") => "Windows (x86_64)".to_string(),
         ("linux", "x86_64") => "Linux AppImage (x86_64)".to_string(),
         ("macos", "aarch64") => "macOS (Apple Silicon)".to_string(),
         ("macos", "x86_64") => "macOS (Intel)".to_string(),
-        (os, arch) => format!("{os} ({arch})"),
+        (other_os, other_arch) => format!("{other_os} ({other_arch})"),
     }
 }
 
@@ -375,10 +386,37 @@ mod tests {
             sanitize_asset_file_name("papercraft-server-windows-x86_64-portable.exe").unwrap(),
             "papercraft-server-windows-x86_64-portable.exe"
         );
+        assert_eq!(
+            sanitize_asset_file_name("papercraft-macos-x86_64.tar.gz").unwrap(),
+            "papercraft-macos-x86_64.tar.gz"
+        );
+        assert_eq!(
+            sanitize_asset_file_name("papercraft-server-macos-x86_64.tar.gz").unwrap(),
+            "papercraft-server-macos-x86_64.tar.gz"
+        );
         assert!(sanitize_asset_file_name("../evil.exe").is_err());
         assert!(sanitize_asset_file_name("sub/evil.exe").is_err());
         assert!(sanitize_asset_file_name("sub\\evil.exe").is_err());
         assert!(sanitize_asset_file_name("").is_err());
+    }
+
+    #[test]
+    fn resolves_platform_keys_and_labels_for_desktop_and_intel_macos() {
+        assert_eq!(platform_key_for("windows", "x86_64"), "windows-x86_64");
+        assert_eq!(platform_key_for("linux", "x86_64"), "linux-x86_64");
+        assert_eq!(platform_key_for("macos", "aarch64"), "macos-aarch64");
+        assert_eq!(platform_key_for("macos", "x86_64"), "macos-x86_64");
+
+        assert_eq!(platform_label_for("windows", "x86_64"), "Windows (x86_64)");
+        assert_eq!(
+            platform_label_for("linux", "x86_64"),
+            "Linux AppImage (x86_64)"
+        );
+        assert_eq!(
+            platform_label_for("macos", "aarch64"),
+            "macOS (Apple Silicon)"
+        );
+        assert_eq!(platform_label_for("macos", "x86_64"), "macOS (Intel)");
     }
 
     #[test]
@@ -398,6 +436,13 @@ mod tests {
                         "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
                         "size_bytes": 123456,
                         "format": "exe"
+                    },
+                    "macos-x86_64": {
+                        "file_name": "papercraft-macos-x86_64.tar.gz",
+                        "url": "https://github.com/Alyx-Labs/papercraft/releases/download/v0.1.2/papercraft-macos-x86_64.tar.gz",
+                        "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                        "size_bytes": 654321,
+                        "format": "macos-app-tar-gz"
                     }
                 }
             }
@@ -408,5 +453,9 @@ mod tests {
         let asset = &parsed.assets["papercraft"]["windows-x86_64"];
         assert_eq!(asset.format, AssetFormat::Exe);
         assert_eq!(asset.size_bytes, 123_456);
+        let mac_intel = &parsed.assets["papercraft"]["macos-x86_64"];
+        assert_eq!(mac_intel.file_name, "papercraft-macos-x86_64.tar.gz");
+        assert_eq!(mac_intel.format, AssetFormat::MacOsAppTarGz);
+        assert_eq!(mac_intel.size_bytes, 654_321);
     }
 }

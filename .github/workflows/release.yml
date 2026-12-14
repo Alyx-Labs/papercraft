@@ -102,10 +102,18 @@ jobs:
             server_artifact: papercraft-server-linux-x86_64.AppImage
           - os: xcode-27
             target: aarch64-apple-darwin
+            macos_arch: arm64
             artifact: papercraft-macos-arm64.dmg
             server_artifact: papercraft-server-macos-arm64.dmg
             tar_artifact: papercraft-macos-arm64.tar.gz
             server_tar_artifact: papercraft-server-macos-arm64.tar.gz
+          - os: xcode-27
+            target: x86_64-apple-darwin
+            macos_arch: x86_64
+            artifact: papercraft-macos-x86_64.dmg
+            server_artifact: papercraft-server-macos-x86_64.dmg
+            tar_artifact: papercraft-macos-x86_64.tar.gz
+            server_tar_artifact: papercraft-server-macos-x86_64.tar.gz
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,8 +122,34 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Configure macOS deployment target and SDK
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_path="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"
+          echo "SDKROOT=${sdk_path}" >> "$GITHUB_ENV"
       - name: Build GUI release binaries
         run: cargo build --release --target ${{ matrix.target }} -p papercraft -p papercraft-server
+      - name: Verify macOS binary architectures
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.macos_arch }}
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          for bin in "target/${TARGET_TRIPLE}/release/papercraft" "target/${TARGET_TRIPLE}/release/papercraft-server"; do
+            actual_arch="$(lipo -archs "${bin}")"
+            echo "${bin}: ${actual_arch}"
+            if [ "${actual_arch}" != "${EXPECTED_ARCH}" ]; then
+              echo "Expected Mach-O architecture '${EXPECTED_ARCH}' for ${bin}, got '${actual_arch}'" >&2
+              exit 1
+            fi
+          done
       - name: Package artifacts (Windows .exe)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -777,11 +811,13 @@ jobs:
                   "windows-x86_64": ("papercraft-windows-x86_64-portable.exe", "exe"),
                   "linux-x86_64": ("papercraft-linux-x86_64.AppImage", "appimage"),
                   "macos-aarch64": ("papercraft-macos-arm64.tar.gz", "macos-app-tar-gz"),
+                  "macos-x86_64": ("papercraft-macos-x86_64.tar.gz", "macos-app-tar-gz"),
               },
               "papercraft-server": {
                   "windows-x86_64": ("papercraft-server-windows-x86_64-portable.exe", "exe"),
                   "linux-x86_64": ("papercraft-server-linux-x86_64.AppImage", "appimage"),
                   "macos-aarch64": ("papercraft-server-macos-arm64.tar.gz", "macos-app-tar-gz"),
+                  "macos-x86_64": ("papercraft-server-macos-x86_64.tar.gz", "macos-app-tar-gz"),
               },
           }
 

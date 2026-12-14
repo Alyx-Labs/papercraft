@@ -68,3 +68,31 @@ jobs:
           else
             echo "Skipping Android store metadata validation (not present on this branch)."
           fi
+
+  macos-check:
+    name: macOS Check (arm64 & x86_64)
+    runs-on: xcode-27
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-check
+      - name: Configure macOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+      - name: Check macOS arm64 desktop & server binaries
+        run: cargo check --target aarch64-apple-darwin -p papercraft -p papercraft-server
+      - name: Check macOS x86_64 desktop & server binaries
+        run: cargo check --target x86_64-apple-darwin -p papercraft -p papercraft-server
+      - name: Clippy macOS arm64 & x86_64 platform crates
+        run: |
+          cargo clippy --target aarch64-apple-darwin -p papercraft-tablet -p papercraft-updater -p papercraft -p papercraft-server --all-targets --no-deps -- -D warnings
+          cargo clippy --target x86_64-apple-darwin -p papercraft-tablet -p papercraft-updater -p papercraft -p papercraft-server --all-targets --no-deps -- -D warnings

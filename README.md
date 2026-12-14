@@ -128,6 +128,7 @@ Pre-built binaries are published on [GitHub Releases (`v0.11.2-beta`)](https://g
         <li><b>Windows</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-windows-x86_64-portable.exe"><code>papercraft-windows-x86_64-portable.exe</code></a> <sub>(portable <code>.exe</code>)</sub></li>
         <li><b>Linux</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-linux-x86_64.AppImage"><code>papercraft-linux-x86_64.AppImage</code></a> <sub>(<code>chmod +x</code> before running)</sub></li>
         <li><b>macOS</b> (<code>arm64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-macos-arm64.dmg"><code>papercraft-macos-arm64.dmg</code></a> <sub>(Apple Silicon · experimental)</sub></li>
+        <li><b>macOS</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-macos-x86_64.dmg"><code>papercraft-macos-x86_64.dmg</code></a> <sub>(Intel · experimental)</sub></li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -137,6 +138,7 @@ Pre-built binaries are published on [GitHub Releases (`v0.11.2-beta`)](https://g
         <li><b>Windows</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-windows-x86_64-portable.exe"><code>papercraft-server-windows-x86_64-portable.exe</code></a> <sub>(portable <code>.exe</code>)</sub></li>
         <li><b>Linux</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-linux-x86_64.AppImage"><code>papercraft-server-linux-x86_64.AppImage</code></a> <sub>(<code>chmod +x</code> before running)</sub></li>
         <li><b>macOS</b> (<code>arm64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-macos-arm64.dmg"><code>papercraft-server-macos-arm64.dmg</code></a> <sub>(Apple Silicon · experimental)</sub></li>
+        <li><b>macOS</b> (<code>x86_64</code>): <a href="https://github.com/Alyx-Labs/papercraft/releases/latest/download/papercraft-server-macos-x86_64.dmg"><code>papercraft-server-macos-x86_64.dmg</code></a> <sub>(Intel · experimental)</sub></li>
       </ul>
     </td>
   </tr>
@@ -329,7 +331,7 @@ Install the Rust toolchain (**1.95+**, via [rustup](https://rustup.rs/)), clone 
 |---|---|---|---|
 | **Windows (`x86_64`)** | Supported & tested | Native Desktop (`papercraft`), Server Tray App (`papercraft-server`), CLI server, full Windows Ink hardware stylus (pressure, tilt, barrel buttons, eraser end), clipboard text/image paste | Primary tested beta platform |
 | **Linux (`x86_64`, Wayland & X11)** | Supported (CI-verified) | Native Desktop (`papercraft`), Server Tray App (`papercraft-server` via `ksni`), CLI server, `zenity`/`kdialog` file dialogs, `wl-clipboard`/`xclip`/`xsel` text & image clipboard paste, `/sys/class/input` stylus detection | Native XInput2 / Wayland `zwp_tablet_v2` barrel/tilt monitor is planned; full stylus barrel/tilt works today in Linux browsers via WebAssembly `PointerEvent` |
-| **macOS (`aarch64`)** | Experimental — **needs community testing** | Compiles in GitHub Actions release builds with `osascript` file dialogs and `pbpaste`/`pbcopy` text & image clipboard support | **Not yet tested on physical Mac hardware** — bug reports and test feedback from macOS users are very welcome; native AppKit stylus hook is planned |
+| **macOS (`aarch64` & `x86_64`)** | Experimental — **needs community testing** | Compiles in GitHub Actions release builds for both Apple Silicon (`arm64`) and Intel (`x86_64`) with `osascript` file dialogs and `pbpaste`/`pbcopy` text & image clipboard support | **Not yet tested on physical Mac hardware** — bug reports and test feedback from macOS users are very welcome; native AppKit stylus hook is planned |
 | **Web (WebAssembly)** | Supported & tested | Runs 100% client-side in modern browsers on Windows, Linux, macOS, and tablets ([web.papercraft.ink](https://web.papercraft.ink/)); W3C `PointerEvent` stylus pressure, tilt, rotation, barrel buttons, and inverted eraser end | Local cache in `localStorage`, optional sync via self-hosted server |
 | **Android (`arm64-v8a`)** | Beta — available on GitHub Releases | Native Android app for Android 8.0+ (`minSdk` 26): full notebook canvas, stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional self-hosted sync | APK attached to every clean release; store listing metadata lives in `fastlane/metadata/android/` and `distribution/android/` |
 
@@ -361,7 +363,7 @@ Install the Rust toolchain (**1.95+**, via [rustup](https://rustup.rs/)), clone 
   ```
 - **Permanent folder & Desktop shortcut:** Before your first everyday launch, move the portable executable (`.exe` / `.AppImage` / `.app`) to the permanent folder where you want to keep it—your `library/` folder and in-place updates stay right beside it, and **Create Desktop shortcut automatically** (**Settings -> System -> App Updates**) keeps an OS Desktop launcher pointed there and refreshes it automatically after every update.
 - **Linux optional helpers:** Install `zenity` or `kdialog` for native file open/save dialogs, and `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11) for clipboard text/image paste.
-- **macOS note:** Release binaries are built in CI for `aarch64-apple-darwin`, but macOS has not yet been tested on real Mac hardware—if you run PaperCraft on macOS, please share test feedback or open an [Issue](https://github.com/Alyx-Labs/papercraft/issues)!
+- **macOS note:** Release binaries are built in CI for both `aarch64-apple-darwin` (Apple Silicon) and `x86_64-apple-darwin` (Intel), but macOS has not yet been tested on real Mac hardware—if you run PaperCraft on macOS, please share test feedback or open an [Issue](https://github.com/Alyx-Labs/papercraft/issues)!
 
 ### 2. Web (`papercraft-web`, WebAssembly)
 
@@ -421,7 +423,7 @@ However, the **recommended everyday setup** is to keep the lightweight **`paperc
 
 #### Option A — System-Tray Server App (`papercraft-server`, recommended for everyday use)
 
-`papercraft-server` bundles the sync engine into a single standalone GUI app (`papercraft-server-windows-x86_64-portable.exe` on Windows, `papercraft-server-linux-x86_64.AppImage` on Linux, and `papercraft-server-macos-arm64.dmg` on macOS from GitHub Releases) that runs in your OS system tray with a minimalist control window—no terminal flags required:
+`papercraft-server` bundles the sync engine into a single standalone GUI app (`papercraft-server-windows-x86_64-portable.exe` on Windows, `papercraft-server-linux-x86_64.AppImage` on Linux, and `papercraft-server-macos-arm64.dmg` / `papercraft-server-macos-x86_64.dmg` on macOS from GitHub Releases) that runs in your OS system tray with a minimalist control window—no terminal flags required:
 
 - **Switch between Server & Users**: toggle cleanly between the **Server** configuration view and the **Users** directory to inspect all registered accounts (with search filtering, join dates, notebook counts, copyable user IDs, one-time **Reset** recovery code generation, and **Delete** user actions) whether the server is running or stopped.
 - **Pick your data folder visually**: browse for where `papercraft.redb` is stored (defaults to `<executable_dir>/server-data`).

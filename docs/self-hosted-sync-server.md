@@ -46,6 +46,7 @@ If you want to run your own sync server with zero command-line flags or environm
   - **Windows**: `papercraft-server-windows-x86_64-portable.exe` (single portable executable — place it in its own folder and double-click to launch; no console window opens).
   - **Linux**: `papercraft-server-linux-x86_64.AppImage` (single portable AppImage — mark executable and launch; stores config and `server-data/` beside the `.AppImage`).
   - **macOS (Apple Silicon)**: `papercraft-server-macos-arm64.dmg` (drag `PaperCraft Server.app` into `Applications`; stores config and `server-data/` in `~/Library/Application Support/PaperCraft Server`).
+  - **macOS (Intel)**: `papercraft-server-macos-x86_64.dmg` (drag `PaperCraft Server.app` into `Applications`; stores config and `server-data/` in `~/Library/Application Support/PaperCraft Server`).
 - **From source (development or local release build)**:
   ```powershell
   # Run in development mode

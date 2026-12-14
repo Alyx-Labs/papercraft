@@ -15,7 +15,7 @@ PaperCraft is built in **pure Rust** (`eframe` / `egui` / `wgpu` on Desktop, plu
 |---|---|---|---|
 | **Windows (`x86_64`)** | Unsigned standalone portable `.exe` (`papercraft-windows-x86_64-portable.exe`, `papercraft-server-windows-x86_64-portable.exe`) | `library/` and `server-data/` beside the `.exe` | Downloads `.exe` from `latest.json`, verifies SHA-256, swaps in place, relaunches |
 | **Linux (`x86_64`)** | `.AppImage` (`papercraft`, `papercraft-server`) | `library/` and `server-data/` beside the `.AppImage` (or exe) | Downloads `.AppImage`, verifies SHA-256, swaps file in place, relaunches |
-| **macOS (`arm64`, experimental)** | Ad-hoc signed `.dmg` and `.tar.gz` | `~/Library/Application Support/PaperCraft/` and `PaperCraft Server/` | Replaces `.app` bundle via `.tar.gz` when running from a writable `.app` |
+| **macOS (`arm64` & `x86_64`, experimental)** | Separate ad-hoc signed `.dmg` and `.tar.gz` bundles (`macos-arm64` and `macos-x86_64`) | `~/Library/Application Support/PaperCraft/` and `PaperCraft Server/` | Replaces `.app` bundle via `.tar.gz` when running from a writable `.app` |
 | **Web (`wasm32`)** | `papercraft-web.zip` (`trunk build --release`) | Browser `localStorage` (`papercraft_workspace_v1`) | Static web deployment |
 
 Relevant implementation files:
@@ -100,7 +100,7 @@ Because PaperCraft works offline standalone and `papercraft-server` is optional:
 
 ### 3.3 macOS
 
-Current `.github/workflows/release.yml` produces `aarch64` `.dmg` and `.tar.gz` bundles with ad-hoc `codesign --sign -`. To make macOS distribution friction-free outside local developer testing:
+Current `.github/workflows/release.yml` cross-compiles separate `aarch64` and `x86_64` `.dmg` and `.tar.gz` bundles on `xcode-27` (`MACOSX_DEPLOYMENT_TARGET=12.0`) with ad-hoc `codesign --sign -`. To make macOS distribution friction-free outside local developer testing:
 1. **Universal binary (`aarch64` + `x86_64`)** combined with `lipo` (supporting Apple Silicon and Intel Macs in one `.app`).
 2. **Reliable CI `.dmg` creation:** replace `hdiutil create -srcfolder` (which can flake under CI runners) with `hdiutil makehybrid` followed by `hdiutil convert -format UDZO`.
 3. **Developer ID signing & notarization:** sign nested executables inside-out with `codesign --options runtime` + `entitlements.plist` (avoid `--deep` on the final seal), notarize both `.app` and `.dmg` via `xcrun notarytool submit --wait`, and staple tickets via `xcrun stapler staple`. Without Apple Developer ID signing and notarization, Gatekeeper blocks downloaded builds on other Macs.

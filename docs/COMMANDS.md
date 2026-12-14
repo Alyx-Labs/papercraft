@@ -35,7 +35,7 @@ A structured guide to running PaperCraft in **development mode**, generating **W
 - **All targets (Desktop, Server, CLI):** Install the **Rust toolchain (1.95+)** via [rustup](https://rustup.rs/).
   - **Windows:** install the default `x86_64-pc-windows-msvc` toolchain (with the Visual Studio C++ Build Tools workload if prompted by `rustup`).
   - **Linux (Wayland & X11):** works out of the box with `winit` (`wayland-dlopen`) and `wgpu`. For native file dialogs and clipboard paste (`Ctrl+V` text & images), install `zenity` (or `kdialog`) plus `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11).
-  - **macOS (`aarch64` / Apple Silicon — experimental, needs community testing):** install Xcode Command Line Tools (`xcode-select --install`) and Rust via `rustup`. macOS builds compile in GitHub Actions, but have **not yet been verified on physical Mac hardware**—community testing and issue reports are welcome.
+  - **macOS (`aarch64` Apple Silicon & `x86_64` Intel — experimental, needs community testing):** install Xcode Command Line Tools (`xcode-select --install`) and Rust via `rustup`. To cross-compile Intel binaries from an Apple Silicon Mac (matching CI), run `rustup target add x86_64-apple-darwin` and build with `MACOSX_DEPLOYMENT_TARGET=12.0`. macOS builds compile in GitHub Actions, but have **not yet been verified on physical Mac hardware**—community testing and issue reports are welcome.
 - **Web (WebAssembly) only (one-time setup):**
   ```bash
   rustup target add wasm32-unknown-unknown
@@ -77,7 +77,7 @@ If you want to produce the Desktop app, Server Tray app, Sync Server CLI, and CL
 cargo build --release -p papercraft -p papercraft-server -p papercraft-server-cli -p papercraft-cli
 ```
 
-Or targeting an explicit triple (for example `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, or `aarch64-apple-darwin`):
+Or targeting an explicit triple (for example `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, or `x86_64-apple-darwin`):
 
 ```bash
 cargo build --release --target x86_64-unknown-linux-gnu -p papercraft -p papercraft-server -p papercraft-server-cli -p papercraft-cli

@@ -171,6 +171,58 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertIn("publish_github_release.py", workflow)
         self.assertNotIn("softprops/action-gh-release", workflow)
 
+    def test_workflows_configure_macos_arm64_and_x86_64_cross_compilation(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        release_path = repo_root / ".github" / "workflows" / "release.yml"
+        ci_path = repo_root / ".github" / "workflows" / "ci.yml"
+        release_yml = release_path.read_text(encoding="utf-8")
+        ci_yml = ci_path.read_text(encoding="utf-8")
+
+        for expected in (
+            "os: xcode-27",
+            "target: aarch64-apple-darwin",
+            "macos_arch: arm64",
+            "artifact: papercraft-macos-arm64.dmg",
+            "server_artifact: papercraft-server-macos-arm64.dmg",
+            "tar_artifact: papercraft-macos-arm64.tar.gz",
+            "server_tar_artifact: papercraft-server-macos-arm64.tar.gz",
+            "target: x86_64-apple-darwin",
+            "macos_arch: x86_64",
+            "artifact: papercraft-macos-x86_64.dmg",
+            "server_artifact: papercraft-server-macos-x86_64.dmg",
+            "tar_artifact: papercraft-macos-x86_64.tar.gz",
+            "server_tar_artifact: papercraft-server-macos-x86_64.tar.gz",
+            "key: ${{ matrix.target }}",
+            'echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"',
+            'echo "SDKROOT=${sdk_path}" >> "$GITHUB_ENV"',
+            'actual_arch="$(lipo -archs "${bin}")"',
+            '"macos-aarch64": ("papercraft-macos-arm64.tar.gz", "macos-app-tar-gz")',
+            '"macos-x86_64": ("papercraft-macos-x86_64.tar.gz", "macos-app-tar-gz")',
+            '"macos-aarch64": ("papercraft-server-macos-arm64.tar.gz", "macos-app-tar-gz")',
+            '"macos-x86_64": ("papercraft-server-macos-x86_64.tar.gz", "macos-app-tar-gz")',
+        ):
+            self.assertIn(expected, release_yml)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copied = Path(tmp) / "release.yml"
+            copied.write_text(release_yml, encoding="utf-8")
+            changed = module.update_release_workflow_fallback(copied, "9.9.9")
+            self.assertTrue(changed)
+            self.assertIn('APP_VER="9.9.9"', copied.read_text(encoding="utf-8"))
+
+        for expected in (
+            "macos-check:",
+            "runs-on: xcode-27",
+            'MACOSX_DEPLOYMENT_TARGET: "12.0"',
+            "targets: aarch64-apple-darwin,x86_64-apple-darwin",
+            'echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"',
+            "cargo check --target aarch64-apple-darwin -p papercraft -p papercraft-server",
+            "cargo check --target x86_64-apple-darwin -p papercraft -p papercraft-server",
+            "cargo clippy --target aarch64-apple-darwin -p papercraft-tablet -p papercraft-updater -p papercraft -p papercraft-server --all-targets --no-deps -- -D warnings",
+            "cargo clippy --target x86_64-apple-darwin -p papercraft-tablet -p papercraft-updater -p papercraft -p papercraft-server --all-targets --no-deps -- -D warnings",
+        ):
+            self.assertIn(expected, ci_yml)
+
 
 if __name__ == "__main__":
     unittest.main()
