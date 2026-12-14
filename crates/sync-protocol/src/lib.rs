@@ -88,28 +88,36 @@ pub fn normalize_server_url(raw: &str) -> Result<String, ProtocolError> {
         ));
     }
 
-    let with_scheme = if let Some(idx) = trimmed.find("://") {
+    let (scheme, after_scheme) = if let Some(idx) = trimmed.find("://") {
         let scheme = trimmed[..idx].to_ascii_lowercase();
         if scheme != "http" && scheme != "https" {
             return Err(ProtocolError::InvalidServerUrl(
                 "only http:// and https:// server URLs are supported".to_string(),
             ));
         }
-        format!("{scheme}://{}", &trimmed[idx + 3..])
+        (scheme, &trimmed[idx + 3..])
     } else {
-        format!("http://{trimmed}")
+        ("http".to_string(), trimmed)
     };
 
-    let normalized = with_scheme.trim_end_matches('/').to_string();
-    let after_scheme = normalized.split_once("://").map_or("", |(_, rest)| rest);
-    let authority = after_scheme.split('/').next().unwrap_or("");
+    let after_scheme_trimmed = after_scheme.trim_end_matches('/');
+    let (authority, rest_path) = match after_scheme_trimmed.split_once('/') {
+        Some((auth, rest)) => (auth, rest),
+        None => (after_scheme_trimmed, ""),
+    };
     if authority.is_empty() || authority.contains('@') {
         return Err(ProtocolError::InvalidServerUrl(
             "server URL must include a valid host without embedded credentials".to_string(),
         ));
     }
 
-    validate_authority(authority)?;
+    let authority_lower = authority.to_ascii_lowercase();
+    validate_authority(&authority_lower)?;
+    let normalized = if rest_path.is_empty() {
+        format!("{scheme}://{authority_lower}")
+    } else {
+        format!("{scheme}://{authority_lower}/{rest_path}")
+    };
     Ok(normalized)
 }
 
@@ -227,6 +235,20 @@ pub fn sanitize_display_name(raw: &str, fallback_username: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// Validates and normalizes an opaque persistent server instance identifier (`1..=64` ASCII `[A-Za-z0-9_-]`).
+pub fn sanitize_server_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Validates a plaintext password against basic length and control-character rules.
@@ -390,6 +412,8 @@ pub struct ServerInfoResponse {
     pub max_notebook_bytes: usize,
     #[serde(default)]
     pub local_discovery: LocalDiscoverySummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -500,6 +524,8 @@ pub struct AuthResponse {
     pub expires_at_ms: i64,
     pub refresh_expires_at_ms: i64,
     pub user: UserProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1177,6 +1203,59 @@ mod tests {
         assert!(normalize_server_url("http://127.0.0.1:0").is_err());
         assert!(normalize_server_url("http://bad host:8787").is_err());
         assert!(normalize_server_url("http://127.0.0.1:8787?x=1").is_err());
+
+        assert_eq!(
+            normalize_server_url("https://Notes.Example.TS.NET/MyPath/").unwrap(),
+            "https://notes.example.ts.net/MyPath"
+        );
+        assert_eq!(
+            normalize_server_url("http://[FD00::AB]:8787/").unwrap(),
+            "http://[fd00::ab]:8787"
+        );
+    }
+
+    #[test]
+    fn sanitize_server_id_and_legacy_deserialization_without_server_id() {
+        assert_eq!(
+            sanitize_server_id("  srv_550e8400-e29b-41d4-a716-446655440000 "),
+            Some("srv_550e8400-e29b-41d4-a716-446655440000".to_string())
+        );
+        assert_eq!(sanitize_server_id(""), None);
+        assert_eq!(sanitize_server_id("   "), None);
+        assert_eq!(sanitize_server_id(&"a".repeat(65)), None);
+        assert_eq!(sanitize_server_id("bad id"), None);
+        assert_eq!(sanitize_server_id("bad/id"), None);
+
+        let legacy_info: ServerInfoResponse = serde_json::from_str(
+            r#"{
+                "status":"ok",
+                "service":"papercraft-server",
+                "version":"0.11.0",
+                "protocol_version":1,
+                "registration_open":true,
+                "storage_engine":"redb",
+                "max_notebook_bytes":1048576
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_info.server_id, None);
+
+        let legacy_auth: AuthResponse = serde_json::from_str(
+            r#"{
+                "access_token":"nca_1",
+                "refresh_token":"ncr_1",
+                "expires_at_ms":100,
+                "refresh_expires_at_ms":200,
+                "user":{
+                    "user_id":"u-1",
+                    "username":"alex",
+                    "display_name":"Alex",
+                    "created_at_ms":10
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_auth.server_id, None);
     }
 
     #[test]

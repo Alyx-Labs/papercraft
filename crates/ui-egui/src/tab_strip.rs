@@ -2247,6 +2247,7 @@ mod tests {
             refresh_expires_at_ms: 99999,
             device_name: "PC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let pull = papercraft_sync_protocol::SyncPullResponse {
             server_cursor: 1,

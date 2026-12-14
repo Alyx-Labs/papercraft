@@ -9,7 +9,7 @@ use papercraft_sync::{
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, MIN_PASSWORD_LEN, PROTOCOL_VERSION, ServerCompatibilityStatus,
     ServerInfoResponse, normalize_email, normalize_server_url, normalize_username, now_unix_ms,
-    sanitize_display_name, validate_password,
+    sanitize_display_name, sanitize_server_id, validate_password,
 };
 use serde_json::json;
 
@@ -124,6 +124,7 @@ pub enum ServerProbeState {
         storage_engine: String,
         max_notebook_bytes: usize,
         compatibility: ServerCompatibilityStatus,
+        server_id: Option<String>,
     },
     Failed {
         server_url: String,
@@ -148,6 +149,14 @@ impl ServerProbeState {
     pub fn is_incompatible(&self) -> bool {
         self.compatibility()
             .is_some_and(ServerCompatibilityStatus::is_blocked)
+    }
+
+    /// Returns the observed persistent `server_id` when `/api/v1/health` reported one.
+    pub fn server_id(&self) -> Option<&str> {
+        match self {
+            Self::Connected { server_id, .. } => server_id.as_deref(),
+            _ => None,
+        }
     }
 
     fn target_url(&self) -> Option<&str> {
@@ -385,6 +394,7 @@ impl AccountDraftState {
         client_version: &str,
     ) {
         let norm = norm_probe_url_key(&server_url);
+        let server_id = info.server_id.as_deref().and_then(sanitize_server_id);
         let compatibility = ServerCompatibilityStatus::evaluate(&info, client_version);
         let state = ServerProbeState::Connected {
             server_url: norm.clone(),
@@ -394,6 +404,7 @@ impl AccountDraftState {
             storage_engine: info.storage_engine,
             max_notebook_bytes: info.max_notebook_bytes,
             compatibility,
+            server_id,
         };
         self.server_probes.insert(norm.clone(), state.clone());
         if urls_match(&self.server_url, &norm) {
@@ -421,6 +432,7 @@ impl AccountDraftState {
         client_version: &str,
     ) {
         let norm = norm_probe_url_key(&server_url);
+        let server_id = info.server_id.as_deref().and_then(sanitize_server_id);
         let compatibility = ServerCompatibilityStatus::evaluate(&info, client_version);
         let state = ServerProbeState::Connected {
             server_url: norm.clone(),
@@ -430,6 +442,7 @@ impl AccountDraftState {
             storage_engine: info.storage_engine,
             max_notebook_bytes: info.max_notebook_bytes,
             compatibility,
+            server_id,
         };
         self.server_probes.insert(norm.clone(), state.clone());
         if urls_match(&self.server_url, &norm) {
@@ -555,6 +568,7 @@ impl AccountDraftState {
                     server_version: String::new(),
                     server_protocol: PROTOCOL_VERSION,
                 },
+                server_id: None,
             };
             self.server_probes.insert(norm.clone(), connected.clone());
             if urls_match(&self.server_url, &norm) {
@@ -1810,8 +1824,10 @@ fn render_selector_server_column(
             ui.add_space(8.0);
         } else {
             for entry in remembered {
-                let entry_key = (norm_probe_url_key(&entry.server_url), entry.user_id.clone());
-                let is_active = viewing_cloud && active_cloud_key == Some(&entry_key);
+                let is_active = viewing_cloud
+                    && active_cloud_key.is_some_and(|(au, aid)| {
+                        aid == &entry.user_id && urls_match(&entry.server_url, au)
+                    });
                 if render_selector_server_account_block(app, ui, entry, is_active, t) {
                     *should_close = true;
                 }
@@ -4376,14 +4392,21 @@ pub(crate) fn draw_active_pill(ui: &mut egui::Ui, t: &Tokens) {
     );
 }
 
-fn draw_truncated_block_title(ui: &mut egui::Ui, title: &str, max_w: f32, t: &Tokens) {
+fn draw_truncated_block_title(
+    ui: &mut egui::Ui,
+    title: &str,
+    max_w: f32,
+    t: &Tokens,
+) -> egui::Response {
     ui.scope(|ui| {
         ui.set_max_width(max_w.max(48.0));
         ui.add(
             egui::Label::new(egui::RichText::new(title).size(13.0).strong().color(t.text))
-                .truncate(),
-        );
-    });
+                .truncate()
+                .sense(Sense::hover()),
+        )
+    })
+    .inner
 }
 
 fn ensure_light_card_contrast(candidate: Color32, fallback: Color32, t: &Tokens) -> Color32 {
@@ -4604,17 +4627,14 @@ pub(crate) fn render_accounts_switcher_section(
     } else {
         app.session.preferred_server_url().to_string()
     };
-    let active_user_id = app
-        .session
-        .active_account_session()
-        .map(|s| (norm_probe_url_key(&s.server_url), s.user.user_id.clone()));
+    let active_sess = app.session.active_account_session();
     let shortcuts: Vec<RememberedServerAccount> = app
         .session
         .remembered_server_accounts()
         .iter()
         .filter(|entry| {
-            active_user_id.as_ref().is_none_or(|(au, aid)| {
-                !(aid == &entry.user_id && norm_probe_url_key(&entry.server_url) == *au)
+            active_sess.is_none_or(|s| {
+                !(s.user.user_id == entry.user_id && urls_match(&entry.server_url, &s.server_url))
             })
         })
         .cloned()
@@ -5057,7 +5077,10 @@ fn draw_inactive_account_row(
         if let Some(tip) = spec.hover_tip {
             let _ = icon_resp.on_hover_text(tip);
         }
-        draw_truncated_block_title(ui, spec.name, name_max_w, t);
+        let title_resp = draw_truncated_block_title(ui, spec.name, name_max_w, t);
+        if let Some(tip) = spec.hover_tip {
+            let _ = title_resp.on_hover_text(tip);
+        }
 
         if spec.show_actions && !stacked {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5163,6 +5186,24 @@ fn render_remembered_server_account_block(
                 app.view.account.pending_forget_server_key = Some(entry_key.clone());
                 app.view.account.clear_quick_login_draft();
                 app.view.account.clear_pending_delete_profile();
+            }
+            if !confirming_forget {
+                let meta_line = if pending > 0 {
+                    format!("{} · {pending} unsynced", entry.server_url)
+                } else {
+                    entry.server_url.clone()
+                };
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(meta_line)
+                            .size(10.5)
+                            .color(t.text_muted),
+                    )
+                    .truncate()
+                    .sense(Sense::hover()),
+                )
+                .on_hover_text(&hover_tip);
             }
 
             crate::motion::animated_collapse_with_duration(
@@ -7616,10 +7657,7 @@ pub(crate) const fn notebook_status_sync_icon(status: EntitySyncStatus) -> Icon 
 }
 
 pub(crate) fn urls_match(a: &str, b: &str) -> bool {
-    match (normalize_server_url(a), normalize_server_url(b)) {
-        (Ok(na), Ok(nb)) => na == nb,
-        _ => a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/'),
-    }
+    papercraft_sync::server_urls_equivalent(a, b)
 }
 
 fn format_last_sync(last_ms: Option<i64>) -> String {
@@ -7713,6 +7751,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "WinPC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         }
     }
 
@@ -8054,6 +8093,7 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
             },
         );
         let (_, online_shapes) = render_profile_frames(ctx, app, 3.25, 10);
@@ -8157,6 +8197,7 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
             },
         );
 
@@ -8301,6 +8342,7 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
             },
         );
         assert!(matches!(
@@ -8364,6 +8406,7 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
             },
         );
         assert!(app.view.account.is_registration_closed());
@@ -8399,6 +8442,7 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
             },
         );
         app.view.account.error_message = Some("Email already taken".to_string());
@@ -8446,6 +8490,7 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
             },
         );
         let mut sync_text = String::new();
@@ -9962,6 +10007,7 @@ mod tests {
             storage_engine: "redb".to_string(),
             max_notebook_bytes: 1_048_576,
             local_discovery: LocalDiscoverySummary::default(),
+            server_id: None,
         };
 
         // 1. Server below MIN_COMPATIBLE_SERVER_VERSION -> blocked error banner + Incompatible pill.

@@ -1194,6 +1194,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "Desk".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let empty_pull = SyncPullResponse {
             server_cursor: 0,
@@ -1701,6 +1702,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "Desk".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         app.session.enter_online_server_session(
             bob.clone(),
@@ -1730,6 +1732,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "Desk".to_string(),
             last_auth_ms: 2000,
+            server_id: None,
         };
         app.session.enter_online_server_session(
             alex.clone(),
@@ -1904,6 +1907,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "Desk".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let empty_pull = SyncPullResponse {
             server_cursor: 0,
@@ -2096,6 +2100,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "Desk".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let empty_pull = SyncPullResponse {
             server_cursor: 0,
@@ -2316,6 +2321,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "Desk".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let empty_pull = SyncPullResponse {
             server_cursor: 0,
@@ -2560,6 +2566,99 @@ mod tests {
         assert!(
             remember_r.bottom() > 750.0 && remember_r.bottom() < 900.0,
             "expected startup toggle near bottom of 900px drawer, got {remember_r:?}"
+        );
+    }
+
+    #[test]
+    fn duplicate_server_accounts_collapse_and_distinct_server_row_shows_url() {
+        let ctx = egui::Context::default();
+        let session = papercraft_engine::Session::open_web_cache(None);
+        let mut app = PaperCraftApp::new(session, crate::PlatformHooks::default());
+        app.view.active_modal = None;
+        app.session
+            .execute(
+                "profile.completeFirstAccess",
+                &serde_json::json!({ "nickname": "LocalOne" }),
+            )
+            .unwrap();
+
+        let uuid_old = "550e8400-e29b-41d4-a716-446655440070";
+        let uuid_new = "550e8400-e29b-41d4-a716-446655440080";
+        let mk_acct = |url: &str, uid: &str, email: &str, name: &str| ActiveAccountSession {
+            server_url: url.to_string(),
+            user: UserProfile {
+                user_id: uid.to_string(),
+                email: Some(email.to_string()),
+                username: name.to_ascii_lowercase(),
+                display_name: name.to_string(),
+                created_at_ms: 1000,
+                must_change_password: false,
+            },
+            access_token: format!("acc-{uid}"),
+            refresh_token: format!("ref-{uid}"),
+            access_expires_at_ms: 99_999,
+            refresh_expires_at_ms: 99_999,
+            device_name: "Web".to_string(),
+            last_auth_ms: 1000,
+            server_id: None,
+        };
+        let mk_pull = |acct: &ActiveAccountSession| SyncPullResponse {
+            server_cursor: 0,
+            user: acct.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+
+        // 1. Alias URL (`http://localhost:8787`) + stale `user_id` on `http://127.0.0.1:8787` both
+        //    collapse automatically when clean, leaving only the active hero card and Server Accounts (0).
+        let a_localhost = mk_acct("http://localhost:8787", uuid_old, "alyx@gmail.com", "Alyx");
+        app.session
+            .enter_online_server_session(a_localhost.clone(), mk_pull(&a_localhost));
+        let a_stale = mk_acct(DEFAULT_SERVER_URL, uuid_old, "alyx@gmail.com", "Alyx");
+        app.session
+            .enter_online_server_session(a_stale.clone(), mk_pull(&a_stale));
+        let a_current = mk_acct(DEFAULT_SERVER_URL, uuid_new, "alyx@gmail.com", "Alyx");
+        app.session
+            .enter_online_server_session(a_current.clone(), mk_pull(&a_current));
+
+        crate::open_profile_drawer(&mut app);
+        let text_deduped = render_drawer_text(&ctx, &mut app);
+        assert!(
+            text_deduped.contains("Server Accounts (0)"),
+            "expected alias & stale duplicate accounts to collapse:\n{text_deduped}"
+        );
+        assert_eq!(
+            text_deduped.lines().filter(|l| *l == "Alyx").count(),
+            1,
+            "active account must appear only once in hero card:\n{text_deduped}"
+        );
+
+        // 2. A distinct remembered server account stays visible and shows its server URL in the row.
+        let bob = mk_acct(
+            "https://sync.example.com",
+            "u-bob",
+            "bob@example.com",
+            "Bob",
+        );
+        app.session
+            .enter_online_server_session(bob.clone(), mk_pull(&bob));
+        // Switch back to Alyx on DEFAULT_SERVER_URL so Bob sits in Server Accounts (1).
+        app.session
+            .enter_online_server_session(a_current.clone(), mk_pull(&a_current));
+
+        let text_with_bob = render_drawer_text(&ctx, &mut app);
+        assert!(
+            text_with_bob.contains("Server Accounts (1)"),
+            "expected distinct server account in Server Accounts (1):\n{text_with_bob}"
+        );
+        assert!(
+            text_with_bob.contains("Bob"),
+            "missing Bob in Server Accounts list:\n{text_with_bob}"
+        );
+        assert!(
+            text_with_bob.contains("https://sync.example.com"),
+            "expected inactive server account row to display its server URL visibly:\n{text_with_bob}"
         );
     }
 }

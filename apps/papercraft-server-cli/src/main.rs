@@ -2678,4 +2678,72 @@ mod tests {
         phone.apply_sync_outcome(out_phone_2).unwrap();
         assert_eq!(phone.prefs.toolbar_position, ToolbarPosition::Left);
     }
+
+    #[test]
+    fn server_id_persists_across_reopen_and_differs_across_dbs() {
+        use papercraft_sync_protocol::{
+            AuthResponse, LoginRequest, RegisterRequest, ServerInfoResponse,
+        };
+
+        let dir_a = temp_dir("server_id_a");
+        let dir_b = temp_dir("server_id_b");
+        let _ = ensure_data_dir_and_meta(&dir_a.0).unwrap();
+        let _ = ensure_data_dir_and_meta(&dir_b.0).unwrap();
+        let db_path_a = dir_a.0.join("notecraft.redb");
+        let db_path_b = dir_b.0.join("notecraft.redb");
+
+        let sid_a_initial = {
+            let db = ServerDb::open(&db_path_a).unwrap();
+            assert!(!db.server_id().is_empty());
+            db.server_id().to_string()
+        };
+        let sid_a_reopened = {
+            let db = ServerDb::open(&db_path_a).unwrap();
+            db.server_id().to_string()
+        };
+        assert_eq!(sid_a_initial, sid_a_reopened);
+
+        let sid_b = {
+            let db = ServerDb::open(&db_path_b).unwrap();
+            db.server_id().to_string()
+        };
+        assert_ne!(sid_a_initial, sid_b);
+
+        let srv = spawn_server_on(&dir_a.0);
+        let agent = test_http_agent();
+        let mut health_resp = agent
+            .get(&format!("{}/api/v1/health", srv.base_url))
+            .call()
+            .unwrap();
+        assert_eq!(health_resp.status().as_u16(), 200);
+        let info: ServerInfoResponse = health_resp.body_mut().read_json().unwrap();
+        assert_eq!(info.server_id.as_deref(), Some(sid_a_initial.as_str()));
+
+        let mut reg_resp = agent
+            .post(&format!("{}/api/v1/auth/register", srv.base_url))
+            .send_json(RegisterRequest {
+                email: Some("sid@example.com".to_string()),
+                username: "sid_user".to_string(),
+                password: "strong-password-1".to_string(),
+                display_name: Some("Sid".to_string()),
+                device_name: Some("Desk".to_string()),
+            })
+            .unwrap();
+        assert_eq!(reg_resp.status().as_u16(), 201);
+        let reg: AuthResponse = reg_resp.body_mut().read_json().unwrap();
+        assert_eq!(reg.server_id.as_deref(), Some(sid_a_initial.as_str()));
+
+        let mut login_resp = agent
+            .post(&format!("{}/api/v1/auth/login", srv.base_url))
+            .send_json(LoginRequest {
+                email: Some("sid@example.com".to_string()),
+                username: String::new(),
+                password: "strong-password-1".to_string(),
+                device_name: Some("Desk".to_string()),
+            })
+            .unwrap();
+        assert_eq!(login_resp.status().as_u16(), 200);
+        let login: AuthResponse = login_resp.body_mut().read_json().unwrap();
+        assert_eq!(login.server_id.as_deref(), Some(sid_a_initial.as_str()));
+    }
 }

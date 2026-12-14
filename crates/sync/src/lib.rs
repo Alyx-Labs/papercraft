@@ -34,9 +34,9 @@ pub use store::{
     account_library_dir_for_server, can_safely_delete_account_dir, default_device_name,
     inspect_local_accounts_in_library, load_global_state, load_global_state_checked, load_manifest,
     load_manifest_checked, profile_library_dir, rename_with_retry, resolve_account_library_dir,
-    sanitize_account_dir_segment, sanitize_client_id, sanitize_profile_nickname,
-    sanitize_remembered_accounts, save_global_state, save_manifest, try_acquire_workspace_lock,
-    write_bytes_atomic, write_bytes_atomic_private,
+    sanitize_account_dir_segment, sanitize_cached_sessions, sanitize_client_id,
+    sanitize_profile_nickname, sanitize_remembered_accounts, save_global_state, save_manifest,
+    try_acquire_workspace_lock, write_bytes_atomic, write_bytes_atomic_private,
 };
 pub use types::{
     ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspaceTarget, EntitySyncStatus,
@@ -45,7 +45,9 @@ pub use types::{
     NotebookTombstone, OwnerId, PROFILES_DIR, RememberedServerAccount, RemoteNotebookUpdate,
     SYNC_MANIFEST_FILE, SyncBatch, SyncConnectionState, SyncCycleOutcome, SyncError, SyncManifest,
     SyncStatusSummary, SyncedAppearancePrefs, SyncedToolbarPrefs, WELCOME_BANNER_NOTICE_REVISION,
-    effective_notice_revision, merge_release_version, sanitize_release_version,
+    effective_notice_revision, is_duplicate_remembered_account, merge_release_version,
+    same_account_login_identity, sanitize_release_version, server_urls_equivalent,
+    server_urls_same_loopback_port,
 };
 
 #[cfg(test)]
@@ -462,5 +464,232 @@ mod tests {
         crate::rename_with_retry(&src, &dst).unwrap();
         assert!(!src.exists());
         assert_eq!(std::fs::read(&dst).unwrap(), b"new payload");
+    }
+
+    #[test]
+    fn legacy_global_state_without_server_id_loads_losslessly() {
+        let dir = temp_dir("legacy_no_server_id");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let legacy = serde_json::json!({
+            "server_url": "https://Notes.Example.TS.NET/",
+            "server_configured": true,
+            "device_name": "Desk",
+            "cached_server_sessions": [{
+                "server_url": "https://Notes.Example.TS.NET/",
+                "user": {
+                    "user_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "email": "alyx@gmail.com",
+                    "username": "alyx",
+                    "display_name": "alyx",
+                    "created_at_ms": 10
+                },
+                "access_token": "acc",
+                "refresh_token": "ref",
+                "access_expires_at_ms": 999,
+                "refresh_expires_at_ms": 9999,
+                "device_name": "Desk",
+                "last_auth_ms": 100
+            }],
+            "remembered_server_accounts": [{
+                "user_id": "550e8400-e29b-41d4-a716-446655440000",
+                "server_url": "https://Notes.Example.TS.NET/",
+                "username": "alyx",
+                "email": "alyx@gmail.com",
+                "display_name": "alyx",
+                "last_used_at_ms": 100
+            }]
+        });
+        std::fs::write(
+            dir.0.join(crate::types::GLOBAL_SYNC_FILE),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_global_state(&dir.0);
+        assert_eq!(loaded.server_url, "https://notes.example.ts.net");
+        assert_eq!(loaded.remembered_server_accounts.len(), 1);
+        assert_eq!(loaded.cached_server_sessions.len(), 1);
+        assert_eq!(loaded.remembered_server_accounts[0].server_id, None);
+        assert_eq!(loaded.cached_server_sessions[0].server_id, None);
+        assert_eq!(
+            loaded.remembered_server_accounts[0].server_url,
+            "https://notes.example.ts.net"
+        );
+    }
+
+    #[test]
+    fn duplicate_remembered_account_predicates_cover_positive_and_negative_cases() {
+        use crate::types::RememberedServerAccount;
+
+        let mk = |url: &str, uid: &str, email: Option<&str>, user: &str, sid: Option<&str>| {
+            RememberedServerAccount {
+                user_id: uid.to_string(),
+                server_url: url.to_string(),
+                username: user.to_string(),
+                email: email.map(str::to_string),
+                display_name: user.to_string(),
+                last_used_at_ms: 100,
+                server_id: sid.map(str::to_string),
+            }
+        };
+
+        let uuid_a = "550e8400-e29b-41d4-a716-446655440001";
+        let uuid_b = "550e8400-e29b-41d4-a716-446655440002";
+
+        // 1. Exact match (including scheme/host casing & trailing slash)
+        assert!(crate::is_duplicate_remembered_account(
+            &mk(
+                "http://127.0.0.1:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+            &mk(
+                "HTTP://127.0.0.1:8787/",
+                uuid_a,
+                Some("ALYX@gmail.com"),
+                "alyx",
+                None
+            ),
+        ));
+
+        // 2. Same URL, stale user_id (recreated account / reset DB)
+        assert!(crate::is_duplicate_remembered_account(
+            &mk(
+                "http://127.0.0.1:8787",
+                uuid_b,
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+            &mk(
+                "http://127.0.0.1:8787",
+                uuid_a,
+                Some("ALYX@GMAIL.COM"),
+                "alyx",
+                None
+            ),
+        ));
+        // Distinct user on same URL must NOT match.
+        assert!(!crate::is_duplicate_remembered_account(
+            &mk(
+                "http://127.0.0.1:8787",
+                uuid_b,
+                Some("bob@gmail.com"),
+                "bob",
+                None
+            ),
+            &mk(
+                "http://127.0.0.1:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+        ));
+
+        // 3a. Alias URLs with matching server_id
+        assert!(crate::is_duplicate_remembered_account(
+            &mk(
+                "http://127.0.0.1:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                Some("srv-1")
+            ),
+            &mk(
+                "http://192.168.1.44:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                Some("srv-1")
+            ),
+        ));
+        // Conflicting server_ids must NEVER merge even if user_id and email match.
+        assert!(!crate::is_duplicate_remembered_account(
+            &mk(
+                "http://127.0.0.1:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                Some("srv-1")
+            ),
+            &mk(
+                "http://192.168.1.44:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                Some("srv-2")
+            ),
+        ));
+
+        // 3b. Alias URLs without server_id (e.g. v0.11.0 server): loopback port match or UUID v4 + identity
+        assert!(crate::is_duplicate_remembered_account(
+            &mk(
+                "http://127.0.0.1:8787",
+                "non-uuid-id",
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+            &mk(
+                "http://localhost:8787",
+                "non-uuid-id",
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+        ));
+        assert!(crate::is_duplicate_remembered_account(
+            &mk(
+                "http://127.0.0.1:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+            &mk(
+                "http://192.168.1.44:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+        ));
+
+        // Negative: distinct servers with non-UUID shared-uid or distinct UUIDs
+        assert!(!crate::is_duplicate_remembered_account(
+            &mk(
+                "http://alpha.example:8787",
+                "shared-uid",
+                Some("u@alpha.example"),
+                "shared",
+                None
+            ),
+            &mk(
+                "http://beta.example:8787",
+                "shared-uid",
+                Some("u@beta.example"),
+                "shared",
+                None
+            ),
+        ));
+        assert!(!crate::is_duplicate_remembered_account(
+            &mk(
+                "http://alpha.example:8787",
+                uuid_a,
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+            &mk(
+                "http://beta.example:8787",
+                uuid_b,
+                Some("alyx@gmail.com"),
+                "alyx",
+                None
+            ),
+        ));
     }
 }

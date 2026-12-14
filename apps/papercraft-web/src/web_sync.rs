@@ -11,6 +11,7 @@ use papercraft_sync_protocol::{
     ERR_CODE_PASSWORD_RESET_REQUIRED, LocalDiscoverySummary, LogoutRequest, RefreshRequest,
     ServerCompatibilityStatus, ServerInfoResponse, SyncPullResponse, SyncPushRequest,
     SyncPushResponse, SyncWaitResponse, UserProfile, normalize_server_url, now_unix_ms,
+    sanitize_server_id,
 };
 use papercraft_ui_egui::sync_worker::{
     LocalNetworkPermissionKind, LocalNetworkTarget, SyncWorkerCommand, SyncWorkerEvent,
@@ -1160,6 +1161,7 @@ fn session_from_auth(
     auth: AuthResponse,
     device_name: &str,
 ) -> ActiveAccountSession {
+    let server_id = auth.server_id.as_deref().and_then(sanitize_server_id);
     ActiveAccountSession {
         server_url,
         user: auth.user,
@@ -1169,6 +1171,7 @@ fn session_from_auth(
         refresh_expires_at_ms: auth.refresh_expires_at_ms,
         device_name: device_name.to_string(),
         last_auth_ms: now_unix_ms(),
+        server_id,
     }
 }
 

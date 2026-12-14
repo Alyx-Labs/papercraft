@@ -2,7 +2,7 @@
 use papercraft_sync_protocol::{
     AuthResponse, ChangeEmailRequest, ChangePasswordRequest, CheckEmailRequest, CheckEmailResponse,
     CompletePasswordResetRequest, LogoutRequest, PruneToLocalResponse, RefreshRequest,
-    SyncWaitResponse, UpdateProfileRequest, UserProfile, now_unix_ms,
+    SyncWaitResponse, UpdateProfileRequest, UserProfile, now_unix_ms, sanitize_server_id,
 };
 #[cfg(target_arch = "wasm32")]
 use papercraft_sync_protocol::{
@@ -618,6 +618,7 @@ fn session_from_auth(
     auth: AuthResponse,
     device_name: &str,
 ) -> ActiveAccountSession {
+    let server_id = auth.server_id.as_deref().and_then(sanitize_server_id);
     ActiveAccountSession {
         server_url,
         user: auth.user,
@@ -627,6 +628,7 @@ fn session_from_auth(
         refresh_expires_at_ms: auth.refresh_expires_at_ms,
         device_name: device_name.to_string(),
         last_auth_ms: now_unix_ms(),
+        server_id,
     }
 }
 

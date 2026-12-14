@@ -16,14 +16,16 @@ use papercraft_sync_protocol::{
     SyncPushResponse, UserProfile, bytes_to_hex, canonical_document_body_hash,
     canonical_document_hash, canonical_document_meta_hash, canonical_prefs_hash,
     derive_username_from_email, normalize_email, normalize_username, now_unix_ms,
-    sanitize_device_name, sanitize_display_name, sha256_hex, validate_folder_id,
-    validate_notebook_id, validate_password,
+    sanitize_device_name, sanitize_display_name, sanitize_server_id, sha256_hex,
+    validate_folder_id, validate_notebook_id, validate_password,
 };
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+const SERVER_META_TABLE: TableDefinition<&str, &str> = TableDefinition::new("server_meta");
+const SERVER_ID_META_KEY: &str = "server_id";
 const USERS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("users");
 const USERS_BY_NAME_TABLE: TableDefinition<&str, &str> = TableDefinition::new("users_by_name");
 const USERS_BY_EMAIL_TABLE: TableDefinition<&str, &str> = TableDefinition::new("users_by_email");
@@ -315,6 +317,7 @@ impl DeletedUserSummary {
 #[derive(Clone)]
 pub struct ServerDb {
     db: Arc<Database>,
+    server_id: Arc<String>,
 }
 
 impl ServerDb {
@@ -325,7 +328,8 @@ impl ServerDb {
         let tx = db
             .begin_write()
             .map_err(|e| DbError::Storage(format!("failed to begin init transaction: {e}")))?;
-        {
+        let server_id = {
+            let mut meta = tx.open_table(SERVER_META_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USERS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USERS_BY_NAME_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USERS_BY_EMAIL_TABLE).map_err(map_table_err)?;
@@ -337,11 +341,36 @@ impl ServerDb {
             let _ = tx.open_table(FOLDERS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USER_PREFS_TABLE).map_err(map_table_err)?;
             let _ = tx.open_table(USER_CURSORS_TABLE).map_err(map_table_err)?;
-        }
+            let existing = meta
+                .get(SERVER_ID_META_KEY)
+                .map_err(map_storage_err)?
+                .and_then(|g| sanitize_server_id(g.value()));
+            match existing {
+                Some(id) => id,
+                None => {
+                    let generated = Uuid::new_v4().to_string();
+                    meta.insert(SERVER_ID_META_KEY, generated.as_str())
+                        .map_err(map_storage_err)?;
+                    generated
+                }
+            }
+        };
         tx.commit().map_err(map_commit_err)?;
-        let server_db = Self { db: Arc::new(db) };
+        let server_db = Self {
+            db: Arc::new(db),
+            server_id: Arc::new(server_id),
+        };
         let _ = server_db.cleanup_expired_trashed_users_at(now_unix_ms());
         Ok(server_db)
+    }
+
+    pub fn server_id(&self) -> &str {
+        self.server_id.as_str()
+    }
+
+    fn with_server_id(&self, mut auth: AuthResponse) -> AuthResponse {
+        auth.server_id = Some(self.server_id.as_ref().clone());
+        auth
     }
 
     pub fn register_user(
@@ -486,7 +515,7 @@ impl ServerDb {
             )?
         };
         tx.commit().map_err(map_commit_err)?;
-        Ok(auth)
+        Ok(self.with_server_id(auth))
     }
 
     pub fn check_email_exists(
@@ -660,7 +689,7 @@ impl ServerDb {
             )?
         };
         tx.commit().map_err(map_commit_err)?;
-        Ok(auth)
+        Ok(self.with_server_id(auth))
     }
 
     pub fn complete_password_reset(
@@ -772,7 +801,7 @@ impl ServerDb {
             issue_tokens(&row, &device_name, now, ttls, &mut access, &mut refresh)?
         };
         tx.commit().map_err(map_commit_err)?;
-        Ok(auth)
+        Ok(self.with_server_id(auth))
     }
 
     pub fn update_profile(
@@ -956,7 +985,7 @@ impl ServerDb {
             )?
         };
         tx.commit().map_err(map_commit_err)?;
-        Ok(auth)
+        Ok(self.with_server_id(auth))
     }
 
     pub fn logout(
@@ -2674,6 +2703,7 @@ fn issue_tokens(
         expires_at_ms,
         refresh_expires_at_ms,
         user: user.to_profile(),
+        server_id: None,
     })
 }
 

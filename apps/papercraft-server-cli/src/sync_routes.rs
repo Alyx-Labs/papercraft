@@ -38,6 +38,7 @@ pub async fn health(State(state): State<AppState>) -> Json<ServerInfoResponse> {
         storage_engine: "redb".to_string(),
         max_notebook_bytes: state.config.max_notebook_bytes,
         local_discovery: state.discovery.summary(),
+        server_id: Some(state.db.server_id().to_string()),
     })
 }
 

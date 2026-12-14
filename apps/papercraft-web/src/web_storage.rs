@@ -18,8 +18,9 @@ use papercraft_engine::web_storage::{
     document_merge_base_from_doc, encode_detached_notebook, encode_detached_workspace,
     extract_detached_notebook_blob_hashes, extract_detached_workspace_blob_hashes,
     merge_global_states_for_commit, merge_workspace_meta_for_commit, migrate_legacy_web_cache_json,
-    reconcile_concurrent_notebook_commit, reconcile_known_blobs_for_gc_gen, scoped_item_key,
-    split_scoped_item_key, workspace_key_prefix_bounds,
+    prune_deleted_workspaces_from_global, reconcile_concurrent_notebook_commit,
+    reconcile_known_blobs_for_gc_gen, scoped_item_key, split_scoped_item_key,
+    workspace_key_prefix_bounds,
 };
 use papercraft_sync::{ActiveAccountSession, GlobalSyncState};
 use papercraft_sync_protocol::now_unix_ms;
@@ -3046,7 +3047,8 @@ async fn reconcile_delta_with_newer_idb(
         && state.idb_revs.global_rev > global_base_rev
         && let Ok(Some(idb_global)) = read_global_state_from_idb(state.db).await
     {
-        let merged = merge_global_states_for_commit(local_global, &idb_global);
+        let mut merged = merge_global_states_for_commit(local_global, &idb_global);
+        prune_deleted_workspaces_from_global(&mut merged, &delta.delete_workspaces);
         *local_global = merged.clone();
         state.echo_patch.global = Some(merged);
     }

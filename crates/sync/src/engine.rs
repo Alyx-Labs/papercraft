@@ -1576,6 +1576,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "TestPC".to_string(),
             last_auth_ms: 1,
+            server_id: None,
         };
         let batch = SyncBatch {
             client_cursor: 0,
@@ -1602,6 +1603,7 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
             };
             let err = run_sync_cycle_with_recovery_and_info(
                 &client,
@@ -1657,6 +1659,7 @@ mod tests {
                         storage_engine: "redb".to_string(),
                         max_notebook_bytes: 1_048_576,
                         local_discovery: LocalDiscoverySummary::default(),
+                        server_id: None,
                     }
                 } else {
                     ServerInfoResponse {
@@ -1668,6 +1671,7 @@ mod tests {
                         storage_engine: "redb".to_string(),
                         max_notebook_bytes: 1_048_576,
                         local_discovery: LocalDiscoverySummary::default(),
+                        server_id: None,
                     }
                 };
                 let body = serde_json::to_string(&info).unwrap();
@@ -1699,6 +1703,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "TestPC".to_string(),
             last_auth_ms: 1,
+            server_id: None,
         };
         let batch = SyncBatch {
             client_cursor: 0,

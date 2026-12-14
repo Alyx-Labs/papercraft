@@ -378,6 +378,7 @@ mod tests {
             storage_engine: "redb".to_string(),
             max_notebook_bytes: 1024,
             local_discovery: LocalDiscoverySummary::default(),
+            server_id: None,
         }
     }
 

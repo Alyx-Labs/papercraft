@@ -1302,15 +1302,41 @@ fn drain_worker_events(app: &mut PaperCraftApp, ctx: &egui::Context) {
     }
 }
 
+fn backfill_auth_server_id_from_probe(app: &PaperCraftApp, auth: &mut ActiveAccountSession) {
+    if auth.server_id.is_none()
+        && let Some(sid) = app
+            .view
+            .account
+            .probe_for(&auth.server_url)
+            .server_id()
+            .and_then(papercraft_sync_protocol::sanitize_server_id)
+    {
+        auth.server_id = Some(sid);
+    }
+}
+
+fn record_observed_server_id_from_info(
+    app: &mut PaperCraftApp,
+    server_url: &str,
+    observed_server_id: Option<&str>,
+) {
+    if let Some(sid) = observed_server_id
+        && app.session.record_observed_server_id(server_url, sid)
+    {
+        app.flush_web_storage(false);
+    }
+}
+
 /// Applies an authenticated cloud session hydrated into the Offline-First cache from `initial_pull`.
 pub(crate) fn complete_authenticated_switch(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
-    auth: ActiveAccountSession,
+    mut auth: ActiveAccountSession,
     initial_pull: SyncPullResponse,
 ) {
     let label = auth.user.primary_label();
     let server_url = auth.server_url.clone();
+    backfill_auth_server_id_from_probe(app, &mut auth);
     prepare_workspace_switch(app);
     app.view.account.apply_auth_ok(&server_url, &label);
     app.view.account.sync_identity_from_session(Some(&auth));
@@ -1404,8 +1430,10 @@ pub(crate) fn apply_worker_event(
     }
     match evt {
         SyncWorkerEvent::HealthOk { server_url, info } => {
+            let observed_server_id = info.server_id.clone();
             app.session.set_network_offline_state(false);
             app.view.account.apply_health_ok(server_url.clone(), info);
+            record_observed_server_id_from_info(app, &server_url, observed_server_id.as_deref());
             handle_health_ok_reconnect(app, ctx, &server_url);
         }
         SyncWorkerEvent::HealthErr {
@@ -1415,9 +1443,11 @@ pub(crate) fn apply_worker_event(
             app.view.account.apply_health_err(server_url, message);
         }
         SyncWorkerEvent::ServerInfoObserved { server_url, info } => {
+            let observed_server_id = info.server_id.clone();
             app.view
                 .account
-                .record_observed_server_info(server_url, info);
+                .record_observed_server_info(server_url.clone(), info);
+            record_observed_server_id_from_info(app, &server_url, observed_server_id.as_deref());
         }
         SyncWorkerEvent::AuthOk {
             auth, initial_pull, ..
@@ -1449,13 +1479,14 @@ pub(crate) fn apply_worker_event(
         }
         SyncWorkerEvent::ConvertLocalOk {
             source_profile_id,
-            auth,
+            mut auth,
             initial_pull,
             ..
         } => {
             app.session.set_network_offline_state(false);
             let label = auth.user.primary_label();
             let server_url = auth.server_url.clone();
+            backfill_auth_server_id_from_probe(app, &mut auth);
             prepare_workspace_switch(app);
             app.view.account.apply_convert_local_ok(&server_url, &label);
             app.view.account.sync_identity_from_session(Some(&auth));
@@ -2442,6 +2473,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "TestPC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
 
         let mut session = papercraft_engine::Session::open_web_cache(None);
@@ -2526,6 +2558,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "TestPC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let pull = SyncPullResponse {
             server_cursor: 1,
@@ -2732,6 +2765,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "PC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let pull = SyncPullResponse {
             server_cursor: 1,
@@ -2760,6 +2794,7 @@ mod tests {
                     storage_engine: "redb".to_string(),
                     max_notebook_bytes: 1_048_576,
                     local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+                    server_id: None,
                 },
             },
         );
@@ -2811,6 +2846,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "PC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let synced_doc = papercraft_doc::Document {
             id: "nb-reauth".to_string(),
@@ -2965,6 +3001,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "TestPC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let empty_pull = SyncPullResponse {
             server_cursor: 0,
@@ -3022,6 +3059,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "TestPC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         }
     }
 
@@ -3623,6 +3661,7 @@ mod tests {
                     storage_engine: "redb".to_string(),
                     max_notebook_bytes: 1_048_576,
                     local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+                    server_id: None,
                 },
             },
         );
@@ -3652,6 +3691,7 @@ mod tests {
                     storage_engine: "redb".to_string(),
                     max_notebook_bytes: 1_048_576,
                     local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+                    server_id: None,
                 },
             },
         );
@@ -3684,6 +3724,7 @@ mod tests {
                     storage_engine: "redb".to_string(),
                     max_notebook_bytes: 1_048_576,
                     local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+                    server_id: None,
                 },
             },
         );
@@ -3740,6 +3781,7 @@ mod tests {
             storage_engine: "redb".to_string(),
             max_notebook_bytes: 1_048_576,
             local_discovery: papercraft_sync_protocol::LocalDiscoverySummary::default(),
+            server_id: None,
         };
         app.session.set_network_offline_state(false);
         app.view.account.apply_health_ok_for_client_version(

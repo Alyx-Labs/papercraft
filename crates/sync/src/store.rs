@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoverySummary, normalize_server_url, sanitize_device_name,
+    sanitize_server_id,
 };
 use sha2::{Digest, Sha256};
 
@@ -14,7 +15,7 @@ use crate::types::{
     ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspaceTarget, GLOBAL_SYNC_FILE, GlobalSyncState,
     MAX_PROFILE_NICKNAME_LEN, MAX_REMEMBERED_SERVER_ACCOUNTS, PROFILES_DIR,
     RememberedServerAccount, SYNC_MANIFEST_FILE, SYNC_MANIFEST_SCHEMA_VERSION, SyncError,
-    SyncManifest,
+    SyncManifest, server_urls_equivalent,
 };
 
 pub const WORKSPACE_LOCK_FILE: &str = ".papercraft.lock";
@@ -379,16 +380,24 @@ pub fn sanitize_remembered_accounts(
             .take()
             .map(|e| e.trim().to_string())
             .filter(|e| !e.is_empty());
+        entry.server_id = entry.server_id.as_deref().and_then(sanitize_server_id);
         if entry.user_id.is_empty() || entry.username.is_empty() {
             continue;
         }
-        let duplicate = cleaned.iter().any(|existing: &RememberedServerAccount| {
-            existing.user_id == entry.user_id
-                && existing.server_url.eq_ignore_ascii_case(&entry.server_url)
-        });
-        if !duplicate {
-            cleaned.push(entry);
+        if let Some(existing) =
+            cleaned
+                .iter_mut()
+                .find(|existing: &&mut RememberedServerAccount| {
+                    existing.user_id == entry.user_id
+                        && server_urls_equivalent(&existing.server_url, &entry.server_url)
+                })
+        {
+            if existing.server_id.is_none() && entry.server_id.is_some() {
+                existing.server_id = entry.server_id;
+            }
+            continue;
         }
+        cleaned.push(entry);
         if cleaned.len() >= MAX_REMEMBERED_SERVER_ACCOUNTS {
             break;
         }
@@ -396,7 +405,7 @@ pub fn sanitize_remembered_accounts(
     cleaned
 }
 
-fn sanitize_cached_sessions(entries: Vec<ActiveAccountSession>) -> Vec<ActiveAccountSession> {
+pub fn sanitize_cached_sessions(entries: Vec<ActiveAccountSession>) -> Vec<ActiveAccountSession> {
     let mut cleaned = Vec::with_capacity(entries.len().min(MAX_REMEMBERED_SERVER_ACCOUNTS));
     for mut entry in entries {
         entry.server_url = normalize_server_url(&entry.server_url)
@@ -411,16 +420,23 @@ fn sanitize_cached_sessions(entries: Vec<ActiveAccountSession>) -> Vec<ActiveAcc
             .map(|e| e.trim().to_string())
             .filter(|e| !e.is_empty());
         entry.device_name = sanitize_device_name(&entry.device_name);
+        entry.server_id = entry.server_id.as_deref().and_then(sanitize_server_id);
         if entry.user.user_id.is_empty() || entry.user.username.is_empty() {
             continue;
         }
-        let duplicate = cleaned.iter().any(|existing: &ActiveAccountSession| {
-            existing.user.user_id == entry.user.user_id
-                && existing.server_url.eq_ignore_ascii_case(&entry.server_url)
-        });
-        if !duplicate {
-            cleaned.push(entry);
+        if let Some(existing) = cleaned
+            .iter_mut()
+            .find(|existing: &&mut ActiveAccountSession| {
+                existing.user.user_id == entry.user.user_id
+                    && server_urls_equivalent(&existing.server_url, &entry.server_url)
+            })
+        {
+            if existing.server_id.is_none() && entry.server_id.is_some() {
+                existing.server_id = entry.server_id;
+            }
+            continue;
         }
+        cleaned.push(entry);
         if cleaned.len() >= MAX_REMEMBERED_SERVER_ACCOUNTS {
             break;
         }
@@ -463,10 +479,14 @@ pub fn load_global_state_checked(root_dir: &Path) -> StoreLoadOutcome<GlobalSync
     parsed.cached_server_sessions =
         sanitize_cached_sessions(std::mem::take(&mut parsed.cached_server_sessions));
     for sess in parsed.cached_server_sessions.clone() {
-        let already_remembered = parsed.remembered_server_accounts.iter().any(|r| {
-            r.user_id == sess.user.user_id && r.server_url.eq_ignore_ascii_case(&sess.server_url)
-        });
-        if !already_remembered {
+        if let Some(existing) = parsed.remembered_server_accounts.iter_mut().find(|r| {
+            r.user_id == sess.user.user_id
+                && server_urls_equivalent(&r.server_url, &sess.server_url)
+        }) {
+            if existing.server_id.is_none() && sess.server_id.is_some() {
+                existing.server_id = sess.server_id;
+            }
+        } else {
             parsed.remember_server_account(&sess);
         }
     }

@@ -232,9 +232,22 @@ fn handle_http_connection(mut stream: TcpStream, state: &Arc<Mutex<MockState>>) 
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 128 * 1024 * 1024,
                 local_discovery: LocalDiscoverySummary::default(),
+                server_id: None,
             }
         };
         send_json_response(&mut stream, &info);
+        return;
+    }
+
+    if method == "POST" && path == "/api/v1/auth/login" {
+        let legacy_auth = serde_json::json!({
+            "access_token": "v0110-access",
+            "refresh_token": "v0110-refresh",
+            "expires_at_ms": 9_999_999_999_i64,
+            "refresh_expires_at_ms": 9_999_999_999_i64,
+            "user": sample_user(),
+        });
+        send_json_response(&mut stream, &legacy_auth);
         return;
     }
 
@@ -366,6 +379,7 @@ fn sample_session_auth(base_url: &str) -> ActiveAccountSession {
         refresh_expires_at_ms: 9_999_999_999,
         device_name: "SimDesktop".to_string(),
         last_auth_ms: 1_000,
+        server_id: None,
     }
 }
 
@@ -694,4 +708,44 @@ fn simulate_server_compatibility_and_notebook_conflicts() {
     run_scenario_1_incompatible_blocks(&client, &mut session, &server);
     run_scenario_2_recommended_update(&client, &mut session, &server);
     run_scenario_3_conflict_vs_block(&client, &mut session, &server);
+}
+
+#[test]
+fn legacy_v0_11_0_server_without_server_id_works_end_to_end() {
+    let server = MockSyncServer::start("0.11.0", PROTOCOL_VERSION, Vec::new());
+    let client = SyncHttpClient::new();
+    let info = client.health(&server.base_url()).unwrap();
+    assert_eq!(info.server_id, None);
+    let mut auth = client
+        .login(
+            &server.base_url(),
+            &papercraft_sync_protocol::LoginRequest {
+                email: Some("alex@example.com".to_string()),
+                username: String::new(),
+                password: "secret-password".to_string(),
+                device_name: Some("SimDesktop".to_string()),
+            },
+            "SimDesktop",
+        )
+        .unwrap();
+    assert_eq!(auth.server_id, None);
+    let (pull, _) = client.pull_with_refresh(&mut auth, 0).unwrap();
+
+    let mut session = Session::open_web_cache(None);
+    session
+        .execute(
+            "profile.completeFirstAccess",
+            &json!({ "nickname": "Alex" }),
+        )
+        .unwrap();
+    session.enter_online_server_session(auth, pull);
+    assert!(session.is_viewing_cloud());
+    assert_eq!(session.remembered_server_accounts().len(), 1);
+    assert_eq!(session.remembered_server_accounts()[0].server_id, None);
+
+    let batch = session.prepare_sync_batch().unwrap();
+    let mut active = session.active_account_session().unwrap().clone();
+    let outcome = run_sync_cycle(&client, &mut active, &batch).unwrap();
+    session.apply_sync_outcome(outcome).unwrap();
+    assert_eq!(session.remembered_server_accounts().len(), 1);
 }

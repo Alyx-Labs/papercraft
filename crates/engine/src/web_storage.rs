@@ -980,7 +980,11 @@ fn merge_cached_server_sessions(
                 if sess.last_auth_ms >= cur.last_auth_ms
                     && (!sess.access_token.is_empty() || cur.access_token.is_empty())
                 {
+                    let keep_sid = sess.server_id.clone().or_else(|| cur.server_id.clone());
                     *cur = sess.clone();
+                    cur.server_id = keep_sid;
+                } else if cur.server_id.is_none() && sess.server_id.is_some() {
+                    cur.server_id = sess.server_id.clone();
                 }
             }
             None => {
@@ -1022,11 +1026,40 @@ fn merge_remembered_accounts(
             .find(|a| cloud_account_cache_key(&a.server_url, &a.user_id) == key)
         {
             if acct.last_used_at_ms >= cur.last_used_at_ms {
+                let keep_sid = acct.server_id.clone().or_else(|| cur.server_id.clone());
                 *cur = acct.clone();
+                cur.server_id = keep_sid;
+            } else if cur.server_id.is_none() && acct.server_id.is_some() {
+                cur.server_id = acct.server_id.clone();
             }
         } else {
             target.push(acct.clone());
         }
+    }
+}
+
+/// Removes remembered shortcuts, cached server sessions, and active cloud pointers whose
+/// workspace keys appear in `delete_workspaces` so cross-tab deletes never resurrect accounts.
+pub fn prune_deleted_workspaces_from_global(
+    global: &mut GlobalSyncState,
+    delete_workspaces: &HashSet<String>,
+) {
+    if delete_workspaces.is_empty() {
+        return;
+    }
+    global.remembered_server_accounts.retain(|acct| {
+        !delete_workspaces.contains(&cloud_workspace_key(&acct.server_url, &acct.user_id))
+    });
+    global.cached_server_sessions.retain(|sess| {
+        !delete_workspaces.contains(&cloud_workspace_key(&sess.server_url, &sess.user.user_id))
+    });
+    if let ActiveWorkspaceTarget::Cloud {
+        ref server_url,
+        ref user_id,
+    } = global.active_workspace
+        && delete_workspaces.contains(&cloud_workspace_key(server_url, user_id))
+    {
+        global.active_workspace = ActiveWorkspaceTarget::Local;
     }
 }
 
@@ -2489,6 +2522,7 @@ impl Session {
         self.sync.global.merge_release_notices_from(incoming);
         self.sync.global.merge_preference_sync_flags_from(incoming);
         sanitize_global_state(&mut self.sync.global);
+        prune_deleted_workspaces_from_global(&mut self.sync.global, delete_workspaces);
 
         if let Some(ref mut active_sess) = self.sync.active_server_session {
             let active_key =
@@ -3564,6 +3598,7 @@ mod tests {
             refresh_expires_at_ms: 9_999_999_999_000,
             device_name: "Web".to_string(),
             last_auth_ms: 100,
+            server_id: None,
         };
         let doc = build_rich_test_doc("nb-cloud-rich", "Cloud Rich");
         let expected_pdf = doc.pdf_documents[0].bytes.clone();
@@ -3984,6 +4019,7 @@ mod tests {
             refresh_expires_at_ms: 9_999_999_999_000,
             device_name: "Web".to_string(),
             last_auth_ms,
+            server_id: None,
         }
     }
 
@@ -5447,5 +5483,60 @@ mod tests {
             6_000,
         );
         assert_eq!(resolved2.merged_doc.strokes.len(), 2);
+    }
+
+    #[test]
+    fn cross_tab_patch_prunes_deleted_server_accounts_without_resurrection() {
+        let mut session = Session::open_web_storage(None);
+        session.complete_first_access_nickname("Tester").unwrap();
+
+        let uuid_old = "550e8400-e29b-41d4-a716-446655440050";
+        let uuid_new = "550e8400-e29b-41d4-a716-446655440060";
+        let mut old_acct = sample_cloud_auth("tok-1", "ref-1", 100);
+        old_acct.user.user_id = uuid_old.to_string();
+        old_acct.user.email = Some("alyx@gmail.com".to_string());
+        let mut new_acct = sample_cloud_auth("tok-2", "ref-2", 200);
+        new_acct.user.user_id = uuid_new.to_string();
+        new_acct.user.email = Some("alyx@gmail.com".to_string());
+
+        let pull_old = SyncPullResponse {
+            server_cursor: 1,
+            user: old_acct.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        session.enter_online_server_session(old_acct.clone(), pull_old);
+
+        let mut peer_global = session.sync.global.clone();
+        peer_global.remember_server_account(&new_acct);
+        peer_global.upsert_cached_server_session(new_acct.clone());
+        let old_ws_key = cloud_workspace_key(&old_acct.server_url, uuid_old);
+        peer_global.forget_server_account(&old_acct.server_url, uuid_old);
+
+        let mut patch = WebStorageRemotePatch {
+            global: Some(peer_global),
+            ..Default::default()
+        };
+        patch.delete_workspaces.insert(old_ws_key.clone());
+
+        let result = session.apply_web_storage_remote_patch(patch);
+        assert!(result.active_workspace_removed);
+        assert_eq!(session.remembered_server_accounts().len(), 1);
+        assert_eq!(session.remembered_server_accounts()[0].user_id, uuid_new);
+        assert!(!session.has_cached_server_account(&old_acct.server_url, uuid_old));
+
+        // Direct helper also clears active_workspace pointer when deleted.
+        let mut merged_global = session.sync.global.clone();
+        merged_global.active_workspace = ActiveWorkspaceTarget::Cloud {
+            server_url: new_acct.server_url.clone(),
+            user_id: uuid_new.to_string(),
+        };
+        let mut del = HashSet::new();
+        del.insert(cloud_workspace_key(&new_acct.server_url, uuid_new));
+        prune_deleted_workspaces_from_global(&mut merged_global, &del);
+        assert!(merged_global.remembered_server_accounts.is_empty());
+        assert!(merged_global.cached_server_sessions.is_empty());
+        assert_eq!(merged_global.active_workspace, ActiveWorkspaceTarget::Local);
     }
 }

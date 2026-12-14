@@ -17,17 +17,18 @@ use papercraft_sync::{
     SyncManifest, SyncStatusSummary, SyncedAppearancePrefs, SyncedToolbarPrefs,
     WELCOME_BANNER_NOTICE_REVISION, WorkspaceLockOutcome, can_safely_delete_account_dir,
     compute_document_page_elements, default_device_name, effective_notice_revision,
-    load_global_state_checked, load_manifest, load_manifest_checked, merge_documents_three_way,
-    outcome_from_full_pull, profile_library_dir, rename_with_retry, resolve_account_library_dir,
-    sanitize_account_dir_segment, sanitize_client_id, sanitize_profile_nickname,
+    is_duplicate_remembered_account, load_global_state_checked, load_manifest,
+    load_manifest_checked, merge_documents_three_way, outcome_from_full_pull, profile_library_dir,
+    rename_with_retry, resolve_account_library_dir, sanitize_account_dir_segment,
+    sanitize_cached_sessions, sanitize_client_id, sanitize_profile_nickname,
     sanitize_release_version, sanitize_remembered_accounts, save_global_state, save_manifest,
-    strip_conflict_copy_suffix, try_acquire_workspace_lock,
+    server_urls_equivalent, strip_conflict_copy_suffix, try_acquire_workspace_lock,
 };
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
     RemoteFolderRecord, SyncPullResponse, canonical_document_body_hash, canonical_document_hash,
     canonical_document_page_hashes, canonical_prefs_hash, normalize_server_url, now_unix_ms,
-    sanitize_device_name,
+    sanitize_device_name, sanitize_server_id,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -201,7 +202,10 @@ impl Session {
             if let Some(pid) = ws.workspace_key.strip_prefix("local:") {
                 local_profiles.insert(pid.to_string(), bundle);
             } else if let Some(acct_key) = ws.workspace_key.strip_prefix("cloud:") {
-                cloud_accounts.insert(acct_key.to_string(), bundle);
+                let norm_key = normalize_cloud_account_bundle_key(acct_key);
+                if norm_key == acct_key || !cloud_accounts.contains_key(&norm_key) {
+                    cloud_accounts.insert(norm_key, bundle);
+                }
             }
         }
         let mut session = Self::open_web_cache_struct(WebWorkspaceCache {
@@ -232,6 +236,9 @@ impl Session {
             }
         }
         session.sync.web_tracker = tracker;
+        if session.deduplicate_server_accounts() {
+            session.capture_active_web_delta_into_pending(true);
+        }
         session
     }
 
@@ -250,7 +257,9 @@ impl Session {
                 )
             })
         {
-            return Self::open_web_cache_struct(cache);
+            let mut session = Self::open_web_cache_struct(cache);
+            let _ = session.deduplicate_server_accounts();
+            return session;
         }
 
         let mut session = Self::default();
@@ -271,6 +280,16 @@ impl Session {
     fn open_web_cache_struct(mut cache: WebWorkspaceCache) -> Self {
         sanitize_global_state(&mut cache.global);
         migrate_web_cache_if_needed(&mut cache);
+        if !cache.cloud_accounts.is_empty() {
+            let mut normalized_cloud = HashMap::with_capacity(cache.cloud_accounts.len());
+            for (raw_key, bundle) in std::mem::take(&mut cache.cloud_accounts) {
+                let norm_key = normalize_cloud_account_bundle_key(&raw_key);
+                if norm_key == raw_key || !normalized_cloud.contains_key(&norm_key) {
+                    normalized_cloud.insert(norm_key, bundle);
+                }
+            }
+            cache.cloud_accounts = normalized_cloud;
+        }
 
         if let ActiveWorkspaceTarget::Cloud {
             ref server_url,
@@ -575,6 +594,9 @@ impl Session {
                 OwnerId::CloudUser(uid),
                 manifest_outcome,
             );
+            if session.deduplicate_server_accounts() {
+                session.sync_persist_global_state();
+            }
             return session;
         }
 
@@ -599,6 +621,9 @@ impl Session {
             OwnerId::LocalProfile(pid),
             manifest_outcome,
         );
+        if session.deduplicate_server_accounts() {
+            session.sync_persist_global_state();
+        }
         session
     }
 
@@ -1495,9 +1520,314 @@ impl Session {
             .global
             .upsert_cached_server_session(updated.clone());
         self.sync.active_server_session = Some(updated);
+        let deduped = self.deduplicate_server_accounts();
         self.sync_persist_global_state();
         self.save_current_web_bundle();
+        if deduped {
+            self.capture_active_web_delta_into_pending(true);
+        }
         self.bump_revision();
+    }
+
+    /// Records an observed `server_id` from `/api/v1/health` for `server_url` and runs safe
+    /// duplicate account cleanup when alias URLs resolve to the same physical server.
+    pub fn record_observed_server_id(&mut self, server_url: &str, server_id: &str) -> bool {
+        let Some(clean_sid) = sanitize_server_id(server_id) else {
+            return false;
+        };
+        let norm_url =
+            normalize_server_url(server_url).unwrap_or_else(|_| server_url.trim().to_string());
+        let mut changed = false;
+        if let Some(ref mut active) = self.sync.active_server_session
+            && server_urls_equivalent(&active.server_url, &norm_url)
+            && active.server_id.as_deref() != Some(clean_sid.as_str())
+        {
+            active.server_id = Some(clean_sid.clone());
+            changed = true;
+        }
+        for sess in &mut self.sync.global.cached_server_sessions {
+            if server_urls_equivalent(&sess.server_url, &norm_url)
+                && sess.server_id.as_deref() != Some(clean_sid.as_str())
+            {
+                sess.server_id = Some(clean_sid.clone());
+                changed = true;
+            }
+        }
+        for acct in &mut self.sync.global.remembered_server_accounts {
+            if server_urls_equivalent(&acct.server_url, &norm_url)
+                && acct.server_id.as_deref() != Some(clean_sid.as_str())
+            {
+                acct.server_id = Some(clean_sid.clone());
+                changed = true;
+            }
+        }
+        let deduped = self.deduplicate_server_accounts();
+        if changed || deduped {
+            if !self.is_local_storage_locked() {
+                self.sync_persist_global_state();
+            }
+            self.capture_active_web_delta_into_pending(deduped);
+            self.bump_revision();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn build_dedup_priority_list(&self) -> (Vec<RememberedServerAccount>, bool) {
+        let mut rest = self.sync.global.remembered_server_accounts.clone();
+        let mut priority = Vec::with_capacity(rest.len() + 1);
+        let mut active_added = false;
+        if let Some(ref active) = self.sync.active_server_session {
+            let mut active_rem = RememberedServerAccount::from_session(active);
+            if let Some(pos) = rest.iter().position(|r| {
+                r.user_id == active_rem.user_id
+                    && server_urls_equivalent(&r.server_url, &active_rem.server_url)
+            }) {
+                let existing = rest.remove(pos);
+                active_rem.last_used_at_ms =
+                    active_rem.last_used_at_ms.max(existing.last_used_at_ms);
+                if active_rem.server_id.is_none() {
+                    active_rem.server_id = existing.server_id;
+                }
+            } else {
+                active_added = true;
+            }
+            priority.push(active_rem);
+        }
+        rest.sort_by_key(|a| std::cmp::Reverse(a.last_used_at_ms));
+        priority.extend(rest);
+        (priority, active_added)
+    }
+
+    fn is_active_cloud_account(&self, server_url: &str, user_id: &str) -> bool {
+        self.sync.active_server_session.as_ref().is_some_and(|s| {
+            s.user.user_id == user_id && server_urls_equivalent(&s.server_url, server_url)
+        })
+    }
+
+    fn can_safely_retire_duplicate_account(&self, cand: &RememberedServerAccount) -> bool {
+        if self.is_active_cloud_account(&cand.server_url, &cand.user_id) {
+            return false;
+        }
+        if self.server_account_pending_changes_count(&cand.server_url, &cand.user_id) > 0 {
+            return false;
+        }
+        if let Some(ref root) = self.sync.desktop_root {
+            let cand_dir = resolve_account_library_dir(root, &cand.server_url, &cand.user_id);
+            if cand_dir.exists() {
+                match load_manifest_checked(&cand_dir) {
+                    StoreLoadOutcome::Missing => {}
+                    StoreLoadOutcome::Loaded(m) if m.pending_changes_count() == 0 => {}
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    fn propagate_server_id_to_sessions(
+        &mut self,
+        server_url: &str,
+        user_id: &str,
+        server_id: Option<&str>,
+    ) -> bool {
+        let Some(clean_sid) = server_id.and_then(sanitize_server_id) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(ref mut active) = self.sync.active_server_session
+            && active.user.user_id == user_id
+            && server_urls_equivalent(&active.server_url, server_url)
+            && active.server_id.is_none()
+        {
+            active.server_id = Some(clean_sid.clone());
+            changed = true;
+        }
+        for sess in &mut self.sync.global.cached_server_sessions {
+            if sess.user.user_id == user_id
+                && server_urls_equivalent(&sess.server_url, server_url)
+                && sess.server_id.is_none()
+            {
+                sess.server_id = Some(clean_sid.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn retire_duplicate_server_cache(
+        &mut self,
+        canon_url: &str,
+        canon_uid: &str,
+        cand_url: &str,
+        cand_uid: &str,
+    ) {
+        self.sync.global.cached_server_sessions.retain(|s| {
+            !(s.user.user_id == cand_uid && server_urls_equivalent(&s.server_url, cand_url))
+        });
+        if let ActiveWorkspaceTarget::Cloud {
+            ref server_url,
+            ref user_id,
+        } = self.sync.global.active_workspace
+            && user_id == cand_uid
+            && server_urls_equivalent(server_url, cand_url)
+        {
+            self.sync.global.active_workspace = if self
+                .sync
+                .global
+                .has_cached_server_session(canon_url, canon_uid)
+            {
+                ActiveWorkspaceTarget::Cloud {
+                    server_url: canon_url.to_string(),
+                    user_id: canon_uid.to_string(),
+                }
+            } else {
+                ActiveWorkspaceTarget::Local
+            };
+        }
+        if self.sync.web_cache_enabled {
+            let cand_key = cloud_account_cache_key(cand_url, cand_uid);
+            let canon_key = cloud_account_cache_key(canon_url, canon_uid);
+            if cand_key != canon_key {
+                self.sync.web_cloud_bundles.remove(&cand_key);
+                let cand_ws = cloud_workspace_key(cand_url, cand_uid);
+                self.sync.web_tracker.workspaces.remove(&cand_ws);
+                self.sync
+                    .web_tracker
+                    .applied_revisions
+                    .workspaces
+                    .remove(&cand_ws);
+                let mut del = WebStorageDelta {
+                    urgent: true,
+                    ..Default::default()
+                };
+                del.delete_workspaces.insert(cand_ws);
+                self.sync.pending_web_delta.merge(del);
+            }
+        }
+        if let Some(ref root) = self.sync.desktop_root {
+            let cand_dir = resolve_account_library_dir(root, cand_url, cand_uid);
+            let canon_dir = resolve_account_library_dir(root, canon_url, canon_uid);
+            if cand_dir != canon_dir
+                && cand_dir.exists()
+                && can_safely_delete_account_dir(root, cand_url, cand_uid, &cand_dir)
+            {
+                let _ = fs::remove_dir_all(&cand_dir);
+            }
+        }
+    }
+
+    fn prune_duplicate_cached_sessions(&mut self, kept: &[RememberedServerAccount]) -> bool {
+        let mut changed = false;
+        let cached_snapshot = self.sync.global.cached_server_sessions.clone();
+        for sess in cached_snapshot {
+            let cand = RememberedServerAccount::from_session(&sess);
+            let Some(canon) = kept.iter().find(|canon| {
+                is_duplicate_remembered_account(canon, &cand)
+                    && !(canon.user_id == cand.user_id
+                        && server_urls_equivalent(&canon.server_url, &cand.server_url))
+            }) else {
+                continue;
+            };
+            if self.can_safely_retire_duplicate_account(&cand) {
+                self.retire_duplicate_server_cache(
+                    &canon.server_url,
+                    &canon.user_id,
+                    &cand.server_url,
+                    &cand.user_id,
+                );
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn merge_exact_duplicate_account(
+        &mut self,
+        canon: &mut RememberedServerAccount,
+        cand: RememberedServerAccount,
+    ) -> bool {
+        let mut session_sid_updated = false;
+        if canon.server_id.is_none() && cand.server_id.is_some() {
+            canon.server_id = cand.server_id;
+            session_sid_updated = self.propagate_server_id_to_sessions(
+                &canon.server_url,
+                &canon.user_id,
+                canon.server_id.as_deref(),
+            );
+        }
+        canon.last_used_at_ms = canon.last_used_at_ms.max(cand.last_used_at_ms);
+        session_sid_updated
+    }
+
+    fn try_retire_duplicate_account(
+        &mut self,
+        canon: &mut RememberedServerAccount,
+        cand: &RememberedServerAccount,
+    ) -> (bool, bool) {
+        if !self.can_safely_retire_duplicate_account(cand) {
+            return (false, false);
+        }
+        let mut session_sid_updated = false;
+        if canon.server_id.is_none() && cand.server_id.is_some() && canon.user_id == cand.user_id {
+            canon.server_id = cand.server_id.clone();
+            session_sid_updated = self.propagate_server_id_to_sessions(
+                &canon.server_url,
+                &canon.user_id,
+                cand.server_id.as_deref(),
+            );
+        }
+        self.retire_duplicate_server_cache(
+            &canon.server_url,
+            &canon.user_id,
+            &cand.server_url,
+            &cand.user_id,
+        );
+        (true, session_sid_updated)
+    }
+
+    fn deduplicate_server_accounts(&mut self) -> bool {
+        if self.is_local_storage_locked() {
+            return false;
+        }
+        let (priority, active_added) = self.build_dedup_priority_list();
+        let mut kept: Vec<RememberedServerAccount> = Vec::with_capacity(priority.len());
+        let mut structure_changed = active_added;
+        let mut session_sid_updated = false;
+
+        for cand in priority {
+            let Some(canon_idx) = kept
+                .iter()
+                .position(|canon| is_duplicate_remembered_account(canon, &cand))
+            else {
+                kept.push(cand);
+                continue;
+            };
+            let exact_same = kept[canon_idx].user_id == cand.user_id
+                && server_urls_equivalent(&kept[canon_idx].server_url, &cand.server_url);
+            if exact_same {
+                session_sid_updated |=
+                    self.merge_exact_duplicate_account(&mut kept[canon_idx], cand);
+                structure_changed = true;
+                continue;
+            }
+            let (retired, sid_updated) =
+                self.try_retire_duplicate_account(&mut kept[canon_idx], &cand);
+            session_sid_updated |= sid_updated;
+            if retired {
+                structure_changed = true;
+            } else {
+                kept.push(cand);
+            }
+        }
+
+        if structure_changed {
+            self.sync.global.remembered_server_accounts = kept;
+        }
+        let pruned_sessions = self
+            .prune_duplicate_cached_sessions(&self.sync.global.remembered_server_accounts.clone());
+        structure_changed || session_sid_updated || pruned_sessions
     }
 
     pub fn set_server_url_preference(&mut self, raw_url: &str) -> Result<String, String> {
@@ -1525,7 +1855,7 @@ impl Session {
         let norm_url = normalize_server_url(server_url).map_err(|e| e.to_string())?;
         let clean_uid = user_id.trim().to_string();
         let was_active = self.sync.active_server_session.as_ref().is_some_and(|s| {
-            s.user.user_id == clean_uid && s.server_url.eq_ignore_ascii_case(&norm_url)
+            s.user.user_id == clean_uid && server_urls_equivalent(&s.server_url, &norm_url)
         });
         let had_disk_cache =
             self.sync.desktop_root.as_ref().is_some_and(|root| {
@@ -1843,6 +2173,10 @@ impl Session {
         }
         next.history.clear();
         next.flush_active_workspace_to_storage();
+        if next.deduplicate_server_accounts() {
+            next.sync_persist_global_state();
+            next.capture_active_web_delta_into_pending(true);
+        }
 
         *self = next;
         self.bump_revision();
@@ -2626,7 +2960,14 @@ impl Session {
         }
         self.sync_active_notebook_slot();
 
-        if let Some(refreshed) = outcome.refreshed_session {
+        if let Some(mut refreshed) = outcome.refreshed_session {
+            if refreshed.server_id.is_none() {
+                refreshed.server_id = self
+                    .sync
+                    .active_server_session
+                    .as_ref()
+                    .and_then(|s| s.server_id.clone());
+            }
             self.sync.global.server_url = refreshed.server_url.clone();
             self.sync.global.server_configured = true;
             self.sync.global.remember_server_account(&refreshed);
@@ -2634,7 +2975,11 @@ impl Session {
                 .global
                 .upsert_cached_server_session(refreshed.clone());
             self.sync.active_server_session = Some(refreshed);
+            let deduped = self.deduplicate_server_accounts();
             self.sync_persist_global_state();
+            if deduped {
+                self.capture_active_web_delta_into_pending(true);
+            }
         } else if let Some(sess) = self.sync.active_server_session.as_mut()
             && sess.user != outcome.server_user
         {
@@ -2642,7 +2987,11 @@ impl Session {
             let sess_clone = sess.clone();
             self.sync.global.remember_server_account(&sess_clone);
             self.sync.global.upsert_cached_server_session(sess_clone);
+            let deduped = self.deduplicate_server_accounts();
             self.sync_persist_global_state();
+            if deduped {
+                self.capture_active_web_delta_into_pending(true);
+            }
         }
 
         self.sync.manifest.last_server_cursor = outcome.new_cursor;
@@ -4163,6 +4512,14 @@ pub(crate) fn ensure_default_profile_in_global(global: &mut GlobalSyncState) -> 
     id
 }
 
+pub(crate) fn normalize_cloud_account_bundle_key(acct_key: &str) -> String {
+    if let Some((url_part, uid_part)) = acct_key.rsplit_once('|') {
+        cloud_account_cache_key(url_part, uid_part)
+    } else {
+        acct_key.to_string()
+    }
+}
+
 pub(crate) fn cloud_account_cache_key(server_url: &str, user_id: &str) -> String {
     let norm = normalize_server_url(server_url).unwrap_or_else(|_| server_url.trim().to_string());
     format!("{norm}|{}", sanitize_account_dir_segment(user_id))
@@ -4466,6 +4823,20 @@ pub(crate) fn sanitize_global_state(global: &mut GlobalSyncState) {
     let _ = global.migrate_legacy_session();
     global.remembered_server_accounts =
         sanitize_remembered_accounts(std::mem::take(&mut global.remembered_server_accounts));
+    global.cached_server_sessions =
+        sanitize_cached_sessions(std::mem::take(&mut global.cached_server_sessions));
+    if let ActiveWorkspaceTarget::Cloud {
+        ref mut server_url,
+        ref mut user_id,
+    } = global.active_workspace
+    {
+        *server_url =
+            normalize_server_url(server_url).unwrap_or_else(|_| DEFAULT_SERVER_URL.to_string());
+        *user_id = user_id.trim().to_string();
+        if user_id.is_empty() {
+            global.active_workspace = ActiveWorkspaceTarget::Local;
+        }
+    }
     for prof in &mut global.local_profiles {
         prof.local_profile_id = sanitize_account_dir_segment(&prof.local_profile_id);
         prof.nickname = sanitize_profile_nickname(&prof.nickname);
@@ -4679,6 +5050,7 @@ mod tests {
             refresh_expires_at_ms: 9_999_999,
             device_name: "TestPC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         }
     }
 
@@ -7971,5 +8343,157 @@ mod tests {
         assert!(reopened.is_local_storage_locked());
         reopened.flush_for_exit();
         assert_eq!(std::fs::read(&manifest_path).unwrap(), original_bytes);
+    }
+
+    #[test]
+    fn deduplicate_retires_stale_user_id_when_clean_and_preserves_when_dirty() {
+        let dir = temp_dir("dedup_stale_uid");
+        let uuid_old = "550e8400-e29b-41d4-a716-446655440010";
+        let uuid_new = "550e8400-e29b-41d4-a716-446655440020";
+
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let old_acct = fake_account(uuid_old, "alyx@gmail.com", "alyx");
+        session.enter_online_server_session(old_acct.clone(), empty_pull_for(&old_acct, 1));
+        session
+            .execute("notebook.create", &json!({ "title": "Old Note" }))
+            .unwrap();
+        // Old account still has 1 unsynced notebook -> logging in with new user_id MUST preserve old cache!
+        assert!(session.server_account_pending_changes_count(&old_acct.server_url, uuid_old) >= 1);
+
+        let new_acct = fake_account(uuid_new, "ALYX@gmail.com", "alyx");
+        session.enter_online_server_session(new_acct.clone(), empty_pull_for(&new_acct, 1));
+        assert_eq!(
+            session.remembered_server_accounts().len(),
+            2,
+            "dirty stale account must not be auto-retired while unsynced edits exist"
+        );
+
+        // Now test clean stale account: should be automatically retired on login and on desktop reopen.
+        let clean_dir = temp_dir("dedup_stale_uid_clean");
+        let mut clean_session = Session::open_desktop_library(clean_dir.0.clone());
+        clean_session.enter_online_server_session(old_acct.clone(), empty_pull_for(&old_acct, 1));
+        let old_cache_dir =
+            resolve_account_library_dir(&clean_dir.0, &old_acct.server_url, uuid_old);
+        assert!(old_cache_dir.is_dir());
+
+        clean_session.enter_online_server_session(new_acct.clone(), empty_pull_for(&new_acct, 1));
+        assert_eq!(clean_session.remembered_server_accounts().len(), 1);
+        assert_eq!(
+            clean_session.remembered_server_accounts()[0].user_id,
+            uuid_new
+        );
+        assert!(!old_cache_dir.exists());
+        assert!(clean_session.has_cached_server_account(&new_acct.server_url, uuid_new));
+        assert!(!clean_session.has_cached_server_account(&old_acct.server_url, uuid_old));
+
+        // Simulate legacy disk state where both entries exist on disk; startup cleans it automatically.
+        clean_session.sync.global.remember_server_account(&old_acct);
+        clean_session.sync_persist_global_state();
+        drop(clean_session);
+        let reopened = Session::open_desktop_library(clean_dir.0.clone());
+        assert_eq!(reopened.remembered_server_accounts().len(), 1);
+        assert_eq!(reopened.remembered_server_accounts()[0].user_id, uuid_new);
+    }
+
+    #[test]
+    fn deduplicate_retires_alias_urls_and_respects_pending_and_server_id() {
+        let dir = temp_dir("dedup_alias_urls");
+        let uuid = "550e8400-e29b-41d4-a716-446655440030";
+        let mut session = Session::open_desktop_library(dir.0.clone());
+
+        let mut acct_localhost = fake_account(uuid, "alyx@gmail.com", "alyx");
+        acct_localhost.server_url = "http://localhost:8787".to_string();
+        session.enter_online_server_session(
+            acct_localhost.clone(),
+            empty_pull_for(&acct_localhost, 1),
+        );
+        let localhost_dir = resolve_account_library_dir(&dir.0, &acct_localhost.server_url, uuid);
+        assert!(localhost_dir.is_dir());
+
+        // Switching to 127.0.0.1 with clean localhost cache deduplicates localhost automatically.
+        let mut acct_ip = fake_account(uuid, "alyx@gmail.com", "alyx");
+        acct_ip.server_url = "http://127.0.0.1:8787".to_string();
+        session.enter_online_server_session(acct_ip.clone(), empty_pull_for(&acct_ip, 1));
+        assert_eq!(session.remembered_server_accounts().len(), 1);
+        assert_eq!(
+            session.remembered_server_accounts()[0].server_url,
+            "http://127.0.0.1:8787"
+        );
+        assert!(!localhost_dir.exists());
+
+        // Different LAN URL with non-UUID id waits until server_id observation confirms same physical server.
+        let non_uuid_dir = temp_dir("dedup_server_id_obs");
+        let mut obs_sess = Session::open_desktop_library(non_uuid_dir.0.clone());
+        let mut lan_acct = fake_account("user-custom-1", "alyx@gmail.com", "alyx");
+        lan_acct.server_url = "http://192.168.1.44:8787".to_string();
+        obs_sess.enter_online_server_session(lan_acct.clone(), empty_pull_for(&lan_acct, 1));
+
+        let mut ip_acct = fake_account("user-custom-1", "alyx@gmail.com", "alyx");
+        ip_acct.server_url = "http://127.0.0.1:8787".to_string();
+        obs_sess.enter_online_server_session(ip_acct.clone(), empty_pull_for(&ip_acct, 1));
+        assert_eq!(obs_sess.remembered_server_accounts().len(), 2);
+
+        // Observing matching server_id on both URLs deduplicates automatically.
+        assert!(obs_sess.record_observed_server_id("http://127.0.0.1:8787", "srv-same"));
+        assert_eq!(obs_sess.remembered_server_accounts().len(), 2);
+        assert!(obs_sess.record_observed_server_id("http://192.168.1.44:8787", "srv-same"));
+        assert_eq!(obs_sess.remembered_server_accounts().len(), 1);
+        assert_eq!(
+            obs_sess.remembered_server_accounts()[0].server_url,
+            "http://127.0.0.1:8787"
+        );
+
+        // Distinct server_id NEVER merges even if user_id and email match.
+        let mut other_srv = fake_account("user-custom-1", "alyx@gmail.com", "alyx");
+        other_srv.server_url = "http://100.64.0.9:8787".to_string();
+        other_srv.server_id = Some("srv-different".to_string());
+        obs_sess.enter_online_server_session(other_srv, empty_pull_for(&ip_acct, 1));
+        assert_eq!(obs_sess.remembered_server_accounts().len(), 2);
+    }
+
+    #[test]
+    fn deduplicate_desktop_protects_shared_legacy_and_corrupt_manifest_dirs() {
+        let dir = temp_dir("dedup_legacy_protect");
+        let uuid = "550e8400-e29b-41d4-a716-446655440040";
+        let legacy_dir = papercraft_sync::account_library_dir(&dir.0, uuid);
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let sentinel = legacy_dir.join("keep_me.txt");
+        std::fs::write(&sentinel, b"important").unwrap();
+
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let mut a1 = fake_account(uuid, "alyx@gmail.com", "alyx");
+        a1.server_url = "http://localhost:8787".to_string();
+        let mut a2 = fake_account(uuid, "alyx@gmail.com", "alyx");
+        a2.server_url = "http://127.0.0.1:8787".to_string();
+
+        // Both map to unstamped legacy_dir -> cand_dir == canon_dir so legacy_dir is never deleted!
+        session.sync.global.remember_server_account(&a1);
+        session.sync.global.remember_server_account(&a2);
+        assert!(session.deduplicate_server_accounts());
+        assert_eq!(session.remembered_server_accounts().len(), 1);
+        assert!(sentinel.exists());
+
+        // Corrupt manifest in scoped duplicate dir prevents auto-retirement!
+        let cand_scoped = papercraft_sync::account_library_dir_for_server(
+            &dir.0,
+            "http://192.168.1.50:8787",
+            uuid,
+        );
+        std::fs::create_dir_all(&cand_scoped).unwrap();
+        std::fs::write(
+            cand_scoped.join(papercraft_sync::SYNC_MANIFEST_FILE),
+            b"{corrupt",
+        )
+        .unwrap();
+        let mut a3 = fake_account(uuid, "alyx@gmail.com", "alyx");
+        a3.server_url = "http://192.168.1.50:8787".to_string();
+        session.sync.global.remember_server_account(&a3);
+        // Set a2 newer so a2 is canonical and a3 is candidate.
+        session.sync.global.remember_server_account(&a2);
+        assert!(!session.can_safely_retire_duplicate_account(
+            &papercraft_sync::RememberedServerAccount::from_session(&a3)
+        ));
+        assert_eq!(session.remembered_server_accounts().len(), 2);
+        assert!(cand_scoped.exists());
     }
 }

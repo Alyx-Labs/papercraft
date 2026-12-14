@@ -7,7 +7,7 @@ use papercraft_doc::{
 use papercraft_sync_protocol::{
     AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, LocalFolderChange,
     LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord,
-    ServerCompatibilityStatus, UserProfile, normalize_server_url, now_unix_ms,
+    ServerCompatibilityStatus, UserProfile, normalize_server_url, now_unix_ms, sanitize_server_id,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -75,9 +75,32 @@ pub struct RememberedServerAccount {
     pub display_name: String,
     #[serde(default)]
     pub last_used_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 impl RememberedServerAccount {
+    pub fn from_session(auth: &ActiveAccountSession) -> Self {
+        let server_url = normalize_server_url(&auth.server_url)
+            .unwrap_or_else(|_| auth.server_url.trim().to_string());
+        let email = auth
+            .user
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Self {
+            user_id: auth.user.user_id.trim().to_string(),
+            server_url,
+            username: auth.user.username.trim().to_string(),
+            email,
+            display_name: auth.user.display_name.trim().to_string(),
+            last_used_at_ms: auth.last_auth_ms,
+            server_id: auth.server_id.as_deref().and_then(sanitize_server_id),
+        }
+    }
+
     pub fn primary_label(&self) -> String {
         let disp = self.display_name.trim();
         if !disp.is_empty() {
@@ -129,6 +152,112 @@ pub struct ActiveAccountSession {
     pub refresh_expires_at_ms: i64,
     pub device_name: String,
     pub last_auth_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+}
+
+/// Returns `true` when two server URLs normalize to the same canonical base URL.
+pub fn server_urls_equivalent(a: &str, b: &str) -> bool {
+    let na = normalize_server_url(a).unwrap_or_else(|_| a.trim().trim_end_matches('/').to_string());
+    let nb = normalize_server_url(b).unwrap_or_else(|_| b.trim().trim_end_matches('/').to_string());
+    na.eq_ignore_ascii_case(&nb)
+}
+
+fn parse_normalized_server_parts(raw: &str) -> Option<(String, String, u16, String)> {
+    let norm = normalize_server_url(raw).ok()?;
+    let (scheme, rest) = norm.split_once("://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let (addr, after) = inner.split_once(']')?;
+        let port = after
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        (format!("[{}]", addr.to_ascii_lowercase()), port)
+    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
+        let port = port_str.parse::<u16>().unwrap_or(default_port);
+        (h.to_ascii_lowercase(), port)
+    } else {
+        (authority.to_ascii_lowercase(), default_port)
+    };
+    Some((scheme.to_string(), host, port, path.to_string()))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+/// Returns `true` when both URLs target loopback hosts (`localhost`, `127.0.0.1`, `[::1]`)
+/// with identical scheme, effective port, and path.
+pub fn server_urls_same_loopback_port(a: &str, b: &str) -> bool {
+    let Some((sa, ha, pa, path_a)) = parse_normalized_server_parts(a) else {
+        return false;
+    };
+    let Some((sb, hb, pb, path_b)) = parse_normalized_server_parts(b) else {
+        return false;
+    };
+    sa == sb && pa == pb && path_a == path_b && is_loopback_host(&ha) && is_loopback_host(&hb)
+}
+
+fn clean_opt_str(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Compares account login identities using case-insensitive email when both have emails,
+/// or case-insensitive username when neither has an email.
+pub fn same_account_login_identity(
+    email_a: Option<&str>,
+    username_a: &str,
+    email_b: Option<&str>,
+    username_b: &str,
+) -> bool {
+    match (clean_opt_str(email_a), clean_opt_str(email_b)) {
+        (Some(ea), Some(eb)) => ea.eq_ignore_ascii_case(eb),
+        (None, None) => {
+            let ua = username_a.trim();
+            let ub = username_b.trim();
+            !ua.is_empty() && ua.eq_ignore_ascii_case(ub)
+        }
+        _ => false,
+    }
+}
+
+fn is_uuid_v4(raw: &str) -> bool {
+    uuid::Uuid::parse_str(raw.trim()).is_ok_and(|u| u.get_version_num() == 4)
+}
+
+/// Returns `true` when `candidate` represents the same physical user account as `canonical`
+/// (exact match, same URL with stale `user_id`, or alias URL pointing to the same server).
+pub fn is_duplicate_remembered_account(
+    canonical: &RememberedServerAccount,
+    candidate: &RememberedServerAccount,
+) -> bool {
+    let same_url = server_urls_equivalent(&canonical.server_url, &candidate.server_url);
+    let same_uid = canonical.user_id == candidate.user_id;
+    if same_url && same_uid {
+        return true;
+    }
+    let same_identity = same_account_login_identity(
+        canonical.email.as_deref(),
+        &canonical.username,
+        candidate.email.as_deref(),
+        &candidate.username,
+    );
+    if same_url && !same_uid {
+        return same_identity;
+    }
+    if !same_url && same_uid {
+        let sid_a = canonical.server_id.as_deref().and_then(sanitize_server_id);
+        let sid_b = candidate.server_id.as_deref().and_then(sanitize_server_id);
+        if let (Some(s1), Some(s2)) = (sid_a, sid_b) {
+            return s1 == s2;
+        }
+        return same_identity
+            && (server_urls_same_loopback_port(&canonical.server_url, &candidate.server_url)
+                || is_uuid_v4(&canonical.user_id));
+    }
+    false
 }
 
 /// Identifies which Offline-First workspace is currently active on this device.
@@ -253,11 +382,33 @@ impl GlobalSyncState {
         if user_id.is_empty() || username.is_empty() {
             return;
         }
+        let existing_sid = self
+            .cached_server_sessions
+            .iter()
+            .find(|entry| {
+                entry.user.user_id == user_id
+                    && server_urls_equivalent(&entry.server_url, &norm_url)
+            })
+            .and_then(|entry| entry.server_id.as_deref().and_then(sanitize_server_id))
+            .or_else(|| {
+                self.remembered_server_accounts
+                    .iter()
+                    .find(|entry| {
+                        entry.user_id == user_id
+                            && server_urls_equivalent(&entry.server_url, &norm_url)
+                    })
+                    .and_then(|entry| entry.server_id.as_deref().and_then(sanitize_server_id))
+            });
         auth.server_url = norm_url.clone();
         auth.user.user_id = user_id.clone();
         auth.user.username = username;
+        auth.server_id = auth
+            .server_id
+            .as_deref()
+            .and_then(sanitize_server_id)
+            .or(existing_sid);
         self.cached_server_sessions.retain(|entry| {
-            !(entry.user.user_id == user_id && entry.server_url.eq_ignore_ascii_case(&norm_url))
+            !(entry.user.user_id == user_id && server_urls_equivalent(&entry.server_url, &norm_url))
         });
         self.cached_server_sessions.insert(0, auth);
         self.cached_server_sessions
@@ -274,7 +425,7 @@ impl GlobalSyncState {
             normalize_server_url(server_url).unwrap_or_else(|_| server_url.trim().to_string());
         let clean_uid = user_id.trim();
         self.cached_server_sessions.iter().find(|entry| {
-            entry.user.user_id == clean_uid && entry.server_url.eq_ignore_ascii_case(&norm_url)
+            entry.user.user_id == clean_uid && server_urls_equivalent(&entry.server_url, &norm_url)
         })
     }
 
@@ -293,7 +444,7 @@ impl GlobalSyncState {
             normalize_server_url(server_url).unwrap_or_else(|_| server_url.trim().to_string());
         let clean_uid = user_id.trim();
         let pos = self.cached_server_sessions.iter().position(|entry| {
-            entry.user.user_id == clean_uid && entry.server_url.eq_ignore_ascii_case(&norm_url)
+            entry.user.user_id == clean_uid && server_urls_equivalent(&entry.server_url, &norm_url)
         })?;
         Some(self.cached_server_sessions.remove(pos))
     }
@@ -315,8 +466,29 @@ impl GlobalSyncState {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         let display_name = auth.user.display_name.trim().to_string();
+        let existing_sid = self
+            .remembered_server_accounts
+            .iter()
+            .find(|entry| {
+                entry.user_id == user_id && server_urls_equivalent(&entry.server_url, &norm_url)
+            })
+            .and_then(|entry| entry.server_id.as_deref().and_then(sanitize_server_id))
+            .or_else(|| {
+                self.cached_server_sessions
+                    .iter()
+                    .find(|entry| {
+                        entry.user.user_id == user_id
+                            && server_urls_equivalent(&entry.server_url, &norm_url)
+                    })
+                    .and_then(|entry| entry.server_id.as_deref().and_then(sanitize_server_id))
+            });
+        let server_id = auth
+            .server_id
+            .as_deref()
+            .and_then(sanitize_server_id)
+            .or(existing_sid);
         self.remembered_server_accounts.retain(|entry| {
-            !(entry.user_id == user_id && entry.server_url.eq_ignore_ascii_case(&norm_url))
+            !(entry.user_id == user_id && server_urls_equivalent(&entry.server_url, &norm_url))
         });
         self.remembered_server_accounts.insert(
             0,
@@ -327,6 +499,7 @@ impl GlobalSyncState {
                 email,
                 display_name,
                 last_used_at_ms: now_unix_ms(),
+                server_id,
             },
         );
         self.remembered_server_accounts
@@ -340,7 +513,7 @@ impl GlobalSyncState {
         let clean_uid = user_id.trim();
         let before = self.remembered_server_accounts.len();
         self.remembered_server_accounts.retain(|entry| {
-            !(entry.user_id == clean_uid && entry.server_url.eq_ignore_ascii_case(&norm_url))
+            !(entry.user_id == clean_uid && server_urls_equivalent(&entry.server_url, &norm_url))
         });
         let removed_cached = self
             .remove_cached_server_session(&norm_url, clean_uid)
@@ -350,7 +523,7 @@ impl GlobalSyncState {
             user_id: ref cur_uid,
         } = self.active_workspace
             && cur_uid == clean_uid
-            && cur_url.eq_ignore_ascii_case(&norm_url)
+            && server_urls_equivalent(cur_url, &norm_url)
         {
             self.active_workspace = ActiveWorkspaceTarget::Local;
         }
