@@ -1691,16 +1691,17 @@ mod tests {
         assert!(!app.view.text_editing);
         assert_eq!(app.session.doc.texts.len(), 2);
         let converted = &app.session.doc.texts[1];
-        let mixed = papercraft_engine::layout_mixed_text_item(
-            app.session.doc.width,
-            converted,
-            |c| c,
-        )
-        .expect("converted math text lays out as mixed block");
+        let mixed =
+            papercraft_engine::layout_mixed_text_item(app.session.doc.width, converted, |c| c)
+                .expect("converted math text lays out as mixed block");
         let papercraft_engine::MixedLineItem::Math(mb) = &mixed.lines[0].items[0] else {
             panic!("expected math box");
         };
-        assert!(mb.x.abs() < 1e-4, "no left offset shrinkage shift, got {}", mb.x);
+        assert!(
+            mb.x.abs() < 1e-4,
+            "no left offset shrinkage shift, got {}",
+            mb.x
+        );
         assert!(
             (mixed.content_width - target_w).abs() <= 1.5,
             "expected preserved width ~{target_w}, got {}",
