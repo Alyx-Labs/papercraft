@@ -30,7 +30,7 @@ pub use math::{
 pub use math_layout::{
     MAX_MIXED_MATH_SEGMENTS, MixedLayoutLine, MixedLineItem, MixedMathBox, MixedMathSegment,
     MixedMathSegmentKind, MixedTextLayout, MixedTextRun, layout_mixed_text_item,
-    scan_mixed_math_segments, text_has_mixed_math_delimiters,
+    matching_text_size_for_math_scale, scan_mixed_math_segments, text_has_mixed_math_delimiters,
 };
 pub use pdf::{
     PdfDocumentSummary, PdfError, PdfPageMetrics, PdfPageRenderer, RenderedPdfPage,

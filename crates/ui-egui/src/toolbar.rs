@@ -5191,15 +5191,19 @@ fn push_selected_image_controls(
     let Some(image) = app.session.doc.images.get(index) else {
         return false;
     };
+    let is_math = image.is_math();
+    let section_label = if is_math { "Math" } else { "Image" };
     let label_w = crate::theme::studio_row_label_width(
         ui,
-        egui::RichText::new("Image").size(11.5).color(t.text_muted),
+        egui::RichText::new(section_label)
+            .size(11.5)
+            .color(t.text_muted),
     );
     let initial_angle = image.angle_degrees;
     flow.push(label_w + ZONE_ITEM_SPACING + 92.0, move |app, ui, t| {
         crate::theme::studio_row_label(
             ui,
-            egui::RichText::new("Image").size(11.5).color(t.text_muted),
+            egui::RichText::new(section_label).size(11.5).color(t.text_muted),
             CONTEXT_TRAY_ROW_HEIGHT,
         );
         let mut angle = initial_angle;
@@ -5219,8 +5223,33 @@ fn push_selected_image_controls(
                 &json!({ "index": index, "angle_degrees": angle, "record_history": record_history }),
             );
         }
-        angle_resp.on_hover_text("Rotate selected image around its center");
+        angle_resp.on_hover_text("Rotate selected item around its center");
     });
+    if is_math {
+        flow.divider();
+        flow.push(
+            tray_icon_button_width(ui, "Edit text"),
+            move |app, ui, t| {
+                if tray_icon_button(ui, Icon::Edit, Some("Edit text"), false, true, t)
+                    .on_hover_text("Edit as normal text directly on the page")
+                    .clicked()
+                {
+                    let _ = crate::math_modal::edit_math_image_as_text(app, index);
+                }
+            },
+        );
+        let math_active = app.view.active_modal == Some(crate::modal::ActiveModal::EquationEditor)
+            && app.view.math_editor.edit_index == Some(index);
+        flow.push(tray_icon_button_width(ui, "Math"), move |app, ui, t| {
+            if tray_icon_button(ui, Icon::Equation, Some("Math"), math_active, true, t)
+                .on_hover_text("Open the LaTeX equation editor modal")
+                .clicked()
+            {
+                app.view.text_link_editor_open = false;
+                crate::math_modal::open_edit(app, index);
+            }
+        });
+    }
     true
 }
 

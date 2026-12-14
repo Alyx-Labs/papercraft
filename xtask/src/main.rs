@@ -343,4 +343,85 @@ mod tests {
         let jni_dir = android_jnilibs_dir().unwrap();
         assert!(jni_dir.ends_with("jniLibs"));
     }
+
+    fn is_forbidden_tracked_artifact(path: &str) -> bool {
+        let normalized = path.replace('\\', "/");
+        let mut parts: Vec<&str> = normalized.split('/').collect();
+        let Some(file_name) = parts.pop() else {
+            return false;
+        };
+
+        let forbidden_dirs = [
+            "papercraft-server-data",
+            "server-data",
+            "test_output",
+            "test-results",
+            "notebook-exemplo",
+            "exports",
+        ];
+        if parts.iter().any(|dir| forbidden_dirs.contains(dir)) {
+            return true;
+        }
+        if normalized.starts_with("dist/")
+            || normalized.starts_with("apps/papercraft-web/dist/")
+            || normalized.starts_with("library/")
+        {
+            return true;
+        }
+
+        let forbidden_files = ["server_meta.json", "server_control_config.json"];
+        if forbidden_files.contains(&file_name) {
+            return true;
+        }
+
+        [".redb", ".tmp", ".bak", ".log"]
+            .iter()
+            .any(|ext| file_name.ends_with(ext))
+    }
+
+    #[test]
+    fn tracked_files_exclude_runtime_and_test_artifacts() {
+        let root = workspace_root().unwrap();
+        if !root.join(".git").exists() {
+            return;
+        }
+        let output = Command::new("git")
+            .args(["ls-files", "-z"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let tracked = String::from_utf8_lossy(&output.stdout);
+        let offenders: Vec<&str> = tracked
+            .split('\0')
+            .filter(|p| !p.is_empty() && is_forbidden_tracked_artifact(p))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "Runtime/test artifacts must never be tracked in Git: {offenders:?}"
+        );
+    }
+
+    #[test]
+    fn forbidden_tracked_artifact_classifier_matches_expected_paths() {
+        assert!(is_forbidden_tracked_artifact(
+            "papercraft-server-data/papercraft.redb"
+        ));
+        assert!(is_forbidden_tracked_artifact(
+            "apps/papercraft-server-cli/server-data/server_meta.json"
+        ));
+        assert!(is_forbidden_tracked_artifact("exports/notes.pdf"));
+        assert!(is_forbidden_tracked_artifact("dist/index.html"));
+        assert!(is_forbidden_tracked_artifact("fastlane/test_output/r.xml"));
+        assert!(!is_forbidden_tracked_artifact(
+            "crates/engine/src/library.rs"
+        ));
+        assert!(!is_forbidden_tracked_artifact(
+            "crates/engine/tests/compatibility_simulation.rs"
+        ));
+    }
 }

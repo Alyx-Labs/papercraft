@@ -711,7 +711,7 @@ impl<'a> MixedLayoutBuilder<'a> {
         let (box_w, box_h, baseline_from_top) = scale_math_box(svg, style.size, true, avail_w);
         let v_pad = (f64::from(style.size) * 0.22).clamp(2.0, 8.0);
         let line_h = (box_h + 2.0 * v_pad).max(1.0);
-        let x = indent_w + ((avail_w - box_w) * 0.5).max(0.0);
+        let x = indent_w;
         let y = self.cur_y + v_pad;
         let list_kind = if self.pending_first_line {
             self.para_list_kind
@@ -723,7 +723,7 @@ impl<'a> MixedLayoutBuilder<'a> {
             y_top: self.cur_y,
             baseline_y: y + baseline_from_top,
             height: line_h,
-            width: avail_w.max(box_w),
+            width: box_w,
             list_kind,
             paragraph_index: self.para_idx,
             base_size: style.size,
@@ -892,7 +892,47 @@ impl<'a> MixedLayoutBuilder<'a> {
         self.cur_y += line_height;
     }
 
-    fn finish(self, math_count: usize) -> Option<MixedTextLayout> {
+    fn finish(mut self, math_count: usize) -> Option<MixedTextLayout> {
+        let standalone_display_only = self.lines.len() == 1
+            && self.lines[0].list_kind.is_none()
+            && self.lines[0].items.len() == 1
+            && matches!(
+                self.lines[0].items[0],
+                MixedLineItem::Math(ref mb) if mb.display_mode
+            );
+        if standalone_display_only
+            && let Some(line0) = self.lines.first_mut()
+            && let Some(MixedLineItem::Math(mb)) = line0.items.first_mut()
+        {
+            mb.y = 0.0;
+            let bh = mb.height;
+            let bl = mb.baseline_from_top;
+            line0.y_top = 0.0;
+            line0.baseline_y = bl;
+            line0.height = bh;
+            self.cur_y = bh;
+        }
+
+        let natural_width = self
+            .lines
+            .iter()
+            .fold(0.0_f64, |acc, line| acc.max(line.indent_x + line.width));
+        let target_box_w = if self.item.max_width.is_some() {
+            self.max_width.max(natural_width)
+        } else {
+            natural_width
+        };
+        for line in &mut self.lines {
+            if line.items.len() == 1
+                && let MixedLineItem::Math(mb) = &mut line.items[0]
+                && mb.display_mode
+            {
+                let avail = (target_box_w - line.indent_x).max(mb.width);
+                mb.x = line.indent_x + ((avail - mb.width) * 0.5).max(0.0);
+                line.width = mb.width;
+            }
+        }
+
         let base_line_h = f64::from(
             (self.item.size.clamp(6.0, 120.0) * self.item.line_spacing.clamp(0.8, 3.0)).max(1.0),
         );
@@ -910,13 +950,50 @@ impl<'a> MixedLayoutBuilder<'a> {
         if self.item.max_width.is_some() || self.item.alignment != TextAlignment::Left {
             content_width = content_width.max(self.max_width);
         }
+        let total_height = if standalone_display_only {
+            self.cur_y.max(1.0)
+        } else {
+            self.cur_y.max(base_line_h)
+        };
         Some(MixedTextLayout {
             lines: self.lines,
             content_width: content_width.max(12.0),
-            total_height: self.cur_y.max(base_line_h),
+            total_height,
             math_count,
         })
     }
+}
+
+/// Computes the [`TextItem::size`] that renders a formula (or mixed prose + math block) inside a
+/// `TextItem` at the exact visual scale of `rendered_width` relative to `intrinsic_width`.
+#[must_use]
+pub fn matching_text_size_for_math_scale(
+    rendered_width: f64,
+    intrinsic_width: f64,
+    display_mode: bool,
+    is_mixed_prose: bool,
+) -> f32 {
+    let scale = if rendered_width.is_finite()
+        && intrinsic_width.is_finite()
+        && rendered_width > 0.0
+        && intrinsic_width > 0.0
+    {
+        (rendered_width / intrinsic_width).clamp(0.05, 8.0)
+    } else {
+        1.0
+    };
+    let raw = if is_mixed_prose {
+        let base = if display_mode {
+            MIXED_MODAL_DISPLAY_PT
+        } else {
+            MIXED_MODAL_BASE_PT
+        };
+        f64::from(base) * scale
+    } else {
+        let factor = if display_mode { 1.24 } else { 1.08 };
+        scale * SVG_EM_PX / factor
+    };
+    (raw as f32).clamp(6.0, 120.0)
 }
 
 fn can_merge_text_run(last: Option<&MixedLineItem>, tok: &InlineTextToken) -> bool {
@@ -1271,6 +1348,71 @@ mod tests {
         let surface = render_document(&doc, None);
         let png = surface.encode_png().expect("png encodes");
         assert!(!png.is_empty());
+    }
+
+    #[test]
+    fn standalone_display_math_text_item_matches_tight_bounds_without_horizontal_offset() {
+        let latex = r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}";
+        let rendered =
+            render_math_equation(latex, Color::BLACK, true).expect("render display math");
+        let matched_size = matching_text_size_for_math_scale(
+            rendered.intrinsic_width,
+            rendered.intrinsic_width,
+            true,
+            false,
+        );
+        let item = TextItem {
+            x: 100.0,
+            y: 120.0,
+            text: format!("$${latex}$$"),
+            size: matched_size,
+            max_width: None,
+            ..TextItem::default()
+        };
+        let tight =
+            layout_mixed_text_item(794, &item, |c| c).expect("layout standalone display math");
+        assert_eq!(tight.lines.len(), 1);
+        let MixedLineItem::Math(mb) = &tight.lines[0].items[0] else {
+            panic!("expected math item");
+        };
+        assert!(mb.x.abs() < 1e-4, "expected tight x=0, got {}", mb.x);
+        assert!(mb.y.abs() < 1e-4, "expected tight y=0, got {}", mb.y);
+        assert!(
+            (tight.content_width - rendered.intrinsic_width).abs() < 1.0,
+            "expected tight width {}, got {}",
+            rendered.intrinsic_width,
+            tight.content_width
+        );
+        assert!(
+            (tight.total_height - rendered.intrinsic_height).abs() < 1.0,
+            "expected tight height {}, got {}",
+            rendered.intrinsic_height,
+            tight.total_height
+        );
+
+        // Multi-paragraph mixed text without max_width still centers $$...$$ inside natural prose width.
+        let mixed_item = TextItem {
+            text: SCREENSHOT_MIXED_PT.to_string(),
+            size: 16.0,
+            max_width: None,
+            line_spacing: 1.35,
+            ..TextItem::default()
+        };
+        let mixed_layout = layout_mixed_text_item(794, &mixed_item, |c| c).expect("mixed layout");
+        let disp_box = mixed_layout
+            .lines
+            .iter()
+            .flat_map(|l| l.items.iter())
+            .find_map(|elem| match elem {
+                MixedLineItem::Math(mb) if mb.display_mode => Some(mb),
+                _ => None,
+            })
+            .expect("display equation inside mixed prose");
+        assert!(
+            disp_box.x > 10.0,
+            "expected display math inside prose to center horizontally, got x={}",
+            disp_box.x
+        );
     }
 
     fn decompress_pdf_streams(pdf: &[u8]) -> String {

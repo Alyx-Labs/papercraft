@@ -19,10 +19,12 @@ Desktop.ini
 *.swo
 *~
 
-# Local scratch, logs & temporary outputs
+# Local scratch, logs & temporary test outputs
 *.tmp
 *.bak
 *.log
+test_output/
+test-results/
 
 # User-generated notebook exports
 /exports/
@@ -53,8 +55,10 @@ fastlane/report.xml
 fastlane/test_output/
 
 # Local self-hosted server & portable runtime state
-/papercraft-server-data/
-/server-data/
+papercraft-server-data/
+server-data/
+*.redb
+server_meta.json
 server_control_config.json
 /library/
 

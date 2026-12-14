@@ -711,6 +711,8 @@ struct InsertTextParams {
     alignment: Option<TextAlignment>,
     #[serde(default)]
     spans: Option<Vec<TextSpan>>,
+    #[serde(default)]
+    replace_image_index: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -1848,20 +1850,46 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
         return Err(invalid(id, "active page text character limit reached"));
     }
 
+    if p.replace_image_index
+        .is_some_and(|idx| idx >= session.doc.images.len())
+    {
+        return Err(invalid(
+            id,
+            "image item to replace does not exist on the active page",
+        ));
+    }
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
-    item.z_order = next.alloc_z_order();
+    if let Some(replace_idx) = p.replace_image_index {
+        let removed = next.images.remove(replace_idx);
+        item.z_order = if removed.z_order > 0 {
+            removed.z_order
+        } else {
+            next.alloc_z_order()
+        };
+    } else {
+        item.z_order = next.alloc_z_order();
+    }
     next.texts.push(Arc::new(item));
     next.sync_active_to_pages();
     let text_count = next.texts.len();
-    session.history.record("Insert Text", before);
+    let history_label = if p.replace_image_index.is_some() {
+        "Edit Equation as Text"
+    } else {
+        "Insert Text"
+    };
+    session.history.record(history_label, before);
     session.doc = Arc::new(next);
     session.mark_active_dirty();
     session.bump_revision();
-    Ok(json!({
+    let mut out = json!({
         "textCount": text_count,
         "textIndex": text_count.saturating_sub(1),
-    }))
+    });
+    if let Some(replace_idx) = p.replace_image_index {
+        out["replacedImageIndex"] = json!(replace_idx);
+    }
+    Ok(out)
 }
 
 fn cmd_text_update(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
@@ -10280,5 +10308,65 @@ mod tests {
         session.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(session.doc.texts.len(), 1);
         assert!(session.doc.images.is_empty());
+    }
+
+    #[test]
+    fn text_insert_replace_image_index_converts_math_atomically_with_single_undo() {
+        let mut session = Session::default();
+        let color = Color::from_rgba8(29, 78, 216, 255);
+        session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"\frac{a}{b}",
+                    "color": color,
+                    "display_mode": true,
+                    "x": 160.0,
+                    "y": 210.0,
+                }),
+            )
+            .expect("insert math image");
+        assert_eq!(session.doc.images.len(), 1);
+        assert!(session.doc.texts.is_empty());
+
+        // Out-of-bounds replace_image_index is rejected cleanly without mutating doc.
+        assert!(
+            session
+                .execute(
+                    "text.insert",
+                    &json!({
+                        "text": r"$$\frac{a}{b}$$",
+                        "x": 160.0,
+                        "y": 210.0,
+                        "replace_image_index": 99,
+                    }),
+                )
+                .is_err()
+        );
+        assert_eq!(session.doc.images.len(), 1);
+        assert!(session.doc.texts.is_empty());
+
+        let result = session
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": r"$$\frac{a}{b}$$",
+                    "x": 160.0,
+                    "y": 210.0,
+                    "color": color,
+                    "replace_image_index": 0,
+                }),
+            )
+            .expect("replace math image with editable text");
+        assert_eq!(result["textIndex"], 0);
+        assert_eq!(result["replacedImageIndex"], 0);
+        assert!(session.doc.images.is_empty());
+        assert_eq!(session.doc.texts.len(), 1);
+        assert_eq!(session.doc.texts[0].text, r"$$\frac{a}{b}$$");
+
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert!(session.doc.texts.is_empty());
+        assert_eq!(session.doc.images.len(), 1);
+        assert!(session.doc.images[0].is_math());
     }
 }

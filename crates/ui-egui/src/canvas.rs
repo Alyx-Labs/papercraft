@@ -6484,7 +6484,7 @@ fn handle_selection_press(
                     .is_some_and(|im| im.is_math()) =>
             {
                 app.view.selection_drag = None;
-                crate::math_modal::open_edit(app, index);
+                let _ = crate::math_modal::edit_math_image_as_text(app, index);
                 return false;
             }
             _ => {}
@@ -6633,7 +6633,7 @@ fn handle_selection_input(
                                 .is_some_and(|im| im.is_math()) =>
                         {
                             app.view.selection_drag = None;
-                            crate::math_modal::open_edit(app, index);
+                            let _ = crate::math_modal::edit_math_image_as_text(app, index);
                             return;
                         }
                         _ => {}
@@ -26300,5 +26300,68 @@ mod tests {
             (mixed_geom_h - expected_h).abs() <= 2.0,
             "expected screen geom height ~{expected_h}, got {mixed_geom_h}"
         );
+    }
+
+    #[test]
+    fn double_clicking_math_block_opens_normal_inline_text_editor_not_latex_modal() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+        crate::activate_select_tool(&mut app);
+        app.session
+            .execute(
+                "math.insert",
+                &serde_json::json!({
+                    "latex": r"E = mc^2",
+                    "display_mode": true,
+                    "center_x": 360.0,
+                    "center_y": 280.0,
+                }),
+            )
+            .expect("insert math image");
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        let img = app.session.doc.images[0].as_ref().sanitized();
+        let center_s = page_affine(&app).to_screen(Point::new(
+            img.x + img.width * 0.5,
+            img.y + img.height * 0.5,
+        ));
+        let click_pos = pos2(center_s.x as f32, center_s.y as f32);
+        let double_click_events = vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.050, double_click_events)
+            .drop_without_applying_deltas();
+
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.view.text_editing);
+        assert_eq!(app.view.text_draft, "$$E = mc^2$$");
+        assert!(app.session.doc.images.is_empty());
+        assert_eq!(app.session.doc.texts.len(), 1);
     }
 }

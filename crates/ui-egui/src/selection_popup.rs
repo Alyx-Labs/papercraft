@@ -174,6 +174,7 @@ impl SelectionContext {
 pub(crate) enum SelectionPopupAction {
     EditText(usize),
     ConvertTextToMath(usize),
+    EditMathAsText(usize),
     EditMath(usize),
     SaveAsSticker,
     Group,
@@ -235,11 +236,19 @@ pub(crate) fn build_selection_popup_spec(ctx: &SelectionContext) -> SelectionPop
         && ctx.single_image_is_math
     {
         primary_creation.push(SelectionPopupItem {
-            action: SelectionPopupAction::EditMath(index),
+            action: SelectionPopupAction::EditMathAsText(index),
             icon: Icon::Edit,
-            label: "Edit Equation",
+            label: "Edit Text",
             shortcut: None,
-            tooltip: "Edit equation (double-click)",
+            tooltip: "Edit as normal text on the page (double-click)",
+            tone: ActionTone::Normal,
+        });
+        primary_creation.push(SelectionPopupItem {
+            action: SelectionPopupAction::EditMath(index),
+            icon: Icon::Equation,
+            label: "Math",
+            shortcut: None,
+            tooltip: "Edit LaTeX equation — open the LaTeX modal",
             tone: ActionTone::Normal,
         });
     }
@@ -961,6 +970,9 @@ fn execute_action(app: &mut PaperCraftApp, ctx: &egui::Context, action: Selectio
         SelectionPopupAction::ConvertTextToMath(index) => {
             crate::math_modal::open_from_text_item(app, index);
         }
+        SelectionPopupAction::EditMathAsText(index) => {
+            let _ = crate::math_modal::edit_math_image_as_text(app, index);
+        }
         SelectionPopupAction::EditMath(index) => {
             crate::math_modal::open_edit(app, index);
         }
@@ -1156,6 +1168,7 @@ mod tests {
         assert_eq!(
             math_actions,
             vec![
+                SelectionPopupAction::EditMathAsText(0),
                 SelectionPopupAction::EditMath(0),
                 SelectionPopupAction::SaveAsSticker,
                 SelectionPopupAction::Cut,
@@ -1163,6 +1176,10 @@ mod tests {
                 SelectionPopupAction::Delete,
             ]
         );
+        let flat: Vec<SelectionPopupItem> =
+            math_spec.primary_groups.iter().flatten().copied().collect();
+        assert_eq!(flat[0].icon, Icon::Edit);
+        assert_eq!(flat[1].icon, Icon::Equation);
     }
 
     #[test]
@@ -1451,5 +1468,47 @@ mod tests {
         );
         assert_eq!(app.view.math_editor.convert_text_index, Some(0));
         assert_eq!(app.view.math_editor.latex, formula);
+    }
+
+    #[test]
+    fn math_block_popup_keeps_edit_text_separate_from_floating_math_modal_button() {
+        let (ctx, mut app) = setup_editor_with_shape();
+        let mut time = 0.60_f64;
+        app.session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"x^2 + y^2 = r^2",
+                    "display_mode": true,
+                    "center_x": 320.0,
+                    "center_y": 260.0,
+                }),
+            )
+            .unwrap();
+        app.view.selected_object = Some(SelectedObject::Image(0));
+        app.view.selected_objects = vec![SelectedObject::Image(0)];
+        settle_frames(&ctx, &mut app, 4, &mut time);
+
+        // Clicking floating Σ opens the LaTeX modal.
+        let math_btn = primary_button_center_for_app(&app, SelectionPopupAction::EditMath(0))
+            .expect("floating Math button on selected math block");
+        click_point(&ctx, &mut app, math_btn, &mut time);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::EquationEditor)
+        );
+        assert_eq!(app.view.math_editor.edit_index, Some(0));
+        crate::modal::close(&mut app);
+        settle_frames(&ctx, &mut app, 4, &mut time);
+
+        // Clicking floating Edit opens normal inline text editing instead of the LaTeX modal.
+        let edit_btn = primary_button_center_for_app(&app, SelectionPopupAction::EditMathAsText(0))
+            .expect("floating Edit Text button on selected math block");
+        click_point(&ctx, &mut app, edit_btn, &mut time);
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.view.text_editing);
+        assert_eq!(app.view.text_draft, r"$$x^2 + y^2 = r^2$$");
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert!(app.session.doc.images.is_empty());
     }
 }

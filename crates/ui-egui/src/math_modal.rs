@@ -481,6 +481,145 @@ fn finalize_inserted_math_selection(app: &mut PaperCraftApp, result: &serde_json
     }
 }
 
+/// Returns `true` when `raw` mixes normal text with one or more LaTeX segments (`$...$`,
+/// `$$...$$`, `\(...\)`, or `\[...\]`) rather than representing a single standalone formula.
+pub(crate) fn is_mixed_prose_with_math(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !papercraft_engine::text_has_mixed_math_delimiters(trimmed) {
+        return false;
+    }
+    if strip_math_delimiters(trimmed).1.is_some() {
+        return false;
+    }
+    papercraft_engine::scan_mixed_math_segments(trimmed)
+        .iter()
+        .any(|seg| seg.kind != papercraft_engine::MixedMathSegmentKind::PlainText)
+}
+
+fn editable_text_source_for_math(math: &papercraft_doc::MathEquation) -> String {
+    if is_mixed_prose_with_math(&math.latex) {
+        return math.latex.clone();
+    }
+    let (inner, explicit_disp) = strip_math_delimiters(&math.latex);
+    if explicit_disp.is_some() {
+        return math.latex.trim().to_string();
+    }
+    if math.display_mode {
+        format!("$${inner}$$")
+    } else {
+        format!("${inner}$")
+    }
+}
+
+fn matched_text_size_for_math_image(
+    image: &papercraft_doc::PageImage,
+    math: &papercraft_doc::MathEquation,
+    is_mixed: bool,
+) -> f32 {
+    let intrinsic_w = render_math_equation(&math.latex, math.color.sanitized(), math.display_mode)
+        .map(|r| r.intrinsic_width)
+        .unwrap_or_else(|_| f64::from(image.pixel_width.max(1)));
+    papercraft_engine::matching_text_size_for_math_scale(
+        image.width,
+        intrinsic_w,
+        math.display_mode,
+        is_mixed,
+    )
+}
+
+/// Converts the math equation image at `index` into an editable normal `TextItem` and opens the
+/// inline canvas text editor directly so double-clicking or clicking Edit edits normal text.
+pub(crate) fn edit_math_image_as_text(app: &mut PaperCraftApp, index: usize) -> bool {
+    if app.session.is_read_only() {
+        return false;
+    }
+    let Some(image) = app
+        .session
+        .doc
+        .images
+        .get(index)
+        .map(|im| im.as_ref().sanitized())
+    else {
+        return false;
+    };
+    let Some(math) = image.math_equation().cloned() else {
+        return false;
+    };
+    let text = editable_text_source_for_math(&math);
+    let is_mixed = is_mixed_prose_with_math(&text);
+    let size = matched_text_size_for_math_image(&image, &math, is_mixed);
+    let line_spacing = if is_mixed {
+        1.35_f32
+    } else {
+        papercraft_doc::DEFAULT_TEXT_LINE_SPACING
+    };
+    let mut payload = json!({
+        "text": text,
+        "x": image.x,
+        "y": image.y,
+        "angle_degrees": image.angle_degrees,
+        "color": math.color.sanitized(),
+        "size": size,
+        "line_spacing": line_spacing,
+        "replace_image_index": index,
+    });
+    let remaining_page_w = f64::from(papercraft_doc::text_max_page_width(
+        app.session.doc.width,
+        image.x,
+    ));
+    if is_mixed || image.width > remaining_page_w {
+        let max_w = (image.width as f32).clamp(
+            papercraft_doc::MIN_TEXT_BOX_WIDTH,
+            papercraft_doc::MAX_TEXT_BOX_WIDTH,
+        );
+        payload["max_width"] = json!(max_w);
+    }
+    match app.session.execute("text.insert", &payload) {
+        Ok(result) => {
+            app.view.active_modal = None;
+            app.view.selection_drag = None;
+            app.image_textures.clear();
+            let Some(text_idx) = result["textIndex"]
+                .as_u64()
+                .and_then(|idx| usize::try_from(idx).ok())
+            else {
+                return false;
+            };
+            let Some(item) = app.session.doc.texts.get(text_idx).cloned() else {
+                return false;
+            };
+            crate::canvas::start_editing_text_item(app, text_idx, &item);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn finalize_selected_text_from_math(app: &mut PaperCraftApp, text_idx: usize) {
+    crate::canvas::commit_pending_text(app);
+    app.view.text_insert_mode = false;
+    app.view.text_style_open = false;
+    app.view.text_link_editor_open = false;
+    app.view.shape_insert_mode = false;
+    app.view.clear_shape_drag();
+    app.view.ruler_active = false;
+    app.view.math_editor.commit_error = None;
+    app.view.math_editor.edit_index = None;
+    app.view.math_editor.convert_text_index = None;
+    app.view.math_editor.insert_position = None;
+    app.view.clear_selection();
+    app.image_textures.clear();
+    let _ = app
+        .session
+        .execute("tool.select", &json!({ "tool": "Select" }));
+    if text_idx < app.session.doc.texts.len() {
+        let obj = crate::SelectedObject::Text(text_idx);
+        app.view.selected_object = Some(obj);
+        app.view.selected_objects = vec![obj];
+        app.view.selected_text = Some(text_idx);
+    }
+}
+
 fn char_to_byte_index(text: &str, char_idx: usize) -> usize {
     text.char_indices()
         .nth(char_idx)
@@ -888,12 +1027,97 @@ fn draw_style_and_color_row(app: &mut PaperCraftApp, ui: &mut egui::Ui, inner_w:
     );
 }
 
+fn commit_mixed_text_from_modal(app: &mut PaperCraftApp, latex: String, color: Color) -> bool {
+    if let Some(text_idx) = app.view.math_editor.convert_text_index {
+        let payload = json!({
+            "index": text_idx,
+            "text": latex,
+            "color": color,
+        });
+        return match app.session.execute("text.update", &payload) {
+            Ok(_) => {
+                finalize_selected_text_from_math(app, text_idx);
+                true
+            }
+            Err(err) => {
+                app.view.math_editor.commit_error = Some(err.to_string());
+                false
+            }
+        };
+    }
+
+    let payload = if let Some(img_idx) = app.view.math_editor.edit_index {
+        let Some(img) = app
+            .session
+            .doc
+            .images
+            .get(img_idx)
+            .map(|im| im.as_ref().sanitized())
+        else {
+            return false;
+        };
+        let max_w = (img.width as f32).clamp(
+            papercraft_doc::MIN_TEXT_BOX_WIDTH,
+            papercraft_doc::MAX_TEXT_BOX_WIDTH,
+        );
+        let size = img
+            .math_equation()
+            .map_or(app.view.text_size_draft.clamp(12.0, 28.0), |m| {
+                matched_text_size_for_math_image(&img, m, true)
+            });
+        json!({
+            "text": latex,
+            "x": img.x,
+            "y": img.y,
+            "angle_degrees": img.angle_degrees,
+            "color": color,
+            "size": size,
+            "line_spacing": 1.35,
+            "max_width": max_w,
+            "replace_image_index": img_idx,
+        })
+    } else {
+        let [x, y] = app.view.math_editor.insert_position.unwrap_or_else(|| {
+            let center = app.camera_center_page_point();
+            [(center.x - 260.0).max(24.0), (center.y - 60.0).max(24.0)]
+        });
+        json!({
+            "text": latex,
+            "x": x,
+            "y": y,
+            "color": color,
+            "size": app.view.text_size_draft.clamp(12.0, 28.0),
+            "line_spacing": 1.35,
+            "max_width": 540.0,
+        })
+    };
+
+    match app.session.execute("text.insert", &payload) {
+        Ok(result) => {
+            if let Some(text_idx) = result["textIndex"]
+                .as_u64()
+                .and_then(|idx| usize::try_from(idx).ok())
+            {
+                finalize_selected_text_from_math(app, text_idx);
+            }
+            true
+        }
+        Err(err) => {
+            app.view.math_editor.commit_error = Some(err.to_string());
+            false
+        }
+    }
+}
+
 fn commit_equation(app: &mut PaperCraftApp) -> bool {
     if !app.view.math_editor.can_commit() {
         return false;
     }
     let latex = app.view.math_editor.latex.clone();
     let color = app.view.math_editor.color.sanitized();
+    if is_mixed_prose_with_math(&latex) {
+        return commit_mixed_text_from_modal(app, latex, color);
+    }
     let display_mode = app.view.math_editor.display_mode;
 
     if let Some(index) = app.view.math_editor.edit_index {
@@ -1003,15 +1227,17 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     let mut should_close = false;
     let is_editing = app.view.math_editor.edit_index.is_some();
     let is_converting = app.view.math_editor.convert_text_index.is_some();
+    let is_mixed_converting =
+        is_converting && is_mixed_prose_with_math(&app.view.math_editor.latex);
     let can_commit = app.view.math_editor.can_commit();
-    let cta_label = if is_editing {
+    let cta_label = if is_editing || is_mixed_converting {
         "Save Changes"
     } else if is_converting {
         "Convert to Math"
     } else {
         "Insert Equation"
     };
-    let hint = if is_editing {
+    let hint = if is_editing || is_mixed_converting {
         "Ctrl+Enter to save"
     } else if is_converting {
         "Ctrl+Enter to convert"
@@ -1316,5 +1542,174 @@ mod tests {
             crate::math_highlight::build_math_modal_layout_job(raw_latex, 400.0, font_id, &tokens);
         assert_eq!(raw_job.text, raw_latex);
         assert!(raw_job.sections.len() >= 5);
+    }
+
+    #[test]
+    fn saving_mixed_text_keeps_editable_text_item_and_edit_as_text_unlocks_inline_editing() {
+        let (_ctx, mut app) = setup_editor_app();
+        let mixed = "Curva $(x, y)$ com $p \\in [0, 1]$.";
+        let edited_mixed = "Curva atualizada $(x, y)$ com $p \\in [0, 1]$.";
+        app.session
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": mixed,
+                    "x": 110.0,
+                    "y": 140.0,
+                    "size": 18.0,
+                    "max_width": 440.0,
+                }),
+            )
+            .expect("insert mixed text");
+
+        // 1. Editing mixed prose+LaTeX through Math modal and saving keeps it as a TextItem!
+        open_from_text_item(&mut app, 0);
+        app.view.math_editor.latex = edited_mixed.to_string();
+        app.view.math_editor.invalidate_cache();
+        assert!(commit_equation(&mut app));
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert!(
+            app.session.doc.images.is_empty(),
+            "mixed prose+LaTeX must stay an editable TextItem rather than converting into PageImage"
+        );
+        assert_eq!(app.session.doc.texts[0].text, edited_mixed);
+        assert_eq!(
+            app.view.selected_object,
+            Some(crate::SelectedObject::Text(0))
+        );
+
+        // 2. Legacy mixed math PageImage saved from earlier edits unlocks back to TextItem cleanly.
+        app.session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": mixed,
+                    "display_mode": true,
+                    "x": 150.0,
+                    "y": 260.0,
+                }),
+            )
+            .expect("insert legacy mixed math image");
+        assert_eq!(app.session.doc.images.len(), 1);
+        open_edit(&mut app, 0);
+        assert!(commit_equation(&mut app));
+        assert!(app.session.doc.images.is_empty());
+        assert_eq!(app.session.doc.texts.len(), 2);
+
+        // 3. Converting a pure math block via edit_math_image_as_text opens normal text editing.
+        app.session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"E = mc^2",
+                    "display_mode": true,
+                    "x": 180.0,
+                    "y": 360.0,
+                }),
+            )
+            .expect("insert pure math image");
+        assert_eq!(app.session.doc.images.len(), 1);
+        assert!(edit_math_image_as_text(&mut app, 0));
+        assert_eq!(app.view.active_modal, None);
+        assert!(app.view.text_editing);
+        assert_eq!(app.view.text_draft, "$$E = mc^2$$");
+        assert!(app.session.doc.images.is_empty());
+        assert_eq!(app.session.doc.texts.len(), 3);
+    }
+
+    #[test]
+    fn edit_math_image_as_text_preserves_exact_visual_size_and_tight_bounds_after_closing() {
+        let (_ctx, mut app) = setup_editor_app();
+        let latex = r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}";
+        app.session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": latex,
+                    "display_mode": true,
+                    "x": 160.0,
+                    "y": 220.0,
+                }),
+            )
+            .expect("insert pasted math image");
+        let orig_w = app.session.doc.images[0].width;
+        let orig_h = app.session.doc.images[0].height;
+
+        // First test converting an unresized pasted math block (1.0x) and closing text edit.
+        assert!(edit_math_image_as_text(&mut app, 0));
+        crate::canvas::commit_pending_text(&mut app);
+        assert!(!app.view.text_editing);
+        assert_eq!(app.session.doc.texts.len(), 1);
+        let pasted_layout = papercraft_engine::layout_mixed_text_item(
+            app.session.doc.width,
+            &app.session.doc.texts[0],
+            |c| c,
+        )
+        .expect("converted pasted math lays out cleanly");
+        let papercraft_engine::MixedLineItem::Math(mb0) = &pasted_layout.lines[0].items[0] else {
+            panic!("expected math box");
+        };
+        assert!(mb0.x.abs() < 1e-4 && mb0.y.abs() < 1e-4);
+        assert!(
+            (pasted_layout.content_width - orig_w).abs() <= 1.5,
+            "expected 1.0x width ~{orig_w}, got {}",
+            pasted_layout.content_width
+        );
+        assert!(
+            (pasted_layout.total_height - orig_h).abs() <= 1.5,
+            "expected 1.0x height ~{orig_h}, got {}",
+            pasted_layout.total_height
+        );
+
+        // Also test a resized math block (1.4x larger than original).
+        app.session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": latex,
+                    "display_mode": true,
+                    "x": 160.0,
+                    "y": 340.0,
+                }),
+            )
+            .expect("insert second math image");
+        let target_w = orig_w * 1.4;
+        let target_h = orig_h * 1.4;
+        app.session
+            .execute(
+                "image.update",
+                &json!({
+                    "index": 0,
+                    "width": target_w,
+                    "height": target_h,
+                }),
+            )
+            .expect("resize math image");
+
+        assert!(edit_math_image_as_text(&mut app, 0));
+        crate::canvas::commit_pending_text(&mut app);
+        assert!(!app.view.text_editing);
+        assert_eq!(app.session.doc.texts.len(), 2);
+        let converted = &app.session.doc.texts[1];
+        let mixed = papercraft_engine::layout_mixed_text_item(
+            app.session.doc.width,
+            converted,
+            |c| c,
+        )
+        .expect("converted math text lays out as mixed block");
+        let papercraft_engine::MixedLineItem::Math(mb) = &mixed.lines[0].items[0] else {
+            panic!("expected math box");
+        };
+        assert!(mb.x.abs() < 1e-4, "no left offset shrinkage shift, got {}", mb.x);
+        assert!(
+            (mixed.content_width - target_w).abs() <= 1.5,
+            "expected preserved width ~{target_w}, got {}",
+            mixed.content_width
+        );
+        assert!(
+            (mixed.total_height - target_h).abs() <= 1.5,
+            "expected preserved height ~{target_h}, got {}",
+            mixed.total_height
+        );
     }
 }

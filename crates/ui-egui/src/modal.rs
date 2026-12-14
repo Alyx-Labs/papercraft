@@ -927,14 +927,7 @@ fn dialog_subtitle_override(app: &PaperCraftApp, active: ActiveModal) -> Option<
     Some(format!("{} · {page_label}", app.session.doc.title))
 }
 
-fn show_dialog(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    active: ActiveModal,
-    motion: ModalMotion,
-    body: impl FnOnce(&mut PaperCraftApp, &mut egui::Ui, &Tokens) -> bool,
-    footer: impl FnOnce(&mut PaperCraftApp, &mut egui::Ui, &Tokens) -> bool,
-) -> ModalMetrics {
+fn resolved_dialog_spec(app: &PaperCraftApp, active: ActiveModal) -> DialogSpec {
     let mut spec = active.spec();
     if active == ActiveModal::SelectLocalAccount {
         if app.view.account.selector_other_server_open {
@@ -961,16 +954,32 @@ fn show_dialog(
         spec.title = "Edit Theme Preset";
         spec.subtitle = "Update this preset's name, UI color, surface tint, or icon color.";
     }
-    if active == ActiveModal::EquationEditor && app.view.math_editor.edit_index.is_some() {
-        spec.title = "Edit Equation";
-        spec.subtitle = "Update the LaTeX formula, color, or layout mode with live preview.";
-    } else if active == ActiveModal::EquationEditor
-        && app.view.math_editor.convert_text_index.is_some()
-    {
-        spec.title = "Convert to Math";
-        spec.subtitle =
-            "Review or edit the LaTeX formula before converting this text into a math block.";
+    if active == ActiveModal::EquationEditor {
+        if app.view.math_editor.edit_index.is_some() {
+            spec.title = "Edit Equation";
+            spec.subtitle = "Update the LaTeX formula, color, or layout mode with live preview.";
+        } else if app.view.math_editor.convert_text_index.is_some() {
+            if crate::math_modal::is_mixed_prose_with_math(&app.view.math_editor.latex) {
+                spec.title = "Edit LaTeX";
+                spec.subtitle = "Edit text and LaTeX formulas with live preview. Saves back to your text block.";
+            } else {
+                spec.title = "Convert to Math";
+                spec.subtitle = "Review or edit the LaTeX formula before converting this text into a math block.";
+            }
+        }
     }
+    spec
+}
+
+fn show_dialog(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    active: ActiveModal,
+    motion: ModalMotion,
+    body: impl FnOnce(&mut PaperCraftApp, &mut egui::Ui, &Tokens) -> bool,
+    footer: impl FnOnce(&mut PaperCraftApp, &mut egui::Ui, &Tokens) -> bool,
+) -> ModalMetrics {
+    let spec = resolved_dialog_spec(app, active);
     let subtitle_override = dialog_subtitle_override(app, active);
     let tag = active.id_tag();
     let current_step = active_step_index(app, active);

@@ -25,7 +25,7 @@ PaperCraft is a cross-platform note-taking and handwriting application written i
 - **Run server tray app**: `cargo run -p papercraft-server`
 - **Run web app (WebAssembly)**: `cargo xtask web` (or `cd apps/papercraft-web && trunk serve`), then open `http://127.0.0.1:8080` (prerequisites: `rustup target add wasm32-unknown-unknown` and `cargo install --locked trunk`)
 - **Build web release bundle (`dist/`)**: `cargo xtask web-build` (or `cd apps/papercraft-web && trunk build --release`)
-- **Run sync server**: `cargo run -p papercraft-server-cli -- serve --bind 127.0.0.1:8787`
+- **Run sync server**: `cargo run -p papercraft-server-cli -- serve --bind 127.0.0.1:8787 --data-dir <temp_dir>` (always pass `--data-dir` pointing outside the repo for local testing so `papercraft-server-data/` is never created in the workspace)
 - **Run CLI**: `cargo run -p papercraft-cli -- commands`
 - **Local auto-update test server**: `cargo xtask update-dev-server --version 0.2.0` (serves local binaries and `latest.json` on `http://127.0.0.1:8799/latest.json` for safe testing via `PAPERCRAFT_UPDATE_MANIFEST_URL` and `PAPERCRAFT_UPDATE_CURRENT_VERSION`)
 - **Verify layers & CI**: `cargo xtask layers` / `cargo xtask ci`
@@ -46,6 +46,11 @@ PaperCraft is a cross-platform note-taking and handwriting application written i
    - Whenever changes touch `Document`, `UserStudioConfig`, `.pcraft` binary/JSON formats (`papercraft-format`), `papercraft-sync`, or `papercraft-sync-protocol`, explicitly verify and test compatibility between a newer client and an older `papercraft-server` (and vice versa).
    - Because `papercraft-server-cli` deserializes and re-serializes documents and studio preferences during push (`apps/papercraft-server-cli/src/db.rs`), new fields unknown to an older server can be silently dropped on re-save, and `BINARY_VERSION` or wire payload changes can cause payload rejection.
    - Bump `MIN_COMPATIBLE_SERVER_VERSION` or `PROTOCOL_VERSION` in `crates/sync-protocol/src/lib.rs` whenever there is any risk of field loss or payload rejection, verify `/api/v1/health` compatibility checks (`ServerCompatibilityStatus`) remain enforced across Desktop, Web, and Android, and update compatibility unit tests before merging.
+8. **Strict Test Isolation & Never Commit Test/Runtime Artifacts**: Tests, simulations, and verification runs must **never** leak folders, databases, exports, or scratch files into the repository tree, and runtime/test artifacts must **never** be committed to Git:
+   - **Put test code only in proper test locations**: Keep Rust unit tests in `#[cfg(test)]` modules, Rust integration tests in `crates/<crate>/tests/*.rs` or `apps/<app>/tests/*.rs`, and CI script tests in `.github/scripts/test_*.py`. Never place ad-hoc test folders, harnesses, sample vaults, or scratch scripts in the repository root or crate directories.
+   - **Write test and simulation outputs exclusively to OS temp directories**: Automated tests must write temporary files, vaults, databases, exports, and logs strictly under `std::env::temp_dir()` (with unique per-test subdirectories cleaned up by an RAII `Drop` guard) or Python `tempfile.TemporaryDirectory()`. Never write test outputs to the workspace root, crate directories, `CARGO_MANIFEST_DIR`, or relative paths inside the repo.
+   - **Isolate manual CLI/server test runs outside the workspace**: Whenever running `papercraft-server-cli`, `papercraft-server`, `papercraft-cli`, or `cargo xtask update-dev-server` for testing or simulation, always pass an explicit `--data-dir` / output path inside the OS temp directory (e.g., `$env:TEMP\papercraft-test-server` or `/tmp/...`). Never rely on relative default directories like `./papercraft-server-data`, `./server-data`, `./exports`, or `./library` inside the repository.
+   - **Never stage or commit runtime/test artifacts**: Never run blind `git add -A` / `git add .` without checking `git status` and `git diff --cached`, and never force-add (`git add -f`) ignored paths. Tracked files must never include `papercraft-server-data/`, `server-data/`, `*.redb`, `server_meta.json`, `exports/`, `library/`, `dist/`, `notebook-exemplo/`, `server_control_config.json`, `test_output/`, `test-results/`, `*.log`, `*.tmp`, or `*.bak`.
 
 ## Web IndexedDB Persistence Rules
 
@@ -61,6 +66,7 @@ PaperCraft is a cross-platform note-taking and handwriting application written i
 1. **Finish sequential edits before heavy checks**: When handling multiple requests or queued follow-ups in sequence, keep applying all requested edits first; light, scoped checks (`cargo check -p <crate>` or a focused crate test) are fine when needed, while heavy workspace-wide commands wait until no pending requests remain.
 2. **Use scoped checks for localized changes**: For small edits contained within one crate, verify with targeted checks (`cargo check -p <crate>`, `cargo test -p <crate>`) rather than running the full workspace suite.
 3. **Save heavy CI commands for the final step**: Run `cargo xtask ci` (plus `wasm32-unknown-unknown` `check` and `clippy` for `papercraft-web` or shared UI/engine changes) only once at the very end when no further requests remain in the batch, and always before opening a PR, pushing `main`, or tagging a release (matching `.github/workflows/ci.yml`).
+4. **Audit workspace cleanliness after tests & before committing**: Check `git status` and `git status --ignored` after running tests or manual CLI/server simulations to verify no `papercraft-server-data/`, `server-data/`, `.redb`, export, log, or scratch folders were created inside the repository tree, removing any stray local test outputs immediately.
 
 ## Build Cache & Disk Hygiene
 
