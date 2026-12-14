@@ -4434,7 +4434,7 @@ pub(crate) fn account_card_surface(active: bool, t: &Tokens) -> (Color32, Color3
         if active {
             crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.85)
         } else {
-            crate::motion::lerp_color(t.canvas_bg, t.accent_soft, 0.48)
+            crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.42)
         }
     } else if active {
         let candidate = crate::motion::lerp_color(t.accent_soft, t.accent, 0.06);
@@ -9730,6 +9730,25 @@ mod tests {
                         );
                     }
                 }
+            }
+
+            // Custom canvas_color overrides (e.g., Asuka red #CD0909) never bleed into account cards.
+            let base_t = crate::theme::Tokens::for_theme(theme);
+            for hex in ["#CD0909", "#FFFFFF", "#121212"] {
+                let canvas_cfg = InfiniteThemeConfig {
+                    enabled: true,
+                    canvas_color: papercraft_color::Color::from_hex(hex),
+                    ..InfiniteThemeConfig::default()
+                };
+                let override_t = crate::theme::Tokens::for_theme_with_infinite(theme, canvas_cfg);
+                assert_eq!(
+                    super::account_card_surface(true, &override_t),
+                    super::account_card_surface(true, &base_t)
+                );
+                assert_eq!(
+                    super::account_card_surface(false, &override_t),
+                    super::account_card_surface(false, &base_t)
+                );
             }
         }
     }

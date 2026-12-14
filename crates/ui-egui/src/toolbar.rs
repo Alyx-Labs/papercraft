@@ -579,11 +579,7 @@ fn paint_path_size_slider(
     }
 
     let cap_pad = PATH_SIZE_TRACK_HEIGHT * 0.5;
-    let track_bg = if t.is_dark {
-        t.field_bg
-    } else {
-        crate::motion::lerp_color(t.canvas_bg, t.border, 0.28)
-    };
+    let track_bg = t.slider_track_bg();
     let fill_color = crate::motion::lerp_color(t.accent, t.accent_hover, active_t);
     let track_border = crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.65), active_t);
 
@@ -11300,7 +11296,7 @@ fn draw_smoothing_strength_slider(
         let track_bg = if t.is_dark {
             t.panel_bg
         } else {
-            crate::motion::lerp_color(t.canvas_bg, t.border, 0.28)
+            t.slider_track_bg()
         };
         let fill_color = if display_val <= SmoothingConfig::SMOOTHING_OFF_EPSILON {
             t.text_muted
@@ -11999,7 +11995,7 @@ fn draw_element_section(
                         Stroke::new(if is_renaming { 1.3 } else { 1.0 }, border_c),
                         StrokeKind::Inside,
                     );
-                    let tray_fill = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
+                    let tray_fill = t.preview_well_bg();
                     let show_label_row = ctx.show_names && !is_renaming;
                     let preview_h = if is_renaming || show_label_row {
                         if ctx.allow_delete { 70.0_f32 } else { 68.0_f32 }

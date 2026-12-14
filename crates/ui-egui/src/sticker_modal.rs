@@ -269,7 +269,7 @@ fn render_choose_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
                 let box_h = if short_vp { 58.0 } else { 78.0 };
                 let (preview_rect, _) =
                     ui.allocate_exact_size(Vec2::new(box_w, box_h), egui::Sense::hover());
-                let preview_bg = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
+                let preview_bg = t.preview_well_bg();
                 ui.painter().rect(
                     preview_rect,
                     CornerRadius::same(8),
@@ -515,7 +515,7 @@ fn draw_collection_tile(
             let grid_rect = card_rect.shrink(pad);
             let cell_w = ((grid_rect.width() - cell_gap) * 0.5).max(12.0).floor_ui();
             let cell_h = ((grid_rect.height() - cell_gap) * 0.5).max(12.0).floor_ui();
-            let filled_cell_bg = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.3);
+            let filled_cell_bg = t.preview_well_bg();
             let empty_cell_bg = crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.45);
             for slot in 0..4usize {
                 let col = (slot % 2) as f32;
@@ -634,7 +634,7 @@ fn render_create_collection_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
                 let box_h = if short_vp { 54.0 } else { 68.0 };
                 let (preview_rect, _) =
                     ui.allocate_exact_size(Vec2::new(box_w, box_h), egui::Sense::hover());
-                let preview_bg = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
+                let preview_bg = t.preview_well_bg();
                 ui.painter().rect(
                     preview_rect,
                     CornerRadius::same(8),

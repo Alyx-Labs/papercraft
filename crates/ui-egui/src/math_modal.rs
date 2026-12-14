@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::PaperCraftApp;
 use crate::color_picker::same_rgba;
 use crate::modal::{self, ActiveModal, primary_action_button, secondary_action_button};
-use crate::theme::{Tokens, to_color32, wcag_contrast};
+use crate::theme::{Tokens, to_color32};
 
 struct SymbolShortcut {
     label: &'static str,
@@ -38,13 +38,13 @@ const SYMBOL_SHORTCUTS: &[SymbolShortcut] = &[
         tooltip: r"Square root — \sqrt{x}",
     },
     SymbolShortcut {
-        label: "xⁿ",
+        label: "x^n",
         snippet: "^{}",
         cursor_char_offset: 2,
         tooltip: "Superscript / exponent — ^{n}",
     },
     SymbolShortcut {
-        label: "xₙ",
+        label: "x_n",
         snippet: "_{}",
         cursor_char_offset: 2,
         tooltip: "Subscript — _{i}",
@@ -104,7 +104,7 @@ const SYMBOL_SHORTCUTS: &[SymbolShortcut] = &[
         tooltip: r"Not equal — \neq",
     },
     SymbolShortcut {
-        label: "→",
+        label: "->",
         snippet: r"\to ",
         cursor_char_offset: 4,
         tooltip: r"Right arrow — \to",
@@ -229,14 +229,16 @@ impl MathEditorDraft {
 }
 
 fn default_equation_color(app: &PaperCraftApp) -> Color {
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, paper) = crate::effective_doc_ink_context(app);
     let pen = app.session.active_pen();
     let color = pen.color.sanitized();
     if pen.kind != PenKind::Highlighter && color.a >= 0.5 {
-        return color;
+        return paper
+            .resolve_ink_color(theme, auto_contrast, color, false)
+            .sanitized();
     }
-    let (auto_contrast, paper) = crate::effective_doc_ink_context(app);
-    let is_dark_paper = paper == PaperColor::DarkSlate
-        || (auto_contrast && app.session.prefs.theme == UiTheme::Dark);
+    let is_dark_paper = paper == PaperColor::DarkSlate || (auto_contrast && theme == UiTheme::Dark);
     if is_dark_paper {
         Color::from_rgba8(241, 245, 249, 255)
     } else {
@@ -512,15 +514,13 @@ fn insert_symbol_snippet(draft: &mut MathEditorDraft, shortcut: &SymbolShortcut)
     draft.invalidate_cache();
 }
 
-fn preview_backdrop_color(ink: Color, t: &Tokens) -> Color32 {
-    let base = crate::motion::lerp_color(t.field_bg, t.canvas_bg, 0.35);
-    let ink_c32 = to_color32(ink.sanitized());
-    if wcag_contrast(ink_c32, base) >= 2.4 {
-        return base;
-    }
-    let [r, g, b, _] = ink.sanitized().to_rgba8();
-    let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
-    if luma >= 140.0 {
+fn preview_backdrop_color(app: &PaperCraftApp, t: &Tokens) -> Color32 {
+    let (auto_contrast, paper) = crate::effective_doc_ink_context(app);
+    let is_dark_paper = paper == PaperColor::DarkSlate
+        || (auto_contrast && app.session.prefs.theme == UiTheme::Dark);
+    if is_dark_paper == t.is_dark {
+        t.preview_well_bg()
+    } else if is_dark_paper {
         Color32::from_rgb(0x1E, 0x24, 0x30)
     } else {
         Color32::from_rgb(0xFB, 0xFC, 0xFE)
@@ -591,7 +591,7 @@ fn draw_live_preview_card(
 ) {
     let preview_h = if short_vp { 74.0 } else { 112.0 };
     let (card_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, preview_h), Sense::hover());
-    let bg = preview_backdrop_color(app.view.math_editor.color, t);
+    let bg = preview_backdrop_color(app, t);
     ui.painter().rect(
         card_rect,
         CornerRadius::same(10),
@@ -763,15 +763,20 @@ fn draw_color_swatch_strip(
     swatches: &[Color],
     t: &Tokens,
 ) {
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, paper) = crate::effective_doc_ink_context(app);
     let current = app.view.math_editor.color;
     ui.label(RichText::new("Color").size(11.5).color(t.text_muted));
     for sw in swatches.iter().take(6) {
         let sw_clean = sw.sanitized();
-        let active = same_rgba(current, sw_clean);
+        let resolved = paper
+            .resolve_ink_color(theme, auto_contrast, sw_clean, false)
+            .sanitized();
+        let active = same_rgba(current, resolved) || same_rgba(current, sw_clean);
         let (slot, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
         let center = slot.center();
         let r = if active { 9.0 } else { 8.0 };
-        ui.painter().circle_filled(center, r, to_color32(sw_clean));
+        ui.painter().circle_filled(center, r, to_color32(resolved));
         ui.painter().circle_stroke(
             center,
             r,
@@ -782,10 +787,10 @@ fn draw_color_swatch_strip(
                 .circle_stroke(center, r + 2.0, Stroke::new(1.5, t.accent));
         }
         if resp
-            .on_hover_text(format!("Equation color {}", sw_clean.to_hex()))
+            .on_hover_text(format!("Equation color {}", resolved.to_hex()))
             .clicked()
         {
-            app.view.math_editor.color = sw_clean;
+            app.view.math_editor.color = resolved;
             app.view.math_editor.commit_error = None;
             app.view.math_editor.invalidate_cache();
         }
@@ -1206,5 +1211,41 @@ mod tests {
         assert_eq!(app.session.doc.texts[0].text, full);
         assert_eq!(app.view.math_editor.latex, r"\frac{a}{b}");
         assert_eq!(app.view.math_editor.convert_text_index, None);
+    }
+
+    #[test]
+    fn preview_backdrop_stays_stable_across_swatches_and_ignores_custom_canvas_color() {
+        let (_ctx, mut app) = setup_editor_app();
+
+        // Neutral light chrome Tokens baseline vs Asuka-style red canvas_color override.
+        let neutral_tokens = Tokens::for_prefs(&app.session.prefs);
+        let mut asuka_prefs = app.session.prefs.clone();
+        asuka_prefs.infinite_theme = papercraft_doc::InfiniteThemeConfig {
+            enabled: true,
+            canvas_color: Some(Color::from_rgba8(0xCD, 0x09, 0x09, 0xFF)),
+            icon_color: Some(Color::from_rgba8(0xCD, 0x09, 0x09, 0xFF)),
+            custom_color: Some(Color::WHITE),
+            tint_intensity: 0.0,
+            auto_contrast: true,
+            ..Default::default()
+        };
+        let asuka_tokens = Tokens::for_prefs(&asuka_prefs);
+
+        let expected = preview_backdrop_color(&app, &neutral_tokens);
+        assert_eq!(preview_backdrop_color(&app, &asuka_tokens), expected);
+
+        // Changing equation ink swatches across all palettes never flips the preview backdrop.
+        for swatch in papercraft_color::INK_PALETTE
+            .iter()
+            .chain(papercraft_color::PASTEL_INK_PALETTE.iter())
+        {
+            app.view.math_editor.color = swatch.color;
+            assert_eq!(
+                preview_backdrop_color(&app, &asuka_tokens),
+                expected,
+                "swatch {} should not alter preview backdrop",
+                swatch.name
+            );
+        }
     }
 }

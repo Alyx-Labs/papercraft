@@ -167,6 +167,30 @@ impl Tokens {
         Self::for_theme_with_infinite(prefs.theme, prefs.infinite_theme)
     }
 
+    /// Subtle recessed surface for preview wells and thumbnail trays inside chrome cards and modals.
+    /// Derived exclusively from UI chrome tokens so manual `InfiniteThemeConfig::canvas_color`
+    /// overrides never bleed into dialogs, popovers, or preview tiles.
+    #[must_use]
+    pub fn preview_well_bg(self) -> Color32 {
+        if self.is_dark {
+            crate::motion::lerp_color(self.panel_bg, self.field_bg, 0.35)
+        } else {
+            crate::motion::lerp_color(self.field_bg, self.toolbar_bg, 0.55)
+        }
+    }
+
+    /// Recessed trough fill for horizontal sliders (path size, smoothing) inside toolbars/popovers.
+    /// Derived exclusively from UI chrome tokens so manual `InfiniteThemeConfig::canvas_color`
+    /// overrides never tint slider tracks.
+    #[must_use]
+    pub fn slider_track_bg(self) -> Color32 {
+        if self.is_dark {
+            self.field_bg
+        } else {
+            crate::motion::lerp_color(self.toolbar_bg, self.border, 0.45)
+        }
+    }
+
     /// Applies Infinite Theme customization to UI chrome tokens while optionally enforcing
     /// perceptual WCAG contrast and applying an optional manual icon color override.
     #[must_use]
@@ -1853,10 +1877,13 @@ mod tests {
         let ui_blue = Color::from_hex("#245F7C").unwrap();
         let backdrop_forest = Color::from_hex("#14221C").unwrap();
         let backdrop_warm = Color::from_hex("#E8E4DC").unwrap();
+        let asuka_red = Color::from_hex("#CD0909").unwrap();
 
         for (theme, backdrop) in [
             (UiTheme::Dark, backdrop_forest),
             (UiTheme::Light, backdrop_warm),
+            (UiTheme::Light, asuka_red),
+            (UiTheme::Dark, asuka_red),
         ] {
             let base_cfg = InfiniteThemeConfig {
                 enabled: true,
@@ -1878,6 +1905,14 @@ mod tests {
             assert_eq!(custom_tokens.panel_bg, base_tokens.panel_bg);
             assert_eq!(custom_tokens.toolbar_bg, base_tokens.toolbar_bg);
             assert_eq!(custom_tokens.accent, base_tokens.accent);
+            assert_eq!(
+                custom_tokens.preview_well_bg(),
+                base_tokens.preview_well_bg()
+            );
+            assert_eq!(
+                custom_tokens.slider_track_bg(),
+                base_tokens.slider_track_bg()
+            );
         }
     }
 }
