@@ -1,0 +1,5 @@
+What's new in 0.12.0-rc.1 (dev pre-release):
+- LaTeX math equations with live editor preview, inline $...$/$$...$$ formulas in text blocks, and color dock recoloring
+- Vector SVG and multi-page PDF export support for LaTeX equations and mixed math text
+- Sync protocol v2 preserving equation metadata across Desktop, Web, Android, and Server
+- Account card and preview well theme surface refinements for custom canvas colors
