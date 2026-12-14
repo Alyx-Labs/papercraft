@@ -341,6 +341,60 @@ fn draw_text_list_marker(
     }
 }
 
+/// Measures the rendered page-space `(width, height)` of `item` for layout and centering.
+#[must_use]
+pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
+    let clean = item.sanitized();
+    let size = clean.size.clamp(6.0, 120.0);
+    let min_h = f64::from((size * clean.line_spacing).max(size));
+    if math_layout::text_has_mixed_math_delimiters(&clean.text)
+        && let Some(mixed) = math_layout::layout_mixed_text_item(doc_width, &clean, |c| c)
+    {
+        return (
+            mixed.content_width.max(8.0),
+            mixed.total_height.max(f64::from(size)),
+        );
+    }
+    let Some(base_font) = text_font() else {
+        let chars = clean.text.chars().count().max(1) as f64;
+        return ((chars * f64::from(size) * 0.52).max(8.0), min_h);
+    };
+    let max_width = clean.effective_max_width(doc_width);
+    let lines =
+        papercraft_doc::wrap_styled_text_lines_with(&clean, max_width, |ch, ch_font, ch_size| {
+            let gch = if ch == '\t' { ' ' } else { ch };
+            let mult = if ch == '\t' { 4.0 } else { 1.0 };
+            char_advance_width(base_font, gch, &clean, ch_font, ch_size) * mult
+        });
+    let gutter_w = f64::from((size * 1.15).max(14.0));
+    let mut max_w = 0.0_f64;
+    let mut total_h = 0.0_f64;
+    for line in &lines {
+        let line_max_size = line
+            .runs
+            .iter()
+            .filter_map(|r| r.size)
+            .fold(size, f32::max)
+            .clamp(6.0, 120.0);
+        let line_h = f64::from((line_max_size * clean.line_spacing).max(1.0));
+        let has_list_indent = line.list_kind.is_some() || line.is_continuation;
+        let indent_w = if has_list_indent { gutter_w } else { 0.0 };
+        let line_w: f64 = line
+            .runs
+            .iter()
+            .map(|run| {
+                let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
+                let run_font = run.font.unwrap_or(clean.font);
+                let run_size = run.size.unwrap_or(size).clamp(6.0, 120.0);
+                measure_run_width(&clean, rfont, run_font, run_size, &run.text)
+            })
+            .sum();
+        max_w = max_w.max(indent_w + line_w);
+        total_h += line_h;
+    }
+    (max_w.max(8.0), total_h.max(min_h))
+}
+
 fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
     let Some(base_font) = text_font() else {
         return;

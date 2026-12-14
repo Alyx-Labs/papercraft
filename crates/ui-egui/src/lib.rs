@@ -6357,6 +6357,72 @@ pub(crate) fn open_external_url(app: &mut PaperCraftApp, ctx: &egui::Context, ur
     true
 }
 
+fn centered_paste_text_geometry(app: &PaperCraftApp, cleaned: &str) -> (f64, f64, Option<f32>) {
+    let center = app.camera_center_page_point();
+    let page_w = f64::from(app.session.doc.width.max(64));
+    let page_cap = (page_w - 48.0).max(240.0);
+    let raw_cap = if let Some((rect, zoom, _)) = app.active_camera_viewport() {
+        let visible_w = f64::from(rect.width()) / f64::from(zoom.max(0.05));
+        (visible_w * 0.78)
+            .clamp(180.0, f64::from(papercraft_doc::MAX_TEXT_BOX_WIDTH))
+            .min(page_cap)
+    } else {
+        (page_w * 0.72).clamp(240.0, page_cap)
+    };
+    let wrap_cap = (raw_cap as f32).clamp(
+        papercraft_doc::MIN_TEXT_BOX_WIDTH,
+        papercraft_doc::MAX_TEXT_BOX_WIDTH,
+    );
+
+    let mut probe = papercraft_doc::TextItem {
+        text: cleaned.to_string(),
+        size: app.view.text_size_draft,
+        color: app.view.text_color_draft,
+        font: app.view.text_font_draft,
+        line_spacing: app.view.text_line_spacing_draft,
+        letter_spacing: app.view.text_letter_spacing_draft,
+        max_width: Some(wrap_cap),
+        ..papercraft_doc::TextItem::default()
+    };
+    let (content_w, content_h) =
+        papercraft_engine::measure_text_item_size(app.session.doc.width, &probe);
+
+    probe.max_width = Some(papercraft_doc::MAX_TEXT_BOX_WIDTH);
+    let (unwrapped_w, _) = papercraft_engine::measure_text_item_size(app.session.doc.width, &probe);
+    let wrapped_by_cap = unwrapped_w > f64::from(wrap_cap) + 1.0;
+
+    let provisional_x = (center.x - content_w * 0.5).clamp(-1e6, 1e6);
+    let default_avail_w = f64::from(papercraft_doc::text_max_page_width(
+        app.session.doc.width,
+        provisional_x,
+    ));
+
+    let (max_width, center_w) = if wrapped_by_cap {
+        let raw_mw = if content_w <= f64::from(wrap_cap) {
+            ((content_w + 8.0).ceil() as f32).min(wrap_cap)
+        } else {
+            (content_w + 4.0).ceil() as f32
+        };
+        let mw = raw_mw.clamp(
+            papercraft_doc::MIN_TEXT_BOX_WIDTH,
+            papercraft_doc::MAX_TEXT_BOX_WIDTH,
+        );
+        (Some(mw), f64::from(mw).max(content_w))
+    } else if content_w + 4.0 > default_avail_w {
+        let mw = ((content_w + 8.0).ceil() as f32).clamp(
+            papercraft_doc::MIN_TEXT_BOX_WIDTH,
+            papercraft_doc::MAX_TEXT_BOX_WIDTH,
+        );
+        (Some(mw), f64::from(mw).max(content_w))
+    } else {
+        (None, content_w)
+    };
+
+    let x = (center.x - center_w * 0.5).clamp(-1e6, 1e6);
+    let y = (center.y - content_h * 0.5).clamp(-1e6, 1e6);
+    (x, y, max_width)
+}
+
 pub(crate) fn insert_text_on_page(
     app: &mut PaperCraftApp,
     raw_text: &str,
@@ -6366,8 +6432,6 @@ pub(crate) fn insert_text_on_page(
     if cleaned.trim().is_empty() {
         return false;
     }
-    let page_w = f64::from(app.session.doc.width.max(64));
-    let page_h = f64::from(app.session.doc.height.max(64));
     let copied_match = app
         .view
         .copied_text_item
@@ -6402,10 +6466,7 @@ pub(crate) fn insert_text_on_page(
         }
         p
     } else {
-        let [x, y] = app.view.last_canvas_page_pos.unwrap_or([
-            (page_w * 0.18).clamp(24.0, (page_w - 64.0).max(24.0)),
-            (page_h * 0.25).clamp(24.0, (page_h - 64.0).max(24.0)),
-        ]);
+        let (x, y, max_width) = centered_paste_text_geometry(app, &cleaned);
         let auto_link = sanitize_link_url(cleaned.trim());
         let resolved_link = explicit_link
             .as_deref()
@@ -6431,6 +6492,9 @@ pub(crate) fn insert_text_on_page(
             "line_spacing": app.view.text_line_spacing_draft,
             "letter_spacing": app.view.text_letter_spacing_draft,
         });
+        if let Some(mw) = max_width {
+            p["max_width"] = json!(mw);
+        }
         if let Some(link) = resolved_link {
             p["link_url"] = json!(link);
         }
@@ -8825,6 +8889,104 @@ mod tests {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = png;
+    }
+
+    #[test]
+    fn pasting_external_text_and_formulas_centers_at_active_camera_viewport() {
+        let mut app = PaperCraftApp::default();
+        open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = egui::vec2(1280.0, 800.0);
+        for frame in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(f64::from(frame) * 0.08 + 0.08),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+
+        // Record a stale canvas click far from the active camera center to confirm it is ignored.
+        app.view.last_canvas_page_pos = Some([680.0, 960.0]);
+        app.view.fit_requested = false;
+        app.view.motion.camera_glide = None;
+        app.view.zoom = 1.8;
+        let canvas_rect = app.view.last_canvas_rect.expect("canvas rect recorded");
+        let target_page = papercraft_geom::Point::new(220.0, 260.0);
+        app.view.pan = [
+            f64::from(canvas_rect.center().x) - target_page.x * 1.8,
+            f64::from(canvas_rect.center().y) - target_page.y * 1.8,
+        ];
+        let expected_center = app.camera_center_page_point();
+        assert!((expected_center.x - target_page.x).abs() < 1.0);
+        assert!((expected_center.y - target_page.y).abs() < 1.0);
+
+        let page_cx = f64::from(app.session.doc.width) * 0.5;
+        let page_cy = f64::from(app.session.doc.height) * 0.5;
+
+        for payload in [
+            r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}",
+            r"\ce{2H2 + O2 -> 2H2O}",
+            "Centered external note",
+        ] {
+            assert!(trigger_paste_on_page(
+                &mut app,
+                &[egui::Event::Paste(payload.to_string())],
+            ));
+            let item = app.session.doc.texts.last().expect("pasted text item");
+            let (w, h) = papercraft_engine::measure_text_item_size(app.session.doc.width, item);
+            let box_w = item.max_width.map_or(w, |mw| f64::from(mw).max(w));
+            let cx = item.x + box_w * 0.5;
+            let cy = item.y + h * 0.5;
+            assert!(
+                (cx - expected_center.x).abs() <= 4.0 && (cy - expected_center.y).abs() <= 4.0,
+                "expected pasted item centered near camera {expected_center:?}, got ({cx}, {cy}) for {payload:?}"
+            );
+            assert!(
+                (cx - 680.0).abs() > 100.0 && (cy - 960.0).abs() > 100.0,
+                "external paste must not jump to stale last_canvas_page_pos"
+            );
+            assert!(
+                (cx - page_cx).abs() > 100.0 && (cy - page_cy).abs() > 100.0,
+                "external paste must not sit at geometric page center ({page_cx}, {page_cy})"
+            );
+        }
+
+        // Pan to the lower-right quadrant at zoom 2.0 and paste a long external paragraph.
+        let target_page_2 = papercraft_geom::Point::new(980.0, 1340.0);
+        app.view.zoom = 2.0;
+        app.view.pan = [
+            f64::from(canvas_rect.center().x) - target_page_2.x * 2.0,
+            f64::from(canvas_rect.center().y) - target_page_2.y * 2.0,
+        ];
+        let expected_center_2 = app.camera_center_page_point();
+        let long_para = "This external pasted paragraph is intentionally long enough to wrap neatly inside the focused camera viewport across multiple lines cleanly.";
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste(long_para.to_string())],
+        ));
+        let wrapped = app
+            .session
+            .doc
+            .texts
+            .last()
+            .expect("wrapped pasted paragraph");
+        assert!(
+            wrapped.max_width.is_some(),
+            "long external paste should wrap within viewport width"
+        );
+        let (w, h) = papercraft_engine::measure_text_item_size(app.session.doc.width, wrapped);
+        let box_w = wrapped.max_width.map_or(w, |mw| f64::from(mw).max(w));
+        let cx2 = wrapped.x + box_w * 0.5;
+        let cy2 = wrapped.y + h * 0.5;
+        assert!(
+            (cx2 - expected_center_2.x).abs() <= 4.0 && (cy2 - expected_center_2.y).abs() <= 4.0,
+            "expected wrapped paste centered near {expected_center_2:?}, got ({cx2}, {cy2})"
+        );
     }
 
     #[test]
