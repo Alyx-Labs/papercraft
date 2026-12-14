@@ -873,14 +873,25 @@ jobs:
               print("No custom release notes found; automatic generation is enabled.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"generate={generate}\n")
-      - id: publish_release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.resolve.outputs.tag }}
-          name: ${{ needs.resolve.outputs.release_title }}
-          files: release-assets/*
-          generate_release_notes: ${{ steps.release_notes.outputs.generate }}
-          prerelease: ${{ needs.resolve.outputs.is_prerelease == 'true' }}
+      - name: Publish GitHub Release & upload assets
+        id: publish_release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_TITLE: ${{ needs.resolve.outputs.release_title }}
+          IS_PRERELEASE: ${{ needs.resolve.outputs.is_prerelease }}
+          GENERATE_NOTES: ${{ steps.release_notes.outputs.generate }}
+        run: |
+          set -euo pipefail
+          python3 -B .github/scripts/publish_github_release.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "${RELEASE_TAG}" \
+            --name "${RELEASE_TITLE}" \
+            --assets-dir release-assets \
+            --prerelease "${IS_PRERELEASE}" \
+            --generate-release-notes "${GENERATE_NOTES}" \
+            --github-output
       - name: Summarize GitHub signature verification status
         if: always()
         shell: bash

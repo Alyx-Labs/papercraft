@@ -166,8 +166,10 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertIn('release_title="PaperCraft ${tag} ${title_suffix}"', workflow)
         self.assertIn('release_title="PaperCraft ${tag}"', workflow)
         self.assertIn('echo "release_title=${release_title}" >> "$GITHUB_OUTPUT"', workflow)
-        self.assertIn("tag_name: ${{ needs.resolve.outputs.tag }}", workflow)
-        self.assertIn("name: ${{ needs.resolve.outputs.release_title }}", workflow)
+        self.assertIn("RELEASE_TAG: ${{ needs.resolve.outputs.tag }}", workflow)
+        self.assertIn("RELEASE_TITLE: ${{ needs.resolve.outputs.release_title }}", workflow)
+        self.assertIn("publish_github_release.py", workflow)
+        self.assertNotIn("softprops/action-gh-release", workflow)
 
 
 if __name__ == "__main__":
