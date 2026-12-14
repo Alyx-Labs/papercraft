@@ -39,6 +39,44 @@ mod web {
         web_files, web_fullscreen, web_pdf_worker, web_print, web_storage, web_stylus, web_sync,
     };
 
+    /// Detects touch-first mobile/tablet browsers (`hover: none` and `pointer: coarse`).
+    fn web_is_touch_primary_device() -> bool {
+        let Some(win) = web_sys::window() else {
+            return false;
+        };
+        win.match_media("(hover: none) and (pointer: coarse)")
+            .ok()
+            .flatten()
+            .is_some_and(|mql| mql.matches())
+    }
+
+    /// Returns the smaller screen edge in CSS pixels (dp) for touch-first mobile/tablet browsers,
+    /// or `0` on desktop browsers so desktop layouts remain untouched.
+    fn web_smallest_screen_width_dp() -> u32 {
+        if !web_is_touch_primary_device() {
+            return 0;
+        }
+        let Some(win) = web_sys::window() else {
+            return 0;
+        };
+        let screen_min = win.screen().ok().and_then(|screen| {
+            let w = screen.width().ok()?;
+            let h = screen.height().ok()?;
+            (w > 0 && h > 0).then_some(w.min(h) as u32)
+        });
+        if let Some(dp) = screen_min {
+            return dp;
+        }
+        let inner_w = win.inner_width().ok().and_then(|v| v.as_f64());
+        let inner_h = win.inner_height().ok().and_then(|v| v.as_f64());
+        match (inner_w, inner_h) {
+            (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => {
+                w.min(h).round().clamp(0.0, 10_000.0) as u32
+            }
+            _ => 0,
+        }
+    }
+
     /// Starts the PaperCraft web application on the specified HTML canvas and removes
     /// the loading overlay once initialization completes.
     pub async fn start_on_canvas(
@@ -114,6 +152,11 @@ mod web {
                     web_print::install_print_shortcut_guard();
                     let fullscreen_ctx = Arc::clone(&ctx_slot);
 
+                    let web_touch_primary = web_is_touch_primary_device();
+                    let web_compact_phone = web_touch_primary && {
+                        let sw = web_smallest_screen_width_dp();
+                        sw > 0 && sw < 600
+                    };
                     let hooks = PlatformHooks {
                         tablet_poll: Some(Box::new(move || stylus_poll.drain_samples())),
                         stylus_point_events: Some(Box::new(move || {
@@ -215,6 +258,9 @@ mod web {
                         set_fullscreen: Some(Box::new(move |enabled| {
                             web_fullscreen::set_fullscreen(enabled, &fullscreen_ctx);
                         })),
+                        prefer_touch_layout: web_touch_primary,
+                        prefer_compact_phone_layout: web_compact_phone,
+                        smallest_screen_width_dp: Some(Box::new(web_smallest_screen_width_dp)),
                         ..PlatformHooks::default()
                     };
                     let mut app = PaperCraftApp::new(session, hooks);

@@ -751,6 +751,7 @@ pub struct ViewState {
     pub last_canvas_rect: Option<egui::Rect>,
     pub last_home_rect: Option<egui::Rect>,
     pub last_tray_rect: Option<egui::Rect>,
+    pub last_mobile_tool_dock_rect: Option<egui::Rect>,
     pub(crate) last_bottom_hud_rect: Option<egui::Rect>,
     pub(crate) last_pages_rect: Option<egui::Rect>,
     pub(crate) last_inspector_rect: Option<egui::Rect>,
@@ -990,6 +991,7 @@ impl Default for ViewState {
             last_canvas_rect: None,
             last_home_rect: None,
             last_tray_rect: None,
+            last_mobile_tool_dock_rect: None,
             last_bottom_hud_rect: None,
             last_pages_rect: None,
             last_inspector_rect: None,
@@ -1999,6 +2001,41 @@ impl PaperCraftApp {
             }
         }
         self.hooks.prefer_compact_phone_layout
+    }
+
+    /// True when compact smartphone layout adaptations should activate (Android smartphones
+    /// `< 600dp`, explicit `prefer_compact_phone_layout`, or touch-first compact viewports
+    /// whose shorter screen dimension is `< 600` when no `smallestScreenWidthDp` hook exists).
+    /// Tablets (`>= 600dp`) and desktop windows always return `false`.
+    #[must_use]
+    pub(crate) fn is_mobile_layout(&self, ctx: &egui::Context) -> bool {
+        if let Some(query) = self.hooks.smallest_screen_width_dp.as_ref() {
+            let sw = query();
+            if sw > 0 {
+                return sw < 600;
+            }
+        }
+        if self.hooks.prefer_compact_phone_layout {
+            return true;
+        }
+        if self.view.touch_ergonomics_active {
+            let vp = ctx.content_rect();
+            let short_side = vp.width().min(vp.height());
+            return vp.is_positive()
+                && short_side.is_finite()
+                && short_side > 0.0
+                && short_side < 600.0;
+        }
+        false
+    }
+
+    /// True when horizontal editor toolbars (`Top` / `Bottom`) split on mobile so the primary
+    /// chrome stays on its configured edge and tools sit in a single scrollable opposite-edge strip.
+    #[must_use]
+    pub(crate) fn uses_mobile_split_horizontal_toolbar(&self, ctx: &egui::Context) -> bool {
+        self.session.prefs.toolbar_position.is_horizontal()
+            && self.is_mobile_layout(ctx)
+            && !toolbar::is_compact_ime_single_bar_mode(self, ctx)
     }
 
     /// Applies `ToolbarPosition::Left` as the initial platform default on smartphones when the
@@ -4750,10 +4787,22 @@ impl PaperCraftApp {
         }
 
         let tokens = theme::Tokens::for_prefs(&self.session.prefs);
+        let mobile_split_dock_edge = if self.view.motion.screen.rendered == AppScreen::Editor
+            && self.uses_mobile_split_horizontal_toolbar(&ctx)
+            && (!self.session.prefs.toolbar_auto_hide
+                || self.view.motion.toolbar_auto_hide.reveal > 0.5)
+        {
+            Some(toolbar::opposite_horizontal_pos(
+                self.session.prefs.toolbar_position,
+            ))
+        } else {
+            None
+        };
         reserve_safe_area_panels(
             ui,
             self.view.safe_insets,
             self.session.prefs.toolbar_position,
+            mobile_split_dock_edge,
             &tokens,
         );
         let exiting_screen = self.view.motion.screen.is_exiting();
@@ -4762,10 +4811,15 @@ impl PaperCraftApp {
             AppScreen::Home => {
                 let tab_out = tab_strip::show(self, ui);
                 self.view.last_tray_rect = None;
+                self.view.last_mobile_tool_dock_rect = None;
                 self.view.last_pages_rect = None;
                 self.view.last_inspector_rect = None;
                 self.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
                 self.view.motion.toolbar_auto_hide.last_toolbar_rect = egui::Rect::NOTHING;
+                self.view
+                    .motion
+                    .toolbar_auto_hide
+                    .last_secondary_toolbar_rect = egui::Rect::NOTHING;
                 self.view.motion.toolbar_auto_hide.last_avail_rect = egui::Rect::NOTHING;
                 self.view.motion.toolbar_auto_hide.last_edge_click_rects = [egui::Rect::NOTHING; 3];
                 self.view.motion.toolbar_auto_hide.hover_open = false;
@@ -4845,6 +4899,15 @@ impl PaperCraftApp {
                     toolbar_pos,
                     &tokens,
                 );
+                if let Some(dock_rect) = self.view.last_mobile_tool_dock_rect {
+                    toolbar::paint_editor_header_outer_edge(
+                        ui,
+                        dock_rect,
+                        canvas_rect,
+                        toolbar::opposite_horizontal_pos(toolbar_pos),
+                        &tokens,
+                    );
+                }
                 toolbar::show_auto_hide_reveal_handle(self, ui, canvas_rect, &tokens);
                 let tray_rect =
                     toolbar::show_context_tray_in_rect(self, ui, header_rect, canvas_rect);
@@ -7229,6 +7292,7 @@ fn reserve_safe_area_panels(
     ui: &mut egui::Ui,
     insets: SafeAreaInsets,
     toolbar_pos: papercraft_doc::ToolbarPosition,
+    mobile_split_dock_edge: Option<papercraft_doc::ToolbarPosition>,
     t: &theme::Tokens,
 ) {
     let s = insets.sanitized();
@@ -7242,12 +7306,22 @@ fn reserve_safe_area_panels(
     let left_w = (safe.left() - full.left()).max(0.0);
     let right_w = (full.right() - safe.right()).max(0.0);
 
-    let bottom_fill =
-        if toolbar_pos == papercraft_doc::ToolbarPosition::Bottom && s.ime_bottom <= 0.5 {
+    let top_fill = if mobile_split_dock_edge == Some(papercraft_doc::ToolbarPosition::Top) {
+        t.header_bg
+    } else {
+        t.tab_strip_bg
+    };
+    let bottom_fill = if s.ime_bottom <= 0.5 {
+        if toolbar_pos == papercraft_doc::ToolbarPosition::Bottom {
             t.tab_strip_bg
+        } else if mobile_split_dock_edge == Some(papercraft_doc::ToolbarPosition::Bottom) {
+            t.header_bg
         } else {
             t.panel_bg
-        };
+        }
+    } else {
+        t.panel_bg
+    };
     let left_fill = if toolbar_pos == papercraft_doc::ToolbarPosition::Left {
         t.tab_strip_bg
     } else {
@@ -7259,12 +7333,7 @@ fn reserve_safe_area_panels(
         t.panel_bg
     };
 
-    paint_safe_gutter_panel(
-        ui,
-        egui::Panel::top("papercraft_safe_top"),
-        top_h,
-        t.tab_strip_bg,
-    );
+    paint_safe_gutter_panel(ui, egui::Panel::top("papercraft_safe_top"), top_h, top_fill);
     paint_safe_gutter_panel(
         ui,
         egui::Panel::bottom("papercraft_safe_bottom"),
@@ -12014,8 +12083,8 @@ mod tests {
             app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
             let mut t = 0.02;
 
-            // Default Left toolbar + Top toolbar.
-            for toolbar_pos in ["Left", "Top"] {
+            // Default Left toolbar + Top & Bottom split toolbars.
+            for toolbar_pos in ["Left", "Top", "Bottom"] {
                 let _ = app
                     .session
                     .execute("theme.set", &json!({ "toolbar_position": toolbar_pos }));

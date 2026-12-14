@@ -47,6 +47,9 @@ const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 340.0;
 const VERTICAL_DUAL_BODY_MIN_H: f32 = 346.0;
 const RIGHT_UTILITIES_WIDTH: f32 =
     TOOLBAR_ROW_HEIGHT * 2.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 2.0;
+const MOBILE_TOOL_DOCK_MARGIN_Y: i8 = 5;
+const MOBILE_TOOL_DOCK_HEIGHT: f32 = TOOLBAR_ROW_HEIGHT + (MOBILE_TOOL_DOCK_MARGIN_Y as f32) * 2.0;
+const MOBILE_TOOL_DOCK_OUTER_PAD_X: f32 = 8.0;
 const RULER_ANGLE_CONTROL_WIDTH: f32 = 62.0;
 const SHAPE_CURVE_CONTROL_WIDTH: f32 = 84.0;
 const PATH_SIZE_SLIDER_WIDTH: f32 = 126.0;
@@ -7700,13 +7703,18 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 }
 
 pub(crate) fn attach_toolbar_position_menu(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    attach_toolbar_position_menu_with_salt(app, ui, "papercraft_toolbar_bg_ctx", t);
+}
+
+fn attach_toolbar_position_menu_with_salt(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    salt: &'static str,
+    t: &Tokens,
+) {
     let bg_resp = ui.interact(
         ui.max_rect(),
-        egui::Id::unique((
-            "papercraft_toolbar_bg_ctx",
-            app.view.screen,
-            app.session.prefs.toolbar_position,
-        )),
+        egui::Id::unique((salt, app.view.screen, app.session.prefs.toolbar_position)),
         Sense::click(),
     );
     let popup_resp = egui::Popup::context_menu(&bg_resp).width(190.0).show(|ui| {
@@ -7887,6 +7895,104 @@ fn draw_horizontal_wrapped_toolbar_rows(
         });
 }
 
+pub(crate) const fn opposite_horizontal_pos(pos: ToolbarPosition) -> ToolbarPosition {
+    match pos {
+        ToolbarPosition::Top => ToolbarPosition::Bottom,
+        ToolbarPosition::Bottom => ToolbarPosition::Top,
+        ToolbarPosition::Left => ToolbarPosition::Left,
+        ToolbarPosition::Right => ToolbarPosition::Right,
+    }
+}
+
+pub(crate) fn is_compact_ime_single_bar_mode(app: &PaperCraftApp, ctx: &egui::Context) -> bool {
+    let safe_vp = crate::safe_viewport_rect(app, ctx);
+    safe_vp.height() < 420.0 && app.view.safe_insets.ime_bottom > 0.5 && app.view.text_editing
+}
+
+fn measure_mobile_tool_dock_width(ui: &egui::Ui) -> f32 {
+    measure_center_zone(ui) + ZONE_ITEM_SPACING * 2.0 + DIVIDER_WIDTH + RIGHT_UTILITIES_WIDTH
+}
+
+fn draw_mobile_tool_dock(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    attach_toolbar_position_menu_with_salt(app, ui, "papercraft_mobile_tool_dock_bg_ctx", t);
+    ui.spacing_mut().item_spacing.y = 0.0;
+
+    let raw_avail = ui.available_width();
+    let avail_w = if raw_avail.is_finite() {
+        raw_avail.max(0.0)
+    } else {
+        0.0
+    };
+    let content_w = measure_mobile_tool_dock_width(ui);
+    let outer_pad = if avail_w > content_w + MOBILE_TOOL_DOCK_OUTER_PAD_X * 2.0 {
+        (avail_w - content_w) * 0.5
+    } else {
+        MOBILE_TOOL_DOCK_OUTER_PAD_X
+    };
+    let edge_spacer = (outer_pad - ZONE_ITEM_SPACING).max(0.0);
+
+    ui.scope(|ui| {
+        let mut scroll_style = egui::style::ScrollStyle::floating();
+        scroll_style.content_margin = egui::Margin::ZERO;
+        scroll_style.bar_width = 3.5;
+        scroll_style.bar_inner_margin = 1.0;
+        scroll_style.bar_outer_margin = 0.0;
+        scroll_style.fade.strength = 0.0;
+        scroll_style.kinetic.decay_time = 0.08;
+        ui.spacing_mut().scroll = scroll_style;
+
+        egui::ScrollArea::horizontal()
+            .id_salt("papercraft_mobile_tool_dock_scroll")
+            .max_height(TOOLBAR_ROW_HEIGHT)
+            .auto_shrink([false, true])
+            .scroll_source(egui::scroll_area::ScrollSource::ALL)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(TOOLBAR_ROW_HEIGHT);
+                    ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+                    ui.add_space(edge_spacer);
+                    draw_tool_section(app, ui, t);
+                    hairline_divider(ui, t);
+                    draw_right_utility_controls(app, ui, t);
+                    ui.add_space(edge_spacer);
+                });
+            });
+    });
+}
+
+fn draw_static_mobile_tool_dock_panel(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    primary_pos: ToolbarPosition,
+    t: &Tokens,
+) -> egui::Rect {
+    let (horiz_frame, _) = horizontal_toolbar_frames(t.header_bg);
+    match primary_pos {
+        ToolbarPosition::Top => {
+            egui::Panel::bottom("papercraft_mobile_tool_dock_bottom")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(MOBILE_TOOL_DOCK_HEIGHT)
+                .frame(horiz_frame)
+                .show(ui, |ui| draw_mobile_tool_dock(app, ui, t))
+                .response
+                .rect
+        }
+        ToolbarPosition::Bottom => {
+            egui::Panel::top("papercraft_mobile_tool_dock_top")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(MOBILE_TOOL_DOCK_HEIGHT)
+                .frame(horiz_frame)
+                .show(ui, |ui| draw_mobile_tool_dock(app, ui, t))
+                .response
+                .rect
+        }
+        ToolbarPosition::Left | ToolbarPosition::Right => egui::Rect::NOTHING,
+    }
+}
+
 fn draw_horizontal_toolbar(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     attach_toolbar_position_menu(app, ui, t);
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -7896,8 +8002,7 @@ fn draw_horizontal_toolbar(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
     } else {
         0.0
     };
-    let safe_vp = crate::safe_viewport_rect(app, ui.ctx());
-    if safe_vp.height() < 420.0 && app.view.safe_insets.ime_bottom > 0.5 && app.view.text_editing {
+    if is_compact_ime_single_bar_mode(app, ui.ctx()) {
         ui.style_mut().spacing.scroll.floating = true;
         egui::ScrollArea::horizontal()
             .id_salt("papercraft_htoolbar_compact_ime_scroll")
@@ -7915,6 +8020,10 @@ fn draw_horizontal_toolbar(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
                     draw_right_edge_zone(app, ui, t);
                 });
             });
+        return;
+    }
+    if app.uses_mobile_split_horizontal_toolbar(ui.ctx()) {
+        draw_horizontal_edge_row(app, ui, t, draw_right_edge_zone);
         return;
     }
     let left_w = measure_left_zone(ui);
@@ -8322,8 +8431,9 @@ pub(crate) fn blocks_canvas_at(app: &PaperCraftApp, pos: Pos2) -> bool {
     let in_handle =
         rect_is_valid(state.last_handle_rect) && state.last_handle_rect.expand(4.0).contains(pos);
     let in_toolbar = state.reveal > 0.01
-        && rect_is_valid(state.last_toolbar_rect)
-        && state.last_toolbar_rect.contains(pos);
+        && ((rect_is_valid(state.last_toolbar_rect) && state.last_toolbar_rect.contains(pos))
+            || (rect_is_valid(state.last_secondary_toolbar_rect)
+                && state.last_secondary_toolbar_rect.contains(pos)));
     let in_edge_click = state.reveal < 0.95
         && !point_in_excluded_chrome(app, pos)
         && state
@@ -8781,18 +8891,21 @@ fn auto_hide_canvas_busy(app: &PaperCraftApp) -> bool {
 
 fn point_in_auto_hide_toolbar(app: &PaperCraftApp, pos: Pos2) -> bool {
     let state = &app.view.motion.toolbar_auto_hide;
-    if state.reveal <= 0.05
-        || !rect_is_valid(state.last_toolbar_rect)
-        || point_in_excluded_chrome(app, pos)
-    {
+    if state.reveal <= 0.05 || point_in_excluded_chrome(app, pos) {
         return false;
     }
-    let hit_rect = if state.reveal >= 0.95 {
-        state.last_toolbar_rect.expand(4.0)
-    } else {
-        state.last_toolbar_rect
+    let contains = |r: egui::Rect| {
+        if !rect_is_valid(r) {
+            return false;
+        }
+        let hit_rect = if state.reveal >= 0.95 {
+            r.expand(4.0)
+        } else {
+            r
+        };
+        hit_rect.contains(pos)
     };
-    hit_rect.contains(pos)
+    contains(state.last_toolbar_rect) || contains(state.last_secondary_toolbar_rect)
 }
 
 fn point_in_auto_hide_edge_trigger(
@@ -9214,6 +9327,71 @@ fn draw_sliding_editor_chrome(
     (rect, measured_horiz_h, tab_strip_hold)
 }
 
+fn draw_sliding_mobile_tool_dock_panel(
+    app: &mut PaperCraftApp,
+    ui: &mut egui::Ui,
+    primary_pos: ToolbarPosition,
+    target_visible: bool,
+    t: &Tokens,
+) -> egui::Rect {
+    let eased = crate::motion::ease_out_cubic(app.view.motion.toolbar_auto_hide.reveal);
+    let visible_h = (MOBILE_TOOL_DOCK_HEIGHT * eased).round().max(1.0);
+    let anim_frame = egui::Frame::NONE.fill(t.header_bg);
+    let (horiz_inner, _) = horizontal_toolbar_frames(Color32::TRANSPARENT);
+
+    let render_dock = |app: &mut PaperCraftApp, ui: &mut egui::Ui| {
+        let panel_rect = ui.max_rect();
+        let clip_rect = ui.clip_rect().intersect(panel_rect);
+        let dock_y = match primary_pos {
+            ToolbarPosition::Top => panel_rect.top(),
+            ToolbarPosition::Bottom => panel_rect.bottom() - MOBILE_TOOL_DOCK_HEIGHT,
+            ToolbarPosition::Left | ToolbarPosition::Right => panel_rect.top(),
+        };
+        let dock_max = egui::Rect::from_min_size(
+            egui::pos2(panel_rect.left(), dock_y),
+            Vec2::new(panel_rect.width(), MOBILE_TOOL_DOCK_HEIGHT),
+        );
+        let mut dock_child = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(ui.make_persistent_id("papercraft_mobile_tool_dock_anim_content"))
+                .max_rect(dock_max)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        dock_child.set_clip_rect(clip_rect);
+        dock_child.multiply_opacity(eased);
+        if !target_visible {
+            dock_child.disable();
+        }
+        horiz_inner.show(&mut dock_child, |ui| {
+            draw_mobile_tool_dock(app, ui, t);
+        });
+    };
+
+    match primary_pos {
+        ToolbarPosition::Top => {
+            egui::Panel::bottom("papercraft_mobile_tool_dock_bottom_anim")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(visible_h)
+                .frame(anim_frame)
+                .show(ui, |ui| render_dock(app, ui))
+                .response
+                .rect
+        }
+        ToolbarPosition::Bottom => {
+            egui::Panel::top("papercraft_mobile_tool_dock_top_anim")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(visible_h)
+                .frame(anim_frame)
+                .show(ui, |ui| render_dock(app, ui))
+                .response
+                .rect
+        }
+        ToolbarPosition::Left | ToolbarPosition::Right => egui::Rect::NOTHING,
+    }
+}
+
 fn draw_auto_hide_reveal_handle(
     app: &mut PaperCraftApp,
     ui: &egui::Ui,
@@ -9364,6 +9542,7 @@ fn reset_auto_hide_state_for_static(
     state.last_handle_rect = egui::Rect::NOTHING;
     state.last_edge_click_rects = [egui::Rect::NOTHING; 3];
     state.last_toolbar_rect = chrome_rect;
+    state.last_secondary_toolbar_rect = egui::Rect::NOTHING;
     state.last_avail_rect = avail;
     state.last_position = Some(pos);
     state.prev_enabled = false;
@@ -9380,8 +9559,22 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
     } else {
         let avail = ui.available_rect_before_wrap();
         let pos = app.session.prefs.toolbar_position;
+        let split_mobile = app.uses_mobile_split_horizontal_toolbar(ui.ctx());
         let rect = draw_static_toolbar_panel(app, ui, pos, &t, true);
+        let dock_rect = if split_mobile {
+            let dr = draw_static_mobile_tool_dock_panel(app, ui, pos, &t);
+            paint_header_outer_edge(ui, dr, opposite_horizontal_pos(pos), &t);
+            app.view.last_mobile_tool_dock_rect = rect_is_valid(dr).then_some(dr);
+            dr
+        } else {
+            app.view.last_mobile_tool_dock_rect = None;
+            egui::Rect::NOTHING
+        };
         reset_auto_hide_state_for_static(app, rect, rect, avail, pos);
+        app.view
+            .motion
+            .toolbar_auto_hide
+            .last_secondary_toolbar_rect = dock_rect;
         rect
     }
 }
@@ -9395,12 +9588,25 @@ pub(crate) fn show_editor_chrome(
 ) -> egui::Rect {
     let pos = app.session.prefs.toolbar_position;
     let avail = ui.available_rect_before_wrap();
+    let split_mobile = app.uses_mobile_split_horizontal_toolbar(ui.ctx());
     if !app.session.prefs.toolbar_auto_hide {
         let tab_out = crate::tab_strip::show(app, ui);
         let bar_rect = draw_static_toolbar_panel(app, ui, pos, t, false);
         crate::tab_strip::paint_active_tab_bridge(ui, &tab_out, t);
+        let dock_rect = if split_mobile {
+            let dr = draw_static_mobile_tool_dock_panel(app, ui, pos, t);
+            app.view.last_mobile_tool_dock_rect = rect_is_valid(dr).then_some(dr);
+            dr
+        } else {
+            app.view.last_mobile_tool_dock_rect = None;
+            egui::Rect::NOTHING
+        };
         let combined_rect = union_valid_rects(tab_out.rect, bar_rect);
         reset_auto_hide_state_for_static(app, combined_rect, bar_rect, avail, pos);
+        app.view
+            .motion
+            .toolbar_auto_hide
+            .last_secondary_toolbar_rect = dock_rect;
         return combined_rect;
     }
 
@@ -9410,35 +9616,56 @@ pub(crate) fn show_editor_chrome(
     let reveal_now = app.view.motion.toolbar_auto_hide.reveal;
     app.view.motion.toolbar_auto_hide.last_avail_rect = avail;
 
-    let (rect, tab_strip_hold) = if reveal_now >= 0.999 && target_visible {
+    let (rect, dock_rect, tab_strip_hold) = if reveal_now >= 0.999 && target_visible {
         let tab_out = crate::tab_strip::show(app, ui);
         let bar_rect = draw_static_toolbar_panel(app, ui, pos, t, false);
         crate::tab_strip::paint_active_tab_bridge(ui, &tab_out, t);
+        let dr = if split_mobile {
+            draw_static_mobile_tool_dock_panel(app, ui, pos, t)
+        } else {
+            egui::Rect::NOTHING
+        };
         if rect_is_valid(bar_rect) {
             let full = toolbar_extent(bar_rect, pos);
             app.view.motion.toolbar_auto_hide.last_full_size = Some(full);
         }
         (
             union_valid_rects(tab_out.rect, bar_rect),
+            dr,
             tab_out.interactive_hold,
         )
     } else if reveal_now > 0.001 {
         let (rect, measured_horiz, hold) =
             draw_sliding_editor_chrome(app, ui, &geom, target_visible, t);
+        let dr = if split_mobile {
+            draw_sliding_mobile_tool_dock_panel(app, ui, pos, target_visible, t)
+        } else {
+            egui::Rect::NOTHING
+        };
         if let Some(full) = measured_horiz {
             app.view.motion.toolbar_auto_hide.last_full_size = Some(full);
         }
-        (rect, hold)
+        (rect, dr, hold)
     } else {
         crate::tab_strip::sync_open_tabs(app);
-        (egui::Rect::NOTHING, false)
+        (egui::Rect::NOTHING, egui::Rect::NOTHING, false)
     };
 
     if reveal_now > 0.001 {
         app.view.motion.toolbar_auto_hide.last_toolbar_rect = rect;
+        app.view
+            .motion
+            .toolbar_auto_hide
+            .last_secondary_toolbar_rect = dock_rect;
+        app.view.last_mobile_tool_dock_rect = rect_is_valid(dock_rect).then_some(dock_rect);
         app.view.motion.toolbar_auto_hide.tab_strip_hold = tab_strip_hold;
     } else {
         app.view.motion.toolbar_auto_hide.last_toolbar_rect = egui::Rect::NOTHING;
+        app.view
+            .motion
+            .toolbar_auto_hide
+            .last_secondary_toolbar_rect = egui::Rect::NOTHING;
+        app.view.last_mobile_tool_dock_rect = None;
         app.view.motion.toolbar_auto_hide.position_menu_open = false;
         app.view.motion.toolbar_auto_hide.tab_strip_hold = false;
     }
@@ -10039,8 +10266,14 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
     let toolbar_pos = app.session.prefs.toolbar_position;
     let (raw_x, raw_y) = match anchor {
         Some(r) if r.is_positive() => match toolbar_pos {
-            ToolbarPosition::Top => (r.center().x - pop_w * 0.5, r.bottom() + 8.0),
-            ToolbarPosition::Bottom => (r.center().x - pop_w * 0.5, r.top() - pop_h - 8.0),
+            ToolbarPosition::Top | ToolbarPosition::Bottom => {
+                let y = if r.center().y > viewport.center().y {
+                    r.top() - pop_h - 8.0
+                } else {
+                    r.bottom() + 8.0
+                };
+                (r.center().x - pop_w * 0.5, y)
+            }
             ToolbarPosition::Left => (r.right() + 8.0, r.center().y - pop_h * 0.5),
             ToolbarPosition::Right => (r.left() - pop_w - 8.0, r.center().y - pop_h * 0.5),
         },
@@ -10731,7 +10964,9 @@ fn popover_anchor_pos(
     let max_y = (viewport.bottom() - pop_size.y - 8.0).max(min_y);
     let raw_y = match anchor {
         Some(r) => {
-            let prefer_above = toolbar_pos == ToolbarPosition::Bottom
+            let prefer_above = (toolbar_pos == ToolbarPosition::Bottom
+                && r.center().y >= viewport.center().y)
+                || r.center().y > viewport.center().y
                 || r.bottom() + 6.0 + pop_size.y > viewport.bottom() - 8.0;
             if prefer_above {
                 r.top() - pop_size.y - 6.0
@@ -16184,6 +16419,7 @@ mod tests {
             refresh_expires_at_ms: 99_999,
             device_name: "PC".to_string(),
             last_auth_ms: 1000,
+            server_id: None,
         };
         let pull = papercraft_sync_protocol::SyncPullResponse {
             server_cursor: 0,
@@ -20809,5 +21045,584 @@ mod tests {
         }
         assert!(!app.view.motion.toolbar_auto_hide.pinned_by_click);
         assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+    }
+
+    fn make_phone_editor_app(smallest_dp: u32) -> PaperCraftApp {
+        let mut session = papercraft_engine::Session::default();
+        session.dismiss_welcome_banner();
+        let hooks = crate::PlatformHooks {
+            prefer_touch_layout: true,
+            prefer_compact_phone_layout: smallest_dp > 0 && smallest_dp < 600,
+            smallest_screen_width_dp: Some(Box::new(move || smallest_dp)),
+            ..crate::PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app
+    }
+
+    fn step_mobile_editor_frame(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: f64,
+        dt: f32,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        use eframe::App as _;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+            time: Some(time),
+            predicted_dt: dt,
+            events,
+            ..Default::default()
+        };
+        app.raw_input_hook(ctx, &mut raw);
+        let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+        let shapes = out.shapes.clone();
+        out.drop_without_applying_deltas();
+        shapes
+    }
+
+    fn collect_dock_icon_centers(
+        shapes: &[egui::epaint::ClippedShape],
+        dock_rect: egui::Rect,
+    ) -> Vec<egui::Pos2> {
+        fn visit(
+            shape: &egui::Shape,
+            clip: egui::Rect,
+            dock: egui::Rect,
+            out: &mut Vec<egui::Pos2>,
+        ) {
+            match shape {
+                egui::Shape::Mesh(m) if m.vertices.len() == 4 && m.indices.len() == 6 => {
+                    let r = egui::Rect::from_points(&[
+                        m.vertices[0].pos,
+                        m.vertices[1].pos,
+                        m.vertices[2].pos,
+                        m.vertices[3].pos,
+                    ]);
+                    if dock.contains(r.center())
+                        && clip.intersects(r)
+                        && (r.width() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.6
+                        && (r.height() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.6
+                    {
+                        out.push(r.center());
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        visit(item, clip, dock, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in shapes {
+            visit(&c.shape, c.clip_rect, dock_rect, &mut out);
+        }
+        out.sort_by(|a, b| a.x.total_cmp(&b.x));
+        out
+    }
+
+    fn find_popover_frame_by_fill_and_width(
+        shapes: &[egui::epaint::ClippedShape],
+        fill: Color32,
+        min_w: f32,
+    ) -> Option<egui::Rect> {
+        fn visit(shape: &egui::Shape, fill: Color32, min_w: f32) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if rs.fill == fill
+                        && rs.rect.width() >= min_w
+                        && rs.rect.height() >= 80.0
+                        && rs.corner_radius.nw >= 10 =>
+                {
+                    Some(rs.rect)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, fill, min_w)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .filter(|c| c.clip_rect.width() >= min_w)
+            .find_map(|c| visit(&c.shape, fill, min_w))
+    }
+
+    fn assert_non_mobile_keeps_unified_toolbar(label: &str, dp: u32, touch: bool, viewport: Vec2) {
+        let mut app = if dp > 0 {
+            make_phone_editor_app(dp)
+        } else {
+            let mut desktop = PaperCraftApp::default();
+            crate::open_notebook_in_editor(&mut desktop, 0);
+            desktop.view.motion.screen =
+                crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+            desktop.view.pages_sidebar_open = false;
+            desktop.view.inspector_open = false;
+            desktop.view.touch_ergonomics_active = touch;
+            desktop
+        };
+        let ctx = egui::Context::default();
+        let mut time = 0.02_f64;
+        for pos in [ToolbarPosition::Top, ToolbarPosition::Bottom] {
+            crate::apply_toolbar_position(&mut app, pos);
+            for _ in 0..3 {
+                time += 0.04;
+                let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+            }
+            assert!(
+                !app.uses_mobile_split_horizontal_toolbar(&ctx),
+                "{label} ({pos:?}) must NOT activate mobile split toolbar"
+            );
+            assert!(
+                app.view.last_mobile_tool_dock_rect.is_none(),
+                "{label} ({pos:?}) must NOT render mobile bottom/top tool dock"
+            );
+        }
+    }
+
+    fn assert_single_row_mobile_dock(
+        shapes: &[egui::epaint::ClippedShape],
+        dock: egui::Rect,
+        context: &str,
+    ) {
+        let icon_centers = collect_dock_icon_centers(shapes, dock);
+        assert!(
+            icon_centers.len() >= 10,
+            "{context}: expected single-row tools inside dock {dock:?}, got {}",
+            icon_centers.len()
+        );
+        for pt in &icon_centers {
+            assert!(
+                (pt.y - dock.center().y).abs() <= 1.2,
+                "{context}: all tools inside mobile dock must stay in one horizontal row: {pt:?} vs {dock:?}"
+            );
+        }
+    }
+
+    fn assert_mobile_split_for_viewport(viewport: Vec2) {
+        let mut app = make_phone_editor_app(390);
+        let ctx = egui::Context::default();
+        let mut time = 0.02_f64;
+
+        // Top mode: tabs + edge row stay on top; single-row scrollable tool dock at bottom below HUD.
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let header = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("mobile Top mode must render bottom tool dock");
+        let hud = app
+            .view
+            .last_bottom_hud_rect
+            .expect("mobile Top mode must render bottom HUD");
+        let tray = app
+            .view
+            .last_tray_rect
+            .expect("mobile Top mode must render context tray");
+
+        assert!(header.top() <= 0.5 && header.height() <= 94.0);
+        assert!(
+            (dock.bottom() - viewport.y).abs() <= 0.5
+                && (dock.height() - MOBILE_TOOL_DOCK_HEIGHT).abs() <= 0.5,
+            "bottom tool dock {dock:?} must sit flush at bottom edge on {viewport:?}"
+        );
+        assert!(
+            hud.bottom() <= dock.top() + 0.5,
+            "bottom HUD {hud:?} must sit above bottom tool dock {dock:?}"
+        );
+        assert!(
+            tray.top() >= header.bottom() - 0.5,
+            "context tray {tray:?} must sit below top header {header:?}"
+        );
+        assert_single_row_mobile_dock(&shapes, dock, "Top mode");
+
+        // Bottom mode: tabs + edge row stay at bottom; single-row scrollable tool dock goes to top.
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+        for _ in 0..4 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let bot_header = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let top_dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("mobile Bottom mode must render top tool dock");
+        let bot_hud = app
+            .view
+            .last_bottom_hud_rect
+            .expect("mobile Bottom mode must render bottom HUD");
+        let bot_tray = app
+            .view
+            .last_tray_rect
+            .expect("mobile Bottom mode must render context tray");
+
+        assert!(
+            (bot_header.bottom() - viewport.y).abs() <= 0.5 && bot_header.height() <= 94.0,
+            "bottom header {bot_header:?} must sit flush at bottom on {viewport:?}"
+        );
+        assert!(
+            top_dock.top() <= 0.5 && (top_dock.height() - MOBILE_TOOL_DOCK_HEIGHT).abs() <= 0.5,
+            "top tool dock {top_dock:?} must sit flush at top edge on {viewport:?}"
+        );
+        assert!(
+            bot_tray.bottom() <= bot_header.top() + 0.5,
+            "context tray {bot_tray:?} must sit above bottom header {bot_header:?}"
+        );
+        assert!(
+            !bot_hud.intersects(bot_tray),
+            "bottom HUD {bot_hud:?} must never overlap bottom context tray {bot_tray:?}"
+        );
+        if viewport.x < 500.0 {
+            assert!(
+                bot_hud.bottom() <= bot_tray.top() + 0.5,
+                "on portrait {viewport:?}, bottom HUD {bot_hud:?} must shift above bottom context tray {bot_tray:?}"
+            );
+        }
+        assert_single_row_mobile_dock(&shapes, top_dock, "Bottom mode");
+    }
+
+    #[test]
+    fn mobile_top_and_bottom_toolbars_split_into_single_scrollable_row_leaving_tablets_and_desktops_unchanged()
+     {
+        for (label, dp, touch, viewport) in [
+            ("desktop-wide", 0, false, Vec2::new(1280.0, 800.0)),
+            ("desktop-narrow", 0, false, Vec2::new(390.0, 844.0)),
+            ("tablet-768", 768, true, Vec2::new(768.0, 1024.0)),
+            ("tablet-600-split", 600, true, Vec2::new(500.0, 900.0)),
+        ] {
+            assert_non_mobile_keeps_unified_toolbar(label, dp, touch, viewport);
+        }
+
+        for viewport in [Vec2::new(390.0, 844.0), Vec2::new(844.0, 390.0)] {
+            assert_mobile_split_for_viewport(viewport);
+        }
+
+        // Touch-active Web fallback (without smallest_screen_width_dp) triggers on <600 viewports only.
+        let mut web_phone = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut web_phone, 0);
+        web_phone.view.motion.screen =
+            crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        web_phone.view.touch_ergonomics_active = true;
+        crate::apply_toolbar_position(&mut web_phone, ToolbarPosition::Top);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let _ = step_mobile_editor_frame(
+                &ctx,
+                &mut web_phone,
+                Vec2::new(390.0, 844.0),
+                0.1,
+                0.04,
+                Vec::new(),
+            );
+        }
+        assert!(web_phone.view.last_mobile_tool_dock_rect.is_some());
+    }
+
+    fn swipe_horizontal_touch(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+        touch_id: u64,
+        start: egui::Pos2,
+        delta_x: f32,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let steps = [
+            (start, true, false),
+            (egui::pos2(start.x + delta_x * 0.2, start.y), false, false),
+            (egui::pos2(start.x + delta_x * 0.6, start.y), false, false),
+            (egui::pos2(start.x + delta_x, start.y), false, false),
+            (egui::pos2(start.x + delta_x, start.y), false, true),
+        ];
+        for (pos, is_start, is_end) in steps {
+            *time += 0.03;
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if is_start {
+                events.push(egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(touch_id),
+                    phase: egui::TouchPhase::Start,
+                    pos,
+                    force: Some(1.0),
+                });
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            } else if is_end {
+                events.push(egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(touch_id),
+                    phase: egui::TouchPhase::End,
+                    pos,
+                    force: None,
+                });
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                events.push(egui::Event::PointerGone);
+            } else {
+                events.push(egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(touch_id),
+                    phase: egui::TouchPhase::Move,
+                    pos,
+                    force: Some(1.0),
+                });
+            }
+            let _ = step_mobile_editor_frame(ctx, app, viewport, *time, 0.03, events);
+        }
+        let mut shapes = Vec::new();
+        for _ in 0..8 {
+            *time += 0.04;
+            shapes = step_mobile_editor_frame(ctx, app, viewport, *time, 0.04, Vec::new());
+        }
+        shapes
+    }
+
+    fn tap_mobile_point(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+        pos: egui::Pos2,
+        include_pointer_gone: bool,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
+        for pressed in [true, false] {
+            *time += 0.04;
+            let mut events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            if !pressed && include_pointer_gone {
+                events.push(egui::Event::PointerGone);
+            }
+            shapes = step_mobile_editor_frame(ctx, app, viewport, *time, 0.04, events);
+        }
+        shapes
+    }
+
+    #[test]
+    fn mobile_scrollable_tool_dock_supports_horizontal_touch_swipe_clicks_and_directional_popovers()
+    {
+        let mut app = make_phone_editor_app(390);
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(390.0, 844.0);
+        let mut time = 0.02_f64;
+
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("mobile bottom tool dock");
+        let initial_icons = collect_dock_icon_centers(&shapes, dock);
+        assert!(
+            initial_icons.len() < 15,
+            "at 390px initial scroll should clip rightmost tools for swipe scrolling, got {}",
+            initial_icons.len()
+        );
+        let initial_tool = app.session.active_tool;
+
+        // Horizontal swipe starting on BallPen must scroll right to reveal Export/Sticker without selecting BallPen.
+        shapes = swipe_horizontal_touch(
+            &ctx,
+            &mut app,
+            viewport,
+            &mut time,
+            9,
+            initial_icons[2],
+            -240.0,
+        );
+        assert_eq!(
+            app.session.active_tool, initial_tool,
+            "horizontal swipe across dock must scroll without clicking the starting tool"
+        );
+        let scrolled_icons = collect_dock_icon_centers(&shapes, dock);
+        let export_pos = *scrolled_icons
+            .last()
+            .expect("scrolled dock should contain Export button");
+        assert!(
+            export_pos.x > 300.0 && export_pos.x < dock.right() - 8.0 && scrolled_icons.len() >= 5,
+            "expected rightmost utility icons scrolled into view: {scrolled_icons:?}"
+        );
+        let sticker_pos = scrolled_icons[scrolled_icons.len() - 3];
+
+        // Tap Sticker -> opens Elements popover ABOVE bottom dock.
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, sticker_pos, false);
+        for _ in 0..3 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        assert!(
+            app.view.elements_popover_open,
+            "tapping Sticker in bottom dock must open popover"
+        );
+        let tokens = Tokens::for_prefs(&app.session.prefs);
+        let pop_rect = find_popover_frame_by_fill_and_width(&shapes, tokens.panel_bg, 220.0)
+            .expect("expected visible elements popover");
+        assert!(
+            pop_rect.bottom() <= dock.top() + 4.0,
+            "elements popover {pop_rect:?} must open ABOVE bottom dock {dock:?}"
+        );
+
+        // Close popover and tap Export -> opens Export modal.
+        app.view.elements_popover_open = false;
+        time += 0.04;
+        let shapes_before_export =
+            step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        let export_icons = collect_dock_icon_centers(&shapes_before_export, dock);
+        let export_click_pos = *export_icons.last().expect("Export icon center");
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, export_click_pos, false);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::Export),
+            "tapping scrolled Export button must open Export modal"
+        );
+
+        // Switch to Bottom mode -> tool dock is at TOP and Stickers popover opens BELOW top dock.
+        crate::modal::close(&mut app);
+        app.view.motion.modal = crate::motion::SlotTransition::default();
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+        for _ in 0..4 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let top_dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("mobile Bottom mode top dock");
+        let top_initial_icons = collect_dock_icon_centers(&shapes, top_dock);
+        assert!(top_initial_icons.len() >= 5);
+        shapes = swipe_horizontal_touch(
+            &ctx,
+            &mut app,
+            viewport,
+            &mut time,
+            10,
+            top_initial_icons[2],
+            -240.0,
+        );
+        let top_icons = collect_dock_icon_centers(&shapes, top_dock);
+        assert!(top_icons.len() >= 5);
+        let top_sticker_pos = top_icons[top_icons.len() - 3];
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, top_sticker_pos, false);
+        for _ in 0..3 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        assert!(
+            app.view.elements_popover_open,
+            "tapping top Sticker must open popover"
+        );
+        let top_pop_rect = find_popover_frame_by_fill_and_width(&shapes, tokens.panel_bg, 220.0)
+            .expect("expected visible elements popover in Bottom mode");
+        assert!(
+            top_pop_rect.top() >= top_dock.bottom() - 4.0,
+            "elements popover {top_pop_rect:?} must open BELOW top dock {top_dock:?}"
+        );
+    }
+
+    #[test]
+    fn mobile_auto_hide_splits_and_pins_both_top_and_bottom_bars_until_canvas_tap() {
+        let mut app = make_phone_editor_app(390);
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(390.0, 844.0);
+        let mut time = 0.1_f64;
+
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        assert!(app.view.last_mobile_tool_dock_rect.is_none());
+
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, handle_center, true);
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerGone],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal >= 0.99);
+        let dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("revealed auto-hide mobile tool dock");
+        assert!(blocks_canvas_at(&app, dock.center()));
+
+        // Tapping inside bottom mobile tool dock keeps auto-hide pinned open.
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, dock.center(), true);
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerGone],
+            );
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.pinned_by_click
+                && app.view.motion.toolbar_auto_hide.reveal >= 0.99
+        );
+
+        // Tapping the canvas dismisses both top and bottom bars.
+        let _ = tap_mobile_point(
+            &ctx,
+            &mut app,
+            viewport,
+            &mut time,
+            egui::pos2(200.0, 420.0),
+            true,
+        );
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        assert!(app.view.last_mobile_tool_dock_rect.is_none());
     }
 }
