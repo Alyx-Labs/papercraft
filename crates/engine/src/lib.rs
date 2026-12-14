@@ -29,10 +29,10 @@ pub use papercraft_compose::{
     ROBOTO_BOLD_TTF, ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedMathSvg, RenderedPdfPage,
     SvgDocumentInfo, detect_pasted_latex_formula, is_mhchem_formula, is_valid_math_segment,
     layout_mixed_text_item, looks_like_svg_bytes, matching_text_size_for_math_scale,
-    measure_text_item_size, normalize_and_validate_svg, render_math_equation,
-    render_math_equation_cached, render_pdf_page_png, render_svg_to_rgba_premultiplied,
-    scan_mixed_math_segments, strip_math_delimiters, text_has_mixed_math_delimiters,
-    with_pdf_renderer,
+    measure_text_item_size, normalize_and_validate_svg, preprocess_latex_formula,
+    render_math_equation, render_math_equation_cached, render_pdf_page_png,
+    render_svg_to_rgba_premultiplied, scan_mixed_math_segments, strip_math_delimiters,
+    text_has_mixed_math_delimiters, with_pdf_renderer,
 };
 pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
 

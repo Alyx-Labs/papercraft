@@ -101,6 +101,123 @@ pub trait MathRenderBackend {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RatexBackend;
 
+/// Normalizes web-pasted whitespace, double-escaped LaTeX backslashes, and irregular line breaks
+/// inside a single formula body before parsing.
+#[must_use]
+pub fn preprocess_latex_formula(raw: &str, display_mode: bool) -> String {
+    let normalized = normalize_web_whitespace(raw);
+    let collapsed = collapse_double_escaped_backslashes(&normalized);
+    clean_irregular_formula_line_breaks(&collapsed, display_mode)
+}
+
+pub(crate) fn normalize_web_whitespace(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\u{2028}' | '\u{2029}' => out.push('\n'),
+            '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{2009}' | '\u{200A}' | '\u{2002}'
+            | '\u{2003}' | '\u{3000}' => out.push(' '),
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn read_ascii_word(s: &str, start: usize) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = start.min(bytes.len());
+    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+        i += 1;
+    }
+    &s[start.min(bytes.len())..i]
+}
+
+fn has_double_escaped_latex_command(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'\\' {
+                i += 1;
+            }
+            if i - start == 2 && is_collapsible_latex_command(read_ascii_word(s, i)) {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn is_escaped_punct_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b',' | b';' | b':' | b'!' | b'{' | b'}' | b'|' | b'%' | b'#' | b'$' | b'_' | b'&'
+    )
+}
+
+fn collapse_double_escaped_backslashes(s: &str) -> String {
+    if !s.contains(r"\\") {
+        return s.to_string();
+    }
+    let has_double_cmd = has_double_escaped_latex_command(s);
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            let ch = s[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let run_start = i;
+        while i < bytes.len() && bytes[i] == b'\\' {
+            i += 1;
+        }
+        let bs_count = i - run_start;
+        if bs_count == 2 {
+            let cmd = read_ascii_word(s, i);
+            let next_is_punct = bytes.get(i).copied().is_some_and(is_escaped_punct_byte);
+            if is_collapsible_latex_command(cmd) || (has_double_cmd && next_is_punct) {
+                out.push('\\');
+            } else {
+                out.push_str(r"\\");
+            }
+        } else if bs_count == 4 && has_double_cmd {
+            out.push_str(r"\\");
+        } else {
+            for _ in 0..bs_count {
+                out.push('\\');
+            }
+        }
+    }
+    out
+}
+
+fn clean_irregular_formula_line_breaks(s: &str, _display_mode: bool) -> String {
+    let lines: Vec<&str> = s
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let sep = if s.contains(r"\begin{") { "\n" } else { " " };
+    lines.join(sep)
+}
+
 /// Renders a LaTeX math equation into a cached shared SVG using the active backend.
 pub fn render_math_equation_cached(
     latex: &str,
@@ -182,7 +299,7 @@ pub fn render_math_equation(
 /// Returns `(inner_or_trimmed, Some(display_mode))` when an outer math delimiter was removed, or
 /// `(normalized_trimmed, None)` otherwise.
 pub fn strip_math_delimiters(raw: &str) -> (String, Option<bool>) {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = normalize_web_whitespace(raw);
     let trimmed = normalized.trim();
     if trimmed.is_empty() {
         return (String::new(), None);
@@ -256,7 +373,10 @@ fn strip_markdown_math_fence(trimmed: &str) -> Option<&str> {
     let rest = trimmed.strip_prefix("```")?;
     let first_nl = rest.find('\n')?;
     let lang = rest[..first_nl].trim();
-    if !matches!(lang.to_ascii_lowercase().as_str(), "latex" | "tex" | "math") {
+    if !matches!(
+        lang.to_ascii_lowercase().as_str(),
+        "latex" | "tex" | "math" | "mhchem" | "chem"
+    ) {
         return None;
     }
     let after_open = &rest[first_nl + 1..];
@@ -277,10 +397,20 @@ fn strip_outer_math_brackets(trimmed: &str) -> Option<(&str, bool)> {
     {
         return Some((inner, true));
     }
+    if let Some(inner) = strip_wrapped_tokens(trimmed, r"\\[", r"\\]")
+        && !contains_unescaped_token(inner, r"\\]")
+    {
+        return Some((inner, true));
+    }
     if let Some(inner) = strip_wrapped_tokens(trimmed, r"\[", r"\]")
         && !contains_unescaped_token(inner, r"\]")
     {
         return Some((inner, true));
+    }
+    if let Some(inner) = strip_wrapped_tokens(trimmed, r"\\(", r"\\)")
+        && !contains_unescaped_token(inner, r"\\)")
+    {
+        return Some((inner, false));
     }
     if let Some(inner) = strip_wrapped_tokens(trimmed, r"\(", r"\)")
         && !contains_unescaped_token(inner, r"\)")
@@ -323,7 +453,12 @@ pub(crate) fn looks_like_non_math_text(trimmed: &str) -> bool {
     if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
         return true;
     }
-    trimmed.starts_with(r"\\") && b.get(2).is_some_and(u8::is_ascii_alphanumeric)
+    if trimmed.starts_with(r"\\") {
+        let word = read_ascii_word(trimmed, 2);
+        return !is_collapsible_latex_command(word)
+            && b.get(2).is_some_and(u8::is_ascii_alphanumeric);
+    }
+    false
 }
 
 fn is_single_dollar_non_math(inner: &str) -> bool {
@@ -340,6 +475,11 @@ pub(crate) fn has_recognized_math_command(text: &str) -> bool {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'\\' {
+            if bytes.get(i + 1) == Some(&b'\\')
+                && is_collapsible_latex_command(read_ascii_word(text, i + 2))
+            {
+                i += 1;
+            }
             i += 1;
             let start = i;
             while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
@@ -358,6 +498,105 @@ pub(crate) fn has_recognized_math_command(text: &str) -> bool {
         }
     }
     false
+}
+
+pub(crate) fn is_collapsible_latex_command(cmd: &str) -> bool {
+    is_recognized_math_command(cmd)
+        || is_text_arg_command(cmd)
+        || matches!(
+            cmd,
+            "quad"
+                | "qquad"
+                | "big"
+                | "Big"
+                | "bigg"
+                | "Bigg"
+                | "dot"
+                | "ddot"
+                | "acute"
+                | "grave"
+                | "check"
+                | "breve"
+                | "tbinom"
+                | "dbinom"
+                | "stackrel"
+                | "limits"
+                | "nolimits"
+                | "displaystyle"
+                | "textstyle"
+                | "scriptstyle"
+                | "vdots"
+                | "ddots"
+                | "ast"
+                | "star"
+                | "circ"
+                | "bullet"
+                | "oplus"
+                | "otimes"
+                | "odot"
+                | "setminus"
+                | "ni"
+                | "nexists"
+                | "neg"
+                | "lnot"
+                | "land"
+                | "lor"
+                | "wedge"
+                | "vee"
+                | "gets"
+                | "uparrow"
+                | "downarrow"
+                | "nearrow"
+                | "searrow"
+                | "ll"
+                | "gg"
+                | "prec"
+                | "succ"
+                | "aleph"
+                | "wp"
+                | "prime"
+                | "degree"
+                | "cot"
+                | "sec"
+                | "csc"
+                | "arcsin"
+                | "arccos"
+                | "arctan"
+                | "sinh"
+                | "cosh"
+                | "tanh"
+                | "gcd"
+                | "arg"
+                | "deg"
+                | "dim"
+                | "hom"
+                | "ker"
+                | "Pr"
+                | "bm"
+                | "boldsymbol"
+                | "pmb"
+                | "mathsf"
+                | "mathtt"
+                | "bcancel"
+                | "xcancel"
+                | "sout"
+                | "overbrace"
+                | "underbrace"
+                | "not"
+                | "mod"
+                | "bmod"
+                | "pmod"
+                | "pod"
+                | "phantom"
+                | "hphantom"
+                | "vphantom"
+                | "hspace"
+                | "vspace"
+                | "hline"
+                | "tag"
+                | "notag"
+                | "nonumber"
+        )
 }
 
 fn is_recognized_math_command(cmd: &str) -> bool {
@@ -564,6 +803,11 @@ fn has_prose_words(text: &str) -> bool {
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' {
+            if bytes.get(i + 1) == Some(&b'\\')
+                && is_collapsible_latex_command(read_ascii_word(text, i + 2))
+            {
+                i += 1;
+            }
             i += 1;
             let cmd_start = i;
             while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
@@ -635,6 +879,11 @@ pub(crate) fn has_bare_prose_words(text: &str) -> bool {
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' {
+            if bytes.get(i + 1) == Some(&b'\\')
+                && is_collapsible_latex_command(read_ascii_word(text, i + 2))
+            {
+                i += 1;
+            }
             i += 1;
             let cmd_start = i;
             while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
@@ -696,13 +945,19 @@ thread_local! {
         const { RefCell::new(VecDeque::new()) };
 }
 
-pub(crate) fn compile_math_svg_uncached(
-    latex: &str,
+fn prepare_validated_latex(latex: &str, display_mode: bool) -> Result<String, MathRenderError> {
+    let raw_trimmed = validate_raw_latex_bounds(latex)?;
+    let preprocessed = preprocess_latex_formula(raw_trimmed, display_mode);
+    let validated = validate_latex_input(&preprocessed)?;
+    Ok(validated.to_string())
+}
+
+fn compile_math_svg_uncached_validated(
+    trimmed: &str,
     color: Color,
     display_mode: bool,
     padding_pt: f64,
 ) -> Result<RenderedMathSvg, MathRenderError> {
-    let trimmed = validate_latex_input(latex)?;
     let clean_color = color.sanitized();
     let style = style_for_display(display_mode);
     let safe_pad = if padding_pt.is_finite() {
@@ -726,13 +981,24 @@ pub(crate) fn compile_math_svg_uncached(
     })
 }
 
+#[allow(dead_code)]
+pub(crate) fn compile_math_svg_uncached(
+    latex: &str,
+    color: Color,
+    display_mode: bool,
+    padding_pt: f64,
+) -> Result<RenderedMathSvg, MathRenderError> {
+    let prepared = prepare_validated_latex(latex, display_mode)?;
+    compile_math_svg_uncached_validated(&prepared, color, display_mode, padding_pt)
+}
+
 pub(crate) fn compile_math_svg_cached(
     latex: &str,
     color: Color,
     display_mode: bool,
     padding_pt: f64,
 ) -> Result<Arc<RenderedMathSvg>, MathRenderError> {
-    let trimmed = validate_latex_input(latex)?;
+    let prepared = prepare_validated_latex(latex, display_mode)?;
     let clean_color = color.sanitized();
     let safe_pad = if padding_pt.is_finite() {
         padding_pt.clamp(0.0, 32.0)
@@ -740,7 +1006,7 @@ pub(crate) fn compile_math_svg_cached(
         DEFAULT_MATH_PADDING_PT
     };
     let key: MathSvgCacheKey = (
-        trimmed.to_string(),
+        prepared.clone(),
         clean_color.to_rgba8(),
         display_mode,
         (safe_pad * 10.0).round() as u16,
@@ -759,7 +1025,8 @@ pub(crate) fn compile_math_svg_cached(
         return hit;
     }
     let compiled =
-        compile_math_svg_uncached(trimmed, clean_color, display_mode, safe_pad).map(Arc::new);
+        compile_math_svg_uncached_validated(&prepared, clean_color, display_mode, safe_pad)
+            .map(Arc::new);
     MATH_SVG_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         if cache.len() >= MATH_SVG_CACHE_CAPACITY {
@@ -1235,5 +1502,62 @@ mod tests {
                 "false positive for {non_math:?}"
             );
         }
+    }
+
+    #[test]
+    fn preprocess_latex_formula_normalizes_web_spaces_double_escapes_and_line_breaks() {
+        let nbsp_and_zwsp =
+            "\u{00A0}\\int_0^1\u{200B}\nx^2\u{2009}\\,\u{00A0}dx\r\n\r\n= \n  \\\\frac{1}{3} ";
+        assert_eq!(
+            preprocess_latex_formula(nbsp_and_zwsp, true),
+            r" \int_0^1 x^2 \, dx = \frac{1}{3}".trim_start()
+        );
+
+        assert_eq!(
+            preprocess_latex_formula(r"\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}", true),
+            r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"
+        );
+        assert_eq!(
+            preprocess_latex_formula(r"\\ce{2H2 + O2 -> 2H2O}", false),
+            r"\ce{2H2 + O2 -> 2H2O}"
+        );
+
+        // Matrix row breaks stay intact in normal mode and collapse 4->2 in double-escaped mode.
+        assert_eq!(
+            preprocess_latex_formula(r"\begin{pmatrix}a&b\\c&d\end{pmatrix}", true),
+            r"\begin{pmatrix}a&b\\c&d\end{pmatrix}"
+        );
+        assert_eq!(
+            preprocess_latex_formula(
+                "\\begin{pmatrix}\n a & b \\\\\n\n c & d \n\\end{pmatrix}",
+                true
+            ),
+            "\\begin{pmatrix}\na & b \\\\\nc & d\n\\end{pmatrix}"
+        );
+        assert_eq!(
+            preprocess_latex_formula(r"\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}", true),
+            r"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"
+        );
+
+        let compiled = compile_math_svg_cached(
+            "\\[\\frac{1}{2}\u{00A0}+\n\n\\\\frac{1}{3}\\]",
+            Color::BLACK,
+            true,
+            DEFAULT_MATH_PADDING_PT,
+        );
+        assert!(
+            compiled.is_err(),
+            "outer \\[ \\] is stripped before compile"
+        );
+        assert!(
+            render_math_equation_cached(
+                "\\[\n\n\\\\frac{1}{2}\u{00A0}+\n\n\\\\frac{1}{3}\n\n\\]",
+                Color::BLACK,
+                true
+            )
+            .is_ok()
+        );
+        assert!(detect_pasted_latex_formula(r"\\server\share\alpha.txt").is_none());
+        assert!(detect_pasted_latex_formula(r"\\frac{1}{2}").is_some());
     }
 }

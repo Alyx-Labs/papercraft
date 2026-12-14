@@ -44,7 +44,7 @@ pub const CAMERA_GLIDE_DURATION_S: f32 = 0.18;
 pub const PAGE_FADE_DURATION_S: f32 = 0.14;
 
 /// Smooth, lightweight reveal duration when a text block closes and renders LaTeX/`mhchem`.
-pub const MATH_RENDER_REVEAL_DURATION_S: f32 = 0.42;
+pub const MATH_RENDER_REVEAL_DURATION_S: f32 = 0.28;
 
 /// Subtle vertical travel (in logical points) as a modal fades in or out.
 pub const MODAL_SETTLE_OFFSET_Y: f32 = 10.0;
@@ -950,17 +950,17 @@ impl MathRenderReveal {
 
     #[inline]
     pub fn quad_alpha(&self) -> f32 {
-        lerp_f32(0.05, 1.0, smoothstep(self.progress))
+        lerp_f32(0.18, 1.0, ease_out_cubic(self.progress))
     }
 
     #[inline]
     pub fn quad_scale(&self) -> f32 {
-        lerp_f32(0.93, 1.0, ease_out_cubic(self.progress))
+        lerp_f32(0.96, 1.0, ease_out_cubic(self.progress))
     }
 
     #[inline]
     pub fn quad_offset_y_px(&self) -> f32 {
-        lerp_f32(4.0, 0.0, ease_out_cubic(self.progress))
+        lerp_f32(2.5, 0.0, ease_out_cubic(self.progress))
     }
 
     #[inline]
@@ -968,7 +968,7 @@ impl MathRenderReveal {
         (clamp01(self.progress) * std::f32::consts::PI)
             .sin()
             .max(0.0)
-            * 0.18
+            * 0.14
     }
 }
 
@@ -1023,27 +1023,25 @@ mod tests {
     fn math_render_reveal_steps_once_per_pass_and_resists_hostile_dt() {
         let mut rev = MathRenderReveal::start((1, 2), 0xABCD);
         assert_eq!(rev.progress, 0.0);
-        assert!((rev.quad_alpha() - 0.05).abs() < 1e-4);
-        assert!((rev.quad_scale() - 0.93).abs() < 1e-4);
-        assert!((rev.quad_offset_y_px() - 4.0).abs() < 1e-4);
+        assert!((rev.quad_alpha() - 0.18).abs() < 1e-4);
+        assert!((rev.quad_scale() - 0.96).abs() < 1e-4);
+        assert!((rev.quad_offset_y_px() - 2.5).abs() < 1e-4);
         assert_eq!(rev.glow_alpha(), 0.0);
 
         // Hostile dt keeps progress finite and active.
         assert!(rev.advance(f32::NAN, 1));
         assert_eq!(rev.progress, 0.0);
         // Duplicate call on the same pass number does not advance twice.
-        assert!(rev.advance(0.10, 2));
+        assert!(rev.advance(0.09, 2));
         let p_after_pass2 = rev.progress;
-        assert!(p_after_pass2 > 0.20 && p_after_pass2 < 0.30);
-        assert!(rev.advance(0.10, 2));
+        assert!(p_after_pass2 > 0.25 && p_after_pass2 < 0.40);
+        assert!(rev.advance(0.09, 2));
         assert_eq!(rev.progress, p_after_pass2);
         assert!(rev.glow_alpha() > 0.10);
 
         // Advances to completion smoothly across capped MAX_FRAME_DT_S passes.
         assert!(rev.advance(0.10, 3));
-        assert!(rev.advance(0.10, 4));
-        assert!(rev.advance(0.10, 5));
-        assert!(!rev.advance(0.10, 6));
+        assert!(!rev.advance(0.10, 4));
         assert_eq!(rev.progress, 1.0);
         assert!((rev.quad_alpha() - 1.0).abs() < 1e-4);
         assert!((rev.quad_scale() - 1.0).abs() < 1e-4);

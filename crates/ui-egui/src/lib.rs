@@ -6308,12 +6308,31 @@ pub(crate) fn trigger_paste_image(app: &mut PaperCraftApp, events: &[egui::Event
 }
 
 fn clean_clipboard_text(raw: &str) -> String {
-    raw.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .chars()
-        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-        .take(MAX_TEXT_CHARS)
-        .collect()
+    let mut out = String::with_capacity(raw.len().min(MAX_TEXT_CHARS));
+    let mut count = 0usize;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if count >= MAX_TEXT_CHARS {
+            break;
+        }
+        let mapped = match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                '\n'
+            }
+            '\u{2028}' | '\u{2029}' => '\n',
+            '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{2009}' | '\u{200A}' | '\u{2002}'
+            | '\u{2003}' | '\u{3000}' => ' ',
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' => continue,
+            c if c.is_control() && !matches!(c, '\n' | '\t') => continue,
+            c => c,
+        };
+        out.push(mapped);
+        count += 1;
+    }
+    out
 }
 
 pub(crate) fn selected_text_copy_payload(app: &mut PaperCraftApp) -> Option<String> {

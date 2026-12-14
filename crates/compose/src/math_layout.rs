@@ -126,11 +126,18 @@ pub fn is_mhchem_formula(inner: &str) -> bool {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'\\' && !is_escaped_at(bytes, i) {
-            let rest = &inner[i + 1..];
+            let cmd_offset = if bytes.get(i + 1) == Some(&b'\\') {
+                2
+            } else {
+                1
+            };
+            let rest = &inner[i + cmd_offset..];
             if (rest.starts_with("ce") || rest.starts_with("pu"))
-                && bytes.get(i + 3).is_none_or(|b| !b.is_ascii_alphabetic())
+                && bytes
+                    .get(i + cmd_offset + 2)
+                    .is_none_or(|b| !b.is_ascii_alphabetic())
             {
-                let mut j = i + 3;
+                let mut j = i + cmd_offset + 2;
                 while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
                     j += 1;
                 }
@@ -147,50 +154,33 @@ pub fn is_mhchem_formula(inner: &str) -> bool {
 /// Scans `text` into contiguous UTF-8 segments of [`MixedMathSegmentKind::PlainText`],
 /// [`MixedMathSegmentKind::InlineMath`], and [`MixedMathSegmentKind::DisplayMath`].
 ///
-/// Recognizes delimited math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`), fenced math blocks
-/// (```` ```latex ```` / ```` ```tex ```` / ```` ```math ````), standalone bare LaTeX equations,
-/// and inline/bare `mhchem` (`\ce{...}`, `\pu{...}`), while enforcing strict currency heuristics
-/// so prices like `$5 and $10`, `R$50`, `$100$`, and cross-line `$` signs stay literal text.
+/// Recognizes delimited math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, and double-escaped
+/// `\\(...\\)` / `\\[...\\]`), embedded or standalone fenced math blocks
+/// (```` ```latex ```` / ```` ```tex ```` / ```` ```math ```` / ```` ```mhchem ```` / ```` ```chem ````),
+/// standalone bare LaTeX equations, and inline/bare `mhchem` (`\ce{...}`, `\pu{...}`), while
+/// preserving currency and non-math code blocks as literal plain text.
 #[must_use]
 pub fn scan_mixed_math_segments(text: &str) -> Vec<MixedMathSegment> {
     if text.is_empty() {
         return Vec::new();
     }
-    if let Some((block_start, block_end, inner_range)) = find_standalone_fenced_math_range(text) {
+    if !text.contains('$')
+        && !text.contains(r"\(")
+        && !text.contains(r"\[")
+        && !text.contains("```")
+        && let Some((range, is_chem)) = try_match_standalone_bare_latex(text)
+    {
         let mut out = Vec::with_capacity(3);
-        push_plain_segment(&mut out, 0, block_start);
-        let is_chemistry = is_mhchem_formula(&text[inner_range.clone()]);
+        let end = range.end;
+        push_plain_segment(&mut out, 0, range.start);
         out.push(MixedMathSegment {
             kind: MixedMathSegmentKind::DisplayMath,
-            range: block_start..block_end,
-            inner_range,
-            is_chemistry,
+            range: range.clone(),
+            inner_range: range,
+            is_chemistry: is_chem,
         });
-        push_plain_segment(&mut out, block_end, text.len());
+        push_plain_segment(&mut out, end, text.len());
         return out;
-    }
-    if !text.contains('$') && !text.contains(r"\(") && !text.contains(r"\[") {
-        let trim_start = text.len() - text.trim_start().len();
-        let trim_end = text.trim_end().len();
-        if trim_start < trim_end {
-            let trimmed = &text[trim_start..trim_end];
-            if parse_list_line_prefix(trimmed).0.is_none()
-                && !crate::math::looks_like_non_math_text(trimmed)
-                && crate::math::has_recognized_math_command(trimmed)
-                && !crate::math::has_bare_prose_words(trimmed)
-            {
-                let mut out = Vec::with_capacity(3);
-                push_plain_segment(&mut out, 0, trim_start);
-                out.push(MixedMathSegment {
-                    kind: MixedMathSegmentKind::DisplayMath,
-                    range: trim_start..trim_end,
-                    inner_range: trim_start..trim_end,
-                    is_chemistry: is_mhchem_formula(trimmed),
-                });
-                push_plain_segment(&mut out, trim_end, text.len());
-                return out;
-            }
-        }
     }
 
     let bytes = text.as_bytes();
@@ -200,6 +190,33 @@ pub fn scan_mixed_math_segments(text: &str) -> Vec<MixedMathSegment> {
     let mut i = 0usize;
 
     while i < bytes.len() {
+        if math_count < MAX_MIXED_MATH_SEGMENTS && (i == 0 || bytes[i - 1] == b'\n') {
+            match try_match_fenced_math(text, i) {
+                Some(FencedBlockMatch::Math {
+                    fence_start,
+                    fence_end,
+                    inner_range,
+                }) => {
+                    let is_chemistry = is_mhchem_formula(&text[inner_range.clone()]);
+                    push_plain_segment(&mut out, plain_start, fence_start);
+                    out.push(MixedMathSegment {
+                        kind: MixedMathSegmentKind::DisplayMath,
+                        range: fence_start..fence_end,
+                        inner_range,
+                        is_chemistry,
+                    });
+                    math_count += 1;
+                    plain_start = fence_end;
+                    i = fence_end;
+                    continue;
+                }
+                Some(FencedBlockMatch::SkipPlain(fence_end)) => {
+                    i = fence_end;
+                    continue;
+                }
+                None => {}
+            }
+        }
         if math_count < MAX_MIXED_MATH_SEGMENTS && !is_escaped_at(bytes, i) {
             if let Some((kind, end, inner_range)) = try_match_delimited_math(text, bytes, i) {
                 let is_chemistry = is_mhchem_formula(&text[inner_range.clone()]);
@@ -235,6 +252,22 @@ pub fn scan_mixed_math_segments(text: &str) -> Vec<MixedMathSegment> {
     }
     push_plain_segment(&mut out, plain_start, bytes.len());
     out
+}
+
+fn try_match_standalone_bare_latex(text: &str) -> Option<(Range<usize>, bool)> {
+    let range = trimmed_web_range(text, 0, text.len());
+    if range.start >= range.end {
+        return None;
+    }
+    let trimmed = &text[range.clone()];
+    if parse_list_line_prefix(trimmed).0.is_none()
+        && !crate::math::looks_like_non_math_text(trimmed)
+        && crate::math::has_recognized_math_command(trimmed)
+        && !crate::math::has_bare_prose_words(trimmed)
+    {
+        return Some((range, is_mhchem_formula(trimmed)));
+    }
+    None
 }
 
 fn utf8_char_len(bytes: &[u8], idx: usize) -> usize {
@@ -286,34 +319,89 @@ fn push_plain_segment(out: &mut Vec<MixedMathSegment>, start: usize, end: usize)
     });
 }
 
-fn find_standalone_fenced_math_range(text: &str) -> Option<(usize, usize, Range<usize>)> {
-    let trim_start = text.len() - text.trim_start().len();
-    let trim_end = text.trim_end().len();
-    if trim_start >= trim_end {
+enum FencedBlockMatch {
+    Math {
+        fence_start: usize,
+        fence_end: usize,
+        inner_range: Range<usize>,
+    },
+    SkipPlain(usize),
+}
+
+fn is_web_ws_or_invisible(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}'
+        )
+}
+
+fn trim_web_ws(s: &str) -> &str {
+    s.trim_matches(is_web_ws_or_invisible)
+}
+
+fn trimmed_web_range(text: &str, start: usize, end: usize) -> Range<usize> {
+    let slice = &text[start..end];
+    let lead = slice.len() - slice.trim_start_matches(is_web_ws_or_invisible).len();
+    let t_start = start + lead;
+    let t_end = start + slice.trim_end_matches(is_web_ws_or_invisible).len();
+    if t_start >= t_end {
+        t_start..t_start
+    } else {
+        t_start..t_end
+    }
+}
+
+fn try_match_fenced_math(text: &str, line_start: usize) -> Option<FencedBlockMatch> {
+    let first_nl_rel = text[line_start..].find('\n')?;
+    let first_line_end = line_start + first_nl_rel;
+    let first_line = &text[line_start..first_line_end];
+    let lead_len = first_line.len() - first_line.trim_start_matches(is_web_ws_or_invisible).len();
+    let fence_start = line_start + lead_len;
+    let open_trimmed = trim_web_ws(&text[fence_start..first_line_end]);
+    let after_ticks = open_trimmed.strip_prefix("```")?;
+    if after_ticks.starts_with('`') {
         return None;
     }
-    let trimmed = &text[trim_start..trim_end];
-    let rest = trimmed.strip_prefix("```")?;
-    let first_nl = rest.find('\n')?;
-    let lang = rest[..first_nl].trim();
-    if !matches!(lang.to_ascii_lowercase().as_str(), "latex" | "tex" | "math") {
-        return None;
+    let lang = trim_web_ws(after_ticks);
+    let body_start = first_line_end + 1;
+
+    let mut scan = body_start;
+    while scan <= text.len() {
+        let next_nl = text[scan..].find('\n');
+        let line_end = next_nl.map_or(text.len(), |rel| scan + rel);
+        if trim_web_ws(&text[scan..line_end]) == "```" {
+            let fence_end = line_end;
+            let lower = lang.to_ascii_lowercase();
+            if matches!(lower.as_str(), "latex" | "tex" | "math" | "mhchem" | "chem") {
+                let inner_trimmed = trimmed_web_range(text, body_start, scan);
+                if inner_trimmed.start >= inner_trimmed.end {
+                    return Some(FencedBlockMatch::SkipPlain(fence_end));
+                }
+                let final_inner =
+                    strip_outer_math_bracket_range(text, inner_trimmed.start, inner_trimmed.end)
+                        .unwrap_or(inner_trimmed);
+                return Some(FencedBlockMatch::Math {
+                    fence_start,
+                    fence_end,
+                    inner_range: final_inner,
+                });
+            }
+            if !lang.is_empty()
+                && lang
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '#'))
+            {
+                return Some(FencedBlockMatch::SkipPlain(fence_end));
+            }
+            return None;
+        }
+        let Some(rel) = next_nl else {
+            break;
+        };
+        scan += rel + 1;
     }
-    let after_open = trim_start + 3 + first_nl + 1;
-    let last_nl = trimmed.rfind('\n')?;
-    let close_start = trim_start + last_nl + 1;
-    if after_open > close_start || text[close_start..trim_end].trim() != "```" {
-        return None;
-    }
-    let raw_inner = &text[after_open..trim_start + last_nl];
-    let inner_start = after_open + (raw_inner.len() - raw_inner.trim_start().len());
-    let inner_end = after_open + raw_inner.trim_end().len();
-    if inner_start >= inner_end || text[inner_start..inner_end].contains("```") {
-        return None;
-    }
-    let final_inner = strip_outer_math_bracket_range(text, inner_start, inner_end)
-        .unwrap_or(inner_start..inner_end);
-    Some((trim_start, trim_end, final_inner))
+    None
 }
 
 fn strip_outer_math_bracket_range(text: &str, start: usize, end: usize) -> Option<Range<usize>> {
@@ -321,8 +409,12 @@ fn strip_outer_math_bracket_range(text: &str, start: usize, end: usize) -> Optio
     let (open_len, close_len, marker) = if s.starts_with("$$") && s.ends_with("$$") && s.len() >= 4
     {
         (2usize, 2usize, "$$")
+    } else if s.starts_with(r"\\[") && s.ends_with(r"\\]") && s.len() >= 6 {
+        (3, 3, r"\\]")
     } else if s.starts_with(r"\[") && s.ends_with(r"\]") && s.len() >= 4 {
         (2, 2, r"\]")
+    } else if s.starts_with(r"\\(") && s.ends_with(r"\\)") && s.len() >= 6 {
+        (3, 3, r"\\)")
     } else if s.starts_with(r"\(") && s.ends_with(r"\)") && s.len() >= 4 {
         (2, 2, r"\)")
     } else if !s.starts_with("$$") && s.starts_with('$') && s.ends_with('$') && s.len() >= 2 {
@@ -339,9 +431,8 @@ fn strip_outer_math_bracket_range(text: &str, start: usize, end: usize) -> Optio
         return None;
     }
     let abs_base = start + open_len;
-    let t_start = abs_base + (raw_inner.len() - raw_inner.trim_start().len());
-    let t_end = abs_base + raw_inner.trim_end().len();
-    (t_start < t_end).then_some(t_start..t_end)
+    let range = trimmed_web_range(text, abs_base, abs_base + raw_inner.len());
+    (range.start < range.end).then_some(range)
 }
 
 fn try_match_bare_mhchem(
@@ -352,14 +443,22 @@ fn try_match_bare_mhchem(
     if bytes.get(start) != Some(&b'\\') {
         return None;
     }
-    let rest = &text[start + 1..];
+    let cmd_offset = if bytes.get(start + 1) == Some(&b'\\') {
+        2
+    } else {
+        1
+    };
+    let rest = &text[start + cmd_offset..];
     if !(rest.starts_with("ce") || rest.starts_with("pu")) {
         return None;
     }
-    if bytes.get(start + 3).is_some_and(u8::is_ascii_alphabetic) {
+    if bytes
+        .get(start + cmd_offset + 2)
+        .is_some_and(u8::is_ascii_alphabetic)
+    {
         return None;
     }
-    let mut j = start + 3;
+    let mut j = start + cmd_offset + 2;
     while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
         j += 1;
     }
@@ -382,7 +481,7 @@ fn try_match_bare_mhchem(
             depth = depth.saturating_sub(1);
             if depth == 0 {
                 let end = j + 1;
-                if text[brace_open + 1..j].trim().is_empty() {
+                if trim_web_ws(&text[brace_open + 1..j]).is_empty() {
                     return None;
                 }
                 return Some((MixedMathSegmentKind::InlineMath, end, start..end, true));
@@ -399,10 +498,28 @@ fn try_match_delimited_math(
     start: usize,
 ) -> Option<(MixedMathSegmentKind, usize, Range<usize>)> {
     let rest = &text[start..];
+    if rest.starts_with(r"\\[") {
+        let close = find_unescaped_marker(text, bytes, start + 3, r"\\]")?;
+        let inner = start + 3..close;
+        return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
+            MixedMathSegmentKind::DisplayMath,
+            close + 3,
+            inner,
+        ));
+    }
+    if rest.starts_with(r"\\(") {
+        let close = find_unescaped_marker(text, bytes, start + 3, r"\\)")?;
+        let inner = start + 3..close;
+        return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
+            MixedMathSegmentKind::InlineMath,
+            close + 3,
+            inner,
+        ));
+    }
     if rest.starts_with("$$") {
         let close = find_unescaped_marker(text, bytes, start + 2, "$$")?;
         let inner = start + 2..close;
-        return (!text[inner.clone()].trim().is_empty()).then_some((
+        return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
             MixedMathSegmentKind::DisplayMath,
             close + 2,
             inner,
@@ -411,7 +528,7 @@ fn try_match_delimited_math(
     if rest.starts_with(r"\[") {
         let close = find_unescaped_marker(text, bytes, start + 2, r"\]")?;
         let inner = start + 2..close;
-        return (!text[inner.clone()].trim().is_empty()).then_some((
+        return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
             MixedMathSegmentKind::DisplayMath,
             close + 2,
             inner,
@@ -420,7 +537,7 @@ fn try_match_delimited_math(
     if rest.starts_with(r"\(") {
         let close = find_unescaped_marker(text, bytes, start + 2, r"\)")?;
         let inner = start + 2..close;
-        return (!text[inner.clone()].trim().is_empty()).then_some((
+        return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
             MixedMathSegmentKind::InlineMath,
             close + 2,
             inner,
@@ -450,6 +567,9 @@ fn try_match_single_dollar(
     bytes: &[u8],
     start: usize,
 ) -> Option<(MixedMathSegmentKind, usize, Range<usize>)> {
+    if start > 0 && bytes[start - 1] == b'$' {
+        return None;
+    }
     if text[..start]
         .chars()
         .next_back()
@@ -2069,5 +2189,60 @@ mod tests {
         assert!(svg.matches("<svg").count() >= 4);
         let png = render_document(&doc, None).encode_png().expect("png");
         assert!(!png.is_empty());
+    }
+
+    #[test]
+    fn assistant_response_preprocessing_and_isolated_error_fallback() {
+        let response = concat!(
+            "Here is the quadratic formula with web spaces:\u{00A0}",
+            r"\\( \\frac{a}{b} \\)",
+            " and $x^2\u{00A0}+\u{200B}\u{00A0}1$.\n\n",
+            "```latex\n",
+            r"\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+            "\n```\n\n",
+            "Chemistry:\n",
+            "```math\n$$\n\n\\ce{2H2 + O2 -> 2H2O}\n\n$$\n```\n\n",
+            "Broken delimiters across lines:\n",
+            "\\[\n\n\\int_0^1\nx^2\\,dx\n\n\\]\n\n",
+            "```python\nprice = \"$5 and $10\"\n```\n\n",
+            "Malformed sibling ",
+            r"$\unknowncmd{x}$",
+            " and ",
+            r"$\frac{1}{2$",
+            " plus unclosed ",
+            r"$$\frac{1",
+            " next to valid $E = mc^2$."
+        );
+
+        let item = TextItem {
+            x: 48.0,
+            y: 64.0,
+            text: response.to_string(),
+            size: 16.0,
+            max_width: Some(560.0),
+            ..TextItem::default()
+        };
+        let layout = layout_mixed_text_item(794, &item, |c| c).expect("layout succeeds");
+        assert_eq!(layout.math_count, 6);
+
+        let mut plain_text_joined = String::new();
+        for line in &layout.lines {
+            for entry in &line.items {
+                if let MixedLineItem::Text(run) = entry {
+                    plain_text_joined.push_str(&run.text);
+                }
+            }
+        }
+        assert!(plain_text_joined.contains(r"\unknowncmd{x}"));
+        assert!(plain_text_joined.contains(r"\frac{1}{2$"));
+        assert!(plain_text_joined.contains(r"$$\frac{1"));
+        assert!(plain_text_joined.contains("price = \"$5 and $10\""));
+
+        let mut doc = Document::new(794, 1123);
+        doc.texts.push(Arc::new(item));
+        doc.sync_active_to_pages();
+        assert!(export_notebook_pdf(&doc).starts_with(b"%PDF-1.4"));
+        assert!(render_document_svg(&doc).matches("<svg").count() >= 7);
+        assert!(!render_document(&doc, None).encode_png().unwrap().is_empty());
     }
 }

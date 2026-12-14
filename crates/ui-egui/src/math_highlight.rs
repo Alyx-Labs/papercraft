@@ -142,6 +142,10 @@ fn push_inner_latex_tokens(
             }
             let cmd_start = i;
             i += 1;
+            if i < limit && bytes[i] == b'\\' && i + 1 < limit && bytes[i + 1].is_ascii_alphabetic()
+            {
+                i += 1;
+            }
             if i < limit && bytes[i].is_ascii_alphabetic() {
                 while i < limit && bytes[i].is_ascii_alphabetic() {
                     i += 1;
@@ -253,6 +257,31 @@ mod tests {
         assert_ne!(light.pill_bg, light.chem_pill_bg);
         assert_ne!(light.delimiter, light.chem_delimiter);
         assert_ne!(light.command, light.chem_command);
+    }
+
+    #[test]
+    fn embedded_fences_and_double_escaped_formulas_highlight_while_invalid_stays_plain() {
+        let text = concat!(
+            "Intro prose\n```latex\n",
+            r"\\frac{a}{b}",
+            "\n```\nAnd broken ",
+            r"$\unknowncommand{x}$",
+            " stays unhighlighted."
+        );
+        let spans = collect_mixed_math_highlight_spans(text);
+        assert!(
+            spans
+                .iter()
+                .any(|(r, k, f)| *k == LatexHighlightKind::Command
+                    && *f == FormulaFlavor::Latex
+                    && &text[r.clone()] == r"\\frac"),
+            "expected double-escaped command span in {spans:?}"
+        );
+        let broken_start = text.find(r"$\unknowncommand{x}$").unwrap();
+        assert!(
+            spans.iter().all(|(r, _, _)| r.end <= broken_start),
+            "invalid formula must stay unhighlighted without error tokens: {spans:?}"
+        );
     }
 
     #[test]
