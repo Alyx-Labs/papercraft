@@ -43,8 +43,8 @@ pub const CAMERA_GLIDE_DURATION_S: f32 = 0.18;
 /// Subtle page-switch sheet veil duration (visual softness without shifting coordinates).
 pub const PAGE_FADE_DURATION_S: f32 = 0.14;
 
-/// Quick, lightweight reveal duration when a text block closes and renders LaTeX/`mhchem`.
-pub const MATH_RENDER_REVEAL_DURATION_S: f32 = 0.18;
+/// Smooth, lightweight reveal duration when a text block closes and renders LaTeX/`mhchem`.
+pub const MATH_RENDER_REVEAL_DURATION_S: f32 = 0.28;
 
 /// Subtle vertical travel (in logical points) as a modal fades in or out.
 pub const MODAL_SETTLE_OFFSET_Y: f32 = 10.0;
@@ -1034,13 +1034,14 @@ mod tests {
         // Duplicate call on the same pass number does not advance twice.
         assert!(rev.advance(0.09, 2));
         let p_after_pass2 = rev.progress;
-        assert!(p_after_pass2 > 0.4 && p_after_pass2 < 0.6);
+        assert!(p_after_pass2 > 0.25 && p_after_pass2 < 0.40);
         assert!(rev.advance(0.09, 2));
         assert_eq!(rev.progress, p_after_pass2);
         assert!(rev.glow_alpha() > 0.10);
 
-        // Advances to completion cleanly.
-        assert!(!rev.advance(0.20, 3));
+        // Advances to completion smoothly across capped MAX_FRAME_DT_S passes.
+        assert!(rev.advance(0.10, 3));
+        assert!(!rev.advance(0.10, 4));
         assert_eq!(rev.progress, 1.0);
         assert!((rev.quad_alpha() - 1.0).abs() < 1e-4);
         assert!((rev.quad_scale() - 1.0).abs() < 1e-4);

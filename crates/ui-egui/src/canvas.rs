@@ -27290,8 +27290,8 @@ mod tests {
             "expected formula textures on close"
         );
 
-        // Reveal finishes cleanly after > 180ms without creating any new text box on extra clicks.
-        for t in [0.160_f64, 0.240, 0.320] {
+        // Reveal finishes cleanly after > 280ms without creating any new text box on extra clicks.
+        for t in [0.160_f64, 0.240, 0.320, 0.400] {
             run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new())
                 .drop_without_applying_deltas();
         }
@@ -27302,7 +27302,7 @@ mod tests {
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.340,
+            0.420,
             vec![
                 egui::Event::PointerMoved(extra_pos),
                 egui::Event::PointerButton {
@@ -27330,7 +27330,7 @@ mod tests {
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.360,
+            0.440,
             vec![
                 egui::Event::PointerMoved(plain_pos),
                 egui::Event::PointerButton {
@@ -27351,14 +27351,14 @@ mod tests {
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.380,
+            0.460,
             vec![egui::Event::Text("Just plain text".to_string())],
         )
         .drop_without_applying_deltas();
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.400,
+            0.480,
             vec![egui::Event::Key {
                 key: egui::Key::Escape,
                 physical_key: None,

@@ -4799,31 +4799,11 @@ fn push_selected_text_controls(
     );
 
     flow.divider();
-    let item_for_edit = std::rc::Rc::clone(&item_rc);
-    flow.push(
-        tray_icon_button_width(ui, "Edit text"),
-        move |app, ui, t| {
-            if tray_icon_button(
-                ui,
-                crate::icons::Icon::Edit,
-                Some("Edit text"),
-                false,
-                true,
-                t,
-            )
-            .on_hover_text("Edit this text directly on the page")
-            .clicked()
-            {
-                crate::canvas::start_editing_text_item(app, index, &item_for_edit);
-            }
-        },
-    );
-
     let existing_link = item_rc.primary_link_url();
     let link_active = app.view.text_link_editor_open || existing_link.is_some();
     let existing_for_link = existing_link.clone();
-    flow.push(tray_icon_button_width(ui, "Link"), move |app, ui, t| {
-        if tray_icon_button(ui, Icon::Link, Some("Link"), link_active, true, t)
+    flow.push(CONTEXT_TRAY_ROW_HEIGHT, move |app, ui, t| {
+        if tray_icon_button(ui, Icon::Link, None, link_active, true, t)
             .on_hover_text("Attach or edit a clickable link URL for this text")
             .clicked()
         {
@@ -4835,8 +4815,8 @@ fn push_selected_text_controls(
     });
 
     if let Some(url) = existing_link {
-        flow.push(tray_icon_button_width(ui, "Open"), move |app, ui, t| {
-            if tray_icon_button(ui, Icon::ArrowShape, Some("Open"), false, true, t)
+        flow.push_cohesive(CONTEXT_TRAY_ROW_HEIGHT, move |app, ui, t| {
+            if tray_icon_button(ui, Icon::ArrowShape, None, false, true, t)
                 .on_hover_text(format!("Open link: {url}"))
                 .clicked()
             {
@@ -5214,20 +5194,6 @@ fn push_selected_image_controls(
         }
         angle_resp.on_hover_text("Rotate selected item around its center");
     });
-    if is_math {
-        flow.divider();
-        flow.push(
-            tray_icon_button_width(ui, "Edit text"),
-            move |app, ui, t| {
-                if tray_icon_button(ui, Icon::Edit, Some("Edit text"), false, true, t)
-                    .on_hover_text("Edit directly on the page")
-                    .clicked()
-                {
-                    let _ = crate::canvas::edit_math_image_as_text(app, index);
-                }
-            },
-        );
-    }
     true
 }
 
@@ -5260,7 +5226,7 @@ fn push_selection_controls<'a>(
     };
     if shown {
         flow.divider();
-        push_aspect_lock_toggle_button(app, ui, flow);
+        push_aspect_lock_toggle_button(app, flow);
         flow.divider();
         push_snap_toggle_button(app, ui, flow);
         flow.divider();
@@ -6038,8 +6004,8 @@ fn push_text_insert_controls(
         .map(|s| s.url);
     let has_link = app.view.text_link_draft.is_some() || detected_draft_url.is_some();
     let link_active = app.view.text_link_editor_open || has_link;
-    flow.push(tray_icon_button_width(ui, "Link"), move |app, ui, t| {
-        if tray_icon_button(ui, Icon::Link, Some("Link"), link_active, true, t)
+    flow.push(CONTEXT_TRAY_ROW_HEIGHT, move |app, ui, t| {
+        if tray_icon_button(ui, Icon::Link, None, link_active, true, t)
             .on_hover_text("Insert or attach a clickable link URL to this text")
             .clicked()
         {
@@ -6169,9 +6135,9 @@ fn snap_status_label(snap_grid: bool, snap_align: bool) -> &'static str {
     }
 }
 
-fn push_aspect_lock_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow<'_>) {
+fn push_aspect_lock_toggle_button(app: &PaperCraftApp, flow: &mut DockFlow<'_>) {
     let locked = app.session.prefs.lock_proportions_on_resize;
-    let btn_w = tray_icon_button_width(ui, "Ratio");
+    let btn_w = CONTEXT_TRAY_ROW_HEIGHT;
     let icon = if locked { Icon::Lock } else { Icon::LockOpen };
     let tip = if locked {
         "Lock Proportions (On) — keep width and height proportional when resizing corners. Click to unlock, or use side handles for single-axis stretching."
@@ -6179,7 +6145,7 @@ fn push_aspect_lock_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut
         "Lock Proportions (Off) — allow free corner stretching. Click to lock proportions, or hold Shift, Ctrl, or a second finger while dragging."
     };
     flow.push(btn_w, move |app, ui, t| {
-        if tray_icon_button(ui, icon, Some("Ratio"), locked, true, t)
+        if tray_icon_button(ui, icon, None, locked, true, t)
             .on_hover_text(tip)
             .clicked()
         {
@@ -13127,13 +13093,16 @@ mod tests {
             "24",
             "Line ",
             "Letter ",
-            "Link",
             "Enter URL...",
             "Apply",
         ];
         assert!(
             find_text_center_y(&wide_shapes, "Math").is_none(),
             "did not expect separate Math modal button in text tray"
+        );
+        assert!(
+            find_text_center_y(&wide_shapes, "Link").is_none(),
+            "did not expect Link text label in icon-only button"
         );
         let wide_ys: Vec<(&str, f32)> = wide_labels
             .iter()
@@ -13513,10 +13482,13 @@ mod tests {
 
             let text_boxes = collect_text_boxes_inside(&shapes, tray_rect);
             assert!(
-                text_boxes.iter().any(|(txt, _)| txt.contains("Edit text")),
-                "expected Edit text button inside tray"
+                text_boxes.iter().any(|(txt, _)| txt == "Text"),
+                "expected Text control inside selected text tray"
             );
             for hidden in [
+                "Edit text",
+                "Link",
+                "Ratio",
                 "Math",
                 "Copy",
                 "Cut",
@@ -19916,6 +19888,27 @@ mod tests {
         app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
         assert!(!app.session.prefs.lock_proportions_on_resize);
 
+        fn collect_square_tray_buttons(
+            shape: &egui::Shape,
+            tray_rect: egui::Rect,
+            out: &mut Vec<egui::Rect>,
+        ) {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if tray_rect.contains_rect(rs.rect.shrink(0.5))
+                        && (30.0..=34.0).contains(&rs.rect.width())
+                        && (30.0..=34.0).contains(&rs.rect.height()) =>
+                {
+                    out.push(rs.rect);
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_square_tray_buttons(item, tray_rect, out);
+                    }
+                }
+                _ => {}
+            }
+        }
         let ctx = egui::Context::default();
         let t = Tokens::for_prefs(&app.session.prefs);
         let mut ratio_pos = None;
@@ -19930,12 +19923,26 @@ mod tests {
             );
             if let Some(r) = find_tray_frame_rect(&shapes, t.panel_bg, 90.0) {
                 let boxes = collect_text_boxes_inside(&shapes, r);
-                if let Some((_, btn_rect)) = boxes.iter().find(|(txt, _)| txt == "Ratio") {
-                    ratio_pos = Some(btn_rect.center());
+                assert!(
+                    boxes.iter().all(|(txt, _)| txt != "Ratio"),
+                    "did not expect Ratio text label on icon-only button"
+                );
+                if let Some((_, snap_rect)) = boxes.iter().find(|(txt, _)| txt == "Snap") {
+                    let mut squares = Vec::new();
+                    for clipped in &shapes {
+                        collect_square_tray_buttons(&clipped.shape, r, &mut squares);
+                    }
+                    if let Some(btn_rect) = squares
+                        .into_iter()
+                        .filter(|sq| sq.right() < snap_rect.left())
+                        .max_by(|a, b| a.center().x.total_cmp(&b.center().x))
+                    {
+                        ratio_pos = Some(btn_rect.center());
+                    }
                 }
             }
         }
-        let click_pos = ratio_pos.expect("expected Ratio lock toggle in selection tray");
+        let click_pos = ratio_pos.expect("expected icon-only Ratio lock toggle in selection tray");
 
         let click = |time: f64, ctx: &egui::Context, app: &mut PaperCraftApp| {
             let out = ctx.run_ui(
