@@ -40,7 +40,6 @@ pub enum ActiveModal {
     InfiniteTheme,
     InfinitePresetEditor,
     SaveSticker,
-    EquationEditor,
 }
 
 struct DialogSpec {
@@ -81,7 +80,6 @@ impl ActiveModal {
             Self::InfiniteTheme => 22,
             Self::InfinitePresetEditor => 25,
             Self::SaveSticker => 23,
-            Self::EquationEditor => 26,
         }
     }
 
@@ -255,13 +253,6 @@ impl ActiveModal {
                 width: 480.0,
                 min_body_height: 0.0,
             },
-            Self::EquationEditor => DialogSpec {
-                icon: Icon::Equation,
-                title: "Insert Equation",
-                subtitle: "Write or paste a LaTeX math formula with live preview.",
-                width: 600.0,
-                min_body_height: 0.0,
-            },
         }
     }
 }
@@ -389,8 +380,7 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::KeyboardShortcuts
         | ActiveModal::WelcomeBanner
         | ActiveModal::FirstNotebookDataNotice
-        | ActiveModal::InfiniteTheme
-        | ActiveModal::EquationEditor => {}
+        | ActiveModal::InfiniteTheme => {}
         ActiveModal::InfinitePresetEditor => {
             crate::infinite_preset_modal::ensure_initialized_from_session(app);
         }
@@ -845,14 +835,6 @@ fn show_inner_with_motion(
             crate::sticker_modal::render_body,
             crate::sticker_modal::render_footer,
         ),
-        ActiveModal::EquationEditor => show_dialog(
-            app,
-            ui,
-            active,
-            motion,
-            crate::math_modal::render_body,
-            crate::math_modal::render_footer,
-        ),
     }
 }
 
@@ -953,20 +935,6 @@ fn resolved_dialog_spec(app: &PaperCraftApp, active: ActiveModal) -> DialogSpec 
     if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing() {
         spec.title = "Edit Theme Preset";
         spec.subtitle = "Update this preset's name, UI color, surface tint, or icon color.";
-    }
-    if active == ActiveModal::EquationEditor {
-        if app.view.math_editor.edit_index.is_some() {
-            spec.title = "Edit Equation";
-            spec.subtitle = "Update the LaTeX formula, color, or layout mode with live preview.";
-        } else if app.view.math_editor.convert_text_index.is_some() {
-            if crate::math_modal::is_mixed_prose_with_math(&app.view.math_editor.latex) {
-                spec.title = "Edit LaTeX";
-                spec.subtitle = "Edit text and LaTeX formulas with live preview. Saves back to your text block.";
-            } else {
-                spec.title = "Convert to Math";
-                spec.subtitle = "Review or edit the LaTeX formula before converting this text into a math block.";
-            }
-        }
     }
     spec
 }
@@ -2848,7 +2816,6 @@ mod tests {
             ActiveModal::InfiniteTheme,
             ActiveModal::InfinitePresetEditor,
             ActiveModal::SaveSticker,
-            ActiveModal::EquationEditor,
         ];
         for (vp_name, vp, ppp) in viewports {
             for modal in modals {

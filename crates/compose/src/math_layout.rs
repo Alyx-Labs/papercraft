@@ -38,12 +38,13 @@ pub enum MixedMathSegmentKind {
     DisplayMath,
 }
 
-/// Contiguous byte range covering either plain prose or a delimited LaTeX math span.
+/// Contiguous byte range covering either plain prose or a delimited LaTeX / `mhchem` span.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MixedMathSegment {
     pub kind: MixedMathSegmentKind,
     pub range: Range<usize>,
     pub inner_range: Range<usize>,
+    pub is_chemistry: bool,
 }
 
 /// Positioned plain-text run within a mixed text + math layout line.
@@ -72,6 +73,7 @@ pub struct MixedMathBox {
     pub height: f64,
     pub baseline_from_top: f64,
     pub display_mode: bool,
+    pub is_chemistry: bool,
     pub color: Color,
     pub text_size: f32,
     pub underline: bool,
@@ -114,19 +116,83 @@ pub struct MixedTextLayout {
 /// Fast ASCII check before invoking [`scan_mixed_math_segments`].
 #[must_use]
 pub fn text_has_mixed_math_delimiters(text: &str) -> bool {
-    text.contains('$') || text.contains(r"\(") || text.contains(r"\[")
+    text.contains('$') || text.contains('\\') || text.contains("```")
+}
+
+/// Returns `true` when `inner` contains an unescaped `\ce{...}` or `\pu{...}` `mhchem` command.
+#[must_use]
+pub fn is_mhchem_formula(inner: &str) -> bool {
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && !is_escaped_at(bytes, i) {
+            let rest = &inner[i + 1..];
+            if (rest.starts_with("ce") || rest.starts_with("pu"))
+                && bytes.get(i + 3).is_none_or(|b| !b.is_ascii_alphabetic())
+            {
+                let mut j = i + 3;
+                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'{') {
+                    return true;
+                }
+            }
+        }
+        i += utf8_char_len(bytes, i);
+    }
+    false
 }
 
 /// Scans `text` into contiguous UTF-8 segments of [`MixedMathSegmentKind::PlainText`],
 /// [`MixedMathSegmentKind::InlineMath`], and [`MixedMathSegmentKind::DisplayMath`].
 ///
-/// Enforces strict currency heuristics for single `$...$` delimiters (`$5 and $10`, `R$50`,
-/// `$100$`, and cross-line `$` signs stay literal text).
+/// Recognizes delimited math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`), fenced math blocks
+/// (```` ```latex ```` / ```` ```tex ```` / ```` ```math ````), standalone bare LaTeX equations,
+/// and inline/bare `mhchem` (`\ce{...}`, `\pu{...}`), while enforcing strict currency heuristics
+/// so prices like `$5 and $10`, `R$50`, `$100$`, and cross-line `$` signs stay literal text.
 #[must_use]
 pub fn scan_mixed_math_segments(text: &str) -> Vec<MixedMathSegment> {
     if text.is_empty() {
         return Vec::new();
     }
+    if let Some((block_start, block_end, inner_range)) = find_standalone_fenced_math_range(text) {
+        let mut out = Vec::with_capacity(3);
+        push_plain_segment(&mut out, 0, block_start);
+        let is_chemistry = is_mhchem_formula(&text[inner_range.clone()]);
+        out.push(MixedMathSegment {
+            kind: MixedMathSegmentKind::DisplayMath,
+            range: block_start..block_end,
+            inner_range,
+            is_chemistry,
+        });
+        push_plain_segment(&mut out, block_end, text.len());
+        return out;
+    }
+    if !text.contains('$') && !text.contains(r"\(") && !text.contains(r"\[") {
+        let trim_start = text.len() - text.trim_start().len();
+        let trim_end = text.trim_end().len();
+        if trim_start < trim_end {
+            let trimmed = &text[trim_start..trim_end];
+            if parse_list_line_prefix(trimmed).0.is_none()
+                && !crate::math::looks_like_non_math_text(trimmed)
+                && crate::math::has_recognized_math_command(trimmed)
+                && !crate::math::has_bare_prose_words(trimmed)
+            {
+                let mut out = Vec::with_capacity(3);
+                push_plain_segment(&mut out, 0, trim_start);
+                out.push(MixedMathSegment {
+                    kind: MixedMathSegmentKind::DisplayMath,
+                    range: trim_start..trim_end,
+                    inner_range: trim_start..trim_end,
+                    is_chemistry: is_mhchem_formula(trimmed),
+                });
+                push_plain_segment(&mut out, trim_end, text.len());
+                return out;
+            }
+        }
+    }
+
     let bytes = text.as_bytes();
     let mut out: Vec<MixedMathSegment> = Vec::new();
     let mut plain_start = 0usize;
@@ -134,20 +200,36 @@ pub fn scan_mixed_math_segments(text: &str) -> Vec<MixedMathSegment> {
     let mut i = 0usize;
 
     while i < bytes.len() {
-        if math_count < MAX_MIXED_MATH_SEGMENTS
-            && !is_escaped_at(bytes, i)
-            && let Some((kind, end, inner_range)) = try_match_delimited_math(text, bytes, i)
-        {
-            push_plain_segment(&mut out, plain_start, i);
-            out.push(MixedMathSegment {
-                kind,
-                range: i..end,
-                inner_range,
-            });
-            math_count += 1;
-            plain_start = end;
-            i = end;
-            continue;
+        if math_count < MAX_MIXED_MATH_SEGMENTS && !is_escaped_at(bytes, i) {
+            if let Some((kind, end, inner_range)) = try_match_delimited_math(text, bytes, i) {
+                let is_chemistry = is_mhchem_formula(&text[inner_range.clone()]);
+                push_plain_segment(&mut out, plain_start, i);
+                out.push(MixedMathSegment {
+                    kind,
+                    range: i..end,
+                    inner_range,
+                    is_chemistry,
+                });
+                math_count += 1;
+                plain_start = end;
+                i = end;
+                continue;
+            }
+            if let Some((kind, end, inner_range, is_chemistry)) =
+                try_match_bare_mhchem(text, bytes, i)
+            {
+                push_plain_segment(&mut out, plain_start, i);
+                out.push(MixedMathSegment {
+                    kind,
+                    range: i..end,
+                    inner_range,
+                    is_chemistry,
+                });
+                math_count += 1;
+                plain_start = end;
+                i = end;
+                continue;
+            }
         }
         i += utf8_char_len(bytes, i);
     }
@@ -200,7 +282,115 @@ fn push_plain_segment(out: &mut Vec<MixedMathSegment>, start: usize, end: usize)
         kind: MixedMathSegmentKind::PlainText,
         range: start..end,
         inner_range: start..end,
+        is_chemistry: false,
     });
+}
+
+fn find_standalone_fenced_math_range(text: &str) -> Option<(usize, usize, Range<usize>)> {
+    let trim_start = text.len() - text.trim_start().len();
+    let trim_end = text.trim_end().len();
+    if trim_start >= trim_end {
+        return None;
+    }
+    let trimmed = &text[trim_start..trim_end];
+    let rest = trimmed.strip_prefix("```")?;
+    let first_nl = rest.find('\n')?;
+    let lang = rest[..first_nl].trim();
+    if !matches!(lang.to_ascii_lowercase().as_str(), "latex" | "tex" | "math") {
+        return None;
+    }
+    let after_open = trim_start + 3 + first_nl + 1;
+    let last_nl = trimmed.rfind('\n')?;
+    let close_start = trim_start + last_nl + 1;
+    if after_open > close_start || text[close_start..trim_end].trim() != "```" {
+        return None;
+    }
+    let raw_inner = &text[after_open..trim_start + last_nl];
+    let inner_start = after_open + (raw_inner.len() - raw_inner.trim_start().len());
+    let inner_end = after_open + raw_inner.trim_end().len();
+    if inner_start >= inner_end || text[inner_start..inner_end].contains("```") {
+        return None;
+    }
+    let final_inner = strip_outer_math_bracket_range(text, inner_start, inner_end)
+        .unwrap_or(inner_start..inner_end);
+    Some((trim_start, trim_end, final_inner))
+}
+
+fn strip_outer_math_bracket_range(text: &str, start: usize, end: usize) -> Option<Range<usize>> {
+    let s = &text[start..end];
+    let (open_len, close_len, marker) = if s.starts_with("$$") && s.ends_with("$$") && s.len() >= 4
+    {
+        (2usize, 2usize, "$$")
+    } else if s.starts_with(r"\[") && s.ends_with(r"\]") && s.len() >= 4 {
+        (2, 2, r"\]")
+    } else if s.starts_with(r"\(") && s.ends_with(r"\)") && s.len() >= 4 {
+        (2, 2, r"\)")
+    } else if !s.starts_with("$$") && s.starts_with('$') && s.ends_with('$') && s.len() >= 2 {
+        (1, 1, "$")
+    } else {
+        return None;
+    };
+    let raw_inner = &s[open_len..s.len() - close_len];
+    let bytes = raw_inner.as_bytes();
+    if raw_inner
+        .match_indices(marker)
+        .any(|(idx, _)| !is_escaped_at(bytes, idx))
+    {
+        return None;
+    }
+    let abs_base = start + open_len;
+    let t_start = abs_base + (raw_inner.len() - raw_inner.trim_start().len());
+    let t_end = abs_base + raw_inner.trim_end().len();
+    (t_start < t_end).then_some(t_start..t_end)
+}
+
+fn try_match_bare_mhchem(
+    text: &str,
+    bytes: &[u8],
+    start: usize,
+) -> Option<(MixedMathSegmentKind, usize, Range<usize>, bool)> {
+    if bytes.get(start) != Some(&b'\\') {
+        return None;
+    }
+    let rest = &text[start + 1..];
+    if !(rest.starts_with("ce") || rest.starts_with("pu")) {
+        return None;
+    }
+    if bytes.get(start + 3).is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    let mut j = start + 3;
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'{') {
+        return None;
+    }
+    let brace_open = j;
+    let mut depth = 0usize;
+    while j < bytes.len() {
+        if bytes[j] == b'\\' {
+            j += 1;
+            if j < bytes.len() {
+                j += utf8_char_len(bytes, j);
+            }
+            continue;
+        }
+        if bytes[j] == b'{' {
+            depth += 1;
+        } else if bytes[j] == b'}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                let end = j + 1;
+                if text[brace_open + 1..j].trim().is_empty() {
+                    return None;
+                }
+                return Some((MixedMathSegmentKind::InlineMath, end, start..end, true));
+            }
+        }
+        j += utf8_char_len(bytes, j);
+    }
+    None
 }
 
 fn try_match_delimited_math(
@@ -369,6 +559,7 @@ enum InlineAtom {
         box_w: f64,
         box_h: f64,
         baseline_from_top: f64,
+        is_chemistry: bool,
         color: Color,
         text_size: f32,
         underline: bool,
@@ -395,6 +586,7 @@ impl InlineAtom {
 struct CompiledSegment {
     kind: MixedMathSegmentKind,
     range: Range<usize>,
+    is_chemistry: bool,
     svg: Option<Arc<RenderedMathSvg>>,
     style: SpanStyle,
 }
@@ -545,11 +737,17 @@ fn compile_segments(
     let mut compiled = Vec::with_capacity(raw_segments.len());
     let mut count = 0usize;
     for seg in raw_segments {
-        let style = resolver.style_at(seg.range.start);
+        let style_pos = if seg.inner_range.start < seg.inner_range.end {
+            seg.inner_range.start
+        } else {
+            seg.range.start
+        };
+        let style = resolver.style_at(style_pos);
         match seg.kind {
             MixedMathSegmentKind::PlainText => compiled.push(CompiledSegment {
                 kind: MixedMathSegmentKind::PlainText,
                 range: seg.range.clone(),
+                is_chemistry: false,
                 svg: None,
                 style,
             }),
@@ -567,6 +765,7 @@ fn compile_segments(
                     compiled.push(CompiledSegment {
                         kind: seg.kind,
                         range: seg.range.clone(),
+                        is_chemistry: seg.is_chemistry,
                         svg: Some(svg),
                         style,
                     });
@@ -574,6 +773,7 @@ fn compile_segments(
                     compiled.push(CompiledSegment {
                         kind: MixedMathSegmentKind::PlainText,
                         range: seg.range.clone(),
+                        is_chemistry: false,
                         svg: None,
                         style,
                     });
@@ -629,6 +829,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                             box_w: bw,
                             box_h: bh,
                             baseline_from_top: bl,
+                            is_chemistry: seg.is_chemistry,
                             color: seg.style.color,
                             text_size: seg.style.size,
                             underline: seg.style.underline,
@@ -645,7 +846,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                         self.flush_inline_atoms();
                     }
                     if let Some(svg) = &seg.svg {
-                        self.push_display_math_line(svg, seg.style);
+                        self.push_display_math_line(svg, seg.style, seg.is_chemistry);
                         self.para_had_content = true;
                         self.suppress_leading_ws_after_display = true;
                     }
@@ -752,7 +953,12 @@ impl<'a> MixedLayoutBuilder<'a> {
         }
     }
 
-    fn push_display_math_line(&mut self, svg: &Arc<RenderedMathSvg>, style: SpanStyle) {
+    fn push_display_math_line(
+        &mut self,
+        svg: &Arc<RenderedMathSvg>,
+        style: SpanStyle,
+        is_chemistry: bool,
+    ) {
         let indent_w = if self.para_list_kind.is_some() {
             self.gutter_w
         } else {
@@ -786,6 +992,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                 height: box_h,
                 baseline_from_top,
                 display_mode: true,
+                is_chemistry,
                 color: style.color,
                 text_size: style.size,
                 underline: style.underline,
@@ -911,6 +1118,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                     box_w,
                     box_h,
                     baseline_from_top,
+                    is_chemistry,
                     color,
                     text_size,
                     underline,
@@ -926,6 +1134,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                         height: box_h,
                         baseline_from_top,
                         display_mode: false,
+                        is_chemistry,
                         color,
                         text_size,
                         underline,
@@ -1722,5 +1931,143 @@ mod tests {
 
         let chem = render_math_equation(r"\ce{H2O}", Color::BLACK, true).expect("mhchem compiles");
         assert!(chem.intrinsic_width > 4.0);
+    }
+
+    #[test]
+    fn bare_and_delimited_mhchem_scan_and_render() {
+        let chem_prose = r"Water is \ce{H2O} with \pu{75.3 J/mol}.";
+        let segs = scan_mixed_math_segments(chem_prose);
+        assert_eq!(segs.len(), 5);
+        assert_eq!(segs[0].kind, MixedMathSegmentKind::PlainText);
+        assert_eq!(&chem_prose[segs[0].range.clone()], "Water is ");
+        assert_eq!(segs[1].kind, MixedMathSegmentKind::InlineMath);
+        assert!(segs[1].is_chemistry);
+        assert_eq!(&chem_prose[segs[1].inner_range.clone()], r"\ce{H2O}");
+        assert_eq!(segs[2].kind, MixedMathSegmentKind::PlainText);
+        assert_eq!(segs[3].kind, MixedMathSegmentKind::InlineMath);
+        assert!(segs[3].is_chemistry);
+        assert_eq!(&chem_prose[segs[3].inner_range.clone()], r"\pu{75.3 J/mol}");
+        assert_eq!(segs[4].kind, MixedMathSegmentKind::PlainText);
+
+        let chem_item = TextItem {
+            text: chem_prose.to_string(),
+            size: 16.0,
+            max_width: Some(520.0),
+            ..TextItem::default()
+        };
+        let chem_layout = layout_mixed_text_item(794, &chem_item, |c| c).expect("chem layout");
+        assert_eq!(chem_layout.math_count, 2);
+        let chem_boxes: Vec<&MixedMathBox> = chem_layout
+            .lines
+            .iter()
+            .flat_map(|l| l.items.iter())
+            .filter_map(|it| match it {
+                MixedLineItem::Math(mb) => Some(mb),
+                MixedLineItem::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(chem_boxes.len(), 2);
+        assert!(chem_boxes.iter().all(|mb| mb.is_chemistry));
+    }
+
+    #[test]
+    fn standalone_bare_latex_and_false_positive_guards() {
+        for bare_formula in [
+            r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}",
+            r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+            r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+            r"\text{Area} = \pi r^2",
+            r"K = \frac{[\ce{C}]}{[\ce{A}][\ce{B}]}",
+            r"$$\ce{2H2 + O2 -> 2H2O}$$",
+            r"$\ce{CO2 + H2O <=> H2CO3}$",
+            "```latex\n\\frac{a}{b}\n```",
+            "```math\n$$\\ce{H2O}$$\n```",
+        ] {
+            let item = TextItem {
+                text: bare_formula.to_string(),
+                size: 18.0,
+                ..TextItem::default()
+            };
+            let layout = layout_mixed_text_item(794, &item, |c| c)
+                .unwrap_or_else(|| panic!("expected valid formula layout for {bare_formula:?}"));
+            assert_eq!(layout.math_count, 1, "formula: {bare_formula:?}");
+        }
+
+        // False-positive guards.
+        for plain in [
+            r"\center{x}",
+            r"\put{x}",
+            r"Integrate using the formula \int_0^1 x dx",
+            "Prices are $5 and $10",
+            r"C:\Users\alpha\notes.txt",
+        ] {
+            assert!(
+                scan_mixed_math_segments(plain)
+                    .iter()
+                    .all(|s| s.kind == MixedMathSegmentKind::PlainText),
+                "unexpected math segment for {plain:?}"
+            );
+        }
+
+        let water_frac = r"Water is \frac{1}{2}";
+        let wf_segs = scan_mixed_math_segments(water_frac);
+        assert!(
+            wf_segs
+                .iter()
+                .all(|s| s.kind == MixedMathSegmentKind::PlainText),
+            "bare prose + fraction must stay plain text: {wf_segs:?}"
+        );
+
+        assert!(crate::math::is_valid_math_segment(r"\frac{a}{b}", false));
+        assert!(crate::math::is_valid_math_segment(r"\ce{H2O}", false));
+        assert!(crate::math::is_valid_math_segment(
+            r"\pu{123 kJ/mol}",
+            false
+        ));
+        assert!(!crate::math::is_valid_math_segment("", false));
+        assert!(!crate::math::is_valid_math_segment(r"\frac{1", false));
+        assert!(!crate::math::is_valid_math_segment(r"\ce{", false));
+    }
+
+    #[test]
+    fn mixed_text_latex_mhchem_and_user_highlights_export_cleanly() {
+        let text = r"Note $x^2$ and \ce{H2O} at \pu{123 kJ/mol}".to_string();
+        let mut item = TextItem {
+            x: 64.0,
+            y: 72.0,
+            text: text.clone(),
+            size: 16.0,
+            max_width: Some(520.0),
+            ..TextItem::default()
+        };
+        let hl_yellow = Color::from_rgba8(0xFE, 0xF0, 0x8A, 0xCC);
+        item.set_span_highlight(0, text.len(), Some(hl_yellow));
+
+        let mut doc = Document::new(794, 1123);
+        doc.texts.push(Arc::new(item));
+        doc.sync_active_to_pages();
+
+        let layout = layout_mixed_text_item(794, &doc.texts[0], |c| c).expect("mixed layout");
+        assert_eq!(layout.math_count, 3);
+        let chem_flags: Vec<bool> = layout
+            .lines
+            .iter()
+            .flat_map(|l| l.items.iter())
+            .filter_map(|it| match it {
+                MixedLineItem::Math(mb) => Some(mb.is_chemistry),
+                MixedLineItem::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(chem_flags, vec![false, true, true]);
+
+        let pdf = export_notebook_pdf(&doc);
+        let pdf_text = String::from_utf8_lossy(&pdf);
+        assert!(pdf.starts_with(b"%PDF-1.4"));
+        assert!(!pdf_text.contains("/Subtype /Image"));
+
+        let svg = render_document_svg(&doc);
+        assert!(svg.matches("<svg").count() >= 4);
+        let png = render_document(&doc, None).encode_png().expect("png");
+        assert!(!png.is_empty());
     }
 }

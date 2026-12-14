@@ -120,13 +120,20 @@ pub fn render_math_equation_cached(
     }
     if crate::math_layout::text_has_mixed_math_delimiters(trimmed) {
         let segments = crate::math_layout::scan_mixed_math_segments(trimmed);
-        if segments.iter().any(|s| {
-            matches!(
-                s.kind,
-                crate::math_layout::MixedMathSegmentKind::InlineMath
-                    | crate::math_layout::MixedMathSegmentKind::DisplayMath
-            )
-        }) {
+        let has_mixed_or_prose = segments.len() > 1
+            || segments.first().is_some_and(|s| {
+                s.kind != crate::math_layout::MixedMathSegmentKind::PlainText
+                    && (s.range != (0..trimmed.len()) || s.inner_range != s.range)
+            });
+        if has_mixed_or_prose
+            && segments.iter().any(|s| {
+                matches!(
+                    s.kind,
+                    crate::math_layout::MixedMathSegmentKind::InlineMath
+                        | crate::math_layout::MixedMathSegmentKind::DisplayMath
+                )
+            })
+        {
             return crate::math_layout::render_mixed_text_math_svg(
                 trimmed,
                 clean_color,
@@ -136,6 +143,23 @@ pub fn render_math_equation_cached(
         }
     }
     compile_math_svg_cached(trimmed, clean_color, display_mode, DEFAULT_MATH_PADDING_PT)
+}
+
+/// Returns `true` when `inner` compiles cleanly as a standalone LaTeX or `mhchem` formula.
+///
+/// Hits the thread-local SVG cache so repeated validation while typing stays lightweight.
+#[must_use]
+pub fn is_valid_math_segment(inner: &str, display_mode: bool) -> bool {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let padding = if display_mode {
+        DEFAULT_MATH_PADDING_PT
+    } else {
+        INLINE_MATH_PADDING_PT
+    };
+    compile_math_svg_cached(trimmed, Color::BLACK, display_mode, padding).is_ok()
 }
 
 /// Renders a LaTeX math equation into self-contained vector SVG using the active backend.
@@ -285,7 +309,7 @@ fn contains_unescaped_token(s: &str, token: &str) -> bool {
     })
 }
 
-fn looks_like_non_math_text(trimmed: &str) -> bool {
+pub(crate) fn looks_like_non_math_text(trimmed: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://")
         || lower.starts_with("https://")
@@ -311,7 +335,7 @@ fn is_single_dollar_non_math(inner: &str) -> bool {
     })
 }
 
-fn has_recognized_math_command(text: &str) -> bool {
+pub(crate) fn has_recognized_math_command(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
@@ -480,17 +504,30 @@ fn is_recognized_math_command(cmd: &str) -> bool {
             | "ell"
             | "Re"
             | "Im"
+            | "ce"
+            | "pu"
     )
 }
 
 fn is_text_arg_command(cmd: &str) -> bool {
     matches!(
         cmd,
-        "text" | "mathrm" | "operatorname" | "begin" | "end" | "textbf" | "textit" | "textrm"
+        "text"
+            | "mathrm"
+            | "operatorname"
+            | "begin"
+            | "end"
+            | "textbf"
+            | "textit"
+            | "textrm"
+            | "ce"
+            | "pu"
+            | "color"
+            | "textcolor"
     )
 }
 
-fn skip_balanced_braces_from(bytes: &[u8], start: usize) -> usize {
+pub(crate) fn skip_balanced_braces_from(bytes: &[u8], start: usize) -> usize {
     let mut i = start;
     while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
         i += 1;
@@ -533,8 +570,12 @@ fn has_prose_words(text: &str) -> bool {
                 i += 1;
             }
             if i > cmd_start {
-                if is_text_arg_command(&text[cmd_start..i]) {
+                let cmd = &text[cmd_start..i];
+                if is_text_arg_command(cmd) {
                     i = skip_balanced_braces_from(bytes, i);
+                    if cmd == "textcolor" {
+                        i = skip_balanced_braces_from(bytes, i);
+                    }
                 }
             } else if i < bytes.len() {
                 i += 1;
@@ -574,6 +615,69 @@ fn has_prose_words(text: &str) -> bool {
             separated_by_spaces_only = consec_len_ge3 > 0;
         } else {
             consec_len_ge3 = 0;
+            separated_by_spaces_only = false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Stricter prose detector used before promoting an entire undelimited text block to display math.
+///
+/// Rejects if any bare alphabetic word has length >= 4, or if two consecutive bare alphabetic words
+/// separated only by spaces/tabs include at least one word of length >= 3.
+pub(crate) fn has_bare_prose_words(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut prev_word_len: Option<usize> = None;
+    let mut separated_by_spaces_only = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i += 1;
+            let cmd_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            if i > cmd_start {
+                let cmd = &text[cmd_start..i];
+                if is_text_arg_command(cmd) {
+                    i = skip_balanced_braces_from(bytes, i);
+                    if cmd == "textcolor" {
+                        i = skip_balanced_braces_from(bytes, i);
+                    }
+                }
+            } else if i < bytes.len() {
+                i += 1;
+            }
+            prev_word_len = None;
+            separated_by_spaces_only = false;
+            continue;
+        }
+        if b.is_ascii_alphabetic() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let word_len = i - start;
+            if word_len >= 4 {
+                return true;
+            }
+            if separated_by_spaces_only
+                && let Some(prev_len) = prev_word_len
+                && (prev_len >= 3 || word_len >= 3)
+            {
+                return true;
+            }
+            prev_word_len = Some(word_len);
+            separated_by_spaces_only = false;
+            continue;
+        }
+        if matches!(b, b' ' | b'\t') {
+            separated_by_spaces_only = prev_word_len.is_some();
+        } else {
+            prev_word_len = None;
             separated_by_spaces_only = false;
         }
         i += 1;

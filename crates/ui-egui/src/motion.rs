@@ -43,6 +43,9 @@ pub const CAMERA_GLIDE_DURATION_S: f32 = 0.18;
 /// Subtle page-switch sheet veil duration (visual softness without shifting coordinates).
 pub const PAGE_FADE_DURATION_S: f32 = 0.14;
 
+/// Quick, lightweight reveal duration when a text block closes and renders LaTeX/`mhchem`.
+pub const MATH_RENDER_REVEAL_DURATION_S: f32 = 0.18;
+
 /// Subtle vertical travel (in logical points) as a modal fades in or out.
 pub const MODAL_SETTLE_OFFSET_Y: f32 = 10.0;
 
@@ -916,6 +919,59 @@ impl Default for ToolbarAutoHideState {
     }
 }
 
+/// Lightweight one-shot reveal when closing a text block turns LaTeX/`mhchem` into rendered formulas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MathRenderReveal {
+    pub page_key: (usize, usize),
+    pub text_ptr: usize,
+    pub progress: f32,
+    pub last_step_pass_nr: u64,
+}
+
+impl MathRenderReveal {
+    pub const fn start(page_key: (usize, usize), text_ptr: usize) -> Self {
+        Self {
+            page_key,
+            text_ptr,
+            progress: 0.0,
+            last_step_pass_nr: u64::MAX,
+        }
+    }
+
+    /// Advances the reveal once per `egui` pass, returning `true` while still animating.
+    pub fn advance(&mut self, dt: f32, pass_nr: u64) -> bool {
+        if self.last_step_pass_nr == pass_nr {
+            return self.progress < 1.0;
+        }
+        self.last_step_pass_nr = pass_nr;
+        self.progress = step_towards(self.progress, 1.0, dt, MATH_RENDER_REVEAL_DURATION_S);
+        self.progress < 1.0
+    }
+
+    #[inline]
+    pub fn quad_alpha(&self) -> f32 {
+        lerp_f32(0.18, 1.0, ease_out_cubic(self.progress))
+    }
+
+    #[inline]
+    pub fn quad_scale(&self) -> f32 {
+        lerp_f32(0.96, 1.0, ease_out_cubic(self.progress))
+    }
+
+    #[inline]
+    pub fn quad_offset_y_px(&self) -> f32 {
+        lerp_f32(2.5, 0.0, ease_out_cubic(self.progress))
+    }
+
+    #[inline]
+    pub fn glow_alpha(&self) -> f32 {
+        (clamp01(self.progress) * std::f32::consts::PI)
+            .sin()
+            .max(0.0)
+            * 0.14
+    }
+}
+
 /// Consolidated UI transition state owned by [`crate::ViewState`].
 #[derive(Clone, Debug, Default)]
 pub struct MotionState {
@@ -936,6 +992,7 @@ pub struct MotionState {
     pub camera_glide: Option<CameraGlide>,
     pub fit_glide_requested: bool,
     pub toolbar_auto_hide: ToolbarAutoHideState,
+    pub math_render_reveal: Option<MathRenderReveal>,
 }
 
 #[cfg(test)]
@@ -960,6 +1017,35 @@ mod tests {
         assert_eq!(step_towards(0.2, 0.8, f32::NAN, 0.2), 0.2);
         assert_eq!(step_towards(0.2, 0.8, 0.05, 0.0), 0.8);
         assert_eq!(step_towards(0.2, 0.8, 0.05, -1.0), 0.8);
+    }
+
+    #[test]
+    fn math_render_reveal_steps_once_per_pass_and_resists_hostile_dt() {
+        let mut rev = MathRenderReveal::start((1, 2), 0xABCD);
+        assert_eq!(rev.progress, 0.0);
+        assert!((rev.quad_alpha() - 0.18).abs() < 1e-4);
+        assert!((rev.quad_scale() - 0.96).abs() < 1e-4);
+        assert!((rev.quad_offset_y_px() - 2.5).abs() < 1e-4);
+        assert_eq!(rev.glow_alpha(), 0.0);
+
+        // Hostile dt keeps progress finite and active.
+        assert!(rev.advance(f32::NAN, 1));
+        assert_eq!(rev.progress, 0.0);
+        // Duplicate call on the same pass number does not advance twice.
+        assert!(rev.advance(0.09, 2));
+        let p_after_pass2 = rev.progress;
+        assert!(p_after_pass2 > 0.4 && p_after_pass2 < 0.6);
+        assert!(rev.advance(0.09, 2));
+        assert_eq!(rev.progress, p_after_pass2);
+        assert!(rev.glow_alpha() > 0.10);
+
+        // Advances to completion cleanly.
+        assert!(!rev.advance(0.20, 3));
+        assert_eq!(rev.progress, 1.0);
+        assert!((rev.quad_alpha() - 1.0).abs() < 1e-4);
+        assert!((rev.quad_scale() - 1.0).abs() < 1e-4);
+        assert!(rev.quad_offset_y_px().abs() < 1e-4);
+        assert!(rev.glow_alpha() < 1e-4);
     }
 
     #[test]

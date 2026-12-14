@@ -173,9 +173,7 @@ impl SelectionContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SelectionPopupAction {
     EditText(usize),
-    ConvertTextToMath(usize),
     EditMathAsText(usize),
-    EditMath(usize),
     SaveAsSticker,
     Group,
     Ungroup,
@@ -224,14 +222,6 @@ pub(crate) fn build_selection_popup_spec(ctx: &SelectionContext) -> SelectionPop
             tooltip: "Edit text (double-click)",
             tone: ActionTone::Normal,
         });
-        primary_creation.push(SelectionPopupItem {
-            action: SelectionPopupAction::ConvertTextToMath(index),
-            icon: Icon::Equation,
-            label: "Math",
-            shortcut: None,
-            tooltip: "Convert text to math equation",
-            tone: ActionTone::Normal,
-        });
     } else if let SelectionKind::SingleImage(index) = ctx.kind
         && ctx.single_image_is_math
     {
@@ -240,15 +230,7 @@ pub(crate) fn build_selection_popup_spec(ctx: &SelectionContext) -> SelectionPop
             icon: Icon::Edit,
             label: "Edit Text",
             shortcut: None,
-            tooltip: "Edit as normal text on the page (double-click)",
-            tone: ActionTone::Normal,
-        });
-        primary_creation.push(SelectionPopupItem {
-            action: SelectionPopupAction::EditMath(index),
-            icon: Icon::Equation,
-            label: "Math",
-            shortcut: None,
-            tooltip: "Edit LaTeX equation — open the LaTeX modal",
+            tooltip: "Edit directly on the page (double-click)",
             tone: ActionTone::Normal,
         });
     }
@@ -967,14 +949,8 @@ fn execute_action(app: &mut PaperCraftApp, ctx: &egui::Context, action: Selectio
                 crate::canvas::start_editing_text_item(app, index, &item);
             }
         }
-        SelectionPopupAction::ConvertTextToMath(index) => {
-            crate::math_modal::open_from_text_item(app, index);
-        }
         SelectionPopupAction::EditMathAsText(index) => {
-            let _ = crate::math_modal::edit_math_image_as_text(app, index);
-        }
-        SelectionPopupAction::EditMath(index) => {
-            crate::math_modal::open_edit(app, index);
+            let _ = crate::canvas::edit_math_image_as_text(app, index);
         }
         SelectionPopupAction::SaveAsSticker => {
             crate::sticker_modal::open_save_sticker(app);
@@ -1089,7 +1065,6 @@ mod tests {
             text_actions,
             vec![
                 SelectionPopupAction::EditText(0),
-                SelectionPopupAction::ConvertTextToMath(0),
                 SelectionPopupAction::SaveAsSticker,
                 SelectionPopupAction::Cut,
                 SelectionPopupAction::Duplicate,
@@ -1169,7 +1144,6 @@ mod tests {
             math_actions,
             vec![
                 SelectionPopupAction::EditMathAsText(0),
-                SelectionPopupAction::EditMath(0),
                 SelectionPopupAction::SaveAsSticker,
                 SelectionPopupAction::Cut,
                 SelectionPopupAction::Duplicate,
@@ -1179,7 +1153,7 @@ mod tests {
         let flat: Vec<SelectionPopupItem> =
             math_spec.primary_groups.iter().flatten().copied().collect();
         assert_eq!(flat[0].icon, Icon::Edit);
-        assert_eq!(flat[1].icon, Icon::Equation);
+        assert_eq!(flat[1].icon, Icon::Sticker);
     }
 
     #[test]
@@ -1443,35 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn popup_math_button_opens_modal_prefilled_with_selected_text() {
-        let (ctx, mut app) = setup_editor_with_shape();
-        let mut time = 0.50_f64;
-        let formula = r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}";
-        app.session
-            .execute(
-                "text.insert",
-                &json!({ "text": formula, "x": 200.0, "y": 240.0 }),
-            )
-            .unwrap();
-        app.view.selected_object = Some(SelectedObject::Text(0));
-        app.view.selected_objects = vec![SelectedObject::Text(0)];
-        app.view.selected_text = Some(0);
-        settle_frames(&ctx, &mut app, 4, &mut time);
-
-        let math_pos =
-            primary_button_center_for_app(&app, SelectionPopupAction::ConvertTextToMath(0))
-                .expect("Math button in single-text selection popup");
-        click_point(&ctx, &mut app, math_pos, &mut time);
-        assert_eq!(
-            app.view.active_modal,
-            Some(crate::modal::ActiveModal::EquationEditor)
-        );
-        assert_eq!(app.view.math_editor.convert_text_index, Some(0));
-        assert_eq!(app.view.math_editor.latex, formula);
-    }
-
-    #[test]
-    fn math_block_popup_keeps_edit_text_separate_from_floating_math_modal_button() {
+    fn legacy_math_block_popup_edits_directly_inline_as_text_without_modal() {
         let (ctx, mut app) = setup_editor_with_shape();
         let mut time = 0.60_f64;
         app.session
@@ -1489,19 +1435,7 @@ mod tests {
         app.view.selected_objects = vec![SelectedObject::Image(0)];
         settle_frames(&ctx, &mut app, 4, &mut time);
 
-        // Clicking floating Σ opens the LaTeX modal.
-        let math_btn = primary_button_center_for_app(&app, SelectionPopupAction::EditMath(0))
-            .expect("floating Math button on selected math block");
-        click_point(&ctx, &mut app, math_btn, &mut time);
-        assert_eq!(
-            app.view.active_modal,
-            Some(crate::modal::ActiveModal::EquationEditor)
-        );
-        assert_eq!(app.view.math_editor.edit_index, Some(0));
-        crate::modal::close(&mut app);
-        settle_frames(&ctx, &mut app, 4, &mut time);
-
-        // Clicking floating Edit opens normal inline text editing instead of the LaTeX modal.
+        // Clicking floating Edit opens normal inline text editing directly without any separate modal.
         let edit_btn = primary_button_center_for_app(&app, SelectionPopupAction::EditMathAsText(0))
             .expect("floating Edit Text button on selected math block");
         click_point(&ctx, &mut app, edit_btn, &mut time);

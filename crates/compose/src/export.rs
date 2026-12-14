@@ -5161,6 +5161,7 @@ mod tests {
                         height: 14.0,
                         baseline_from_top: 12.0,
                         display_mode: false,
+                        is_chemistry: false,
                         color: Color::BLACK,
                         text_size: 16.0,
                         underline: false,

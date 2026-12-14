@@ -4090,8 +4090,129 @@ pub(crate) fn start_editing_text_item(app: &mut PaperCraftApp, index: usize, ite
     app.view.text_editing = true;
     app.view.text_editor_needs_focus = true;
     app.view.text_style_open = false;
+    app.view.motion.math_render_reveal = None;
     reset_text_draft_tracking(&mut app.view);
     app.view.clear_selection();
+}
+
+fn is_mixed_prose_with_math(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !papercraft_engine::text_has_mixed_math_delimiters(trimmed) {
+        return false;
+    }
+    if papercraft_engine::strip_math_delimiters(trimmed)
+        .1
+        .is_some()
+    {
+        return false;
+    }
+    papercraft_engine::scan_mixed_math_segments(trimmed)
+        .iter()
+        .any(|seg| seg.kind != papercraft_engine::MixedMathSegmentKind::PlainText)
+}
+
+fn editable_text_source_for_math(math: &papercraft_doc::MathEquation) -> String {
+    if is_mixed_prose_with_math(&math.latex) {
+        return math.latex.clone();
+    }
+    let (inner, explicit_disp) = papercraft_engine::strip_math_delimiters(&math.latex);
+    if explicit_disp.is_some() {
+        return math.latex.trim().to_string();
+    }
+    if math.display_mode {
+        format!("$${inner}$$")
+    } else {
+        format!("${inner}$")
+    }
+}
+
+fn matched_text_size_for_math_image(
+    image: &papercraft_doc::PageImage,
+    math: &papercraft_doc::MathEquation,
+    is_mixed: bool,
+) -> f32 {
+    let intrinsic_w = papercraft_engine::render_math_equation_cached(
+        &math.latex,
+        math.color.sanitized(),
+        math.display_mode,
+    )
+    .map(|r| r.intrinsic_width)
+    .unwrap_or_else(|_| f64::from(image.pixel_width.max(1)));
+    papercraft_engine::matching_text_size_for_math_scale(
+        image.width,
+        intrinsic_w,
+        math.display_mode,
+        is_mixed,
+    )
+}
+
+/// Converts the math equation image at `index` into an editable normal `TextItem` and opens the
+/// inline canvas text editor directly so double-clicking or clicking Edit edits normal text.
+pub(crate) fn edit_math_image_as_text(app: &mut PaperCraftApp, index: usize) -> bool {
+    if app.session.is_read_only() {
+        return false;
+    }
+    let Some(image) = app
+        .session
+        .doc
+        .images
+        .get(index)
+        .map(|im| im.as_ref().sanitized())
+    else {
+        return false;
+    };
+    let Some(math) = image.math_equation().cloned() else {
+        return false;
+    };
+    let text = editable_text_source_for_math(&math);
+    let is_mixed = is_mixed_prose_with_math(&text);
+    let size = matched_text_size_for_math_image(&image, &math, is_mixed);
+    let line_spacing = if is_mixed {
+        1.35_f32
+    } else {
+        papercraft_doc::DEFAULT_TEXT_LINE_SPACING
+    };
+    let mut payload = serde_json::json!({
+        "text": text,
+        "x": image.x,
+        "y": image.y,
+        "angle_degrees": image.angle_degrees,
+        "color": math.color.sanitized(),
+        "size": size,
+        "line_spacing": line_spacing,
+        "replace_image_index": index,
+    });
+    let remaining_page_w = f64::from(papercraft_doc::text_max_page_width(
+        app.session.doc.width,
+        image.x,
+    ));
+    if is_mixed || image.width > remaining_page_w {
+        let max_w = (image.width as f32).clamp(
+            papercraft_doc::MIN_TEXT_BOX_WIDTH,
+            papercraft_doc::MAX_TEXT_BOX_WIDTH,
+        );
+        payload["max_width"] = serde_json::json!(max_w);
+    }
+    match app.session.execute("text.insert", &payload) {
+        Ok(result) => {
+            app.view.active_modal = None;
+            app.view.selection_drag = None;
+            app.view.text_insert_mode = false;
+            app.image_textures.clear();
+            let Some(text_idx) = result["textIndex"]
+                .as_u64()
+                .and_then(|idx| usize::try_from(idx).ok())
+            else {
+                return false;
+            };
+            let Some(item) = app.session.doc.texts.get(text_idx).cloned() else {
+                return false;
+            };
+            start_editing_text_item(app, text_idx, &item);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 fn active_inline_text_editor_rect(app: &PaperCraftApp, xf: Affine2, avail: Rect) -> Option<Rect> {
@@ -4168,6 +4289,12 @@ fn handle_text_canvas_press(
     }
     if app.view.text_editing {
         commit_inline_text(app);
+        app.view.text_insert_mode = false;
+        app.view.clear_selection();
+        let _ = app
+            .session
+            .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
+        return;
     }
     if !app.view.text_insert_mode {
         return;
@@ -4177,7 +4304,11 @@ fn handle_text_canvas_press(
         && let Some(item) = app.session.doc.texts.get(index).cloned()
     {
         start_editing_text_item(app, index, &item);
+        app.view.text_insert_mode = false;
         app.view.clear_selection();
+        let _ = app
+            .session
+            .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
         return;
     }
     let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
@@ -4196,11 +4327,15 @@ fn handle_text_canvas_press(
         app.view.text_link_input.clear();
         app.view.text_link_editor_open = false;
         app.view.text_insert_error = None;
+        app.view.text_insert_mode = false;
         app.view.text_editing = true;
         app.view.text_editor_needs_focus = true;
         reset_text_draft_tracking(&mut app.view);
         app.view.clear_selection();
         app.view.text_style_open = false;
+        let _ = app
+            .session
+            .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
     }
 }
 
@@ -5130,8 +5265,19 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
             .is_some()
     {
         egui::CursorIcon::PointingHand
-    } else if app.view.text_insert_mode || app.view.text_editing {
+    } else if app.view.text_insert_mode {
         egui::CursorIcon::Text
+    } else if app.view.text_editing {
+        let xf = page_affine(app);
+        let inside_editor = ui
+            .input(|i| i.pointer.hover_pos())
+            .zip(active_inline_text_editor_rect(app, xf, resp.rect))
+            .is_some_and(|(pos, rect)| rect.contains(pos));
+        if inside_editor {
+            egui::CursorIcon::Text
+        } else {
+            egui::CursorIcon::Default
+        }
     } else if app.session.active_tool == ToolKind::Select {
         selection_cursor.unwrap_or(if app.view.freeform_lasso_mode {
             egui::CursorIcon::Crosshair
@@ -5292,32 +5438,132 @@ fn apply_inline_math_highlight(
     highlights: &[(
         std::ops::Range<usize>,
         crate::math_highlight::LatexHighlightKind,
+        crate::math_highlight::FormulaFlavor,
     )],
     pal: crate::math_highlight::LatexHighlightPalette,
-    has_user_highlight: bool,
+    user_hl: Option<papercraft_color::Color>,
     eff_font: TextFont,
     eff_size_px: f32,
     italic: bool,
     eff_color: Color32,
 ) {
-    let Some((_, kind)) = highlights
+    let Some((_, kind, flavor)) = highlights
         .iter()
-        .find(|(mr, _)| mr.start <= start && end <= mr.end)
+        .find(|(mr, _, _)| mr.start <= start && end <= mr.end)
     else {
         return;
     };
-    if !has_user_highlight {
-        fmt.background = pal.pill_bg;
-    }
+    let active_pal = match user_hl {
+        Some(bg) => crate::math_highlight::palette_for_user_highlight(bg),
+        None => {
+            fmt.background = match flavor {
+                crate::math_highlight::FormulaFlavor::Latex => pal.pill_bg,
+                crate::math_highlight::FormulaFlavor::Chemistry => pal.chem_pill_bg,
+            };
+            pal
+        }
+    };
     match kind {
         crate::math_highlight::LatexHighlightKind::Delimiter => {
             fmt.font_id = text_font_id_styled(eff_font, eff_size_px, true, italic);
-            fmt.color = pal.delimiter;
+            fmt.color =
+                crate::math_highlight::token_foreground(*kind, *flavor, &active_pal, eff_color);
         }
-        crate::math_highlight::LatexHighlightKind::MathBody => {}
+        crate::math_highlight::LatexHighlightKind::MathBody => {
+            if let Some(bg) = user_hl {
+                let eff_lum =
+                    papercraft_color::relative_luminance(papercraft_color::Color::from_rgba8(
+                        eff_color.r(),
+                        eff_color.g(),
+                        eff_color.b(),
+                        eff_color.a(),
+                    ));
+                let bright_bg = papercraft_color::relative_luminance(bg.sanitized()) > 0.45;
+                if (bright_bg && eff_lum > 0.55) || (!bright_bg && eff_lum < 0.35) {
+                    fmt.color = crate::math_highlight::token_foreground(
+                        *kind,
+                        *flavor,
+                        &active_pal,
+                        eff_color,
+                    );
+                }
+            }
+        }
         other => {
-            fmt.color = crate::math_highlight::token_foreground(*other, &pal, eff_color);
+            fmt.color =
+                crate::math_highlight::token_foreground(*other, *flavor, &active_pal, eff_color);
         }
+    }
+}
+
+struct SectionSpanStyle {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    highlight: Option<papercraft_color::Color>,
+    font: Option<TextFont>,
+    size: Option<f32>,
+    color: Option<papercraft_color::Color>,
+}
+
+fn resolve_section_span_style(
+    start: usize,
+    end: usize,
+    norm_spans: &[TextSpan],
+    is_link: bool,
+) -> SectionSpanStyle {
+    let mut style = SectionSpanStyle {
+        bold: false,
+        italic: false,
+        underline: is_link,
+        highlight: None,
+        font: None,
+        size: None,
+        color: None,
+    };
+    for sp in norm_spans {
+        if sp.start <= start && end <= sp.end {
+            style.bold |= sp.bold;
+            style.italic |= sp.italic;
+            style.underline |= sp.underline;
+            if sp.highlight.is_some() {
+                style.highlight = sp.highlight;
+            }
+            if sp.font.is_some() {
+                style.font = sp.font;
+            }
+            if sp.size.is_some() {
+                style.size = sp.size;
+            }
+            if sp.color.is_some() {
+                style.color = sp.color;
+            }
+        }
+    }
+    style
+}
+
+fn apply_user_highlight_background(
+    fmt: &mut egui::TextFormat,
+    bg: papercraft_color::Color,
+    eff_color: Color32,
+) {
+    fmt.background = to_color32(bg);
+    let clean_bg = bg.sanitized();
+    if clean_bg.a < 0.35 {
+        return;
+    }
+    let bg_lum = papercraft_color::relative_luminance(clean_bg);
+    let eff_lum = papercraft_color::relative_luminance(papercraft_color::Color::from_rgba8(
+        eff_color.r(),
+        eff_color.g(),
+        eff_color.b(),
+        eff_color.a(),
+    ));
+    if bg_lum > 0.45 && eff_lum > 0.55 {
+        fmt.color = Color32::from_rgb(0x0F, 0x17, 0x2A);
+    } else if bg_lum <= 0.45 && eff_lum < 0.35 {
+        fmt.color = Color32::from_rgb(0xF8, 0xFA, 0xFC);
     }
 }
 
@@ -5359,7 +5605,7 @@ fn build_text_layout_job(text: &str, spec: &TextLayoutSpec) -> egui::text::Layou
         for &(_, a, b, _) in &list_prefixes {
             push_valid_byte_bounds(text, &[(a, b)], &mut bounds);
         }
-        for (mr, _) in &math_highlights {
+        for (mr, _, _) in &math_highlights {
             push_valid_byte_bounds(text, &[(mr.start, mr.end)], &mut bounds);
         }
         bounds.sort_unstable();
@@ -5392,51 +5638,29 @@ fn build_text_layout_job(text: &str, spec: &TextLayoutSpec) -> egui::text::Layou
                 .link_spans
                 .iter()
                 .any(|&(ls, le)| ls <= start && end <= le);
-            let mut bold = false;
-            let mut italic = false;
-            let mut underline = is_link;
-            let mut hl: Option<papercraft_color::Color> = None;
-            let mut span_font: Option<TextFont> = None;
-            let mut span_size: Option<f32> = None;
-            let mut span_color: Option<papercraft_color::Color> = None;
-            for sp in &norm_spans {
-                if sp.start <= start && end <= sp.end {
-                    bold |= sp.bold;
-                    italic |= sp.italic;
-                    underline |= sp.underline;
-                    if sp.highlight.is_some() {
-                        hl = sp.highlight;
-                    }
-                    if sp.font.is_some() {
-                        span_font = sp.font;
-                    }
-                    if sp.size.is_some() {
-                        span_size = sp.size;
-                    }
-                    if sp.color.is_some() {
-                        span_color = sp.color;
-                    }
-                }
-            }
-            let eff_font = span_font.unwrap_or(spec.font);
-            let eff_size_px = span_size.map_or(font_size, |s| {
+            let span_style = resolve_section_span_style(start, end, &norm_spans, is_link);
+            let eff_font = span_style.font.unwrap_or(spec.font);
+            let eff_size_px = span_style.size.map_or(font_size, |s| {
                 quantize_layout_font_size(s.clamp(6.0, 120.0) * spec.zoom.max(0.05))
             });
-            let eff_color = span_color.map_or(spec.color, |c| resolve_span_ink_color(spec, c));
+            let eff_color = span_style
+                .color
+                .map_or(spec.color, |c| resolve_span_ink_color(spec, c));
             let mut fmt = base_format.clone();
-            fmt.font_id = text_font_id_styled(eff_font, eff_size_px, bold, italic);
+            fmt.font_id =
+                text_font_id_styled(eff_font, eff_size_px, span_style.bold, span_style.italic);
             fmt.color = eff_color;
             fmt.line_height = Some((eff_size_px * line_spacing).max(1.0));
-            if underline {
-                let u_color = if is_link && span_color.is_none() {
+            if span_style.underline {
+                let u_color = if is_link && span_style.color.is_none() {
                     spec.color
                 } else {
                     eff_color
                 };
                 fmt.underline = Stroke::new((eff_size_px * 0.065).clamp(1.0, 3.0), u_color);
             }
-            if let Some(bg) = hl {
-                fmt.background = to_color32(bg);
+            if let Some(bg) = span_style.highlight {
+                apply_user_highlight_background(&mut fmt, bg, eff_color);
             }
             if let Some(pal) = spec.highlight_math {
                 apply_inline_math_highlight(
@@ -5445,10 +5669,10 @@ fn build_text_layout_job(text: &str, spec: &TextLayoutSpec) -> egui::text::Layou
                     end,
                     &math_highlights,
                     pal,
-                    hl.is_some(),
+                    span_style.highlight,
                     eff_font,
                     eff_size_px,
-                    italic,
+                    span_style.italic,
                     eff_color,
                 );
             }
@@ -6588,7 +6812,7 @@ fn handle_selection_press(
                     .is_some_and(|im| im.is_math()) =>
             {
                 app.view.selection_drag = None;
-                let _ = crate::math_modal::edit_math_image_as_text(app, index);
+                let _ = edit_math_image_as_text(app, index);
                 return false;
             }
             _ => {}
@@ -6737,7 +6961,7 @@ fn handle_selection_input(
                                 .is_some_and(|im| im.is_math()) =>
                         {
                             app.view.selection_drag = None;
-                            let _ = crate::math_modal::edit_math_image_as_text(app, index);
+                            let _ = edit_math_image_as_text(app, index);
                             return;
                         }
                         _ => {}
@@ -9826,7 +10050,38 @@ pub(crate) fn reconcile_live_text_editor_after_sync(
     }
 }
 
+pub(crate) fn trigger_math_render_reveal_if_needed(app: &mut PaperCraftApp, text_index: usize) {
+    let Some(item_arc) = app.session.doc.texts.get(text_index) else {
+        app.view.motion.math_render_reveal = None;
+        return;
+    };
+    let clean = item_arc.as_ref().sanitized();
+    if !papercraft_engine::text_has_mixed_math_delimiters(&clean.text) {
+        app.view.motion.math_render_reveal = None;
+        return;
+    }
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
+    let has_valid_formula =
+        papercraft_engine::layout_mixed_text_item(app.session.doc.width, &clean, |raw| {
+            eff_paper_color.resolve_ink_color(theme, auto_contrast, raw, false)
+        })
+        .is_some();
+    if has_valid_formula {
+        let page_key = (
+            app.session.active_notebook,
+            app.session.doc.active_page_index(),
+        );
+        let text_ptr = Arc::as_ptr(item_arc) as usize;
+        app.view.motion.math_render_reveal =
+            Some(crate::motion::MathRenderReveal::start(page_key, text_ptr));
+    } else {
+        app.view.motion.math_render_reveal = None;
+    }
+}
+
 fn commit_inline_text(app: &mut PaperCraftApp) {
+    app.view.text_insert_mode = false;
     if app.view.text_draft.trim().is_empty() {
         if app.view.text_edit_created_by_checkpoint
             && let Some(index) = app.view.text_edit_index
@@ -9866,6 +10121,9 @@ fn commit_inline_text(app: &mut PaperCraftApp) {
                 .view
                 .text_edit_index
                 .or_else(|| app.session.doc.texts.len().checked_sub(1));
+            if let Some(idx) = committed_index {
+                trigger_math_render_reveal_if_needed(app, idx);
+            }
             if app.session.active_tool == ToolKind::Select && !app.view.text_insert_mode {
                 app.view.selected_object = committed_index.map(SelectedObject::Text);
                 app.view.selected_objects = app.view.selected_object.into_iter().collect();
@@ -10145,6 +10403,10 @@ fn render_inline_text_editor(
         && ctx.input(|i| i.key_pressed(egui::Key::Escape))
     {
         commit_inline_text(app);
+        app.view.text_insert_mode = false;
+        let _ = app
+            .session
+            .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
         return;
     }
 
@@ -10190,8 +10452,7 @@ fn render_inline_text_editor(
     let spans_draft = app.view.text_spans_draft.clone();
     let is_dark_paper = paper_color == PaperColor::DarkSlate
         || (auto_contrast && app.session.prefs.theme == UiTheme::Dark);
-    let math_highlight_palette =
-        crate::math_highlight::palette_for_background(is_dark_paper, t.accent);
+    let math_highlight_palette = crate::math_highlight::palette_for_background(is_dark_paper);
     let mut spec = TextLayoutSpec {
         font: app.view.text_font_draft,
         size_px: editor_font_size,
@@ -10847,6 +11108,7 @@ struct TextEmitCtx {
     scale_ratio: f32,
     scaled_diff: bool,
     zoom: f32,
+    reveal: Option<crate::motion::MathRenderReveal>,
 }
 
 fn prepare_committed_text_cache(
@@ -10854,8 +11116,8 @@ fn prepare_committed_text_cache(
     p: &egui::Painter,
     t: &Tokens,
 ) -> Option<TextEmitCtx> {
-    let doc = &app.session.doc;
-    if doc.texts.is_empty() {
+    if app.session.doc.texts.is_empty() {
+        app.view.motion.math_render_reveal = None;
         app.canvas_cache.texts.key = None;
         app.canvas_cache.texts.text_ptrs.clear();
         app.canvas_cache.texts.baked_zoom = 0.0;
@@ -10863,9 +11125,41 @@ fn prepare_committed_text_cache(
         app.canvas_cache.texts.items.clear();
         return None;
     }
+    let page_key = (
+        app.session.active_notebook,
+        app.session.doc.active_page_index(),
+    );
+    let reveal = if let Some(mut rev) = app.view.motion.math_render_reveal {
+        let valid_target = rev.page_key == page_key
+            && app
+                .session
+                .doc
+                .texts
+                .iter()
+                .any(|t_arc| Arc::as_ptr(t_arc) as usize == rev.text_ptr);
+        if !valid_target {
+            app.view.motion.math_render_reveal = None;
+            None
+        } else {
+            let egui_ctx = p.ctx();
+            let dt = crate::motion::sanitize_dt(egui_ctx.input(|i| i.stable_dt));
+            let pass_nr = egui_ctx.cumulative_pass_nr();
+            if rev.advance(dt, pass_nr) {
+                app.view.motion.math_render_reveal = Some(rev);
+                egui_ctx.request_repaint();
+                Some(rev)
+            } else {
+                app.view.motion.math_render_reveal = None;
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let doc = &app.session.doc;
     let theme = app.session.prefs.theme;
     let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
-    let page_key = (app.session.active_notebook, doc.active_page_index());
     let color_key = (theme, auto_contrast, eff_paper_color);
     let text_digest = arc_slice_digest(&doc.texts);
     let key = CommittedTextKey {
@@ -10897,6 +11191,7 @@ fn prepare_committed_text_cache(
         scale_ratio,
         scaled_diff: (scale_ratio - 1.0).abs() > 1e-5,
         zoom,
+        reveal,
     })
 }
 
@@ -10911,6 +11206,14 @@ fn emit_committed_text_index(
     if ctx.text_editing && ctx.text_edit_index == Some(index) {
         return;
     }
+    let item_reveal = ctx.reveal.filter(|rev| {
+        app.canvas_cache
+            .texts
+            .text_ptrs
+            .get(index)
+            .copied()
+            .is_some_and(|ptr| ptr == rev.text_ptr)
+    });
     let Some(entry) = app.canvas_cache.texts.items.get_mut(index) else {
         return;
     };
@@ -10919,7 +11222,7 @@ fn emit_committed_text_index(
         return;
     }
     if let Some(mixed) = entry.mixed_layout.clone() {
-        emit_committed_mixed_text_item(page_painter, xf, ctx, entry, &mixed);
+        emit_committed_mixed_text_item(page_painter, xf, ctx, entry, &mixed, item_reveal);
         return;
     }
     let base_galley = if let Some(job) = &entry.baked_job {
@@ -11153,6 +11456,7 @@ fn emit_mixed_math_quad(
     ctx: &TextEmitCtx,
     pos: MixedMathEmitPos,
     mb: &papercraft_engine::MixedMathBox,
+    reveal: Option<crate::motion::MathRenderReveal>,
 ) -> f32 {
     let safe_zoom = ctx.zoom.max(0.05);
     let ppp = ctx.safe_ppp.max(0.5);
@@ -11197,7 +11501,7 @@ fn emit_mixed_math_quad(
         .round()
         .clamp(1.0, 2048.0) as u32;
     if let Some(handle) = cached_mixed_math_texture(page_painter.ctx(), &mb.svg, bake_w, bake_h) {
-        let corners = if pos.unrotated {
+        let mut corners = if pos.unrotated {
             let min = egui::emath::GuiRounding::round_to_pixels(
                 pos.top_left + Vec2::new(local_x, local_y),
                 ppp,
@@ -11221,7 +11525,42 @@ fn emit_mixed_math_quad(
                 pos.top_left + pos.rot * Vec2::new(local_x, local_y + disp_h),
             ]
         };
-        paint_textured_image_quad(page_painter, handle.id(), corners);
+        if let Some(rev) = reveal {
+            let center = Pos2::new(
+                (corners[0].x + corners[2].x) * 0.5,
+                (corners[0].y + corners[2].y) * 0.5,
+            );
+            let scale = rev.quad_scale();
+            let offset_y = rev.quad_offset_y_px();
+            for corner in &mut corners {
+                *corner = center + (*corner - center) * scale + Vec2::new(0.0, offset_y);
+            }
+            let glow = rev.glow_alpha();
+            if glow > 0.002 {
+                let glow_base = if mb.is_chemistry {
+                    Color32::from_rgb(0x0D, 0x94, 0x88)
+                } else {
+                    Color32::from_rgb(0x4F, 0x46, 0xE5)
+                };
+                let pad = (3.0 * safe_zoom).clamp(2.0, 8.0);
+                let pulse = vec![
+                    corners[0] + Vec2::new(-pad, -pad),
+                    corners[1] + Vec2::new(pad, -pad),
+                    corners[2] + Vec2::new(pad, pad),
+                    corners[3] + Vec2::new(-pad, pad),
+                ];
+                page_painter.add(Shape::convex_polygon(
+                    pulse,
+                    glow_base.gamma_multiply(glow),
+                    Stroke::NONE,
+                ));
+            }
+            let a = (rev.quad_alpha().clamp(0.0, 1.0) * 255.0).round() as u8;
+            let tint = Color32::from_rgba_premultiplied(a, a, a, a);
+            paint_textured_image_quad_tinted(page_painter, handle.id(), corners, tint);
+        } else {
+            paint_textured_image_quad(page_painter, handle.id(), corners);
+        }
     }
 
     if !mb.display_mode && (mb.underline || mb.is_link) && mb.width > 0.0 {
@@ -11244,6 +11583,7 @@ fn emit_committed_mixed_text_item(
     ctx: &TextEmitCtx,
     entry: &mut CachedCommittedTextItem,
     mixed: &papercraft_engine::MixedTextLayout,
+    reveal: Option<crate::motion::MathRenderReveal>,
 ) {
     let safe_zoom = ctx.zoom.max(0.05);
     let ppp = ctx.safe_ppp.max(0.5);
@@ -11333,6 +11673,7 @@ fn emit_committed_mixed_text_item(
                             baseline_y: line.baseline_y,
                         },
                         mb,
+                        reveal,
                     );
                 }
             }
@@ -13443,27 +13784,36 @@ pub(crate) fn paint_textured_image_quad(
     texture_id: egui::TextureId,
     corners: [Pos2; 4],
 ) {
+    paint_textured_image_quad_tinted(painter, texture_id, corners, Color32::WHITE);
+}
+
+pub(crate) fn paint_textured_image_quad_tinted(
+    painter: &egui::Painter,
+    texture_id: egui::TextureId,
+    corners: [Pos2; 4],
+    tint: Color32,
+) {
     let mut mesh = Mesh::with_texture(texture_id);
     mesh.vertices = vec![
         egui::epaint::Vertex {
             pos: corners[0],
             uv: pos2(0.0, 0.0),
-            color: Color32::WHITE,
+            color: tint,
         },
         egui::epaint::Vertex {
             pos: corners[1],
             uv: pos2(1.0, 0.0),
-            color: Color32::WHITE,
+            color: tint,
         },
         egui::epaint::Vertex {
             pos: corners[2],
             uv: pos2(1.0, 1.0),
-            color: Color32::WHITE,
+            color: tint,
         },
         egui::epaint::Vertex {
             pos: corners[3],
             uv: pos2(0.0, 1.0),
-            color: Color32::WHITE,
+            color: tint,
         },
     ];
     mesh.indices = vec![0, 1, 2, 0, 2, 3];
@@ -15459,7 +15809,8 @@ mod tests {
             );
         }
 
-        // 4. Clicking another position on the page commits the first item and starts a new one.
+        // 4. Clicking another position outside the active box commits the first item and returns to Select mode
+        //    without creating a second text block.
         let second_screen = xf.to_screen(Point::new(140.0, 480.0));
         let second_pos = pos2(second_screen.x as f32, second_screen.y as f32);
         let out_next = run_editor_frame_with_hooks(
@@ -15474,14 +15825,49 @@ mod tests {
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
+                egui::Event::PointerButton {
+                    pos: second_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
             ],
         );
         out_next.drop_without_applying_deltas();
         assert_eq!(app.session.doc.texts.len(), 1);
         assert_eq!(app.session.doc.texts[0].line_spacing, 1.4);
         assert_eq!(app.session.doc.texts[0].letter_spacing, 2.0);
-        assert!(app.view.text_editing);
+        assert!(!app.view.text_editing);
+        assert!(!app.view.text_insert_mode);
+        assert_eq!(app.session.active_tool, ToolKind::Select);
         assert!(app.view.text_draft.is_empty());
+
+        // 5. Clicking outside again in Select mode does not create any stray text block.
+        let third_screen = xf.to_screen(Point::new(220.0, 560.0));
+        let third_pos = pos2(third_screen.x as f32, third_screen.y as f32);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.100,
+            vec![
+                egui::Event::PointerMoved(third_pos),
+                egui::Event::PointerButton {
+                    pos: third_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: third_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert!(!app.view.text_editing);
     }
 
     #[test]
@@ -26435,9 +26821,11 @@ mod tests {
     fn inline_editor_highlights_latex_and_canvas_renders_mixed_text_math_cleanly() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
-        let input = "Valor R$50 e $(x, y)$ mais $$B(t) = P_0 + t^2$$ fim.";
-        let pal =
-            crate::math_highlight::palette_for_background(false, Color32::from_rgb(0, 120, 215));
+        let input = r"Valor R$50 e $(x, y)$ mais \ce{H2O} e $$B(t) = P_0 + t^2$$ fim.";
+        let pal = crate::math_highlight::palette_for_background(false);
+        let hl_yellow = papercraft_color::Color::from_rgba8(0xFE, 0xF0, 0x8A, 0xCC);
+        let hl_start = input.find("Valor R$50").unwrap();
+        let hl_end = hl_start + "Valor R$50 e $(x, y)$".len();
         let highlighted = build_text_layout_job(
             input,
             &TextLayoutSpec {
@@ -26450,7 +26838,12 @@ mod tests {
                 color: Color32::BLACK,
                 ink_ctx: None,
                 alignment: TextAlignment::Left,
-                spans: Vec::new(),
+                spans: vec![papercraft_doc::TextSpan {
+                    start: hl_start,
+                    end: hl_end,
+                    highlight: Some(hl_yellow),
+                    ..Default::default()
+                }],
                 link_spans: Vec::new(),
                 hide_list_prefix: false,
                 highlight_math: Some(pal),
@@ -26461,7 +26854,30 @@ mod tests {
             highlighted
                 .sections
                 .iter()
-                .any(|s| s.format.background == pal.pill_bg && s.format.color == pal.delimiter)
+                .any(|s| s.format.background == pal.pill_bg && s.format.color == pal.delimiter),
+            "expected unhighlighted display math to use indigo pill_bg"
+        );
+        assert!(
+            highlighted
+                .sections
+                .iter()
+                .any(|s| s.format.background == pal.chem_pill_bg
+                    && s.format.color == pal.chem_command),
+            "expected unhighlighted mhchem to use teal chem_pill_bg"
+        );
+        let user_hl_inline_math = highlighted
+            .sections
+            .iter()
+            .find(|s| {
+                let start: usize = s.byte_range.start.into();
+                let end: usize = s.byte_range.end.into();
+                start >= hl_start && end <= hl_end && &highlighted.text[start..end] == "$"
+            })
+            .expect("user-highlighted inline math delimiter");
+        assert_eq!(
+            user_hl_inline_math.format.background,
+            to_color32(hl_yellow),
+            "user text highlight must stay clearly separated from formula syntax pills"
         );
         let currency_section = highlighted
             .sections
@@ -26472,7 +26888,7 @@ mod tests {
                 highlighted.text[start..end].contains("R$50")
             })
             .expect("currency text present");
-        assert_eq!(currency_section.format.background, Color32::TRANSPARENT);
+        assert_eq!(currency_section.format.background, to_color32(hl_yellow));
 
         app.session
             .execute(
@@ -26514,7 +26930,7 @@ mod tests {
             .as_ref()
             .expect("cached mixed layout built")
             .clone();
-        assert_eq!(mixed.math_count, 2);
+        assert_eq!(mixed.math_count, 3);
         assert!(mixed.total_height > 45.0);
 
         let mut mixed_geom_h = 0.0_f32;
@@ -26769,5 +27185,193 @@ mod tests {
             .drop_without_applying_deltas();
         assert_eq!(app.canvas_cache.texts.baked_zoom, 1.15);
         assert!(!app.canvas_cache.texts.pending_zoom_rebake);
+    }
+
+    #[test]
+    fn one_shot_text_tool_renders_latex_and_mhchem_with_reveal_and_exits_to_select() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        app.view.text_insert_mode = true;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        let xf = page_affine(&app);
+        let place_pt = xf.to_screen(Point::new(140.0, 200.0));
+        let place_pos = pos2(place_pt.x as f32, place_pt.y as f32);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::PointerMoved(place_pos),
+                egui::Event::PointerButton {
+                    pos: place_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: place_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(!app.view.text_insert_mode);
+        assert!(app.view.text_editing);
+        assert_eq!(app.session.active_tool, ToolKind::Select);
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.048,
+            vec![egui::Event::Text(
+                r"Water: \ce{H2O} and $\frac{1}{2}$".to_string(),
+            )],
+        )
+        .drop_without_applying_deltas();
+
+        // Moving pointer outside the active text box returns cursor from Text I-beam to Default.
+        let outside_pt = xf.to_screen(Point::new(140.0, 480.0));
+        let outside_pos = pos2(outside_pt.x as f32, outside_pt.y as f32);
+        let out_hover = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.064,
+            vec![egui::Event::PointerMoved(outside_pos)],
+        );
+        assert_ne!(
+            out_hover.platform_output.cursor_icon,
+            egui::CursorIcon::Text
+        );
+        out_hover.drop_without_applying_deltas();
+
+        // Clicking outside closes editing, renders formulas with smooth reveal, and stays in Select.
+        let mut out_close = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.080,
+            vec![
+                egui::Event::PointerMoved(outside_pos),
+                egui::Event::PointerButton {
+                    pos: outside_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: outside_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let close_shapes = std::mem::take(&mut out_close.shapes);
+        out_close.drop_without_applying_deltas();
+        let mut close_leaves = Vec::new();
+        for cs in &close_shapes {
+            collect_leaf_shapes(&cs.shape, &mut close_leaves);
+        }
+        assert!(!app.view.text_editing);
+        assert!(!app.view.text_insert_mode);
+        assert_eq!(app.session.active_tool, ToolKind::Select);
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert!(app.view.motion.math_render_reveal.is_some());
+        assert!(
+            close_leaves
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Mesh(_))),
+            "expected formula textures on close"
+        );
+
+        // Reveal finishes cleanly after > 180ms without creating any new text box on extra clicks.
+        for t in [0.160_f64, 0.240, 0.320] {
+            run_editor_frame_with_hooks(&ctx, &mut app, t, Vec::new())
+                .drop_without_applying_deltas();
+        }
+        assert!(app.view.motion.math_render_reveal.is_none());
+
+        let extra_pt = xf.to_screen(Point::new(200.0, 560.0));
+        let extra_pos = pos2(extra_pt.x as f32, extra_pt.y as f32);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.340,
+            vec![
+                egui::Event::PointerMoved(extra_pos),
+                egui::Event::PointerButton {
+                    pos: extra_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: extra_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert!(!app.view.text_editing);
+
+        // Plain-text block exit via Escape returns to Select without triggering math_render_reveal.
+        app.view.text_insert_mode = true;
+        let plain_pt = xf.to_screen(Point::new(140.0, 340.0));
+        let plain_pos = pos2(plain_pt.x as f32, plain_pt.y as f32);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.360,
+            vec![
+                egui::Event::PointerMoved(plain_pos),
+                egui::Event::PointerButton {
+                    pos: plain_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: plain_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.380,
+            vec![egui::Event::Text("Just plain text".to_string())],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.400,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!(!app.view.text_editing);
+        assert!(!app.view.text_insert_mode);
+        assert_eq!(app.session.active_tool, ToolKind::Select);
+        assert_eq!(app.session.doc.texts.len(), 2);
+        assert!(app.view.motion.math_render_reveal.is_none());
     }
 }

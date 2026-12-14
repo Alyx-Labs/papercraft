@@ -27,7 +27,6 @@ pub mod infinite_theme_modal;
 pub mod inspector;
 pub mod library_folders;
 pub(crate) mod math_highlight;
-pub mod math_modal;
 pub mod modal;
 pub mod motion;
 pub mod new_notebook_modal;
@@ -765,7 +764,6 @@ pub struct ViewState {
     pub fullscreen_fallback: bool,
     pub infinite_presets_tab: InfinitePresetTab,
     pub infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft,
-    pub math_editor: math_modal::MathEditorDraft,
 }
 
 impl Default for ViewState {
@@ -1006,7 +1004,6 @@ impl Default for ViewState {
             fullscreen_fallback: false,
             infinite_presets_tab: InfinitePresetTab::default(),
             infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft::default(),
-            math_editor: math_modal::MathEditorDraft::default(),
         }
     }
 }
@@ -4020,6 +4017,10 @@ impl PaperCraftApp {
     fn handle_editor_escape_shortcut(&mut self) -> bool {
         if self.view.text_editing {
             canvas::commit_pending_text(self);
+            self.view.text_insert_mode = false;
+            let _ = self
+                .session
+                .execute("tool.select", &json!({ "tool": "Select" }));
             return true;
         }
         if self.view.text_insert_mode {
@@ -4027,6 +4028,9 @@ impl PaperCraftApp {
             self.view.text_link_editor_open = false;
             self.view.text_link_draft = None;
             self.view.text_link_input.clear();
+            let _ = self
+                .session
+                .execute("tool.select", &json!({ "tool": "Select" }));
             return true;
         }
         if self.view.shape_insert_mode {
@@ -5853,6 +5857,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.ruler_drag_touch_id = None;
     app.view.ruler_drag_anchor = None;
     app.view.ruler_stroke_edge = None;
+    app.view.motion.math_render_reveal = None;
     app.mesh_cache.clear();
     app.image_textures.clear();
     app.view.paste_requested = false;
@@ -6457,6 +6462,7 @@ pub(crate) fn insert_text_on_page(
                 app.view.selected_object = Some(obj);
                 app.view.selected_objects = vec![obj];
                 app.view.selected_text = Some(index);
+                canvas::trigger_math_render_reveal_if_needed(app, index);
             }
             app.view.screen = AppScreen::Editor;
             true
@@ -6697,9 +6703,6 @@ pub(crate) fn trigger_paste_on_page(app: &mut PaperCraftApp, events: &[egui::Eve
         if let Some(inserted) = clipboard_images::try_insert_from_text(app, text) {
             return inserted;
         }
-        if math_modal::try_insert_pasted_latex(app, text) {
-            return true;
-        }
         return insert_text_on_page(app, text, None);
     }
     false
@@ -6773,6 +6776,7 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.ruler_drag_touch_id = None;
     app.view.ruler_drag_anchor = None;
     app.view.ruler_stroke_edge = None;
+    app.view.motion.math_render_reveal = None;
     app.view.color_picker.close();
     app.view.tap_gesture.reset_all();
     app.view.multi_touch_camera = canvas::MultiTouchCameraState::default();
@@ -8483,7 +8487,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_paste_auto_converts_valid_latex_to_standalone_math_blocks() {
+    fn clipboard_paste_inserts_latex_and_mhchem_directly_as_inline_renderable_text_items() {
         let mut app = PaperCraftApp::default();
         app.view.screen = AppScreen::Editor;
         app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
@@ -8495,29 +8499,33 @@ mod tests {
             &[egui::Event::Paste(bare.to_string())],
         ));
         assert_eq!(app.view.active_modal, None);
-        assert!(app.session.doc.texts.is_empty());
-        assert_eq!(app.session.doc.images.len(), 1);
-        assert!(app.session.doc.images[0].is_math());
-        assert_eq!(
-            app.session.doc.images[0].math_equation().unwrap().latex,
-            bare
-        );
+        assert!(app.session.doc.images.is_empty());
+        assert_eq!(app.session.doc.texts.len(), 1);
+        assert_eq!(app.session.doc.texts[0].text, bare);
         assert!(
-            app.session.doc.images[0]
-                .math_equation()
-                .unwrap()
-                .display_mode
+            papercraft_engine::layout_mixed_text_item(
+                app.session.doc.width,
+                &app.session.doc.texts[0],
+                |c| c
+            )
+            .is_some(),
+            "pasted bare LaTeX text item must compile immediately on page"
         );
-        assert_eq!(app.view.selected_object, Some(SelectedObject::Image(0)));
+        assert!(app.view.motion.math_render_reveal.is_some());
 
         assert!(trigger_paste_on_page(
             &mut app,
-            &[egui::Event::Paste("$E = mc^2$".to_string())],
+            &[egui::Event::Paste(r"\ce{2H2 + O2 -> 2H2O}".to_string())],
         ));
-        assert_eq!(app.session.doc.images.len(), 2);
-        let inline_math = app.session.doc.images[1].math_equation().unwrap();
-        assert_eq!(inline_math.latex, "E = mc^2");
-        assert!(!inline_math.display_mode);
+        assert_eq!(app.session.doc.texts.len(), 2);
+        let chem_layout = papercraft_engine::layout_mixed_text_item(
+            app.session.doc.width,
+            &app.session.doc.texts[1],
+            |c| c,
+        )
+        .expect("pasted mhchem formula must compile immediately");
+        assert_eq!(chem_layout.math_count, 1);
+        assert!(app.view.motion.math_render_reveal.is_some());
 
         for non_math in [
             "$100",
@@ -8529,9 +8537,16 @@ mod tests {
                 &mut app,
                 &[egui::Event::Paste(non_math.to_string())],
             ));
+            let last = app.session.doc.texts.last().unwrap();
+            assert!(
+                papercraft_engine::layout_mixed_text_item(app.session.doc.width, last, |c| c)
+                    .is_none(),
+                "non-math paste {non_math:?} must stay plain text"
+            );
+            assert!(app.view.motion.math_render_reveal.is_none());
         }
-        assert_eq!(app.session.doc.images.len(), 2);
-        assert_eq!(app.session.doc.texts.len(), 4);
+        assert!(app.session.doc.images.is_empty());
+        assert_eq!(app.session.doc.texts.len(), 6);
     }
 
     #[test]
@@ -12378,7 +12393,6 @@ mod tests {
             (modal::ActiveModal::InfiniteTheme, 0),
             (modal::ActiveModal::InfinitePresetEditor, 0),
             (modal::ActiveModal::SaveSticker, 0),
-            (modal::ActiveModal::EquationEditor, 0),
         ];
         for (size, insets, label) in [
             (

@@ -25,12 +25,12 @@ pub use export::{
 pub use math::{
     DEFAULT_MATH_FONT_SIZE_PT, DEFAULT_MATH_PADDING_PT, DetectedLatexFormula,
     INLINE_MATH_PADDING_PT, MathRenderBackend, MathRenderError, MathRenderRequest, RenderedMathSvg,
-    detect_pasted_latex_formula, render_math_equation, render_math_equation_cached,
-    strip_math_delimiters,
+    detect_pasted_latex_formula, is_valid_math_segment, render_math_equation,
+    render_math_equation_cached, strip_math_delimiters,
 };
 pub use math_layout::{
     MAX_MIXED_MATH_SEGMENTS, MixedLayoutLine, MixedLineItem, MixedMathBox, MixedMathSegment,
-    MixedMathSegmentKind, MixedTextLayout, MixedTextRun, layout_mixed_text_item,
+    MixedMathSegmentKind, MixedTextLayout, MixedTextRun, is_mhchem_formula, layout_mixed_text_item,
     matching_text_size_for_math_scale, scan_mixed_math_segments, text_has_mixed_math_delimiters,
 };
 pub use pdf::{
