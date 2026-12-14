@@ -25,7 +25,8 @@ pub use export::{
 pub use math::{
     DEFAULT_MATH_FONT_SIZE_PT, DEFAULT_MATH_PADDING_PT, DetectedLatexFormula,
     INLINE_MATH_PADDING_PT, MathRenderBackend, MathRenderError, MathRenderRequest, RenderedMathSvg,
-    detect_pasted_latex_formula, render_math_equation, strip_math_delimiters,
+    detect_pasted_latex_formula, render_math_equation, render_math_equation_cached,
+    strip_math_delimiters,
 };
 pub use math_layout::{
     MAX_MIXED_MATH_SEGMENTS, MixedLayoutLine, MixedLineItem, MixedMathBox, MixedMathSegment,
@@ -498,7 +499,7 @@ fn draw_mixed_text_item(
                     draw_mixed_text_run(surface, item, run, base_font, baseline, sin, cos);
                 }
                 math_layout::MixedLineItem::Math(mb) => {
-                    draw_mixed_math_box(surface, item, mb, sin, cos);
+                    draw_mixed_math_box(surface, item, mb, baseline, sin, cos);
                 }
             }
         }
@@ -570,11 +571,31 @@ fn draw_mixed_math_box(
     surface: &mut Surface,
     item: &TextItem,
     mb: &math_layout::MixedMathBox,
+    baseline: f64,
     sin: f64,
     cos: f64,
 ) {
     let lx = item.x + mb.x;
     let ly = item.y + mb.y;
+    let run_size = mb.text_size.clamp(6.0, 120.0);
+    if !mb.display_mode
+        && let Some(hl) = mb.highlight
+        && hl.a > 0.0
+        && mb.width > 0.0
+    {
+        fill_local_rect_rotated(
+            surface,
+            lx,
+            baseline - f64::from(run_size) * 0.85,
+            mb.width,
+            f64::from(run_size) * 1.05,
+            hl,
+            item.x,
+            item.y,
+            sin,
+            cos,
+        );
+    }
     let corners = [
         rotate_about_text_origin(lx, ly, item.x, item.y, sin, cos),
         rotate_about_text_origin(lx + mb.width, ly, item.x, item.y, sin, cos),
@@ -595,52 +616,61 @@ fn draw_mixed_math_box(
     let iy0 = (min_y.floor() as i32 - 1).max(0);
     let ix1 = (max_x.ceil() as i32 + 1).min(surface.width() as i32 - 1);
     let iy1 = (max_y.ceil() as i32 + 1).min(surface.height() as i32 - 1);
-    if ix0 > ix1 || iy0 > iy1 {
-        return;
-    }
-    let out_w = (ix1 - ix0 + 1) as u32;
-    let out_h = (iy1 - iy0 + 1) as u32;
-    let center = rotate_about_text_origin(
-        lx + mb.width * 0.5,
-        ly + mb.height * 0.5,
-        item.x,
-        item.y,
-        sin,
-        cos,
-    );
-    let page_box = [
-        center.x - mb.width * 0.5,
-        center.y - mb.height * 0.5,
-        mb.width,
-        mb.height,
-    ];
-    let Some(rgba) = crate::svg::render_svg_transformed_unmultiplied(
-        &mb.svg.svg_bytes,
-        page_box,
-        item.angle_degrees,
-        [ix0, iy0],
-        out_w,
-        out_h,
-    ) else {
-        return;
-    };
-    let w_usize = out_w as usize;
-    for (idx, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
-        if px[3] == 0 {
-            continue;
+    if ix0 <= ix1 && iy0 <= iy1 {
+        let out_w = (ix1 - ix0 + 1) as u32;
+        let out_h = (iy1 - iy0 + 1) as u32;
+        let center = rotate_about_text_origin(
+            lx + mb.width * 0.5,
+            ly + mb.height * 0.5,
+            item.x,
+            item.y,
+            sin,
+            cos,
+        );
+        let page_box = [
+            center.x - mb.width * 0.5,
+            center.y - mb.height * 0.5,
+            mb.width,
+            mb.height,
+        ];
+        if let Some(rgba) = crate::svg::render_svg_transformed_unmultiplied(
+            &mb.svg.svg_bytes,
+            page_box,
+            item.angle_degrees,
+            [ix0, iy0],
+            out_w,
+            out_h,
+        ) {
+            let w_usize = out_w as usize;
+            for (idx, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                if px[3] == 0 {
+                    continue;
+                }
+                let col = (idx % w_usize) as i32;
+                let row = (idx / w_usize) as i32;
+                surface.blend_pixel(
+                    ix0 + col,
+                    iy0 + row,
+                    [
+                        f32::from(px[0]) / 255.0,
+                        f32::from(px[1]) / 255.0,
+                        f32::from(px[2]) / 255.0,
+                        f32::from(px[3]) / 255.0,
+                    ],
+                    BlendMode::Normal,
+                );
+            }
         }
-        let col = (idx % w_usize) as i32;
-        let row = (idx / w_usize) as i32;
-        surface.blend_pixel(
-            ix0 + col,
-            iy0 + row,
-            [
-                f32::from(px[0]) / 255.0,
-                f32::from(px[1]) / 255.0,
-                f32::from(px[2]) / 255.0,
-                f32::from(px[3]) / 255.0,
-            ],
-            BlendMode::Normal,
+    }
+    if !mb.display_mode && (mb.underline || mb.is_link) && mb.width > 0.0 {
+        let uy = baseline + f64::from((run_size * 0.14).max(1.5));
+        let p0 = rotate_about_text_origin(lx, uy, item.x, item.y, sin, cos);
+        let p1 = rotate_about_text_origin(lx + mb.width, uy, item.x, item.y, sin, cos);
+        surface.draw_line_aa(
+            p0,
+            p1,
+            mb.color.sanitized(),
+            f64::from((run_size * 0.075).max(1.0)),
         );
     }
 }

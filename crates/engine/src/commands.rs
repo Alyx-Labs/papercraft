@@ -1867,6 +1867,7 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
         } else {
             next.alloc_z_order()
         };
+        item.group_id = removed.group_id;
     } else {
         item.z_order = next.alloc_z_order();
     }
@@ -10368,5 +10369,29 @@ mod tests {
         assert!(session.doc.texts.is_empty());
         assert_eq!(session.doc.images.len(), 1);
         assert!(session.doc.images[0].is_math());
+
+        // Group membership is also preserved across math -> text replacement and undo.
+        let mut grouped_doc = (*session.doc).clone();
+        let mut grouped_img = (*grouped_doc.images[0]).clone();
+        grouped_img.group_id = 77;
+        grouped_doc.images[0] = Arc::new(grouped_img);
+        grouped_doc.sync_active_to_pages();
+        session.doc = Arc::new(grouped_doc);
+
+        session
+            .execute(
+                "text.insert",
+                &json!({
+                    "text": r"$$\frac{a}{b}$$",
+                    "x": 160.0,
+                    "y": 210.0,
+                    "color": color,
+                    "replace_image_index": 0,
+                }),
+            )
+            .expect("replace grouped math image with text");
+        assert_eq!(session.doc.texts[0].group_id, 77);
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.doc.images[0].group_id, 77);
     }
 }

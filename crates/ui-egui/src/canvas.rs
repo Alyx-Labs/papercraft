@@ -172,6 +172,8 @@ struct CachedCommittedTextItem {
     rot: egui::emath::Rot2,
     rough_page_rect: Rect,
     mixed_layout: Option<Arc<papercraft_engine::MixedTextLayout>>,
+    mixed_galleys: Vec<Arc<egui::Galley>>,
+    mixed_galleys_key: Option<(u32, u32)>,
     baked_job: Option<Arc<egui::text::LayoutJob>>,
     galley: Option<Arc<egui::Galley>>,
     prefix_rects: Vec<(usize, ListItemKind, Rect)>,
@@ -4051,15 +4053,8 @@ fn find_text_item_at_screen_pos(
 ) -> Option<usize> {
     let mut best: Option<HitCandidate> = None;
     for (index, item) in app.session.doc.texts.iter().enumerate() {
-        if let Some(cand) = text_hit_detail(
-            painter,
-            app.session.doc.width,
-            index,
-            item,
-            screen_pos,
-            xf,
-            app.view.zoom,
-        ) && best.is_none_or(|cur| is_better_hit(&cand, &cur))
+        if let Some(cand) = text_hit_detail(app, painter, index, item, screen_pos, xf)
+            && best.is_none_or(|cur| is_better_hit(&cand, &cur))
         {
             best = Some(cand);
         }
@@ -5619,6 +5614,52 @@ fn rough_page_rect_to_screen(page_rect: Rect, xf: Affine2) -> Rect {
     )
 }
 
+fn mixed_link_at_local_pos(
+    mixed: &papercraft_engine::MixedTextLayout,
+    spans: &[papercraft_doc::TextUrlSpan],
+    local: Pos2,
+    zoom: f32,
+) -> Option<String> {
+    let safe_zoom = zoom.max(0.05);
+    for line in &mixed.lines {
+        for elem in &line.items {
+            let (rect, link_idx) = match elem {
+                papercraft_engine::MixedLineItem::Text(run) => {
+                    if run.text.is_empty() || run.width <= 0.0 {
+                        continue;
+                    }
+                    (
+                        Rect::from_min_size(
+                            pos2(run.x as f32 * safe_zoom, line.y_top as f32 * safe_zoom),
+                            Vec2::new(
+                                run.width as f32 * safe_zoom,
+                                (line.height as f32 * safe_zoom).max(4.0),
+                            ),
+                        ),
+                        run.link_index,
+                    )
+                }
+                papercraft_engine::MixedLineItem::Math(mb) => (
+                    Rect::from_min_size(
+                        pos2(mb.x as f32 * safe_zoom, mb.y as f32 * safe_zoom),
+                        Vec2::new(
+                            (mb.width as f32 * safe_zoom).max(2.0),
+                            (mb.height as f32 * safe_zoom).max(2.0),
+                        ),
+                    ),
+                    mb.link_index,
+                ),
+            };
+            if let Some(li) = link_idx
+                && rect.expand(3.0).contains(local)
+            {
+                return spans.get(li).map(|s| s.url.clone());
+            }
+        }
+    }
+    None
+}
+
 fn link_at_screen_pos(
     app: &PaperCraftApp,
     painter: &egui::Painter,
@@ -5637,6 +5678,18 @@ fn link_at_screen_pos(
     let index = find_text_item_at_screen_pos(app, painter, screen_pos, xf)?;
     let item = app.session.doc.texts.get(index)?.as_ref().sanitized();
     let spans = item.resolved_links();
+    if let Some(mixed) = cached_or_compute_mixed_layout(app, index, &item) {
+        let screen_origin = xf.to_screen(Point::new(item.x, item.y));
+        let origin = pos2(screen_origin.x as f32, screen_origin.y as f32);
+        let rot = egui::emath::Rot2::from_angle(item.angle_degrees.to_radians() as f32);
+        let local = (rot.inverse() * (screen_pos - origin)).to_pos2();
+        if let Some(url) = mixed_link_at_local_pos(&mixed, &spans, local, app.view.zoom) {
+            return Some(url);
+        }
+        return (spans.len() <= 1)
+            .then(|| item.primary_link_url())
+            .flatten();
+    }
     if spans.len() > 1 {
         let screen_origin = xf.to_screen(Point::new(item.x, item.y));
         let origin = pos2(screen_origin.x as f32, screen_origin.y as f32);
@@ -5818,6 +5871,66 @@ fn text_selection_geometry_from_galley(
     galley: &egui::Galley,
 ) -> TextSelectionGeometry {
     text_selection_geometry_from_galley_in_clip(item, xf, zoom, galley, Rect::EVERYTHING)
+}
+
+fn cached_or_compute_mixed_layout(
+    app: &PaperCraftApp,
+    index: usize,
+    clean: &TextItem,
+) -> Option<Arc<papercraft_engine::MixedTextLayout>> {
+    if !papercraft_engine::text_has_mixed_math_delimiters(&clean.text) {
+        return None;
+    }
+    let doc = &app.session.doc;
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
+    let page_key = (app.session.active_notebook, doc.active_page_index());
+    let color_key = (theme, auto_contrast, eff_paper_color);
+    let cache = &app.canvas_cache.texts;
+    if let Some(ref k) = cache.key
+        && k.page_key == page_key
+        && k.color_key == color_key
+        && k.doc_width == doc.width
+        && let (Some(&cached_ptr), Some(doc_item), Some(entry)) = (
+            cache.text_ptrs.get(index),
+            doc.texts.get(index),
+            cache.items.get(index),
+        )
+        && cached_ptr == Arc::as_ptr(doc_item) as usize
+    {
+        return entry.mixed_layout.clone();
+    }
+    papercraft_engine::layout_mixed_text_item(doc.width, clean, |raw| {
+        eff_paper_color.resolve_ink_color(theme, auto_contrast, raw, false)
+    })
+    .map(Arc::new)
+}
+
+fn text_selection_geometry_cached(
+    app: &PaperCraftApp,
+    p: &egui::Painter,
+    index: usize,
+    item: &TextItem,
+    xf: Affine2,
+) -> TextSelectionGeometry {
+    let safe_zoom = app.view.zoom.max(0.05);
+    let content_size = if let Some(mixed) = cached_or_compute_mixed_layout(app, index, item) {
+        Vec2::new(
+            mixed.content_width as f32 * safe_zoom,
+            mixed.total_height as f32 * safe_zoom,
+        )
+    } else {
+        let galley = layout_text_item_galley(
+            p,
+            app.session.doc.width,
+            item,
+            app.view.zoom,
+            Color32::WHITE,
+            None,
+        );
+        galley.size()
+    };
+    text_selection_geometry_from_size_in_clip(item, xf, app.view.zoom, content_size, p.clip_rect())
 }
 
 fn text_item_content_size_px(
@@ -6194,22 +6307,21 @@ fn score_text_hit_candidate(
 }
 
 fn text_hit_detail(
+    app: &PaperCraftApp,
     painter: &egui::Painter,
-    doc_width: u32,
     index: usize,
     item: &TextItem,
     screen_pos: Pos2,
     xf: Affine2,
-    zoom: f32,
 ) -> Option<HitCandidate> {
+    let doc_width = app.session.doc.width;
+    let zoom = app.view.zoom;
     let clean = item.sanitized();
     let rough_screen = rough_page_rect_to_screen(text_item_rough_page_rect(doc_width, &clean), xf);
     if !rough_screen.expand(16.0).contains(screen_pos) {
         return None;
     }
-    if papercraft_engine::text_has_mixed_math_delimiters(&clean.text)
-        && let Some(mixed) = papercraft_engine::layout_mixed_text_item(doc_width, &clean, |c| c)
-    {
+    if let Some(mixed) = cached_or_compute_mixed_layout(app, index, &clean) {
         let safe_zoom = zoom.max(0.05);
         let size_px = Vec2::new(
             mixed.content_width as f32 * safe_zoom,
@@ -6387,15 +6499,7 @@ fn object_at_screen_position(
         consider(shape_hit_detail(index, item, screen_pos, xf, app.view.zoom));
     }
     for (index, item) in app.session.doc.texts.iter().enumerate() {
-        consider(text_hit_detail(
-            painter,
-            app.session.doc.width,
-            index,
-            item,
-            screen_pos,
-            xf,
-            app.view.zoom,
-        ));
+        consider(text_hit_detail(app, painter, index, item, screen_pos, xf));
     }
     for (index, stroke) in app.session.doc.strokes.iter().enumerate() {
         consider(stroke_hit_detail(
@@ -6966,10 +7070,11 @@ fn shape_page_bounds(shape: &GeometricShape) -> Option<crate::snap::PageRect> {
 fn text_page_bounds(
     app: &PaperCraftApp,
     painter: &egui::Painter,
+    index: usize,
     item: &TextItem,
     xf: Affine2,
 ) -> Option<crate::snap::PageRect> {
-    let geom = text_selection_geometry(painter, app.session.doc.width, item, xf, app.view.zoom);
+    let geom = text_selection_geometry_cached(app, painter, index, item, xf);
     page_rect_from_points(
         geom.corners
             .into_iter()
@@ -7010,7 +7115,7 @@ fn object_page_bounds(
             .doc
             .texts
             .get(index)
-            .and_then(|t| text_page_bounds(app, painter, &t.as_ref().sanitized(), xf)),
+            .and_then(|t| text_page_bounds(app, painter, index, &t.as_ref().sanitized(), xf)),
         SelectedObject::Image(index) => app
             .session
             .doc
@@ -7123,7 +7228,7 @@ fn collect_alignment_targets(
         if exclude_selected && selected_set.contains(&SelectedObject::Text(idx)) {
             continue;
         }
-        if let Some(rect) = text_page_bounds(app, painter, &item.as_ref().sanitized(), xf) {
+        if let Some(rect) = text_page_bounds(app, painter, idx, &item.as_ref().sanitized(), xf) {
             push_rect_alignment_targets(&mut targets, rect);
             collected += 1;
         }
@@ -7934,8 +8039,7 @@ fn selection_handle_for_app(
 ) -> Option<SelectionHandle> {
     let radii = selection_handle_hit_radii(app);
     if let Some((index, item)) = selected_single_text(app) {
-        let geom =
-            text_selection_geometry(painter, app.session.doc.width, &item, xf, app.view.zoom);
+        let geom = text_selection_geometry_cached(app, painter, index, &item, xf);
         return text_handle_hit(index, &geom, pos, radii).map(|(_, h)| h);
     }
     let clip_rect = painter.clip_rect();
@@ -8100,13 +8204,7 @@ fn begin_selection_drag(
                 else {
                     return;
                 };
-                let geom = text_selection_geometry(
-                    painter,
-                    app.session.doc.width,
-                    &item,
-                    xf,
-                    app.view.zoom,
-                );
+                let geom = text_selection_geometry_cached(app, painter, index, &item, xf);
                 let pointer_page = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
                 crate::SelectionDragMode::ResizeTextWidth {
                     index,
@@ -8150,8 +8248,8 @@ fn begin_selection_drag(
         let inside_move_frame = !app.view.selected_objects.is_empty()
             && !single_unfilled_shape
             && hit_object.is_none_or(|obj| matches!(obj, SelectedObject::Image(_)) && !matches!(app.view.selected_objects.first(), Some(SelectedObject::Image(_)) if app.view.selected_objects.len() == 1))
-            && (selected_single_text(app).is_some_and(|(_, item)| {
-                text_selection_geometry(painter, app.session.doc.width, &item, xf, app.view.zoom)
+            && (selected_single_text(app).is_some_and(|(index, item)| {
+                text_selection_geometry_cached(app, painter, index, &item, xf)
                     .contains_screen_pos(pos, SELECTION_FRAME_PAD)
             }) || bounds.is_some_and(|bounds| bounds.expand(SELECTION_FRAME_PAD).contains(pos)));
         if !modifiers.shift && (hit_selected || inside_move_frame) {
@@ -8207,8 +8305,8 @@ fn begin_selection_drag(
         return;
     }
 
-    let inside_selection = selected_single_text(app).is_some_and(|(_, item)| {
-        text_selection_geometry(painter, app.session.doc.width, &item, xf, app.view.zoom)
+    let inside_selection = selected_single_text(app).is_some_and(|(index, item)| {
+        text_selection_geometry_cached(app, painter, index, &item, xf)
             .contains_screen_pos(pos, SELECTION_FRAME_PAD)
     }) || bounds
         .is_some_and(|bounds| bounds.expand(SELECTION_FRAME_PAD).contains(pos));
@@ -8853,8 +8951,7 @@ fn objects_intersecting_rect(
     }
     for (index, item) in app.session.doc.texts.iter().enumerate() {
         let clean = item.as_ref().sanitized();
-        let geom =
-            text_selection_geometry(painter, app.session.doc.width, &clean, xf, app.view.zoom);
+        let geom = text_selection_geometry_cached(app, painter, index, &clean, xf);
         if !geom.aabb().intersects(rect) {
             continue;
         }
@@ -9057,10 +9154,7 @@ fn objects_intersecting_lasso(
 
     for (index, item) in app.session.doc.texts.iter().enumerate() {
         let clean = item.as_ref().sanitized();
-        if papercraft_engine::text_has_mixed_math_delimiters(&clean.text)
-            && let Some(mixed) =
-                papercraft_engine::layout_mixed_text_item(app.session.doc.width, &clean, |c| c)
-        {
+        if let Some(mixed) = cached_or_compute_mixed_layout(app, index, &clean) {
             let safe_zoom = app.view.zoom.max(0.05);
             let geom = text_selection_geometry_from_size_in_clip(
                 &clean,
@@ -9295,8 +9389,7 @@ fn render_selected_object_outline(
     let pointer_pos = painter.ctx().input(|i| i.pointer.interact_pos());
     let halo = t.panel_bg.gamma_multiply(0.55);
     if let Some((index, item)) = selected_single_text(app) {
-        let geom =
-            text_selection_geometry(painter, app.session.doc.width, &item, xf, app.view.zoom);
+        let geom = text_selection_geometry_cached(app, painter, index, &item, xf);
         if geom.angle.abs() <= f32::EPSILON {
             let frame_rect = geom.aabb().expand(SELECTION_FRAME_PAD);
             painter.add(Shape::Rect(
@@ -10389,9 +10482,7 @@ fn checkbox_at_screen_pos(
         let top_left = pos2(screen.x as f32, screen.y as f32);
         let rot = egui::emath::Rot2::from_angle(clean.angle_degrees.to_radians() as f32);
         let local = (rot.inverse() * (screen_pos - top_left)).to_pos2();
-        if papercraft_engine::text_has_mixed_math_delimiters(&clean.text)
-            && let Some(mixed) = papercraft_engine::layout_mixed_text_item(doc.width, &clean, |c| c)
-        {
+        if let Some(mixed) = cached_or_compute_mixed_layout(app, index, &clean) {
             let safe_zoom = app.view.zoom.max(0.05);
             for line in &mixed.lines {
                 if let Some(ListItemKind::Checkbox { .. }) = line.list_kind {
@@ -10682,6 +10773,8 @@ fn sync_committed_text_cache(
                 rot,
                 rough_page_rect,
                 mixed_layout,
+                mixed_galleys: Vec::new(),
+                mixed_galleys_key: None,
                 baked_job: None,
                 galley: None,
                 prefix_rects: Vec::new(),
@@ -10726,6 +10819,8 @@ fn sync_committed_text_cache(
 
     if should_rebake {
         for entry in &mut cache.items {
+            entry.mixed_galleys.clear();
+            entry.mixed_galleys_key = None;
             entry.baked_job = None;
             entry.galley = None;
             entry.emitted_key = None;
@@ -11008,6 +11103,141 @@ fn cached_mixed_math_texture(
     Some(handle)
 }
 
+fn sync_mixed_text_galleys(
+    page_painter: &egui::Painter,
+    ctx: &TextEmitCtx,
+    entry: &mut CachedCommittedTextItem,
+    mixed: &papercraft_engine::MixedTextLayout,
+) {
+    let galleys_key = (ctx.layout_zoom.to_bits(), ctx.safe_ppp.to_bits());
+    if entry.mixed_galleys_key == Some(galleys_key) {
+        return;
+    }
+    entry.mixed_galleys.clear();
+    for line in &mixed.lines {
+        for elem in &line.items {
+            if let papercraft_engine::MixedLineItem::Text(run) = elem {
+                let font_size = quantize_layout_font_size(run.size * ctx.layout_zoom);
+                let run_color = to_color32(run.color);
+                let mut fmt = egui::TextFormat {
+                    font_id: text_font_id_styled(run.font, font_size, run.bold, run.italic),
+                    color: run_color,
+                    extra_letter_spacing: entry.clean.letter_spacing * ctx.layout_zoom,
+                    ..Default::default()
+                };
+                if run.underline || run.is_link {
+                    fmt.underline = Stroke::new((font_size * 0.065).clamp(1.0, 3.0), run_color);
+                }
+                if let Some(hl) = run.highlight {
+                    fmt.background = to_color32(hl);
+                }
+                let mut job = egui::text::LayoutJob::single_section(run.text.clone(), fmt);
+                job.wrap = egui::text::TextWrapping::no_max_width();
+                entry.mixed_galleys.push(page_painter.layout_job(job));
+            }
+        }
+    }
+    entry.mixed_galleys_key = Some(galleys_key);
+}
+
+struct MixedMathEmitPos {
+    top_left: Pos2,
+    rot: egui::emath::Rot2,
+    unrotated: bool,
+    cursor_x_px: f32,
+    baseline_y: f64,
+}
+
+fn emit_mixed_math_quad(
+    page_painter: &egui::Painter,
+    ctx: &TextEmitCtx,
+    pos: MixedMathEmitPos,
+    mb: &papercraft_engine::MixedMathBox,
+) -> f32 {
+    let safe_zoom = ctx.zoom.max(0.05);
+    let ppp = ctx.safe_ppp.max(0.5);
+    let local_x = (mb.x as f32 * safe_zoom).max(pos.cursor_x_px);
+    let local_y = mb.y as f32 * safe_zoom;
+    let disp_w = (mb.width as f32 * safe_zoom).max(1.0);
+    let disp_h = (mb.height as f32 * safe_zoom).max(1.0);
+    let run_size = mb.text_size.clamp(6.0, 120.0);
+
+    if !mb.display_mode
+        && let Some(hl) = mb.highlight
+        && hl.a > 0.0
+        && mb.width > 0.0
+    {
+        let hl_rect = Rect::from_min_size(
+            pos2(
+                local_x - 1.0 * safe_zoom,
+                (pos.baseline_y as f32 - run_size * 0.85) * safe_zoom,
+            ),
+            Vec2::new(
+                (mb.width as f32 + 2.0) * safe_zoom,
+                run_size * 1.05 * safe_zoom,
+            ),
+        );
+        let hl_corners = vec![
+            pos.top_left + pos.rot * hl_rect.left_top().to_vec2(),
+            pos.top_left + pos.rot * hl_rect.right_top().to_vec2(),
+            pos.top_left + pos.rot * hl_rect.right_bottom().to_vec2(),
+            pos.top_left + pos.rot * hl_rect.left_bottom().to_vec2(),
+        ];
+        page_painter.add(Shape::convex_polygon(
+            hl_corners,
+            to_color32(hl),
+            Stroke::NONE,
+        ));
+    }
+
+    let bake_w = (mb.width as f32 * ctx.layout_zoom * ppp)
+        .round()
+        .clamp(1.0, 2048.0) as u32;
+    let bake_h = (mb.height as f32 * ctx.layout_zoom * ppp)
+        .round()
+        .clamp(1.0, 2048.0) as u32;
+    if let Some(handle) = cached_mixed_math_texture(page_painter.ctx(), &mb.svg, bake_w, bake_h) {
+        let corners = if pos.unrotated {
+            let min = egui::emath::GuiRounding::round_to_pixels(
+                pos.top_left + Vec2::new(local_x, local_y),
+                ppp,
+            );
+            let exact_sz = if ctx.scaled_diff {
+                Vec2::new(disp_w, disp_h)
+            } else {
+                Vec2::new(bake_w as f32 / ppp, bake_h as f32 / ppp)
+            };
+            [
+                min,
+                min + Vec2::new(exact_sz.x, 0.0),
+                min + exact_sz,
+                min + Vec2::new(0.0, exact_sz.y),
+            ]
+        } else {
+            [
+                pos.top_left + pos.rot * Vec2::new(local_x, local_y),
+                pos.top_left + pos.rot * Vec2::new(local_x + disp_w, local_y),
+                pos.top_left + pos.rot * Vec2::new(local_x + disp_w, local_y + disp_h),
+                pos.top_left + pos.rot * Vec2::new(local_x, local_y + disp_h),
+            ]
+        };
+        paint_textured_image_quad(page_painter, handle.id(), corners);
+    }
+
+    if !mb.display_mode && (mb.underline || mb.is_link) && mb.width > 0.0 {
+        let uy = (pos.baseline_y as f32 + (run_size * 0.14).max(1.5)) * safe_zoom;
+        let lw = ((run_size * 0.075).max(1.0) * safe_zoom).clamp(1.0, 4.0);
+        let p0 = pos.top_left + pos.rot * Vec2::new(local_x, uy);
+        let p1 = pos.top_left + pos.rot * Vec2::new(local_x + disp_w, uy);
+        page_painter.add(Shape::line_segment(
+            [p0, p1],
+            Stroke::new(lw, to_color32(mb.color)),
+        ));
+    }
+
+    local_x + disp_w
+}
+
 fn emit_committed_mixed_text_item(
     page_painter: &egui::Painter,
     xf: Affine2,
@@ -11048,34 +11278,24 @@ fn emit_committed_mixed_text_item(
         ctx.zoom,
     );
 
-    let egui_ctx = page_painter.ctx().clone();
+    sync_mixed_text_galleys(page_painter, ctx, entry, mixed);
+    let mut run_idx = 0usize;
     for line in &mixed.lines {
         let mut cursor_x_px = 0.0_f32;
         for elem in &line.items {
             match elem {
                 papercraft_engine::MixedLineItem::Text(run) => {
-                    let font_size = quantize_layout_font_size(run.size * safe_zoom);
-                    let run_color = to_color32(run.color);
-                    let mut fmt = egui::TextFormat {
-                        font_id: text_font_id_styled(run.font, font_size, run.bold, run.italic),
-                        color: run_color,
-                        extra_letter_spacing: entry.clean.letter_spacing * safe_zoom,
-                        ..Default::default()
+                    let Some(base_galley) = entry.mixed_galleys.get(run_idx).cloned() else {
+                        continue;
                     };
-                    if run.underline || run.is_link {
-                        fmt.underline = Stroke::new((font_size * 0.065).clamp(1.0, 3.0), run_color);
-                    }
-                    if let Some(hl) = run.highlight {
-                        fmt.background = to_color32(hl);
-                    }
-                    let mut job = egui::text::LayoutJob::single_section(run.text.clone(), fmt);
-                    job.wrap = egui::text::TextWrapping::no_max_width();
-                    let galley = page_painter.layout_job(job);
-                    let galley_baseline_y = galley
+                    run_idx += 1;
+                    let base_baseline_y = base_galley
                         .rows
                         .first()
                         .and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y))
-                        .unwrap_or_else(|| galley.size().y * 0.80);
+                        .unwrap_or_else(|| base_galley.size().y * 0.80);
+                    let galley_baseline_y = base_baseline_y * ctx.scale_ratio;
+                    let adv_w = base_galley.size().x * ctx.scale_ratio;
                     let local_x = (run.x as f32 * safe_zoom).max(cursor_x_px);
                     let local_y = line.baseline_y as f32 * safe_zoom - galley_baseline_y;
                     let world_pos = top_left + rot * Vec2::new(local_x, local_y);
@@ -11084,47 +11304,36 @@ fn emit_committed_mixed_text_item(
                     } else {
                         world_pos
                     };
-                    let adv_w = galley.size().x;
                     if !run.text.is_empty() {
+                        let galley = if ctx.scaled_diff {
+                            transform_galley_for_subpixel_zoom(
+                                &base_galley,
+                                ctx.scale_ratio,
+                                Vec2::ZERO,
+                            )
+                        } else {
+                            base_galley
+                        };
                         page_painter.add(egui::Shape::Text(
-                            egui::epaint::TextShape::new(draw_pos, galley, run_color)
+                            egui::epaint::TextShape::new(draw_pos, galley, to_color32(run.color))
                                 .with_angle(angle),
                         ));
                     }
                     cursor_x_px = local_x + adv_w;
                 }
                 papercraft_engine::MixedLineItem::Math(mb) => {
-                    let local_x = (mb.x as f32 * safe_zoom).max(cursor_x_px);
-                    let local_y = mb.y as f32 * safe_zoom;
-                    let disp_w = (mb.width as f32 * safe_zoom).max(1.0);
-                    let disp_h = (mb.height as f32 * safe_zoom).max(1.0);
-                    let px_w = (disp_w * ppp).round().clamp(1.0, 2048.0) as u32;
-                    let px_h = (disp_h * ppp).round().clamp(1.0, 2048.0) as u32;
-                    if let Some(handle) = cached_mixed_math_texture(&egui_ctx, &mb.svg, px_w, px_h)
-                    {
-                        let corners = if unrotated {
-                            let min = egui::emath::GuiRounding::round_to_pixels(
-                                top_left + Vec2::new(local_x, local_y),
-                                ppp,
-                            );
-                            let exact_sz = Vec2::new(px_w as f32 / ppp, px_h as f32 / ppp);
-                            [
-                                min,
-                                min + Vec2::new(exact_sz.x, 0.0),
-                                min + exact_sz,
-                                min + Vec2::new(0.0, exact_sz.y),
-                            ]
-                        } else {
-                            [
-                                top_left + rot * Vec2::new(local_x, local_y),
-                                top_left + rot * Vec2::new(local_x + disp_w, local_y),
-                                top_left + rot * Vec2::new(local_x + disp_w, local_y + disp_h),
-                                top_left + rot * Vec2::new(local_x, local_y + disp_h),
-                            ]
-                        };
-                        paint_textured_image_quad(page_painter, handle.id(), corners);
-                    }
-                    cursor_x_px = local_x + disp_w;
+                    cursor_x_px = emit_mixed_math_quad(
+                        page_painter,
+                        ctx,
+                        MixedMathEmitPos {
+                            top_left,
+                            rot,
+                            unrotated,
+                            cursor_x_px,
+                            baseline_y: line.baseline_y,
+                        },
+                        mb,
+                    );
                 }
             }
         }
@@ -13131,6 +13340,7 @@ fn draw_cursor_and_tether(
 pub(crate) struct CachedPageImageTexture {
     payload: Arc<Vec<u8>>,
     is_svg: bool,
+    color_rgba: Option<[u8; 4]>,
     tex_size: [u32; 2],
     region: [f32; 4],
     handle: egui::TextureHandle,
@@ -13351,10 +13561,14 @@ fn compute_svg_render_plan(
 fn svg_cached_entry_is_fresh(
     cached: &CachedPageImageTexture,
     image: &PageImage,
+    color_rgba: Option<[u8; 4]>,
     plan: &SvgRenderPlan,
     dragging: bool,
 ) -> bool {
-    if !cached.is_svg || !Arc::ptr_eq(&cached.payload, &image.svg_bytes) {
+    if !cached.is_svg
+        || !Arc::ptr_eq(&cached.payload, &image.svg_bytes)
+        || cached.color_rgba != color_rgba
+    {
         return false;
     }
     let eps = 1e-4_f32;
@@ -13395,6 +13609,15 @@ fn ensure_image_texture(
     let image = app.session.doc.images.get(idx)?.clone();
     if image.is_svg() {
         let clean = image.sanitized();
+        let math_eq = image.math_equation();
+        let resolved_math_color = math_eq.map(|math| {
+            let theme = app.session.prefs.theme;
+            let (auto_contrast, paper) = crate::effective_doc_ink_context(app);
+            paper
+                .resolve_ink_color(theme, auto_contrast, math.color, false)
+                .sanitized()
+        });
+        let color_key = resolved_math_color.map(|c| c.to_rgba8());
         let ppp = ctx.pixels_per_point().clamp(1.0, 4.0);
         let max_tex_side = u32::try_from(ctx.input(|i| i.max_texture_side))
             .unwrap_or(2048)
@@ -13402,14 +13625,27 @@ fn ensure_image_texture(
         let plan =
             compute_svg_render_plan(&clean, clip_rect, xf, app.view.zoom, ppp, max_tex_side)?;
         let dragging = app.view.selection_drag.is_some();
-        let is_fresh = app
-            .image_textures
-            .get(&idx)
-            .is_some_and(|cached| svg_cached_entry_is_fresh(cached, &image, &plan, dragging));
+        let is_fresh = app.image_textures.get(&idx).is_some_and(|cached| {
+            svg_cached_entry_is_fresh(cached, &image, color_key, &plan, dragging)
+        });
         if !is_fresh {
             let region_opt = (!plan.full_svg).then_some(plan.render_region);
+            let recolored_svg;
+            let svg_bytes: &[u8] = if let (Some(math), Some(resolved)) =
+                (math_eq, resolved_math_color)
+                && resolved.to_rgba8() != math.color.sanitized().to_rgba8()
+                && let Ok(rendered) = papercraft_engine::render_math_equation_cached(
+                    &math.latex,
+                    resolved,
+                    math.display_mode,
+                ) {
+                recolored_svg = rendered;
+                &recolored_svg.svg_bytes
+            } else {
+                &clean.svg_bytes
+            };
             let color_image =
-                decode_svg_color_image(&clean.svg_bytes, plan.target_w, plan.target_h, region_opt)?;
+                decode_svg_color_image(svg_bytes, plan.target_w, plan.target_h, region_opt)?;
             let handle = ctx.load_texture(
                 format!("papercraft_page_svg_{idx}"),
                 color_image,
@@ -13420,6 +13656,7 @@ fn ensure_image_texture(
                 CachedPageImageTexture {
                     payload: Arc::clone(&image.svg_bytes),
                     is_svg: true,
+                    color_rgba: color_key,
                     tex_size: [plan.target_w, plan.target_h],
                     region: plan.render_region,
                     handle,
@@ -13450,6 +13687,7 @@ fn ensure_image_texture(
             CachedPageImageTexture {
                 payload: Arc::clone(&image.png_bytes),
                 is_svg: false,
+                color_rgba: None,
                 tex_size,
                 region: [0.0, 0.0, 1.0, 1.0],
                 handle,
@@ -26363,5 +26601,173 @@ mod tests {
         assert_eq!(app.view.text_draft, "$$E = mc^2$$");
         assert!(app.session.doc.images.is_empty());
         assert_eq!(app.session.doc.texts.len(), 1);
+    }
+
+    #[test]
+    fn standalone_math_texture_adapts_to_dark_mode_auto_contrast_while_keeping_logical_color() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let dark_ink = papercraft_color::Color::from_rgba8(15, 23, 42, 255);
+        app.session
+            .execute(
+                "math.insert",
+                &serde_json::json!({
+                    "latex": r"x^2 + y^2",
+                    "color": dark_ink,
+                    "display_mode": true,
+                    "center_x": 320.0,
+                    "center_y": 240.0,
+                }),
+            )
+            .expect("insert math");
+
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(
+            app.image_textures.get(&0).and_then(|t| t.color_rgba),
+            Some([15, 23, 42, 255])
+        );
+
+        app.session
+            .execute(
+                "theme.set",
+                &serde_json::json!({ "theme": "Dark", "auto_contrast_with_theme": true }),
+            )
+            .expect("enable dark mode auto contrast");
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.04, Vec::new())
+            .drop_without_applying_deltas();
+
+        let dark_tex_rgba = app
+            .image_textures
+            .get(&0)
+            .and_then(|t| t.color_rgba)
+            .expect("cached math texture color in dark mode");
+        assert!(
+            dark_tex_rgba[0] > 180 && dark_tex_rgba[1] > 180 && dark_tex_rgba[2] > 180,
+            "expected dark-mode auto-contrast math texture to invert light, got {dark_tex_rgba:?}"
+        );
+        assert_eq!(
+            app.session.doc.images[0]
+                .math_equation()
+                .unwrap()
+                .color
+                .to_rgba8(),
+            [15, 23, 42, 255],
+            "logical equation color in document must stay unchanged"
+        );
+    }
+
+    #[test]
+    fn link_at_screen_pos_resolves_multiple_links_in_mixed_math_text() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let text = "See https://alpha.example and $x^2$ or https://beta.example";
+        app.session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "text": text,
+                    "x": 100.0,
+                    "y": 120.0,
+                    "size": 16.0,
+                    "max_width": 520.0,
+                }),
+            )
+            .expect("insert mixed text with multiple links");
+
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new())
+            .drop_without_applying_deltas();
+
+        let item = app.session.doc.texts[0].as_ref().sanitized();
+        let mixed = cached_or_compute_mixed_layout(&app, 0, &item).expect("mixed layout");
+        let xf = page_affine(&app);
+        let mut pts_by_link: [Option<Pos2>; 2] = [None, None];
+        for line in &mixed.lines {
+            for elem in &line.items {
+                if let papercraft_engine::MixedLineItem::Text(run) = elem
+                    && let Some(li) = run.link_index
+                    && li < 2
+                {
+                    let mid_x = item.x + run.x + run.width * 0.5;
+                    let mid_y = item.y + line.y_top + line.height * 0.5;
+                    let s = xf.to_screen(Point::new(mid_x, mid_y));
+                    pts_by_link[li] = Some(pos2(s.x as f32, s.y as f32));
+                }
+            }
+        }
+        let p0 = pts_by_link[0].expect("alpha link screen point");
+        let p1 = pts_by_link[1].expect("beta link screen point");
+
+        let mut hit0 = None;
+        let mut hit1 = None;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            hit0 = link_at_screen_pos(&app, ui.painter(), p0, xf);
+            hit1 = link_at_screen_pos(&app, ui.painter(), p1, xf);
+        })
+        .drop_without_applying_deltas();
+
+        assert_eq!(hit0.as_deref(), Some("https://alpha.example"));
+        assert_eq!(hit1.as_deref(), Some("https://beta.example"));
+    }
+
+    #[test]
+    fn mixed_math_caches_galleys_and_holds_tex_cache_across_mid_zoom_frames() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.view.zoom = 1.0;
+        app.session.zoom = 1.0;
+        app.view.motion.camera_glide = None;
+        app.view.motion.fit_glide_requested = false;
+        app.session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "text": "Curve $x^2 + y^2$ end",
+                    "x": 120.0,
+                    "y": 140.0,
+                    "size": 16.0,
+                }),
+            )
+            .expect("insert mixed text");
+
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.02, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.canvas_cache.texts.baked_zoom, 1.0);
+        let first_galley_ptr = Arc::as_ptr(&app.canvas_cache.texts.items[0].mixed_galleys[0]);
+        let cache_id = egui::Id::unique("papercraft_mixed_math_tex_cache");
+        let count_before = ctx.data(|d| {
+            d.get_temp::<MixedMathTexCache>(cache_id)
+                .map_or(0, |c| c.map.len())
+        });
+        assert_eq!(count_before, 1);
+
+        app.view.zoom = 1.15;
+        app.session.zoom = 1.15;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.036, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.canvas_cache.texts.baked_zoom, 1.0);
+        assert!(app.canvas_cache.texts.pending_zoom_rebake);
+        let second_galley_ptr = Arc::as_ptr(&app.canvas_cache.texts.items[0].mixed_galleys[0]);
+        let count_after = ctx.data(|d| {
+            d.get_temp::<MixedMathTexCache>(cache_id)
+                .map_or(0, |c| c.map.len())
+        });
+        assert_eq!(
+            first_galley_ptr, second_galley_ptr,
+            "mixed text galleys must stay cached during zoom hysteresis window"
+        );
+        assert_eq!(
+            count_after, 1,
+            "MixedMathTexCache must not re-rasterize mid-zoom during hysteresis window"
+        );
+
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.130, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.canvas_cache.texts.baked_zoom, 1.15);
+        assert!(!app.canvas_cache.texts.pending_zoom_rebake);
     }
 }

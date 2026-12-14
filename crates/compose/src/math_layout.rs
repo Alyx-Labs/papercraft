@@ -11,16 +11,16 @@ use std::sync::Arc;
 
 use papercraft_color::Color;
 use papercraft_doc::{
-    ListItemKind, MAX_IMAGE_SVG_BYTES, PageImage, TextAlignment, TextFont, TextItem, TextSpan,
-    TextUrlSpan, normalize_text_spans, parse_list_line_prefix,
+    ListItemKind, MAX_IMAGE_SVG_BYTES, TextAlignment, TextFont, TextItem, TextSpan, TextUrlSpan,
+    normalize_text_spans, parse_list_line_prefix,
 };
 
 use crate::export::xml_escape;
 use crate::math::{
     DEFAULT_MATH_FONT_SIZE_PT, DEFAULT_MATH_PADDING_PT, INLINE_MATH_PADDING_PT, MathRenderError,
-    RenderedMathSvg, compile_math_svg_cached, validate_latex_input,
+    RenderedMathSvg, compile_math_svg_cached, validate_raw_latex_bounds,
 };
-use crate::svg::{append_embedded_svg_item, collect_svg_ids, normalize_and_validate_svg};
+use crate::svg::{append_embedded_svg_box, collect_svg_ids, normalize_and_validate_svg};
 use crate::{char_advance_width, text_font, text_font_variant};
 
 /// Maximum number of inline or display math formulas parsed inside one text block.
@@ -60,6 +60,7 @@ pub struct MixedTextRun {
     pub underline: bool,
     pub highlight: Option<Color>,
     pub is_link: bool,
+    pub link_index: Option<usize>,
 }
 
 /// Positioned compiled vector formula within a mixed text + math layout line.
@@ -72,6 +73,11 @@ pub struct MixedMathBox {
     pub baseline_from_top: f64,
     pub display_mode: bool,
     pub color: Color,
+    pub text_size: f32,
+    pub underline: bool,
+    pub highlight: Option<Color>,
+    pub is_link: bool,
+    pub link_index: Option<usize>,
     pub svg: Arc<RenderedMathSvg>,
 }
 
@@ -257,7 +263,7 @@ fn try_match_single_dollar(
     if text[..start]
         .chars()
         .next_back()
-        .is_some_and(char::is_alphanumeric)
+        .is_some_and(|ch| ch.is_ascii_alphanumeric())
     {
         return None;
     }
@@ -283,6 +289,14 @@ fn try_match_single_dollar(
                 return None;
             }
             let inner_slice = &text[start + 1..i];
+            if starts_with_currency_number(inner_slice) {
+                return None;
+            }
+            if matches!(before_close, Some('(' | '[' | '{' | ':' | ';'))
+                && after_close.is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '\\')
+            {
+                return None;
+            }
             if !inner_slice.trim().is_empty() && looks_like_inline_math_body(inner_slice) {
                 return Some((MixedMathSegmentKind::InlineMath, i + 1, start + 1..i));
             }
@@ -293,14 +307,38 @@ fn try_match_single_dollar(
     None
 }
 
+fn starts_with_currency_number(inner: &str) -> bool {
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 {
+        return false;
+    }
+    if i + 1 < bytes.len() && matches!(bytes[i], b'.' | b',') && bytes[i + 1].is_ascii_digit() {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    bytes
+        .get(i)
+        .is_some_and(|&b| matches!(b, b')' | b']' | b';' | b':'))
+}
+
 fn looks_like_inline_math_body(inner: &str) -> bool {
-    inner.chars().any(|ch| {
-        ch.is_ascii_alphabetic()
+    if inner.chars().any(|ch| {
+        ch.is_alphabetic()
             || matches!(
                 ch,
                 '\\' | '^' | '_' | '=' | '+' | '-' | '*' | '/' | '<' | '>'
             )
-    })
+    }) {
+        return true;
+    }
+    let trimmed = inner.trim();
+    trimmed.starts_with(['(', '[']) && trimmed.ends_with([')', ']']) && trimmed.contains([',', ';'])
 }
 
 #[derive(Clone, Copy)]
@@ -313,6 +351,7 @@ struct SpanStyle {
     underline: bool,
     highlight: Option<Color>,
     is_link: bool,
+    link_index: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -331,6 +370,11 @@ enum InlineAtom {
         box_h: f64,
         baseline_from_top: f64,
         color: Color,
+        text_size: f32,
+        underline: bool,
+        highlight: Option<Color>,
+        is_link: bool,
+        link_index: Option<usize>,
         svg: Arc<RenderedMathSvg>,
     },
 }
@@ -367,11 +411,12 @@ impl StyleResolver<'_> {
     fn style_at(&self, byte_pos: usize) -> SpanStyle {
         let mut bold = false;
         let mut italic = false;
-        let mut underline = self
+        let link_index = self
             .links
             .iter()
-            .any(|l| byte_pos >= l.byte_start && byte_pos < l.byte_end);
-        let is_link = underline;
+            .position(|l| byte_pos >= l.byte_start && byte_pos < l.byte_end);
+        let mut underline = link_index.is_some();
+        let is_link = link_index.is_some();
         let mut highlight = None;
         let mut font = None;
         let mut size = None;
@@ -406,6 +451,7 @@ impl StyleResolver<'_> {
             underline,
             highlight: highlight.filter(|c| c.a > 0.0),
             is_link,
+            link_index,
         }
     }
 
@@ -584,6 +630,11 @@ impl<'a> MixedLayoutBuilder<'a> {
                             box_h: bh,
                             baseline_from_top: bl,
                             color: seg.style.color,
+                            text_size: seg.style.size,
+                            underline: seg.style.underline,
+                            highlight: seg.style.highlight,
+                            is_link: seg.style.is_link,
+                            link_index: seg.style.link_index,
                             svg: Arc::clone(svg),
                         });
                     }
@@ -736,6 +787,11 @@ impl<'a> MixedLayoutBuilder<'a> {
                 baseline_from_top,
                 display_mode: true,
                 color: style.color,
+                text_size: style.size,
+                underline: style.underline,
+                highlight: style.highlight,
+                is_link: style.is_link,
+                link_index: style.link_index,
                 svg: Arc::clone(svg),
             })],
         });
@@ -846,6 +902,7 @@ impl<'a> MixedLayoutBuilder<'a> {
                             underline: tok.style.underline,
                             highlight: tok.style.highlight,
                             is_link: tok.style.is_link,
+                            link_index: tok.style.link_index,
                         }));
                     }
                     pen_x += tok.width;
@@ -855,6 +912,11 @@ impl<'a> MixedLayoutBuilder<'a> {
                     box_h,
                     baseline_from_top,
                     color,
+                    text_size,
+                    underline,
+                    highlight,
+                    is_link,
+                    link_index,
                     svg,
                 } => {
                     items.push(MixedLineItem::Math(MixedMathBox {
@@ -865,6 +927,11 @@ impl<'a> MixedLayoutBuilder<'a> {
                         baseline_from_top,
                         display_mode: false,
                         color,
+                        text_size,
+                        underline,
+                        highlight,
+                        is_link,
+                        link_index,
                         svg,
                     }));
                     pen_x += box_w;
@@ -1008,6 +1075,7 @@ fn can_merge_text_run(last: Option<&MixedLineItem>, tok: &InlineTextToken) -> bo
         && prev.underline == tok.style.underline
         && prev.highlight == tok.style.highlight
         && prev.is_link == tok.style.is_link
+        && prev.link_index == tok.style.link_index
 }
 
 fn scale_math_box(
@@ -1046,6 +1114,127 @@ fn measure_str_width(
     w
 }
 
+fn append_modal_list_marker(
+    svg: &mut String,
+    kind: ListItemKind,
+    pad: f64,
+    line: &MixedLayoutLine,
+    color: Color,
+) {
+    let [r, g, b, _] = color.to_rgba8();
+    let col_hex = format!("#{r:02X}{g:02X}{b:02X}");
+    let opacity = if color.a < 0.995 {
+        format!(" fill-opacity=\"{:.3}\"", color.a)
+    } else {
+        String::new()
+    };
+    let line_top = pad + line.y_top;
+    let gutter_w = line.indent_x;
+    let base_sz = line.base_size;
+    match kind {
+        ListItemKind::Bullet => {
+            let cx = pad + gutter_w * 0.45;
+            let cy = line_top + f64::from(base_sz) * 0.55;
+            let rad = f64::from((base_sz * 0.14).clamp(1.8, 6.0));
+            let _ = writeln!(
+                svg,
+                "  <circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{rad:.2}\" fill=\"{col_hex}\"{opacity}/>"
+            );
+        }
+        ListItemKind::Checkbox { checked } => {
+            let bsz = f64::from((base_sz * 0.68).clamp(8.0, 44.0));
+            let bx = pad + (gutter_w - bsz) * 0.4;
+            let by = line_top + f64::from(base_sz) * 0.16;
+            let sw = (bsz * 0.11).max(1.1);
+            if checked {
+                let chk = if papercraft_color::relative_luminance(color) > 0.45 {
+                    "#141820"
+                } else {
+                    "#FFFFFF"
+                };
+                let _ = writeln!(
+                    svg,
+                    "  <rect x=\"{bx:.2}\" y=\"{by:.2}\" width=\"{bsz:.2}\" height=\"{bsz:.2}\" rx=\"2\" fill=\"{col_hex}\" stroke=\"{col_hex}\" stroke-width=\"{sw:.2}\"/>"
+                );
+                let _ = writeln!(
+                    svg,
+                    "  <polyline points=\"{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}\" fill=\"none\" stroke=\"{chk}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+                    bx + bsz * 0.22,
+                    by + bsz * 0.54,
+                    bx + bsz * 0.44,
+                    by + bsz * 0.76,
+                    bx + bsz * 0.80,
+                    by + bsz * 0.28,
+                    (bsz * 0.14).max(1.2)
+                );
+            } else {
+                let _ = writeln!(
+                    svg,
+                    "  <rect x=\"{bx:.2}\" y=\"{by:.2}\" width=\"{bsz:.2}\" height=\"{bsz:.2}\" rx=\"2\" fill=\"none\" stroke=\"{col_hex}\" stroke-width=\"{sw:.2}\"/>"
+                );
+            }
+        }
+    }
+}
+
+fn append_modal_math_box(
+    svg: &mut String,
+    pad: f64,
+    line_baseline_y: f64,
+    mb: &MixedMathBox,
+    scope_idx: &mut usize,
+) {
+    let bx = pad + mb.x;
+    let by = pad + mb.y;
+    let baseline = pad + line_baseline_y;
+    if !mb.display_mode
+        && let Some(hl) = mb.highlight
+        && hl.a > 0.0
+        && mb.width > 0.0
+    {
+        let [hr, hg, hb, _] = hl.to_rgba8();
+        let _ = writeln!(
+            svg,
+            "  <rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"2\" fill=\"#{hr:02X}{hg:02X}{hb:02X}\" fill-opacity=\"{:.3}\"/>",
+            bx - 1.0,
+            baseline - f64::from(mb.text_size) * 0.78,
+            mb.width + 2.0,
+            f64::from(mb.text_size) * 1.05,
+            hl.a
+        );
+    }
+
+    let mut ids = HashSet::new();
+    if let Ok(raw_svg) = std::str::from_utf8(&mb.svg.svg_bytes) {
+        collect_svg_ids(raw_svg, &mut ids);
+    }
+    let _ = append_embedded_svg_box(
+        svg,
+        &mb.svg.svg_bytes,
+        [bx, by, mb.width, mb.height],
+        0.0,
+        &ids,
+        *scope_idx,
+    );
+    *scope_idx += 1;
+
+    if !mb.display_mode && (mb.underline || mb.is_link) && mb.width > 0.0 {
+        let [r, g, b, _] = mb.color.to_rgba8();
+        let opacity = if mb.color.a < 0.995 {
+            format!(" stroke-opacity=\"{:.3}\"", mb.color.a)
+        } else {
+            String::new()
+        };
+        let uy = baseline + f64::from((mb.text_size * 0.14).max(1.5));
+        let lw = f64::from((mb.text_size * 0.075).max(1.0));
+        let _ = writeln!(
+            svg,
+            "  <line x1=\"{bx:.2}\" y1=\"{uy:.2}\" x2=\"{:.2}\" y2=\"{uy:.2}\" stroke=\"#{r:02X}{g:02X}{b:02X}\"{opacity} stroke-width=\"{lw:.2}\"/>",
+            bx + mb.width
+        );
+    }
+}
+
 /// Renders mixed normal text and delimited LaTeX equations into a single self-contained SVG block.
 ///
 /// Propagates RaTeX parse/validation errors for every delimited formula so live editing inside the
@@ -1055,7 +1244,7 @@ pub(crate) fn render_mixed_text_math_svg(
     color: Color,
     display_mode: bool,
 ) -> Result<RenderedMathSvg, MathRenderError> {
-    let trimmed = validate_latex_input(raw)?;
+    let trimmed = validate_raw_latex_bounds(raw)?;
     let segments = scan_mixed_math_segments(trimmed);
     for seg in &segments {
         if matches!(
@@ -1078,10 +1267,11 @@ pub(crate) fn render_mixed_text_math_svg(
     } else {
         MIXED_MODAL_BASE_PT
     };
+    let clean_color = color.sanitized();
     let synthetic = TextItem {
         text: trimmed.to_string(),
         size,
-        color: color.sanitized(),
+        color: clean_color,
         max_width: Some(580.0),
         line_spacing: 1.35,
         ..TextItem::default()
@@ -1101,6 +1291,9 @@ pub(crate) fn render_mixed_text_math_svg(
 
     let mut scope_idx = 0usize;
     for line in &layout.lines {
+        if let Some(kind) = line.list_kind {
+            append_modal_list_marker(&mut svg, kind, pad, line, clean_color);
+        }
         for elem in &line.items {
             match elem {
                 MixedLineItem::Text(run) => {
@@ -1129,23 +1322,7 @@ pub(crate) fn render_mixed_text_math_svg(
                     );
                 }
                 MixedLineItem::Math(mb) => {
-                    let mut ids = HashSet::new();
-                    if let Ok(raw_svg) = std::str::from_utf8(&mb.svg.svg_bytes) {
-                        collect_svg_ids(raw_svg, &mut ids);
-                    }
-                    let embedded = PageImage {
-                        x: pad + mb.x,
-                        y: pad + mb.y,
-                        width: mb.width,
-                        height: mb.height,
-                        angle_degrees: 0.0,
-                        pixel_width: mb.svg.intrinsic_width.round().max(1.0) as u32,
-                        pixel_height: mb.svg.intrinsic_height.round().max(1.0) as u32,
-                        svg_bytes: Arc::new(mb.svg.svg_bytes.clone()),
-                        ..PageImage::default()
-                    };
-                    let _ = append_embedded_svg_item(&mut svg, &embedded, &ids, scope_idx);
-                    scope_idx += 1;
+                    append_modal_math_box(&mut svg, pad, line.baseline_y, mb, &mut scope_idx);
                 }
             }
         }
@@ -1441,5 +1618,109 @@ mod tests {
             pos = s + end_rel + 9;
         }
         out
+    }
+
+    #[test]
+    fn scanner_handles_cjk_unicode_intervals_and_currency_math_on_same_line() {
+        let cjk = "设$x=1$，则関数$f(x)=x^2$。";
+        let cjk_math: Vec<&str> = scan_mixed_math_segments(cjk)
+            .into_iter()
+            .filter(|s| s.kind == MixedMathSegmentKind::InlineMath)
+            .map(|s| &cjk[s.inner_range])
+            .collect();
+        assert_eq!(cjk_math, vec!["x=1", "f(x)=x^2"]);
+
+        for ok in [
+            "$α$",
+            "$(0, 1)$",
+            "$[0, 1]$",
+            "$5x$",
+            "$5 + x$",
+            "$1, 2, \\dots$",
+        ] {
+            let segs = scan_mixed_math_segments(ok);
+            assert!(
+                segs.iter()
+                    .any(|s| s.kind == MixedMathSegmentKind::InlineMath),
+                "expected inline math for {ok:?}: {segs:?}"
+            );
+        }
+
+        let price_and_math = "Price ($5) and ($x$)";
+        let pm_math: Vec<&str> = scan_mixed_math_segments(price_and_math)
+            .into_iter()
+            .filter(|s| s.kind == MixedMathSegmentKind::InlineMath)
+            .map(|s| &price_and_math[s.inner_range])
+            .collect();
+        assert_eq!(pm_math, vec!["x"]);
+
+        let colon_and_math = "Cost:$5; formula:$x$";
+        let cm_math: Vec<&str> = scan_mixed_math_segments(colon_and_math)
+            .into_iter()
+            .filter(|s| s.kind == MixedMathSegmentKind::InlineMath)
+            .map(|s| &colon_and_math[s.inner_range])
+            .collect();
+        assert_eq!(cm_math, vec!["x"]);
+
+        for literal in [
+            "Prices are $5 and $10 today.",
+            "Compare $5+$10 or R$50 e R$ 100.",
+            "Costs $100$ or US$25 and 10$ to 20$.",
+        ] {
+            assert!(
+                scan_mixed_math_segments(literal)
+                    .iter()
+                    .all(|s| s.kind == MixedMathSegmentKind::PlainText),
+                "unexpected math segment in {literal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_inline_math_preserves_sub_8pt_width_and_mhchem_compiles() {
+        let mut doc = Document::new(794, 1123);
+        doc.texts.push(Arc::new(TextItem {
+            x: 40.0,
+            y: 50.0,
+            text: "Let $i$ be an index".to_string(),
+            size: 12.0,
+            ..TextItem::default()
+        }));
+        doc.sync_active_to_pages();
+
+        let layout = layout_mixed_text_item(794, &doc.texts[0], |c| c).expect("mixed layout");
+        let math_box = layout.lines[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MixedLineItem::Math(mb) => Some(mb),
+                MixedLineItem::Text(_) => None,
+            })
+            .expect("inline $i$ box");
+        assert!(
+            math_box.width < 8.0,
+            "expected narrow $i$ at 12pt to be < 8pt, got {}",
+            math_box.width
+        );
+
+        let page_svg = render_document_svg(&doc);
+        // Verify embedded math <svg ... width="..."> inside page_svg is not clamped to 8.
+        let nested_pos = page_svg.rfind("<svg").expect("nested math svg present");
+        let nested_tag_end = page_svg[nested_pos..].find('>').unwrap() + nested_pos;
+        let nested_tag = &page_svg[nested_pos..nested_tag_end];
+        assert!(
+            !nested_tag.contains("width=\"8\""),
+            "narrow inline math should not clamp to width=\"8\": {nested_tag}"
+        );
+
+        let modal_mixed = render_mixed_text_math_svg("Let $i$ be an index", Color::BLACK, false)
+            .expect("modal mixed preview");
+        let modal_str = std::str::from_utf8(&modal_mixed.svg_bytes).unwrap();
+        let m_pos = modal_str.rfind("<svg").expect("nested modal math svg");
+        let m_end = modal_str[m_pos..].find('>').unwrap() + m_pos;
+        assert!(!modal_str[m_pos..m_end].contains("width=\"8\""));
+
+        let chem = render_math_equation(r"\ce{H2O}", Color::BLACK, true).expect("mhchem compiles");
+        assert!(chem.intrinsic_width > 4.0);
     }
 }

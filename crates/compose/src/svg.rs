@@ -869,36 +869,66 @@ fn fmt_svg_num(value: f64) -> String {
 }
 
 /// Appends an embedded `<svg ...>...</svg>` element (preserving original SVG markup, groups,
-/// gradients, defs, text, paths, and attributes) positioned/scaled/rotated to match `image`.
-pub fn append_embedded_svg_item(
+/// gradients, defs, text, paths, and attributes) positioned/scaled/rotated to match `page_box`,
+/// preserving sub-8 pt dimensions for inline math formulas.
+pub fn append_embedded_svg_box(
     out: &mut String,
-    image: &PageImage,
+    svg_bytes: &[u8],
+    page_box: [f64; 4],
+    angle_degrees: f64,
     colliding_ids: &HashSet<String>,
     instance_idx: usize,
 ) -> bool {
-    let clean = image.sanitized();
-    let Ok(raw_text) = std::str::from_utf8(&clean.svg_bytes) else {
+    if svg_bytes.is_empty() || svg_bytes.len() > MAX_IMAGE_SVG_BYTES {
+        return false;
+    }
+    let clean_pos = |v: f64| {
+        if v.is_finite() {
+            v.clamp(-1e6, 1e6)
+        } else {
+            0.0
+        }
+    };
+    let clean_dim = |v: f64| {
+        if v.is_finite() {
+            v.clamp(0.5, 8192.0)
+        } else {
+            120.0
+        }
+    };
+    let x = clean_pos(page_box[0]);
+    let y = clean_pos(page_box[1]);
+    let width = clean_dim(page_box[2]);
+    let height = clean_dim(page_box[3]);
+    let clean_angle = if angle_degrees.is_finite() {
+        (angle_degrees + 180.0).rem_euclid(360.0) - 180.0
+    } else {
+        0.0
+    };
+
+    let Ok(raw_text) = std::str::from_utf8(svg_bytes) else {
         return false;
     };
     let trimmed = raw_text.trim_start_matches('\u{FEFF}');
     let Some(root) = locate_root_svg(trimmed) else {
         return false;
     };
-    let (intrinsic_w, intrinsic_h) = parse_svg_tree(&clean.svg_bytes)
+    let (intrinsic_w, intrinsic_h) = parse_svg_tree(svg_bytes)
         .map(|t| (f64::from(t.size().width()), f64::from(t.size().height())))
-        .unwrap_or((f64::from(clean.pixel_width), f64::from(clean.pixel_height)));
+        .unwrap_or((width, height));
 
     let prefix = format!("pc-svg-{instance_idx}-");
-    let rotated = clean.angle_degrees.abs() > 1e-3;
+    let rotated = clean_angle.abs() > 1e-3;
     let indent = if rotated { "      " } else { "    " };
     if rotated {
-        let center = clean.center();
+        let cx = x + width * 0.5;
+        let cy = y + height * 0.5;
         let _ = writeln!(
             out,
             "    <g transform=\"rotate({} {} {})\">",
-            fmt_svg_num(clean.angle_degrees),
-            fmt_svg_num(center.x),
-            fmt_svg_num(center.y),
+            fmt_svg_num(clean_angle),
+            fmt_svg_num(cx),
+            fmt_svg_num(cy),
         );
     }
 
@@ -930,17 +960,17 @@ pub fn append_embedded_svg_item(
     let _ = write!(
         out,
         " x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"",
-        fmt_svg_num(clean.x),
-        fmt_svg_num(clean.y),
-        fmt_svg_num(clean.width),
-        fmt_svg_num(clean.height),
+        fmt_svg_num(x),
+        fmt_svg_num(y),
+        fmt_svg_num(width),
+        fmt_svg_num(height),
     );
     if !has_viewbox {
         let _ = write!(
             out,
             " viewBox=\"0 0 {} {}\"",
-            fmt_svg_num(intrinsic_w.max(1.0)),
-            fmt_svg_num(intrinsic_h.max(1.0)),
+            fmt_svg_num(intrinsic_w.max(0.5)),
+            fmt_svg_num(intrinsic_h.max(0.5)),
         );
     }
 
@@ -963,6 +993,25 @@ pub fn append_embedded_svg_item(
         let _ = writeln!(out, "    </g>");
     }
     true
+}
+
+/// Appends an embedded `<svg ...>...</svg>` element (preserving original SVG markup, groups,
+/// gradients, defs, text, paths, and attributes) positioned/scaled/rotated to match `image`.
+pub fn append_embedded_svg_item(
+    out: &mut String,
+    image: &PageImage,
+    colliding_ids: &HashSet<String>,
+    instance_idx: usize,
+) -> bool {
+    let clean = image.sanitized();
+    append_embedded_svg_box(
+        out,
+        &clean.svg_bytes,
+        [clean.x, clean.y, clean.width, clean.height],
+        clean.angle_degrees,
+        colliding_ids,
+        instance_idx,
+    )
 }
 
 // ============================================================================
@@ -1507,5 +1556,28 @@ mod tests {
                 .iter()
                 .any(|px| px[1] > 100 && px[3] > 200)
         );
+    }
+
+    #[test]
+    fn append_embedded_svg_box_preserves_sub_8pt_dimensions() {
+        let svg_doc = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 14"><path d="M0 0 H11 V14 Z"/></svg>"##;
+        let mut combined = String::from(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50\" height=\"50\" viewBox=\"0 0 50 50\">",
+        );
+        let ids = HashSet::new();
+        assert!(append_embedded_svg_box(
+            &mut combined,
+            svg_doc,
+            [12.25, 8.5, 5.5, 7.2],
+            0.0,
+            &ids,
+            0,
+        ));
+        combined.push_str("</svg>");
+        assert!(
+            combined.contains("width=\"5.5\" height=\"7.2\""),
+            "expected exact sub-8pt dimensions, got: {combined}"
+        );
+        assert!(parse_svg_tree(combined.as_bytes()).is_some());
     }
 }

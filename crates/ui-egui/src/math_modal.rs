@@ -3,11 +3,13 @@
 //! Calls `papercraft_engine::render_math_equation` for live previewing and dispatches all
 //! document mutations through `math.insert` and `math.update` engine commands.
 
+use std::sync::Arc;
+
 use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
 use papercraft_color::Color;
-use papercraft_doc::{MAX_MATH_LATEX_CHARS, PaletteTarget, PaperColor, PenKind, UiTheme};
+use papercraft_doc::{MAX_MATH_LATEX_CHARS, PaletteTarget, PaperColor, PenKind};
 use papercraft_engine::{
-    RenderedMathSvg, detect_pasted_latex_formula, render_math_equation,
+    RenderedMathSvg, detect_pasted_latex_formula, render_math_equation_cached,
     render_svg_to_rgba_premultiplied, strip_math_delimiters,
 };
 use serde_json::json;
@@ -155,7 +157,7 @@ pub struct MathEditorDraft {
     pub pending_cursor_char: Option<usize>,
     pub commit_error: Option<String>,
     cached_key: Option<(String, [u8; 4], bool)>,
-    cached_render: Option<Result<RenderedMathSvg, String>>,
+    cached_render: Option<Result<Arc<RenderedMathSvg>, String>>,
     preview_tex_key: Option<(String, [u8; 4], bool, u32, u32)>,
     preview_texture: Option<egui::TextureHandle>,
 }
@@ -201,20 +203,23 @@ impl MathEditorDraft {
         self.preview_texture = None;
     }
 
-    fn ensure_preview_compiled(&mut self) -> Option<&Result<RenderedMathSvg, String>> {
+    fn ensure_preview_compiled_for_color(
+        &mut self,
+        render_color: Color,
+    ) -> Option<&Result<Arc<RenderedMathSvg>, String>> {
         if self.latex.trim().is_empty() {
             self.cached_key = None;
             self.cached_render = None;
             return None;
         }
-        let clean_color = self.color.sanitized();
+        let clean_color = render_color.sanitized();
         let key = (
             self.latex.clone(),
             clean_color.to_rgba8(),
             self.display_mode,
         );
         if self.cached_key.as_ref() != Some(&key) {
-            let compiled = render_math_equation(&self.latex, clean_color, self.display_mode)
+            let compiled = render_math_equation_cached(&self.latex, clean_color, self.display_mode)
                 .map_err(|err| err.to_string());
             self.cached_key = Some(key);
             self.cached_render = Some(compiled);
@@ -223,23 +228,36 @@ impl MathEditorDraft {
         self.cached_render.as_ref()
     }
 
+    fn can_commit_with_color(&mut self, render_color: Color) -> bool {
+        matches!(
+            self.ensure_preview_compiled_for_color(render_color),
+            Some(Ok(_))
+        )
+    }
+
+    #[cfg(test)]
     fn can_commit(&mut self) -> bool {
-        matches!(self.ensure_preview_compiled(), Some(Ok(_)))
+        let color = self.color;
+        self.can_commit_with_color(color)
     }
 }
 
-fn default_equation_color(app: &PaperCraftApp) -> Color {
+fn effective_preview_color(app: &PaperCraftApp) -> Color {
     let theme = app.session.prefs.theme;
     let (auto_contrast, paper) = crate::effective_doc_ink_context(app);
+    paper
+        .resolve_ink_color(theme, auto_contrast, app.view.math_editor.color, false)
+        .sanitized()
+}
+
+fn default_equation_color(app: &PaperCraftApp) -> Color {
+    let (_, paper) = crate::effective_doc_ink_context(app);
     let pen = app.session.active_pen();
     let color = pen.color.sanitized();
     if pen.kind != PenKind::Highlighter && color.a >= 0.5 {
-        return paper
-            .resolve_ink_color(theme, auto_contrast, color, false)
-            .sanitized();
+        return color;
     }
-    let is_dark_paper = paper == PaperColor::DarkSlate || (auto_contrast && theme == UiTheme::Dark);
-    if is_dark_paper {
+    if paper == PaperColor::DarkSlate {
         Color::from_rgba8(241, 245, 249, 255)
     } else {
         Color::from_rgba8(15, 23, 42, 255)
@@ -516,9 +534,10 @@ fn matched_text_size_for_math_image(
     math: &papercraft_doc::MathEquation,
     is_mixed: bool,
 ) -> f32 {
-    let intrinsic_w = render_math_equation(&math.latex, math.color.sanitized(), math.display_mode)
-        .map(|r| r.intrinsic_width)
-        .unwrap_or_else(|_| f64::from(image.pixel_width.max(1)));
+    let intrinsic_w =
+        render_math_equation_cached(&math.latex, math.color.sanitized(), math.display_mode)
+            .map(|r| r.intrinsic_width)
+            .unwrap_or_else(|_| f64::from(image.pixel_width.max(1)));
     papercraft_engine::matching_text_size_for_math_scale(
         image.width,
         intrinsic_w,
@@ -656,7 +675,7 @@ fn insert_symbol_snippet(draft: &mut MathEditorDraft, shortcut: &SymbolShortcut)
 fn preview_backdrop_color(app: &PaperCraftApp, t: &Tokens) -> Color32 {
     let (auto_contrast, paper) = crate::effective_doc_ink_context(app);
     let is_dark_paper = paper == PaperColor::DarkSlate
-        || (auto_contrast && app.session.prefs.theme == UiTheme::Dark);
+        || (auto_contrast && app.session.prefs.theme == papercraft_doc::UiTheme::Dark);
     if is_dark_paper == t.is_dark {
         t.preview_well_bg()
     } else if is_dark_paper {
@@ -666,13 +685,14 @@ fn preview_backdrop_color(app: &PaperCraftApp, t: &Tokens) -> Color32 {
     }
 }
 
-fn ensure_preview_texture(
+fn ensure_preview_texture_with_color(
     draft: &mut MathEditorDraft,
     ctx: &egui::Context,
     inner_rect: Rect,
+    render_color: Color,
 ) -> Option<(egui::TextureId, Vec2)> {
-    let rendered = match draft.ensure_preview_compiled()? {
-        Ok(ok) => ok.clone(),
+    let rendered = match draft.ensure_preview_compiled_for_color(render_color)? {
+        Ok(ok) => Arc::clone(ok),
         Err(_) => return None,
     };
     if !inner_rect.is_positive()
@@ -694,9 +714,10 @@ fn ensure_preview_texture(
     let px_w = (disp_w * ppp).round().clamp(1.0, 2048.0) as u32;
     let px_h = (disp_h * ppp).round().clamp(1.0, 2048.0) as u32;
 
+    let clean_render_rgba = render_color.sanitized().to_rgba8();
     let tex_key = (
         draft.latex.clone(),
-        draft.color.sanitized().to_rgba8(),
+        clean_render_rgba,
         draft.display_mode,
         px_w,
         px_h,
@@ -719,6 +740,16 @@ fn ensure_preview_texture(
         tex_id,
         Vec2::new(px_w as f32 / ppp_f32, px_h as f32 / ppp_f32),
     ))
+}
+
+#[cfg(test)]
+fn ensure_preview_texture(
+    draft: &mut MathEditorDraft,
+    ctx: &egui::Context,
+    inner_rect: Rect,
+) -> Option<(egui::TextureId, Vec2)> {
+    let color = draft.color;
+    ensure_preview_texture_with_color(draft, ctx, inner_rect, color)
 }
 
 fn draw_live_preview_card(
@@ -748,10 +779,11 @@ fn draw_live_preview_card(
     );
 
     let inner_rect = card_rect.shrink2(Vec2::new(14.0, 10.0));
+    let display_color = effective_preview_color(app);
     let status = app
         .view
         .math_editor
-        .ensure_preview_compiled()
+        .ensure_preview_compiled_for_color(display_color)
         .map(|res| res.as_ref().map(|_| ()).map_err(Clone::clone));
 
     match status {
@@ -776,9 +808,12 @@ fn draw_live_preview_card(
                 .add(egui::Label::new(RichText::new(err_msg).size(11.5).color(t.danger_fg)).wrap());
         }
         Some(Ok(())) => {
-            if let Some((tex_id, size)) =
-                ensure_preview_texture(&mut app.view.math_editor, ui.ctx(), inner_rect)
-            {
+            if let Some((tex_id, size)) = ensure_preview_texture_with_color(
+                &mut app.view.math_editor,
+                ui.ctx(),
+                inner_rect,
+                display_color,
+            ) {
                 let ppp = ui.ctx().pixels_per_point().clamp(1.0, 4.0);
                 let raw_rect = Rect::from_center_size(card_rect.center(), size);
                 let snap = |v: f32| (v * ppp).round() / ppp;
@@ -923,14 +958,14 @@ fn draw_color_swatch_strip(
 ) {
     let theme = app.session.prefs.theme;
     let (auto_contrast, paper) = crate::effective_doc_ink_context(app);
-    let current = app.view.math_editor.color;
+    let current = app.view.math_editor.color.sanitized();
     ui.label(RichText::new("Color").size(11.5).color(t.text_muted));
     for sw in swatches.iter().take(6) {
         let sw_clean = sw.sanitized();
         let resolved = paper
             .resolve_ink_color(theme, auto_contrast, sw_clean, false)
             .sanitized();
-        let active = same_rgba(current, resolved) || same_rgba(current, sw_clean);
+        let active = same_rgba(current, sw_clean) || same_rgba(current, resolved);
         let (slot, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
         let center = slot.center();
         let r = if active { 9.0 } else { 8.0 };
@@ -948,7 +983,7 @@ fn draw_color_swatch_strip(
             .on_hover_text(format!("Equation color {}", resolved.to_hex()))
             .clicked()
         {
-            app.view.math_editor.color = resolved;
+            app.view.math_editor.color = sw_clean;
             app.view.math_editor.commit_error = None;
             app.view.math_editor.invalidate_cache();
         }
@@ -1110,7 +1145,8 @@ fn commit_mixed_text_from_modal(app: &mut PaperCraftApp, latex: String, color: C
 }
 
 fn commit_equation(app: &mut PaperCraftApp) -> bool {
-    if !app.view.math_editor.can_commit() {
+    let preview_color = effective_preview_color(app);
+    if !app.view.math_editor.can_commit_with_color(preview_color) {
         return false;
     }
     let latex = app.view.math_editor.latex.clone();
@@ -1229,7 +1265,8 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     let is_converting = app.view.math_editor.convert_text_index.is_some();
     let is_mixed_converting =
         is_converting && is_mixed_prose_with_math(&app.view.math_editor.latex);
-    let can_commit = app.view.math_editor.can_commit();
+    let display_color = effective_preview_color(app);
+    let can_commit = app.view.math_editor.can_commit_with_color(display_color);
     let cta_label = if is_editing || is_mixed_converting {
         "Save Changes"
     } else if is_converting {
@@ -1237,12 +1274,17 @@ pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Toke
     } else {
         "Insert Equation"
     };
-    let hint = if is_editing || is_mixed_converting {
-        "Ctrl+Enter to save"
-    } else if is_converting {
-        "Ctrl+Enter to convert"
+    let mod_key = if cfg!(target_os = "macos") {
+        "Cmd"
     } else {
-        "Ctrl+Enter to insert"
+        "Ctrl"
+    };
+    let hint = if is_editing || is_mixed_converting {
+        format!("{mod_key}+Enter to save")
+    } else if is_converting {
+        format!("{mod_key}+Enter to convert")
+    } else {
+        format!("{mod_key}+Enter to insert")
     };
 
     ui.horizontal(|ui| {

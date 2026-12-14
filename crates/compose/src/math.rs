@@ -29,7 +29,7 @@ const MAX_MATH_LATEX_BYTES: usize = 16 * 1024;
 const MAX_MATH_NESTING_DEPTH: usize = 32;
 const MAX_MATH_COMMANDS: usize = 512;
 const MAX_PMB_COMMANDS: usize = 8;
-const MATH_SVG_CACHE_CAPACITY: usize = 128;
+const MATH_SVG_CACHE_CAPACITY: usize = 256;
 
 /// Normalized LaTeX formula detected from pasted clipboard text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +101,43 @@ pub trait MathRenderBackend {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RatexBackend;
 
+/// Renders a LaTeX math equation into a cached shared SVG using the active backend.
+pub fn render_math_equation_cached(
+    latex: &str,
+    color: Color,
+    display_mode: bool,
+) -> Result<Arc<RenderedMathSvg>, MathRenderError> {
+    let trimmed = validate_raw_latex_bounds(latex)?;
+    let clean_color = color.sanitized();
+    let (unwrapped, explicit_display) = strip_math_delimiters(trimmed);
+    if explicit_display.is_some() {
+        return compile_math_svg_cached(
+            &unwrapped,
+            clean_color,
+            display_mode,
+            DEFAULT_MATH_PADDING_PT,
+        );
+    }
+    if crate::math_layout::text_has_mixed_math_delimiters(trimmed) {
+        let segments = crate::math_layout::scan_mixed_math_segments(trimmed);
+        if segments.iter().any(|s| {
+            matches!(
+                s.kind,
+                crate::math_layout::MixedMathSegmentKind::InlineMath
+                    | crate::math_layout::MixedMathSegmentKind::DisplayMath
+            )
+        }) {
+            return crate::math_layout::render_mixed_text_math_svg(
+                trimmed,
+                clean_color,
+                display_mode,
+            )
+            .map(Arc::new);
+        }
+    }
+    compile_math_svg_cached(trimmed, clean_color, display_mode, DEFAULT_MATH_PADDING_PT)
+}
+
 /// Renders a LaTeX math equation into self-contained vector SVG using the active backend.
 pub fn render_math_equation(
     latex: &str,
@@ -154,25 +191,28 @@ pub fn detect_pasted_latex_formula(raw: &str) -> Option<DetectedLatexFormula> {
         return None;
     }
 
-    let (display_mode, style) = match explicit_display {
+    let display_mode = match explicit_display {
         Some(display) => {
             if !display && trimmed_raw.starts_with('$') && is_single_dollar_non_math(&candidate) {
                 return None;
             }
-            (display, style_for_display(display))
+            display
         }
         None => {
             if !has_recognized_math_command(&candidate) || has_prose_words(&candidate) {
                 return None;
             }
-            (true, MathStyle::Display)
+            true
         }
     };
 
-    if validate_latex_input(&candidate).is_err() {
-        return None;
-    }
-    compile_with_ratex(&candidate, Color::BLACK, style, DEFAULT_MATH_PADDING_PT).ok()?;
+    compile_math_svg_cached(
+        &candidate,
+        Color::BLACK,
+        display_mode,
+        DEFAULT_MATH_PADDING_PT,
+    )
+    .ok()?;
 
     Some(DetectedLatexFormula {
         latex: candidate,
@@ -628,41 +668,8 @@ pub(crate) fn compile_math_svg_cached(
 
 impl MathRenderBackend for RatexBackend {
     fn render_svg(&self, req: &MathRenderRequest<'_>) -> Result<RenderedMathSvg, MathRenderError> {
-        let trimmed = validate_latex_input(req.latex)?;
-        let clean_color = req.color.sanitized();
-        let (unwrapped, explicit_display) = strip_math_delimiters(trimmed);
-        if explicit_display.is_some() {
-            let compiled = compile_math_svg_cached(
-                &unwrapped,
-                clean_color,
-                req.display_mode,
-                DEFAULT_MATH_PADDING_PT,
-            )?;
-            return Ok((*compiled).clone());
-        }
-        if crate::math_layout::text_has_mixed_math_delimiters(trimmed) {
-            let segments = crate::math_layout::scan_mixed_math_segments(trimmed);
-            if segments.iter().any(|s| {
-                matches!(
-                    s.kind,
-                    crate::math_layout::MixedMathSegmentKind::InlineMath
-                        | crate::math_layout::MixedMathSegmentKind::DisplayMath
-                )
-            }) {
-                return crate::math_layout::render_mixed_text_math_svg(
-                    trimmed,
-                    clean_color,
-                    req.display_mode,
-                );
-            }
-        }
-        let compiled = compile_math_svg_cached(
-            trimmed,
-            clean_color,
-            req.display_mode,
-            DEFAULT_MATH_PADDING_PT,
-        )?;
-        Ok((*compiled).clone())
+        render_math_equation_cached(req.latex, req.color, req.display_mode)
+            .map(|compiled| (*compiled).clone())
     }
 }
 
@@ -769,7 +776,7 @@ fn is_blocked_command(cmd: &str) -> bool {
     )
 }
 
-pub(crate) fn validate_latex_input(raw: &str) -> Result<&str, MathRenderError> {
+pub(crate) fn validate_raw_latex_bounds(raw: &str) -> Result<&str, MathRenderError> {
     if raw.len() > MAX_MATH_LATEX_BYTES {
         return Err(MathRenderError::InputTooLong);
     }
@@ -789,6 +796,11 @@ pub(crate) fn validate_latex_input(raw: &str) -> Result<&str, MathRenderError> {
     if trimmed.is_empty() {
         return Err(MathRenderError::EmptyInput);
     }
+    Ok(trimmed)
+}
+
+pub(crate) fn validate_latex_input(raw: &str) -> Result<&str, MathRenderError> {
+    let trimmed = validate_raw_latex_bounds(raw)?;
     scan_latex_limits(trimmed)?;
     Ok(trimmed)
 }
