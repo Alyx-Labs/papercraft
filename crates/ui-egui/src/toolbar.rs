@@ -13516,7 +13516,15 @@ mod tests {
                 text_boxes.iter().any(|(txt, _)| txt.contains("Edit text")),
                 "expected Edit text button inside tray"
             );
-            for hidden in ["Math", "Copy", "Cut", "Duplicate", "Save", "Paste", "Delete"] {
+            for hidden in [
+                "Math",
+                "Copy",
+                "Cut",
+                "Duplicate",
+                "Save",
+                "Paste",
+                "Delete",
+            ] {
                 assert!(
                     !text_boxes.iter().any(|(txt, _)| txt == hidden),
                     "did not expect {hidden:?} button inside selection tray"
@@ -13612,4 +13620,8117 @@ mod tests {
         app.view.inspector_open = true;
         app.view.shape_insert_mode = true;
 
-... [truncated for diff preview]
+        let ctx = egui::Context::default();
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let viewport_w = 1040.0_f32; // canvas = 1040 - 280 - 372 = 388px (wraps compactly with open sidebars)
+        let mut tray_rect_opt = None;
+        for frame in 0..4 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(viewport_w, 800.0),
+                )),
+                time: Some(f64::from(frame) * 0.08 + 0.1),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            tray_rect_opt = find_tray_frame_rect(&out.shapes, t.panel_bg, 90.0);
+            out.drop_without_applying_deltas();
+        }
+        let tray_rect = tray_rect_opt.expect("shape insert tray rect");
+        let canvas_left = crate::pages_sidebar::DEFAULT_SIDEBAR_WIDTH;
+        let canvas_right = viewport_w - crate::inspector::DEFAULT_INSPECTOR_WIDTH;
+        assert!(
+            tray_rect.left() >= canvas_left + 10.0 && tray_rect.right() <= canvas_right - 10.0,
+            "narrow shape tray {tray_rect:?} must stay inside canvas [{canvas_left}..{canvas_right}]"
+        );
+        assert!(tray_rect.height() > 60.0);
+    }
+
+    #[test]
+    fn activating_ruler_switches_from_non_pen_tools_to_last_used_pen() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        // 1. Default session starts on FountainPen; switching to Select then clicking Ruler
+        //    returns directly to FountainPen.
+        crate::activate_select_tool(&mut app);
+        assert_eq!(app.session.active_tool, ToolKind::Select);
+
+        let ctx = egui::Context::default();
+        let mut ruler_btn_center = None;
+        for frame in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1280.0, 800.0),
+                )),
+                time: Some(f64::from(frame) * 0.05),
+                ..Default::default()
+            };
+            let mut header = egui::Rect::NOTHING;
+            let mut left_w = 0.0_f32;
+            let mut center_w = 0.0_f32;
+            let mut right_w = 0.0_f32;
+            let mut switch_w = 0.0_f32;
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                left_w = measure_left_zone(ui);
+                center_w = measure_center_zone(ui);
+                right_w = measure_right_zone(ui);
+                switch_w = measure_primary_tool_switch_width(ui);
+                header = show_inner(&mut app, ui);
+            });
+            // Locate the Ruler icon immediately to the right of the 10-tool switch.
+            let switch_right = left_w + (1280.0 - left_w - right_w - center_w) * 0.5 + switch_w;
+            let mut icon_rects = Vec::new();
+            fn scan(shape: &egui::Shape, header: egui::Rect, icons: &mut Vec<egui::Rect>) {
+                match shape {
+                    egui::Shape::Mesh(m) if m.vertices.len() == 4 && m.indices.len() == 6 => {
+                        let r = egui::Rect::from_points(&[
+                            m.vertices[0].pos,
+                            m.vertices[1].pos,
+                            m.vertices[2].pos,
+                            m.vertices[3].pos,
+                        ]);
+                        if header.contains(r.center())
+                            && (r.width() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.5
+                            && (r.height() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.5
+                        {
+                            icons.push(r);
+                        }
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            scan(item, header, icons);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &out.shapes {
+                scan(&clipped.shape, header, &mut icon_rects);
+            }
+            ruler_btn_center = icon_rects
+                .into_iter()
+                .filter(|r| r.left() >= switch_right - 0.5)
+                .min_by(|a, b| a.left().total_cmp(&b.left()))
+                .map(|r| r.center());
+            out.drop_without_applying_deltas();
+        }
+        let ruler_pos = ruler_btn_center.expect("ruler button center in toolbar");
+
+        for (pressed, time) in [(true, 0.2), (false, 0.25)] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1280.0, 800.0),
+                )),
+                time: Some(time),
+                events: vec![
+                    egui::Event::PointerMoved(ruler_pos),
+                    egui::Event::PointerButton {
+                        pos: ruler_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                let _ = show_inner(&mut app, ui);
+            });
+            out.drop_without_applying_deltas();
+        }
+        assert!(app.view.ruler_active);
+        assert_eq!(app.session.active_tool, ToolKind::Pen(PenKind::FountainPen));
+
+        // Turn ruler off via toggle; active tool remains unchanged.
+        toggle_ruler_tool(&mut app);
+        assert!(!app.view.ruler_active);
+        assert_eq!(app.session.active_tool, ToolKind::Pen(PenKind::FountainPen));
+
+        // 2. Use BallPen, switch to Eraser / LaserPointer / Select / TextInsert, and confirm
+        //    activating ruler switches back to BallPen every time.
+        app.session
+            .execute("tool.select", &json!({ "tool": "BallPen" }))
+            .unwrap();
+        for non_pen in ["Eraser", "LaserPointer", "Select"] {
+            app.view.ruler_active = false;
+            app.session
+                .execute("tool.select", &json!({ "tool": non_pen }))
+                .unwrap();
+            toggle_ruler_tool(&mut app);
+            assert!(app.view.ruler_active);
+            assert_eq!(
+                app.session.active_tool,
+                ToolKind::Pen(PenKind::BallPen),
+                "activating ruler from {non_pen} must switch to last used pen (BallPen)"
+            );
+        }
+
+        // 3. Use Pencil via styleFavorite.apply, enter Select + TextInsert, then activate Ruler.
+        app.view.ruler_active = false;
+        app.session
+            .execute("tool.select", &json!({ "tool": "Pencil" }))
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.text_insert_mode = true;
+        toggle_ruler_tool(&mut app);
+        assert!(app.view.ruler_active);
+        assert!(!app.view.text_insert_mode);
+        assert_eq!(app.session.active_tool, ToolKind::Pen(PenKind::Pencil));
+
+        // 4. When already on a pen (Highlighter), activating ruler keeps Highlighter active.
+        app.view.ruler_active = false;
+        app.session
+            .execute("tool.select", &json!({ "tool": "Highlighter" }))
+            .unwrap();
+        toggle_ruler_tool(&mut app);
+        assert!(app.view.ruler_active);
+        assert_eq!(app.session.active_tool, ToolKind::Pen(PenKind::Highlighter));
+    }
+
+    #[test]
+    fn select_mode_switch_is_interactive_when_empty_and_when_object_selected() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        crate::activate_select_tool(&mut app);
+        assert!(!app.view.freeform_lasso_mode);
+
+        let ctx = egui::Context::default();
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut tray_rect = egui::Rect::NOTHING;
+        for frame in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1280.0, 800.0),
+                )),
+                time: Some(f64::from(frame) * 0.08 + 0.1),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            if let Some(r) = find_tray_frame_rect(&out.shapes, t.panel_bg, 90.0) {
+                tray_rect = r;
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(tray_rect.is_positive());
+
+        // Click "Lasso" in empty select tray.
+        let boxes = {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1280.0, 800.0),
+                    )),
+                    time: Some(0.35),
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            let b = collect_text_boxes_inside(&out.shapes, tray_rect);
+            out.drop_without_applying_deltas();
+            b
+        };
+        assert!(
+            boxes.iter().any(|(txt, _)| txt == "Paste"),
+            "external image/SVG Paste must be available even without an in-app selection"
+        );
+        let lasso_center = boxes
+            .iter()
+            .find(|(txt, _)| txt == "Lasso")
+            .map(|(_, r)| r.center())
+            .expect("expected Lasso button in select tray");
+        let click_lasso = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1280.0, 800.0),
+                )),
+                time: Some(0.40),
+                events: vec![
+                    egui::Event::PointerMoved(lasso_center),
+                    egui::Event::PointerButton {
+                        pos: lasso_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: lasso_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        click_lasso.drop_without_applying_deltas();
+        assert!(
+            app.view.freeform_lasso_mode,
+            "clicking Lasso in select tray must enable freeform_lasso_mode"
+        );
+
+        // Now select a shape and verify the compact [Box | Lasso] toggle remains present & working.
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 100.0, "y1": 100.0, "x2": 220.0, "y2": 180.0 }),
+            )
+            .unwrap();
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+        let mut sel_tray = egui::Rect::NOTHING;
+        let mut sel_shapes = Vec::new();
+        let mut sel_boxes = Vec::new();
+        for frame in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1280.0, 800.0),
+                    )),
+                    time: Some(0.48 + f64::from(frame) * 0.08),
+                    predicted_dt: 0.08,
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            if let Some(r) = find_tray_frame_rect(&out.shapes, t.panel_bg, 90.0) {
+                sel_tray = r;
+                sel_shapes = out.shapes.clone();
+                sel_boxes = collect_text_boxes_inside(&out.shapes, sel_tray);
+            }
+            out.drop_without_applying_deltas();
+        }
+        assert!(sel_tray.is_positive());
+        for hidden in ["Copy", "Cut", "Duplicate", "Save", "Paste", "Delete"] {
+            assert!(
+                !sel_boxes.iter().any(|(txt, _)| txt == hidden),
+                "selection tray should omit {hidden:?}"
+            );
+        }
+        let rows = collect_tray_widget_bounds_by_row(&sel_shapes, sel_tray);
+        let (row_cy, _, row_max_x) = rows
+            .last()
+            .copied()
+            .expect("expected widget rows in selection tray");
+        // Compact [Box | Lasso] switch sits at the right end of the last row (~62px wide).
+        let box_click_pos = egui::pos2(row_max_x - 45.0, row_cy);
+        let click_box = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1280.0, 800.0),
+                )),
+                time: Some(0.70),
+                events: vec![
+                    egui::Event::PointerMoved(box_click_pos),
+                    egui::Event::PointerButton {
+                        pos: box_click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: box_click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        click_box.drop_without_applying_deltas();
+        assert!(
+            !app.view.freeform_lasso_mode,
+            "clicking Box in selection tray must switch back to Box marquee mode"
+        );
+    }
+
+    #[test]
+    fn selection_tray_omits_clipboard_and_delete_buttons_while_shortcuts_and_sticker_save_work() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 120.0, "y1": 140.0, "x2": 260.0, "y2": 240.0 }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+        let ctx = egui::Context::default();
+        assert!(crate::copy_selection(&mut app, Some(&ctx), false));
+        assert!(app.session.clipboard.is_some());
+
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut tray_rect = egui::Rect::NOTHING;
+        let mut tray_boxes = Vec::new();
+        for frame in 0..3 {
+            let (shapes, _) = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                f64::from(frame) * 0.08 + 0.1,
+                0.08,
+                Vec::new(),
+            );
+            if let Some(r) = find_tray_frame_rect(&shapes, t.panel_bg, 90.0) {
+                tray_rect = r;
+                tray_boxes = collect_text_boxes_inside(&shapes, r);
+            }
+        }
+        assert!(tray_rect.is_positive());
+        assert!(
+            tray_boxes.iter().any(|(txt, _)| txt == "Rectangle"),
+            "expected shape controls in selection tray, got {tray_boxes:?}"
+        );
+        assert!(
+            tray_boxes.iter().any(|(txt, _)| txt.contains("Curve")),
+            "expected curve control in selection tray, got {tray_boxes:?}"
+        );
+        for hidden in ["Copy", "Cut", "Duplicate", "Save", "Paste", "Delete"] {
+            assert!(
+                !tray_boxes.iter().any(|(txt, _)| txt == hidden),
+                "unexpected {hidden:?} button in selection tray: {tray_boxes:?}"
+            );
+        }
+
+        // Open Stickers & Elements -> My Stickers while the shape is selected: the old inline
+        // save form is gone, listing only user-saved stickers.
+        app.view.elements_popover_open = true;
+        app.view.stickers_tab = crate::StickersTab::Saved;
+        let mut pop_shapes = Vec::new();
+        for f in 0..3 {
+            pop_shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                0.36 + f64::from(f) * 0.02,
+                0.02,
+                Vec::new(),
+            )
+            .0;
+        }
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let pop_texts = collect_text_boxes_inside(&pop_shapes, viewport);
+        assert!(
+            !pop_texts
+                .iter()
+                .any(|(txt, _)| txt == "Save current selection" || txt == "Save Selection"),
+            "inline sticker save form must be removed from My Stickers: {pop_texts:?}"
+        );
+
+        // Close popover -> floating selection popup appears; clicking Save as Sticker opens the modal.
+        app.view.elements_popover_open = false;
+        let mut time = 0.44_f64;
+        for _ in 0..4 {
+            time += 0.05;
+            step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.05,
+                Vec::new(),
+            );
+        }
+        let save_sticker_btn = crate::selection_popup::primary_button_center_for_app(
+            &app,
+            crate::selection_popup::SelectionPopupAction::SaveAsSticker,
+        )
+        .expect("expected Save as Sticker button in floating selection popup");
+        for pressed in [true, false] {
+            time += 0.02;
+            step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.02,
+                vec![
+                    egui::Event::PointerMoved(save_sticker_btn),
+                    egui::Event::PointerButton {
+                        pos: save_sticker_btn,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::SaveSticker)
+        );
+
+        let mut modal_shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.05;
+            modal_shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.05,
+                Vec::new(),
+            )
+            .0;
+        }
+        let new_col_label = collect_text_boxes_inside(&modal_shapes, viewport)
+            .into_iter()
+            .find(|(txt, _)| txt == "New collection")
+            .map(|(_, r)| r.center())
+            .expect("expected New collection tile in SaveSticker modal");
+        let new_col_card = egui::pos2(new_col_label.x, new_col_label.y - 36.0);
+        for pressed in [true, false] {
+            time += 0.02;
+            step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.02,
+                vec![
+                    egui::Event::PointerMoved(new_col_card),
+                    egui::Event::PointerButton {
+                        pos: new_col_card,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(
+            app.view.save_sticker_step,
+            crate::SaveStickerStep::CreateCollection
+        );
+        for _ in 0..5 {
+            time += 0.05;
+            modal_shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.05,
+                Vec::new(),
+            )
+            .0;
+        }
+        app.view.sticker_collection_name_draft = "Tray Shapes".to_string();
+        let confirm_pos = collect_text_boxes_inside(&modal_shapes, viewport)
+            .into_iter()
+            .find(|(txt, _)| txt == "Create collection")
+            .map(|(_, r)| r.center())
+            .expect("expected Create collection CTA in modal");
+        for pressed in [true, false] {
+            time += 0.02;
+            step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                time,
+                0.02,
+                vec![
+                    egui::Event::PointerMoved(confirm_pos),
+                    egui::Event::PointerButton {
+                        pos: confirm_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.view.active_modal, None);
+        assert_eq!(app.session.prefs.saved_elements.len(), 1);
+        assert!(app.session.prefs.saved_elements[0].name.is_empty());
+        assert_eq!(
+            app.session.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Tray Shapes")
+        );
+
+        // Verify keyboard Delete still deletes the selected shape.
+        time += 0.04;
+        step_editor_frame(
+            &ctx,
+            &mut app,
+            Vec2::new(1280.0, 800.0),
+            time,
+            0.04,
+            vec![egui::Event::Key {
+                key: egui::Key::Delete,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.session.doc.shapes.is_empty());
+    }
+
+    #[test]
+    fn selected_open_polygon_exposes_curve_control_starting_at_default_6_pt() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({
+                    "kind": "Polygon",
+                    "open": true,
+                    "x1": 100.0,
+                    "y1": 100.0,
+                    "x2": 260.0,
+                    "y2": 260.0,
+                    "curve": papercraft_doc::GeometricShape::DEFAULT_SOFT_CORNER_CURVE,
+                    "points": [
+                        { "x": 100.0, "y": 260.0 },
+                        { "x": 120.0, "y": 100.0 },
+                        { "x": 260.0, "y": 140.0 },
+                        { "x": 240.0, "y": 250.0 }
+                    ]
+                }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+
+        let ctx = egui::Context::default();
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut sel_boxes = Vec::new();
+        let mut tray_rect = egui::Rect::NOTHING;
+        let mut last_shapes = Vec::new();
+        for frame in 0..3 {
+            let (shapes, _) = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                f64::from(frame) * 0.08 + 0.1,
+                0.08,
+                Vec::new(),
+            );
+            if let Some(r) = find_tray_frame_rect(&shapes, t.panel_bg, 90.0) {
+                tray_rect = r;
+                sel_boxes = collect_text_boxes_inside(&shapes, r);
+                last_shapes = shapes;
+            }
+        }
+        assert!(tray_rect.is_positive());
+        assert!(
+            sel_boxes.iter().any(|(txt, _)| txt == "Polygon"),
+            "expected Polygon active in selection tray, got {sel_boxes:?}"
+        );
+        let tray_text: String = last_shapes
+            .iter()
+            .filter(|cs| tray_rect.intersects(cs.shape.visual_bounding_rect()))
+            .map(|cs| collect_text_shapes(std::slice::from_ref(cs)))
+            .collect();
+        assert!(
+            tray_text.contains("Curve ")
+                && sel_boxes.iter().any(|(txt, _)| txt == "6")
+                && tray_text.contains(" pt"),
+            "expected Curve 6 pt control in selection tray for open polygon, got boxes={sel_boxes:?}, text={tray_text:?}"
+        );
+    }
+
+    fn step_editor_frame(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: f64,
+        dt: f32,
+        events: Vec<egui::Event>,
+    ) -> (Vec<egui::epaint::ClippedShape>, egui::CursorIcon) {
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                predicted_dt: dt,
+                events,
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        let shapes = out.shapes.clone();
+        let cursor = out.platform_output.cursor_icon;
+        out.drop_without_applying_deltas();
+        (shapes, cursor)
+    }
+
+    #[test]
+    fn floating_color_dock_opens_on_left_edge_for_color_tools_and_hides_for_non_color_tools() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        // 1. Pen mode: top tray keeps thickness dots; color dock opens vertically on left edge.
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let (shapes, _) =
+            step_editor_frame(&ctx, &mut app, viewport, time + 0.08, 0.08, Vec::new());
+        time += 0.08;
+        let top_tray = find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("pen top tray");
+        assert!(
+            top_tray.width() <= 440.0 && (48.0..=54.0).contains(&top_tray.height()),
+            "pen top tray should only hold thickness dots + horizontal slider + smoothing pill (no swatches or presets pill), got {top_tray:?}"
+        );
+        let dock_rect = app.view.color_dock.last_rect;
+        assert!(dock_rect.is_positive(), "pen mode must show floating dock");
+        assert!(!app.session.prefs.dock_presets_pinned);
+        assert!(
+            dock_rect.height() > dock_rect.width() && (46.0..=56.0).contains(&dock_rect.width()),
+            "pen floating dock should start with presets collapsed (~50 px wide), got {dock_rect:?}"
+        );
+        assert!(
+            (dock_rect.left() - COLOR_DOCK_OUTER_MARGIN).abs() <= 2.0,
+            "color dock must open on the left edge of canvas, got {dock_rect:?}"
+        );
+        assert!(
+            dock_rect.top() > top_tray.bottom(),
+            "color dock must sit cleanly below top tray"
+        );
+
+        // 2. Opening Pages sidebar on the left glides the docked color bar inward so it stays visible.
+        app.view.pages_sidebar_open = true;
+        for _ in 0..12 {
+            time += 0.05;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
+        }
+        let shifted_dock = app.view.color_dock.last_rect;
+        let canvas_left = crate::pages_sidebar::DEFAULT_SIDEBAR_WIDTH;
+        assert!(
+            shifted_dock.left() >= canvas_left + COLOR_DOCK_OUTER_MARGIN - 2.0,
+            "color dock {shifted_dock:?} must stay clear of left pages sidebar ({canvas_left})"
+        );
+        app.view.pages_sidebar_open = false;
+        for _ in 0..12 {
+            time += 0.05;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
+        }
+
+        // 3. Eraser has no colors -> color dock fades out and disappears.
+        app.session
+            .execute("tool.select", &json!({ "tool": "Eraser" }))
+            .unwrap();
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            !app.view.color_dock.last_rect.is_positive(),
+            "eraser must hide color dock"
+        );
+
+        // 4. Select empty and Image selection have no colors -> hidden.
+        crate::activate_select_tool(&mut app);
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(!app.view.color_dock.last_rect.is_positive());
+
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([0x28, 0x66, 0xE8, 0xFF]));
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "image.insert",
+                &json!({
+                    "x": 100.0,
+                    "y": 100.0,
+                    "w": 80.0,
+                    "h": 80.0,
+                    "base64_bytes": base64_encode_for_test(&png_bytes),
+                }),
+            )
+            .unwrap();
+        app.view.selected_object = Some(crate::SelectedObject::Image(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Image(0)];
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            !app.view.color_dock.last_rect.is_positive(),
+            "image-only selection must hide color dock"
+        );
+
+        // 5. LaserPointer has 4 laser colors -> dock shows on the left side cleanly.
+        app.view.clear_selection();
+        app.session
+            .execute("tool.select", &json!({ "tool": "LaserPointer" }))
+            .unwrap();
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            app.view.color_dock.last_rect.is_positive(),
+            "laser pointer must show laser colors in floating color dock"
+        );
+    }
+
+    fn base64_encode_for_test(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+            let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn floating_color_dock_drags_smoothly_via_tip_grip_preserves_pos_and_double_click_redocks() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        let initial_rect = app.view.color_dock.last_rect;
+        assert!(initial_rect.is_positive());
+        let grip_pos = egui::pos2(
+            initial_rect.center().x,
+            initial_rect.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+
+        // Hover grip -> Grab cursor.
+        time += 0.03;
+        let (_, hover_cursor) = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![egui::Event::PointerMoved(grip_pos)],
+        );
+        assert_eq!(hover_cursor, egui::CursorIcon::Grab);
+
+        // Press and drag grip to right-center of canvas (~450px right, ~60px up).
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![
+                egui::Event::PointerMoved(grip_pos),
+                egui::Event::PointerButton {
+                    pos: grip_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+
+        let drag_target = egui::pos2(grip_pos.x + 450.0, grip_pos.y - 60.0);
+        time += 0.02;
+        let (_, drag_cursor) = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.02,
+            vec![egui::Event::PointerMoved(drag_target)],
+        );
+        assert_eq!(drag_cursor, egui::CursorIcon::Grabbing);
+
+        // Smooth glide across intermediate frames (not teleporting in one frame, then settling cleanly).
+        time += 0.016;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.016,
+            vec![egui::Event::PointerMoved(drag_target)],
+        );
+        let mid_rect = app.view.color_dock.last_rect;
+        assert!(
+            mid_rect.left() > initial_rect.left() + 20.0
+                && mid_rect.left() < initial_rect.left() + 445.0,
+            "expected smooth intermediate drag glide between {initial_rect:?} and target, got {mid_rect:?}"
+        );
+
+        // Release and settle smoothly.
+        time += 0.02;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.02,
+            vec![
+                egui::Event::PointerMoved(drag_target),
+                egui::Event::PointerButton {
+                    pos: drag_target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for _ in 0..15 {
+            time += 0.025;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.025, Vec::new());
+        }
+        let settled_rect = app.view.color_dock.last_rect;
+        assert!(
+            (settled_rect.left() - (initial_rect.left() + 450.0)).abs() <= 4.0,
+            "expected settled dock near dragged target, got {settled_rect:?} from {initial_rect:?}"
+        );
+        assert!(
+            app.session.doc.strokes.is_empty(),
+            "dragging the color dock must never draw strokes on canvas"
+        );
+
+        // Click a swatch inside the moved dock -> changes pen color without drawing on canvas.
+        let initial_pen_color = app.session.pen(PenKind::FountainPen).color;
+        let fourth_swatch_pos = egui::pos2(
+            settled_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_SWATCH_SIZE.x * 0.5,
+            settled_rect.top()
+                + COLOR_DOCK_INNER_MARGIN_Y
+                + COLOR_DOCK_GRIP_SIZE.y
+                + COLOR_DOCK_DIVIDER_H * 2.0
+                + COLOR_DOCK_WILDCARD_SIZE.y
+                + COLOR_DOCK_ITEM_GAP * 7.0
+                + COLOR_DOCK_SWATCH_SIZE.y * 3.5,
+        );
+        for pressed in [true, false] {
+            time += 0.025;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.025,
+                vec![
+                    egui::Event::PointerMoved(fourth_swatch_pos),
+                    egui::Event::PointerButton {
+                        pos: fourth_swatch_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_ne!(
+            app.session.pen(PenKind::FountainPen).color,
+            initial_pen_color,
+            "clicking swatch inside moved dock must change pen color"
+        );
+        assert!(app.session.doc.strokes.is_empty());
+
+        // Switch to Eraser (hides dock) and back to FountainPen -> keeps user's dragged position!
+        app.session
+            .execute("tool.select", &json!({ "tool": "Eraser" }))
+            .unwrap();
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            (app.view.color_dock.last_rect.left() - settled_rect.left()).abs() <= 2.0,
+            "switching tools within the same session must preserve dragged color dock position"
+        );
+
+        // Double-click grip handle -> smoothly glides back to the left edge!
+        let moved_grip_pos = egui::pos2(
+            settled_rect.center().x,
+            settled_rect.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        for pressed in [true, false, true, false] {
+            time += 0.03;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(moved_grip_pos),
+                    egui::Event::PointerButton {
+                        pos: moved_grip_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(
+            app.view.color_dock.custom_pos.is_none(),
+            "double-clicking grip handle must reset custom_pos back to side docking"
+        );
+        for _ in 0..20 {
+            time += 0.03;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.03, Vec::new());
+        }
+        let redocked_rect = app.view.color_dock.last_rect;
+        assert!(
+            (redocked_rect.left() - initial_rect.left()).abs() <= 2.0,
+            "expected dock to glide back to initial left edge {initial_rect:?}, got {redocked_rect:?}"
+        );
+    }
+
+    #[test]
+    fn color_picker_opened_from_left_color_dock_positions_to_its_right_without_overlapping() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        let dock_rect = app.view.color_dock.last_rect;
+        let palette_btn_pos = dock_palette_btn_pos(dock_rect, true, false);
+        for pressed in [true, false] {
+            time += 0.04;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.04,
+                vec![
+                    egui::Event::PointerMoved(palette_btn_pos),
+                    egui::Event::PointerButton {
+                        pos: palette_btn_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(app.view.color_picker.open);
+
+        // Let the popover Area initialize and finish its fade-in animation.
+        let mut shapes = Vec::new();
+        for _ in 0..6 {
+            time += 0.05;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        }
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut picker_rect = None;
+        fn find_picker(shape: &egui::Shape, fill: Color32, out: &mut Option<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if rs.fill == fill
+                        && rs.corner_radius == CornerRadius::same(10)
+                        && rs.rect.width() >= 280.0
+                        && rs.rect.height() >= 200.0 =>
+                {
+                    *out = Some(rs.rect);
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        find_picker(s, fill, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for c in &shapes {
+            find_picker(&c.shape, t.field_bg, &mut picker_rect);
+        }
+        let picker = picker_rect.expect("color picker popover rect");
+        assert!(
+            picker.left() >= dock_rect.right(),
+            "color picker {picker:?} should open cleanly to the right of left-docked color bar {dock_rect:?}"
+        );
+    }
+
+    #[test]
+    fn placing_sticker_centers_at_active_camera_viewport_not_page_center() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        // Zoom in and pan so the camera center rests over the upper-left quadrant of the page,
+        // well away from the geometric page center (page_w * 0.5, page_h * 0.5).
+        app.view.fit_requested = false;
+        app.view.motion.camera_glide = None;
+        app.view.zoom = 1.8;
+        let canvas_rect = app.view.last_canvas_rect.expect("canvas rect recorded");
+        let target_page = papercraft_geom::Point::new(220.0, 260.0);
+        app.view.pan = [
+            f64::from(canvas_rect.center().x) - target_page.x * 1.8,
+            f64::from(canvas_rect.center().y) - target_page.y * 1.8,
+        ];
+        app.view.elements_popover_open = true;
+
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            time += 0.06;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.06, Vec::new()).0;
+        }
+
+        let expected_center = app.camera_center_page_point();
+        assert!((expected_center.x - target_page.x).abs() < 1.0);
+        assert!((expected_center.y - target_page.y).abs() < 1.0);
+
+        // Find and click the "Reminder" starter sticker card in the open popover.
+        fn find_text_center(
+            shapes: &[egui::epaint::ClippedShape],
+            label: &str,
+        ) -> Option<egui::Pos2> {
+            fn visit(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    egui::Shape::Vec(v) => v.iter().find_map(|s| visit(s, label)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, label))
+        }
+
+        let sticker_pos =
+            find_text_center(&shapes, "Reminder").expect("Reminder sticker label should render");
+        for pressed in [true, false] {
+            time += 0.04;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.04,
+                vec![
+                    egui::Event::PointerMoved(sticker_pos),
+                    egui::Event::PointerButton {
+                        pos: sticker_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+
+        assert!(!app.view.elements_popover_open);
+        assert_eq!(app.session.doc.images.len(), 1);
+        let placed = &app.session.doc.images[0];
+        let placed_cx = placed.x + placed.width * 0.5;
+        let placed_cy = placed.y + placed.height * 0.5;
+        assert!(
+            (placed_cx - expected_center.x).abs() < 1.0
+                && (placed_cy - expected_center.y).abs() < 1.0,
+            "expected sticker centered near camera {expected_center:?}, got ({placed_cx}, {placed_cy})"
+        );
+        let page_cx = f64::from(app.session.doc.width) * 0.5;
+        let page_cy = f64::from(app.session.doc.height) * 0.5;
+        assert!(
+            (placed_cx - page_cx).abs() > 100.0 && (placed_cy - page_cy).abs() > 100.0,
+            "sticker should not be placed at geometric page center ({page_cx}, {page_cy})"
+        );
+    }
+
+    #[test]
+    fn activating_ruler_centers_and_scales_proportionally_to_active_camera_zoom() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        // 1. Zoom in and pan to the upper-left quadrant, well away from page center.
+        app.view.fit_requested = false;
+        app.view.motion.camera_glide = None;
+        app.view.zoom = 1.8;
+        let canvas_rect = app.view.last_canvas_rect.expect("canvas rect recorded");
+        let target_page = papercraft_geom::Point::new(220.0, 260.0);
+        app.view.pan = [
+            f64::from(canvas_rect.center().x) - target_page.x * 1.8,
+            f64::from(canvas_rect.center().y) - target_page.y * 1.8,
+        ];
+
+        toggle_ruler_tool(&mut app);
+        assert!(app.view.ruler_active);
+        let expected_center = app.camera_center_page_point();
+        assert!((app.view.ruler_center[0] - expected_center.x).abs() < 1.0);
+        assert!((app.view.ruler_center[1] - expected_center.y).abs() < 1.0);
+        let page_cx = f64::from(app.session.doc.width) * 0.5;
+        let page_cy = f64::from(app.session.doc.height) * 0.5;
+        assert!(
+            (app.view.ruler_center[0] - page_cx).abs() > 100.0
+                && (app.view.ruler_center[1] - page_cy).abs() > 100.0,
+            "ruler should spawn at active camera center, not page center"
+        );
+        let len_at_1_8 = app.view.ruler_length;
+        let screen_len_1 = len_at_1_8 * 1.8;
+        let screen_depth_1 = app.view.ruler_depth * 1.8;
+        assert!(
+            screen_len_1 <= f64::from(canvas_rect.width()) * 0.70 && screen_len_1 >= 180.0,
+            "expected zoomed ruler screen length to fit proportionally in viewport, got {screen_len_1}"
+        );
+        assert!(
+            (26.0..=61.0).contains(&screen_depth_1),
+            "expected zoomed ruler screen depth in ergonomic bounds, got {screen_depth_1}"
+        );
+
+        // 2. Deactivate, rotate ruler preference, pan/zoom to bottom-right quadrant, and re-activate.
+        toggle_ruler_tool(&mut app);
+        assert!(!app.view.ruler_active);
+        app.view.ruler_angle = std::f64::consts::FRAC_PI_2;
+        app.view.zoom = 3.5;
+        let target_page_2 = papercraft_geom::Point::new(980.0, 1340.0);
+        app.view.pan = [
+            f64::from(canvas_rect.center().x) - target_page_2.x * 3.5,
+            f64::from(canvas_rect.center().y) - target_page_2.y * 3.5,
+        ];
+
+        toggle_ruler_tool(&mut app);
+        assert!(app.view.ruler_active);
+        let expected_center_2 = app.camera_center_page_point();
+        assert!((app.view.ruler_center[0] - expected_center_2.x).abs() < 1.0);
+        assert!((app.view.ruler_center[1] - expected_center_2.y).abs() < 1.0);
+        assert!(
+            (app.view.ruler_angle - std::f64::consts::FRAC_PI_2).abs() < 1e-6,
+            "subsequent activation should keep the user's ruler angle"
+        );
+        assert!(
+            app.view.ruler_length < len_at_1_8,
+            "expected ruler length in page units to scale down at zoom 3.5 (< {len_at_1_8}), got {}",
+            app.view.ruler_length
+        );
+        let screen_span_y = app.view.ruler_length * 3.5;
+        let screen_depth_2 = app.view.ruler_depth * 3.5;
+        assert!(
+            screen_span_y <= f64::from(canvas_rect.height()) * 0.70 && screen_span_y >= 180.0,
+            "vertical zoomed ruler screen span {screen_span_y} must fit canvas height {}",
+            canvas_rect.height()
+        );
+        assert!(
+            (26.0..=61.0).contains(&screen_depth_2),
+            "vertical ruler screen depth must stay ergonomic at zoom 3.5, got {screen_depth_2}"
+        );
+
+        // 3. Active camera_glide uses the glide's target camera center & target zoom for sizing.
+        toggle_ruler_tool(&mut app);
+        let glide_target = papercraft_geom::Point::new(140.0, 180.0);
+        let glide_zoom = 2.5_f32;
+        app.view.motion.camera_glide = Some(crate::motion::CameraGlide::new(
+            app.view.zoom,
+            app.view.pan,
+            glide_zoom,
+            [
+                f64::from(canvas_rect.center().x) - glide_target.x * f64::from(glide_zoom),
+                f64::from(canvas_rect.center().y) - glide_target.y * f64::from(glide_zoom),
+            ],
+            [
+                f64::from(canvas_rect.center().x),
+                f64::from(canvas_rect.center().y),
+            ],
+        ));
+        toggle_ruler_tool(&mut app);
+        assert!((app.view.ruler_center[0] - glide_target.x).abs() < 1.0);
+        assert!((app.view.ruler_center[1] - glide_target.y).abs() < 1.0);
+        let glide_screen_span_y = app.view.ruler_length * f64::from(glide_zoom);
+        let glide_screen_depth = app.view.ruler_depth * f64::from(glide_zoom);
+        assert!(
+            glide_screen_span_y <= f64::from(canvas_rect.height()) * 0.70
+                && glide_screen_span_y >= 180.0
+        );
+        assert!((26.0..=61.0).contains(&glide_screen_depth));
+    }
+
+    #[test]
+    fn floating_color_dock_wildcard_is_pinned_separate_for_ink_and_highlighter_and_opens_only_picker()
+     {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        let initial_dock_rect = app.view.color_dock.last_rect;
+        let initial_ink_wildcard = app.session.prefs.wildcard_ink;
+        let initial_hl_wildcard = app.session.prefs.wildcard_highlighter;
+
+        // Click the pinned wildcard dot at the top of the dock (right below grip + divider).
+        let wildcard_pos = egui::pos2(
+            initial_dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_WILDCARD_SIZE.x * 0.5,
+            initial_dock_rect.top()
+                + COLOR_DOCK_INNER_MARGIN_Y
+                + COLOR_DOCK_GRIP_SIZE.y
+                + COLOR_DOCK_ITEM_GAP
+                + COLOR_DOCK_DIVIDER_H
+                + COLOR_DOCK_ITEM_GAP
+                + COLOR_DOCK_WILDCARD_SIZE.y * 0.5,
+        );
+        for pressed in [true, false] {
+            time += 0.04;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.04,
+                vec![
+                    egui::Event::PointerMoved(wildcard_pos),
+                    egui::Event::PointerButton {
+                        pos: wildcard_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.session.active_pen().color, initial_ink_wildcard);
+        assert_eq!(
+            app.view.color_dock.selected_wildcard,
+            Some(PaletteTarget::Ink)
+        );
+        assert!(
+            !app.view.color_picker.open,
+            "first click selects the wildcard color without opening a popover"
+        );
+
+        // Click the first Classic palette swatch right below the wildcard divider to switch back.
+        let first_swatch_pos = egui::pos2(
+            initial_dock_rect.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_SWATCH_SIZE.x * 0.5,
+            initial_dock_rect.top()
+                + COLOR_DOCK_INNER_MARGIN_Y
+                + COLOR_DOCK_GRIP_SIZE.y
+                + COLOR_DOCK_DIVIDER_H * 2.0
+                + COLOR_DOCK_WILDCARD_SIZE.y
+                + COLOR_DOCK_ITEM_GAP * 4.0
+                + COLOR_DOCK_SWATCH_SIZE.y * 0.5,
+        );
+        for pressed in [true, false] {
+            time += 0.04;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.04,
+                vec![
+                    egui::Event::PointerMoved(first_swatch_pos),
+                    egui::Event::PointerButton {
+                        pos: first_swatch_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(
+            app.session.active_pen().color.to_hex(),
+            papercraft_color::INK_PALETTE[0].color.to_hex()
+        );
+        assert_eq!(app.view.color_dock.selected_wildcard, None);
+        assert!(
+            (app.view.color_dock.last_rect.height() - initial_dock_rect.height()).abs() <= 1.0,
+            "wildcard dot stays pinned in the dock without changing dock height"
+        );
+
+        // Click wildcard dot to alternate back, then click again while active to open pure Color Picker.
+        for _click in 0..2 {
+            for pressed in [true, false] {
+                time += 0.04;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.04,
+                    vec![
+                        egui::Event::PointerMoved(wildcard_pos),
+                        egui::Event::PointerButton {
+                            pos: wildcard_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        assert_eq!(app.session.active_pen().color, initial_ink_wildcard);
+        assert!(app.view.color_picker.is_wildcard_mode());
+        assert!(!app.view.color_picker.is_palette_mode());
+
+        // Switching to Highlighter keeps a completely separate wildcard color.
+        app.view.color_picker.close();
+        app.session
+            .execute("tool.select", &json!({ "tool": "Highlighter" }))
+            .unwrap();
+        for _ in 0..6 {
+            time += 0.05;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
+        }
+        let hl_dock = app.view.color_dock.last_rect;
+        let hl_wildcard_pos = egui::pos2(
+            hl_dock.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_WILDCARD_SIZE.x * 0.5,
+            hl_dock.top()
+                + COLOR_DOCK_INNER_MARGIN_Y
+                + COLOR_DOCK_GRIP_SIZE.y
+                + COLOR_DOCK_ITEM_GAP
+                + COLOR_DOCK_DIVIDER_H
+                + COLOR_DOCK_ITEM_GAP
+                + COLOR_DOCK_WILDCARD_SIZE.y * 0.5,
+        );
+        for pressed in [true, false] {
+            time += 0.04;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.04,
+                vec![
+                    egui::Event::PointerMoved(hl_wildcard_pos),
+                    egui::Event::PointerButton {
+                        pos: hl_wildcard_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.session.active_pen().color, initial_hl_wildcard);
+        assert_eq!(app.session.prefs.wildcard_ink, initial_ink_wildcard);
+        assert_ne!(initial_ink_wildcard, initial_hl_wildcard);
+    }
+
+    fn find_slider_track_inside(
+        shapes: &[egui::epaint::ClippedShape],
+        tray_rect: egui::Rect,
+    ) -> Option<egui::Rect> {
+        let mut best: Option<egui::Rect> = None;
+        fn visit(shape: &egui::Shape, tray_rect: egui::Rect, best: &mut Option<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if tray_rect.contains_rect(rs.rect.shrink(0.5))
+                        && (rs.rect.height() - PATH_SIZE_TRACK_HEIGHT).abs() <= 0.5
+                        && rs.rect.width() >= 70.0 =>
+                {
+                    let replace = best.is_none_or(|cur| rs.rect.width() > cur.width());
+                    if replace {
+                        *best = Some(rs.rect);
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        visit(item, tray_rect, best);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in shapes {
+            visit(&clipped.shape, tray_rect, &mut best);
+        }
+        best
+    }
+
+    #[test]
+    fn path_size_slider_adjusts_all_pens_shape_insert_and_selected_paths_with_single_undo() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut time = 0.0_f64;
+
+        let settle_tray = |ctx: &egui::Context,
+                           app: &mut PaperCraftApp,
+                           time: &mut f64|
+         -> (egui::Rect, egui::Rect) {
+            let mut shapes = Vec::new();
+            for _ in 0..4 {
+                *time += 0.08;
+                shapes = step_editor_frame(ctx, app, viewport, *time, 0.08, Vec::new()).0;
+            }
+            let tray = find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("tray rect");
+            let track = find_slider_track_inside(&shapes, tray).expect("slider track inside tray");
+            (tray, track)
+        };
+
+        let click_pos =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    *time += 0.03;
+                    let _ = step_editor_frame(
+                        ctx,
+                        app,
+                        viewport,
+                        *time,
+                        0.03,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+
+        let drag_across = |ctx: &egui::Context,
+                           app: &mut PaperCraftApp,
+                           time: &mut f64,
+                           start: egui::Pos2,
+                           mid: egui::Pos2,
+                           end: egui::Pos2| {
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(start),
+                    egui::Event::PointerButton {
+                        pos: start,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for pos in [mid, end] {
+                *time += 0.03;
+                let _ = step_editor_frame(
+                    ctx,
+                    app,
+                    viewport,
+                    *time,
+                    0.03,
+                    vec![egui::Event::PointerMoved(pos)],
+                );
+            }
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(end),
+                    egui::Event::PointerButton {
+                        pos: end,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        };
+
+        // 1. All 5 pen kinds expose the 3 presets + horizontal slider and respond to clicks.
+        for (tool_name, kind, expected_min_after_click) in [
+            ("FountainPen", PenKind::FountainPen, 16.0_f32),
+            ("BallPen", PenKind::BallPen, 16.0),
+            ("BrushPen", PenKind::BrushPen, 16.0),
+            ("Highlighter", PenKind::Highlighter, 42.0),
+            ("Pencil", PenKind::Pencil, 10.0),
+        ] {
+            app.session
+                .execute("tool.select", &json!({ "tool": tool_name }))
+                .unwrap();
+            let (_, track) = settle_tray(&ctx, &mut app, &mut time);
+            let target = egui::pos2(track.left() + track.width() * 0.85, track.center().y);
+            click_pos(&ctx, &mut app, &mut time, target);
+            let actual = app.session.pen(kind).size;
+            assert!(
+                actual >= expected_min_after_click,
+                "{tool_name}: expected slider click at 85% to raise size >= {expected_min_after_click}, got {actual}"
+            );
+        }
+
+        // 2. Shape insert mode also exposes the slider and inserts geometric shapes at that width.
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        app.view.shape_insert_mode = true;
+        let (_, shape_insert_track) = settle_tray(&ctx, &mut app, &mut time);
+        let insert_target = egui::pos2(
+            shape_insert_track.left() + shape_insert_track.width() * 0.75,
+            shape_insert_track.center().y,
+        );
+        click_pos(&ctx, &mut app, &mut time, insert_target);
+        let expected_shape_w = app.session.pen(PenKind::FountainPen).size;
+        assert!(expected_shape_w > 12.0);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 100.0, "y1": 100.0, "x2": 220.0, "y2": 180.0 }),
+            )
+            .unwrap();
+        assert!((app.session.doc.shapes[0].width - expected_shape_w).abs() < 0.05);
+        app.view.shape_insert_mode = false;
+
+        // 3. Selected stroke: dragging slider updates stroke width and coalesces into 1 Undo step.
+        app.session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "pen": papercraft_doc::PenSettings::fountain_pen(),
+                    "points": [
+                        { "x": 80.0, "y": 80.0, "pressure": 0.5 },
+                        { "x": 160.0, "y": 110.0, "pressure": 0.6 },
+                    ]
+                }),
+            )
+            .unwrap();
+        let stroke_id = app.session.doc.strokes[0].id;
+        let orig_stroke_size = app.session.doc.strokes[0].pen.size;
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Stroke(stroke_id));
+        app.view.selected_objects = vec![crate::SelectedObject::Stroke(stroke_id)];
+        let (_, stroke_track) = settle_tray(&ctx, &mut app, &mut time);
+        drag_across(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                stroke_track.left() + stroke_track.width() * 0.25,
+                stroke_track.center().y,
+            ),
+            egui::pos2(
+                stroke_track.left() + stroke_track.width() * 0.55,
+                stroke_track.center().y,
+            ),
+            egui::pos2(
+                stroke_track.left() + stroke_track.width() * 0.90,
+                stroke_track.center().y,
+            ),
+        );
+        let dragged_stroke_size = app.session.doc.strokes[0].pen.size;
+        assert!(
+            dragged_stroke_size > 18.0,
+            "expected selected stroke drag to reach > 18 pt, got {dragged_stroke_size}"
+        );
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        assert!(
+            (app.session.doc.strokes[0].pen.size - orig_stroke_size).abs() < 0.05,
+            "single edit.undo must restore original stroke size {orig_stroke_size}, got {}",
+            app.session.doc.strokes[0].pen.size
+        );
+
+        // 4. Selected geometric shape: dragging slider updates shape width and coalesces into 1 Undo step.
+        let orig_shape_width = app.session.doc.shapes[0].width;
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+        let (_, sel_shape_track) = settle_tray(&ctx, &mut app, &mut time);
+        drag_across(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                sel_shape_track.left() + sel_shape_track.width() * 0.60,
+                sel_shape_track.center().y,
+            ),
+            egui::pos2(
+                sel_shape_track.left() + sel_shape_track.width() * 0.35,
+                sel_shape_track.center().y,
+            ),
+            egui::pos2(
+                sel_shape_track.left() + sel_shape_track.width() * 0.10,
+                sel_shape_track.center().y,
+            ),
+        );
+        let dragged_shape_width = app.session.doc.shapes[0].width;
+        assert!(
+            dragged_shape_width < 4.5,
+            "expected selected shape drag to reach < 4.5 pt, got {dragged_shape_width}"
+        );
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        assert!(
+            (app.session.doc.shapes[0].width - orig_shape_width).abs() < 0.05,
+            "single edit.undo must restore original shape width {orig_shape_width}, got {}",
+            app.session.doc.shapes[0].width
+        );
+    }
+
+    #[test]
+    fn pen_context_tray_smoothing_popover_toggles_and_adjusts_strength() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let settle = |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64| {
+            let mut shapes = Vec::new();
+            for _ in 0..4 {
+                *time += 0.08;
+                shapes = step_editor_frame(ctx, app, viewport, *time, 0.08, Vec::new()).0;
+            }
+            shapes
+        };
+
+        let find_text =
+            |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<egui::Pos2> {
+                fn visit(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+                    match shape {
+                        egui::Shape::Text(t) if t.galley.text() == needle => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                        _ => None,
+                    }
+                }
+                shapes.iter().find_map(|c| visit(&c.shape, needle))
+            };
+
+        let click_at =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    *time += 0.03;
+                    let _ = step_editor_frame(
+                        ctx,
+                        app,
+                        viewport,
+                        *time,
+                        0.03,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+
+        let collect_all_texts = |shapes: &[egui::epaint::ClippedShape]| -> String {
+            let mut out = String::new();
+            fn visit(shape: &egui::Shape, buf: &mut String) {
+                match shape {
+                    egui::Shape::Text(t) => {
+                        buf.push_str(t.galley.text());
+                        buf.push('\n');
+                    }
+                    egui::Shape::Vec(items) => {
+                        for s in items {
+                            visit(s, buf);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in shapes {
+                visit(&c.shape, &mut out);
+            }
+            out
+        };
+
+        let shapes = settle(&ctx, &mut app, &mut time);
+        let pill_pos =
+            find_text(&shapes, "50%").expect("default 50% smoothing pill in context tray");
+        assert_eq!(
+            app.session.pen(PenKind::FountainPen).smoothing.preset(),
+            papercraft_doc::StabilizationPreset::ArithmeticBuffer10
+        );
+        assert_eq!(
+            app.session.pen(PenKind::FountainPen).smoothing.buffer_size,
+            10
+        );
+        click_at(&ctx, &mut app, &mut time, pill_pos);
+        assert!(app.view.smoothing_popover_open);
+
+        let pop_shapes = settle(&ctx, &mut app, &mut time);
+        let pop_texts = collect_all_texts(&pop_shapes);
+        assert!(!pop_texts.contains("Style:"));
+        assert!(!pop_texts.contains("All styles"));
+        assert!(!pop_texts.contains("buffer"));
+        assert!(!pop_texts.contains("20"));
+        let off_pos = find_text(&pop_shapes, "Off").expect("Off level inside smoothing popover");
+        click_at(&ctx, &mut app, &mut time, off_pos);
+        assert!(
+            app.session
+                .pen(PenKind::FountainPen)
+                .smoothing
+                .is_smoothing_disabled()
+        );
+        assert!(
+            app.session.prefs.pen_smoothings[PenKind::FountainPen.index()].is_smoothing_disabled()
+        );
+
+        let pop_shapes2 = settle(&ctx, &mut app, &mut time);
+        let high_pos =
+            find_text(&pop_shapes2, "High").expect("High level inside smoothing popover");
+        click_at(&ctx, &mut app, &mut time, high_pos);
+        assert_eq!(
+            app.session.pen(PenKind::FountainPen).smoothing.preset(),
+            papercraft_doc::StabilizationPreset::ArithmeticBuffer10
+        );
+        assert_eq!(
+            app.session
+                .pen(PenKind::FountainPen)
+                .smoothing
+                .strength_percent(),
+            80
+        );
+        assert_eq!(
+            app.session.pen(PenKind::FountainPen).smoothing.buffer_size,
+            16
+        );
+        assert_eq!(
+            app.session.prefs.pen_smoothings[PenKind::FountainPen.index()].strength_percent(),
+            80
+        );
+
+        // Switching to BallPen keeps its independent 50% (buffer size 10) smoothing setting.
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!app.view.smoothing_popover_open);
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "BallPen" }))
+            .unwrap();
+        let ball_shapes = settle(&ctx, &mut app, &mut time);
+        let ball_pill = find_text(&ball_shapes, "50%").expect("BallPen starts with default 50%");
+        assert_eq!(app.session.pen(PenKind::BallPen).smoothing.buffer_size, 10);
+        click_at(&ctx, &mut app, &mut time, ball_pill);
+        assert!(app.view.smoothing_popover_open);
+
+        let ball_pop = settle(&ctx, &mut app, &mut time);
+        let low_pos = find_text(&ball_pop, "Low").expect("Low level inside BallPen popover");
+        click_at(&ctx, &mut app, &mut time, low_pos);
+        assert_eq!(
+            app.session
+                .pen(PenKind::BallPen)
+                .smoothing
+                .strength_percent(),
+            25
+        );
+        assert_eq!(app.session.pen(PenKind::BallPen).smoothing.buffer_size, 5);
+        assert_eq!(
+            app.session
+                .pen(PenKind::FountainPen)
+                .smoothing
+                .strength_percent(),
+            80
+        );
+        assert_eq!(
+            app.session.pen(PenKind::FountainPen).smoothing.buffer_size,
+            16
+        );
+
+        // Pressing Escape closes the smoothing popover.
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!app.view.smoothing_popover_open);
+    }
+
+    #[test]
+    fn shape_context_tray_omits_fill_and_opacity_pills_while_keeping_line_styles() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut time = 0.0_f64;
+
+        let assert_no_fill_controls =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, label: &str| {
+                let mut shapes = Vec::new();
+                for _ in 0..4 {
+                    *time += 0.08;
+                    shapes = step_editor_frame(ctx, app, viewport, *time, 0.08, Vec::new()).0;
+                }
+                let tray_rect =
+                    find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("shape top tray");
+                let boxes = collect_text_boxes_inside(&shapes, tray_rect);
+                for forbidden in ["Fill", "20%", "45%", "85%"] {
+                    assert!(
+                        !boxes.iter().any(|(txt, _)| txt == forbidden),
+                        "{label}: fixed top tray must not contain {forbidden:?}, got {boxes:?}"
+                    );
+                }
+                assert!(
+                    boxes.iter().any(|(txt, _)| txt == "Rectangle"),
+                    "{label}: expected shape kind controls in top tray, got {boxes:?}"
+                );
+                fn count_swatch_dots(shape: &egui::Shape, tray_rect: egui::Rect) -> usize {
+                    match shape {
+                        egui::Shape::Circle(c)
+                            if c.fill != egui::Color32::TRANSPARENT
+                                && tray_rect.contains(c.center)
+                                && (c.radius - 6.5).abs() < 0.2 =>
+                        {
+                            1
+                        }
+                        egui::Shape::Mesh(m)
+                            if m.vertices.len() == 129
+                                && m.indices.len() == 64 * 9
+                                && m.vertices[0].color != egui::Color32::TRANSPARENT
+                                && tray_rect.contains(m.vertices[0].pos) =>
+                        {
+                            let c = m.vertices[0].pos;
+                            let r = 0.5
+                                * (m.vertices[1].pos.distance(c) + m.vertices[2].pos.distance(c));
+                            usize::from((r - 6.5).abs() < 0.2)
+                        }
+                        egui::Shape::Vec(items) => {
+                            items.iter().map(|s| count_swatch_dots(s, tray_rect)).sum()
+                        }
+                        _ => 0,
+                    }
+                }
+                let swatch_dots: usize = shapes
+                    .iter()
+                    .map(|c| count_swatch_dots(&c.shape, tray_rect))
+                    .sum();
+                assert_eq!(
+                    swatch_dots, 0,
+                    "{label}: fixed top context tray must not contain fill color dots"
+                );
+            };
+
+        // 1. ShapeInsert mode.
+        app.view.shape_insert_mode = true;
+        app.view.shape_fill_enabled = true;
+        app.view.shape_fill_color =
+            Some(papercraft_color::Color::from_rgba8(0x28, 0x66, 0xE8, 115));
+        assert_no_fill_controls(&ctx, &mut app, &mut time, "ShapeInsert");
+        app.view.shape_insert_mode = false;
+
+        // 2. Single selected shape.
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({
+                    "kind": "Rectangle",
+                    "x1": 100.0,
+                    "y1": 100.0,
+                    "x2": 220.0,
+                    "y2": 180.0,
+                    "fill_color": papercraft_color::Color::from_rgba8(0x28, 0x66, 0xE8, 115),
+                }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+        assert_no_fill_controls(&ctx, &mut app, &mut time, "SingleShape");
+
+        // 3. Multi-selected shapes.
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({
+                    "kind": "Ellipse",
+                    "x1": 260.0,
+                    "y1": 100.0,
+                    "x2": 360.0,
+                    "y2": 180.0,
+                }),
+            )
+            .unwrap();
+        app.view.selected_objects = vec![
+            crate::SelectedObject::Shape(0),
+            crate::SelectedObject::Shape(1),
+        ];
+        assert_no_fill_controls(&ctx, &mut app, &mut time, "MultiShape");
+    }
+
+    #[test]
+    fn floating_color_dock_shape_selection_switches_border_and_fill_uses_wheel_and_no_color() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let initial_border = papercraft_color::Color::from_rgba8(0x11, 0x18, 0x27, 255);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({
+                    "kind": "Rectangle",
+                    "x1": 120.0,
+                    "y1": 120.0,
+                    "x2": 280.0,
+                    "y2": 220.0,
+                    "color": initial_border,
+                }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let settle = |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64| {
+            let mut shapes = Vec::new();
+            for _ in 0..5 {
+                *time += 0.08;
+                shapes = step_editor_frame(ctx, app, viewport, *time, 0.08, Vec::new()).0;
+            }
+            shapes
+        };
+        let click_at =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    *time += 0.04;
+                    let _ = step_editor_frame(
+                        ctx,
+                        app,
+                        viewport,
+                        *time,
+                        0.04,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+
+        let shapes = settle(&ctx, &mut app, &mut time);
+        let dock_rect = app.view.color_dock.last_rect;
+        assert!(dock_rect.is_positive());
+        let dock_texts = collect_text_boxes_inside(&shapes, dock_rect);
+        let border_pos = dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Border")
+            .map(|(_, r)| r.center())
+            .expect("Border toggle inside floating color dock");
+        let fill_pos = dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Fill")
+            .map(|(_, r)| r.center())
+            .expect("Fill toggle inside floating color dock");
+
+        // 1. Switch to Fill and click swatch #3 (Crimson Red) in the 2-column grid.
+        click_at(&ctx, &mut app, &mut time, fill_pos);
+        assert_eq!(app.view.shape_color_target, crate::ShapeColorTarget::Fill);
+
+        let special_y = dock_rect.top()
+            + COLOR_DOCK_INNER_MARGIN_Y
+            + COLOR_DOCK_GRIP_SIZE.y
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SWITCH_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SPECIAL_SIZE.y * 0.5;
+        let wc_pos = egui::pos2(
+            dock_rect.center().x - (COLOR_DOCK_SHAPE_SPECIAL_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            special_y,
+        );
+        let no_color_pos = egui::pos2(
+            dock_rect.center().x + (COLOR_DOCK_SHAPE_SPECIAL_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            special_y,
+        );
+        let swatch_row0_y = special_y
+            + COLOR_DOCK_SHAPE_SPECIAL_SIZE.y * 0.5
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SWATCH_SIZE.y * 0.5;
+        let swatch_crimson_pos = egui::pos2(
+            dock_rect.center().x + (COLOR_DOCK_SHAPE_SWATCH_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            swatch_row0_y + COLOR_DOCK_SHAPE_SWATCH_SIZE.y + COLOR_DOCK_ITEM_GAP,
+        );
+
+        click_at(&ctx, &mut app, &mut time, swatch_crimson_pos);
+        let fill_after_swatch = app.session.doc.shapes[0]
+            .fill_color
+            .expect("fill_color set from floating dock swatch");
+        assert!(same_rgb(
+            fill_after_swatch,
+            papercraft_color::INK_PALETTE[3].color
+        ));
+        assert!(same_rgb(app.session.doc.shapes[0].color, initial_border));
+
+        // 2. Open Custom Color wheel popover on Fill (click 1 selects wildcard, click 2 opens wheel).
+        click_at(&ctx, &mut app, &mut time, wc_pos);
+        click_at(&ctx, &mut app, &mut time, wc_pos);
+        assert!(app.view.color_picker.is_wildcard_mode());
+        let pop_shapes = settle(&ctx, &mut app, &mut time);
+        assert!(collect_text_shapes(&pop_shapes).contains("Shape Fill Color"));
+
+        let sv_rect = pop_shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) => {
+                    let mut r = egui::Rect::NOTHING;
+                    for v in &m.vertices {
+                        r.extend_with(v.pos);
+                    }
+                    if r.height() >= 100.0 { Some(r) } else { None }
+                }
+                _ => None,
+            })
+            .next()
+            .expect("SV square mesh in Shape Fill Color popover");
+        let wheel_pick_pos = egui::pos2(sv_rect.right() - 10.0, sv_rect.top() + 10.0);
+        click_at(&ctx, &mut app, &mut time, wheel_pick_pos);
+        let fill_after_wheel = app.session.doc.shapes[0]
+            .fill_color
+            .expect("fill_color set from color wheel");
+        assert!(!same_rgb(
+            fill_after_wheel,
+            papercraft_color::INK_PALETTE[3].color
+        ));
+        assert!(same_rgb(app.session.doc.shapes[0].color, initial_border));
+
+        // 3. Click No Color on Fill -> clears fill_color while preserving border.
+        click_at(&ctx, &mut app, &mut time, no_color_pos);
+        assert!(app.session.doc.shapes[0].fill_color.is_none());
+        assert!(!app.view.color_picker.open);
+        assert!(same_rgb(app.session.doc.shapes[0].color, initial_border));
+
+        // 4. Switch to Border, click No Color -> border alpha becomes 0.0; click swatch -> restored opaque.
+        click_at(&ctx, &mut app, &mut time, border_pos);
+        assert_eq!(app.view.shape_color_target, crate::ShapeColorTarget::Border);
+        click_at(&ctx, &mut app, &mut time, no_color_pos);
+        assert_eq!(app.session.doc.shapes[0].color.a, 0.0);
+
+        click_at(&ctx, &mut app, &mut time, swatch_crimson_pos);
+        assert!(app.session.doc.shapes[0].color.a > 0.99);
+        assert!(same_rgb(
+            app.session.doc.shapes[0].color,
+            papercraft_color::INK_PALETTE[3].color
+        ));
+        assert!(app.session.doc.shapes[0].fill_color.is_none());
+    }
+
+    #[test]
+    fn floating_color_dock_shape_insert_mode_keeps_pen_color_and_commits_borderless_filled_shape() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let orig_pen_color = app.session.active_pen().color;
+        assert!(orig_pen_color.a > 0.99);
+
+        app.view.shape_insert_mode = true;
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.08;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+        }
+        let dock_rect = app.view.color_dock.last_rect;
+        let dock_texts = collect_text_boxes_inside(&shapes, dock_rect);
+        let border_pos = dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Border")
+            .map(|(_, r)| r.center())
+            .expect("Border toggle in ShapeInsert dock");
+        let fill_pos = dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Fill")
+            .map(|(_, r)| r.center())
+            .expect("Fill toggle in ShapeInsert dock");
+
+        let click_at =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    *time += 0.04;
+                    let _ = step_editor_frame(
+                        ctx,
+                        app,
+                        viewport,
+                        *time,
+                        0.04,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+
+        let special_y = dock_rect.top()
+            + COLOR_DOCK_INNER_MARGIN_Y
+            + COLOR_DOCK_GRIP_SIZE.y
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SWITCH_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SPECIAL_SIZE.y * 0.5;
+        let no_color_pos = egui::pos2(
+            dock_rect.center().x + (COLOR_DOCK_SHAPE_SPECIAL_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            special_y,
+        );
+        let swatch_row0_y = special_y
+            + COLOR_DOCK_SHAPE_SPECIAL_SIZE.y * 0.5
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SWATCH_SIZE.y * 0.5;
+        let swatch_crimson_pos = egui::pos2(
+            dock_rect.center().x + (COLOR_DOCK_SHAPE_SWATCH_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            swatch_row0_y + COLOR_DOCK_SHAPE_SWATCH_SIZE.y + COLOR_DOCK_ITEM_GAP,
+        );
+
+        click_at(&ctx, &mut app, &mut time, fill_pos);
+        click_at(&ctx, &mut app, &mut time, swatch_crimson_pos);
+        click_at(&ctx, &mut app, &mut time, border_pos);
+        click_at(&ctx, &mut app, &mut time, no_color_pos);
+
+        assert_eq!(effective_shape_insert_border(&app), None);
+        let eff_fill = effective_shape_insert_fill(&app).expect("fill enabled");
+        assert!(same_rgb(eff_fill, papercraft_color::INK_PALETTE[3].color));
+        assert_eq!(
+            app.session.active_pen().color,
+            orig_pen_color,
+            "setting shape border to No Color must never mutate pen.color"
+        );
+
+        // Drag on the canvas to insert a borderless filled shape.
+        let canvas_rect = app.view.last_canvas_rect.expect("canvas rect");
+        let p0 = canvas_rect.center() - Vec2::new(40.0, 30.0);
+        let p1 = canvas_rect.center() + Vec2::new(40.0, 30.0);
+        for (pos, pressed) in [(p0, true), (p1, false)] {
+            time += 0.04;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.04,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.session.doc.shapes.len(), 1);
+        assert_eq!(app.session.doc.shapes[0].color.a, 0.0);
+        let committed_fill = app.session.doc.shapes[0]
+            .fill_color
+            .expect("inserted shape carries fill color");
+        assert!(same_rgb(
+            committed_fill,
+            papercraft_color::INK_PALETTE[3].color
+        ));
+        assert!(!app.view.shape_insert_mode);
+        assert_eq!(app.session.active_tool, ToolKind::Select);
+        assert_eq!(
+            app.view.selected_objects,
+            vec![crate::SelectedObject::Shape(0)]
+        );
+
+        // Context tray and color dock immediately open editing for the inserted shape.
+        for _ in 0..4 {
+            time += 0.08;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+        }
+        let sel_dock_rect = app.view.color_dock.last_rect;
+        let sel_dock_texts = collect_text_boxes_inside(&shapes, sel_dock_rect);
+        let sel_border_pos = sel_dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Border")
+            .map(|(_, r)| r.center())
+            .expect("Border toggle in Selection color dock after shape insert");
+        let sel_swatch_ocean_pos = egui::pos2(
+            dock_rect.center().x - (COLOR_DOCK_SHAPE_SWATCH_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            swatch_row0_y + COLOR_DOCK_SHAPE_SWATCH_SIZE.y + COLOR_DOCK_ITEM_GAP,
+        );
+        click_at(&ctx, &mut app, &mut time, sel_border_pos);
+        click_at(&ctx, &mut app, &mut time, sel_swatch_ocean_pos);
+        assert!(
+            app.session.doc.shapes[0].color.a > 0.99,
+            "clicking Border swatch right after shape creation must style the new shape directly"
+        );
+    }
+
+    #[test]
+    fn floating_color_dock_multi_shape_selection_updates_and_undoes_atomically() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 80.0, "y1": 80.0, "x2": 180.0, "y2": 160.0 }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Ellipse", "x1": 220.0, "y1": 80.0, "x2": 320.0, "y2": 160.0 }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_objects = vec![
+            crate::SelectedObject::Shape(0),
+            crate::SelectedObject::Shape(1),
+        ];
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.08;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+        }
+        let dock_rect = app.view.color_dock.last_rect;
+        let dock_texts = collect_text_boxes_inside(&shapes, dock_rect);
+        let border_pos = dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Border")
+            .map(|(_, r)| r.center())
+            .expect("Border toggle");
+        let fill_pos = dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Fill")
+            .map(|(_, r)| r.center())
+            .expect("Fill toggle");
+
+        let click_at =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    *time += 0.04;
+                    let _ = step_editor_frame(
+                        ctx,
+                        app,
+                        viewport,
+                        *time,
+                        0.04,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+
+        let special_y = dock_rect.top()
+            + COLOR_DOCK_INNER_MARGIN_Y
+            + COLOR_DOCK_GRIP_SIZE.y
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SWITCH_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SPECIAL_SIZE.y * 0.5;
+        let no_color_pos = egui::pos2(
+            dock_rect.center().x + (COLOR_DOCK_SHAPE_SPECIAL_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            special_y,
+        );
+        let swatch_row0_y = special_y
+            + COLOR_DOCK_SHAPE_SPECIAL_SIZE.y * 0.5
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SWATCH_SIZE.y * 0.5;
+        let swatch_cobalt_pos = egui::pos2(
+            dock_rect.center().x + (COLOR_DOCK_SHAPE_SWATCH_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            swatch_row0_y,
+        );
+
+        click_at(&ctx, &mut app, &mut time, fill_pos);
+        click_at(&ctx, &mut app, &mut time, swatch_cobalt_pos);
+        assert!(app.session.doc.shapes.iter().all(|s| {
+            s.fill_color
+                .is_some_and(|fc| same_rgb(fc, papercraft_color::INK_PALETTE[1].color))
+        }));
+
+        click_at(&ctx, &mut app, &mut time, no_color_pos);
+        assert!(
+            app.session
+                .doc
+                .shapes
+                .iter()
+                .all(|s| s.fill_color.is_none())
+        );
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        assert!(app.session.doc.shapes.iter().all(|s| {
+            s.fill_color
+                .is_some_and(|fc| same_rgb(fc, papercraft_color::INK_PALETTE[1].color))
+        }));
+
+        click_at(&ctx, &mut app, &mut time, border_pos);
+        click_at(&ctx, &mut app, &mut time, no_color_pos);
+        assert!(app.session.doc.shapes.iter().all(|s| s.color.a == 0.0));
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        assert!(app.session.doc.shapes.iter().all(|s| s.color.a > 0.99));
+    }
+
+    #[test]
+    fn color_picker_alpha_applies_to_shapes_pens_text_and_handles_zero_percent_gracefully() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({
+                    "kind": "Rectangle",
+                    "x1": 100.0,
+                    "y1": 100.0,
+                    "x2": 260.0,
+                    "y2": 200.0,
+                }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let settle = |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64| {
+            let mut shapes = Vec::new();
+            for _ in 0..5 {
+                *time += 0.08;
+                shapes = step_editor_frame(ctx, app, viewport, *time, 0.08, Vec::new()).0;
+            }
+            shapes
+        };
+        let click_at =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    *time += 0.04;
+                    let _ = step_editor_frame(
+                        ctx,
+                        app,
+                        viewport,
+                        *time,
+                        0.04,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+        let find_alpha_bar = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Mesh(m) => {
+                        let mut r = egui::Rect::NOTHING;
+                        for v in &m.vertices {
+                            r.extend_with(v.pos);
+                        }
+                        if (r.width() - 232.0).abs() < 2.0 && (r.height() - 14.0).abs() < 2.0 {
+                            Some(r)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                })
+                .next()
+        };
+
+        let shapes = settle(&ctx, &mut app, &mut time);
+        let dock_rect = app.view.color_dock.last_rect;
+        let dock_texts = collect_text_boxes_inside(&shapes, dock_rect);
+        let border_pos = dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Border")
+            .map(|(_, r)| r.center())
+            .expect("Border toggle");
+        let fill_pos = dock_texts
+            .iter()
+            .find(|(txt, _)| txt == "Fill")
+            .map(|(_, r)| r.center())
+            .expect("Fill toggle");
+
+        let special_y = dock_rect.top()
+            + COLOR_DOCK_INNER_MARGIN_Y
+            + COLOR_DOCK_GRIP_SIZE.y
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SWITCH_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_SHAPE_SPECIAL_SIZE.y * 0.5;
+        let wc_pos = egui::pos2(
+            dock_rect.center().x - (COLOR_DOCK_SHAPE_SPECIAL_SIZE.x + COLOR_DOCK_ITEM_GAP) * 0.5,
+            special_y,
+        );
+
+        // 1. Switch to Fill, open Wildcard ColorPicker, adjust alpha to 30% -> shape fill gets 0.30 alpha.
+        click_at(&ctx, &mut app, &mut time, fill_pos);
+        click_at(&ctx, &mut app, &mut time, wc_pos);
+        click_at(&ctx, &mut app, &mut time, wc_pos);
+        assert!(app.view.color_picker.is_wildcard_mode());
+
+        let pop_shapes = settle(&ctx, &mut app, &mut time);
+        let alpha_bar = find_alpha_bar(&pop_shapes).expect("alpha bar in Shape Fill Color");
+        click_at(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                alpha_bar.left() + alpha_bar.width() * 0.30,
+                alpha_bar.center().y,
+            ),
+        );
+        let fill = app.session.doc.shapes[0].fill_color.expect("fill applied");
+        assert!(
+            (fill.a - 0.30).abs() < 0.02,
+            "expected 0.30 alpha, got {}",
+            fill.a
+        );
+
+        // 2. Dragging alpha to 0% clears fill_color without closing the picker or trapping wildcard selection.
+        click_at(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(alpha_bar.left() + 0.5, alpha_bar.center().y),
+        );
+        assert!(app.session.doc.shapes[0].fill_color.is_none());
+        assert!(app.view.color_picker.open);
+        assert_eq!(
+            app.view.color_dock.selected_wildcard,
+            Some(PaletteTarget::Ink)
+        );
+
+        // Raising alpha to 65% restores fill_color cleanly.
+        click_at(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                alpha_bar.left() + alpha_bar.width() * 0.65,
+                alpha_bar.center().y,
+            ),
+        );
+        let restored_fill = app.session.doc.shapes[0].fill_color.expect("fill restored");
+        assert!(
+            (restored_fill.a - 0.65).abs() < 0.02,
+            "expected 0.65 alpha, got {}",
+            restored_fill.a
+        );
+
+        // 3. Switch to Border and set 50% opacity via alpha bar.
+        click_at(&ctx, &mut app, &mut time, border_pos);
+        click_at(&ctx, &mut app, &mut time, wc_pos);
+        if !app.view.color_picker.is_wildcard_mode() {
+            click_at(&ctx, &mut app, &mut time, wc_pos);
+        }
+        let border_pop = settle(&ctx, &mut app, &mut time);
+        let border_alpha = find_alpha_bar(&border_pop).expect("alpha bar in Shape Border Color");
+        click_at(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                border_alpha.left() + border_alpha.width() * 0.50,
+                border_alpha.center().y,
+            ),
+        );
+        assert!(
+            (app.session.doc.shapes[0].color.a - 0.50).abs() < 0.02,
+            "expected 0.50 border alpha, got {}",
+            app.session.doc.shapes[0].color.a
+        );
+
+        // 4. Pen wildcard picker preserves alpha on the active pen.
+        app.view.color_picker.close();
+        app.view.clear_selection();
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let pen_shapes = settle(&ctx, &mut app, &mut time);
+        let pen_dock = app.view.color_dock.last_rect;
+        let pen_wc_pos = egui::pos2(
+            pen_dock.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_WILDCARD_SIZE.x * 0.5,
+            pen_dock.top()
+                + COLOR_DOCK_INNER_MARGIN_Y
+                + COLOR_DOCK_GRIP_SIZE.y
+                + COLOR_DOCK_ITEM_GAP
+                + COLOR_DOCK_DIVIDER_H
+                + COLOR_DOCK_ITEM_GAP
+                + COLOR_DOCK_WILDCARD_SIZE.y * 0.5,
+        );
+        click_at(&ctx, &mut app, &mut time, pen_wc_pos);
+        if !app.view.color_picker.is_wildcard_mode() {
+            click_at(&ctx, &mut app, &mut time, pen_wc_pos);
+        }
+        let _ = pen_shapes;
+        let pen_pop = settle(&ctx, &mut app, &mut time);
+        let pen_alpha = find_alpha_bar(&pen_pop).expect("alpha bar for Pen color");
+        click_at(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                pen_alpha.left() + pen_alpha.width() * 0.45,
+                pen_alpha.center().y,
+            ),
+        );
+        assert!(
+            (app.session.active_pen().color.a - 0.45).abs() < 0.02,
+            "expected 0.45 pen alpha, got {}",
+            app.session.active_pen().color.a
+        );
+
+        // 5. Text insert mode preserves alpha on text_color_draft.
+        app.view.color_picker.close();
+        app.view.text_insert_mode = true;
+        let _ = settle(&ctx, &mut app, &mut time);
+        let text_dock = app.view.color_dock.last_rect;
+        let text_wc_pos = egui::pos2(
+            text_dock.center().x,
+            text_dock.top()
+                + COLOR_DOCK_INNER_MARGIN_Y
+                + COLOR_DOCK_GRIP_SIZE.y
+                + COLOR_DOCK_ITEM_GAP
+                + COLOR_DOCK_DIVIDER_H
+                + COLOR_DOCK_ITEM_GAP
+                + COLOR_DOCK_WILDCARD_SIZE.y * 0.5,
+        );
+        click_at(&ctx, &mut app, &mut time, text_wc_pos);
+        if !app.view.color_picker.is_wildcard_mode() {
+            click_at(&ctx, &mut app, &mut time, text_wc_pos);
+        }
+        let text_pop = settle(&ctx, &mut app, &mut time);
+        let text_alpha = find_alpha_bar(&text_pop).expect("alpha bar for Text color");
+        click_at(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                text_alpha.left() + text_alpha.width() * 0.70,
+                text_alpha.center().y,
+            ),
+        );
+        assert!(
+            (app.view.text_color_draft.a - 0.70).abs() < 0.02,
+            "expected 0.70 text draft alpha, got {}",
+            app.view.text_color_draft.a
+        );
+    }
+
+    #[test]
+    fn editor_toolbar_sync_icon_button_sits_next_to_settings_and_handles_local_and_cloud() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let sync_dispatches = Arc::new(AtomicUsize::new(0));
+        let sync_dispatches_hook = Arc::clone(&sync_dispatches);
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _, _| {
+                if matches!(cmd, crate::sync_worker::SyncWorkerCommand::SyncNow { .. }) {
+                    sync_dispatches_hook.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            ..crate::PlatformHooks::default()
+        };
+
+        let ctx = egui::Context::default();
+        let mut session = papercraft_engine::Session::open_web_cache(None);
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &serde_json::json!({ "nickname": "alyx" }),
+            )
+            .unwrap();
+        let mut app = PaperCraftApp::new(session, hooks);
+        app.view.active_modal = None;
+        crate::open_notebook_in_editor(&mut app, 0);
+
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut settings_w = 0.0_f32;
+        let mut bar_rect = egui::Rect::NOTHING;
+        let mut bar_text = String::new();
+        for step in 0..4 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(f64::from(step) * 0.05),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    settings_w =
+                        sidebar_edge_button_sized_width(ui, "", None, SidebarEdgeSize::Toolbar);
+                    bar_rect = show_inner(&mut app, ui);
+                },
+            );
+            bar_text = collect_text_shapes(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            !bar_text.contains("Sync") && !bar_text.contains("Synced"),
+            "editor toolbar sync button must be icon-only without label text: {bar_text}"
+        );
+
+        let sync_pos = egui::pos2(
+            bar_rect.right() - settings_w - ZONE_ITEM_SPACING - TOOLBAR_ROW_HEIGHT * 0.5,
+            bar_rect.center().y,
+        );
+        for (idx, pressed) in [true, false].into_iter().enumerate() {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(0.30 + f64::from(idx as u32) * 0.04),
+                    predicted_dt: 0.04,
+                    events: vec![
+                        egui::Event::PointerMoved(sync_pos),
+                        egui::Event::PointerButton {
+                            pos: sync_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::ConvertLocalAccount),
+            "clicking unlinked editor toolbar Sync button must open ConvertLocalAccount modal"
+        );
+        crate::modal::close(&mut app);
+
+        let acct = papercraft_sync::ActiveAccountSession {
+            server_url: papercraft_sync_protocol::DEFAULT_SERVER_URL.to_string(),
+            user: papercraft_sync_protocol::UserProfile {
+                user_id: "u-tb-sync".to_string(),
+                email: Some("alex@example.com".to_string()),
+                username: "alex".to_string(),
+                display_name: "Alex".to_string(),
+                created_at_ms: 1000,
+                must_change_password: false,
+            },
+            access_token: "a".to_string(),
+            refresh_token: "r".to_string(),
+            access_expires_at_ms: 99_999,
+            refresh_expires_at_ms: 99_999,
+            device_name: "PC".to_string(),
+            last_auth_ms: 1000,
+            server_id: None,
+        };
+        let pull = papercraft_sync_protocol::SyncPullResponse {
+            server_cursor: 0,
+            user: acct.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: None,
+        };
+        app.session.enter_online_server_session(acct, pull);
+        for (idx, pressed) in [true, false].into_iter().enumerate() {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(0.50 + f64::from(idx as u32) * 0.04),
+                    predicted_dt: 0.04,
+                    events: vec![
+                        egui::Event::PointerMoved(sync_pos),
+                        egui::Event::PointerButton {
+                            pos: sync_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(sync_dispatches.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn snap_context_tray_button_and_popover_toggle_grid_and_alignment_guides() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        crate::activate_select_tool(&mut app);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let step_full = |ctx: &egui::Context,
+                         app: &mut PaperCraftApp,
+                         time: &mut f64,
+                         events: Vec<egui::Event>| {
+            *time += 0.04;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(*time),
+                predicted_dt: 0.04,
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            shapes
+        };
+
+        let find_text =
+            |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<egui::Pos2> {
+                fn visit(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+                    match shape {
+                        egui::Shape::Text(t) if t.galley.text() == needle => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                        _ => None,
+                    }
+                }
+                shapes.iter().find_map(|c| visit(&c.shape, needle))
+            };
+
+        let click_at =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    let _ = step_full(
+                        ctx,
+                        app,
+                        time,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            shapes = step_full(&ctx, &mut app, &mut time, Vec::new());
+        }
+        let snap_btn = find_text(&shapes, "Snap").expect("Snap button in Select context tray");
+        click_at(&ctx, &mut app, &mut time, snap_btn);
+        assert!(app.view.snap_popover_open);
+
+        let pop_shapes = step_full(&ctx, &mut app, &mut time, Vec::new());
+        let pop_text = collect_text_shapes(&pop_shapes);
+        assert!(pop_text.contains("Snap & Alignment"));
+        assert!(pop_text.contains("Hold Alt while dragging to bypass snapping."));
+
+        assert!(app.session.prefs.snap_to_grid);
+        assert!(app.session.prefs.snap_to_alignment_guides);
+        assert!(pop_text.contains("Grid + Guides"));
+
+        let grid_pos =
+            find_text(&pop_shapes, "Snap to Grid").expect("Snap to Grid switch in popover");
+        click_at(&ctx, &mut app, &mut time, grid_pos);
+        assert!(!app.session.prefs.snap_to_grid);
+        assert!(app.session.prefs.snap_to_alignment_guides);
+
+        let pop_shapes2 = step_full(&ctx, &mut app, &mut time, Vec::new());
+        let align_pos = find_text(&pop_shapes2, "Alignment Guides")
+            .expect("Alignment Guides switch in popover");
+        click_at(&ctx, &mut app, &mut time, align_pos);
+        assert!(!app.session.prefs.snap_to_alignment_guides);
+
+        let pop_shapes3 = step_full(&ctx, &mut app, &mut time, Vec::new());
+        let grid_pos2 =
+            find_text(&pop_shapes3, "Snap to Grid").expect("Snap to Grid switch in popover");
+        click_at(&ctx, &mut app, &mut time, grid_pos2);
+        assert!(app.session.prefs.snap_to_grid);
+
+        // Also visible in ShapeInsert context tray.
+        app.view.snap_popover_open = false;
+        app.view.shape_insert_mode = true;
+        let shape_tray_shapes = step_full(&ctx, &mut app, &mut time, Vec::new());
+        assert!(
+            find_text(&shape_tray_shapes, "Snap").is_some(),
+            "Snap button must render in ShapeInsert context tray"
+        );
+    }
+
+    fn find_popover_text(
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Option<egui::Pos2> {
+        fn visit(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| visit(&c.shape, needle))
+    }
+
+    fn step_toolbar_frames(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        count: usize,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut shapes = Vec::new();
+        for _ in 0..count {
+            *time += 0.08;
+            shapes = step_editor_frame(ctx, app, viewport, *time, 0.08, Vec::new()).0;
+        }
+        shapes
+    }
+
+    fn click_toolbar_pos(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        pos: egui::Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut last = Vec::new();
+        for pressed in [true, false] {
+            *time += 0.03;
+            last = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .0;
+        }
+        last
+    }
+
+    fn find_text_inside_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        container: egui::Rect,
+        needle: &str,
+    ) -> Option<egui::Pos2> {
+        fn visit(shape: &egui::Shape, container: egui::Rect, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => {
+                    let center = t.pos + t.galley.rect.center().to_vec2();
+                    container.contains(center).then_some(center)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, container, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| {
+            let visible = c.clip_rect.intersect(container);
+            visible
+                .is_positive()
+                .then(|| visit(&c.shape, visible, needle))
+                .flatten()
+        })
+    }
+
+    fn dock_preset_col_x(dock: egui::Rect) -> f32 {
+        dock.right() - COLOR_DOCK_BORDER_WIDTH - COLOR_DOCK_INNER_MARGIN_X - PRESET_DOCK_COL_W * 0.5
+    }
+
+    fn dock_preset_toggle_btn_pos(dock: egui::Rect, on_right_col: bool) -> egui::Pos2 {
+        let x = if on_right_col {
+            dock.right()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_X
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+        } else {
+            dock.left()
+                + COLOR_DOCK_BORDER_WIDTH
+                + COLOR_DOCK_INNER_MARGIN_X
+                + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+        };
+        egui::pos2(
+            x,
+            dock.bottom()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_Y
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
+        )
+    }
+
+    fn dock_palette_btn_pos(
+        dock: egui::Rect,
+        has_preset_toggle: bool,
+        on_right_col: bool,
+    ) -> egui::Pos2 {
+        let x = if on_right_col {
+            dock.right()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_X
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+        } else {
+            dock.left()
+                + COLOR_DOCK_BORDER_WIDTH
+                + COLOR_DOCK_INNER_MARGIN_X
+                + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+        };
+        let toggle_offset = if has_preset_toggle {
+            COLOR_DOCK_PALETTE_BTN_SIZE + COLOR_DOCK_ITEM_GAP * 2.0 + COLOR_DOCK_DIVIDER_H
+        } else {
+            0.0
+        };
+        egui::pos2(
+            x,
+            dock.bottom()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_Y
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5
+                - toggle_offset,
+        )
+    }
+
+    fn dock_body_top_y(dock: egui::Rect) -> f32 {
+        dock.top()
+            + COLOR_DOCK_BORDER_WIDTH
+            + COLOR_DOCK_INNER_MARGIN_Y
+            + COLOR_DOCK_GRIP_SIZE.y
+            + COLOR_DOCK_ITEM_GAP
+            + COLOR_DOCK_DIVIDER_H
+            + COLOR_DOCK_ITEM_GAP
+    }
+
+    fn dock_delete_btn_pos(dock: egui::Rect) -> egui::Pos2 {
+        egui::pos2(
+            dock_preset_col_x(dock),
+            dock.bottom()
+                - COLOR_DOCK_BORDER_WIDTH
+                - COLOR_DOCK_INNER_MARGIN_Y
+                - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
+        )
+    }
+
+    fn pin_dock_presets_via_button(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: &mut f64,
+        on_right_col: bool,
+    ) {
+        let toggle_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, on_right_col);
+        click_toolbar_pos(ctx, app, time, toggle_pos);
+        let _ = step_toolbar_frames(ctx, app, time, 4);
+        assert!(app.session.prefs.dock_presets_pinned);
+    }
+
+    #[test]
+    fn floating_dock_presets_column_saves_and_isolates_per_tool() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+
+        // Top context tray no longer renders a "Presets" pill; dock starts with presets collapsed.
+        let initial_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        assert!(
+            find_popover_text(&initial_shapes, "Presets").is_none(),
+            "top context tray must not contain the old Presets pill"
+        );
+        assert!(app.view.color_dock.last_rect.is_positive());
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+
+        // Configure BrushPen with #DC2626, 9.5 pt, 0.65 opacity, 75% smoothing and click "+" in dock.
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({
+                    "kind": "BrushPen",
+                    "color_hex": "#DC2626",
+                    "size": 9.5,
+                    "opacity": 0.65,
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSmoothing",
+                &json!({
+                    "kind": "BrushPen",
+                    "preset": "ArithmeticBuffer10",
+                    "stabilizer_strength": 0.75,
+                }),
+            )
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let brush_dock = app.view.color_dock.last_rect;
+        let add_pos_0 = egui::pos2(
+            dock_preset_col_x(brush_dock),
+            dock_body_top_y(brush_dock) + PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        );
+        click_toolbar_pos(&ctx, &mut app, &mut time, add_pos_0);
+        assert_eq!(app.session.prefs.custom_presets.len(), 1);
+        let brush_preset_id = app.session.prefs.custom_presets[0].id.clone();
+        assert_eq!(
+            app.session.active_custom_preset(PenKind::BrushPen),
+            Some(brush_preset_id.as_str())
+        );
+        let saved_brush = &app.session.prefs.custom_presets[0];
+        assert_eq!(saved_brush.settings.kind, PenKind::BrushPen);
+        assert_eq!(saved_brush.settings.color.to_hex(), "#DC2626");
+        assert!((saved_brush.settings.size - 9.5).abs() < 1e-4);
+        assert!((saved_brush.settings.opacity - 0.65).abs() < 1e-4);
+        assert!((saved_brush.settings.smoothing.effective_strength() - 0.75).abs() < 0.02);
+        assert!(saved_brush.include_color);
+
+        let brush_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert!(
+            find_text_inside_rect(&brush_shapes, app.view.color_dock.last_rect, "9.5 pt").is_some(),
+            "saved BrushPen preset tile must render inside dock"
+        );
+
+        // Switch to FountainPen -> BrushPen preset is hidden; FountainPen shows only its own presets.
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let fp_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let fp_dock = app.view.color_dock.last_rect;
+        assert!(
+            find_text_inside_rect(&fp_shapes, fp_dock, "9.5 pt").is_none(),
+            "BrushPen preset must not appear under FountainPen"
+        );
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "FountainPen", "color_hex": "#16A34A", "size": 5.0 }),
+            )
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        click_toolbar_pos(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(
+                dock_preset_col_x(fp_dock),
+                dock_body_top_y(fp_dock) + PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+            ),
+        );
+        assert_eq!(app.session.prefs.custom_presets.len(), 2);
+
+        // Switch back to BrushPen -> BrushPen preset returns selected and visible.
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let back_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert_eq!(
+            app.session.active_custom_preset(PenKind::BrushPen),
+            Some(brush_preset_id.as_str())
+        );
+        assert!(
+            find_text_inside_rect(&back_shapes, app.view.color_dock.last_rect, "9.5 pt").is_some()
+        );
+    }
+
+    #[test]
+    fn floating_dock_presets_column_preserves_edits_and_deletes_selected_preset() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+
+        let mut brush_ps = papercraft_doc::PenSettings::brush_pen();
+        brush_ps.color = Color::from_rgba8(0xDC, 0x26, 0x26, 0xFF);
+        brush_ps.size = 9.5;
+        let brush_saved = app
+            .session
+            .execute(
+                "preset.save",
+                &json!({
+                    "name": "Brush · 9.5 pt",
+                    "settings": brush_ps,
+                    "include_color": true,
+                    "apply_now": true,
+                }),
+            )
+            .unwrap();
+        let brush_preset_id = brush_saved["id"].as_str().unwrap().to_string();
+
+        let fp_saved = app
+            .session
+            .execute(
+                "preset.save",
+                &json!({
+                    "name": "FP · 5 pt",
+                    "settings": papercraft_doc::PenSettings::fountain_pen(),
+                    "include_color": true,
+                }),
+            )
+            .unwrap();
+        let fp_preset_id = fp_saved["id"].as_str().unwrap().to_string();
+
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+        let brush_dock = app.view.color_dock.last_rect;
+
+        // Change color via color dock swatch & change thickness via pen.setSettings.
+        let swatch_pos = egui::pos2(
+            brush_dock.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_SWATCH_SIZE.x * 0.5,
+            brush_dock.top()
+                + COLOR_DOCK_INNER_MARGIN_Y
+                + COLOR_DOCK_GRIP_SIZE.y
+                + COLOR_DOCK_DIVIDER_H * 2.0
+                + COLOR_DOCK_WILDCARD_SIZE.y
+                + COLOR_DOCK_ITEM_GAP * 4.0
+                + COLOR_DOCK_SWATCH_SIZE.y * 0.5,
+        );
+        click_toolbar_pos(&ctx, &mut app, &mut time, swatch_pos);
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "BrushPen", "size": 3.0 }),
+            )
+            .unwrap();
+        assert_ne!(app.session.active_pen().color.to_hex(), "#DC2626");
+        assert!((app.session.active_pen().size - 3.0).abs() < 1e-4);
+        assert_eq!(
+            app.session.active_custom_preset(PenKind::BrushPen),
+            Some(brush_preset_id.as_str()),
+            "editing color/thickness must keep the base preset selected"
+        );
+        let untouched = app
+            .session
+            .prefs
+            .custom_presets
+            .iter()
+            .find(|p| p.id == brush_preset_id)
+            .unwrap();
+        assert_eq!(untouched.settings.color.to_hex(), "#DC2626");
+        assert!((untouched.settings.size - 9.5).abs() < 1e-4);
+
+        // Clicking the selected preset tile restores its original saved attributes.
+        let after_edit_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let tile_label_pos =
+            find_text_inside_rect(&after_edit_shapes, app.view.color_dock.last_rect, "9.5 pt")
+                .expect("9.5 pt tile visible");
+        click_toolbar_pos(
+            &ctx,
+            &mut app,
+            &mut time,
+            egui::pos2(dock_preset_col_x(brush_dock), tile_label_pos.y - 8.0),
+        );
+        assert_eq!(app.session.active_pen().color.to_hex(), "#DC2626");
+        assert!((app.session.active_pen().size - 9.5).abs() < 1e-4);
+
+        // Clicking Delete removes the selected preset; clicking again with none selected is a safe no-op.
+        let del_pos = dock_delete_btn_pos(app.view.color_dock.last_rect);
+        click_toolbar_pos(&ctx, &mut app, &mut time, del_pos);
+        assert_eq!(app.session.active_custom_preset(PenKind::BrushPen), None);
+        assert_eq!(app.session.prefs.custom_presets.len(), 1);
+        assert_eq!(app.session.prefs.custom_presets[0].id, fp_preset_id);
+        let del_pos2 = dock_delete_btn_pos(app.view.color_dock.last_rect);
+        click_toolbar_pos(&ctx, &mut app, &mut time, del_pos2);
+        assert_eq!(app.session.prefs.custom_presets.len(), 1);
+    }
+
+    #[test]
+    fn floating_dock_presets_column_scrolls_without_growing_dock_height() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+        let height_empty = app.view.color_dock.last_rect.height();
+        for i in 1..=10 {
+            let size = 1.0 + i as f32;
+            let mut ps = papercraft_doc::PenSettings::brush_pen();
+            ps.size = size;
+            ps.color = Color::from_rgba8(0x1D, 0x4E, 0xD8, 0xFF);
+            app.session
+                .execute(
+                    "preset.save",
+                    &json!({
+                        "name": format!("Brush · {:.0} pt", size),
+                        "settings": ps,
+                        "include_color": true,
+                    }),
+                )
+                .unwrap();
+        }
+        let scroll_shapes_top = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+        let height_many = app.view.color_dock.last_rect.height();
+        assert!(
+            (height_many - height_empty).abs() <= 1.0,
+            "dock height must remain constant with many presets: empty={height_empty}, many={height_many}"
+        );
+        let overflowing_dock = app.view.color_dock.last_rect;
+        assert!(
+            find_text_inside_rect(&scroll_shapes_top, overflowing_dock, "2 pt").is_some(),
+            "top preset must initially be visible"
+        );
+        assert!(
+            find_text_inside_rect(&scroll_shapes_top, overflowing_dock, "11 pt").is_none(),
+            "bottom preset must initially be clipped inside scroll area"
+        );
+
+        // Wheel scroll downward reveals the last preset.
+        let scroll_probe = egui::pos2(
+            dock_preset_col_x(overflowing_dock),
+            dock_body_top_y(overflowing_dock) + 50.0,
+        );
+        for _ in 0..8 {
+            time += 0.03;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(scroll_probe),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -60.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let scroll_shapes_wheel = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert!(
+            find_text_inside_rect(&scroll_shapes_wheel, overflowing_dock, "11 pt").is_some(),
+            "mouse wheel must scroll preset list to reveal bottom preset"
+        );
+
+        // Dragging vertically over the preset tiles scrolls back up without accidentally clicking a preset.
+        let selected_before_drag = app
+            .session
+            .active_custom_preset(PenKind::BrushPen)
+            .map(str::to_string);
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![
+                egui::Event::PointerMoved(scroll_probe),
+                egui::Event::PointerButton {
+                    pos: scroll_probe,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for step in 1..=6 {
+            time += 0.03;
+            let drag_y = scroll_probe.y + step as f32 * 40.0;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.03,
+                vec![egui::Event::PointerMoved(egui::pos2(
+                    scroll_probe.x,
+                    drag_y,
+                ))],
+            );
+        }
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(scroll_probe.x, scroll_probe.y + 240.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let scroll_shapes_drag = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(
+            find_text_inside_rect(&scroll_shapes_drag, overflowing_dock, "2 pt").is_some(),
+            "pointer drag must scroll preset list back up to reveal top preset"
+        );
+        assert_eq!(
+            app.session
+                .active_custom_preset(PenKind::BrushPen)
+                .map(str::to_string),
+            selected_before_drag,
+            "drag-scrolling over preset tiles must not trigger a false preset selection"
+        );
+    }
+
+    fn collect_preset_tile_clips(
+        shapes: &[egui::epaint::ClippedShape],
+        dock_rect: egui::Rect,
+    ) -> Vec<(egui::Rect, egui::Rect)> {
+        fn visit(
+            shape: &egui::Shape,
+            clip_rect: egui::Rect,
+            dock_rect: egui::Rect,
+            out: &mut Vec<(egui::Rect, egui::Rect)>,
+        ) {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if (rs.rect.width() - PRESET_DOCK_TILE_SIZE.x).abs() < 0.6
+                        && (rs.rect.height() - PRESET_DOCK_TILE_SIZE.y).abs() < 0.6
+                        && rs.corner_radius
+                            == CornerRadius::same(COLOR_DOCK_INNER_CORNER_RADIUS)
+                        && dock_rect.contains(rs.rect.center())
+                        && rs.rect.intersects(clip_rect) =>
+                {
+                    out.push((rs.rect, clip_rect));
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit(s, clip_rect, dock_rect, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in shapes {
+            visit(&c.shape, c.clip_rect, dock_rect, &mut out);
+        }
+        out
+    }
+
+    fn assert_no_clipped_preset_tiles(
+        shapes: &[egui::epaint::ClippedShape],
+        dock_rect: egui::Rect,
+        context_label: &str,
+    ) {
+        let tiles = collect_preset_tile_clips(shapes, dock_rect);
+        assert!(
+            !tiles.is_empty(),
+            "{context_label}: expected at least one visible preset tile"
+        );
+        for (tile_rect, clip_rect) in tiles {
+            assert!(
+                tile_rect.top() >= clip_rect.top() - 0.5
+                    && tile_rect.bottom() <= clip_rect.bottom() + 0.5,
+                "{context_label}: preset tile {tile_rect:?} must not be clipped by scroll clip {clip_rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn floating_dock_presets_column_snaps_scroll_on_release_so_no_tile_is_clipped() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        for i in 1..=10 {
+            let size = 1.0 + i as f32;
+            let mut ps = papercraft_doc::PenSettings::brush_pen();
+            ps.size = size;
+            app.session
+                .execute(
+                    "preset.save",
+                    &json!({
+                        "name": format!("Brush · {:.0} pt", size),
+                        "settings": ps,
+                        "include_color": true,
+                    }),
+                )
+                .unwrap();
+        }
+
+        // 1. At rest (offset 0), every visible preset tile fits completely without clipping.
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+        let rest_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+        let dock_rect = app.view.color_dock.last_rect;
+        assert_no_clipped_preset_tiles(&rest_shapes, dock_rect, "initial rest");
+
+        // 2. Drag upward by half a tile (~20 px), then release and settle -> snaps to whole tile!
+        let probe = egui::pos2(
+            dock_preset_col_x(dock_rect),
+            dock_body_top_y(dock_rect) + 50.0,
+        );
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![
+                egui::Event::PointerMoved(probe),
+                egui::Event::PointerButton {
+                    pos: probe,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for step in 1..=2 {
+            time += 0.03;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.03,
+                vec![egui::Event::PointerMoved(egui::pos2(
+                    probe.x,
+                    probe.y - step as f32 * 11.0,
+                ))],
+            );
+        }
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(probe.x, probe.y - 22.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let settled_drag_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        assert_no_clipped_preset_tiles(
+            &settled_drag_shapes,
+            dock_rect,
+            "after fractional drag release",
+        );
+
+        // 3. Scroll by a fractional wheel delta (-22 px) and wait past wheel timeout -> snaps cleanly!
+        time += 0.03;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.03,
+            vec![
+                egui::Event::PointerMoved(probe),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -22.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let settled_wheel_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        assert_no_clipped_preset_tiles(
+            &settled_wheel_shapes,
+            dock_rect,
+            "after fractional wheel scroll",
+        );
+    }
+
+    fn right_click_toolbar_pos(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+        pos: egui::Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        for pressed in [true, false] {
+            *time += 0.04;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.04,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        *time += 0.04;
+        step_editor_frame(ctx, app, viewport, *time, 0.04, Vec::new()).0
+    }
+
+    fn find_rounded_frame_in_shapes(
+        shapes: &[egui::epaint::ClippedShape],
+        fill: Color32,
+        corner_radius: u8,
+        min_size: Vec2,
+        max_size: Vec2,
+    ) -> Option<egui::Rect> {
+        fn visit(
+            shape: &egui::Shape,
+            fill: Color32,
+            cr: CornerRadius,
+            min_size: Vec2,
+            max_size: Vec2,
+            best: &mut Option<egui::Rect>,
+        ) {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if rs.fill == fill
+                        && rs.corner_radius == cr
+                        && rs.rect.width() >= min_size.x
+                        && rs.rect.width() <= max_size.x
+                        && rs.rect.height() >= min_size.y
+                        && rs.rect.height() <= max_size.y =>
+                {
+                    if best.is_none_or(|cur| rs.rect.area() > cur.area()) {
+                        *best = Some(rs.rect);
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        visit(s, fill, cr, min_size, max_size, best);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut best = None;
+        let cr = CornerRadius::same(corner_radius);
+        for c in shapes {
+            visit(&c.shape, fill, cr, min_size, max_size, &mut best);
+        }
+        best
+    }
+
+    #[test]
+    fn toolbar_renders_all_four_positions_across_tall_laptop_and_compact_viewports() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        let viewports = [
+            Vec2::new(1440.0, 1000.0),
+            Vec2::new(1280.0, 800.0),
+            Vec2::new(640.0, 480.0),
+        ];
+
+        for &pos in papercraft_doc::ToolbarPosition::ALL {
+            crate::apply_toolbar_position(&mut app, pos);
+            for viewport in viewports {
+                for _ in 0..3 {
+                    time += 0.06;
+                    let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.06, Vec::new());
+                }
+                let canvas = app
+                    .view
+                    .last_canvas_rect
+                    .expect("canvas rect rendered cleanly");
+                assert!(
+                    canvas.is_positive() && canvas.width() > 200.0 && canvas.height() > 200.0,
+                    "pos={pos:?} viewport={viewport:?} produced degenerate canvas {canvas:?}"
+                );
+                let expected_rail_w = if viewport.y >= 940.0 {
+                    VERTICAL_TOOLBAR_SINGLE_WIDTH
+                } else {
+                    VERTICAL_TOOLBAR_DUAL_WIDTH
+                };
+                let strip_w = crate::tab_strip::TAB_STRIP_VERTICAL_WIDTH;
+                match pos {
+                    ToolbarPosition::Left => {
+                        assert!(
+                            (canvas.left() - (strip_w + expected_rail_w)).abs() <= 2.0,
+                            "Left toolbar tier width mismatch at {viewport:?}: canvas.left={}",
+                            canvas.left()
+                        );
+                    }
+                    ToolbarPosition::Right => {
+                        let right_chrome = viewport.x - canvas.right();
+                        assert!(
+                            (right_chrome - (strip_w + expected_rail_w)).abs() <= 2.0,
+                            "Right toolbar tier width mismatch at {viewport:?}: right_chrome={right_chrome}"
+                        );
+                    }
+                    ToolbarPosition::Top | ToolbarPosition::Bottom => {}
+                }
+            }
+        }
+
+        // In Top mode, normal left-clicking on a toolbar button works alongside the bg context menu.
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        let laptop = Vec2::new(1280.0, 800.0);
+        for _ in 0..3 {
+            time += 0.06;
+            let _ = step_editor_frame(&ctx, &mut app, laptop, time, 0.06, Vec::new());
+        }
+        let header_y = app.view.last_canvas_rect.map_or(66.0, |c| {
+            (crate::tab_strip::TAB_STRIP_HEIGHT + c.top()) * 0.5
+        });
+        let pages_edge_btn = egui::pos2(22.0, header_y);
+        assert!(!app.view.pages_sidebar_open);
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, pages_edge_btn);
+        assert!(
+            app.view.pages_sidebar_open,
+            "left-click on toolbar edge button must work normally when bg context menu is attached"
+        );
+        app.view.pages_sidebar_open = false;
+
+        // Right-clicking empty toolbar background opens the Toolbar Position menu and switches edge.
+        let empty_bg = egui::pos2(200.0, header_y);
+        let menu_shapes = right_click_toolbar_pos(&ctx, &mut app, laptop, &mut time, empty_bg);
+        assert!(
+            find_popover_text(&menu_shapes, "Toolbar Position").is_some(),
+            "right-clicking empty toolbar background must open Toolbar Position context menu"
+        );
+        let left_opt =
+            find_popover_text(&menu_shapes, "Left").expect("Left option in Toolbar Position menu");
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, left_opt);
+        assert_eq!(app.session.prefs.toolbar_position, ToolbarPosition::Left);
+    }
+
+    #[test]
+    fn bottom_toolbar_anchors_context_tray_and_popovers_above_bar_and_right_toolbar_mirrors_color_dock()
+     {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        let t = Tokens::for_prefs(&app.session.prefs);
+
+        // 1. Bottom toolbar: Context Tray floats above bottom bar and popovers open upward.
+        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let canvas_bot = app.view.last_canvas_rect.expect("canvas bottom");
+        let tray_rect = find_rounded_frame_in_shapes(
+            &shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(1200.0, 320.0),
+        )
+        .expect("bottom context tray rect");
+        assert!(
+            tray_rect.bottom() <= canvas_bot.bottom() + 1.0
+                && tray_rect.top() > canvas_bot.center().y,
+            "bottom context tray {tray_rect:?} must sit just above bottom toolbar (canvas bottom={})",
+            canvas_bot.bottom()
+        );
+
+        let pill_pos = find_popover_text(&shapes, "50%").expect("smoothing 50% pill");
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, pill_pos);
+        assert!(app.view.smoothing_popover_open);
+        let sm_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let sm_pop = find_rounded_frame_in_shapes(
+            &sm_shapes,
+            t.panel_bg,
+            10,
+            Vec2::new(240.0, 90.0),
+            Vec2::new(280.0, 220.0),
+        )
+        .expect("smoothing popover rect");
+        let sm_anchor = app.view.smoothing_popover_anchor.expect("smoothing anchor");
+        assert!(
+            sm_pop.bottom() <= sm_anchor.top() + 2.0,
+            "smoothing popover {sm_pop:?} must open upward above bottom anchor {sm_anchor:?}"
+        );
+        app.view.smoothing_popover_open = false;
+
+        crate::activate_select_tool(&mut app);
+        let sel_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        let snap_pos = find_popover_text(&sel_shapes, "Snap").expect("Snap button");
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, snap_pos);
+        assert!(app.view.snap_popover_open);
+        let snap_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let snap_pop = find_rounded_frame_in_shapes(
+            &snap_shapes,
+            t.panel_bg,
+            10,
+            Vec2::new(250.0, 100.0),
+            Vec2::new(290.0, 240.0),
+        )
+        .expect("snap popover rect");
+        let snap_anchor = app.view.snap_popover_anchor.expect("snap anchor");
+        assert!(
+            snap_pop.bottom() <= snap_anchor.top() + 2.0,
+            "snap popover {snap_pop:?} must open upward above bottom anchor {snap_anchor:?}"
+        );
+        app.view.snap_popover_open = false;
+
+        // 2. Right toolbar: un-dragged Color Dock mirrors to the right side of canvas & picker opens left.
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        app.view.color_dock.custom_pos = None;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Right);
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 12);
+        let canvas_right = app.view.last_canvas_rect.expect("right-mode canvas rect");
+        let dock_rect = app.view.color_dock.last_rect;
+        assert!(dock_rect.is_positive());
+        assert!(
+            dock_rect.center().x > canvas_right.center().x,
+            "un-dragged color dock {dock_rect:?} must mirror to right half of canvas {canvas_right:?}"
+        );
+        assert!(
+            (dock_rect.right() - (canvas_right.right() - COLOR_DOCK_OUTER_MARGIN)).abs() <= 2.0,
+            "right-docked color dock {dock_rect:?} must hug canvas right edge {}",
+            canvas_right.right() - COLOR_DOCK_OUTER_MARGIN
+        );
+
+        let palette_btn_pos = dock_palette_btn_pos(dock_rect, true, false);
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, palette_btn_pos);
+        assert!(app.view.color_picker.open);
+        let picker_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let picker = find_rounded_frame_in_shapes(
+            &picker_shapes,
+            t.field_bg,
+            10,
+            Vec2::new(280.0, 200.0),
+            Vec2::new(400.0, 600.0),
+        )
+        .expect("color picker popover rect");
+        assert!(
+            picker.right() <= dock_rect.left(),
+            "color picker {picker:?} should open cleanly to the left of right-docked color dock {dock_rect:?}"
+        );
+    }
+
+    #[test]
+    fn floating_dock_presets_column_borderless_rest_subtle_hover_normal_trash_and_bottom_footer() {
+        fn find_rect_near(
+            shapes: &[egui::epaint::ClippedShape],
+            center: egui::Pos2,
+            expected_size: Vec2,
+        ) -> Option<(Color32, Stroke)> {
+            fn visit(
+                shape: &egui::Shape,
+                center: egui::Pos2,
+                expected_size: Vec2,
+                found: &mut bool,
+                fill: &mut Color32,
+                stroke: &mut Stroke,
+            ) {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if (rs.rect.width() - expected_size.x).abs() < 0.8
+                            && (rs.rect.height() - expected_size.y).abs() < 0.8
+                            && (rs.rect.center() - center).length() < 4.0 =>
+                    {
+                        *found = true;
+                        if rs.fill != Color32::TRANSPARENT {
+                            *fill = rs.fill;
+                        }
+                        if rs.stroke.color != Color32::TRANSPARENT && rs.stroke.width > 0.0 {
+                            *stroke = rs.stroke;
+                        }
+                    }
+                    egui::Shape::Vec(items) => {
+                        for s in items {
+                            visit(s, center, expected_size, found, fill, stroke);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut found = false;
+            let mut fill = Color32::TRANSPARENT;
+            let mut stroke = Stroke::NONE;
+            for c in shapes {
+                visit(
+                    &c.shape,
+                    center,
+                    expected_size,
+                    &mut found,
+                    &mut fill,
+                    &mut stroke,
+                );
+            }
+            found.then_some((fill, stroke))
+        }
+
+        fn find_horizontal_line_in_x_range(
+            shapes: &[egui::epaint::ClippedShape],
+            x_min: f32,
+            x_max: f32,
+            y_min: f32,
+            y_max: f32,
+        ) -> Option<f32> {
+            fn visit(
+                shape: &egui::Shape,
+                x_min: f32,
+                x_max: f32,
+                y_min: f32,
+                y_max: f32,
+                out: &mut Option<f32>,
+            ) {
+                match shape {
+                    egui::Shape::LineSegment { points, .. }
+                        if (points[0].y - points[1].y).abs() < 0.5
+                            && points[0].x >= x_min
+                            && points[1].x <= x_max
+                            && points[0].y >= y_min
+                            && points[0].y <= y_max
+                            && (points[1].x - points[0].x) > 20.0 =>
+                    {
+                        *out = Some(points[0].y);
+                    }
+                    egui::Shape::Vec(items) => {
+                        for s in items {
+                            visit(s, x_min, x_max, y_min, y_max, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = None;
+            for c in shapes {
+                visit(&c.shape, x_min, x_max, y_min, y_max, &mut out);
+            }
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        // Save 4 presets (selecting #1) — "+" and divider must still pair cleanly above trash at bottom.
+        let mut first_id = String::new();
+        for i in 1..=4 {
+            let size = 1.0 + i as f32;
+            let mut ps = papercraft_doc::PenSettings::fountain_pen();
+            ps.size = size;
+            let res = app
+                .session
+                .execute(
+                    "preset.save",
+                    &json!({
+                        "name": format!("FP · {:.0} pt", size),
+                        "settings": ps,
+                        "include_color": true,
+                        "apply_now": i == 1,
+                    }),
+                )
+                .unwrap();
+            if i == 1 {
+                first_id = res["id"].as_str().unwrap().to_string();
+            }
+        }
+        assert_eq!(
+            app.session.active_custom_preset(PenKind::FountainPen),
+            Some(first_id.as_str())
+        );
+
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+        let rest_shapes_4 = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        let dock_rect = app.view.color_dock.last_rect;
+        let preset_col_x = dock_preset_col_x(dock_rect);
+        let palette_center = dock_palette_btn_pos(dock_rect, true, false);
+        let del_center = dock_delete_btn_pos(dock_rect);
+        let add_center = egui::pos2(
+            preset_col_x,
+            del_center.y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5 - 4.0 - PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        );
+        let divider_y = find_horizontal_line_in_x_range(
+            &rest_shapes_4,
+            preset_col_x - PRESET_DOCK_COL_W * 0.5,
+            preset_col_x + PRESET_DOCK_COL_W * 0.5,
+            add_center.y - PRESET_DOCK_ADD_BTN_SIZE * 0.5 - 12.0,
+            add_center.y - PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        )
+        .expect("divider line above '+' when presets exist");
+        assert!(
+            (add_center.y - PRESET_DOCK_ADD_BTN_SIZE * 0.5 - divider_y).abs() <= 8.0,
+            "divider at {divider_y} must sit right above '+' button ({add_center:?})"
+        );
+
+        // Rest state: unselected preset tile, palette, '+', and trash all have transparent borders.
+        let selected_tile_center = egui::pos2(
+            preset_col_x,
+            dock_body_top_y(dock_rect) + PRESET_DOCK_TILE_SIZE.y * 0.5,
+        );
+        let unselected_tile_center = egui::pos2(
+            preset_col_x,
+            selected_tile_center.y + PRESET_DOCK_TILE_SIZE.y + PRESET_DOCK_ITEM_GAP,
+        );
+        let (selected_fill, selected_stroke) =
+            find_rect_near(&rest_shapes_4, selected_tile_center, PRESET_DOCK_TILE_SIZE)
+                .expect("selected preset tile");
+        assert_eq!(selected_stroke.color, t.accent);
+        assert_eq!(selected_fill, t.accent_soft);
+        let (unselected_fill, unselected_stroke) = find_rect_near(
+            &rest_shapes_4,
+            unselected_tile_center,
+            PRESET_DOCK_TILE_SIZE,
+        )
+        .expect("unselected preset tile");
+        assert_eq!(unselected_stroke.color, Color32::TRANSPARENT);
+        assert_eq!(unselected_fill, Color32::TRANSPARENT);
+
+        let (_, palette_stroke) = find_rect_near(
+            &rest_shapes_4,
+            palette_center,
+            Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+        )
+        .expect("palette button");
+        assert_eq!(palette_stroke.color, Color32::TRANSPARENT);
+
+        let (_, add_stroke) = find_rect_near(
+            &rest_shapes_4,
+            add_center,
+            Vec2::splat(PRESET_DOCK_ADD_BTN_SIZE),
+        )
+        .expect("'+' button anchored near bottom above trash");
+        assert_eq!(add_stroke.color, Color32::TRANSPARENT);
+
+        let (_, del_stroke) = find_rect_near(
+            &rest_shapes_4,
+            del_center,
+            Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+        )
+        .expect("trash button");
+        assert_eq!(del_stroke.color, Color32::TRANSPARENT);
+
+        // Hovering each control subtly reveals a neutral border (including non-red trash).
+        for (label, target_pos, expected_size) in [
+            (
+                "unselected tile",
+                unselected_tile_center,
+                PRESET_DOCK_TILE_SIZE,
+            ),
+            (
+                "palette",
+                palette_center,
+                Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+            ),
+            ("add", add_center, Vec2::splat(PRESET_DOCK_ADD_BTN_SIZE)),
+            (
+                "trash",
+                del_center,
+                Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+            ),
+        ] {
+            for _ in 0..8 {
+                time += 0.04;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.04,
+                    vec![egui::Event::PointerMoved(target_pos)],
+                );
+            }
+            let hovered_shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time + 0.04,
+                0.04,
+                vec![egui::Event::PointerMoved(target_pos)],
+            )
+            .0;
+            time += 0.04;
+            let (hov_fill, hov_stroke) = find_rect_near(&hovered_shapes, target_pos, expected_size)
+                .unwrap_or_else(|| panic!("{label} rect missing when hovered"));
+            assert!(
+                hov_stroke.color.a() > 0 && hov_stroke.color != t.danger_border,
+                "{label} hover border {:?} should appear subtly and stay neutral",
+                hov_stroke.color
+            );
+            assert!(
+                hov_fill.a() > 0 && hov_fill != t.danger_bg,
+                "{label} hover fill {:?} should appear subtly and stay neutral",
+                hov_fill
+            );
+        }
+
+        // Adding a 5th preset shows all 5 presets cleanly without clipping on the 7-swatch palette.
+        let mut ps5 = papercraft_doc::PenSettings::fountain_pen();
+        ps5.size = 6.0;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 6 pt", "settings": ps5, "include_color": true }),
+            )
+            .unwrap();
+        let shapes_5 = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(
+            find_text_inside_rect(&shapes_5, dock_rect, "6 pt").is_some(),
+            "5th preset must remain visible without scrolling on the standard 7-swatch palette"
+        );
+        assert_no_clipped_preset_tiles(&shapes_5, dock_rect, "5 visible presets");
+    }
+
+    fn dock_swatch_disc(shape: &egui::Shape) -> Option<(egui::Pos2, f32, Color32)> {
+        match shape {
+            egui::Shape::Circle(c) if c.fill != Color32::TRANSPARENT => {
+                Some((c.center, c.radius, c.fill))
+            }
+            egui::Shape::Mesh(m) if m.vertices.len() == 129 && m.indices.len() == 64 * 9 => {
+                let center = m.vertices[0].pos;
+                let fill = m.vertices[0].color;
+                if fill == Color32::TRANSPARENT {
+                    return None;
+                }
+                let r =
+                    0.5 * (m.vertices[1].pos.distance(center) + m.vertices[2].pos.distance(center));
+                Some((center, r, fill))
+            }
+            _ => None,
+        }
+    }
+
+    fn count_dock_swatch_circles(
+        shapes: &[egui::epaint::ClippedShape],
+        dock_rect: egui::Rect,
+    ) -> usize {
+        fn visit(shape: &egui::Shape, dock_rect: egui::Rect) -> usize {
+            if let Some((center, radius, _)) = dock_swatch_disc(shape) {
+                return usize::from(dock_rect.contains(center) && (radius - 7.8).abs() <= 0.25);
+            }
+            match shape {
+                egui::Shape::Vec(items) => items.iter().map(|s| visit(s, dock_rect)).sum(),
+                _ => 0,
+            }
+        }
+        shapes.iter().map(|c| visit(&c.shape, dock_rect)).sum()
+    }
+
+    #[test]
+    fn floating_dock_presets_collapse_by_default_show_active_tool_icon_and_divider() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let mut ps = papercraft_doc::PenSettings::fountain_pen();
+        ps.size = 9.5;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 9.5 pt", "settings": ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let dock_rect = app.view.color_dock.last_rect;
+        assert!(dock_rect.is_positive());
+        assert!(!app.session.prefs.dock_presets_pinned);
+        assert!(
+            (46.0..=56.0).contains(&dock_rect.width()),
+            "presets must be collapsed by default (~50 px wide), got {dock_rect:?}"
+        );
+        assert!(
+            find_text_inside_rect(&shapes, dock_rect, "9.5 pt").is_none(),
+            "saved presets must stay hidden while dock is collapsed"
+        );
+        assert_eq!(app.session.prefs.ink_palette.len(), 7);
+        assert_eq!(
+            count_dock_swatch_circles(&shapes, dock_rect),
+            7,
+            "dock should show 7 ink swatches after removing one color option for the presets button"
+        );
+
+        let palette_pos = dock_palette_btn_pos(dock_rect, true, false);
+        let toggle_pos = dock_preset_toggle_btn_pos(dock_rect, false);
+        let has_divider_between = shapes.iter().any(|c| {
+            fn visit(shape: &egui::Shape, x0: f32, x1: f32, y_min: f32, y_max: f32) -> bool {
+                match shape {
+                    egui::Shape::LineSegment { points, .. } => {
+                        (points[0].y - points[1].y).abs() < 0.5
+                            && points[0].x >= x0
+                            && points[1].x <= x1
+                            && points[0].y > y_min
+                            && points[0].y < y_max
+                            && (points[1].x - points[0].x) >= 20.0
+                    }
+                    egui::Shape::Vec(items) => items.iter().any(|s| visit(s, x0, x1, y_min, y_max)),
+                    _ => false,
+                }
+            }
+            visit(
+                &c.shape,
+                dock_rect.left(),
+                dock_rect.right(),
+                palette_pos.y + COLOR_DOCK_PALETTE_BTN_SIZE * 0.5 - 1.0,
+                toggle_pos.y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5 + 1.0,
+            )
+        });
+        assert!(
+            has_divider_between,
+            "a horizontal divider must separate the new presets button from the palette button above it"
+        );
+
+        // Switching pen tools updates the icon texture rendered inside the new presets toggle button.
+        let toggle_rect =
+            egui::Rect::from_center_size(toggle_pos, Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE));
+        let button_texture = |shapes: &[egui::epaint::ClippedShape], rect: egui::Rect| {
+            fn visit(shape: &egui::Shape, rect: egui::Rect) -> Option<egui::TextureId> {
+                match shape {
+                    egui::Shape::Mesh(m) => {
+                        let mut b = egui::Rect::NOTHING;
+                        for v in &m.vertices {
+                            b.extend_with(v.pos);
+                        }
+                        (b.is_positive() && rect.contains(b.center())).then_some(m.texture_id)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, rect)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, rect))
+        };
+
+        let fp_tex = button_texture(&shapes, toggle_rect).expect("FountainPen icon texture");
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let brush_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let brush_rect = egui::Rect::from_center_size(
+            dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false),
+            Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+        );
+        let brush_tex = button_texture(&brush_shapes, brush_rect).expect("BrushPen icon texture");
+        assert_ne!(
+            fp_tex, brush_tex,
+            "presets button icon must update to reflect active BrushPen tool"
+        );
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let hl_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let hl_rect = egui::Rect::from_center_size(
+            dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false),
+            Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE),
+        );
+        let hl_tex = button_texture(&hl_shapes, hl_rect).expect("Highlighter icon texture");
+        assert_ne!(hl_tex, fp_tex);
+        assert_ne!(hl_tex, brush_tex);
+    }
+
+    #[test]
+    fn floating_dock_preset_toggle_colors_icon_only_when_preset_selected_not_on_pin() {
+        fn button_texture(
+            shapes: &[egui::epaint::ClippedShape],
+            rect: egui::Rect,
+        ) -> Option<egui::TextureId> {
+            fn visit(shape: &egui::Shape, rect: egui::Rect) -> Option<egui::TextureId> {
+                match shape {
+                    egui::Shape::Mesh(m) => {
+                        let mut b = egui::Rect::NOTHING;
+                        for v in &m.vertices {
+                            b.extend_with(v.pos);
+                        }
+                        (b.is_positive() && rect.contains(b.center())).then_some(m.texture_id)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, rect)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, rect))
+        }
+
+        fn button_frame(
+            shapes: &[egui::epaint::ClippedShape],
+            center: egui::Pos2,
+        ) -> Option<(Color32, Stroke)> {
+            fn visit(
+                shape: &egui::Shape,
+                center: egui::Pos2,
+                found: &mut bool,
+                fill: &mut Color32,
+                stroke: &mut Stroke,
+            ) {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if (rs.rect.width() - COLOR_DOCK_PALETTE_BTN_SIZE).abs() < 0.8
+                            && (rs.rect.height() - COLOR_DOCK_PALETTE_BTN_SIZE).abs() < 0.8
+                            && (rs.rect.center() - center).length() < 4.0 =>
+                    {
+                        *found = true;
+                        if rs.fill != Color32::TRANSPARENT {
+                            *fill = rs.fill;
+                        }
+                        if rs.stroke.color != Color32::TRANSPARENT && rs.stroke.width > 0.0 {
+                            *stroke = rs.stroke;
+                        }
+                    }
+                    egui::Shape::Vec(items) => {
+                        for s in items {
+                            visit(s, center, found, fill, stroke);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut found = false;
+            let mut fill = Color32::TRANSPARENT;
+            let mut stroke = Stroke::NONE;
+            for c in shapes {
+                visit(&c.shape, center, &mut found, &mut fill, &mut stroke);
+            }
+            found.then_some((fill, stroke))
+        }
+
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "Pencil" }))
+            .unwrap();
+        let t = Tokens::for_prefs(&app.session.prefs);
+
+        let mut green_ps = papercraft_doc::PenSettings::pencil();
+        green_ps.color = Color::from_rgba8(0x16, 0xA3, 0x4A, 0xFF);
+        green_ps.size = 1.6;
+        let green_id = app
+            .session
+            .execute(
+                "preset.save",
+                &json!({ "name": "Pencil · 1.6 pt", "settings": green_ps, "include_color": true }),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let mut red_ps = papercraft_doc::PenSettings::pencil();
+        red_ps.color = Color::from_rgba8(0xDC, 0x26, 0x26, 0xFF);
+        red_ps.size = 2.4;
+        let red_id = app
+            .session
+            .execute(
+                "preset.save",
+                &json!({ "name": "Pencil · 2.4 pt", "settings": red_ps, "include_color": true }),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        // 1. Unpinned & no preset selected -> hollow outline icon, transparent rest frame.
+        let shapes_rest = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let toggle_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        let toggle_rect =
+            egui::Rect::from_center_size(toggle_pos, Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE));
+        let outline_tex =
+            button_texture(&shapes_rest, toggle_rect).expect("outline Pencil icon texture");
+        let (rest_fill, rest_stroke) =
+            button_frame(&shapes_rest, toggle_pos).expect("preset toggle button rect");
+        assert_eq!(rest_fill, Color32::TRANSPARENT);
+        assert_eq!(rest_stroke.color, Color32::TRANSPARENT);
+
+        // 2. Click to pin with NO preset selected -> pinned border/fill appears, icon stays hollow outline.
+        click_toolbar_pos(&ctx, &mut app, &mut time, toggle_pos);
+        assert!(app.session.prefs.dock_presets_pinned);
+        assert_eq!(app.session.active_custom_preset(PenKind::Pencil), None);
+        let shapes_pinned_empty = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let pinned_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        let pinned_rect =
+            egui::Rect::from_center_size(pinned_pos, Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE));
+        let (pin_fill, pin_stroke) =
+            button_frame(&shapes_pinned_empty, pinned_pos).expect("pinned preset toggle rect");
+        assert_eq!(pin_fill, t.accent_soft);
+        assert_eq!(pin_stroke.color, t.accent);
+        assert_eq!(
+            button_texture(&shapes_pinned_empty, pinned_rect),
+            Some(outline_tex),
+            "pinning presets without selecting a preset must keep the hollow outline icon"
+        );
+
+        // 3. Select green preset while pinned -> icon becomes full-color with preset color.
+        app.session
+            .execute("preset.applyCustom", &json!({ "id": green_id }))
+            .unwrap();
+        let shapes_pinned_green = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let green_tex = button_texture(&shapes_pinned_green, pinned_rect)
+            .expect("colored green Pencil icon texture");
+        assert_ne!(
+            green_tex, outline_tex,
+            "selecting a preset must switch the toggle icon from outline to colored"
+        );
+
+        // 4. Unpin while preset remains selected -> pinned frame clears, colored icon remains.
+        click_toolbar_pos(&ctx, &mut app, &mut time, pinned_pos);
+        assert!(!app.session.prefs.dock_presets_pinned);
+        let canvas_pos = egui::pos2(700.0, 420.0);
+        let mut shapes_unpinned_green = Vec::new();
+        for _ in 0..8 {
+            time += 0.06;
+            shapes_unpinned_green = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            )
+            .0;
+        }
+        let unpinned_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        let unpinned_rect =
+            egui::Rect::from_center_size(unpinned_pos, Vec2::splat(COLOR_DOCK_PALETTE_BTN_SIZE));
+        let (unpin_fill, unpin_stroke) =
+            button_frame(&shapes_unpinned_green, unpinned_pos).expect("unpinned toggle rect");
+        assert_eq!(unpin_fill, Color32::TRANSPARENT);
+        assert_eq!(unpin_stroke.color, Color32::TRANSPARENT);
+        assert_eq!(
+            button_texture(&shapes_unpinned_green, unpinned_rect),
+            Some(green_tex),
+            "unpinning while a preset is selected must keep the colored preset icon"
+        );
+
+        // 5. Selecting another preset updates the colored icon; deleting it reverts to outline.
+        app.session
+            .execute("preset.applyCustom", &json!({ "id": red_id }))
+            .unwrap();
+        let shapes_unpinned_red = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let red_tex = button_texture(&shapes_unpinned_red, unpinned_rect)
+            .expect("colored red Pencil icon texture");
+        assert_ne!(red_tex, outline_tex);
+        assert_ne!(red_tex, green_tex);
+
+        app.session
+            .execute("preset.delete", &json!({ "id": red_id }))
+            .unwrap();
+        assert_eq!(app.session.active_custom_preset(PenKind::Pencil), None);
+        let shapes_after_delete = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert_eq!(
+            button_texture(&shapes_after_delete, unpinned_rect),
+            Some(outline_tex),
+            "deleting the active preset must revert the toggle icon back to hollow outline"
+        );
+    }
+
+    #[test]
+    fn floating_dock_presets_expand_on_hover_and_collapse_on_exit_for_mouse_and_stylus() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let mut ps = papercraft_doc::PenSettings::fountain_pen();
+        ps.size = 9.5;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 9.5 pt", "settings": ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let collapsed_dock = app.view.color_dock.last_rect;
+        assert!((46.0..=56.0).contains(&collapsed_dock.width()));
+
+        // 1. Hovering a color swatch above the button does NOT expand presets.
+        let swatch_pos = egui::pos2(
+            collapsed_dock.left() + COLOR_DOCK_INNER_MARGIN_X + COLOR_DOCK_SWATCH_SIZE.x * 0.5,
+            dock_body_top_y(collapsed_dock) + COLOR_DOCK_WILDCARD_SIZE.y + 20.0,
+        );
+        for _ in 0..4 {
+            time += 0.06;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(swatch_pos)],
+            );
+        }
+        assert!(
+            app.view.color_dock.last_rect.width() <= 56.0,
+            "hovering color swatches must keep presets collapsed"
+        );
+
+        // 2. Hovering the new presets toggle button expands presets smoothly.
+        let toggle_pos = dock_preset_toggle_btn_pos(collapsed_dock, false);
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(toggle_pos)],
+            )
+            .0;
+        }
+        let expanded_dock = app.view.color_dock.last_rect;
+        assert!(
+            (104.0..=118.0).contains(&expanded_dock.width()),
+            "hovering presets button must expand presets column, got {expanded_dock:?}"
+        );
+        assert!(find_text_inside_rect(&shapes, expanded_dock, "9.5 pt").is_some());
+        assert!(!app.session.prefs.dock_presets_pinned);
+
+        // 3. Moving diagonally through the hover corridor onto the expanded preset tile keeps it open.
+        let mid_corridor = egui::pos2(toggle_pos.x + 14.0, toggle_pos.y - 45.0);
+        time += 0.04;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.04,
+            vec![egui::Event::PointerMoved(mid_corridor)],
+        );
+        let tile_pos = egui::pos2(
+            dock_preset_col_x(expanded_dock),
+            dock_body_top_y(expanded_dock) + PRESET_DOCK_TILE_SIZE.y * 0.5,
+        );
+        for _ in 0..4 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(tile_pos)],
+            )
+            .0;
+        }
+        assert!(
+            app.view.color_dock.last_rect.width() >= 104.0,
+            "pointer over expanded presets panel must keep presets open"
+        );
+        assert!(find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "9.5 pt").is_some());
+
+        // 4. Moving pointer off to the canvas collapses presets automatically.
+        let canvas_pos = egui::pos2(640.0, 400.0);
+        for _ in 0..8 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            )
+            .0;
+        }
+        assert!(
+            app.view.color_dock.last_rect.width() <= 56.0,
+            "leaving dock onto canvas must collapse presets, got {:?}",
+            app.view.color_dock.last_rect
+        );
+        assert!(find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "9.5 pt").is_none());
+
+        // 5. Stylus HoverMove -> expands, HoverExit (PointerGone) -> collapses automatically.
+        let mut hover_raw = egui::RawInput::default();
+        app.stylus.apply_platform_stylus_point_events(
+            &mut hover_raw,
+            1.0,
+            &[crate::stylus::PlatformStylusPointEvent::HoverMove {
+                x_px: toggle_pos.x,
+                y_px: toggle_pos.y,
+            }],
+        );
+        assert!(
+            hover_raw
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+        );
+        for _ in 0..8 {
+            time += 0.06;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                hover_raw.events.clone(),
+            );
+        }
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+
+        let mut exit_raw = egui::RawInput::default();
+        app.stylus.apply_platform_stylus_point_events(
+            &mut exit_raw,
+            1.0,
+            &[crate::stylus::PlatformStylusPointEvent::HoverExit],
+        );
+        assert!(
+            exit_raw
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerGone))
+        );
+        time += 0.06;
+        let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.06, exit_raw.events);
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        assert!(
+            app.view.color_dock.last_rect.width() <= 56.0,
+            "stylus HoverExit must collapse unpinned presets"
+        );
+    }
+
+    #[test]
+    fn floating_dock_presets_click_pins_unpins_and_persists_across_tools() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let mut fp_ps = papercraft_doc::PenSettings::fountain_pen();
+        fp_ps.size = 7.0;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 7 pt", "settings": fp_ps, "include_color": true }),
+            )
+            .unwrap();
+        let mut br_ps = papercraft_doc::PenSettings::brush_pen();
+        br_ps.size = 11.0;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "Brush · 11 pt", "settings": br_ps, "include_color": true }),
+            )
+            .unwrap();
+        let mut hl_ps = papercraft_doc::PenSettings::highlighter();
+        hl_ps.size = 18.0;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "HL · 18 pt", "settings": hl_ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        assert!(!app.session.prefs.dock_presets_pinned);
+
+        // 1. Click presets toggle button -> pins open even after moving pointer far away.
+        let toggle_pos = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        click_toolbar_pos(&ctx, &mut app, &mut time, toggle_pos);
+        assert!(app.session.prefs.dock_presets_pinned);
+
+        let canvas_pos = egui::pos2(700.0, 420.0);
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            )
+            .0;
+        }
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+        assert!(find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "7 pt").is_some());
+
+        // 2. Switching between pen tools keeps presets expanded globally & updates preset list.
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        let br_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+        assert!(
+            find_text_inside_rect(&br_shapes, app.view.color_dock.last_rect, "11 pt").is_some()
+        );
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let hl_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+        assert!(
+            find_text_inside_rect(&hl_shapes, app.view.color_dock.last_rect, "18 pt").is_some()
+        );
+
+        // 3. Switching through non-preset tools hides presets temporarily without losing global pin.
+        app.session
+            .execute("tool.select", &json!({ "tool": "LaserPointer" }))
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        assert!(app.view.color_dock.last_rect.width() <= 56.0);
+        assert!(app.session.prefs.dock_presets_pinned);
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "Eraser" }))
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        assert!(!app.view.color_dock.last_rect.is_positive());
+        assert!(app.session.prefs.dock_presets_pinned);
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "FountainPen" }))
+            .unwrap();
+        let back_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+        assert!(
+            find_text_inside_rect(&back_shapes, app.view.color_dock.last_rect, "7 pt").is_some(),
+            "global pin must restore expanded presets when returning to a pen tool"
+        );
+
+        // 4. Clicking the presets button again unpins and collapses immediately even while pointer stays over button.
+        let toggle_pos_2 = dock_preset_toggle_btn_pos(app.view.color_dock.last_rect, false);
+        click_toolbar_pos(&ctx, &mut app, &mut time, toggle_pos_2);
+        assert!(!app.session.prefs.dock_presets_pinned);
+        let unpinned_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        assert!(
+            app.view.color_dock.last_rect.width() <= 56.0,
+            "clicking to unpin must collapse immediately even without moving cursor away, got {:?}",
+            app.view.color_dock.last_rect
+        );
+        assert!(
+            find_text_inside_rect(&unpinned_shapes, app.view.color_dock.last_rect, "7 pt")
+                .is_none()
+        );
+
+        // Moving pointer out and back onto the button re-enables hover expansion cleanly.
+        for _ in 0..3 {
+            time += 0.05;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.05,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            );
+        }
+        for _ in 0..5 {
+            time += 0.06;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(toggle_pos_2)],
+            );
+        }
+        assert!(app.view.color_dock.last_rect.width() >= 104.0);
+    }
+
+    #[test]
+    fn floating_dock_presets_expand_inward_on_right_toolbar_without_shifting_toggle_button() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Right);
+
+        let mut ps = papercraft_doc::PenSettings::fountain_pen();
+        ps.size = 6.5;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 6.5 pt", "settings": ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+
+        let collapsed = app.view.color_dock.last_rect;
+        assert!((46.0..=56.0).contains(&collapsed.width()));
+        let toggle_pos = dock_preset_toggle_btn_pos(collapsed, true);
+
+        // Hovering expands inward (leftward) while keeping dock.right() and the button stationary.
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            time += 0.06;
+            shapes = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.06,
+                vec![egui::Event::PointerMoved(toggle_pos)],
+            )
+            .0;
+        }
+        let expanded = app.view.color_dock.last_rect;
+        assert!((104.0..=118.0).contains(&expanded.width()));
+        assert!(
+            (expanded.right() - collapsed.right()).abs() <= 1.0,
+            "right-docked dock must stay pinned to right edge during inward preset expansion"
+        );
+        assert!(find_text_inside_rect(&shapes, expanded, "6.5 pt").is_some());
+
+        // Clicking at the exact same toggle_pos while hovering pins presets reliably.
+        click_toolbar_pos(&ctx, &mut app, &mut time, toggle_pos);
+        assert!(
+            app.session.prefs.dock_presets_pinned,
+            "click at toggle_pos must hit the stationary button and pin presets in Right mode"
+        );
+    }
+
+    #[test]
+    fn horizontal_toolbar_centers_button_blocks_across_responsive_widths() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.session
+            .execute("theme.set", &json!({ "theme": "Dark" }))
+            .unwrap();
+
+        #[derive(Default)]
+        struct HeaderShapes {
+            icon_quads: Vec<egui::Rect>,
+            square_btns: Vec<egui::Rect>,
+            edge_tabs: Vec<egui::Rect>,
+            dividers: Vec<(f32, f32)>,
+        }
+
+        fn scan_header(shape: &egui::Shape, header: egui::Rect, out: &mut HeaderShapes) {
+            match shape {
+                egui::Shape::Rect(rs) => {
+                    if !header.contains(rs.rect.center()) {
+                        return;
+                    }
+                    let w = rs.rect.width();
+                    let h = rs.rect.height();
+                    if (h - TOOLBAR_ROW_HEIGHT).abs() <= 0.6 {
+                        if rs.corner_radius.ne >= 14 || rs.corner_radius.nw >= 14 {
+                            out.edge_tabs.push(rs.rect);
+                        } else if (w - TOOLBAR_ROW_HEIGHT).abs() <= 0.6 {
+                            out.square_btns.push(rs.rect);
+                        }
+                    }
+                }
+                egui::Shape::Mesh(m) if m.vertices.len() == 4 && m.indices.len() == 6 => {
+                    let r = egui::Rect::from_points(&[
+                        m.vertices[0].pos,
+                        m.vertices[1].pos,
+                        m.vertices[2].pos,
+                        m.vertices[3].pos,
+                    ]);
+                    if header.contains(r.center())
+                        && (r.width() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.5
+                        && (r.height() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.5
+                    {
+                        out.icon_quads.push(r);
+                    }
+                }
+                egui::Shape::LineSegment { points, .. } => {
+                    let mid = egui::pos2(
+                        (points[0].x + points[1].x) * 0.5,
+                        (points[0].y + points[1].y) * 0.5,
+                    );
+                    if header.contains(mid) && (points[0].x - points[1].x).abs() <= 0.5 {
+                        out.dividers.push((points[0].x, mid.y));
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for s in items {
+                        scan_header(s, header, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let primary_switch_on_row1 =
+            |s: &HeaderShapes, left_w: f32, right_limit: f32| -> egui::Rect {
+                let mut row1_icons: Vec<egui::Rect> = s
+                    .icon_quads
+                    .iter()
+                    .copied()
+                    .filter(|r| {
+                        !s.edge_tabs.iter().any(|tab| tab.contains(r.center()))
+                            && r.center().x > left_w
+                            && r.center().x < right_limit
+                    })
+                    .collect();
+                row1_icons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                assert!(
+                    row1_icons.len() >= 10,
+                    "expected at least 10 primary tool icons on row 1, got {}",
+                    row1_icons.len()
+                );
+                let pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
+                let first = row1_icons[0];
+                let tenth = row1_icons[9];
+                egui::Rect::from_min_max(
+                    egui::pos2(first.left() - pad, first.top() - pad),
+                    egui::pos2(tenth.right() + pad, first.bottom() + pad),
+                )
+            };
+
+        let render_at =
+            |width: f32, app: &mut PaperCraftApp| -> (egui::Rect, HeaderShapes, f32, f32, f32) {
+                let ctx = egui::Context::default();
+                let mut header = egui::Rect::NOTHING;
+                let mut shapes_out = HeaderShapes::default();
+                let mut left_w = 0.0;
+                let mut center_w = 0.0;
+                let mut right_w = 0.0;
+                for step in 0..3 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                Vec2::new(width, 800.0),
+                            )),
+                            time: Some(f64::from(step) * 0.05),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                            left_w = measure_left_zone(ui);
+                            center_w = measure_center_zone(ui);
+                            right_w = measure_right_zone(ui);
+                            header = show_inner(app, ui);
+                        },
+                    );
+                    shapes_out = HeaderShapes::default();
+                    for clipped in &out.shapes {
+                        scan_header(&clipped.shape, header, &mut shapes_out);
+                    }
+                    out.drop_without_applying_deltas();
+                }
+                (header, shapes_out, left_w, center_w, right_w)
+            };
+
+        let icon_pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
+
+        // 1. Single-row widths (including 1090px, 1024px & 840px) keep center tools equidistant from left & right.
+        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 840.0] {
+            let (header, s, left_w, center_w, right_w) = render_at(width, &mut app);
+            assert!(
+                header.height() <= 56.0,
+                "width {width} should be single-row, got {:?}",
+                header
+            );
+            let switch = primary_switch_on_row1(&s, left_w, width - right_w);
+            let expected_left = left_w + (width - left_w - right_w - center_w) * 0.5;
+            let left_gap = switch.left() - left_w;
+            let right_gap = (width - right_w) - (switch.left() + center_w);
+            assert!(
+                (switch.left() - expected_left).abs() <= 1.5 && (left_gap - right_gap).abs() <= 1.5,
+                "width {width}: tool block at {:.1} not centered between left ({left_w:.1}) and right ({:.1}); left_gap={left_gap:.1}, right_gap={right_gap:.1}",
+                switch.left(),
+                width - right_w
+            );
+        }
+
+        // 2. Medium split widths (746..838) keep tools centered on row 1 and center utilities on row 2.
+        for width in [800.0_f32, 760.0] {
+            let (header, s, left_w, center_w, _) = render_at(width, &mut app);
+            assert!(
+                header.height() > 56.0 && header.height() <= 98.0,
+                "width {width} should use 2 toolbar rows, got {:?}",
+                header
+            );
+            let right_edge_tab = s
+                .edge_tabs
+                .iter()
+                .max_by(|a, b| a.right().total_cmp(&b.right()))
+                .copied()
+                .expect("right edge tab");
+            let sync_btn = s
+                .square_btns
+                .iter()
+                .filter(|r| r.top() < right_edge_tab.bottom() && r.right() < right_edge_tab.left())
+                .max_by(|a, b| a.right().total_cmp(&b.right()))
+                .copied()
+                .expect("sync button next to settings");
+            let row1_bottom = right_edge_tab.bottom() + 2.0;
+            let row1_only = HeaderShapes {
+                icon_quads: s
+                    .icon_quads
+                    .iter()
+                    .copied()
+                    .filter(|r| r.center().y < row1_bottom)
+                    .collect(),
+                square_btns: s.square_btns.clone(),
+                edge_tabs: s.edge_tabs.clone(),
+                dividers: s.dividers.clone(),
+            };
+            let switch = primary_switch_on_row1(&row1_only, left_w, sync_btn.left());
+            let left_gap = switch.left() - left_w;
+            let right_gap = sync_btn.left() - (switch.left() + center_w);
+            assert!(
+                (left_gap - right_gap).abs() <= 2.0,
+                "width {width}: row-1 tools not centered (left_gap={left_gap:.1}, right_gap={right_gap:.1})"
+            );
+
+            // Row 2 controls (below row 1) must be centered across the toolbar width.
+            let mut row2_min = f32::INFINITY;
+            let mut row2_max = f32::NEG_INFINITY;
+            for icon in &s.icon_quads {
+                let r = icon.expand(icon_pad);
+                if r.top() >= row1_bottom {
+                    row2_min = row2_min.min(r.left());
+                    row2_max = row2_max.max(r.right());
+                }
+            }
+            assert!(
+                row2_min.is_finite() && row2_max.is_finite(),
+                "width {width}: expected utility controls on row 2"
+            );
+            let row2_center = (row2_min + row2_max) * 0.5;
+            assert!(
+                (row2_center - width * 0.5).abs() <= 2.0,
+                "width {width}: row-2 utility block [{row2_min:.1}..{row2_max:.1}] center {row2_center:.1} != {:.1}",
+                width * 0.5
+            );
+        }
+
+        fn assert_narrow_rows_centered(
+            width: f32,
+            header: egui::Rect,
+            s: &HeaderShapes,
+            icon_pad: f32,
+        ) {
+            assert!(
+                header.width() <= width + 0.5,
+                "width {width}: header {header:?} overflowed viewport"
+            );
+            let left_tab = s
+                .edge_tabs
+                .iter()
+                .min_by(|a, b| a.left().total_cmp(&b.left()))
+                .copied()
+                .expect("left edge tab");
+            let row1_bottom = left_tab.bottom() + 2.0;
+
+            let mut row_bounds: Vec<(f32, f32, f32)> = Vec::new();
+            let mut add_rect = |r: egui::Rect| {
+                if r.top() < row1_bottom {
+                    return;
+                }
+                assert!(
+                    r.left() >= -0.5 && r.right() <= width + 0.5,
+                    "width {width}: control {r:?} overflowed toolbar width"
+                );
+                let cy = r.center().y;
+                if let Some(existing) = row_bounds
+                    .iter_mut()
+                    .find(|(y, _, _)| (*y - cy).abs() < 6.0)
+                {
+                    existing.1 = existing.1.min(r.left());
+                    existing.2 = existing.2.max(r.right());
+                } else {
+                    row_bounds.push((cy, r.left(), r.right()));
+                }
+            };
+            for icon in &s.icon_quads {
+                if !s.edge_tabs.iter().any(|tab| tab.contains(icon.center())) {
+                    add_rect(icon.expand(icon_pad));
+                }
+            }
+            for &r in &s.square_btns {
+                add_rect(r);
+            }
+            let min_rows = if width >= 580.0 { 1 } else { 2 };
+            assert!(
+                row_bounds.len() >= min_rows,
+                "width {width}: expected >= {min_rows} wrapped rows below edge row, got {row_bounds:?}"
+            );
+            for (cy, min_x, max_x) in &row_bounds {
+                let center = (min_x + max_x) * 0.5;
+                assert!(
+                    (center - width * 0.5).abs() <= 2.0,
+                    "width {width}: row y={cy:.1} [{min_x:.1}..{max_x:.1}] center {center:.1} not centered at {:.1}",
+                    width * 0.5
+                );
+            }
+            for (div_x, div_y) in &s.dividers {
+                let row = row_bounds
+                    .iter()
+                    .find(|(y, _, _)| (*y - *div_y).abs() < 8.0)
+                    .unwrap_or_else(|| {
+                        panic!("width {width}: divider at ({div_x:.1},{div_y:.1}) without row")
+                    });
+                assert!(
+                    *div_x > row.1 + 4.0 && *div_x < row.2 - 4.0,
+                    "width {width}: orphan boundary divider at x={div_x:.1} on row [{:.1}..{:.1}]",
+                    row.1,
+                    row.2
+                );
+            }
+        }
+
+        // 3. Narrow widths (< 746) center every wrapped row and never leave orphan boundary dividers.
+        for width in [720.0_f32, 640.0, 520.0, 480.0, 400.0, 340.0] {
+            let (header, s, _, _, _) = render_at(width, &mut app);
+            assert_narrow_rows_centered(width, header, &s, icon_pad);
+        }
+    }
+
+    #[test]
+    fn floating_color_dock_cannot_be_dragged_under_fixed_context_tray_or_stay_trapped() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        let drag_dock = |ctx: &egui::Context,
+                         app: &mut PaperCraftApp,
+                         time: &mut f64,
+                         start_grip: egui::Pos2,
+                         target_grip: egui::Pos2| {
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(start_grip),
+                    egui::Event::PointerButton {
+                        pos: start_grip,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![egui::Event::PointerMoved(target_grip)],
+            );
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(target_grip),
+                    egui::Event::PointerButton {
+                        pos: target_grip,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..16 {
+                *time += 0.03;
+                let _ = step_editor_frame(ctx, app, viewport, *time, 0.03, Vec::new());
+            }
+        };
+
+        // 1. Top toolbar: dragging the color dock directly into the fixed context tray stops cleanly below it,
+        // leaving its grip handle completely visible and draggable afterward.
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        let mut shapes = Vec::new();
+        for _ in 0..6 {
+            time += 0.08;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+        }
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let top_tray = find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("top context tray");
+        let initial_rect = app.view.color_dock.last_rect;
+        let start_grip = egui::pos2(
+            initial_rect.center().x,
+            initial_rect.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock(&ctx, &mut app, &mut time, start_grip, top_tray.center());
+
+        let clamped_rect = app.view.color_dock.last_rect;
+        assert!(
+            !clamped_rect.intersects(top_tray),
+            "color dock {clamped_rect:?} must never overlap fixed top context tray {top_tray:?}"
+        );
+        assert!(
+            clamped_rect.top() >= top_tray.bottom() + 7.5,
+            "color dock {clamped_rect:?} must stay cleanly below fixed top tray {top_tray:?}"
+        );
+
+        // Grip remains reachable and can be dragged downward again.
+        let clamped_grip = egui::pos2(
+            clamped_rect.center().x,
+            clamped_rect.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock(
+            &ctx,
+            &mut app,
+            &mut time,
+            clamped_grip,
+            egui::pos2(clamped_grip.x, clamped_grip.y + 120.0),
+        );
+        let moved_down = app.view.color_dock.last_rect;
+        assert!(
+            moved_down.top() >= clamped_rect.top() + 100.0,
+            "grip must remain reachable to drag dock away again: before={clamped_rect:?}, after={moved_down:?}"
+        );
+
+        // 2. Pre-existing trapped custom_pos inside the context tray is immediately clamped out.
+        app.view.color_dock.custom_pos = Some(egui::pos2(top_tray.left() + 8.0, top_tray.top()));
+        for _ in 0..8 {
+            time += 0.04;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let recovered_rect = app.view.color_dock.last_rect;
+        assert!(
+            !recovered_rect.intersects(top_tray) && recovered_rect.top() >= top_tray.bottom() + 7.5,
+            "trapped custom_pos must be clamped clear of top tray {top_tray:?}, got {recovered_rect:?}"
+        );
+
+        // 3. Bottom toolbar: dragging down into the fixed bottom context tray clamps cleanly above it.
+        app.view.color_dock.custom_pos = None;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+        for _ in 0..6 {
+            time += 0.08;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+        }
+        let bottom_tray = find_rounded_frame_in_shapes(
+            &shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(1200.0, 320.0),
+        )
+        .expect("bottom context tray");
+        let bot_initial = app.view.color_dock.last_rect;
+        let bot_grip = egui::pos2(
+            bot_initial.center().x,
+            bot_initial.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock(
+            &ctx,
+            &mut app,
+            &mut time,
+            bot_grip,
+            egui::pos2(bottom_tray.center().x, bottom_tray.center().y),
+        );
+        let bot_clamped = app.view.color_dock.last_rect;
+        assert!(
+            !bot_clamped.intersects(bottom_tray) && bot_clamped.bottom() <= bottom_tray.top() - 7.5,
+            "color dock {bot_clamped:?} must stay cleanly above fixed bottom tray {bottom_tray:?}"
+        );
+
+        // 4. Left & Right toolbars: dragging up into the top context tray clamps cleanly below it.
+        for pos in [ToolbarPosition::Left, ToolbarPosition::Right] {
+            app.view.color_dock.custom_pos = None;
+            crate::apply_toolbar_position(&mut app, pos);
+            for _ in 0..6 {
+                time += 0.08;
+                shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+            }
+            let side_tray = find_rounded_frame_in_shapes(
+                &shapes,
+                t.panel_bg,
+                CONTEXT_TRAY_CORNER_RADIUS,
+                Vec2::new(80.0, 30.0),
+                Vec2::new(1200.0, 320.0),
+            )
+            .expect("vertical-toolbar top context tray");
+            let side_initial = app.view.color_dock.last_rect;
+            let side_grip = egui::pos2(
+                side_initial.center().x,
+                side_initial.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+            );
+            drag_dock(&ctx, &mut app, &mut time, side_grip, side_tray.center());
+            let side_clamped = app.view.color_dock.last_rect;
+            assert!(
+                !side_clamped.intersects(side_tray)
+                    && side_clamped.top() >= side_tray.bottom() + 7.5,
+                "{pos:?}-mode color dock {side_clamped:?} must stay cleanly below top tray {side_tray:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn floating_dock_color_column_stays_still_while_presets_expand_and_collapse() {
+        fn swatch_centers_x(shapes: &[egui::epaint::ClippedShape], dock: egui::Rect) -> Vec<f32> {
+            fn visit(shape: &egui::Shape, dock: egui::Rect, out: &mut Vec<f32>) {
+                if let Some((center, radius, _)) = dock_swatch_disc(shape) {
+                    if dock.contains(center) && (6.0..=9.0).contains(&radius) {
+                        out.push(center.x);
+                    }
+                    return;
+                }
+                if let egui::Shape::Vec(items) = shape {
+                    items.iter().for_each(|s| visit(s, dock, out));
+                }
+            }
+            let mut out = Vec::new();
+            for c in shapes {
+                visit(&c.shape, dock, &mut out);
+            }
+            out
+        }
+
+        for pos in [ToolbarPosition::Top, ToolbarPosition::Right] {
+            let mut app = PaperCraftApp::default();
+            crate::open_notebook_in_editor(&mut app, 0);
+            app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+            app.view.pages_sidebar_open = false;
+            app.view.inspector_open = false;
+            crate::apply_toolbar_position(&mut app, pos);
+            let ctx = egui::Context::default();
+            let viewport = Vec2::new(1280.0, 800.0);
+            let t = Tokens::for_prefs(&app.session.prefs);
+            let mut time = 0.0_f64;
+            let mut shapes = Vec::new();
+            for _ in 0..10 {
+                time += 0.05;
+                shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+            }
+            let collapsed = app.view.color_dock.last_rect;
+            let rest_xs = swatch_centers_x(&shapes, collapsed);
+            assert!(
+                !rest_xs.is_empty(),
+                "{pos:?}: collapsed dock must paint color swatches"
+            );
+            let rest_x = rest_xs[0];
+            let toggle = dock_preset_toggle_btn_pos(collapsed, pos == ToolbarPosition::Right);
+
+            // Expand via hover at 60 fps, then collapse by leaving the dock.
+            let mut frames = 0;
+            for (pointer, steps) in [(toggle, 24), (egui::pos2(640.0, 420.0), 24)] {
+                for _ in 0..steps {
+                    time += 0.016;
+                    shapes = step_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        0.016,
+                        vec![egui::Event::PointerMoved(pointer)],
+                    )
+                    .0;
+                    frames += 1;
+                    let dock = app.view.color_dock.last_rect;
+                    assert_eq!(
+                        dock.min.x.fract(),
+                        0.0,
+                        "{pos:?} frame {frames}: dock edge must stay pixel-aligned, got {dock:?}"
+                    );
+                    assert_eq!(
+                        dock.width().fract(),
+                        0.0,
+                        "{pos:?} frame {frames}: animated dock width must be whole pixels, got {dock:?}"
+                    );
+                    let painted = find_rounded_frame_in_shapes(
+                        &shapes,
+                        t.panel_bg,
+                        COLOR_DOCK_CORNER_RADIUS,
+                        Vec2::new(40.0, 200.0),
+                        Vec2::new(200.0, 700.0),
+                    )
+                    .expect("painted dock frame");
+                    assert!(
+                        (painted.left() - dock.left()).abs() < 0.01
+                            && (painted.right() - dock.right()).abs() < 0.01,
+                        "{pos:?} frame {frames}: painted frame {painted:?} must match dock area {dock:?}"
+                    );
+                    for x in swatch_centers_x(&shapes, dock) {
+                        if (x - rest_x).abs() < 20.0 {
+                            assert!(
+                                (x - rest_x).abs() < 0.01,
+                                "{pos:?} frame {frames}: color column shook from x={rest_x} to x={x}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(
+                (app.view.color_dock.last_rect.width() - collapsed.width()).abs() < 0.5,
+                "{pos:?}: dock must collapse back after leaving"
+            );
+        }
+    }
+
+    #[test]
+    fn floating_color_dock_respects_full_width_limit_when_center_tray_varies_and_wraps() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+
+        let mut time = 0.0_f64;
+        let run_settled = |ctx: &egui::Context,
+                           app: &mut PaperCraftApp,
+                           viewport: Vec2,
+                           time: &mut f64|
+         -> Vec<egui::epaint::ClippedShape> {
+            let mut shapes = Vec::new();
+            for _ in 0..8 {
+                *time += 0.06;
+                shapes = step_editor_frame(ctx, app, viewport, *time, 0.06, Vec::new()).0;
+            }
+            shapes
+        };
+
+        let drag_dock_in = |ctx: &egui::Context,
+                            app: &mut PaperCraftApp,
+                            viewport: Vec2,
+                            time: &mut f64,
+                            start_grip: egui::Pos2,
+                            target_grip: egui::Pos2| {
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(start_grip),
+                    egui::Event::PointerButton {
+                        pos: start_grip,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![egui::Event::PointerMoved(target_grip)],
+            );
+            *time += 0.03;
+            let _ = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.03,
+                vec![
+                    egui::Event::PointerMoved(target_grip),
+                    egui::Event::PointerButton {
+                        pos: target_grip,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..16 {
+                *time += 0.03;
+                let _ = step_editor_frame(ctx, app, viewport, *time, 0.03, Vec::new());
+            }
+        };
+
+        let ctx = egui::Context::default();
+        let wide_viewport = Vec2::new(1280.0, 800.0);
+        let t = Tokens::for_prefs(&app.session.prefs);
+
+        // 1. In Pen mode, the center tray is narrow and centered, leaving empty space on the left.
+        // Dragging the left-aligned dock straight up into that empty space still stops below
+        // the center tray's bottom edge across the entire workspace width.
+        let pen_shapes = run_settled(&ctx, &mut app, wide_viewport, &mut time);
+        let pen_tray = find_rounded_frame_in_shapes(
+            &pen_shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(1200.0, 320.0),
+        )
+        .expect("narrow pen center tray");
+        let start_dock = app.view.color_dock.last_rect;
+        assert!(
+            start_dock.right() < pen_tray.left(),
+            "dock {start_dock:?} should be laterally outside narrow pen tray {pen_tray:?}"
+        );
+        let start_grip = egui::pos2(
+            start_dock.center().x,
+            start_dock.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock_in(
+            &ctx,
+            &mut app,
+            wide_viewport,
+            &mut time,
+            start_grip,
+            egui::pos2(start_grip.x, 4.0),
+        );
+        let pen_top_dock = app.view.color_dock.last_rect;
+        assert!(
+            pen_top_dock.top() >= pen_tray.bottom() + 7.5,
+            "full-width ceiling must block climbing above narrow tray bottom: dock={pen_top_dock:?}, tray={pen_tray:?}"
+        );
+
+        // 2. Switching to Shape mode widens the center tray dramatically; because the limit spanned
+        // the entire width, the dock stays completely clear of the wide Shape tray.
+        app.view.shape_insert_mode = true;
+        let shape_shapes = run_settled(&ctx, &mut app, wide_viewport, &mut time);
+        let shape_tray = find_rounded_frame_in_shapes(
+            &shape_shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(1240.0, 320.0),
+        )
+        .expect("wide shape center tray");
+        assert!(
+            shape_tray.width() > pen_tray.width() + 150.0,
+            "shape tray {shape_tray:?} should be much wider than pen tray {pen_tray:?}"
+        );
+        let wide_shape_dock = app.view.color_dock.last_rect;
+        assert!(
+            !wide_shape_dock.intersects(shape_tray)
+                && wide_shape_dock.top() >= shape_tray.bottom() + 7.5,
+            "dock {wide_shape_dock:?} must stay cleanly below wider shape tray {shape_tray:?}"
+        );
+
+        // 3. Shrinking viewport height & width forces the wide Shape tray to wrap onto multiple
+        // taller rows AND triggers color dock height clamping/ScrollArea; the dock shifts down
+        // below the wrapped tray and never gets pushed up into it by Area constraints.
+        let tight_viewport = Vec2::new(720.0, 480.0);
+        let tight_shapes = run_settled(&ctx, &mut app, tight_viewport, &mut time);
+        let wrapped_tray = find_rounded_frame_in_shapes(
+            &tight_shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 50.0),
+            Vec2::new(700.0, 320.0),
+        )
+        .expect("wrapped shape center tray");
+        assert!(
+            wrapped_tray.height() > shape_tray.height() + 20.0,
+            "narrow viewport should wrap shape tray taller: wrapped={wrapped_tray:?}, wide={shape_tray:?}"
+        );
+        let tight_dock = app.view.color_dock.last_rect;
+        assert!(
+            !tight_dock.intersects(wrapped_tray) && tight_dock.top() >= wrapped_tray.bottom() + 7.5,
+            "dock {tight_dock:?} must never overlap or be pushed under wrapped tray {wrapped_tray:?}"
+        );
+
+        // 4. Dragging horizontally across the canvas at the top limit with pinned presets keeps
+        // the dock safely below the wrapped tray everywhere along the X axis, and still movable down.
+        let _ = app
+            .session
+            .execute("theme.set", &json!({ "dock_presets_pinned": true }));
+        let _ = run_settled(&ctx, &mut app, tight_viewport, &mut time);
+        let pinned_dock = app.view.color_dock.last_rect;
+        assert!(
+            !pinned_dock.intersects(wrapped_tray)
+                && pinned_dock.top() >= wrapped_tray.bottom() + 7.5,
+            "pinned expanded dock {pinned_dock:?} must stay clear of tray {wrapped_tray:?}"
+        );
+        let pinned_grip = egui::pos2(
+            pinned_dock.center().x,
+            pinned_dock.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock_in(
+            &ctx,
+            &mut app,
+            tight_viewport,
+            &mut time,
+            pinned_grip,
+            egui::pos2(tight_viewport.x * 0.6, 8.0),
+        );
+        let dragged_across = app.view.color_dock.last_rect;
+        assert!(
+            !dragged_across.intersects(wrapped_tray)
+                && dragged_across.top() >= wrapped_tray.bottom() + 7.5,
+            "dock {dragged_across:?} dragged across top must remain below {wrapped_tray:?}"
+        );
+
+        // 5. Bottom toolbar on a short viewport also keeps the tight dock strictly above the tray.
+        app.view.shape_insert_mode = false;
+        let _ = app
+            .session
+            .execute("theme.set", &json!({ "dock_presets_pinned": false }));
+        app.view.color_dock.custom_pos = None;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+        let bot_shapes = run_settled(&ctx, &mut app, tight_viewport, &mut time);
+        let bot_tray = find_rounded_frame_in_shapes(
+            &bot_shapes,
+            t.panel_bg,
+            CONTEXT_TRAY_CORNER_RADIUS,
+            Vec2::new(80.0, 30.0),
+            Vec2::new(700.0, 320.0),
+        )
+        .expect("bottom tray on short viewport");
+        let bot_grip_dock = app.view.color_dock.last_rect;
+        let bot_grip = egui::pos2(
+            bot_grip_dock.center().x,
+            bot_grip_dock.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
+        );
+        drag_dock_in(
+            &ctx,
+            &mut app,
+            tight_viewport,
+            &mut time,
+            bot_grip,
+            egui::pos2(bot_tray.center().x, tight_viewport.y - 4.0),
+        );
+        let bot_clamped = app.view.color_dock.last_rect;
+        assert!(
+            !bot_clamped.intersects(bot_tray) && bot_clamped.bottom() <= bot_tray.top() - 7.5,
+            "bottom-mode tight dock {bot_clamped:?} must stay strictly above tray {bot_tray:?}"
+        );
+    }
+
+    #[test]
+    fn floating_dock_presets_reject_duplicates_and_shake_add_button() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute("tool.select", &json!({ "tool": "BrushPen" }))
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({
+                    "kind": "BrushPen",
+                    "color_hex": "#DC2626",
+                    "size": 9.5,
+                }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 5);
+        pin_dock_presets_via_button(&ctx, &mut app, &mut time, false);
+
+        // 1. Saving the initial preset succeeds.
+        let dock_0 = app.view.color_dock.last_rect;
+        let add_pos_0 = egui::pos2(
+            dock_preset_col_x(dock_0),
+            dock_body_top_y(dock_0) + PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        );
+        click_toolbar_pos(&ctx, &mut app, &mut time, add_pos_0);
+        assert_eq!(app.session.prefs.custom_presets.len(), 1);
+        assert!(app.view.color_dock.preset_add_shake.is_none());
+
+        // 2. Immediately clicking '+' again with identical settings must NOT duplicate it,
+        // and must shake the '+' button smoothly before settling back cleanly.
+        let dock_1 = app.view.color_dock.last_rect;
+        let del_center = dock_delete_btn_pos(dock_1);
+        let add_pos_1 = egui::pos2(
+            dock_preset_col_x(dock_1),
+            del_center.y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5 - 4.0 - PRESET_DOCK_ADD_BTN_SIZE * 0.5,
+        );
+        let find_shaking_add_center =
+            |shapes: &[egui::epaint::ClippedShape]| -> Option<(f32, Color32)> {
+                fn visit(shape: &egui::Shape, center_y: f32, col_x: f32) -> Option<(f32, Color32)> {
+                    match shape {
+                        egui::Shape::Rect(rs)
+                            if (rs.rect.width() - PRESET_DOCK_ADD_BTN_SIZE).abs() < 0.6
+                                && (rs.rect.height() - PRESET_DOCK_ADD_BTN_SIZE).abs() < 0.6
+                                && (rs.rect.center().y - center_y).abs() < 2.0
+                                && (rs.rect.center().x - col_x).abs() <= 10.0 =>
+                        {
+                            Some((rs.rect.center().x, rs.stroke.color))
+                        }
+                        egui::Shape::Vec(items) => {
+                            items.iter().find_map(|s| visit(s, center_y, col_x))
+                        }
+                        _ => None,
+                    }
+                }
+                shapes
+                    .iter()
+                    .find_map(|c| visit(&c.shape, add_pos_1.y, add_pos_1.x))
+            };
+        let shapes_before = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        let (rest_cx, _) = find_shaking_add_center(&shapes_before)
+            .unwrap_or_else(|| panic!("add button rect at {add_pos_1:?}"));
+        assert!((rest_cx - add_pos_1.x).abs() < 0.05);
+
+        // Click '+' cleanly using fast frames so we capture the shake animation mid-flight.
+        time += 0.016;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.016,
+            vec![
+                egui::Event::PointerMoved(add_pos_1),
+                egui::Event::PointerButton {
+                    pos: add_pos_1,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        time += 0.016;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.016,
+            vec![
+                egui::Event::PointerMoved(add_pos_1),
+                egui::Event::PointerButton {
+                    pos: add_pos_1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+
+        assert_eq!(
+            app.session.prefs.custom_presets.len(),
+            1,
+            "clicking '+' on duplicate preset settings must not add a duplicate"
+        );
+        assert!(
+            app.view.color_dock.preset_add_shake.is_some(),
+            "duplicate click must trigger shake feedback on '+' button"
+        );
+
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut saw_tint = false;
+
+        for _ in 0..18 {
+            time += 0.016;
+            let shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.016, Vec::new()).0;
+            if let Some((cx, stroke_c)) = find_shaking_add_center(&shapes) {
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                if stroke_c != Color32::TRANSPARENT && stroke_c != t.text_muted.gamma_multiply(0.42)
+                {
+                    saw_tint = true;
+                }
+            }
+            assert_eq!(
+                app.view.color_dock.last_rect, dock_1,
+                "button shake must not shift the dock container itself"
+            );
+        }
+        assert!(
+            min_x < add_pos_1.x - 1.5 && max_x > add_pos_1.x + 1.5,
+            "add button must visibly oscillate left and right of center ({}): min={min_x}, max={max_x}",
+            add_pos_1.x
+        );
+        assert!(
+            saw_tint,
+            "shake feedback should briefly tint the add button stroke"
+        );
+
+        // Let shake settle completely and verify it returns cleanly to center.
+        let settled_shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 10);
+        assert!(app.view.color_dock.preset_add_shake.is_none());
+        let (settled_cx, settled_stroke) =
+            find_shaking_add_center(&settled_shapes).expect("settled add button");
+        assert!(
+            (settled_cx - add_pos_1.x).abs() < 0.05,
+            "add button must settle back cleanly at {}, got {settled_cx}",
+            add_pos_1.x
+        );
+        assert_ne!(settled_stroke, t.danger_border);
+
+        // 3. Switching color lets the user save a second distinct preset.
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "BrushPen", "color_hex": "#2563EB" }),
+            )
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        click_toolbar_pos(&ctx, &mut app, &mut time, add_pos_1);
+        assert_eq!(app.session.prefs.custom_presets.len(), 2);
+
+        // 4. Switching back to the exact first preset config still blocks creating a duplicate.
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({
+                    "kind": "BrushPen",
+                    "color_hex": "#DC2626",
+                    "size": 9.5,
+                }),
+            )
+            .unwrap();
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        click_toolbar_pos(&ctx, &mut app, &mut time, add_pos_1);
+        assert_eq!(
+            app.session.prefs.custom_presets.len(),
+            2,
+            "manually matching an earlier preset must still block duplicate save"
+        );
+    }
+
+    #[test]
+    fn floating_dock_smoothly_swaps_colors_and_presets_between_left_and_right_sides() {
+        fn mean_swatch_x(shapes: &[egui::epaint::ClippedShape], dock: egui::Rect) -> Option<f32> {
+            fn visit(shape: &egui::Shape, dock: egui::Rect, out: &mut Vec<f32>) {
+                if let Some((center, radius, _)) = dock_swatch_disc(shape) {
+                    if dock.contains(center) && (6.0..=9.0).contains(&radius) {
+                        out.push(center.x);
+                    }
+                    return;
+                }
+                if let egui::Shape::Vec(items) = shape {
+                    items.iter().for_each(|s| visit(s, dock, out));
+                }
+            }
+            let mut xs = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, dock, &mut xs);
+            }
+            (!xs.is_empty()).then(|| xs.iter().sum::<f32>() / xs.len() as f32)
+        }
+
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        app.session
+            .execute("theme.set", &json!({ "dock_presets_pinned": true }))
+            .unwrap();
+        let mut ps = papercraft_doc::PenSettings::fountain_pen();
+        ps.size = 4.5;
+        app.session
+            .execute(
+                "preset.save",
+                &json!({ "name": "FP · 4.5 pt", "settings": ps, "include_color": true }),
+            )
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let mut shapes = Vec::new();
+        for _ in 0..8 {
+            time += 0.05;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        }
+
+        // Initially on the left side: Colors on left, Presets on right.
+        let left_dock = app.view.color_dock.last_rect;
+        assert!(!app.view.color_dock.presets_on_left);
+        let left_colors_x = mean_swatch_x(&shapes, left_dock).expect("left colors");
+        let left_preset_x = find_text_inside_rect(&shapes, left_dock, "4.5 pt")
+            .expect("left preset label")
+            .x;
+        assert!(
+            left_colors_x < left_preset_x,
+            "left-side dock must place colors ({left_colors_x}) left of presets ({left_preset_x})"
+        );
+
+        // Move expanded dock to the right half -> flips smoothly across multiple frames.
+        app.view.color_dock.custom_pos = Some(egui::pos2(1080.0, left_dock.top()));
+        let mut saw_right_mid_swap = false;
+        for _ in 0..20 {
+            time += 0.04;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new()).0;
+            let p = app.view.color_dock.presets_side_progress;
+            if p > 0.0 && p < 1.0 {
+                saw_right_mid_swap = true;
+            }
+        }
+        assert!(app.view.color_dock.presets_on_left);
+        assert!(
+            saw_right_mid_swap,
+            "moving expanded dock to the right half must animate the column swap smoothly"
+        );
+        let right_dock = app.view.color_dock.last_rect;
+        let right_colors_x = mean_swatch_x(&shapes, right_dock).expect("right colors");
+        let right_preset_x = find_text_inside_rect(&shapes, right_dock, "4.5 pt")
+            .expect("right preset label")
+            .x;
+        assert!(
+            right_preset_x < right_colors_x,
+            "right-side dock must mirror presets ({right_preset_x}) left of colors ({right_colors_x})"
+        );
+
+        // Move expanded dock back to the left half -> smoothly swaps back so presets are not on the left.
+        app.view.color_dock.custom_pos = Some(egui::pos2(80.0, right_dock.top()));
+        let mut saw_left_mid_swap = false;
+        for _ in 0..20 {
+            time += 0.04;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new()).0;
+            let p = app.view.color_dock.presets_side_progress;
+            if p > 0.0 && p < 1.0 {
+                saw_left_mid_swap = true;
+            }
+        }
+        assert!(!app.view.color_dock.presets_on_left);
+        assert!(
+            saw_left_mid_swap,
+            "moving expanded dock back to the left half must animate the column swap smoothly"
+        );
+        let back_left_dock = app.view.color_dock.last_rect;
+        let back_colors_x = mean_swatch_x(&shapes, back_left_dock).expect("back-left colors");
+        let back_preset_x = find_text_inside_rect(&shapes, back_left_dock, "4.5 pt")
+            .expect("back-left preset label")
+            .x;
+        assert!(
+            back_colors_x < back_preset_x,
+            "moving dock back to left side must place colors ({back_colors_x}) left of presets ({back_preset_x})"
+        );
+    }
+
+    fn find_sticker_label_pos(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+    ) -> Option<egui::Pos2> {
+        fn visit(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(|s| visit(s, label)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| visit(&c.shape, label))
+    }
+
+    fn click_sticker_ui_point(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+        pos: egui::Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
+        for pressed in [true, false] {
+            *time += 0.04;
+            shapes = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.04,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .0;
+        }
+        shapes
+    }
+
+    #[test]
+    fn sticker_popover_search_and_names_toggle_work() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        app.view.elements_popover_open = true;
+
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            time += 0.05;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        }
+        assert!(app.session.prefs.show_sticker_names);
+        assert!(find_sticker_label_pos(&shapes, "Reminder").is_some());
+
+        app.view.sticker_search = "cat".to_string();
+        time += 0.05;
+        shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        assert!(find_sticker_label_pos(&shapes, "Study Cat").is_some());
+        assert!(find_sticker_label_pos(&shapes, "Reminder").is_none());
+        app.view.sticker_search.clear();
+        time += 0.05;
+        shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+
+        let names_btn = find_sticker_label_pos(&shapes, "Names").expect("Names toggle button");
+        let _ = click_sticker_ui_point(&ctx, &mut app, viewport, &mut time, names_btn);
+        time += 0.05;
+        shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        assert!(!app.session.prefs.show_sticker_names);
+        assert!(find_sticker_label_pos(&shapes, "Reminder").is_none());
+    }
+
+    #[test]
+    fn sticker_popover_inline_sticker_and_collection_rename_work() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 40.0, "y1": 40.0, "x2": 120.0, "y2": 100.0 }),
+            )
+            .unwrap();
+        let saved = app
+            .session
+            .execute(
+                "element.save",
+                &json!({
+                    "targets": [{ "kind": "shape", "index": 0 }],
+                    "folder_path": "Study Icons",
+                    "name": "Alpha Box"
+                }),
+            )
+            .unwrap();
+        let saved_id = saved["element"]["id"].as_str().unwrap().to_string();
+        app.session
+            .execute("element.setViewPrefs", &json!({ "show_names": false }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        app.view.elements_popover_open = true;
+        app.view.stickers_tab = crate::StickersTab::Saved;
+
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            time += 0.05;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        }
+        assert!(find_sticker_label_pos(&shapes, "Alpha Box").is_none());
+
+        // Rename sticker even when Names toggle is inactive.
+        app.view.sticker_rename_id = Some(saved_id);
+        app.view.sticker_rename_draft = "Beta Tile".to_string();
+        app.view.sticker_rename_focus_pending = true;
+        time += 0.05;
+        let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
+        time += 0.04;
+        shapes = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.04,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .0;
+        assert_eq!(app.session.prefs.saved_elements[0].name, "Beta Tile");
+        assert!(app.view.sticker_rename_id.is_none());
+
+        // Toggle Names ON and confirm "Beta Tile" renders.
+        let names_btn = find_sticker_label_pos(&shapes, "Names").expect("Names button on Saved");
+        let _ = click_sticker_ui_point(&ctx, &mut app, viewport, &mut time, names_btn);
+        time += 0.05;
+        shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        assert!(app.session.prefs.show_sticker_names);
+        assert!(find_sticker_label_pos(&shapes, "Beta Tile").is_some());
+
+        // Search custom stickers by name.
+        app.view.sticker_search = "beta".to_string();
+        time += 0.05;
+        shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        assert!(find_sticker_label_pos(&shapes, "Beta Tile").is_some());
+        app.view.sticker_search = "nomatch".to_string();
+        time += 0.05;
+        shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
+        assert!(find_sticker_label_pos(&shapes, "Beta Tile").is_none());
+        app.view.sticker_search.clear();
+
+        // Inline rename collection header via Enter.
+        app.view.sticker_folder_rename_target = Some("Study Icons".to_string());
+        app.view.sticker_folder_rename_draft = "Geometry Pack".to_string();
+        app.view.sticker_folder_rename_focus_pending = true;
+        time += 0.05;
+        let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
+        time += 0.04;
+        shapes = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.04,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .0;
+        assert_eq!(
+            app.session.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Geometry Pack")
+        );
+        assert!(find_sticker_label_pos(&shapes, "Geometry Pack").is_some());
+    }
+
+    #[test]
+    fn selection_tray_ratio_lock_button_toggles_lock_proportions_pref() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.session
+            .execute(
+                "shape.insert",
+                &json!({ "kind": "Rectangle", "x1": 120.0, "y1": 140.0, "x2": 260.0, "y2": 220.0 }),
+            )
+            .unwrap();
+        crate::activate_select_tool(&mut app);
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+        assert!(!app.session.prefs.lock_proportions_on_resize);
+
+        let ctx = egui::Context::default();
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut ratio_pos = None;
+        for frame in 0..3 {
+            let (shapes, _) = step_editor_frame(
+                &ctx,
+                &mut app,
+                Vec2::new(1280.0, 800.0),
+                f64::from(frame) * 0.08 + 0.1,
+                0.08,
+                Vec::new(),
+            );
+            if let Some(r) = find_tray_frame_rect(&shapes, t.panel_bg, 90.0) {
+                let boxes = collect_text_boxes_inside(&shapes, r);
+                if let Some((_, btn_rect)) = boxes.iter().find(|(txt, _)| txt == "Ratio") {
+                    ratio_pos = Some(btn_rect.center());
+                }
+            }
+        }
+        let click_pos = ratio_pos.expect("expected Ratio lock toggle in selection tray");
+
+        let click = |time: f64, ctx: &egui::Context, app: &mut PaperCraftApp| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1280.0, 800.0),
+                    )),
+                    time: Some(time),
+                    predicted_dt: 0.04,
+                    events: vec![
+                        egui::Event::PointerMoved(click_pos),
+                        egui::Event::PointerButton {
+                            pos: click_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::PointerButton {
+                            pos: click_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            out.drop_without_applying_deltas();
+        };
+
+        click(0.40, &ctx, &mut app);
+        assert!(app.session.prefs.lock_proportions_on_resize);
+        click(0.48, &ctx, &mut app);
+        assert!(!app.session.prefs.lock_proportions_on_resize);
+    }
+
+    #[test]
+    fn vertical_toolbar_never_clips_bottom_settings_across_desktop_and_mobile() {
+        let viewports = [
+            Vec2::new(1920.0, 1080.0),
+            Vec2::new(1440.0, 1000.0),
+            Vec2::new(1280.0, 800.0),
+            Vec2::new(640.0, 480.0),
+            Vec2::new(390.0, 844.0),
+            Vec2::new(360.0, 800.0),
+            Vec2::new(800.0, 360.0),
+        ];
+
+        for pos in [ToolbarPosition::Left, ToolbarPosition::Right] {
+            for viewport in viewports {
+                let mut app = PaperCraftApp::default();
+                crate::open_notebook_in_editor(&mut app, 0);
+                app.view.motion.screen =
+                    crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+                app.view.pages_sidebar_open = false;
+                app.view.inspector_open = false;
+                crate::apply_toolbar_position(&mut app, pos);
+
+                let ctx = egui::Context::default();
+                let mut toolbar_rect = egui::Rect::NOTHING;
+                let mut time = 0.05_f64;
+
+                for _ in 0..2 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                viewport,
+                            )),
+                            time: Some(time),
+                            predicted_dt: 0.04,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            crate::theme::apply_light_visuals(ui.ctx());
+                            toolbar_rect = show_inner(&mut app, ui);
+                        },
+                    );
+                    assert!(
+                        toolbar_rect.bottom() <= viewport.y + 0.5,
+                        "vertical toolbar ({pos:?} at {viewport:?}) overflowed bottom: {toolbar_rect:?}"
+                    );
+                    for clipped in &out.shapes {
+                        let bounds = clipped.shape.visual_bounding_rect();
+                        let visible = bounds.intersect(clipped.clip_rect);
+                        if visible.is_positive() {
+                            assert!(
+                                visible.bottom() <= viewport.y + 1.5,
+                                "visible vertical toolbar shape clipped below viewport ({pos:?} at {viewport:?}): visible={visible:?}"
+                            );
+                        }
+                        if bounds.is_positive() && clipped.clip_rect.bottom() >= viewport.y - 1.0 {
+                            assert!(
+                                bounds.bottom() <= viewport.y + 1.5,
+                                "unclipped vertical toolbar shape overflowed viewport bottom ({pos:?} at {viewport:?}): shape={bounds:?}"
+                            );
+                        }
+                    }
+                    out.drop_without_applying_deltas();
+                    time += 0.05;
+                }
+
+                let settings_x = match pos {
+                    ToolbarPosition::Left => toolbar_rect.left() + 18.0,
+                    ToolbarPosition::Right => toolbar_rect.right() - 18.0,
+                    ToolbarPosition::Top | ToolbarPosition::Bottom => toolbar_rect.center().x,
+                };
+                let settings_y = toolbar_rect.bottom() - 8.0 - TOOLBAR_ROW_HEIGHT * 0.5;
+                let click_pos = egui::pos2(settings_x, settings_y);
+                assert!(
+                    toolbar_rect.contains(click_pos),
+                    "Settings click target {click_pos:?} outside toolbar {toolbar_rect:?} ({pos:?} at {viewport:?})"
+                );
+
+                for pressed in [true, false] {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                viewport,
+                            )),
+                            time: Some(time),
+                            predicted_dt: 0.04,
+                            events: vec![
+                                egui::Event::PointerMoved(click_pos),
+                                egui::Event::PointerButton {
+                                    pos: click_pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                        |ui| {
+                            crate::theme::apply_light_visuals(ui.ctx());
+                            let _ = show_inner(&mut app, ui);
+                        },
+                    );
+                    out.drop_without_applying_deltas();
+                    time += 0.05;
+                }
+
+                assert!(
+                    app.view.inspector_open,
+                    "clicking bottom Settings edge button at {click_pos:?} should open Settings ({pos:?} at {viewport:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn read_only_mode_exposes_laser_pointer_toolbar_color_dock_and_context_tray() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.session
+            .execute("editor.setReadOnly", &json!({ "enabled": true }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert_eq!(active_primary_tool_idx(&app), None);
+        assert!(color_dock_mode(&app).is_none());
+        assert!(context_tray_mode(&app).is_none());
+        assert!(!app.view.color_dock.last_rect.is_positive());
+
+        apply_primary_tool_click(&mut app, 7);
+        assert_eq!(app.session.active_tool, ToolKind::LaserPointer);
+        assert_eq!(active_primary_tool_idx(&app), Some(7));
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::LaserPointer)
+        ));
+        assert!(matches!(
+            context_tray_mode(&app),
+            Some(ContextTrayMode::LaserPointer)
+        ));
+
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            app.view.color_dock.last_rect.is_positive(),
+            "read-only laser pointer must show laser colors in floating color dock"
+        );
+        assert!(
+            app.view.last_tray_rect.is_some_and(|r| r.is_positive()),
+            "read-only laser pointer must show Trail/Dot context tray"
+        );
+
+        apply_primary_tool_click(&mut app, 7);
+        assert_ne!(app.session.active_tool, ToolKind::LaserPointer);
+        assert_eq!(active_primary_tool_idx(&app), None);
+        assert!(color_dock_mode(&app).is_none());
+        assert!(context_tray_mode(&app).is_none());
+    }
+
+    #[test]
+    fn color_dock_exposes_and_recolors_selected_math_equation() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        let dark = Color::from_rgba8(15, 23, 42, 255);
+        app.session
+            .execute(
+                "math.insert",
+                &json!({
+                    "latex": r"\alpha + \beta",
+                    "color": dark,
+                    "display_mode": true,
+                    "center_x": 300.0,
+                    "center_y": 240.0,
+                }),
+            )
+            .expect("insert math");
+
+        let _ = app
+            .session
+            .execute("tool.select", &json!({ "tool": "Select" }));
+        app.view.selected_object = Some(crate::SelectedObject::Image(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Image(0)];
+
+        assert!(matches!(
+            color_dock_mode(&app),
+            Some(ColorDockMode::Selection {
+                color: Some(c),
+                color_is_common: true,
+                target: PaletteTarget::Ink,
+                picker_kind: PenKind::FountainPen,
+                shape_channels: None,
+            }) if c.to_rgba8() == dark.to_rgba8()
+        ));
+
+        let green = Color::from_rgba8(22, 163, 74, 255);
+        set_selected_color(&mut app, green);
+        assert_eq!(
+            app.session.doc.images[0]
+                .math_equation()
+                .unwrap()
+                .color
+                .to_rgba8(),
+            green.to_rgba8()
+        );
+    }
+
+    #[test]
+    fn auto_hide_toolbar_smoothly_collapses_and_leaves_home_screen_visible() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            !app.view
+                .motion
+                .toolbar_auto_hide
+                .last_handle_rect
+                .is_positive(),
+            "Home screen must never show the editor auto-hide handle"
+        );
+
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": false }))
+            .expect("disable auto-hide");
+        for _ in 0..2 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!((app.view.motion.toolbar_auto_hide.reveal - 1.0).abs() < 0.001);
+        let full_h = app.view.motion.toolbar_auto_hide.last_toolbar_rect.height();
+        assert!(full_h >= 36.0);
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("re-enable auto-hide");
+        time += 0.08;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.08,
+            vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+        );
+        let mid_reveal = app.view.motion.toolbar_auto_hide.reveal;
+        assert!(
+            mid_reveal > 0.05 && mid_reveal < 0.95,
+            "enabling auto-hide must collapse smoothly instead of snapping, got reveal={mid_reveal}"
+        );
+        assert!(
+            app.view.motion.toolbar_auto_hide.last_toolbar_rect.height() < full_h,
+            "sliding toolbar height should shrink progressively"
+        );
+
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        assert!(
+            !app.view
+                .motion
+                .toolbar_auto_hide
+                .last_toolbar_rect
+                .is_positive()
+        );
+        assert!(
+            app.view
+                .motion
+                .toolbar_auto_hide
+                .last_handle_rect
+                .is_positive()
+        );
+    }
+
+    #[test]
+    fn auto_hide_toolbar_reveals_smoothly_on_mouse_hover_across_all_edges_and_re_hides() {
+        let viewport = Vec2::new(1280.0, 800.0);
+        let canvas_center = egui::pos2(640.0, 400.0);
+
+        for pos in [
+            ToolbarPosition::Top,
+            ToolbarPosition::Bottom,
+            ToolbarPosition::Left,
+            ToolbarPosition::Right,
+        ] {
+            let mut app = PaperCraftApp::default();
+            crate::open_notebook_in_editor(&mut app, 0);
+            app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+            app.view.pages_sidebar_open = false;
+            app.view.inspector_open = false;
+            crate::apply_toolbar_position(&mut app, pos);
+
+            let ctx = egui::Context::default();
+            let mut time = 0.1_f64;
+            for _ in 0..2 {
+                time += 0.08;
+                let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+            }
+
+            app.session
+                .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+                .expect("enable auto-hide");
+            for _ in 0..8 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(canvas_center)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "{pos:?}: toolbar should settle hidden"
+            );
+            let handle_rect = app.view.motion.toolbar_auto_hide.last_handle_rect;
+            assert!(
+                handle_rect.is_positive(),
+                "{pos:?}: reveal handle must be visible"
+            );
+
+            let handle_center = handle_rect.center();
+            for _ in 0..5 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(handle_center)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                "{pos:?}: hovering handle/edge must reveal toolbar smoothly"
+            );
+            assert!(
+                app.view
+                    .motion
+                    .toolbar_auto_hide
+                    .last_toolbar_rect
+                    .is_positive(),
+                "{pos:?}: revealed toolbar must occupy screen rect"
+            );
+
+            for _ in 0..12 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(canvas_center)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "{pos:?}: toolbar should smoothly hide again after returning to canvas"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_hide_toolbar_reveals_on_stylus_hover_and_hides_after_hover_exit() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        for _ in 0..2 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+
+        for _ in 0..5 {
+            time += 0.08;
+            app.stylus.set_platform_contact_state(false, None, true);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            app.stylus.apply_platform_stylus_point_events(
+                &mut raw,
+                1.0,
+                &[crate::stylus::PlatformStylusPointEvent::HoverMove {
+                    x_px: handle_center.x,
+                    y_px: handle_center.y,
+                }],
+            );
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        assert!(app.stylus.last_pen_pos().is_some());
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+            "stylus hover over the edge handle must reveal toolbar"
+        );
+
+        for _ in 0..12 {
+            time += 0.08;
+            app.stylus.set_platform_contact_state(false, None, false);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                predicted_dt: 0.08,
+                ..Default::default()
+            };
+            app.stylus.apply_platform_stylus_point_events(
+                &mut raw,
+                1.0,
+                &[crate::stylus::PlatformStylusPointEvent::HoverExit],
+            );
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "stylus hover exit must allow toolbar to hide smoothly"
+        );
+    }
+
+    #[test]
+    fn auto_hide_toolbar_click_handle_pins_open_without_canvas_stroke_and_canvas_click_dismisses() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        for _ in 0..2 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        let strokes_before = app.session.doc.strokes.len();
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+        assert!(blocks_canvas_at(&app, handle_center));
+
+        time += 0.08;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.08,
+            vec![
+                egui::Event::PointerMoved(handle_center),
+                egui::Event::PointerButton {
+                    pos: handle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: handle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert!(app.view.motion.toolbar_auto_hide.pinned_by_click);
+        assert_eq!(app.session.doc.strokes.len(), strokes_before);
+
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerGone],
+            );
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+            "clicking edge handle must open and pin toolbar even when pointer leaves (e.g. touch)"
+        );
+
+        let canvas_click = egui::pos2(640.0, 420.0);
+        time += 0.08;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.08,
+            vec![
+                egui::Event::PointerMoved(canvas_click),
+                egui::Event::PointerButton {
+                    pos: canvas_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: canvas_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!app.view.motion.toolbar_auto_hide.pinned_by_click);
+
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "clicking on the canvas should smoothly dismiss the pinned toolbar"
+        );
+    }
+
+    #[test]
+    fn auto_hide_toolbar_enabling_from_settings_stays_hidden_without_oscillating() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = true;
+        app.view.settings_tab = crate::SettingsTab::Appearance;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 860.0);
+        let mut time = 0.1_f64;
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        let inspector_rect = app
+            .view
+            .last_inspector_rect
+            .expect("settings drawer rect must be recorded");
+        let stationary_settings_pos = inspector_rect.center();
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(stationary_settings_pos)],
+            );
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "toolbar must finish hiding while pointer rests in Settings"
+        );
+
+        for frame in 0..20 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(stationary_settings_pos)],
+            );
+            assert!(
+                app.session.prefs.toolbar_auto_hide,
+                "auto-hide preference must remain enabled on frame {frame}"
+            );
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "toolbar must not oscillate back open on frame {frame} while hovering Settings (reveal={})",
+                app.view.motion.toolbar_auto_hide.reveal
+            );
+        }
+    }
+
+    #[test]
+    fn auto_hide_toolbar_right_edge_ignores_hover_inside_open_settings_drawer() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = true;
+        app.view.last_side_drawer = crate::SideDrawerKind::Settings;
+        app.view.settings_tab = crate::SettingsTab::Appearance;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Right);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 860.0);
+        let mut time = 0.1_f64;
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+        let inspector_rect = app
+            .view
+            .last_inspector_rect
+            .expect("settings drawer rect must be recorded");
+        let inside_right_edge_of_settings =
+            egui::pos2(inspector_rect.right() - 4.0, inspector_rect.center().y);
+
+        for frame in 0..15 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(inside_right_edge_of_settings)],
+            );
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "hovering inside the open Settings drawer near the right edge must not trigger toolbar reveal on frame {frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_hide_editor_chrome_hides_tab_strip_together_with_toolbar_and_reveals_both() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        let open_chrome_h = app.view.motion.toolbar_auto_hide.last_toolbar_rect.height();
+        assert!(
+            open_chrome_h >= crate::tab_strip::TAB_STRIP_HEIGHT + 36.0,
+            "visible editor chrome should include both tab strip and toolbar, got {open_chrome_h}"
+        );
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(760.0, 420.0))],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        assert!(
+            !app.view
+                .motion
+                .toolbar_auto_hide
+                .last_toolbar_rect
+                .is_positive()
+        );
+        let pages_top_when_hidden = app
+            .view
+            .last_pages_rect
+            .expect("pages sidebar should remain visible")
+            .top();
+        assert!(
+            pages_top_when_hidden <= 1.0,
+            "tab strip must collapse with toolbar so sidebars reach top edge, got y={pages_top_when_hidden}"
+        );
+
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(handle_center)],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal >= 0.99);
+        let revealed_h = app.view.motion.toolbar_auto_hide.last_toolbar_rect.height();
+        assert!(
+            revealed_h >= crate::tab_strip::TAB_STRIP_HEIGHT + 36.0,
+            "hovering reveal handle must restore both tab strip and toolbar, got {revealed_h}"
+        );
+    }
+
+    #[test]
+    fn auto_hide_reveal_handle_centers_with_canvas_dock_when_single_sidebar_is_open() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(760.0, 420.0))],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+        let handle_rect = app.view.motion.toolbar_auto_hide.last_handle_rect;
+        let tray_rect = app
+            .view
+            .last_tray_rect
+            .expect("pen context tray dock should be visible in editor");
+        assert!(handle_rect.is_positive());
+        assert!(
+            handle_rect.center().x > viewport.x * 0.5 + 40.0,
+            "with Pages sidebar open on the left, handle center {} must shift right of full-window center {}",
+            handle_rect.center().x,
+            viewport.x * 0.5
+        );
+        assert!(
+            (handle_rect.center().x - tray_rect.center().x).abs() <= 2.0,
+            "reveal handle center {} must match floating context tray dock center {}",
+            handle_rect.center().x,
+            tray_rect.center().x
+        );
+    }
+
+    #[test]
+    fn primary_tool_dynamic_color_tracks_live_selected_colors() {
+        let mut app = PaperCraftApp::default();
+        app.session.prefs.theme = papercraft_doc::UiTheme::Light;
+        let emerald = Color::from_rgba8(0x10, 0xB9, 0x81, 255);
+        let orange = Color::from_rgba8(0xF9, 0x73, 0x16, 255);
+        let cyan = Color::from_rgba8(0x06, 0xB6, 0xD4, 255);
+        let violet = Color::from_rgba8(0x8B, 0x5C, 0xF6, 255);
+
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": PenKind::FountainPen, "color": emerald }),
+            )
+            .expect("set fountain pen color");
+        app.session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": PenKind::Highlighter, "color": orange }),
+            )
+            .expect("set highlighter color");
+        app.view.laser_color = cyan;
+        app.view.text_color_draft = violet;
+        app.view.shape_border_enabled = true;
+        app.view.shape_border_color = Some(emerald);
+        app.view.shape_fill_enabled = true;
+        app.view.shape_fill_color = Some(orange);
+        app.view.shape_color_target = crate::ShapeColorTarget::Border;
+
+        assert_eq!(primary_tool_dynamic_color(&app, 0), None);
+        assert_eq!(primary_tool_dynamic_color(&app, 6), None);
+        assert_eq!(
+            primary_tool_dynamic_color(&app, 1),
+            Some(to_color32(emerald))
+        );
+        assert_eq!(
+            primary_tool_dynamic_color(&app, 5),
+            Some(to_color32(orange))
+        );
+        assert_eq!(primary_tool_dynamic_color(&app, 7), Some(to_color32(cyan)));
+        assert_eq!(
+            primary_tool_dynamic_color(&app, 8),
+            Some(to_color32(violet))
+        );
+        assert_eq!(
+            primary_tool_dynamic_color(&app, 9),
+            Some(to_color32(emerald))
+        );
+
+        app.view.shape_color_target = crate::ShapeColorTarget::Fill;
+        assert_eq!(
+            primary_tool_dynamic_color(&app, 9),
+            Some(to_color32(orange))
+        );
+    }
+
+    #[test]
+    fn auto_hide_toolbar_reveals_on_workspace_corners_across_all_edges() {
+        let viewport = Vec2::new(1280.0, 800.0);
+        let canvas_center = egui::pos2(640.0, 400.0);
+
+        for (pos, corner_pos) in [
+            (ToolbarPosition::Top, egui::pos2(1260.0, 18.0)),
+            (ToolbarPosition::Bottom, egui::pos2(18.0, 782.0)),
+            (ToolbarPosition::Left, egui::pos2(18.0, 20.0)),
+            (ToolbarPosition::Right, egui::pos2(1262.0, 780.0)),
+        ] {
+            let mut app = PaperCraftApp::default();
+            crate::open_notebook_in_editor(&mut app, 0);
+            app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+            app.view.pages_sidebar_open = false;
+            app.view.inspector_open = false;
+            crate::apply_toolbar_position(&mut app, pos);
+
+            let ctx = egui::Context::default();
+            let mut time = 0.1_f64;
+            for _ in 0..2 {
+                time += 0.08;
+                let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+            }
+
+            app.session
+                .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+                .expect("enable auto-hide");
+            for _ in 0..8 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(canvas_center)],
+                );
+            }
+            assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+            for _ in 0..5 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(corner_pos)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                "{pos:?}: hovering corner {corner_pos:?} must reveal toolbar"
+            );
+
+            for _ in 0..6 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(canvas_center)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "{pos:?}: returning to drawing canvas must hide toolbar"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_hide_toolbar_stays_open_across_side_drawer_until_mouse_returns_to_drawing_canvas() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = true;
+        app.view.last_side_drawer = crate::SideDrawerKind::Settings;
+        app.view.settings_tab = crate::SettingsTab::Appearance;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Right);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 860.0);
+        let mut time = 0.1_f64;
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        let canvas_pos = egui::pos2(360.0, 420.0);
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(canvas_pos)],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+        // Trigger from the canvas-facing top-right corner next to Settings and keep pointer
+        // stationary as Settings shifts left underneath the cursor.
+        let inspector_rect = app
+            .view
+            .last_inspector_rect
+            .expect("settings drawer rect must exist");
+        let trigger_pos = egui::pos2(inspector_rect.left() - 6.0, 24.0);
+        for frame in 0..10 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(trigger_pos)],
+            );
+            if frame >= 5 {
+                assert!(
+                    app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                    "toolbar must stay solidly open while Settings shifts under stationary cursor (frame {frame}, reveal={})",
+                    app.view.motion.toolbar_auto_hide.reveal
+                );
+            }
+        }
+
+        // Moving inside Settings or out of window must still keep toolbar active.
+        let shifted_inspector = app
+            .view
+            .last_inspector_rect
+            .expect("shifted settings drawer rect");
+        for pos in [shifted_inspector.center(), egui::pos2(360.0, 420.0)] {
+            if pos == shifted_inspector.center() {
+                for _ in 0..8 {
+                    time += 0.08;
+                    let _ = step_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        0.08,
+                        vec![egui::Event::PointerMoved(pos)],
+                    );
+                }
+                assert!(
+                    app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                    "moving across Settings drawer must NOT dismiss toolbar"
+                );
+            } else {
+                for _ in 0..8 {
+                    time += 0.08;
+                    let _ = step_editor_frame(
+                        &ctx,
+                        &mut app,
+                        viewport,
+                        time,
+                        0.08,
+                        vec![egui::Event::PointerMoved(pos)],
+                    );
+                }
+                assert!(
+                    app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                    "returning mouse to drawing canvas must hide toolbar"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn auto_hide_mobile_touch_pin_stays_open_after_tapping_toolbar_until_canvas_tap() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(412.0, 915.0);
+        let mut time = 0.1_f64;
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+        for _ in 0..5 {
+            time += 0.08;
+            let events = if time < 0.85 {
+                vec![
+                    egui::Event::PointerMoved(handle_center),
+                    egui::Event::PointerButton {
+                        pos: handle_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: handle_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerGone,
+                ]
+            } else {
+                vec![egui::Event::PointerGone]
+            };
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, events);
+        }
+        assert!(app.view.motion.toolbar_auto_hide.pinned_by_click);
+        assert!(app.view.motion.toolbar_auto_hide.reveal >= 0.99);
+
+        // Simulate mobile tap inside the opened toolbar followed by PointerGone.
+        let tb_center = app.view.motion.toolbar_auto_hide.last_toolbar_rect.center();
+        time += 0.08;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.08,
+            vec![
+                egui::Event::PointerMoved(tb_center),
+                egui::Event::PointerButton {
+                    pos: tb_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: tb_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerGone],
+            );
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.pinned_by_click
+                && app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+            "mobile touch inside toolbar + PointerGone must keep toolbar pinned until canvas tap"
+        );
+
+        let canvas_tap = egui::pos2(200.0, 500.0);
+        time += 0.08;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.08,
+            vec![
+                egui::Event::PointerMoved(canvas_tap),
+                egui::Event::PointerButton {
+                    pos: canvas_tap,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: canvas_tap,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(!app.view.motion.toolbar_auto_hide.pinned_by_click);
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+    }
+
+    fn make_phone_editor_app(smallest_dp: u32) -> PaperCraftApp {
+        let mut session = papercraft_engine::Session::default();
+        session.dismiss_welcome_banner();
+        let hooks = crate::PlatformHooks {
+            prefer_touch_layout: true,
+            prefer_compact_phone_layout: smallest_dp > 0 && smallest_dp < 600,
+            smallest_screen_width_dp: Some(Box::new(move || smallest_dp)),
+            ..crate::PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(session, hooks);
+        let _ = app
+            .session
+            .execute("profile.dismissInfiniteThemeNotice", &json!({}));
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app
+    }
+
+    fn step_mobile_editor_frame(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: f64,
+        dt: f32,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        use eframe::App as _;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+            time: Some(time),
+            predicted_dt: dt,
+            events,
+            ..Default::default()
+        };
+        app.raw_input_hook(ctx, &mut raw);
+        let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+        let shapes = out.shapes.clone();
+        out.drop_without_applying_deltas();
+        shapes
+    }
+
+    fn collect_dock_icon_centers(
+        shapes: &[egui::epaint::ClippedShape],
+        dock_rect: egui::Rect,
+    ) -> Vec<egui::Pos2> {
+        fn visit(
+            shape: &egui::Shape,
+            clip: egui::Rect,
+            dock: egui::Rect,
+            out: &mut Vec<egui::Pos2>,
+        ) {
+            match shape {
+                egui::Shape::Mesh(m) if m.vertices.len() == 4 && m.indices.len() == 6 => {
+                    let r = egui::Rect::from_points(&[
+                        m.vertices[0].pos,
+                        m.vertices[1].pos,
+                        m.vertices[2].pos,
+                        m.vertices[3].pos,
+                    ]);
+                    if dock.contains(r.center())
+                        && clip.intersects(r)
+                        && (r.width() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.6
+                        && (r.height() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 0.6
+                    {
+                        out.push(r.center());
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        visit(item, clip, dock, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in shapes {
+            visit(&c.shape, c.clip_rect, dock_rect, &mut out);
+        }
+        out.sort_by(|a, b| a.x.total_cmp(&b.x));
+        out
+    }
+
+    fn find_popover_frame_by_fill_and_width(
+        shapes: &[egui::epaint::ClippedShape],
+        fill: Color32,
+        min_w: f32,
+    ) -> Option<egui::Rect> {
+        fn visit(shape: &egui::Shape, fill: Color32, min_w: f32) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Rect(rs)
+                    if rs.fill == fill
+                        && rs.rect.width() >= min_w
+                        && rs.rect.height() >= 80.0
+                        && rs.corner_radius.nw >= 10 =>
+                {
+                    Some(rs.rect)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, fill, min_w)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .filter(|c| c.clip_rect.width() >= min_w)
+            .find_map(|c| visit(&c.shape, fill, min_w))
+    }
+
+    fn assert_non_mobile_keeps_unified_toolbar(label: &str, dp: u32, touch: bool, viewport: Vec2) {
+        let mut app = if dp > 0 {
+            make_phone_editor_app(dp)
+        } else {
+            let mut desktop = PaperCraftApp::default();
+            crate::open_notebook_in_editor(&mut desktop, 0);
+            desktop.view.motion.screen =
+                crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+            desktop.view.pages_sidebar_open = false;
+            desktop.view.inspector_open = false;
+            desktop.view.touch_ergonomics_active = touch;
+            desktop
+        };
+        let ctx = egui::Context::default();
+        let mut time = 0.02_f64;
+        for pos in [ToolbarPosition::Top, ToolbarPosition::Bottom] {
+            crate::apply_toolbar_position(&mut app, pos);
+            for _ in 0..3 {
+                time += 0.04;
+                let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+            }
+            assert!(
+                !app.uses_mobile_split_horizontal_toolbar(&ctx),
+                "{label} ({pos:?}) must NOT activate mobile split toolbar"
+            );
+            assert!(
+                app.view.last_mobile_tool_dock_rect.is_none(),
+                "{label} ({pos:?}) must NOT render mobile bottom/top tool dock"
+            );
+        }
+    }
+
+    fn assert_single_row_mobile_dock(
+        shapes: &[egui::epaint::ClippedShape],
+        dock: egui::Rect,
+        context: &str,
+    ) {
+        let icon_centers = collect_dock_icon_centers(shapes, dock);
+        assert!(
+            icon_centers.len() >= 10,
+            "{context}: expected single-row tools inside dock {dock:?}, got {}",
+            icon_centers.len()
+        );
+        for pt in &icon_centers {
+            assert!(
+                (pt.y - dock.center().y).abs() <= 1.2,
+                "{context}: all tools inside mobile dock must stay in one horizontal row: {pt:?} vs {dock:?}"
+            );
+        }
+    }
+
+    fn assert_mobile_split_for_viewport(viewport: Vec2) {
+        let mut app = make_phone_editor_app(390);
+        let ctx = egui::Context::default();
+        let mut time = 0.02_f64;
+
+        // Top mode: tabs + edge row stay on top; single-row scrollable tool dock at bottom below HUD.
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let header = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("mobile Top mode must render bottom tool dock");
+        let hud = app
+            .view
+            .last_bottom_hud_rect
+            .expect("mobile Top mode must render bottom HUD");
+        let tray = app
+            .view
+            .last_tray_rect
+            .expect("mobile Top mode must render context tray");
+
+        assert!(header.top() <= 0.5 && header.height() <= 94.0);
+        assert!(
+            (dock.bottom() - viewport.y).abs() <= 0.5
+                && (dock.height() - MOBILE_TOOL_DOCK_HEIGHT).abs() <= 0.5,
+            "bottom tool dock {dock:?} must sit flush at bottom edge on {viewport:?}"
+        );
+        assert!(
+            hud.bottom() <= dock.top() + 0.5,
+            "bottom HUD {hud:?} must sit above bottom tool dock {dock:?}"
+        );
+        assert!(
+            tray.top() >= header.bottom() - 0.5,
+            "context tray {tray:?} must sit below top header {header:?}"
+        );
+        assert_single_row_mobile_dock(&shapes, dock, "Top mode");
+
+        // Bottom mode: tabs + edge row stay at bottom; single-row scrollable tool dock goes to top.
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+        for _ in 0..4 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let bot_header = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let top_dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("mobile Bottom mode must render top tool dock");
+        let bot_hud = app
+            .view
+            .last_bottom_hud_rect
+            .expect("mobile Bottom mode must render bottom HUD");
+        let bot_tray = app
+            .view
+            .last_tray_rect
+            .expect("mobile Bottom mode must render context tray");
+
+        assert!(
+            (bot_header.bottom() - viewport.y).abs() <= 0.5 && bot_header.height() <= 94.0,
+            "bottom header {bot_header:?} must sit flush at bottom on {viewport:?}"
+        );
+        assert!(
+            top_dock.top() <= 0.5 && (top_dock.height() - MOBILE_TOOL_DOCK_HEIGHT).abs() <= 0.5,
+            "top tool dock {top_dock:?} must sit flush at top edge on {viewport:?}"
+        );
+        assert!(
+            bot_tray.bottom() <= bot_header.top() + 0.5,
+            "context tray {bot_tray:?} must sit above bottom header {bot_header:?}"
+        );
+        assert!(
+            !bot_hud.intersects(bot_tray),
+            "bottom HUD {bot_hud:?} must never overlap bottom context tray {bot_tray:?}"
+        );
+        if viewport.x < 500.0 {
+            assert!(
+                bot_hud.bottom() <= bot_tray.top() + 0.5,
+                "on portrait {viewport:?}, bottom HUD {bot_hud:?} must shift above bottom context tray {bot_tray:?}"
+            );
+        }
+        assert_single_row_mobile_dock(&shapes, top_dock, "Bottom mode");
+    }
+
+    #[test]
+    fn mobile_top_and_bottom_toolbars_split_into_single_scrollable_row_leaving_tablets_and_desktops_unchanged()
+     {
+        for (label, dp, touch, viewport) in [
+            ("desktop-wide", 0, false, Vec2::new(1280.0, 800.0)),
+            ("desktop-narrow", 0, false, Vec2::new(390.0, 844.0)),
+            ("tablet-768", 768, true, Vec2::new(768.0, 1024.0)),
+            ("tablet-600-split", 600, true, Vec2::new(500.0, 900.0)),
+        ] {
+            assert_non_mobile_keeps_unified_toolbar(label, dp, touch, viewport);
+        }
+
+        for viewport in [Vec2::new(390.0, 844.0), Vec2::new(844.0, 390.0)] {
+            assert_mobile_split_for_viewport(viewport);
+        }
+
+        // Touch-active Web fallback (without smallest_screen_width_dp) triggers on <600 viewports only.
+        let mut web_phone = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut web_phone, 0);
+        web_phone.view.motion.screen =
+            crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        web_phone.view.touch_ergonomics_active = true;
+        crate::apply_toolbar_position(&mut web_phone, ToolbarPosition::Top);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let _ = step_mobile_editor_frame(
+                &ctx,
+                &mut web_phone,
+                Vec2::new(390.0, 844.0),
+                0.1,
+                0.04,
+                Vec::new(),
+            );
+        }
+        assert!(web_phone.view.last_mobile_tool_dock_rect.is_some());
+    }
+
+    fn swipe_horizontal_touch(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+        touch_id: u64,
+        start: egui::Pos2,
+        delta_x: f32,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let steps = [
+            (start, true, false),
+            (egui::pos2(start.x + delta_x * 0.2, start.y), false, false),
+            (egui::pos2(start.x + delta_x * 0.6, start.y), false, false),
+            (egui::pos2(start.x + delta_x, start.y), false, false),
+            (egui::pos2(start.x + delta_x, start.y), false, true),
+        ];
+        for (pos, is_start, is_end) in steps {
+            *time += 0.03;
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if is_start {
+                events.push(egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(touch_id),
+                    phase: egui::TouchPhase::Start,
+                    pos,
+                    force: Some(1.0),
+                });
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            } else if is_end {
+                events.push(egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(touch_id),
+                    phase: egui::TouchPhase::End,
+                    pos,
+                    force: None,
+                });
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                events.push(egui::Event::PointerGone);
+            } else {
+                events.push(egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(touch_id),
+                    phase: egui::TouchPhase::Move,
+                    pos,
+                    force: Some(1.0),
+                });
+            }
+            let _ = step_mobile_editor_frame(ctx, app, viewport, *time, 0.03, events);
+        }
+        let mut shapes = Vec::new();
+        for _ in 0..8 {
+            *time += 0.04;
+            shapes = step_mobile_editor_frame(ctx, app, viewport, *time, 0.04, Vec::new());
+        }
+        shapes
+    }
+
+    fn tap_mobile_point(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+        pos: egui::Pos2,
+        include_pointer_gone: bool,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
+        for pressed in [true, false] {
+            *time += 0.04;
+            let mut events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            if !pressed && include_pointer_gone {
+                events.push(egui::Event::PointerGone);
+            }
+            shapes = step_mobile_editor_frame(ctx, app, viewport, *time, 0.04, events);
+        }
+        shapes
+    }
+
+    #[test]
+    fn mobile_scrollable_tool_dock_supports_horizontal_touch_swipe_clicks_and_directional_popovers()
+    {
+        let mut app = make_phone_editor_app(390);
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(390.0, 844.0);
+        let mut time = 0.02_f64;
+
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("mobile bottom tool dock");
+        let initial_icons = collect_dock_icon_centers(&shapes, dock);
+        assert!(
+            initial_icons.len() < 15,
+            "at 390px initial scroll should clip rightmost tools for swipe scrolling, got {}",
+            initial_icons.len()
+        );
+        let initial_tool = app.session.active_tool;
+
+        // Horizontal swipe starting on BallPen must scroll right to reveal Export/Sticker without selecting BallPen.
+        shapes = swipe_horizontal_touch(
+            &ctx,
+            &mut app,
+            viewport,
+            &mut time,
+            9,
+            initial_icons[2],
+            -240.0,
+        );
+        assert_eq!(
+            app.session.active_tool, initial_tool,
+            "horizontal swipe across dock must scroll without clicking the starting tool"
+        );
+        let scrolled_icons = collect_dock_icon_centers(&shapes, dock);
+        let export_pos = *scrolled_icons
+            .last()
+            .expect("scrolled dock should contain Export button");
+        assert!(
+            export_pos.x > 300.0 && export_pos.x < dock.right() - 8.0 && scrolled_icons.len() >= 5,
+            "expected rightmost utility icons scrolled into view: {scrolled_icons:?}"
+        );
+        let sticker_pos = scrolled_icons[scrolled_icons.len() - 3];
+
+        // Tap Sticker -> opens Elements popover ABOVE bottom dock.
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, sticker_pos, false);
+        for _ in 0..3 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        assert!(
+            app.view.elements_popover_open,
+            "tapping Sticker in bottom dock must open popover"
+        );
+        let tokens = Tokens::for_prefs(&app.session.prefs);
+        let pop_rect = find_popover_frame_by_fill_and_width(&shapes, tokens.panel_bg, 220.0)
+            .expect("expected visible elements popover");
+        assert!(
+            pop_rect.bottom() <= dock.top() + 4.0,
+            "elements popover {pop_rect:?} must open ABOVE bottom dock {dock:?}"
+        );
+
+        // Close popover and tap Export -> opens Export modal.
+        app.view.elements_popover_open = false;
+        time += 0.04;
+        let shapes_before_export =
+            step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        let export_icons = collect_dock_icon_centers(&shapes_before_export, dock);
+        let export_click_pos = *export_icons.last().expect("Export icon center");
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, export_click_pos, false);
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::Export),
+            "tapping scrolled Export button must open Export modal"
+        );
+
+        // Switch to Bottom mode -> tool dock is at TOP and Stickers popover opens BELOW top dock.
+        crate::modal::close(&mut app);
+        app.view.motion.modal = crate::motion::SlotTransition::default();
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Bottom);
+        for _ in 0..4 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        let top_dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("mobile Bottom mode top dock");
+        let top_initial_icons = collect_dock_icon_centers(&shapes, top_dock);
+        assert!(top_initial_icons.len() >= 5);
+        shapes = swipe_horizontal_touch(
+            &ctx,
+            &mut app,
+            viewport,
+            &mut time,
+            10,
+            top_initial_icons[2],
+            -240.0,
+        );
+        let top_icons = collect_dock_icon_centers(&shapes, top_dock);
+        assert!(top_icons.len() >= 5);
+        let top_sticker_pos = top_icons[top_icons.len() - 3];
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, top_sticker_pos, false);
+        for _ in 0..3 {
+            time += 0.04;
+            shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+        }
+        assert!(
+            app.view.elements_popover_open,
+            "tapping top Sticker must open popover"
+        );
+        let top_pop_rect = find_popover_frame_by_fill_and_width(&shapes, tokens.panel_bg, 220.0)
+            .expect("expected visible elements popover in Bottom mode");
+        assert!(
+            top_pop_rect.top() >= top_dock.bottom() - 4.0,
+            "elements popover {top_pop_rect:?} must open BELOW top dock {top_dock:?}"
+        );
+    }
+
+    #[test]
+    fn mobile_auto_hide_splits_and_pins_both_top_and_bottom_bars_until_canvas_tap() {
+        let mut app = make_phone_editor_app(390);
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(390.0, 844.0);
+        let mut time = 0.1_f64;
+
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        assert!(app.view.last_mobile_tool_dock_rect.is_none());
+
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, handle_center, true);
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerGone],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal >= 0.99);
+        let dock = app
+            .view
+            .last_mobile_tool_dock_rect
+            .expect("revealed auto-hide mobile tool dock");
+        assert!(blocks_canvas_at(&app, dock.center()));
+
+        // Tapping inside bottom mobile tool dock keeps auto-hide pinned open.
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, dock.center(), true);
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerGone],
+            );
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.pinned_by_click
+                && app.view.motion.toolbar_auto_hide.reveal >= 0.99
+        );
+
+        // Tapping the canvas dismisses both top and bottom bars.
+        let _ = tap_mobile_point(
+            &ctx,
+            &mut app,
+            viewport,
+            &mut time,
+            egui::pos2(200.0, 420.0),
+            true,
+        );
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        assert!(app.view.last_mobile_tool_dock_rect.is_none());
+    }
+}
