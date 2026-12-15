@@ -4433,6 +4433,11 @@ impl PaperCraftApp {
             return;
         }
         self.view.fullscreen_fallback = enabled;
+        if self.session.prefs.toolbar_auto_hide {
+            let state = &mut self.view.motion.toolbar_auto_hide;
+            state.resize_settle_s = 0.35;
+            state.resize_settle_visible = state.reveal > 0.5;
+        }
         if let Some(set_fn) = self.hooks.set_fullscreen.as_mut() {
             set_fn(enabled);
             ctx.request_repaint();
@@ -4839,6 +4844,11 @@ impl PaperCraftApp {
                 self.view.motion.toolbar_auto_hide.was_hovered_in_toolbar = false;
                 self.view.motion.toolbar_auto_hide.linger_remaining_s = 0.0;
                 self.view.motion.toolbar_auto_hide.reveal = 0.0;
+                self.view.motion.toolbar_auto_hide.last_target_visible = false;
+                self.view.motion.toolbar_auto_hide.last_step_time_s = None;
+                self.view.motion.toolbar_auto_hide.resize_settle_s = 0.0;
+                self.view.motion.fullscreen_hold.reset();
+                self.view.motion.auto_hide_toast = None;
                 home::show(self, ui);
                 tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
                 let home_rect = self
@@ -4959,6 +4969,7 @@ impl PaperCraftApp {
             render_importing_pdf_banner(&ctx, banner_bounds, name, &tokens);
         }
         render_storage_banner(self, &ctx, banner_bounds, &tokens);
+        render_auto_hide_toast(self, &ctx, banner_bounds, dt, &tokens);
         if ctx.output(|o| o.cursor_icon != egui::CursorIcon::None && o.cursor_image.is_some()) {
             ctx.set_cursor_image(None);
         }
@@ -5817,6 +5828,121 @@ fn render_importing_pdf_banner(
                     });
                 });
         });
+}
+
+fn render_auto_hide_toast(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    dt: f32,
+    t: &theme::Tokens,
+) {
+    let pass_nr = ctx.cumulative_pass_nr();
+    let Some(toast) = app.view.motion.auto_hide_toast.as_mut() else {
+        return;
+    };
+    if !toast.advance(dt, pass_nr) {
+        app.view.motion.auto_hide_toast = None;
+        return;
+    }
+    let alpha = toast.alpha();
+    let offset_y = toast.offset_y();
+    let enabled = toast.enabled;
+    let label = toast.label();
+    let fading = toast.is_fading();
+    if fading {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    if alpha <= 0.01 {
+        return;
+    }
+
+    let mut top_y = rect.top() + 14.0;
+    if app.view.pdf_import_in_flight.is_some() {
+        top_y += 42.0;
+    }
+    if resolve_storage_banner(app).is_some() {
+        top_y += 44.0;
+    }
+    if app.session.prefs.toolbar_auto_hide
+        && app.session.prefs.toolbar_position == papercraft_doc::ToolbarPosition::Top
+    {
+        let handle = app.view.motion.toolbar_auto_hide.last_handle_rect;
+        if handle.is_finite() && handle.is_positive() {
+            top_y = top_y.max(handle.bottom() + 4.0);
+        }
+    }
+
+    let (fill, border, icon, icon_color, text_color) = if enabled {
+        let fg = theme::ensure_contrast_against(t.accent, &[t.accent_soft], 4.5, None);
+        (
+            t.accent_soft.gamma_multiply(alpha),
+            t.accent.gamma_multiply(0.55 * alpha),
+            icons::Icon::CheckCircle,
+            fg.gamma_multiply(alpha),
+            fg.gamma_multiply(alpha),
+        )
+    } else {
+        (
+            t.panel_bg.gamma_multiply(alpha),
+            t.border.gamma_multiply(alpha),
+            icons::Icon::Eye,
+            t.text_muted.gamma_multiply(alpha),
+            t.text.gamma_multiply(alpha),
+        )
+    };
+    let shadow_alpha = (if t.is_dark { 72.0 } else { 26.0 } * alpha).round() as u8;
+    let shadow = egui::Shadow {
+        offset: [0, 3],
+        blur: 10,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(shadow_alpha),
+    };
+
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("papercraft_auto_hide_toast"),
+    ));
+    let galley = painter.layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(12.0),
+        text_color,
+    );
+    let icon_dim = 14.0_f32;
+    let gap = 6.0_f32;
+    let pad_x = 12.0_f32;
+    let pad_y = 6.0_f32;
+    let pill_w = icon_dim + gap + galley.size().x + pad_x * 2.0;
+    let pill_h = galley.size().y.max(icon_dim) + pad_y * 2.0;
+    let bounds = rect.shrink(6.0);
+    let min_x = bounds.left();
+    let max_x = (bounds.right() - pill_w).max(min_x);
+    let left = (rect.center().x - pill_w * 0.5).clamp(min_x, max_x);
+    let max_y = (bounds.bottom() - pill_h).max(bounds.top());
+    let top = (top_y + offset_y).clamp(bounds.top(), max_y);
+    let pill_rect = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(pill_w, pill_h));
+    let corners = egui::CornerRadius::same(16);
+
+    painter.add(shadow.as_shape(pill_rect, corners));
+    painter.rect(
+        pill_rect,
+        corners,
+        fill,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(pill_rect.left() + pad_x + icon_dim * 0.5, pill_rect.center().y),
+        egui::vec2(icon_dim, icon_dim),
+    );
+    icons::paint_icon(&painter, icon_rect, icon, icon_color);
+    let text_pos = egui::pos2(
+        icon_rect.right() + gap,
+        pill_rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(text_pos, galley, text_color);
 }
 
 pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {

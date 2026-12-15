@@ -891,6 +891,10 @@ pub struct ToolbarAutoHideState {
     pub last_secondary_toolbar_rect: egui::Rect,
     pub last_handle_rect: egui::Rect,
     pub last_edge_click_rects: [egui::Rect; 3],
+    pub last_target_visible: bool,
+    pub last_step_time_s: Option<f64>,
+    pub resize_settle_s: f32,
+    pub resize_settle_visible: bool,
     pub prev_enabled: bool,
     pub initialized: bool,
 }
@@ -913,6 +917,10 @@ impl Default for ToolbarAutoHideState {
             last_secondary_toolbar_rect: egui::Rect::NOTHING,
             last_handle_rect: egui::Rect::NOTHING,
             last_edge_click_rects: [egui::Rect::NOTHING; 3],
+            last_target_visible: true,
+            last_step_time_s: None,
+            resize_settle_s: 0.0,
+            resize_settle_visible: true,
             prev_enabled: false,
             initialized: false,
         }
@@ -972,6 +980,309 @@ impl MathRenderReveal {
     }
 }
 
+/// Hold duration (seconds) on the Fullscreen button before toggling Auto-hide toolbar.
+pub const FULLSCREEN_HOLD_DURATION_S: f32 = 0.50;
+/// Short grace delay (seconds) before drawing the radial hold progress ring so quick taps stay crisp.
+pub const FULLSCREEN_HOLD_RING_DELAY_S: f32 = 0.08;
+/// Pointer drift tolerance (logical points) while holding the Fullscreen button.
+pub const FULLSCREEN_HOLD_SLOP_PX: f32 = 14.0;
+/// Total visibility duration (seconds) for the Auto-hide confirmation pill.
+pub const AUTO_HIDE_TOAST_DURATION_S: f32 = 2.0;
+/// Fade-in duration (seconds) for the Auto-hide confirmation pill.
+pub const AUTO_HIDE_TOAST_FADE_IN_S: f32 = MICRO_DURATION_S;
+/// Fade-out duration (seconds) for the Auto-hide confirmation pill.
+pub const AUTO_HIDE_TOAST_FADE_OUT_S: f32 = 0.28;
+
+/// Discrete action emitted by [`FullscreenHoldState::step`] for a single frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FullscreenHoldAction {
+    None,
+    ToggleFullscreen,
+    ToggleAutoHide,
+}
+
+/// Frame pointer/touch snapshot consumed by [`FullscreenHoldState::step`].
+#[derive(Clone, Copy, Debug)]
+pub struct FullscreenHoldInput {
+    pub now_s: f64,
+    pub dt_s: f32,
+    pub pass_nr: u64,
+    pub button_rect: egui::Rect,
+    pub is_pointer_down_on: bool,
+    pub primary_down: bool,
+    pub secondary_down: bool,
+    pub middle_down: bool,
+    pub primary_clicked: bool,
+    pub secondary_clicked: bool,
+    pub pointer_pos: Option<egui::Pos2>,
+    pub press_origin: Option<egui::Pos2>,
+    pub press_start_s: Option<f64>,
+    pub multi_touch_active: bool,
+    pub touch_cancelled: bool,
+    pub escape_pressed: bool,
+    pub fullscreen_supported: bool,
+}
+
+/// Press-and-hold state machine for the toolbar Fullscreen button's secondary Auto-hide action.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FullscreenHoldState {
+    pub holding: bool,
+    pub triggered: bool,
+    pub suppress_next_click: bool,
+    pub elapsed_s: f32,
+    pub press_origin: Option<egui::Pos2>,
+    pub press_start_s: Option<f64>,
+    pub last_step_pass_nr: u64,
+    pub last_action_time_s: Option<f64>,
+}
+
+impl Default for FullscreenHoldState {
+    fn default() -> Self {
+        Self {
+            holding: false,
+            triggered: false,
+            suppress_next_click: false,
+            elapsed_s: 0.0,
+            press_origin: None,
+            press_start_s: None,
+            last_step_pass_nr: u64::MAX,
+            last_action_time_s: None,
+        }
+    }
+}
+
+impl FullscreenHoldState {
+    /// Clears all active hold progress and release-suppression flags.
+    pub fn reset(&mut self) {
+        self.holding = false;
+        self.triggered = false;
+        self.suppress_next_click = false;
+        self.elapsed_s = 0.0;
+        self.press_origin = None;
+        self.press_start_s = None;
+    }
+
+    /// Returns `true` while the user is actively pressing and charging the hold ring.
+    #[must_use]
+    pub const fn is_holding(&self) -> bool {
+        self.holding && !self.triggered
+    }
+
+    /// Returns `true` while the primary pointer remains pressed on the Fullscreen button,
+    /// including right after the hold threshold triggers until the user lifts their pointer.
+    #[must_use]
+    pub const fn is_pointer_engaged(&self) -> bool {
+        self.holding
+    }
+
+    /// Normalized `[0.0, 1.0]` progress of the circular hold ring around the button.
+    #[must_use]
+    pub fn ring_progress(&self) -> f32 {
+        if !self.holding || self.triggered || !self.elapsed_s.is_finite() {
+            return 0.0;
+        }
+        let span = (FULLSCREEN_HOLD_DURATION_S - FULLSCREEN_HOLD_RING_DELAY_S).max(0.05);
+        clamp01((self.elapsed_s - FULLSCREEN_HOLD_RING_DELAY_S) / span)
+    }
+
+    /// Evaluates one frame of mouse/touch interaction on the Fullscreen button.
+    pub fn step(&mut self, input: FullscreenHoldInput) -> FullscreenHoldAction {
+        if input.touch_cancelled || input.escape_pressed || input.multi_touch_active {
+            let suppress = self.holding || self.triggered;
+            self.reset();
+            self.suppress_next_click = suppress && input.primary_down;
+            return FullscreenHoldAction::None;
+        }
+        if input.secondary_clicked && !self.triggered {
+            self.reset();
+            if self.same_frame_action(input.now_s) {
+                return FullscreenHoldAction::None;
+            }
+            self.record_action_time(input.now_s);
+            return FullscreenHoldAction::ToggleAutoHide;
+        }
+        if input.primary_down && !input.secondary_down && !input.middle_down {
+            if self.holding {
+                return self.step_active_hold(input);
+            }
+            if input.is_pointer_down_on {
+                return self.begin_hold(input);
+            }
+            return FullscreenHoldAction::None;
+        }
+        self.finish_release(input)
+    }
+
+    fn same_frame_action(&self, now_s: f64) -> bool {
+        self.last_action_time_s
+            .is_some_and(|prev| prev.is_finite() && now_s.is_finite() && (now_s - prev).abs() <= 1e-9)
+    }
+
+    fn record_action_time(&mut self, now_s: f64) {
+        if now_s.is_finite() {
+            self.last_action_time_s = Some(now_s);
+        }
+    }
+
+    fn begin_hold(&mut self, input: FullscreenHoldInput) -> FullscreenHoldAction {
+        self.holding = true;
+        self.triggered = false;
+        self.suppress_next_click = false;
+        self.press_origin = input.press_origin.or(input.pointer_pos);
+        self.press_start_s = input
+            .press_start_s
+            .filter(|t| t.is_finite())
+            .or_else(|| input.now_s.is_finite().then_some(input.now_s));
+        self.last_step_pass_nr = input.pass_nr;
+        self.elapsed_s = self.wall_elapsed_s(input.now_s).unwrap_or(0.0);
+        if self.elapsed_s >= FULLSCREEN_HOLD_DURATION_S {
+            self.triggered = true;
+            self.suppress_next_click = true;
+            if self.same_frame_action(input.now_s) {
+                return FullscreenHoldAction::None;
+            }
+            self.record_action_time(input.now_s);
+            return FullscreenHoldAction::ToggleAutoHide;
+        }
+        FullscreenHoldAction::None
+    }
+
+    fn step_active_hold(&mut self, input: FullscreenHoldInput) -> FullscreenHoldAction {
+        if self.triggered {
+            return FullscreenHoldAction::None;
+        }
+        if !input.is_pointer_down_on || self.pointer_drifted_away(input) {
+            let suppress = self.elapsed_s >= FULLSCREEN_HOLD_RING_DELAY_S;
+            self.reset();
+            self.suppress_next_click = suppress;
+            return FullscreenHoldAction::None;
+        }
+        if input.pass_nr != self.last_step_pass_nr {
+            self.last_step_pass_nr = input.pass_nr;
+            let dt_elapsed = self.elapsed_s + sanitize_dt(input.dt_s);
+            let wall_elapsed = self.wall_elapsed_s(input.now_s).unwrap_or(dt_elapsed);
+            self.elapsed_s = wall_elapsed.max(dt_elapsed);
+        }
+        if self.elapsed_s >= FULLSCREEN_HOLD_DURATION_S {
+            self.triggered = true;
+            self.suppress_next_click = true;
+            if self.same_frame_action(input.now_s) {
+                return FullscreenHoldAction::None;
+            }
+            self.record_action_time(input.now_s);
+            return FullscreenHoldAction::ToggleAutoHide;
+        }
+        FullscreenHoldAction::None
+    }
+
+    fn finish_release(&mut self, input: FullscreenHoldInput) -> FullscreenHoldAction {
+        let suppressed = self.triggered || self.suppress_next_click;
+        self.reset();
+        if input.primary_clicked
+            && !suppressed
+            && input.fullscreen_supported
+            && !self.same_frame_action(input.now_s)
+        {
+            self.record_action_time(input.now_s);
+            FullscreenHoldAction::ToggleFullscreen
+        } else {
+            FullscreenHoldAction::None
+        }
+    }
+
+    fn wall_elapsed_s(&self, now_s: f64) -> Option<f32> {
+        let start = self.press_start_s?;
+        if !now_s.is_finite() || !start.is_finite() || now_s < start {
+            return None;
+        }
+        let delta = (now_s - start) as f32;
+        delta.is_finite().then_some(delta.max(0.0))
+    }
+
+    fn pointer_drifted_away(&self, input: FullscreenHoldInput) -> bool {
+        let Some(pos) = input.pointer_pos else {
+            return false;
+        };
+        let outside_button =
+            input.button_rect.is_positive() && !input.button_rect.expand(10.0).contains(pos);
+        let moved_past_slop = self
+            .press_origin
+            .is_some_and(|origin| pos.distance(origin) > FULLSCREEN_HOLD_SLOP_PX);
+        outside_button || moved_past_slop
+    }
+}
+
+/// Transient confirmation pill shown after toggling Auto-hide toolbar from the Fullscreen button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoHideToastState {
+    pub enabled: bool,
+    pub elapsed_s: f32,
+    pub last_step_pass_nr: u64,
+}
+
+impl AutoHideToastState {
+    #[must_use]
+    pub const fn start(enabled: bool) -> Self {
+        Self {
+            enabled,
+            elapsed_s: 0.0,
+            last_step_pass_nr: u64::MAX,
+        }
+    }
+
+    /// Advances the toast once per `egui` pass, returning `true` while it remains visible.
+    pub fn advance(&mut self, dt: f32, pass_nr: u64) -> bool {
+        if self.last_step_pass_nr != pass_nr {
+            self.last_step_pass_nr = pass_nr;
+            self.elapsed_s += sanitize_dt(dt);
+        }
+        self.elapsed_s.is_finite() && self.elapsed_s < AUTO_HIDE_TOAST_DURATION_S
+    }
+
+    /// Smooth opacity `[0.0, 1.0]` with calm fade-in and fade-out ramps.
+    #[must_use]
+    pub fn alpha(&self) -> f32 {
+        if !self.elapsed_s.is_finite()
+            || self.elapsed_s < 0.0
+            || self.elapsed_s >= AUTO_HIDE_TOAST_DURATION_S
+        {
+            return 0.0;
+        }
+        let fade_in = ease_out_cubic(self.elapsed_s / AUTO_HIDE_TOAST_FADE_IN_S);
+        let fade_out_start = (AUTO_HIDE_TOAST_DURATION_S - AUTO_HIDE_TOAST_FADE_OUT_S).max(0.0);
+        let fade_out = if self.elapsed_s <= fade_out_start {
+            1.0
+        } else {
+            1.0 - smoothstep((self.elapsed_s - fade_out_start) / AUTO_HIDE_TOAST_FADE_OUT_S)
+        };
+        clamp01(fade_in.min(fade_out))
+    }
+
+    /// Subtle downward entrance settle offset (in logical points).
+    #[must_use]
+    pub fn offset_y(&self) -> f32 {
+        let enter = ease_out_cubic(self.elapsed_s / AUTO_HIDE_TOAST_FADE_IN_S);
+        lerp_f32(-6.0, 0.0, enter)
+    }
+
+    /// Concise English confirmation label rendered inside the floating pill.
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
+        if self.enabled {
+            "Auto-hide: On"
+        } else {
+            "Auto-hide: Off"
+        }
+    }
+
+    /// Returns `true` during fade-in or fade-out when high-cadence repaints are needed.
+    #[must_use]
+    pub fn is_fading(&self) -> bool {
+        let fade_out_start = (AUTO_HIDE_TOAST_DURATION_S - AUTO_HIDE_TOAST_FADE_OUT_S).max(0.0);
+        self.elapsed_s < AUTO_HIDE_TOAST_FADE_IN_S || self.elapsed_s >= fade_out_start
+    }
+}
+
 /// Consolidated UI transition state owned by [`crate::ViewState`].
 #[derive(Clone, Debug, Default)]
 pub struct MotionState {
@@ -992,6 +1303,8 @@ pub struct MotionState {
     pub camera_glide: Option<CameraGlide>,
     pub fit_glide_requested: bool,
     pub toolbar_auto_hide: ToolbarAutoHideState,
+    pub fullscreen_hold: FullscreenHoldState,
+    pub auto_hide_toast: Option<AutoHideToastState>,
     pub math_render_reveal: Option<MathRenderReveal>,
 }
 
@@ -1047,6 +1360,142 @@ mod tests {
         assert!((rev.quad_scale() - 1.0).abs() < 1e-4);
         assert!(rev.quad_offset_y_px().abs() < 1e-4);
         assert!(rev.glow_alpha() < 1e-4);
+    }
+
+    fn base_hold_input(now_s: f64, pass_nr: u64) -> FullscreenHoldInput {
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 10.0), egui::vec2(36.0, 36.0));
+        FullscreenHoldInput {
+            now_s,
+            dt_s: 0.08,
+            pass_nr,
+            button_rect: rect,
+            is_pointer_down_on: false,
+            primary_down: false,
+            secondary_down: false,
+            middle_down: false,
+            primary_clicked: false,
+            secondary_clicked: false,
+            pointer_pos: Some(rect.center()),
+            press_origin: Some(rect.center()),
+            press_start_s: None,
+            multi_touch_active: false,
+            touch_cancelled: false,
+            escape_pressed: false,
+            fullscreen_supported: true,
+        }
+    }
+
+    #[test]
+    fn fullscreen_hold_distinguishes_quick_click_hold_cancel_and_right_click() {
+        let mut hold = FullscreenHoldState::default();
+
+        // 1. Quick press + release (< 0.5s) toggles fullscreen without charging the ring.
+        let mut p1 = base_hold_input(1.0, 1);
+        p1.primary_down = true;
+        p1.is_pointer_down_on = true;
+        p1.press_start_s = Some(1.0);
+        assert_eq!(hold.step(p1), FullscreenHoldAction::None);
+        assert!(hold.is_holding());
+        assert_eq!(hold.ring_progress(), 0.0);
+
+        let mut p2 = base_hold_input(1.04, 2);
+        p2.primary_clicked = true;
+        assert_eq!(hold.step(p2), FullscreenHoldAction::ToggleFullscreen);
+        assert!(!hold.is_holding());
+
+        // 2. Holding for 0.5s charges the ring and toggles Auto-hide once, suppressing release click.
+        let mut t = 2.0;
+        let mut triggered = false;
+        let mut saw_mid_ring = false;
+        for step in 0..8_u64 {
+            let mut inp = base_hold_input(t, 10 + step);
+            inp.primary_down = true;
+            inp.is_pointer_down_on = true;
+            inp.press_start_s = Some(2.0);
+            let act = hold.step(inp);
+            if act == FullscreenHoldAction::ToggleAutoHide {
+                assert!(!triggered, "hold must toggle auto-hide at most once");
+                triggered = true;
+            }
+            if hold.ring_progress() > 0.2 && hold.ring_progress() < 0.9 {
+                saw_mid_ring = true;
+            }
+            t += 0.08;
+        }
+        assert!(saw_mid_ring, "radial progress ring must charge while holding");
+        assert!(triggered, "0.5s hold must trigger ToggleAutoHide");
+        assert!(
+            hold.is_pointer_engaged() && !hold.is_holding(),
+            "pointer engagement must stay active after hold trigger until release"
+        );
+
+        let mut release = base_hold_input(t, 30);
+        release.primary_clicked = true;
+        assert_eq!(
+            hold.step(release),
+            FullscreenHoldAction::None,
+            "lifting pointer after hold trigger must not toggle fullscreen"
+        );
+        assert!(!hold.is_pointer_engaged());
+
+        // 3. Drifting pointer off the button cancels the hold cleanly.
+        let mut d1 = base_hold_input(5.0, 40);
+        d1.primary_down = true;
+        d1.is_pointer_down_on = true;
+        d1.press_start_s = Some(5.0);
+        assert_eq!(hold.step(d1), FullscreenHoldAction::None);
+        let mut d2 = base_hold_input(5.20, 41);
+        d2.primary_down = true;
+        d2.is_pointer_down_on = true;
+        d2.pointer_pos = Some(egui::pos2(160.0, 100.0));
+        assert_eq!(hold.step(d2), FullscreenHoldAction::None);
+        assert!(!hold.is_holding());
+        assert_eq!(hold.ring_progress(), 0.0);
+
+        // 4. Desktop right-click toggles Auto-hide once and ignores same-frame discard re-passes.
+        let mut rc = base_hold_input(6.0, 50);
+        rc.secondary_clicked = true;
+        assert_eq!(hold.step(rc), FullscreenHoldAction::ToggleAutoHide);
+        let mut rc_discard = base_hold_input(6.0, 51);
+        rc_discard.secondary_clicked = true;
+        assert_eq!(
+            hold.step(rc_discard),
+            FullscreenHoldAction::None,
+            "same-frame egui discard pass must never double-toggle Auto-hide"
+        );
+
+        // 5. Unsupported fullscreen ignores quick click but still allows right-click / hold.
+        let mut unsup = base_hold_input(7.0, 60);
+        unsup.primary_clicked = true;
+        unsup.fullscreen_supported = false;
+        assert_eq!(hold.step(unsup), FullscreenHoldAction::None);
+    }
+
+    #[test]
+    fn auto_hide_toast_fades_in_holds_and_expires_cleanly() {
+        let mut toast = AutoHideToastState::start(true);
+        assert_eq!(toast.label(), "Auto-hide: On");
+        assert_eq!(toast.alpha(), 0.0);
+        assert!(toast.advance(f32::NAN, 1));
+        assert!(toast.advance(0.10, 2));
+        assert!(toast.alpha() > 0.5);
+        // Same pass number does not double-advance.
+        let e = toast.elapsed_s;
+        assert!(toast.advance(0.10, 2));
+        assert_eq!(toast.elapsed_s, e);
+        // Steady middle hold reaches full opacity.
+        for p in 3..12_u64 {
+            assert!(toast.advance(0.10, p));
+        }
+        assert!((toast.alpha() - 1.0).abs() < 0.001);
+        // Continues until expiry.
+        let mut pass = 12_u64;
+        while toast.advance(0.10, pass) {
+            pass += 1;
+            assert!(pass < 100, "toast must expire deterministically");
+        }
+        assert_eq!(toast.alpha(), 0.0);
+        assert_eq!(AutoHideToastState::start(false).label(), "Auto-hide: Off");
     }
 
     #[test]

@@ -946,6 +946,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
     paint_icon_with_active(painter, rect, icon, color, false);
 }
 
+/// Paints a Lucide SVG icon centered inside `rect` using PaperCraft's fine toolbar stroke weight.
+pub(crate) fn paint_thin_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    paint_icon_styled_ex(painter, rect, icon, color, false, None, true);
+}
+
 struct ButtonStyle {
     max_width: Option<f32>,
     height: f32,

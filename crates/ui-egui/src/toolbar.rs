@@ -20,13 +20,13 @@ use crate::color_picker::{
 };
 use crate::icons::{
     BorderlessButtonState, Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize,
-    SquareButtonSpec, SwitchLayout, SwitchOption, TOOLBAR_CONTROL_HEIGHT, compact_icon_button,
-    compact_pill_icon_button, paint_icon, paint_icon_styled, paint_icon_with_active,
-    segmented_switch, segmented_switch_grid, segmented_switch_grid_size, segmented_switch_width,
-    segmented_switch_width_with_dividers, segmented_switch_with_dividers,
-    sidebar_edge_button_sized, sidebar_edge_button_sized_width, sized_borderless_icon_button,
-    sized_borderless_icon_button_with_state, toggle_switch_row, toolbar_icon_button,
-    toolbar_thin_icon_button, tray_icon_button, tray_icon_button_width,
+    SquareButtonSpec, SwitchLayout, SwitchOption, TOOLBAR_CONTROL_HEIGHT, TOOLBAR_ICON_DIM,
+    compact_icon_button, compact_pill_icon_button, paint_icon, paint_icon_styled,
+    paint_icon_with_active, paint_thin_icon, segmented_switch, segmented_switch_grid,
+    segmented_switch_grid_size, segmented_switch_width, segmented_switch_width_with_dividers,
+    segmented_switch_with_dividers, sidebar_edge_button_sized, sidebar_edge_button_sized_width,
+    sized_borderless_icon_button, sized_borderless_icon_button_with_state, toggle_switch_row,
+    toolbar_icon_button, toolbar_thin_icon_button, tray_icon_button, tray_icon_button_width,
 };
 use crate::theme::{Tokens, to_color32};
 
@@ -96,6 +96,9 @@ const AUTO_HIDE_CORNER_POCKET_LEN: f32 = 52.0;
 const AUTO_HIDE_CORNER_POCKET_DEPTH: f32 = 30.0;
 const AUTO_HIDE_HANDLE_THICKNESS: f32 = 14.0;
 const AUTO_HIDE_HANDLE_LENGTH: f32 = 56.0;
+const AUTO_HIDE_PILL_HEIGHT: f32 = 22.0;
+const AUTO_HIDE_PILL_WIDTH: f32 = 112.0;
+const AUTO_HIDE_PILL_EDGE_GAP: f32 = 5.0;
 const AUTO_HIDE_HANDLE_HIT_PAD: f32 = 10.0;
 const PRESET_DOCK_DELETE_ICON_SIZE: f32 = 18.0;
 
@@ -1228,38 +1231,384 @@ fn draw_read_only_lock_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
     }
 }
 
-fn draw_fullscreen_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let supported = app.is_fullscreen_supported();
-    let fullscreen = supported && app.is_fullscreen(ui.ctx());
-    let shortcut_note = if cfg!(not(target_arch = "wasm32")) && !app.hooks.prefer_touch_layout {
+struct FullscreenButtonPalette {
+    active_fill: Color32,
+    active_border: Color32,
+    badge_bg: Color32,
+    badge_fg: Color32,
+    bar_color: Color32,
+    ring_activate: Color32,
+    ring_deactivate: Color32,
+    ring_track: Color32,
+    hint_dot: Color32,
+}
+
+fn fullscreen_button_palette(t: &Tokens) -> FullscreenButtonPalette {
+    let header_is_dark =
+        papercraft_color::relative_luminance(crate::theme::to_doc_color(t.header_bg)) < 0.35;
+    if header_is_dark {
+        let theme_accent = crate::theme::ensure_contrast_against(
+            t.accent,
+            &[t.header_bg],
+            3.2,
+            Some(true),
+        );
+        let badge_fg = crate::theme::ensure_contrast_against(
+            t.on_accent,
+            &[theme_accent],
+            4.5,
+            None,
+        );
+        FullscreenButtonPalette {
+            active_fill: crate::motion::lerp_color(t.header_bg, theme_accent, 0.22),
+            active_border: theme_accent.gamma_multiply(0.85),
+            badge_bg: theme_accent,
+            badge_fg,
+            bar_color: theme_accent,
+            ring_activate: theme_accent,
+            ring_deactivate: t.header_fg,
+            ring_track: t.header_fg.gamma_multiply(0.24),
+            hint_dot: t.header_fg.gamma_multiply(0.55),
+        }
+    } else {
+        let theme_accent = crate::theme::ensure_contrast_against(
+            t.accent,
+            &[t.header_bg],
+            3.5,
+            Some(false),
+        );
+        let badge_fg = crate::theme::ensure_contrast_against(
+            t.on_accent,
+            &[theme_accent],
+            4.5,
+            None,
+        );
+        FullscreenButtonPalette {
+            active_fill: t.accent_soft,
+            active_border: theme_accent.gamma_multiply(0.75),
+            badge_bg: theme_accent,
+            badge_fg,
+            bar_color: theme_accent,
+            ring_activate: theme_accent,
+            ring_deactivate: t.header_fg,
+            ring_track: t.header_fg.gamma_multiply(0.22),
+            hint_dot: t.header_fg_muted.gamma_multiply(0.65),
+        }
+    }
+}
+
+fn fullscreen_button_tooltip(
+    supported: bool,
+    fullscreen: bool,
+    auto_hide: bool,
+    touch_layout: bool,
+) -> String {
+    let shortcut_note = if cfg!(not(target_arch = "wasm32")) && !touch_layout {
         " (Shortcut: F11)"
     } else {
         ""
     };
-    let (fs_icon, fs_tip) = if !supported {
-        (
-            Icon::Fullscreen,
-            "Fullscreen Unavailable\nThis browser or embedded view does not allow fullscreen mode."
-                .to_string(),
+    let status = if auto_hide { "On" } else { "Off" };
+    let secondary_line = if touch_layout {
+        format!("Press & hold (0.5s): Toggle Auto-hide toolbar ({status}).")
+    } else {
+        format!("Hold (0.5s) or right-click: Toggle Auto-hide toolbar ({status}).")
+    };
+    if !supported {
+        format!(
+            "Fullscreen Unavailable\nThis browser or embedded view does not allow fullscreen mode.\n{secondary_line}"
         )
     } else if fullscreen {
-        (
-            Icon::ExitFullscreen,
-            format!(
-                "Exit Fullscreen{shortcut_note}\nFullscreen mode is active. Click to restore normal view."
-            ),
-        )
+        let action = if touch_layout { "Tap" } else { "Click" };
+        format!("Exit Fullscreen{shortcut_note}\n{action}: Restore normal view.\n{secondary_line}")
     } else {
-        (
-            Icon::Fullscreen,
-            format!("Fullscreen{shortcut_note}\nClick to expand PaperCraft to fill your screen."),
-        )
+        let action = if touch_layout { "Tap" } else { "Click" };
+        format!("Fullscreen{shortcut_note}\n{action}: Expand PaperCraft to fill your screen.\n{secondary_line}")
+    }
+}
+
+fn toggle_toolbar_auto_hide(app: &mut PaperCraftApp, ctx: &egui::Context) {
+    let next = !app.session.prefs.toolbar_auto_hide;
+    let _ = app
+        .session
+        .execute("theme.set", &json!({ "toolbar_auto_hide": next }));
+    let state = &mut app.view.motion.toolbar_auto_hide;
+    state.hover_open = false;
+    state.activated_by_stylus = false;
+    state.pinned_by_click = false;
+    state.was_hovered_in_toolbar = false;
+    state.resize_settle_s = 0.0;
+    state.last_target_visible = true;
+    state.last_step_time_s = None;
+    if next {
+        state.prev_enabled = true;
+        state.linger_remaining_s = AUTO_HIDE_PEEK_LINGER_S;
+    } else {
+        state.prev_enabled = false;
+        state.reveal = 1.0;
+        state.linger_remaining_s = 0.0;
+    }
+    app.view.motion.auto_hide_toast = Some(crate::motion::AutoHideToastState::start(next));
+    ctx.request_repaint();
+}
+
+fn paint_hold_progress_ring(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    progress: f32,
+    ring_color: Color32,
+    track_color: Color32,
+) {
+    let p = crate::motion::clamp01(progress);
+    if !radius.is_finite() || radius <= 1.0 || p <= 0.001 {
+        return;
+    }
+    painter.circle_stroke(center, radius, Stroke::new(2.0, track_color));
+    let segs = ((p * 36.0).ceil() as usize).clamp(2, 40);
+    let mut pts = Vec::with_capacity(segs + 1);
+    let start_angle = -std::f32::consts::FRAC_PI_2;
+    let sweep = p * std::f32::consts::TAU;
+    for i in 0..=segs {
+        let angle = start_angle + sweep * (i as f32 / segs as f32);
+        pts.push(egui::pos2(
+            center.x + angle.cos() * radius,
+            center.y + angle.sin() * radius,
+        ));
+    }
+    if let (Some(&first), Some(&last)) = (pts.first(), pts.last()) {
+        painter.add(egui::Shape::line(pts, Stroke::new(2.4, ring_color)));
+        painter.circle_filled(first, 1.2, ring_color);
+        painter.circle_filled(last, 1.2, ring_color);
+    }
+}
+
+fn paint_fullscreen_auto_hide_badge(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    auto_hide_t: f32,
+    pal: &FullscreenButtonPalette,
+) {
+    let badge_r = 5.5_f32;
+    let badge_center = egui::pos2(rect.right() - 6.0, rect.bottom() - 6.0);
+    let bar_left = rect.left() + 6.5;
+    let bar_right = (badge_center.x - badge_r - 2.5).max(bar_left + 6.0);
+    let bar_rect = egui::Rect::from_min_max(
+        egui::pos2(bar_left, rect.bottom() - 4.2),
+        egui::pos2(bar_right, rect.bottom() - 2.0),
+    );
+    painter.rect_filled(
+        bar_rect,
+        CornerRadius::same(2),
+        pal.bar_color.gamma_multiply(auto_hide_t),
+    );
+
+    let scaled_r = badge_r * crate::motion::lerp_f32(0.75, 1.0, auto_hide_t);
+    painter.circle_filled(
+        badge_center,
+        scaled_r + 1.0,
+        pal.active_fill.gamma_multiply(auto_hide_t),
+    );
+    painter.circle_filled(
+        badge_center,
+        scaled_r,
+        pal.badge_bg.gamma_multiply(auto_hide_t),
+    );
+    let check_rect = egui::Rect::from_center_size(badge_center, Vec2::splat(7.5));
+    paint_icon(
+        painter,
+        check_rect,
+        Icon::Check,
+        pal.badge_fg.gamma_multiply(auto_hide_t),
+    );
+}
+
+struct FullscreenButtonPaint<'a> {
+    rect: egui::Rect,
+    icon: Icon,
+    supported: bool,
+    fullscreen: bool,
+    auto_hide: bool,
+    hovered: bool,
+    ring_progress: f32,
+    id: egui::Id,
+    t: &'a Tokens,
+}
+
+fn paint_fullscreen_button(ui: &egui::Ui, spec: &FullscreenButtonPaint<'_>) {
+    let t = spec.t;
+    let pal = fullscreen_button_palette(t);
+    let painter = ui.painter();
+    let hover_t = crate::motion::hover_factor(
+        ui.ctx(),
+        spec.id.with("hov"),
+        spec.hovered && !spec.fullscreen,
+    );
+    let select_t = if spec.supported {
+        crate::motion::hover_factor(ui.ctx(), spec.id.with("sel"), spec.fullscreen)
+    } else {
+        0.0
     };
-    if toolbar_thin_icon_button(ui, fs_icon, None, fullscreen, supported, t)
-        .on_hover_text(fs_tip)
-        .clicked()
-    {
-        app.toggle_fullscreen(ui.ctx());
+    let auto_hide_t = crate::motion::hover_factor(ui.ctx(), spec.id.with("ah"), spec.auto_hide);
+    let ring_p = crate::motion::clamp01(spec.ring_progress);
+    let ring_color = if spec.auto_hide {
+        pal.ring_deactivate
+    } else {
+        pal.ring_activate
+    };
+
+    let rest_fill =
+        crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t);
+    let mut fill = crate::motion::lerp_color(rest_fill, t.header_active_bg, select_t);
+    if auto_hide_t > 0.001 {
+        let tint_strength = if spec.fullscreen { 0.65 } else { 1.0 } * auto_hide_t;
+        fill = crate::motion::lerp_color(fill, pal.active_fill, tint_strength);
+    }
+    if ring_p > 0.001 {
+        fill = crate::motion::lerp_color(fill, ring_color, 0.16 * ring_p);
+    }
+
+    painter.rect_filled(spec.rect, CornerRadius::same(9), fill);
+    if auto_hide_t > 0.01 && ring_p <= 0.001 {
+        painter.rect_stroke(
+            spec.rect.shrink(0.5),
+            CornerRadius::same(9),
+            Stroke::new(1.25, pal.active_border.gamma_multiply(auto_hide_t)),
+            StrokeKind::Inside,
+        );
+    }
+
+    let icon_color = if !spec.supported {
+        t.header_fg_muted.gamma_multiply(0.55)
+    } else if !t.is_dark && t.header_fg == Color32::WHITE {
+        let quiet = t.header_fg.gamma_multiply(0.92);
+        let hovered_fg = crate::motion::lerp_color(quiet, t.header_fg, hover_t);
+        crate::motion::lerp_color(hovered_fg, t.header_active_fg, select_t)
+    } else {
+        crate::motion::lerp_color(t.header_fg, t.header_active_fg, select_t)
+    };
+    let icon_rect = egui::Rect::from_center_size(spec.rect.center(), Vec2::splat(TOOLBAR_ICON_DIM));
+    paint_thin_icon(painter, icon_rect, spec.icon, icon_color);
+
+    if ring_p > 0.001 {
+        let radius = spec.rect.width().min(spec.rect.height()) * 0.5 - 2.0;
+        paint_hold_progress_ring(
+            painter,
+            spec.rect.center(),
+            radius,
+            ring_p,
+            ring_color,
+            pal.ring_track,
+        );
+    } else if auto_hide_t > 0.01 {
+        paint_fullscreen_auto_hide_badge(painter, spec.rect, auto_hide_t, &pal);
+    } else {
+        let dot_center = egui::pos2(spec.rect.right() - 6.0, spec.rect.bottom() - 6.0);
+        painter.circle_filled(dot_center, 2.2, pal.hint_dot);
+    }
+}
+
+fn draw_fullscreen_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let supported = app.is_fullscreen_supported();
+    let fullscreen = supported && app.is_fullscreen(ui.ctx());
+    let auto_hide = app.session.prefs.toolbar_auto_hide;
+    let fs_tip = fullscreen_button_tooltip(
+        supported,
+        fullscreen,
+        auto_hide,
+        app.hooks.prefer_touch_layout,
+    );
+    let btn_id = egui::Id::unique((
+        "papercraft_toolbar_fullscreen_btn",
+        app.session.prefs.toolbar_position,
+    ));
+    let (_, rect) = ui.allocate_space(Vec2::splat(TOOLBAR_ROW_HEIGHT));
+    let resp = ui
+        .interact(rect, btn_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(fs_tip);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            if fullscreen {
+                "Exit Fullscreen"
+            } else {
+                "Fullscreen"
+            },
+        )
+    });
+
+    let pass_nr = ui.ctx().cumulative_pass_nr();
+    let is_pointer_down_on = resp.is_pointer_button_down_on();
+    let primary_clicked = resp.clicked();
+    let secondary_clicked = resp.clicked_by(egui::PointerButton::Secondary);
+    let hold_input = ui.input(|i| {
+        let touch_cancelled = i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Touch {
+                    phase: egui::TouchPhase::Cancel,
+                    ..
+                }
+            )
+        });
+        crate::motion::FullscreenHoldInput {
+            now_s: i.time,
+            dt_s: i.stable_dt,
+            pass_nr,
+            button_rect: rect,
+            is_pointer_down_on,
+            primary_down: i.pointer.primary_down(),
+            secondary_down: i.pointer.secondary_down(),
+            middle_down: i.pointer.middle_down(),
+            primary_clicked,
+            secondary_clicked,
+            pointer_pos: i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
+            press_origin: i.pointer.press_origin(),
+            press_start_s: i.pointer.press_start_time(),
+            multi_touch_active: i.multi_touch().is_some(),
+            touch_cancelled,
+            escape_pressed: i.key_pressed(egui::Key::Escape),
+            fullscreen_supported: supported,
+        }
+    });
+    let action = app.view.motion.fullscreen_hold.step(hold_input);
+    if app.view.motion.fullscreen_hold.is_holding() {
+        ui.ctx().request_repaint();
+    }
+    match action {
+        crate::motion::FullscreenHoldAction::ToggleFullscreen => {
+            app.toggle_fullscreen(ui.ctx());
+        }
+        crate::motion::FullscreenHoldAction::ToggleAutoHide => {
+            toggle_toolbar_auto_hide(app, ui.ctx());
+        }
+        crate::motion::FullscreenHoldAction::None => {}
+    }
+
+    let auto_hide_now = app.session.prefs.toolbar_auto_hide;
+    let fullscreen_now = supported && app.is_fullscreen(ui.ctx());
+    let icon_now = if fullscreen_now {
+        Icon::ExitFullscreen
+    } else {
+        Icon::Fullscreen
+    };
+    if ui.is_rect_visible(rect) {
+        paint_fullscreen_button(
+            ui,
+            &FullscreenButtonPaint {
+                rect,
+                icon: icon_now,
+                supported,
+                fullscreen: fullscreen_now,
+                auto_hide: auto_hide_now,
+                hovered: resp.hovered(),
+                ring_progress: app.view.motion.fullscreen_hold.ring_progress(),
+                id: resp.id,
+                t,
+            },
+        );
     }
 }
 
@@ -5226,8 +5575,6 @@ fn push_selection_controls<'a>(
     };
     if shown {
         flow.divider();
-        push_aspect_lock_toggle_button(app, flow);
-        flow.divider();
         push_snap_toggle_button(app, ui, flow);
         flow.divider();
         push_select_mode_switch(app, ui, flow, false, "toolbar_selection_mode_switch");
@@ -6135,28 +6482,6 @@ fn snap_status_label(snap_grid: bool, snap_align: bool) -> &'static str {
     }
 }
 
-fn push_aspect_lock_toggle_button(app: &PaperCraftApp, flow: &mut DockFlow<'_>) {
-    let locked = app.session.prefs.lock_proportions_on_resize;
-    let btn_w = CONTEXT_TRAY_ROW_HEIGHT;
-    let icon = if locked { Icon::Lock } else { Icon::LockOpen };
-    let tip = if locked {
-        "Lock Proportions (On) — keep width and height proportional when resizing corners. Click to unlock, or use side handles for single-axis stretching."
-    } else {
-        "Lock Proportions (Off) — allow free corner stretching. Click to lock proportions, or hold Shift, Ctrl, or a second finger while dragging."
-    };
-    flow.push(btn_w, move |app, ui, t| {
-        if tray_icon_button(ui, icon, None, locked, true, t)
-            .on_hover_text(tip)
-            .clicked()
-        {
-            let _ = app.session.execute(
-                "selection.setLockProportions",
-                &json!({ "locked": !locked }),
-            );
-        }
-    });
-}
-
 fn push_snap_toggle_button(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow<'_>) {
     let snap_grid = app.session.prefs.snap_to_grid;
     let snap_align = app.session.prefs.snap_to_alignment_guides;
@@ -6414,8 +6739,13 @@ fn show_top_context_tray_in_rect(
         viewport.bottom()
     };
     let auto_hide_clearance = if app.session.prefs.toolbar_auto_hide {
+        let handle_depth = if toolbar_pos.is_horizontal() {
+            AUTO_HIDE_PILL_HEIGHT + AUTO_HIDE_PILL_EDGE_GAP + 3.0
+        } else {
+            AUTO_HIDE_HANDLE_THICKNESS + 4.0
+        };
         (1.0 - crate::motion::ease_out_cubic(app.view.motion.toolbar_auto_hide.reveal))
-            * (AUTO_HIDE_HANDLE_THICKNESS + 4.0)
+            * handle_depth
     } else {
         0.0
     };
@@ -8628,9 +8958,10 @@ fn adjust_bottom_handle_left(
     }
     if let Some(hud) = app.view.last_bottom_hud_rect.filter(|r| rect_is_valid(*r)) {
         let dock_y = avail.bottom();
+        let pill_depth = AUTO_HIDE_PILL_HEIGHT + AUTO_HIDE_PILL_EDGE_GAP;
         let candidate = egui::Rect::from_min_size(
-            egui::pos2(left, (dock_y - AUTO_HIDE_HANDLE_THICKNESS).max(avail.top())),
-            Vec2::new(len, AUTO_HIDE_HANDLE_THICKNESS),
+            egui::pos2(left, (dock_y - pill_depth).max(avail.top())),
+            Vec2::new(len, pill_depth),
         );
         if candidate.expand(6.0).intersects(hud) {
             let shifted = (hud.left() - 8.0 - len).max(min_x + 8.0);
@@ -8671,13 +9002,14 @@ fn compute_auto_hide_geometry(
     let (handle_visual_rect, handle_hit_rect, edge_strip, corner_strips) = match pos {
         ToolbarPosition::Top => {
             let dock_y = avail.top();
-            let len = AUTO_HIDE_HANDLE_LENGTH.min((center_bounds.width() - 24.0).max(24.0));
+            let len = AUTO_HIDE_PILL_WIDTH.min((center_bounds.width() - 24.0).max(28.0));
             let left = (center_bounds.center().x - len * 0.5).clamp(
                 center_bounds.left(),
                 (center_bounds.right() - len).max(center_bounds.left()),
             );
-            let vis_bottom = (dock_y + AUTO_HIDE_HANDLE_THICKNESS).min(avail.bottom());
-            let visual = ordered_rect(egui::pos2(left, dock_y), egui::pos2(left + len, vis_bottom));
+            let vis_top = (dock_y + AUTO_HIDE_PILL_EDGE_GAP).min(avail.bottom());
+            let vis_bottom = (vis_top + AUTO_HIDE_PILL_HEIGHT).min(avail.bottom());
+            let visual = ordered_rect(egui::pos2(left, vis_top), egui::pos2(left + len, vis_bottom));
             let hit = ordered_rect(
                 egui::pos2(
                     (left - AUTO_HIDE_HANDLE_HIT_PAD).max(center_bounds.left()),
@@ -8685,8 +9017,7 @@ fn compute_auto_hide_geometry(
                 ),
                 egui::pos2(
                     (left + len + AUTO_HIDE_HANDLE_HIT_PAD).min(center_bounds.right()),
-                    (dock_y + AUTO_HIDE_HANDLE_THICKNESS + AUTO_HIDE_HANDLE_HIT_PAD)
-                        .min(avail.bottom()),
+                    (vis_bottom + AUTO_HIDE_HANDLE_HIT_PAD).min(avail.bottom()),
                 ),
             );
             let inner_bottom = (dock_y + AUTO_HIDE_EDGE_STRIP_PX).min(avail.bottom());
@@ -8711,15 +9042,15 @@ fn compute_auto_hide_geometry(
         }
         ToolbarPosition::Bottom => {
             let dock_y = avail.bottom();
-            let len = AUTO_HIDE_HANDLE_LENGTH.min((center_bounds.width() - 24.0).max(24.0));
+            let len = AUTO_HIDE_PILL_WIDTH.min((center_bounds.width() - 24.0).max(28.0));
             let left = adjust_bottom_handle_left(app, center_bounds, avail, len);
-            let vis_top = (dock_y - AUTO_HIDE_HANDLE_THICKNESS).max(avail.top());
-            let visual = ordered_rect(egui::pos2(left, vis_top), egui::pos2(left + len, dock_y));
+            let vis_bottom = (dock_y - AUTO_HIDE_PILL_EDGE_GAP).max(avail.top());
+            let vis_top = (vis_bottom - AUTO_HIDE_PILL_HEIGHT).max(avail.top());
+            let visual = ordered_rect(egui::pos2(left, vis_top), egui::pos2(left + len, vis_bottom));
             let hit = ordered_rect(
                 egui::pos2(
                     (left - AUTO_HIDE_HANDLE_HIT_PAD).max(center_bounds.left()),
-                    (dock_y - AUTO_HIDE_HANDLE_THICKNESS - AUTO_HIDE_HANDLE_HIT_PAD)
-                        .max(avail.top()),
+                    (vis_top - AUTO_HIDE_HANDLE_HIT_PAD).max(avail.top()),
                 ),
                 egui::pos2(
                     (left + len + AUTO_HIDE_HANDLE_HIT_PAD).min(center_bounds.right()),
@@ -8985,11 +9316,159 @@ fn classify_auto_hide_press(
     }
 }
 
+fn step_auto_hide_resize_settle(
+    state: &mut crate::motion::ToolbarAutoHideState,
+    avail: egui::Rect,
+    dt: f32,
+    modal_open: bool,
+    canvas_drawing_busy: bool,
+    has_press: bool,
+) -> Option<bool> {
+    if modal_open || canvas_drawing_busy || has_press {
+        state.resize_settle_s = 0.0;
+        return None;
+    }
+    if state.initialized
+        && state.prev_enabled
+        && rect_is_valid(state.last_avail_rect)
+        && rect_is_valid(avail)
+    {
+        let dw = (avail.width() - state.last_avail_rect.width()).abs();
+        let dh = (avail.height() - state.last_avail_rect.height()).abs();
+        if dw > 24.0 || dh > 24.0 {
+            if state.resize_settle_s <= 0.0 {
+                state.resize_settle_visible = state.reveal > 0.5;
+            }
+            state.resize_settle_s = state.resize_settle_s.max(0.25);
+        }
+    }
+    if state.resize_settle_s > 0.0 {
+        state.resize_settle_s = (state.resize_settle_s - dt).max(0.0);
+        return Some(state.resize_settle_visible);
+    }
+    None
+}
+
+fn init_auto_hide_state_if_needed(
+    state: &mut crate::motion::ToolbarAutoHideState,
+    pos: ToolbarPosition,
+) {
+    if !state.initialized || !state.prev_enabled {
+        if !state.initialized {
+            state.initialized = true;
+            state.reveal = 0.0;
+        }
+        state.prev_enabled = true;
+        state.hover_open = false;
+        state.activated_by_stylus = false;
+        state.pinned_by_click = false;
+        state.was_hovered_in_toolbar = false;
+        state.position_menu_open = false;
+        state.tab_strip_hold = false;
+        state.linger_remaining_s = 0.0;
+        state.resize_settle_s = 0.0;
+        state.last_position = Some(pos);
+    }
+    if state.last_position != Some(pos) {
+        state.last_full_size = None;
+        state.last_position = Some(pos);
+        state.linger_remaining_s = AUTO_HIDE_PEEK_LINGER_S;
+    }
+}
+
+struct AutoHideInteraction {
+    modal_open: bool,
+    canvas_drawing_busy: bool,
+    mouse_pos: Option<Pos2>,
+    pen_pos: Option<Pos2>,
+    pointer_in_toolbar: bool,
+    edge_hover_ok: bool,
+    mouse_in_drawing_canvas: bool,
+    popover_holds_toolbar: bool,
+    press_action: PressAutoHideAction,
+    resize_settle: Option<bool>,
+}
+
+fn apply_auto_hide_interaction(
+    state: &mut crate::motion::ToolbarAutoHideState,
+    input: &AutoHideInteraction,
+) {
+    if input.modal_open || input.canvas_drawing_busy {
+        state.hover_open = false;
+        state.activated_by_stylus = false;
+        state.pinned_by_click = false;
+        state.was_hovered_in_toolbar = false;
+        if input.modal_open {
+            state.position_menu_open = false;
+            state.tab_strip_hold = false;
+        }
+        state.linger_remaining_s = 0.0;
+        return;
+    }
+    if input.mouse_pos.is_some() {
+        state.activated_by_stylus = false;
+    }
+    if input.pointer_in_toolbar {
+        state.was_hovered_in_toolbar = true;
+    }
+    if input.edge_hover_ok {
+        state.hover_open = true;
+        if input.mouse_pos.is_none() && input.pen_pos.is_some() {
+            state.activated_by_stylus = true;
+        }
+    }
+    match input.press_action {
+        PressAutoHideAction::PinOpen => {
+            state.pinned_by_click = true;
+            state.hover_open = false;
+            state.activated_by_stylus = false;
+            state.was_hovered_in_toolbar = false;
+            state.linger_remaining_s = AUTO_HIDE_LINGER_S;
+        }
+        PressAutoHideAction::RefreshToolbar => {
+            state.linger_remaining_s = state.linger_remaining_s.max(AUTO_HIDE_LINGER_S);
+        }
+        PressAutoHideAction::Dismiss => {
+            state.pinned_by_click = false;
+            state.hover_open = false;
+            state.activated_by_stylus = false;
+            state.was_hovered_in_toolbar = false;
+            state.linger_remaining_s = 0.0;
+        }
+        PressAutoHideAction::None => {}
+    }
+    if input.mouse_in_drawing_canvas
+        && !input.popover_holds_toolbar
+        && input.resize_settle != Some(true)
+    {
+        state.hover_open = false;
+        state.activated_by_stylus = false;
+        if state.pinned_by_click && state.was_hovered_in_toolbar {
+            state.pinned_by_click = false;
+        }
+        state.was_hovered_in_toolbar = false;
+        state.linger_remaining_s = 0.0;
+    }
+}
+
 fn step_toolbar_auto_hide(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
     geom: &AutoHideGeometry,
 ) -> bool {
+    let (now_s, dt) = ctx.input(|i| (i.time, crate::motion::sanitize_dt(i.stable_dt)));
+    if app.view.motion.toolbar_auto_hide.prev_enabled
+        && now_s.is_finite()
+        && app
+            .view
+            .motion
+            .toolbar_auto_hide
+            .last_step_time_s
+            .is_some_and(|prev| (now_s - prev).abs() <= 1e-9)
+    {
+        return app.view.motion.toolbar_auto_hide.last_target_visible;
+    }
+
     let canvas_busy = auto_hide_canvas_busy(app);
     let canvas_drawing_busy = auto_hide_canvas_drawing_busy(app);
     let modal_open = app.view.active_modal.is_some() || app.view.motion.modal.rendered.is_some();
@@ -8999,7 +9478,8 @@ fn step_toolbar_auto_hide(
             || app.view.snap_popover_open
             || app.view.color_picker.open
             || app.view.motion.toolbar_auto_hide.position_menu_open
-            || app.view.motion.toolbar_auto_hide.tab_strip_hold);
+            || app.view.motion.toolbar_auto_hide.tab_strip_hold
+            || app.view.motion.fullscreen_hold.is_pointer_engaged());
     let mouse_pos = (!app.stylus.is_pen_in_proximity())
         .then(|| ctx.input(|i| i.pointer.hover_pos()))
         .flatten();
@@ -9013,8 +9493,6 @@ fn step_toolbar_auto_hide(
         .into_iter()
         .flatten()
         .any(|p| point_in_excluded_chrome(app, p));
-    let dt = crate::motion::sanitize_dt(ctx.input(|i| i.stable_dt));
-
     let pointer_in_toolbar = [mouse_pos, pen_pos]
         .into_iter()
         .flatten()
@@ -9036,91 +9514,33 @@ fn step_toolbar_auto_hide(
 
     let state = &mut app.view.motion.toolbar_auto_hide;
     state.last_edge_click_rects = geom.edge_triggers();
-    if !state.initialized {
-        state.initialized = true;
-        state.prev_enabled = true;
-        state.reveal = 0.0;
-        state.hover_open = false;
-        state.activated_by_stylus = false;
-        state.pinned_by_click = false;
-        state.was_hovered_in_toolbar = false;
-        state.position_menu_open = false;
-        state.tab_strip_hold = false;
-        state.linger_remaining_s = 0.0;
-        state.last_position = Some(geom.pos);
-    } else if !state.prev_enabled {
-        state.prev_enabled = true;
-        state.hover_open = false;
-        state.activated_by_stylus = false;
-        state.pinned_by_click = false;
-        state.was_hovered_in_toolbar = false;
-        state.position_menu_open = false;
-        state.tab_strip_hold = false;
-        state.linger_remaining_s = 0.0;
-        state.last_position = Some(geom.pos);
-    }
+    init_auto_hide_state_if_needed(state, geom.pos);
 
-    if state.last_position != Some(geom.pos) {
-        state.last_full_size = None;
-        state.last_position = Some(geom.pos);
-        state.linger_remaining_s = AUTO_HIDE_PEEK_LINGER_S;
-    }
-
-    let edge_hover_ok = !canvas_busy && !excluded && pointer_in_edge;
-
-    if modal_open || canvas_drawing_busy {
-        state.hover_open = false;
-        state.activated_by_stylus = false;
-        state.pinned_by_click = false;
-        state.was_hovered_in_toolbar = false;
-        if modal_open {
-            state.position_menu_open = false;
-            state.tab_strip_hold = false;
-        }
-        state.linger_remaining_s = 0.0;
-    } else {
-        if mouse_pos.is_some() {
-            state.activated_by_stylus = false;
-        }
-        if pointer_in_toolbar {
-            state.was_hovered_in_toolbar = true;
-        }
-        if edge_hover_ok {
-            state.hover_open = true;
-            if mouse_pos.is_none() && pen_pos.is_some() {
-                state.activated_by_stylus = true;
-            }
-        }
-        match press_action {
-            PressAutoHideAction::PinOpen => {
-                state.pinned_by_click = true;
-                state.hover_open = false;
-                state.activated_by_stylus = false;
-                state.was_hovered_in_toolbar = false;
-                state.linger_remaining_s = AUTO_HIDE_LINGER_S;
-            }
-            PressAutoHideAction::RefreshToolbar => {
-                state.linger_remaining_s = state.linger_remaining_s.max(AUTO_HIDE_LINGER_S);
-            }
-            PressAutoHideAction::Dismiss => {
-                state.pinned_by_click = false;
-                state.hover_open = false;
-                state.activated_by_stylus = false;
-                state.was_hovered_in_toolbar = false;
-                state.linger_remaining_s = 0.0;
-            }
-            PressAutoHideAction::None => {}
-        }
-        if mouse_in_drawing_canvas && !popover_holds_toolbar {
-            state.hover_open = false;
-            state.activated_by_stylus = false;
-            if state.pinned_by_click && state.was_hovered_in_toolbar {
-                state.pinned_by_click = false;
-            }
-            state.was_hovered_in_toolbar = false;
-            state.linger_remaining_s = 0.0;
-        }
-    }
+    let resize_settle = step_auto_hide_resize_settle(
+        state,
+        geom.avail,
+        dt,
+        modal_open,
+        canvas_drawing_busy,
+        !matches!(press_action, PressAutoHideAction::None),
+    );
+    let edge_hover_ok =
+        !canvas_busy && !excluded && pointer_in_edge && resize_settle != Some(false);
+    apply_auto_hide_interaction(
+        state,
+        &AutoHideInteraction {
+            modal_open,
+            canvas_drawing_busy,
+            mouse_pos,
+            pen_pos,
+            pointer_in_toolbar,
+            edge_hover_ok,
+            mouse_in_drawing_canvas,
+            popover_holds_toolbar,
+            press_action,
+            resize_settle,
+        },
+    );
 
     let pointer_exited = state.hover_open
         && pen_pos.is_none()
@@ -9130,7 +9550,11 @@ fn step_toolbar_auto_hide(
     let stay_open_hold =
         !modal_open && ((state.hover_open && !pointer_exited) || state.pinned_by_click);
     let active_hold = !modal_open
-        && (popover_holds_toolbar || pointer_in_toolbar || edge_hover_ok || stay_open_hold);
+        && (resize_settle == Some(true)
+            || popover_holds_toolbar
+            || pointer_in_toolbar
+            || edge_hover_ok
+            || stay_open_hold);
     if active_hold {
         state.linger_remaining_s = state.linger_remaining_s.max(AUTO_HIDE_LINGER_S);
     } else if state.linger_remaining_s > 0.0 {
@@ -9144,7 +9568,9 @@ fn step_toolbar_auto_hide(
         state.activated_by_stylus = false;
     }
 
-    let target_visible = !modal_open && (active_hold || state.linger_remaining_s > 0.0);
+    let target_visible = !modal_open
+        && (resize_settle == Some(true)
+            || (resize_settle != Some(false) && (active_hold || state.linger_remaining_s > 0.0)));
     let target = if target_visible { 1.0 } else { 0.0 };
     let dur = if target_visible {
         AUTO_HIDE_REVEAL_DURATION_S
@@ -9152,9 +9578,11 @@ fn step_toolbar_auto_hide(
         AUTO_HIDE_HIDE_DURATION_S
     };
     state.reveal = crate::motion::step_towards(state.reveal, target, dt, dur);
+    state.last_target_visible = target_visible;
+    state.last_step_time_s = now_s.is_finite().then_some(now_s);
     if (state.reveal - target).abs() > 0.001 {
         ctx.request_repaint();
-    } else if state.linger_remaining_s > 0.0 && !active_hold {
+    } else if (state.linger_remaining_s > 0.0 && !active_hold) || state.resize_settle_s > 0.0 {
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
     target_visible
@@ -9429,18 +9857,7 @@ fn draw_auto_hide_reveal_handle(
     let visual_offset = geom.handle_visual_rect.min - geom.handle_hit_rect.min;
     let visual_size = geom.handle_visual_rect.size();
     let corners = match geom.pos {
-        ToolbarPosition::Top => CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 8,
-            se: 8,
-        },
-        ToolbarPosition::Bottom => CornerRadius {
-            nw: 8,
-            ne: 8,
-            sw: 0,
-            se: 0,
-        },
+        ToolbarPosition::Top | ToolbarPosition::Bottom => CornerRadius::same(11),
         ToolbarPosition::Left => CornerRadius {
             nw: 0,
             ne: 8,
@@ -9519,22 +9936,70 @@ fn draw_auto_hide_reveal_handle(
                 Stroke::new(1.0, border),
                 StrokeKind::Inside,
             );
-            let icon_rect = egui::Rect::from_center_size(visual_rect.center(), Vec2::splat(11.0));
-            paint_icon(p, icon_rect, icon, icon_color);
+            let show_pill_label = geom.pos.is_horizontal() && visual_rect.width() >= 96.0;
+            if show_pill_label {
+                let label_color = crate::motion::lerp_color(t.text, t.accent, hov)
+                    .gamma_multiply(handle_alpha);
+                let galley = p.layout_no_wrap(
+                    "Show toolbar".to_string(),
+                    FontId::proportional(11.5),
+                    label_color,
+                );
+                let icon_dim = 11.0_f32;
+                let gap = 4.5_f32;
+                let total_w = icon_dim + gap + galley.size().x;
+                let start_x = visual_rect.center().x - total_w * 0.5;
+                let icon_rect = egui::Rect::from_center_size(
+                    egui::pos2(start_x + icon_dim * 0.5, visual_rect.center().y),
+                    Vec2::splat(icon_dim),
+                );
+                paint_icon(p, icon_rect, icon, icon_color);
+                let text_pos = egui::pos2(
+                    icon_rect.right() + gap,
+                    visual_rect.center().y - galley.size().y * 0.5,
+                );
+                p.galley(text_pos, galley, label_color);
+            } else {
+                let icon_rect =
+                    egui::Rect::from_center_size(visual_rect.center(), Vec2::splat(11.0));
+                paint_icon(p, icon_rect, icon, icon_color);
+            }
         });
 
     let state = &mut app.view.motion.toolbar_auto_hide;
     state.last_handle_rect = hit_rect;
     let can_activate =
         handle_alpha > 0.2 && !canvas_busy && (!pointer_in_excluded || handle_focused);
+    let settled_for_hover = state.last_target_visible || state.reveal <= 0.15;
     if can_activate && handle_clicked {
         state.pinned_by_click = true;
         state.was_hovered_in_toolbar = false;
         state.linger_remaining_s = AUTO_HIDE_LINGER_S;
         ui.ctx().request_repaint();
-    } else if interactive && handle_hovered {
+    } else if interactive && handle_hovered && settled_for_hover {
+        state.hover_open = true;
         state.linger_remaining_s = state.linger_remaining_s.max(AUTO_HIDE_LINGER_S);
         ui.ctx().request_repaint();
+    }
+}
+
+fn sync_auto_hide_geometry_for_enabled(
+    app: &mut PaperCraftApp,
+    chrome_rect: egui::Rect,
+    bar_rect: egui::Rect,
+    avail: egui::Rect,
+    pos: ToolbarPosition,
+) {
+    let state = &mut app.view.motion.toolbar_auto_hide;
+    state.last_handle_rect = egui::Rect::NOTHING;
+    state.last_edge_click_rects = [egui::Rect::NOTHING; 3];
+    state.last_toolbar_rect = chrome_rect;
+    state.last_secondary_toolbar_rect = egui::Rect::NOTHING;
+    state.last_avail_rect = avail;
+    state.last_position = Some(pos);
+    state.initialized = true;
+    if rect_is_valid(bar_rect) {
+        state.last_full_size = Some(toolbar_extent(bar_rect, pos));
     }
 }
 
@@ -9554,6 +10019,9 @@ fn reset_auto_hide_state_for_static(
     state.position_menu_open = false;
     state.tab_strip_hold = false;
     state.linger_remaining_s = 0.0;
+    state.last_target_visible = true;
+    state.last_step_time_s = None;
+    state.resize_settle_s = 0.0;
     state.last_handle_rect = egui::Rect::NOTHING;
     state.last_edge_click_rects = [egui::Rect::NOTHING; 3];
     state.last_toolbar_rect = chrome_rect;
@@ -9585,7 +10053,11 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
             app.view.last_mobile_tool_dock_rect = None;
             egui::Rect::NOTHING
         };
-        reset_auto_hide_state_for_static(app, rect, rect, avail, pos);
+        if app.session.prefs.toolbar_auto_hide {
+            sync_auto_hide_geometry_for_enabled(app, rect, rect, avail, pos);
+        } else {
+            reset_auto_hide_state_for_static(app, rect, rect, avail, pos);
+        }
         app.view
             .motion
             .toolbar_auto_hide
@@ -9617,7 +10089,11 @@ pub(crate) fn show_editor_chrome(
             egui::Rect::NOTHING
         };
         let combined_rect = union_valid_rects(tab_out.rect, bar_rect);
-        reset_auto_hide_state_for_static(app, combined_rect, bar_rect, avail, pos);
+        if app.session.prefs.toolbar_auto_hide {
+            sync_auto_hide_geometry_for_enabled(app, combined_rect, bar_rect, avail, pos);
+        } else {
+            reset_auto_hide_state_for_static(app, combined_rect, bar_rect, avail, pos);
+        }
         app.view
             .motion
             .toolbar_auto_hide
@@ -13005,6 +13481,238 @@ mod tests {
         click_toolbar_pos(&ctx, &mut app, &mut time, fs_pos);
         assert!(!active.load(Ordering::Relaxed));
         assert_eq!(set_calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn fullscreen_button_hold_and_right_click_toggle_auto_hide_with_toast_and_reveal_pill() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        let shapes_init = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+        let toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let mut squares = Vec::new();
+        for c in &shapes_init {
+            if let egui::Shape::Rect(rs) = &c.shape
+                && toolbar_rect.contains(rs.rect.center())
+                && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
+                && (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
+                && rs.rect.center().x > 55.0
+                && rs.rect.center().x < 240.0
+            {
+                squares.push(rs.rect);
+            }
+        }
+        squares.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert!(squares.len() >= 2);
+        let fs_pos = squares[1].center();
+
+        // 1. Press and hold for ~0.5s: ring progresses mid-hold, then toggles Auto-hide ON with toast.
+        let mut saw_ring_progress = false;
+        let mut last_shapes = Vec::new();
+        for step in 0..9 {
+            time += 0.08;
+            let events = if step == 0 {
+                vec![
+                    egui::Event::PointerMoved(fs_pos),
+                    egui::Event::PointerButton {
+                        pos: fs_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            let (shapes, _) = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, events);
+            last_shapes = shapes;
+            if app.view.motion.fullscreen_hold.ring_progress() > 0.15 {
+                saw_ring_progress = true;
+            }
+        }
+        assert!(
+            saw_ring_progress,
+            "holding Fullscreen button must advance radial progress ring"
+        );
+        assert!(
+            app.session.prefs.toolbar_auto_hide,
+            "0.5s hold must enable Auto-hide toolbar"
+        );
+        assert!(
+            !app.is_fullscreen(&ctx),
+            "holding to toggle Auto-hide must not toggle fullscreen"
+        );
+        let toast_text = collect_text_shapes(&last_shapes);
+        assert!(
+            toast_text.contains("Auto-hide: On"),
+            "enabling Auto-hide via hold must render confirmation pill, got {toast_text:?}"
+        );
+
+        // Release pointer after hold must not trigger fullscreen.
+        time += 0.04;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.04,
+            vec![egui::Event::PointerButton {
+                pos: fs_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!app.is_fullscreen(&ctx));
+
+        // 2. Moving to canvas collapses toolbar monotonically (no bounce back open) and shows "Show toolbar" pill.
+        let mut hidden_shapes = Vec::new();
+        let mut prev_reveal = app.view.motion.toolbar_auto_hide.reveal;
+        for step in 0..10 {
+            time += 0.08;
+            let (shapes, _) = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+            );
+            let cur_reveal = app.view.motion.toolbar_auto_hide.reveal;
+            assert!(
+                cur_reveal <= prev_reveal + 1e-4,
+                "auto-hide collapse must be monotonic on step {step} (prev={prev_reveal}, cur={cur_reveal})"
+            );
+            prev_reveal = cur_reveal;
+            hidden_shapes = shapes;
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        let hidden_text = collect_text_shapes(&hidden_shapes);
+        assert!(
+            hidden_text.contains("Show toolbar"),
+            "collapsed top auto-hide handle must display minimal 'Show toolbar' pill, got {hidden_text:?}"
+        );
+
+        // 3. Click "Show toolbar" pill to reopen, then right-click Fullscreen to turn Auto-hide OFF.
+        let handle_center = app.view.motion.toolbar_auto_hide.last_handle_rect.center();
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, handle_center);
+        for _ in 0..6 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal >= 0.99);
+
+        let off_shapes = right_click_toolbar_pos(&ctx, &mut app, viewport, &mut time, fs_pos);
+        assert!(
+            !app.session.prefs.toolbar_auto_hide,
+            "desktop right-click on Fullscreen button must disable Auto-hide toolbar"
+        );
+        assert!(!app.is_fullscreen(&ctx));
+        assert!(
+            find_popover_text(&off_shapes, "Toolbar Position").is_none(),
+            "right-clicking Fullscreen button must not open the Toolbar Position context menu"
+        );
+        let off_text = collect_text_shapes(&off_shapes);
+        assert!(
+            off_text.contains("Auto-hide: Off"),
+            "disabling Auto-hide via right-click must render confirmation pill, got {off_text:?}"
+        );
+        for _ in 0..4 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+            );
+            assert!(
+                (app.view.motion.toolbar_auto_hide.reveal - 1.0).abs() < 0.001,
+                "disabling Auto-hide must keep toolbar steadily open without any hide pulse"
+            );
+        }
+    }
+
+    #[test]
+    fn fullscreen_toggle_while_auto_hide_active_does_not_bounce_toolbar_during_viewport_resize() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let windowed = Vec2::new(1280.0, 800.0);
+        let fullscreen_vp = Vec2::new(1920.0, 1080.0);
+        let mut time = 0.1_f64;
+        let shapes_init = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+        let toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let mut squares = Vec::new();
+        for c in &shapes_init {
+            if let egui::Shape::Rect(rs) = &c.shape
+                && toolbar_rect.contains(rs.rect.center())
+                && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
+                && (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
+                && rs.rect.center().x > 55.0
+                && rs.rect.center().x < 240.0
+            {
+                squares.push(rs.rect);
+            }
+        }
+        squares.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert!(squares.len() >= 2);
+        let fs_pos = squares[1].center();
+
+        // Enable Auto-hide via right-click (first time toast renders) — must stay enabled and steady.
+        let _ = right_click_toolbar_pos(&ctx, &mut app, windowed, &mut time, fs_pos);
+        assert!(app.session.prefs.toolbar_auto_hide);
+        assert!(app.view.motion.toolbar_auto_hide.prev_enabled);
+
+        // Quick-click Fullscreen button to enter fullscreen, then simulate OS viewport resize +
+        // transient PointerGone / shifted canvas cursor frames.
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, fs_pos);
+        for step in 0..4 {
+            time += 0.06;
+            let events = if step == 0 {
+                vec![egui::Event::PointerGone]
+            } else {
+                vec![egui::Event::PointerMoved(egui::pos2(fs_pos.x, 120.0))]
+            };
+            let _ = step_editor_frame(&ctx, &mut app, fullscreen_vp, time, 0.06, events);
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                "toolbar must stay steady during fullscreen viewport resize step {step}, got reveal={}",
+                app.view.motion.toolbar_auto_hide.reveal
+            );
+        }
+
+        // Once the resize settle window ends with pointer on canvas, collapse must be monotonic.
+        let mut prev_reveal = app.view.motion.toolbar_auto_hide.reveal;
+        for step in 0..12 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                fullscreen_vp,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+            );
+            let cur_reveal = app.view.motion.toolbar_auto_hide.reveal;
+            assert!(
+                cur_reveal <= prev_reveal + 1e-4,
+                "post-fullscreen collapse must be strictly monotonic on step {step} (prev={prev_reveal}, cur={cur_reveal})"
+            );
+            prev_reveal = cur_reveal;
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
     }
 
     #[test]
@@ -19873,7 +20581,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_tray_ratio_lock_button_toggles_lock_proportions_pref() {
+    fn selection_tray_omits_ratio_lock_button_before_snap() {
         let mut app = PaperCraftApp::default();
         crate::open_notebook_in_editor(&mut app, 0);
         app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
@@ -19911,7 +20619,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let t = Tokens::for_prefs(&app.session.prefs);
-        let mut ratio_pos = None;
+        let mut before_snap_pos = None;
         for frame in 0..3 {
             let (shapes, _) = step_editor_frame(
                 &ctx,
@@ -19925,7 +20633,7 @@ mod tests {
                 let boxes = collect_text_boxes_inside(&shapes, r);
                 assert!(
                     boxes.iter().all(|(txt, _)| txt != "Ratio"),
-                    "did not expect Ratio text label on icon-only button"
+                    "did not expect Ratio text label in selection tray"
                 );
                 if let Some((_, snap_rect)) = boxes.iter().find(|(txt, _)| txt == "Snap") {
                     let mut squares = Vec::new();
@@ -19937,21 +20645,20 @@ mod tests {
                         .filter(|sq| sq.right() < snap_rect.left())
                         .max_by(|a, b| a.center().x.total_cmp(&b.center().x))
                     {
-                        ratio_pos = Some(btn_rect.center());
+                        before_snap_pos = Some(btn_rect.center());
                     }
                 }
             }
         }
-        let click_pos = ratio_pos.expect("expected icon-only Ratio lock toggle in selection tray");
 
-        let click = |time: f64, ctx: &egui::Context, app: &mut PaperCraftApp| {
+        if let Some(click_pos) = before_snap_pos {
             let out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         Vec2::new(1280.0, 800.0),
                     )),
-                    time: Some(time),
+                    time: Some(0.40),
                     predicted_dt: 0.04,
                     events: vec![
                         egui::Event::PointerMoved(click_pos),
@@ -19973,12 +20680,11 @@ mod tests {
                 |ui| app.show_ui(ui),
             );
             out.drop_without_applying_deltas();
-        };
-
-        click(0.40, &ctx, &mut app);
-        assert!(app.session.prefs.lock_proportions_on_resize);
-        click(0.48, &ctx, &mut app);
-        assert!(!app.session.prefs.lock_proportions_on_resize);
+        }
+        assert!(
+            !app.session.prefs.lock_proportions_on_resize,
+            "selection tray must no longer expose a ratio-lock toggle before Snap"
+        );
     }
 
     #[test]
