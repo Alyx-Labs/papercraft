@@ -1,0 +1,5 @@
+PaperCraft v0.12.0 Beta:
+- Inline LaTeX & mhchem math rendering inside text blocks with live syntax highlighting
+- Pure-Rust vector SVG & multi-page PDF export for strokes, shapes, text, and equations
+- Sync protocol v2 preserving equation metadata and dark-mode auto-contrast
+- Smarter currency vs. math detection, multi-link hit testing, and theme surface isolation
