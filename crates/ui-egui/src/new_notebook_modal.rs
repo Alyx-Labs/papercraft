@@ -273,7 +273,7 @@ fn show_mode_with_flow(
     let modal_frame = crate::squircle::SquircleFrame::new()
         .fill(t.field_bg)
         .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(12)
+        .corner_radius(18)
         .inner_margin(Margin::ZERO)
         .shadow(shadow);
 

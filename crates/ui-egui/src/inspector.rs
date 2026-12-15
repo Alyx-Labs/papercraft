@@ -17,7 +17,7 @@ use crate::{PaperCraftApp, SettingsTab};
 pub(crate) fn card_frame(t: &Tokens) -> crate::squircle::SquircleFrame {
     crate::squircle::SquircleFrame::new()
         .fill(t.field_bg)
-        .corner_radius(8)
+        .corner_radius(12)
         .inner_margin(Margin::same(10))
         .stroke(Stroke::new(1.0, t.border))
 }
@@ -66,7 +66,7 @@ fn draw_stylus_button_row(
     crate::squircle::SquircleFrame::new()
         .fill(fill)
         .stroke(Stroke::new(stroke_w, border))
-        .corner_radius(7)
+        .corner_radius(10)
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -233,7 +233,7 @@ fn draw_stylus_disconnected_card(ui: &mut egui::Ui, t: &Tokens) {
         crate::squircle::SquircleFrame::new()
             .fill(t.panel_bg)
             .stroke(Stroke::new(1.0, t.border))
-            .corner_radius(7)
+            .corner_radius(10)
             .inner_margin(Margin::symmetric(9, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -288,7 +288,7 @@ fn draw_stylus_shortcuts_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
         crate::squircle::SquircleFrame::new()
             .fill(t.success_bg)
             .stroke(Stroke::new(1.0, t.success_border))
-            .corner_radius(7)
+            .corner_radius(10)
             .inner_margin(Margin::symmetric(9, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -420,10 +420,10 @@ fn draw_infinite_preset_row(
     let border = if active { t.accent } else { t.border };
     let stroke_w = if active { 1.3 } else { 1.0 };
 
-    Frame::new()
+    crate::squircle::SquircleFrame::new()
         .fill(fill)
         .stroke(Stroke::new(stroke_w, border))
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(10)
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -717,10 +717,10 @@ fn draw_appearance_controls(
         let mut edit_preset: Option<InfiniteThemePreset> = None;
         let mut delete_preset_id: Option<String> = None;
 
-        Frame::new()
+        crate::squircle::SquircleFrame::new()
             .fill(t.panel_bg)
             .stroke(Stroke::new(1.0, t.border))
-            .corner_radius(CornerRadius::same(7))
+            .corner_radius(10)
             .inner_margin(Margin::symmetric(10, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -979,7 +979,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     *next_scale = Some(((current_scale - 0.1) * 10.0).round() / 10.0);
                 }
 
-                Frame::new()
+                crate::squircle::SquircleFrame::new()
                     .fill(if is_default {
                         t.toolbar_bg
                     } else {
@@ -989,7 +989,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                         1.0,
                         if is_default { t.border } else { t.accent },
                     ))
-                    .corner_radius(CornerRadius::same(6))
+                    .corner_radius(8)
                     .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
                         ui.label(
@@ -1030,7 +1030,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                         next_scale = Some(((current_scale + 0.1) * 10.0).round() / 10.0);
                     }
 
-                    Frame::new()
+                    crate::squircle::SquircleFrame::new()
                         .fill(if is_default {
                             t.toolbar_bg
                         } else {
@@ -1040,7 +1040,7 @@ fn draw_app_scale_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                             1.0,
                             if is_default { t.border } else { t.accent },
                         ))
-                        .corner_radius(CornerRadius::same(6))
+                        .corner_radius(8)
                         .inner_margin(Margin::symmetric(10, 4))
                         .show(ui, |ui| {
                             ui.label(
@@ -1166,10 +1166,10 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
         );
 
         let draw_accent_pill = |ui: &mut egui::Ui, text: &str| {
-            Frame::new()
+            crate::squircle::SquircleFrame::new()
                 .fill(t.accent_soft)
                 .stroke(Stroke::new(1.0, t.accent))
-                .corner_radius(CornerRadius::same(6))
+                .corner_radius(8)
                 .inner_margin(Margin::symmetric(7, 3))
                 .show(ui, |ui| {
                     ui.label(
@@ -1181,10 +1181,10 @@ fn draw_app_updates_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
                 });
         };
         let draw_version_badges = |ui: &mut egui::Ui| {
-            Frame::new()
+            crate::squircle::SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(6))
+                .corner_radius(8)
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
                     ui.label(
@@ -1604,9 +1604,9 @@ fn draw_system_info_card(app: &PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             t,
         );
 
-        Frame::new()
+        crate::squircle::SquircleFrame::new()
             .fill(t.panel_bg)
-            .corner_radius(CornerRadius::same(7))
+            .corner_radius(10)
             .inner_margin(Margin::symmetric(10, 8))
             .stroke(Stroke::new(1.0, t.border))
             .show(ui, |ui| {

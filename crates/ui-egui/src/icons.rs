@@ -971,7 +971,7 @@ impl ButtonStyle {
             max_width,
             height: 28.0,
             min_width: 28.0,
-            corner_radius: 7,
+            corner_radius: 9,
             icon_dim: 15.0,
             font_size: 12.5,
             pad_left: 9.0,
@@ -987,7 +987,7 @@ impl ButtonStyle {
             max_width: None,
             height: 28.0,
             min_width: 28.0,
-            corner_radius: 7,
+            corner_radius: 9,
             icon_dim: 14.0,
             font_size: 11.8,
             pad_left: 7.0,
@@ -1019,7 +1019,7 @@ impl ButtonStyle {
             max_width: None,
             height: 32.0,
             min_width: 32.0,
-            corner_radius: 8,
+            corner_radius: 11,
             icon_dim: 16.0,
             font_size: 13.0,
             pad_left: 8.5,
@@ -1035,7 +1035,7 @@ impl ButtonStyle {
             max_width: None,
             height: TOOLBAR_CONTROL_HEIGHT,
             min_width: TOOLBAR_CONTROL_HEIGHT,
-            corner_radius: 9,
+            corner_radius: 12,
             icon_dim: TOOLBAR_ICON_DIM,
             font_size: 13.0,
             pad_left: 9.0,
@@ -1741,7 +1741,7 @@ impl SidebarEdgeSize {
                 chevron_dim: 12.0,
                 pad_inner: 8.0,
                 font_size: 12.0,
-                inner_radius: 14,
+                inner_radius: 9,
             },
             Self::Toolbar => EdgeMetrics {
                 height: TOOLBAR_CONTROL_HEIGHT,
@@ -1753,7 +1753,7 @@ impl SidebarEdgeSize {
                 chevron_dim: 14.0,
                 pad_inner: 9.0,
                 font_size: 13.0,
-                inner_radius: 18,
+                inner_radius: 12,
             },
             Self::ToolbarCompact => EdgeMetrics {
                 height: TOOLBAR_CONTROL_HEIGHT,
@@ -1765,7 +1765,7 @@ impl SidebarEdgeSize {
                 chevron_dim: 12.0,
                 pad_inner: 5.0,
                 font_size: 12.0,
-                inner_radius: 18,
+                inner_radius: 12,
             },
         }
     }
@@ -1883,29 +1883,20 @@ fn paint_sidebar_edge_chrome(
     let closed_fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t);
     let fill = crate::motion::lerp_color(closed_fill, active_fill, open_t);
 
+    let r = f32::from(m.inner_radius);
     let (draw_rect, radii) = match chrome.edge {
         SidebarEdge::Left => (
             Rect::from_min_max(pos2(rect.left() - 2.0, rect.top()), rect.max),
-            CornerRadius {
-                nw: 0,
-                sw: 0,
-                ne: m.inner_radius,
-                se: m.inner_radius,
-            },
+            [0.0, r, r, 0.0],
         ),
         SidebarEdge::Right => (
             Rect::from_min_max(rect.min, pos2(rect.right() + 2.0, rect.bottom())),
-            CornerRadius {
-                nw: m.inner_radius,
-                sw: m.inner_radius,
-                ne: 0,
-                se: 0,
-            },
+            [r, 0.0, 0.0, r],
         ),
     };
 
     let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    clipped.rect_filled(draw_rect, radii, fill);
+    crate::squircle::paint_squircle_corners_filled(&clipped, draw_rect, radii, fill);
 }
 
 struct SidebarEdgeContentDraw<'a> {
@@ -2124,8 +2115,8 @@ impl SwitchLayout {
         match self {
             Self::Compact => SwitchMetrics {
                 track_h: 28.0,
-                track_radius: 7,
-                pill_radius: 5,
+                track_radius: 9,
+                pill_radius: 7,
                 font_size: 11.8,
                 icon_dim: 14.0,
                 pad_x: 7.0,
@@ -2134,8 +2125,8 @@ impl SwitchLayout {
             },
             Self::TrayCompact => SwitchMetrics {
                 track_h: 32.0,
-                track_radius: 8,
-                pill_radius: 6,
+                track_radius: 11,
+                pill_radius: 9,
                 font_size: 13.0,
                 icon_dim: 16.0,
                 pad_x: 8.5,
@@ -2144,8 +2135,8 @@ impl SwitchLayout {
             },
             Self::Toolbar => SwitchMetrics {
                 track_h: TOOLBAR_CONTROL_HEIGHT,
-                track_radius: 9,
-                pill_radius: 8,
+                track_radius: 12,
+                pill_radius: 10,
                 font_size: 13.0,
                 icon_dim: TOOLBAR_ICON_DIM,
                 pad_x: 8.0,
@@ -2154,8 +2145,8 @@ impl SwitchLayout {
             },
             Self::EqualWidth => SwitchMetrics {
                 track_h: 32.0,
-                track_radius: 8,
-                pill_radius: 6,
+                track_radius: 11,
+                pill_radius: 9,
                 font_size: 12.0,
                 icon_dim: 14.0,
                 pad_x: 7.0,

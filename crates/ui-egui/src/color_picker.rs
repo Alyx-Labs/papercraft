@@ -450,7 +450,7 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let frame = SquircleFrame::new()
         .fill(t.field_bg)
         .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(10)
+        .corner_radius(16)
         .inner_margin(Margin::same(margin))
         .shadow(shadow);
 
@@ -1064,7 +1064,7 @@ fn draw_palette_row(
         crate::squircle::paint_squircle(
             p,
             row_rect,
-            7.0,
+            10.0,
             fill,
             Stroke::new(if is_active { 1.3 } else { 1.0 }, border),
         );
@@ -1159,7 +1159,7 @@ fn draw_palette_row(
         } else {
             Stroke::NONE
         };
-        crate::squircle::paint_squircle(p, paint_action_rect, 5.0, act_fill, stroke);
+        crate::squircle::paint_squircle(p, paint_action_rect, 7.0, act_fill, stroke);
         paint_icon(
             p,
             Rect::from_center_size(paint_action_rect.center(), Vec2::splat(14.0)),
@@ -2127,7 +2127,7 @@ fn draw_danger_button(
             t.border
         };
         let p = ui.painter();
-        crate::squircle::paint_squircle(p, rect, 7.0, fill, Stroke::new(1.0, border));
+        crate::squircle::paint_squircle(p, rect, 10.0, fill, Stroke::new(1.0, border));
         let mut cursor_x = rect.left() + 10.0;
         if let Some(ic) = icon {
             let ic_rect =

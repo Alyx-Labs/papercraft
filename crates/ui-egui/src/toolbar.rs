@@ -34,7 +34,7 @@ use crate::theme::{Tokens, to_color32};
 const TOOLBAR_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
 const CONTEXT_TRAY_ROW_HEIGHT: f32 = 32.0;
 const CONTEXT_TRAY_TILE_SIZE: f32 = 26.0;
-const CONTEXT_TRAY_CORNER_RADIUS: u8 = 11;
+const CONTEXT_TRAY_CORNER_RADIUS: u8 = 16;
 const ZONE_ITEM_SPACING: f32 = 3.0;
 const EDGE_TAB_NEIGHBOR_GAP: f32 = 6.0;
 const DIVIDER_WIDTH: f32 = 8.0;
@@ -63,8 +63,8 @@ const COLOR_DOCK_TRAY_GAP: f32 = 8.0;
 const COLOR_DOCK_INNER_MARGIN_X: f32 = 8.0;
 const COLOR_DOCK_INNER_MARGIN_Y: f32 = 8.0;
 const COLOR_DOCK_BORDER_WIDTH: f32 = 1.0;
-const COLOR_DOCK_CORNER_RADIUS: u8 = 16;
-const COLOR_DOCK_INNER_CORNER_RADIUS: u8 = 8;
+const COLOR_DOCK_CORNER_RADIUS: u8 = 18;
+const COLOR_DOCK_INNER_CORNER_RADIUS: u8 = 10;
 const COLOR_DOCK_GRIP_SIZE: Vec2 = Vec2::new(32.0, 20.0);
 const COLOR_DOCK_GRIP_ICON_SIZE: f32 = 18.0;
 const COLOR_DOCK_DIVIDER_H: f32 = 6.0;
@@ -373,9 +373,9 @@ fn draw_size_tile_bg(
         } else {
             Stroke::NONE
         };
-        crate::squircle::paint_squircle(p, tile_rect, 7.0, fill, stroke);
+        crate::squircle::paint_squircle(p, tile_rect, 8.5, fill, stroke);
     } else {
-        p.rect_filled(tile_rect, CornerRadius::same(7), fill);
+        p.rect_filled(tile_rect, CornerRadius::same(9), fill);
     }
     (tile_rect, resp, select_t)
 }
@@ -463,7 +463,7 @@ fn paint_drag_size_readout(
     crate::squircle::paint_squircle(
         &painter,
         pill_rect,
-        6.0,
+        8.0,
         t.field_bg,
         Stroke::new(1.0, t.border),
     );
@@ -1467,15 +1467,15 @@ fn paint_fullscreen_button(ui: &egui::Ui, spec: &FullscreenButtonPaint<'_>) {
 
     let border_alpha = auto_hide_t * rest_vis;
     if fill != Color32::TRANSPARENT {
-        crate::squircle::paint_squircle_filled(painter, spec.rect, 9.0, fill);
+        crate::squircle::paint_squircle_filled(painter, spec.rect, 12.0, fill);
     } else if border_alpha <= 0.01 {
-        painter.rect_filled(spec.rect, CornerRadius::same(9), fill);
+        painter.rect_filled(spec.rect, CornerRadius::same(12), fill);
     }
     if border_alpha > 0.01 {
         crate::squircle::paint_squircle_stroke(
             painter,
             spec.rect.shrink(0.5),
-            9.0,
+            12.0,
             Stroke::new(1.25, pal.active_border.gamma_multiply(border_alpha)),
         );
     }
@@ -3611,7 +3611,7 @@ fn draw_shape_channel_switch(
         crate::squircle::paint_squircle(
             p,
             track_rect,
-            8.0,
+            11.0,
             t.toolbar_bg,
             Stroke::new(1.0, t.border),
         );
@@ -3627,7 +3627,7 @@ fn draw_shape_channel_switch(
                 crate::squircle::paint_squircle_filled(
                     p,
                     seg_rects[idx],
-                    6.0,
+                    9.0,
                     t.border.gamma_multiply(0.35 * hover_t),
                 );
             }
@@ -3655,7 +3655,7 @@ fn draw_shape_channel_switch(
         crate::squircle::paint_squircle(
             p,
             pill_rect,
-            6.0,
+            9.0,
             t.accent_soft,
             Stroke::new(1.2, t.accent),
         );
@@ -7903,19 +7903,6 @@ fn show_color_dock_in_rect(
         app.view.color_dock.is_dragging,
     );
     let border_c = crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), drag_lift);
-    let shadow_alpha_base = if t.is_dark { 96.0_f32 } else { 28.0_f32 };
-    let shadow_alpha_drag = if t.is_dark { 142.0_f32 } else { 48.0_f32 };
-    let shadow = egui::Shadow {
-        offset: [
-            0,
-            crate::motion::lerp_f32(4.0, 9.0, drag_lift).round() as i8,
-        ],
-        blur: crate::motion::lerp_f32(14.0, 22.0, drag_lift).round() as u8,
-        spread: 0,
-        color: Color32::from_black_alpha(
-            crate::motion::lerp_f32(shadow_alpha_base, shadow_alpha_drag, drag_lift).round() as u8,
-        ),
-    };
 
     struct DockAreaOutput {
         grip_resp: egui::Response,
@@ -7938,7 +7925,6 @@ fn show_color_dock_in_rect(
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(COLOR_DOCK_BORDER_WIDTH, border_c))
                 .corner_radius(COLOR_DOCK_CORNER_RADIUS)
-                .shadow(shadow)
                 .inner_margin(egui::Margin::symmetric(
                     COLOR_DOCK_INNER_MARGIN_X as i8,
                     COLOR_DOCK_INNER_MARGIN_Y as i8,
@@ -9914,31 +9900,11 @@ fn draw_auto_hide_reveal_handle(
     let area_id = ui.make_persistent_id("papercraft_toolbar_reveal_handle");
     let visual_offset = geom.handle_visual_rect.min - geom.handle_hit_rect.min;
     let visual_size = geom.handle_visual_rect.size();
-    let corners = match geom.pos {
-        ToolbarPosition::Top => CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 8,
-            se: 8,
-        },
-        ToolbarPosition::Bottom => CornerRadius {
-            nw: 8,
-            ne: 8,
-            sw: 0,
-            se: 0,
-        },
-        ToolbarPosition::Left => CornerRadius {
-            nw: 0,
-            ne: 8,
-            sw: 0,
-            se: 8,
-        },
-        ToolbarPosition::Right => CornerRadius {
-            nw: 8,
-            ne: 0,
-            sw: 8,
-            se: 0,
-        },
+    let corners: [f32; 4] = match geom.pos {
+        ToolbarPosition::Top => [0.0, 0.0, 8.0, 8.0],
+        ToolbarPosition::Bottom => [8.0, 8.0, 0.0, 0.0],
+        ToolbarPosition::Left => [0.0, 8.0, 8.0, 0.0],
+        ToolbarPosition::Right => [8.0, 0.0, 0.0, 8.0],
     };
     let icon = match geom.pos {
         ToolbarPosition::Top => Icon::ChevronDown,
@@ -9989,21 +9955,13 @@ fn draw_auto_hide_reveal_handle(
                 .gamma_multiply(handle_alpha);
             let icon_color =
                 crate::motion::lerp_color(t.text_muted, t.accent, hov).gamma_multiply(handle_alpha);
-            let shadow_alpha = if t.is_dark { 64.0 } else { 22.0 } * handle_alpha;
-            let shadow = egui::Shadow {
-                offset: [0, 2],
-                blur: 6,
-                spread: 0,
-                color: Color32::from_black_alpha(shadow_alpha.round() as u8),
-            };
             let p = ui.painter();
-            p.add(shadow.as_shape(visual_rect, corners));
-            p.rect(
+            crate::squircle::paint_squircle_corners(
+                p,
                 visual_rect,
                 corners,
                 fill,
                 Stroke::new(1.0, border),
-                StrokeKind::Inside,
             );
             let icon_rect = egui::Rect::from_center_size(visual_rect.center(), Vec2::splat(11.0));
             paint_icon(p, icon_rect, icon, icon_color);
@@ -10504,10 +10462,10 @@ fn draw_stickers_control_bar(
     };
 
     let bar_inner_w = (inner_w - 22.0).max(180.0);
-    egui::Frame::new()
+    SquircleFrame::new()
         .fill(t.field_bg)
         .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(12)
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(bar_inner_w);
@@ -10825,7 +10783,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(14)
+                .corner_radius(16)
                 .shadow(egui::Shadow {
                     offset: [0, 8],
                     blur: 22,
@@ -10994,10 +10952,10 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                     .is_some_and(|target| target.eq_ignore_ascii_case(active_folder))
                             {
                                 ui.add_space(6.0);
-                                egui::Frame::new()
+                                SquircleFrame::new()
                                     .fill(t.field_bg)
                                     .stroke(Stroke::new(1.0, t.accent.gamma_multiply(0.75)))
-                                    .corner_radius(CornerRadius::same(8))
+                                    .corner_radius(10)
                                     .inner_margin(egui::Margin::symmetric(10, 6))
                                     .show(ui, |ui| {
                                         ui.set_width((inner_w - 22.0).max(180.0));
@@ -11070,10 +11028,10 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                 }
                                 crate::StickersTab::Saved => {
                                     if user_saved.is_empty() {
-                                        egui::Frame::new()
+                                        SquircleFrame::new()
                                             .fill(t.field_bg)
                                             .stroke(Stroke::new(1.0, t.border))
-                                            .corner_radius(CornerRadius::same(10))
+                                            .corner_radius(12)
                                             .inner_margin(egui::Margin::same(14))
                                             .show(ui, |ui| {
                                                 ui.set_width((ui.available_width() - 2.0).max(160.0));
@@ -11103,10 +11061,10 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                             &t,
                                         );
                                     } else if filtered_saved.is_empty() {
-                                        egui::Frame::new()
+                                        SquircleFrame::new()
                                             .fill(t.field_bg)
                                             .stroke(Stroke::new(1.0, t.border))
-                                            .corner_radius(CornerRadius::same(10))
+                                            .corner_radius(12)
                                             .inner_margin(egui::Margin::same(14))
                                             .show(ui, |ui| {
                                                 ui.set_width((ui.available_width() - 2.0).max(160.0));
@@ -11287,10 +11245,10 @@ fn draw_sticker_empty_search_card(
     search_buf: &mut String,
     t: &Tokens,
 ) {
-    egui::Frame::new()
+    SquircleFrame::new()
         .fill(t.field_bg)
         .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(12)
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
             ui.set_width((ui.available_width() - 2.0).max(160.0));
@@ -11700,7 +11658,7 @@ fn paint_smoothing_slider_readout(
     crate::squircle::paint_squircle(
         &painter,
         pill_rect,
-        6.0,
+        8.0,
         t.field_bg,
         Stroke::new(1.0, t.border),
     );
@@ -11890,7 +11848,7 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(10)
+                .corner_radius(16)
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 18,
@@ -11919,13 +11877,13 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        egui::Frame::new()
+                                        SquircleFrame::new()
                                             .fill(if is_off { t.field_bg } else { t.accent_soft })
                                             .stroke(Stroke::new(
                                                 1.0,
                                                 if is_off { t.border } else { t.accent },
                                             ))
-                                            .corner_radius(CornerRadius::same(5))
+                                            .corner_radius(7)
                                             .inner_margin(egui::Margin::symmetric(7, 2))
                                             .show(ui, |ui| {
                                                 ui.label(
@@ -12059,7 +12017,7 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(10)
+                .corner_radius(16)
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 18,
@@ -12082,7 +12040,7 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        egui::Frame::new()
+                                        SquircleFrame::new()
                                             .fill(if any_enabled {
                                                 t.accent_soft
                                             } else {
@@ -12092,7 +12050,7 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                                                 1.0,
                                                 if any_enabled { t.accent } else { t.border },
                                             ))
-                                            .corner_radius(CornerRadius::same(5))
+                                            .corner_radius(7)
                                             .inner_margin(egui::Margin::symmetric(7, 2))
                                             .show(ui, |ui| {
                                                 ui.label(
@@ -12466,7 +12424,7 @@ fn draw_element_section(
                     crate::squircle::paint_squircle(
                         p,
                         rect,
-                        10.0,
+                        13.0,
                         fill,
                         Stroke::new(if is_renaming { 1.3 } else { 1.0 }, border_c),
                     );
@@ -12481,7 +12439,7 @@ fn draw_element_section(
                         rect.min + Vec2::new(6.0, 6.0),
                         Vec2::new(card_w - 12.0, preview_h),
                     );
-                    crate::squircle::paint_squircle_filled(p, preview_rect, 7.0, tray_fill);
+                    crate::squircle::paint_squircle_filled(p, preview_rect, 9.5, tray_fill);
                     let paint_rect = if ctx.allow_delete {
                         preview_rect.shrink(3.0)
                     } else {

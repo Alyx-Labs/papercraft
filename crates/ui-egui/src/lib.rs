@@ -5734,10 +5734,10 @@ fn render_storage_banner(
                 StorageBannerKind::Error { .. } => (t.danger_bg, t.danger_border, t.danger_fg),
                 StorageBannerKind::Warning { .. } => (t.panel_bg, t.warning_fg, t.warning_fg),
             };
-            egui::Frame::NONE
+            squircle::SquircleFrame::new()
                 .fill(fill)
                 .stroke(egui::Stroke::new(1.0, border_color))
-                .corner_radius(egui::CornerRadius::same(8))
+                .corner_radius(14)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -5852,10 +5852,10 @@ fn render_importing_pdf_banner(
         .interactable(false)
         .show(ctx, |ui| {
             ui.set_max_width(max_w);
-            egui::Frame::NONE
+            squircle::SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(egui::Stroke::new(1.0, t.accent))
-                .corner_radius(egui::CornerRadius::same(8))
+                .corner_radius(14)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -5937,14 +5937,6 @@ fn render_auto_hide_toast(
             t.text.gamma_multiply(alpha),
         )
     };
-    let shadow_alpha = (if t.is_dark { 72.0 } else { 26.0 } * alpha).round() as u8;
-    let shadow = egui::Shadow {
-        offset: [0, 3],
-        blur: 10,
-        spread: 0,
-        color: egui::Color32::from_black_alpha(shadow_alpha),
-    };
-
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("papercraft_auto_hide_toast"),
@@ -5974,7 +5966,7 @@ fn render_auto_hide_toast(
             fill,
             stroke: egui::Stroke::new(1.0, border),
             corner_radius: 16,
-            shadow: Some(shadow),
+            shadow: None,
         },
     );
     let icon_rect = egui::Rect::from_center_size(

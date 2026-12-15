@@ -19,9 +19,9 @@ use crate::theme::Tokens;
 
 pub(crate) const HUD_MARGIN_X: f32 = 14.0;
 pub(crate) const HUD_MARGIN_BOTTOM: f32 = 12.0;
-pub(crate) const CAPSULE_HEIGHT_DESKTOP: f32 = 50.0;
-pub(crate) const CAPSULE_HEIGHT_TOUCH: f32 = 54.0;
-pub(crate) const CAPSULE_PAD_Y: f32 = 9.0;
+pub(crate) const CAPSULE_HEIGHT_DESKTOP: f32 = 44.0;
+pub(crate) const CAPSULE_HEIGHT_TOUCH: f32 = 48.0;
+pub(crate) const CAPSULE_PAD_Y: f32 = 6.0;
 pub(crate) const HELP_PILL_SIZE_DESKTOP: f32 = CAPSULE_HEIGHT_DESKTOP;
 
 const MIN_WORKSPACE_HEIGHT: f32 = 96.0;
@@ -60,35 +60,35 @@ impl HudMetrics {
         if touch {
             Self {
                 pill_h: CAPSULE_HEIGHT_TOUCH,
-                pill_radius: 16,
-                pad_x: 9.0,
+                pill_radius: 15,
+                pad_x: 7.0,
                 pad_y: CAPSULE_PAD_Y,
                 btn_size: CAPSULE_HEIGHT_TOUCH - CAPSULE_PAD_Y * 2.0,
-                btn_radius: 8,
+                btn_radius: 11,
                 undo_gap: 2.5,
                 zoom_inner_gap: 2.0,
-                pct_w: 58.0,
-                pct_font: 15.0,
-                undo_icon: 21.0,
-                zoom_icon: 20.0,
-                help_icon: 23.0,
+                pct_w: 54.0,
+                pct_font: 14.0,
+                undo_icon: 19.5,
+                zoom_icon: 18.5,
+                help_icon: 21.0,
                 group_gap: 8.0,
             }
         } else {
             Self {
                 pill_h: HELP_PILL_SIZE_DESKTOP,
-                pill_radius: 16,
-                pad_x: 9.0,
+                pill_radius: 14,
+                pad_x: 7.0,
                 pad_y: CAPSULE_PAD_Y,
                 btn_size: HELP_PILL_SIZE_DESKTOP - CAPSULE_PAD_Y * 2.0,
-                btn_radius: 8,
+                btn_radius: 10,
                 undo_gap: 2.0,
                 zoom_inner_gap: 2.0,
-                pct_w: 54.0,
-                pct_font: 14.0,
-                undo_icon: 19.0,
-                zoom_icon: 18.0,
-                help_icon: 21.0,
+                pct_w: 50.0,
+                pct_font: 13.0,
+                undo_icon: 17.5,
+                zoom_icon: 16.5,
+                help_icon: 19.0,
                 group_gap: 8.0,
             }
         }
@@ -264,7 +264,7 @@ pub(crate) fn show_editor(
     }
 }
 
-fn pill_surface_style(hover_t: f32, active_t: f32, t: &Tokens) -> (Color32, Color32, egui::Shadow) {
+fn pill_surface_style(hover_t: f32, active_t: f32, t: &Tokens) -> (Color32, Color32) {
     let rest_alpha = if t.is_dark { 0.86 } else { 0.91 };
     let rest_fill = t.panel_bg.gamma_multiply(rest_alpha);
     let hover_fill = t.panel_bg.gamma_multiply(0.98);
@@ -281,13 +281,7 @@ fn pill_surface_style(hover_t: f32, active_t: f32, t: &Tokens) -> (Color32, Colo
         active_t,
     );
 
-    let shadow = egui::Shadow {
-        offset: [0, 2],
-        blur: 8,
-        spread: 0,
-        color: Color32::from_black_alpha(if t.is_dark { 46 } else { 15 }),
-    };
-    (fill, border_c, shadow)
+    (fill, border_c)
 }
 
 fn paint_slot_highlight(
@@ -327,7 +321,7 @@ fn frosted_pill_frame(
 ) -> SquircleFrame {
     let pointer_inside = interactive && ui.rect_contains_pointer(predicted_rect);
     let hover_t = crate::motion::hover_factor(ui.ctx(), pill_id.with("hov"), pointer_inside);
-    let (fill, border_c, shadow) = pill_surface_style(hover_t, 0.0, t);
+    let (fill, border_c) = pill_surface_style(hover_t, 0.0, t);
 
     let stroke_w = 1_i8;
     let inner_margin = Margin::symmetric(
@@ -338,7 +332,6 @@ fn frosted_pill_frame(
         .fill(fill)
         .stroke(Stroke::new(1.0, border_c))
         .corner_radius(m.pill_radius)
-        .shadow(shadow)
         .inner_margin(inner_margin)
 }
 
@@ -742,7 +735,7 @@ fn draw_help_pill(
             resp.hovered() && interactive && !modal_open,
         );
         let active_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("act"), modal_open);
-        let (fill, border_c, shadow) = pill_surface_style(hover_t, active_t, t);
+        let (fill, border_c) = pill_surface_style(hover_t, active_t, t);
         let rest_fg = crate::motion::lerp_color(
             t.icon_fg_muted,
             t.icon_fg,
@@ -765,7 +758,7 @@ fn draw_help_pill(
                 fill,
                 stroke: Stroke::new(1.0, border_c),
                 corner_radius: m.pill_radius,
-                shadow: Some(shadow),
+                shadow: None,
             },
         );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(m.help_icon));

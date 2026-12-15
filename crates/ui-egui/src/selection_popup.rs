@@ -24,7 +24,7 @@ const POPUP_HEIGHT_DESKTOP: f32 = POPUP_BTN_SIZE + POPUP_INNER_PAD_Y * 2.0;
 const POPUP_HEIGHT_TOUCH: f32 = POPUP_BTN_SIZE_TOUCH + POPUP_INNER_PAD_Y * 2.0;
 const POPUP_CORNER_RADIUS_DESKTOP: u8 = 16;
 const POPUP_CORNER_RADIUS_TOUCH: u8 = 16;
-const POPUP_INNER_CORNER_RADIUS: u8 = 8;
+const POPUP_INNER_CORNER_RADIUS: u8 = 11;
 const POPUP_COMPACT_BTN_SIZE: f32 = 34.0;
 const POPUP_ITEM_GAP: f32 = 5.0;
 
@@ -608,12 +608,6 @@ pub(crate) fn show(
 
     let t = Tokens::for_prefs(&app.session.prefs);
     let viewport = crate::safe_viewport_rect(app, &ctx);
-    let shadow = egui::Shadow {
-        offset: [0, 5],
-        blur: 16,
-        spread: 0,
-        color: Color32::from_black_alpha(if t.is_dark { 108 } else { 30 }),
-    };
 
     let mut triggered_action: Option<SelectionPopupAction> = None;
     let mut toggle_overflow = false;
@@ -639,7 +633,6 @@ pub(crate) fn show(
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
                 .corner_radius(corner_radius)
-                .shadow(shadow)
                 .inner_margin(inner_margin)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(should_show, |ui| {
@@ -894,7 +887,7 @@ fn show_overflow_menu(
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(12)
+                .corner_radius(16)
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 18,

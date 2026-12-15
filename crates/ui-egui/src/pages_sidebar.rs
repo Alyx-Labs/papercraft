@@ -475,12 +475,12 @@ fn draw_page_count_badge(ui: &mut egui::Ui, page_count: usize, t: &Tokens) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, egui::CornerRadius::same(10), t.toolbar_bg);
-        p.rect_stroke(
+        paint_squircle(
+            p,
             rect,
-            egui::CornerRadius::same(10),
+            10.0,
+            t.toolbar_bg,
             egui::Stroke::new(1.0, t.border.gamma_multiply(0.75)),
-            egui::StrokeKind::Inside,
         );
         p.galley(
             egui::pos2(
@@ -529,7 +529,7 @@ fn draw_settings_header_button(
             )
         };
         let p = ui.painter();
-        paint_squircle(p, rect, 8.0, fill, egui::Stroke::new(stroke_w, stroke_c));
+        paint_squircle(p, rect, 10.0, fill, egui::Stroke::new(stroke_w, stroke_c));
         let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(15.5, 15.5));
         paint_icon(p, icon_rect, Icon::Settings, icon_c);
     }
@@ -1324,7 +1324,7 @@ fn paint_page_drag_ghost(
     let frame_resp = SquircleFrame::new()
         .fill(t.field_bg)
         .stroke(egui::Stroke::new(1.5, t.accent))
-        .corner_radius(9)
+        .corner_radius(13)
         .inner_margin(egui::Margin::same(6))
         .shadow(ctx.style_of(ctx.theme()).visuals.popup_shadow)
         .show(&mut ghost_ui, |ui| {
@@ -1630,7 +1630,7 @@ fn draw_page_tile(
     let resp = SquircleFrame::new()
         .fill(style.fill)
         .stroke(egui::Stroke::new(style.stroke_w, style.border_color))
-        .corner_radius(8)
+        .corner_radius(12)
         .inner_margin(egui::Margin::same(7))
         .show(ui, |ui| {
             if style.is_drag_source {
@@ -3521,9 +3521,9 @@ fn draw_quick_template_row(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if resp.hovered() {
-            paint_squircle_filled(p, rect, 6.0, t.border.gamma_multiply(0.38));
+            paint_squircle_filled(p, rect, 8.5, t.border.gamma_multiply(0.38));
         } else if selected {
-            paint_squircle_filled(p, rect, 6.0, t.accent_soft.gamma_multiply(0.55));
+            paint_squircle_filled(p, rect, 8.5, t.accent_soft.gamma_multiply(0.55));
         }
         let swatch_rect = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 14.0, rect.center().y),
@@ -3583,9 +3583,9 @@ fn draw_quick_custom_template_row(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if resp.hovered() {
-            paint_squircle_filled(p, rect, 6.0, t.border.gamma_multiply(0.38));
+            paint_squircle_filled(p, rect, 8.5, t.border.gamma_multiply(0.38));
         } else if selected {
-            paint_squircle_filled(p, rect, 6.0, t.accent_soft.gamma_multiply(0.55));
+            paint_squircle_filled(p, rect, 8.5, t.accent_soft.gamma_multiply(0.55));
         }
         let fg = if selected { t.accent } else { t.text };
         let icon_c = if selected { t.accent } else { t.text_muted };
@@ -3770,10 +3770,10 @@ fn paint_split_add_button_visuals(
         } else {
             crate::motion::lerp_color(t.accent, t.accent_hover, menu_hov)
         };
-        paint_squircle_filled(p, union_rect, 8.0, main_fill);
+        paint_squircle_filled(p, union_rect, 11.0, main_fill);
         if menu_fill != main_fill {
             let menu_p = p.with_clip_rect(paint_menu);
-            paint_squircle_filled(&menu_p, union_rect, 8.0, menu_fill);
+            paint_squircle_filled(&menu_p, union_rect, 11.0, menu_fill);
         }
         p.line_segment(
             [
@@ -3797,7 +3797,7 @@ fn paint_split_add_button_visuals(
         let fill = t.toolbar_bg.gamma_multiply(0.75);
         let stroke = egui::Stroke::new(1.0, t.border.gamma_multiply(0.6));
         let fg = t.text_muted.gamma_multiply(0.55);
-        paint_squircle(p, union_rect, 8.0, fill, stroke);
+        paint_squircle(p, union_rect, 11.0, fill, stroke);
         p.line_segment(
             [
                 egui::pos2(paint_main.right(), paint_main.top() + 7.0),
@@ -4124,7 +4124,7 @@ fn paint_footer_pill_box(
     } else {
         egui::Stroke::NONE
     };
-    paint_squircle(p, rect, 8.0, fill, stroke);
+    paint_squircle(p, rect, 11.0, fill, stroke);
     fg_c
 }
 

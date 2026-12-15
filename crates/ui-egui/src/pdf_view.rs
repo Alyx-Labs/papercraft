@@ -1397,7 +1397,7 @@ pub(crate) fn render_floating_error_banner(
             crate::squircle::SquircleFrame::new()
                 .fill(t.danger_bg)
                 .stroke(Stroke::new(1.0, t.danger_border))
-                .corner_radius(8)
+                .corner_radius(12)
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_max_width(max_w);

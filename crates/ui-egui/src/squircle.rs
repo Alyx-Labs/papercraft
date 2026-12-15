@@ -6,7 +6,7 @@
 //! smoothly at `1.528665 * r` from each vertex with κ = 0 at the straight-edge join.
 //!
 //! Performance design:
-//! - Both detail tiers (`CORNER_LUT_HI` for radii > 9 px, `CORNER_LUT_LO` for radii <= 9 px)
+//! - Both detail tiers (`CORNER_LUT_HI` for radii > 4 px, `CORNER_LUT_LO` for radii <= 4 px)
 //!   are evaluated strictly at compile time (`const fn`).
 //! - Per-frame rendering performs zero trigonometry (`sin`/`cos`/`powf`), zero mutex/hash
 //!   lookups, and emits a single convex `Shape::Path` (28–44 vertices — comparable to or lighter
@@ -18,7 +18,7 @@ use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Shape, Stroke, pos2};
 const APPLE_CORNER_EXTENT: f32 = 1.528_664_8;
 
 /// Threshold (in logical points) above which the higher-resolution corner LUT is selected.
-const HI_DETAIL_RADIUS_THRESHOLD: f32 = 9.0;
+const HI_DETAIL_RADIUS_THRESHOLD: f32 = 4.0;
 
 /// Minimum squared distance between consecutive polygon points to avoid degenerate zero-length edges.
 const DEDUP_EPS_SQ: f32 = 1e-6;
@@ -89,6 +89,15 @@ fn push_dedup(points: &mut Vec<Pos2>, pt: Pos2) {
     points.push(pt);
 }
 
+#[inline]
+fn select_corner_lut(eff_r: f32) -> &'static [[f32; 2]] {
+    if eff_r > HI_DETAIL_RADIUS_THRESHOLD {
+        &CORNER_LUT_HI
+    } else {
+        &CORNER_LUT_LO
+    }
+}
+
 /// Generates a strictly convex, clockwise-wound polygon approximating an Apple continuous-corner
 /// rectangle for `rect` and nominal corner `radius`.
 #[must_use]
@@ -112,11 +121,7 @@ fn squircle_points(rect: Rect, radius: f32) -> Vec<Pos2> {
         ];
     }
 
-    let lut: &[[f32; 2]] = if eff_r > HI_DETAIL_RADIUS_THRESHOLD {
-        &CORNER_LUT_HI
-    } else {
-        &CORNER_LUT_LO
-    };
+    let lut = select_corner_lut(eff_r);
 
     let mut points = Vec::with_capacity(lut.len() * 4);
     let l = rect.left();
@@ -187,6 +192,83 @@ fn squircle_shape(rect: Rect, radius: f32, fill: Color32, stroke: Stroke) -> Sha
     Shape::convex_polygon(points, fill, applied_stroke)
 }
 
+/// Generates a strictly convex, clockwise-wound polygon approximating an Apple continuous-corner
+/// rectangle with independent corner radii `[nw, ne, se, sw]`.
+#[must_use]
+fn squircle_points_per_corner(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
+    if !rect.is_positive() || !rect.width().is_finite() || !rect.height().is_finite() {
+        return Vec::new();
+    }
+    let w = rect.width();
+    let h = rect.height();
+    let mut r = radii.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+    let mut scale = 1.0_f32;
+    let edge_pairs = [
+        (r[0] + r[1], w),
+        (r[2] + r[3], w),
+        (r[1] + r[2], h),
+        (r[3] + r[0], h),
+    ];
+    for (sum, edge) in edge_pairs {
+        let reach = sum * APPLE_CORNER_EXTENT;
+        if reach > edge && reach > 0.0 {
+            scale = scale.min(edge / reach);
+        }
+    }
+    for rv in &mut r {
+        *rv *= scale;
+    }
+
+    let [r_nw, r_ne, r_se, r_sw] = r;
+    let mut points = Vec::with_capacity(CORNER_LUT_HI.len() * 4);
+    let left = rect.left();
+    let right = rect.right();
+    let top = rect.top();
+    let bottom = rect.bottom();
+
+    // Top-right corner (top edge -> right edge, clockwise)
+    if r_ne <= 0.25 {
+        push_dedup(&mut points, pos2(right, top));
+    } else {
+        for &[u, v] in select_corner_lut(r_ne) {
+            push_dedup(&mut points, pos2(right - u * r_ne, top + v * r_ne));
+        }
+    }
+    // Bottom-right corner (right edge -> bottom edge, clockwise)
+    if r_se <= 0.25 {
+        push_dedup(&mut points, pos2(right, bottom));
+    } else {
+        for &[u, v] in select_corner_lut(r_se) {
+            push_dedup(&mut points, pos2(right - v * r_se, bottom - u * r_se));
+        }
+    }
+    // Bottom-left corner (bottom edge -> left edge, clockwise)
+    if r_sw <= 0.25 {
+        push_dedup(&mut points, pos2(left, bottom));
+    } else {
+        for &[u, v] in select_corner_lut(r_sw) {
+            push_dedup(&mut points, pos2(left + u * r_sw, bottom - v * r_sw));
+        }
+    }
+    // Top-left corner (left edge -> top edge, clockwise)
+    if r_nw <= 0.25 {
+        push_dedup(&mut points, pos2(left, top));
+    } else {
+        for &[u, v] in select_corner_lut(r_nw) {
+            push_dedup(&mut points, pos2(left + v * r_nw, top + u * r_nw));
+        }
+    }
+
+    if let (Some(&first), Some(&last)) = (points.first(), points.last()) {
+        let dx = first.x - last.x;
+        let dy = first.y - last.y;
+        if dx * dx + dy * dy <= DEDUP_EPS_SQ {
+            points.pop();
+        }
+    }
+    points
+}
+
 /// Paints a filled continuous-corner squircle with no stroke.
 pub(crate) fn paint_squircle_filled(
     painter: &egui::Painter,
@@ -197,6 +279,49 @@ pub(crate) fn paint_squircle_filled(
     let shape = squircle_shape(rect, radius, fill, Stroke::NONE);
     if !matches!(shape, Shape::Noop) {
         painter.add(shape);
+    }
+}
+
+/// Paints a filled continuous-corner squircle with independent corner radii `[nw, ne, se, sw]`.
+pub(crate) fn paint_squircle_corners_filled(
+    painter: &egui::Painter,
+    rect: Rect,
+    radii: [f32; 4],
+    fill: Color32,
+) {
+    paint_squircle_corners(painter, rect, radii, fill, Stroke::NONE);
+}
+
+/// Paints a filled and inside-stroked continuous-corner squircle with independent corner radii
+/// `[nw, ne, se, sw]`.
+pub(crate) fn paint_squircle_corners(
+    painter: &egui::Painter,
+    rect: Rect,
+    radii: [f32; 4],
+    fill: Color32,
+    stroke: Stroke,
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let visible_stroke = has_visible_stroke(stroke);
+    if fill == Color32::TRANSPARENT && !visible_stroke {
+        return;
+    }
+    let (geom_rect, geom_radii, applied_stroke) = if visible_stroke {
+        let half = stroke.width * 0.5;
+        let inset = rect.shrink(half);
+        if !inset.is_positive() {
+            (rect, radii, stroke)
+        } else {
+            (inset, radii.map(|r| (r - half).max(0.0)), stroke)
+        }
+    } else {
+        (rect, radii, Stroke::NONE)
+    };
+    let points = squircle_points_per_corner(geom_rect, geom_radii);
+    if points.len() >= 3 {
+        painter.add(Shape::convex_polygon(points, fill, applied_stroke));
     }
 }
 
@@ -413,15 +538,37 @@ mod tests {
         let cases = [
             ("floating_pill_200x50_r16", Vec2::new(200.0, 50.0), 16.0),
             ("help_pill_50x50_r16", Vec2::new(50.0, 50.0), 16.0),
-            ("color_dock_48x280_r16", Vec2::new(48.0, 280.0), 16.0),
-            ("context_tray_320x44_r11", Vec2::new(320.0, 44.0), 11.0),
-            ("inner_button_32x32_r8", Vec2::new(32.0, 32.0), 8.0),
+            ("color_dock_50x280_r18", Vec2::new(50.0, 280.0), 18.0),
+            ("context_tray_320x50_r16", Vec2::new(320.0, 50.0), 16.0),
+            ("inner_button_34x34_r11", Vec2::new(34.0, 34.0), 11.0),
+            ("size_tile_26x26_r8_5", Vec2::new(26.0, 26.0), 8.5),
             ("clamped_tiny_10x10_r16", Vec2::new(10.0, 10.0), 16.0),
         ];
 
         for (label, size, radius) in cases {
             let rect = Rect::from_min_size(pos2(24.0, 40.0), size);
             let pts = squircle_points(rect, radius);
+            assert_strictly_convex_clockwise(&pts, label);
+            for pt in &pts {
+                assert!(
+                    pt.x >= rect.left() - 1e-4
+                        && pt.x <= rect.right() + 1e-4
+                        && pt.y >= rect.top() - 1e-4
+                        && pt.y <= rect.bottom() + 1e-4,
+                    "{label}: vertex {pt:?} escaped rect {rect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn asymmetric_per_corner_squircle_keeps_flush_edge_square_and_stays_convex() {
+        let rect = Rect::from_min_size(pos2(0.0, 4.0), Vec2::new(58.0, 36.0));
+        for (label, radii) in [
+            ("left_edge_pull_tab", [0.0, 12.0, 12.0, 0.0]),
+            ("right_edge_pull_tab", [12.0, 0.0, 0.0, 12.0]),
+        ] {
+            let pts = squircle_points_per_corner(rect, radii);
             assert_strictly_convex_clockwise(&pts, label);
             for pt in &pts {
                 assert!(
