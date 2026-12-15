@@ -131,12 +131,16 @@ pub fn straighten_drawn_polyline_with_closure(
     }
     let total_len = polyline_length(&pts);
     let is_closed = total_len.is_finite()
-        && total_len >= diag * 1.50
         && clean
             .first()
             .zip(clean.last())
             .is_some_and(|(first, last)| {
-                first.point().distance(last.point()) <= (diag * 0.10).max(3.0)
+                let gap = first.point().distance(last.point());
+                let tight_close = total_len >= diag * 1.50 && gap <= (diag * 0.10).max(3.0);
+                let hand_close = total_len >= diag * 1.85
+                    && gap <= (diag * 0.16).max(14.0)
+                    && gap <= total_len * 0.08;
+                tight_close || hand_close
             });
     if !is_closed
         && is_directional_straight_line(&pts)
@@ -216,6 +220,141 @@ pub fn build_open_polygon_shape(
         }
         .sanitized(),
     )
+}
+
+/// Builds a closed, fillable [`ShapeKind::Polygon`] shape from custom simplified vertices when
+/// they form a simple (non-self-intersecting) closed loop with meaningful interior area.
+pub fn build_closed_polygon_shape(
+    corners: &[Point],
+    color: Color,
+    width: f32,
+) -> Option<GeometricShape> {
+    if corners.len() < 3 || corners.iter().any(|pt| !pt.is_finite()) {
+        return None;
+    }
+    let mut clean_corners: Vec<Point> = Vec::with_capacity(corners.len());
+    for &pt in corners {
+        if clean_corners
+            .last()
+            .is_none_or(|prev| prev.distance(pt) >= 0.75)
+        {
+            clean_corners.push(pt);
+        }
+    }
+    if clean_corners.len() < 3 {
+        return None;
+    }
+    let (raw_min, raw_max) = points_bbox(&clean_corners)?;
+    let raw_diag = (raw_max.x - raw_min.x).hypot(raw_max.y - raw_min.y);
+    if !raw_diag.is_finite() || raw_diag < 8.0 {
+        return None;
+    }
+    let seam_thresh = (raw_diag * 0.16).max(14.0);
+    if clean_corners.len() >= 4
+        && clean_corners
+            .first()
+            .zip(clean_corners.last())
+            .is_some_and(|(first, last)| first.distance(*last) <= seam_thresh)
+    {
+        clean_corners.pop();
+    }
+    if clean_corners.len() < 3 || clean_corners.len() > papercraft_doc::MAX_POLYGON_VERTICES {
+        return None;
+    }
+    let (min_pt, max_pt) = points_bbox(&clean_corners)?;
+    let diag = (max_pt.x - min_pt.x).hypot(max_pt.y - min_pt.y);
+    if !diag.is_finite() || diag < 8.0 {
+        return None;
+    }
+    let mut area2 = 0.0_f64;
+    for i in 0..clean_corners.len() {
+        let a = clean_corners[i];
+        let b = clean_corners[(i + 1) % clean_corners.len()];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    if !area2.is_finite() || (area2 * 0.5).abs() < 32.0 {
+        return None;
+    }
+    if polygon_has_self_intersection(&clean_corners) {
+        return None;
+    }
+    let clean_color = color.sanitized();
+    let clean_width = if width.is_finite() {
+        width.clamp(0.5, 64.0)
+    } else {
+        2.5
+    };
+    let curve = default_recognized_corner_curve(min_edge_len(&clean_corners, true), clean_width);
+    Some(
+        GeometricShape {
+            kind: ShapeKind::Polygon,
+            open: false,
+            curve,
+            points: clean_corners,
+            color: clean_color,
+            width: clean_width,
+            ..GeometricShape::default()
+        }
+        .sanitized(),
+    )
+}
+
+fn orient_2d(a: Point, b: Point, c: Point) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+fn point_in_segment_bbox(p: Point, a: Point, b: Point, pad: f64) -> bool {
+    p.x >= a.x.min(b.x) - pad
+        && p.x <= a.x.max(b.x) + pad
+        && p.y >= a.y.min(b.y) - pad
+        && p.y <= a.y.max(b.y) + pad
+}
+
+fn segments_intersect_or_touch(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let pad = 0.5_f64;
+    if a.x.max(b.x) + pad < c.x.min(d.x)
+        || c.x.max(d.x) + pad < a.x.min(b.x)
+        || a.y.max(b.y) + pad < c.y.min(d.y)
+        || c.y.max(d.y) + pad < a.y.min(b.y)
+    {
+        return false;
+    }
+    let eps = 1e-6_f64;
+    let o1 = orient_2d(a, b, c);
+    let o2 = orient_2d(a, b, d);
+    let o3 = orient_2d(c, d, a);
+    let o4 = orient_2d(c, d, b);
+    if ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps))
+        && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
+    {
+        return true;
+    }
+    (o1.abs() <= eps && point_in_segment_bbox(c, a, b, pad))
+        || (o2.abs() <= eps && point_in_segment_bbox(d, a, b, pad))
+        || (o3.abs() <= eps && point_in_segment_bbox(a, c, d, pad))
+        || (o4.abs() <= eps && point_in_segment_bbox(b, c, d, pad))
+}
+
+fn polygon_has_self_intersection(corners: &[Point]) -> bool {
+    let n = corners.len();
+    if n < 4 {
+        return false;
+    }
+    for i in 0..n {
+        let a = corners[i];
+        let b = corners[(i + 1) % n];
+        for j in (i + 2)..n {
+            if i == 0 && j + 1 == n {
+                continue;
+            }
+            let c = corners[j];
+            let d = corners[(j + 1) % n];
+            if segments_intersect_or_touch(a, b, c, d) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Returns `true` when an open stroke is predominantly directional and continuous—allowing minor
@@ -2033,6 +2172,53 @@ mod tests {
                 .path_segments()
                 .first()
                 .is_some_and(|(_, closed)| !*closed)
+        );
+    }
+
+    #[test]
+    fn builds_fillable_closed_polygon_for_irregular_custom_shapes_and_rejects_self_crossing() {
+        let custom_e = [
+            (350.0, 100.0),
+            (390.0, 100.0),
+            (390.0, 135.0),
+            (430.0, 135.0),
+            (430.0, 95.0),
+            (470.0, 95.0),
+            (470.0, 180.0),
+            (425.0, 180.0),
+            (425.0, 220.0),
+            (370.0, 220.0),
+            (370.0, 175.0),
+            (350.0, 175.0),
+            (350.0, 100.0),
+        ];
+        let samples = polyline_samples(&custom_e, 6);
+        let (vertices, is_closed) =
+            straighten_drawn_polyline_with_closure(&samples).expect("straightened custom polygon");
+        assert!(is_closed);
+        let corners: Vec<Point> = vertices.iter().map(|s| s.point()).collect();
+        let shape = build_closed_polygon_shape(&corners, Color::from_rgba8(20, 90, 240, 255), 3.0)
+            .expect("simple closed irregular polygon must build as closed GeometricShape");
+        assert_eq!(shape.kind, ShapeKind::Polygon);
+        assert!(!shape.open);
+        assert!(shape.is_closed());
+        assert_eq!(shape.points.len(), custom_e.len() - 1);
+        assert!(
+            shape
+                .path_segments()
+                .first()
+                .is_some_and(|(_, closed)| *closed)
+        );
+
+        let figure_eight: Vec<Point> = (0..=16)
+            .map(|i| {
+                let a = i as f64 / 16.0 * std::f64::consts::TAU;
+                Point::new(260.0 + 70.0 * (2.0 * a).sin(), 260.0 + 55.0 * a.cos())
+            })
+            .collect();
+        assert!(
+            build_closed_polygon_shape(&figure_eight, Color::BLACK, 2.5).is_none(),
+            "self-crossing closed loops must not become filled polygons"
         );
     }
 }

@@ -763,6 +763,7 @@ pub struct ViewState {
     pub last_viewport_width: f32,
     pub touch_ergonomics_active: bool,
     pub fullscreen_fallback: bool,
+    pub fullscreen_pending: Option<(bool, f64)>,
     pub infinite_presets_tab: InfinitePresetTab,
     pub infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft,
 }
@@ -1003,6 +1004,7 @@ impl Default for ViewState {
             last_viewport_width: 0.0,
             touch_ergonomics_active: false,
             fullscreen_fallback: false,
+            fullscreen_pending: None,
             infinite_presets_tab: InfinitePresetTab::default(),
             infinite_preset_editor: infinite_preset_modal::InfinitePresetEditorDraft::default(),
         }
@@ -4424,8 +4426,16 @@ impl PaperCraftApp {
         if let Some(check) = self.hooks.is_fullscreen.as_ref() {
             return check();
         }
-        ctx.input(|i| i.viewport().fullscreen)
-            .unwrap_or(self.view.fullscreen_fallback)
+        let (reported, now_s) = ctx.input(|i| (i.viewport().fullscreen, i.time));
+        if let Some((expected, set_at)) = self.view.fullscreen_pending
+            && reported != Some(expected)
+            && now_s.is_finite()
+            && set_at.is_finite()
+            && (now_s - set_at) <= 0.45
+        {
+            return expected;
+        }
+        reported.unwrap_or(self.view.fullscreen_fallback)
     }
 
     pub(crate) fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
@@ -4439,10 +4449,13 @@ impl PaperCraftApp {
             state.resize_settle_visible = state.reveal > 0.5;
         }
         if let Some(set_fn) = self.hooks.set_fullscreen.as_mut() {
+            self.view.fullscreen_pending = None;
             set_fn(enabled);
             ctx.request_repaint();
             return;
         }
+        let now_s = ctx.input(|i| i.time);
+        self.view.fullscreen_pending = now_s.is_finite().then_some((enabled, now_s));
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
         ctx.request_repaint();
     }

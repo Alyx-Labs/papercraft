@@ -1451,6 +1451,8 @@ fn paint_fullscreen_button(ui: &egui::Ui, spec: &FullscreenButtonPaint<'_>) {
     };
     let auto_hide_t = crate::motion::hover_factor(ui.ctx(), spec.id.with("ah"), spec.auto_hide);
     let ring_p = crate::motion::clamp01(spec.ring_progress);
+    let ring_mask = crate::motion::smoothstep(ring_p / 0.16);
+    let rest_vis = 1.0 - ring_mask;
     let ring_color = if spec.auto_hide {
         pal.ring_deactivate
     } else {
@@ -1469,11 +1471,12 @@ fn paint_fullscreen_button(ui: &egui::Ui, spec: &FullscreenButtonPaint<'_>) {
     }
 
     painter.rect_filled(spec.rect, CornerRadius::same(9), fill);
-    if auto_hide_t > 0.01 && ring_p <= 0.001 {
+    if spec.auto_hide && rest_vis > 0.01 {
+        let border_alpha = auto_hide_t.max(0.45) * rest_vis;
         painter.rect_stroke(
             spec.rect.shrink(0.5),
             CornerRadius::same(9),
-            Stroke::new(1.25, pal.active_border.gamma_multiply(auto_hide_t)),
+            Stroke::new(1.25, pal.active_border.gamma_multiply(border_alpha)),
             StrokeKind::Inside,
         );
     }
@@ -1490,6 +1493,14 @@ fn paint_fullscreen_button(ui: &egui::Ui, spec: &FullscreenButtonPaint<'_>) {
     let icon_rect = egui::Rect::from_center_size(spec.rect.center(), Vec2::splat(TOOLBAR_ICON_DIM));
     paint_thin_icon(painter, icon_rect, spec.icon, icon_color);
 
+    if spec.auto_hide && rest_vis > 0.01 {
+        let badge_vis = auto_hide_t.max(0.45) * rest_vis;
+        paint_fullscreen_auto_hide_badge(painter, spec.rect, badge_vis, &pal);
+    } else if !spec.auto_hide && rest_vis > 0.01 {
+        let dot_alpha = (1.0 - auto_hide_t * 0.45) * rest_vis;
+        let dot_center = egui::pos2(spec.rect.right() - 6.0, spec.rect.bottom() - 6.0);
+        painter.circle_filled(dot_center, 2.2, pal.hint_dot.gamma_multiply(dot_alpha));
+    }
     if ring_p > 0.001 {
         let radius = spec.rect.width().min(spec.rect.height()) * 0.5 - 2.0;
         paint_hold_progress_ring(
@@ -1500,11 +1511,6 @@ fn paint_fullscreen_button(ui: &egui::Ui, spec: &FullscreenButtonPaint<'_>) {
             ring_color,
             pal.ring_track,
         );
-    } else if auto_hide_t > 0.01 {
-        paint_fullscreen_auto_hide_badge(painter, spec.rect, auto_hide_t, &pal);
-    } else {
-        let dot_center = egui::pos2(spec.rect.right() - 6.0, spec.rect.bottom() - 6.0);
-        painter.circle_filled(dot_center, 2.2, pal.hint_dot);
     }
 }
 
@@ -9658,7 +9664,6 @@ fn draw_sliding_editor_chrome(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     geom: &AutoHideGeometry,
-    target_visible: bool,
     t: &Tokens,
 ) -> (egui::Rect, Option<f32>, bool) {
     let eased = crate::motion::ease_out_cubic(app.view.motion.toolbar_auto_hide.reveal);
@@ -9684,9 +9689,6 @@ fn draw_sliding_editor_chrome(
         );
         tab_child.set_clip_rect(clip_rect);
         tab_child.multiply_opacity(eased);
-        if !target_visible {
-            tab_child.disable();
-        }
         let tab_out = crate::tab_strip::show_embedded(app, &mut tab_child, geom.pos, t);
         tab_strip_hold = tab_out.interactive_hold;
 
@@ -9698,9 +9700,6 @@ fn draw_sliding_editor_chrome(
         );
         bar_child.set_clip_rect(clip_rect);
         bar_child.multiply_opacity(eased);
-        if !target_visible {
-            bar_child.disable();
-        }
         match geom.pos {
             ToolbarPosition::Top | ToolbarPosition::Bottom => {
                 let frame_resp = horiz_inner.show(&mut bar_child, |ui| {
@@ -9774,7 +9773,6 @@ fn draw_sliding_mobile_tool_dock_panel(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     primary_pos: ToolbarPosition,
-    target_visible: bool,
     t: &Tokens,
 ) -> egui::Rect {
     let eased = crate::motion::ease_out_cubic(app.view.motion.toolbar_auto_hide.reveal);
@@ -9802,9 +9800,6 @@ fn draw_sliding_mobile_tool_dock_panel(
         );
         dock_child.set_clip_rect(clip_rect);
         dock_child.multiply_opacity(eased);
-        if !target_visible {
-            dock_child.disable();
-        }
         horiz_inner.show(&mut dock_child, |ui| {
             draw_mobile_tool_dock(app, ui, t);
         });
@@ -10126,10 +10121,9 @@ pub(crate) fn show_editor_chrome(
             tab_out.interactive_hold,
         )
     } else if reveal_now > 0.001 {
-        let (rect, measured_horiz, hold) =
-            draw_sliding_editor_chrome(app, ui, &geom, target_visible, t);
+        let (rect, measured_horiz, hold) = draw_sliding_editor_chrome(app, ui, &geom, t);
         let dr = if split_mobile {
-            draw_sliding_mobile_tool_dock_panel(app, ui, pos, target_visible, t)
+            draw_sliding_mobile_tool_dock_panel(app, ui, pos, t)
         } else {
             egui::Rect::NOTHING
         };
@@ -16512,6 +16506,83 @@ mod tests {
             papercraft_color::INK_PALETTE[3].color
         ));
         assert!(app.session.doc.shapes[0].fill_color.is_none());
+    }
+
+    #[test]
+    fn floating_color_dock_exposes_border_and_fill_for_custom_closed_polygon() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        let custom_verts = [
+            (200.0, 100.0),
+            (320.0, 115.0),
+            (305.0, 220.0),
+            (255.0, 200.0),
+            (260.0, 275.0),
+            (330.0, 280.0),
+            (300.0, 365.0),
+            (250.0, 350.0),
+            (248.0, 420.0),
+            (170.0, 395.0),
+            (185.0, 165.0),
+            (240.0, 178.0),
+            (200.0, 100.0),
+        ];
+        let mut samples = Vec::new();
+        for w in custom_verts.windows(2) {
+            for step in 0..6 {
+                let t = f64::from(step) / 6.0;
+                samples.push(papercraft_doc::StrokeSample::from_xy_pressure(
+                    w[0].0 + (w[1].0 - w[0].0) * t,
+                    w[0].1 + (w[1].1 - w[0].1) * t,
+                    0.7,
+                ));
+            }
+        }
+        samples.push(papercraft_doc::StrokeSample::from_xy_pressure(
+            200.0, 100.0, 0.7,
+        ));
+        app.session.begin_live_stroke(samples[0]);
+        for &sample in samples.iter().skip(1) {
+            app.session.update_live_stroke(sample);
+        }
+        assert!(app.session.lock_live_stroke_straight());
+        assert!(matches!(
+            app.session.finish_live_stroke_with_shape(),
+            Some(papercraft_engine::FinishedLiveDraw::Shape { index: 0, .. })
+        ));
+
+        app.session
+            .execute("tool.select", &json!({ "tool": "Select" }))
+            .unwrap();
+        app.view.selected_object = Some(crate::SelectedObject::Shape(0));
+        app.view.selected_objects = vec![crate::SelectedObject::Shape(0)];
+        assert!(is_shape_color_context(&app));
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.0_f64;
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            time += 0.08;
+            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new()).0;
+        }
+        let dock_rect = app.view.color_dock.last_rect;
+        let dock_texts = collect_text_boxes_inside(&shapes, dock_rect);
+        assert!(
+            dock_texts.iter().any(|(txt, _)| txt == "Border"),
+            "custom closed polygon must expose Border option in color dock"
+        );
+        assert!(
+            dock_texts.iter().any(|(txt, _)| txt == "Fill"),
+            "custom closed polygon must expose Fill option in color dock"
+        );
+
+        app.view.shape_color_target = crate::ShapeColorTarget::Fill;
+        let fill = papercraft_color::Color::from_rgba8(244, 114, 182, 255);
+        apply_shape_color_from_dock(&mut app, Some(fill));
+        assert_eq!(app.session.doc.shapes[0].fill_color, Some(fill));
     }
 
     #[test]

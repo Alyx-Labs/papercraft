@@ -28,8 +28,9 @@ pub use outline::{
 pub use render::{graphite_grain_factor, render_stroke_to_surface};
 pub use scribble_erase::{ScribbleErasePlan, evaluate_scribble_erase};
 pub use shape_recognition::{
-    build_open_polygon_shape, recognize_drawn_shape, recognize_open_polyline_shape,
-    straighten_drawn_polyline, straighten_drawn_polyline_with_closure,
+    build_closed_polygon_shape, build_open_polygon_shape, recognize_drawn_shape,
+    recognize_open_polyline_shape, straighten_drawn_polyline,
+    straighten_drawn_polyline_with_closure,
 };
 pub use spline::{
     densify_linear, predict_live_tip, resample_adaptive_catmull_rom,

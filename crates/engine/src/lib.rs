@@ -52,9 +52,9 @@ use papercraft_paint::spline::{
 };
 use papercraft_paint::stabilizer::StrokeStabilizer;
 use papercraft_paint::{
-    ScribbleErasePlan, build_open_polygon_shape, evaluate_scribble_erase, evaluate_spine,
-    finalize_smoothed_samples, recognize_drawn_shape, simplify_committed_spine,
-    smooth_stroke_samples, straighten_drawn_polyline_with_closure,
+    ScribbleErasePlan, build_closed_polygon_shape, build_open_polygon_shape,
+    evaluate_scribble_erase, evaluate_spine, finalize_smoothed_samples, recognize_drawn_shape,
+    simplify_committed_spine, smooth_stroke_samples, straighten_drawn_polyline_with_closure,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -610,7 +610,7 @@ impl Session {
     }
 
     /// Converts the current live stroke to a straight line, an open multi-corner [`GeometricShape`],
-    /// or a closed irregular straight-segment polyline until release.
+    /// a closed custom [`GeometricShape`] polygon, or a straightened polyline until release.
     pub fn lock_live_stroke_straight(&mut self) -> bool {
         self.refresh_live_scribble_plan();
         let snap_angle = self.straight_line_angle_snap;
@@ -636,14 +636,17 @@ impl Session {
         else {
             return false;
         };
-        if !is_closed && vertices.len() >= 3 {
+        if vertices.len() >= 3 {
             let corners: Vec<Point> = vertices.iter().map(|s| s.point()).collect();
             let (shape_color, shape_width) = recognized_shape_style(live);
-            if let Some(mut open_shape) =
+            let candidate_shape = if is_closed {
+                build_closed_polygon_shape(&corners, shape_color, shape_width)
+            } else {
                 build_open_polygon_shape(&corners, shape_color, shape_width)
-            {
-                open_shape.is_highlighter = live.pen.kind == PenKind::Highlighter;
-                live.recognized_shape = Some(open_shape);
+            };
+            if let Some(mut poly_shape) = candidate_shape {
+                poly_shape.is_highlighter = live.pen.kind == PenKind::Highlighter;
+                live.recognized_shape = Some(poly_shape);
                 live.scribble_erase_plan = None;
                 live.straight_line = false;
                 live.straight_line_locked = false;
@@ -5414,5 +5417,78 @@ mod tests {
             2,
             "expected 2 split highlighter segments on either side of cut"
         );
+    }
+
+    #[test]
+    fn draw_and_hold_closed_custom_polygon_commits_fillable_closed_shape() {
+        let mut s = Session::default();
+        let custom_verts = [
+            (200.0, 100.0),
+            (320.0, 115.0),
+            (305.0, 220.0),
+            (255.0, 200.0),
+            (260.0, 275.0),
+            (330.0, 280.0),
+            (300.0, 365.0),
+            (250.0, 350.0),
+            (248.0, 420.0),
+            (170.0, 395.0),
+            (185.0, 165.0),
+            (240.0, 178.0),
+            (200.0, 100.0),
+        ];
+        let mut samples = Vec::new();
+        for w in custom_verts.windows(2) {
+            for step in 0..8 {
+                let t = f64::from(step) / 8.0;
+                samples.push(StrokeSample::from_xy_pressure(
+                    w[0].0 + (w[1].0 - w[0].0) * t,
+                    w[0].1 + (w[1].1 - w[0].1) * t,
+                    0.7,
+                ));
+            }
+        }
+        samples.push(StrokeSample::from_xy_pressure(200.0, 100.0, 0.7));
+        s.begin_live_stroke(samples[0]);
+        for &sample in samples.iter().skip(1) {
+            s.update_live_stroke(sample);
+        }
+
+        assert!(s.lock_live_stroke_straight());
+        assert!(
+            s.live_stroke
+                .as_ref()
+                .and_then(|live| live.recognized_shape.as_ref())
+                .is_some_and(|shape| {
+                    shape.kind == papercraft_doc::ShapeKind::Polygon
+                        && !shape.open
+                        && shape.is_closed()
+                        && shape.points.len() >= 10
+                })
+        );
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Shape { .. })
+        ));
+        assert!(s.doc.strokes.is_empty());
+        assert_eq!(s.doc.shapes.len(), 1);
+        assert!(!s.doc.shapes[0].open);
+        assert!(s.doc.shapes[0].is_closed());
+
+        let fill = Color::from_rgba8(244, 114, 182, 255);
+        s.execute(
+            "shape.update",
+            &serde_json::json!({
+                "index": 0,
+                "fill_color": fill,
+                "line_style": "Dashed",
+                "curve": 4.0
+            }),
+        )
+        .unwrap();
+        let updated = &s.doc.shapes[0];
+        assert_eq!(updated.fill_color, Some(fill));
+        assert_eq!(updated.line_style, papercraft_doc::ShapeLineStyle::Dashed);
+        assert_eq!(updated.curve, 4.0);
     }
 }
