@@ -6332,7 +6332,7 @@ fn clean_clipboard_text(raw: &str) -> String {
         out.push(mapped);
         count += 1;
     }
-    out
+    papercraft_engine::normalize_math_delimiters(&out)
 }
 
 pub(crate) fn selected_text_copy_payload(app: &mut PaperCraftApp) -> Option<String> {
@@ -8630,6 +8630,23 @@ mod tests {
         }
         assert!(app.session.doc.images.is_empty());
         assert_eq!(app.session.doc.texts.len(), 6);
+
+        assert!(trigger_paste_on_page(
+            &mut app,
+            &[egui::Event::Paste(
+                r"The value is \\( E = mc^2 \\) and \\( \\frac{a}{b} \\).".to_string()
+            )],
+        ));
+        let inline_escaped = app.session.doc.texts.last().unwrap();
+        assert_eq!(
+            inline_escaped.text,
+            r"The value is \( E = mc^2 \) and \( \\frac{a}{b} \)."
+        );
+        let inline_layout =
+            papercraft_engine::layout_mixed_text_item(app.session.doc.width, inline_escaped, |c| c)
+                .expect("double-escaped inline paste must compile cleanly");
+        assert_eq!(inline_layout.math_count, 2);
+        assert!(app.view.motion.math_render_reveal.is_some());
     }
 
     #[test]

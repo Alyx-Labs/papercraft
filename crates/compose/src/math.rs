@@ -110,6 +110,170 @@ pub fn preprocess_latex_formula(raw: &str, display_mode: bool) -> String {
     clean_irregular_formula_line_breaks(&collapsed, display_mode)
 }
 
+pub(crate) fn is_escaped_byte_at(bytes: &[u8], idx: usize) -> bool {
+    let mut count = 0usize;
+    let mut cur = idx;
+    while cur > 0 {
+        cur -= 1;
+        if bytes[cur] == b'\\' {
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    !count.is_multiple_of(2)
+}
+
+/// Finds the earliest escaped closing parenthesis/bracket (`\)`, `\]`, `\\)`, or `\\]`)
+/// starting at `from`, returning `(close_start, close_len)`.
+pub(crate) fn find_paired_close_delimiter(
+    bytes: &[u8],
+    from: usize,
+    close_byte: u8,
+) -> Option<(usize, usize)> {
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == close_byte {
+            let mut cur = i;
+            while cur > from && bytes[cur - 1] == b'\\' {
+                cur -= 1;
+            }
+            let bs = i - cur;
+            if bs == 1 || bs == 3 {
+                return Some((i - 1, 2));
+            }
+            if bs == 2 {
+                return Some((i - 2, 3));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn try_skip_non_math_code_fence(raw: &str, line_start: usize) -> Option<usize> {
+    let first_nl_rel = raw[line_start..].find('\n')?;
+    let first_line_end = line_start + first_nl_rel;
+    let trimmed = raw[line_start..first_line_end].trim();
+    let after_ticks = trimmed.strip_prefix("```")?;
+    if after_ticks.starts_with('`') {
+        return None;
+    }
+    let lang = after_ticks.trim();
+    if lang.is_empty()
+        || matches!(
+            lang.to_ascii_lowercase().as_str(),
+            "latex" | "tex" | "math" | "mhchem" | "chem"
+        )
+        || !lang
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '#'))
+    {
+        return None;
+    }
+    let mut scan = first_line_end + 1;
+    while scan <= raw.len() {
+        let next_nl = raw[scan..].find('\n');
+        let line_end = next_nl.map_or(raw.len(), |rel| scan + rel);
+        if raw[scan..line_end].trim() == "```" {
+            return Some(line_end);
+        }
+        let rel = next_nl?;
+        scan += rel + 1;
+    }
+    None
+}
+
+fn find_closed_double_dollar_end(raw: &str, bytes: &[u8], start: usize) -> Option<usize> {
+    if !raw[start..].starts_with("$$") {
+        return None;
+    }
+    let mut search = start + 2;
+    while search <= raw.len() {
+        let rel = raw[search..].find("$$")?;
+        let pos = search + rel;
+        if !is_escaped_byte_at(bytes, pos) {
+            return Some(pos + 2);
+        }
+        search = pos + 1;
+    }
+    None
+}
+
+fn try_copy_paired_delimiter(
+    raw: &str,
+    bytes: &[u8],
+    start: usize,
+    out: &mut String,
+) -> Option<usize> {
+    let rest = &raw[start..];
+    let (open_len, close_byte, norm_open, norm_close) = if rest.starts_with(r"\\(") {
+        (3usize, b')', r"\(", r"\)")
+    } else if rest.starts_with(r"\(") {
+        (2, b')', r"\(", r"\)")
+    } else if rest.starts_with(r"\\[") {
+        (3, b']', r"\[", r"\]")
+    } else if rest.starts_with(r"\[") {
+        (2, b']', r"\[", r"\]")
+    } else {
+        return None;
+    };
+    let (close_pos, close_len) = find_paired_close_delimiter(bytes, start + open_len, close_byte)?;
+    let inner = &raw[start + open_len..close_pos];
+    if inner.trim().is_empty() {
+        return None;
+    }
+    out.push_str(norm_open);
+    out.push_str(inner);
+    out.push_str(norm_close);
+    Some(close_pos + close_len)
+}
+
+/// Normalizes paired escaped math delimiters (`\\(...\\)` → `\(...\)` and `\\[...\\]` → `\[...\]`)
+/// across plain text and math blocks while leaving unpaired escapes, `$$...$$`, and non-math code
+/// fences untouched.
+#[must_use]
+pub fn normalize_math_delimiters(raw: &str) -> String {
+    if !raw.contains(r"\\(")
+        && !raw.contains(r"\\)")
+        && !raw.contains(r"\\[")
+        && !raw.contains(r"\\]")
+    {
+        return raw.to_string();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if (i == 0 || bytes[i - 1] == b'\n')
+            && let Some(fence_end) = try_skip_non_math_code_fence(raw, i)
+        {
+            out.push_str(&raw[i..fence_end]);
+            i = fence_end;
+            continue;
+        }
+        if bytes[i] == b'$'
+            && !is_escaped_byte_at(bytes, i)
+            && let Some(end) = find_closed_double_dollar_end(raw, bytes, i)
+        {
+            out.push_str(&raw[i..end]);
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'\\'
+            && !is_escaped_byte_at(bytes, i)
+            && let Some(next_i) = try_copy_paired_delimiter(raw, bytes, i, &mut out)
+        {
+            i = next_i;
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 pub(crate) fn normalize_web_whitespace(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
@@ -299,7 +463,7 @@ pub fn render_math_equation(
 /// Returns `(inner_or_trimmed, Some(display_mode))` when an outer math delimiter was removed, or
 /// `(normalized_trimmed, None)` otherwise.
 pub fn strip_math_delimiters(raw: &str) -> (String, Option<bool>) {
-    let normalized = normalize_web_whitespace(raw);
+    let normalized = normalize_math_delimiters(&normalize_web_whitespace(raw));
     let trimmed = normalized.trim();
     if trimmed.is_empty() {
         return (String::new(), None);
@@ -1559,5 +1723,49 @@ mod tests {
         );
         assert!(detect_pasted_latex_formula(r"\\server\share\alpha.txt").is_none());
         assert!(detect_pasted_latex_formula(r"\\frac{1}{2}").is_some());
+    }
+
+    #[test]
+    fn normalize_math_delimiters_normalizes_inline_and_block_pairs_without_corrupting_text() {
+        assert_eq!(
+            normalize_math_delimiters(r"\\(E = mc^2\\)"),
+            r"\(E = mc^2\)"
+        );
+        assert_eq!(
+            normalize_math_delimiters(r"Mixed \\(a + b\) and \(c + d\\)."),
+            r"Mixed \(a + b\) and \(c + d\)."
+        );
+        assert_eq!(
+            normalize_math_delimiters(r"(see \\(x > 0\\))"),
+            r"(see \(x > 0\))"
+        );
+        assert_eq!(
+            normalize_math_delimiters(r"\\[x^2 + y^2 = r^2\\]"),
+            r"\[x^2 + y^2 = r^2\]"
+        );
+        assert_eq!(
+            normalize_math_delimiters(r"$$\begin{pmatrix} a & b \\[4pt] c & d \end{pmatrix}$$"),
+            r"$$\begin{pmatrix} a & b \\[4pt] c & d \end{pmatrix}$$"
+        );
+        assert_eq!(
+            normalize_math_delimiters(r"Normal (hello) and path\\(test)"),
+            r"Normal (hello) and path\\(test)"
+        );
+        assert_eq!(
+            normalize_math_delimiters(r"Normal (hello) and tail \\)"),
+            r"Normal (hello) and tail \\)"
+        );
+        assert_eq!(
+            normalize_math_delimiters("```python\nx = \"\\\\(a + b\\\\)\"\n```"),
+            "```python\nx = \"\\\\(a + b\\\\)\"\n```"
+        );
+        assert_eq!(
+            strip_math_delimiters(r"\\( E = mc^2 \\)"),
+            ("E = mc^2".to_string(), Some(false))
+        );
+        assert_eq!(
+            strip_math_delimiters(r"\\( E = mc^2 \)"),
+            ("E = mc^2".to_string(), Some(false))
+        );
     }
 }

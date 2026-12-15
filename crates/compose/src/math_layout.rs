@@ -404,34 +404,60 @@ fn try_match_fenced_math(text: &str, line_start: usize) -> Option<FencedBlockMat
     None
 }
 
-fn strip_outer_math_bracket_range(text: &str, start: usize, end: usize) -> Option<Range<usize>> {
-    let s = &text[start..end];
-    let (open_len, close_len, marker) = if s.starts_with("$$") && s.ends_with("$$") && s.len() >= 4
-    {
-        (2usize, 2usize, "$$")
-    } else if s.starts_with(r"\\[") && s.ends_with(r"\\]") && s.len() >= 6 {
-        (3, 3, r"\\]")
-    } else if s.starts_with(r"\[") && s.ends_with(r"\]") && s.len() >= 4 {
-        (2, 2, r"\]")
-    } else if s.starts_with(r"\\(") && s.ends_with(r"\\)") && s.len() >= 6 {
-        (3, 3, r"\\)")
-    } else if s.starts_with(r"\(") && s.ends_with(r"\)") && s.len() >= 4 {
-        (2, 2, r"\)")
-    } else if !s.starts_with("$$") && s.starts_with('$') && s.ends_with('$') && s.len() >= 2 {
-        (1, 1, "$")
+fn strip_outer_escaped_brackets(s: &str) -> Option<(usize, usize)> {
+    let (open_len, single_close, double_close, close_byte) = if s.starts_with(r"\\[") {
+        (3usize, r"\]", r"\\]", b']')
+    } else if s.starts_with(r"\[") {
+        (2, r"\]", r"\\]", b']')
+    } else if s.starts_with(r"\\(") {
+        (3, r"\)", r"\\)", b')')
+    } else if s.starts_with(r"\(") {
+        (2, r"\)", r"\\)", b')')
     } else {
         return None;
     };
-    let raw_inner = &s[open_len..s.len() - close_len];
-    let bytes = raw_inner.as_bytes();
-    if raw_inner
-        .match_indices(marker)
-        .any(|(idx, _)| !is_escaped_at(bytes, idx))
-    {
+    let close_len = if s.ends_with(double_close) {
+        3usize
+    } else if s.ends_with(single_close) {
+        2
+    } else {
+        return None;
+    };
+    if s.len() < open_len + close_len {
         return None;
     }
+    let raw_inner = &s[open_len..s.len() - close_len];
+    if crate::math::find_paired_close_delimiter(raw_inner.as_bytes(), 0, close_byte).is_some() {
+        return None;
+    }
+    Some((open_len, close_len))
+}
+
+fn strip_outer_math_bracket_range(text: &str, start: usize, end: usize) -> Option<Range<usize>> {
+    let s = &text[start..end];
+    let (open_len, close_len) = if let Some((ol, cl)) = strip_outer_escaped_brackets(s) {
+        (ol, cl)
+    } else {
+        let (ol, cl, marker) = if s.starts_with("$$") && s.ends_with("$$") && s.len() >= 4 {
+            (2usize, 2usize, "$$")
+        } else if !s.starts_with("$$") && s.starts_with('$') && s.ends_with('$') && s.len() >= 2 {
+            (1, 1, "$")
+        } else {
+            return None;
+        };
+        let raw_inner = &s[ol..s.len() - cl];
+        let bytes = raw_inner.as_bytes();
+        if raw_inner
+            .match_indices(marker)
+            .any(|(idx, _)| !is_escaped_at(bytes, idx))
+        {
+            return None;
+        }
+        (ol, cl)
+    };
     let abs_base = start + open_len;
-    let range = trimmed_web_range(text, abs_base, abs_base + raw_inner.len());
+    let abs_end = end - close_len;
+    let range = trimmed_web_range(text, abs_base, abs_end);
     (range.start < range.end).then_some(range)
 }
 
@@ -498,21 +524,25 @@ fn try_match_delimited_math(
     start: usize,
 ) -> Option<(MixedMathSegmentKind, usize, Range<usize>)> {
     let rest = &text[start..];
-    if rest.starts_with(r"\\[") {
-        let close = find_unescaped_marker(text, bytes, start + 3, r"\\]")?;
-        let inner = start + 3..close;
+    if rest.starts_with(r"\\[") || rest.starts_with(r"\[") {
+        let open_len = if rest.starts_with(r"\\[") { 3 } else { 2 };
+        let (close, close_len) =
+            crate::math::find_paired_close_delimiter(bytes, start + open_len, b']')?;
+        let inner = start + open_len..close;
         return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
             MixedMathSegmentKind::DisplayMath,
-            close + 3,
+            close + close_len,
             inner,
         ));
     }
-    if rest.starts_with(r"\\(") {
-        let close = find_unescaped_marker(text, bytes, start + 3, r"\\)")?;
-        let inner = start + 3..close;
+    if rest.starts_with(r"\\(") || rest.starts_with(r"\(") {
+        let open_len = if rest.starts_with(r"\\(") { 3 } else { 2 };
+        let (close, close_len) =
+            crate::math::find_paired_close_delimiter(bytes, start + open_len, b')')?;
+        let inner = start + open_len..close;
         return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
             MixedMathSegmentKind::InlineMath,
-            close + 3,
+            close + close_len,
             inner,
         ));
     }
@@ -521,24 +551,6 @@ fn try_match_delimited_math(
         let inner = start + 2..close;
         return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
             MixedMathSegmentKind::DisplayMath,
-            close + 2,
-            inner,
-        ));
-    }
-    if rest.starts_with(r"\[") {
-        let close = find_unescaped_marker(text, bytes, start + 2, r"\]")?;
-        let inner = start + 2..close;
-        return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
-            MixedMathSegmentKind::DisplayMath,
-            close + 2,
-            inner,
-        ));
-    }
-    if rest.starts_with(r"\(") {
-        let close = find_unescaped_marker(text, bytes, start + 2, r"\)")?;
-        let inner = start + 2..close;
-        return (!trim_web_ws(&text[inner.clone()]).is_empty()).then_some((
-            MixedMathSegmentKind::InlineMath,
             close + 2,
             inner,
         ));
@@ -2244,5 +2256,58 @@ mod tests {
         assert!(export_notebook_pdf(&doc).starts_with(b"%PDF-1.4"));
         assert!(render_document_svg(&doc).matches("<svg").count() >= 7);
         assert!(!render_document(&doc, None).encode_png().unwrap().is_empty());
+    }
+
+    #[test]
+    fn double_and_mixed_escaped_inline_and_block_delimiters_render_consistently() {
+        let text = concat!(
+            r"Inline \\(E = mc^2\\), frac \\(\frac{a}{b}\\), ",
+            r"mixed \\(x + 1\) and \(y + 2\\), ",
+            r"nested parens \\(f(x) = (x+1)^2\\), ",
+            r"wrapped (see \\(x > 0\\)), ",
+            r"block \\[a^2 + b^2 = c^2\\], ",
+            r"normal (prose) and unpaired path\\(test)."
+        );
+        let segs = scan_mixed_math_segments(text);
+        let math_segs: Vec<&MixedMathSegment> = segs
+            .iter()
+            .filter(|s| s.kind != MixedMathSegmentKind::PlainText)
+            .collect();
+        assert_eq!(math_segs.len(), 7, "segments: {segs:?}");
+        assert_eq!(math_segs[0].kind, MixedMathSegmentKind::InlineMath);
+        assert_eq!(&text[math_segs[0].inner_range.clone()], "E = mc^2");
+        assert_eq!(math_segs[1].kind, MixedMathSegmentKind::InlineMath);
+        assert_eq!(&text[math_segs[1].inner_range.clone()], r"\frac{a}{b}");
+        assert_eq!(math_segs[2].kind, MixedMathSegmentKind::InlineMath);
+        assert_eq!(&text[math_segs[2].inner_range.clone()], "x + 1");
+        assert_eq!(math_segs[3].kind, MixedMathSegmentKind::InlineMath);
+        assert_eq!(&text[math_segs[3].inner_range.clone()], "y + 2");
+        assert_eq!(math_segs[4].kind, MixedMathSegmentKind::InlineMath);
+        assert_eq!(&text[math_segs[4].inner_range.clone()], "f(x) = (x+1)^2");
+        assert_eq!(math_segs[5].kind, MixedMathSegmentKind::InlineMath);
+        assert_eq!(&text[math_segs[5].inner_range.clone()], "x > 0");
+        assert_eq!(math_segs[6].kind, MixedMathSegmentKind::DisplayMath);
+        assert_eq!(&text[math_segs[6].inner_range.clone()], "a^2 + b^2 = c^2");
+
+        let item = TextItem {
+            text: text.to_string(),
+            size: 16.0,
+            max_width: Some(600.0),
+            ..TextItem::default()
+        };
+        let layout = layout_mixed_text_item(794, &item, |c| c).expect("layout succeeds");
+        assert_eq!(layout.math_count, 7);
+
+        let plain_joined: String = layout
+            .lines
+            .iter()
+            .flat_map(|l| l.items.iter())
+            .filter_map(|it| match it {
+                MixedLineItem::Text(r) => Some(r.text.as_str()),
+                MixedLineItem::Math(_) => None,
+            })
+            .collect();
+        assert!(plain_joined.contains("normal (prose)"));
+        assert!(plain_joined.contains(r"path\\(test)"));
     }
 }

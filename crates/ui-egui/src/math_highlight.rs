@@ -282,6 +282,31 @@ mod tests {
             spans.iter().all(|(r, _, _)| r.end <= broken_start),
             "invalid formula must stay unhighlighted without error tokens: {spans:?}"
         );
+
+        let inline_escaped =
+            r"Inline \\(x^2\\) and mixed \\(\frac{a}{b}\) plus (normal) and unpaired \\(bad).";
+        let inline_spans = collect_mixed_math_highlight_spans(inline_escaped);
+        assert!(
+            inline_spans
+                .iter()
+                .any(|(r, k, f)| *k == LatexHighlightKind::Delimiter
+                    && *f == FormulaFlavor::Latex
+                    && &inline_escaped[r.clone()] == r"\\("),
+            "expected double-escaped inline delimiter highlight in {inline_spans:?}"
+        );
+        assert!(
+            inline_spans
+                .iter()
+                .any(|(r, k, f)| *k == LatexHighlightKind::Command
+                    && *f == FormulaFlavor::Latex
+                    && &inline_escaped[r.clone()] == r"\frac"),
+            "expected mixed inline command highlight in {inline_spans:?}"
+        );
+        let normal_pos = inline_escaped.find("(normal)").unwrap();
+        assert!(
+            inline_spans.iter().all(|(r, _, _)| r.end <= normal_pos),
+            "normal parens and unpaired \\\\( must stay plain: {inline_spans:?}"
+        );
     }
 
     #[test]
