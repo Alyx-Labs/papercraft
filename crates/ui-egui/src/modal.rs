@@ -1057,10 +1057,10 @@ fn show_dialog(
     let mut footer_rect = egui::Rect::NOTHING;
 
     let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
-    let modal_frame = egui::Frame::NONE
+    let modal_frame = crate::squircle::SquircleFrame::new()
         .fill(t.field_bg)
         .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(12.0)
+        .corner_radius(12)
         .inner_margin(margin)
         .shadow(shadow);
 

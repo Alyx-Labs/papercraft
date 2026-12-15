@@ -2,8 +2,8 @@
 
 use egui::epaint::{Vertex, WHITE_UV};
 use egui::{
-    Color32, CornerRadius, Frame, Margin, Mesh, Order, Rect, RichText, Sense, Stroke, StrokeKind,
-    Vec2, pos2,
+    Color32, CornerRadius, Margin, Mesh, Order, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+    pos2,
 };
 use papercraft_color::Color;
 use papercraft_doc::{
@@ -15,6 +15,7 @@ use serde_json::json;
 
 use crate::PaperCraftApp;
 use crate::icons::{Icon, compact_icon_button, icon_button, icon_button_rejectable, paint_icon};
+use crate::squircle::SquircleFrame;
 use crate::theme::{Tokens, to_color32};
 
 const POPOVER_WIDTH: f32 = 288.0;
@@ -446,10 +447,10 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 
     let area_id = ui.make_persistent_id("papercraft_color_picker_popover");
     let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
-    let frame = Frame::NONE
+    let frame = SquircleFrame::new()
         .fill(t.field_bg)
         .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(10)
         .inner_margin(Margin::same(margin))
         .shadow(shadow);
 
@@ -1060,12 +1061,12 @@ fn draw_palette_row(
             crate::motion::lerp_color(t.border, t.text_muted, hov_t * 0.5)
         };
         let p = ui.painter();
-        p.rect_filled(row_rect, CornerRadius::same(7), fill);
-        p.rect_stroke(
+        crate::squircle::paint_squircle(
+            p,
             row_rect,
-            CornerRadius::same(7),
+            7.0,
+            fill,
             Stroke::new(if is_active { 1.3 } else { 1.0 }, border),
-            StrokeKind::Inside,
         );
 
         let text_left = if is_active {
@@ -1153,17 +1154,12 @@ fn draw_palette_row(
             t,
             reject_t,
         );
-        if act_fill != Color32::TRANSPARENT {
-            p.rect_filled(paint_action_rect, CornerRadius::same(5), act_fill);
-        }
-        if reject_t > 0.001 {
-            p.rect_stroke(
-                paint_action_rect,
-                CornerRadius::same(5),
-                Stroke::new(1.0, act_border),
-                StrokeKind::Inside,
-            );
-        }
+        let stroke = if reject_t > 0.001 {
+            Stroke::new(1.0, act_border)
+        } else {
+            Stroke::NONE
+        };
+        crate::squircle::paint_squircle(p, paint_action_rect, 5.0, act_fill, stroke);
         paint_icon(
             p,
             Rect::from_center_size(paint_action_rect.center(), Vec2::splat(14.0)),
@@ -2131,13 +2127,7 @@ fn draw_danger_button(
             t.border
         };
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(7), fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(7),
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
+        crate::squircle::paint_squircle(p, rect, 7.0, fill, Stroke::new(1.0, border));
         let mut cursor_x = rect.left() + 10.0;
         if let Some(ic) = icon {
             let ic_rect =

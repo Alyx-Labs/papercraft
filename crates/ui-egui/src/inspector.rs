@@ -14,10 +14,10 @@ use crate::icons::{
 use crate::theme::{Tokens, to_color32};
 use crate::{PaperCraftApp, SettingsTab};
 
-pub(crate) fn card_frame(t: &Tokens) -> Frame {
-    Frame::new()
+pub(crate) fn card_frame(t: &Tokens) -> crate::squircle::SquircleFrame {
+    crate::squircle::SquircleFrame::new()
         .fill(t.field_bg)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(8)
         .inner_margin(Margin::same(10))
         .stroke(Stroke::new(1.0, t.border))
 }
@@ -63,10 +63,10 @@ fn draw_stylus_button_row(
     let badge_fg = if spec.active { t.accent } else { t.text_muted };
 
     let mut chosen = None;
-    Frame::new()
+    crate::squircle::SquircleFrame::new()
         .fill(fill)
         .stroke(Stroke::new(stroke_w, border))
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(7)
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -230,10 +230,10 @@ fn draw_stylus_disconnected_card(ui: &mut egui::Ui, t: &Tokens) {
             t,
         );
 
-        Frame::new()
+        crate::squircle::SquircleFrame::new()
             .fill(t.panel_bg)
             .stroke(Stroke::new(1.0, t.border))
-            .corner_radius(CornerRadius::same(7))
+            .corner_radius(7)
             .inner_margin(Margin::symmetric(9, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -285,10 +285,10 @@ fn draw_stylus_shortcuts_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
             t,
         );
 
-        Frame::new()
+        crate::squircle::SquircleFrame::new()
             .fill(t.success_bg)
             .stroke(Stroke::new(1.0, t.success_border))
-            .corner_radius(CornerRadius::same(7))
+            .corner_radius(7)
             .inner_margin(Margin::symmetric(9, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());

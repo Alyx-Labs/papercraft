@@ -28,6 +28,7 @@ use crate::icons::{
     sized_borderless_icon_button, sized_borderless_icon_button_with_state, toggle_switch_row,
     toolbar_icon_button, toolbar_thin_icon_button, tray_icon_button, tray_icon_button_width,
 };
+use crate::squircle::{SquircleFrame, paint_squircle, paint_squircle_filled};
 use crate::theme::{Tokens, to_color32};
 
 const TOOLBAR_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
@@ -366,14 +367,15 @@ fn draw_size_tile_bg(
         crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.4), hover_t);
     let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, select_t);
     let p = ui.painter();
-    p.rect_filled(tile_rect, CornerRadius::same(7), fill);
-    if select_t > 0.01 {
-        p.rect_stroke(
-            tile_rect,
-            CornerRadius::same(7),
-            Stroke::new(1.2, t.accent.gamma_multiply(select_t)),
-            StrokeKind::Inside,
-        );
+    if fill != Color32::TRANSPARENT || select_t > 0.01 {
+        let stroke = if select_t > 0.01 {
+            Stroke::new(1.2, t.accent.gamma_multiply(select_t))
+        } else {
+            Stroke::NONE
+        };
+        crate::squircle::paint_squircle(p, tile_rect, 7.0, fill, stroke);
+    } else {
+        p.rect_filled(tile_rect, CornerRadius::same(7), fill);
     }
     (tile_rect, resp, select_t)
 }
@@ -458,12 +460,12 @@ fn paint_drag_size_readout(
     };
     let top = raw_top.clamp(screen.top(), max_y);
     let pill_rect = egui::Rect::from_min_size(egui::pos2(left, top), pill_size);
-    painter.rect(
+    crate::squircle::paint_squircle(
+        &painter,
         pill_rect,
-        CornerRadius::same(6),
+        6.0,
         t.field_bg,
         Stroke::new(1.0, t.border),
-        StrokeKind::Inside,
     );
     let text_pos = egui::pos2(
         pill_rect.center().x - galley.size().x * 0.5,
@@ -1328,7 +1330,7 @@ fn toggle_toolbar_auto_hide(app: &mut PaperCraftApp, ctx: &egui::Context) {
     state.was_hovered_in_toolbar = false;
     state.resize_settle_s = 0.0;
     state.last_target_visible = true;
-    state.last_step_time_s = None;
+    state.last_step_time_s = ctx.input(|i| i.time.is_finite().then_some(i.time));
     if next {
         state.prev_enabled = true;
         state.linger_remaining_s = AUTO_HIDE_PEEK_LINGER_S;
@@ -1463,14 +1465,18 @@ fn paint_fullscreen_button(ui: &egui::Ui, spec: &FullscreenButtonPaint<'_>) {
         fill = crate::motion::lerp_color(fill, ring_color, 0.16 * ring_p * ring_a);
     }
 
-    painter.rect_filled(spec.rect, CornerRadius::same(9), fill);
     let border_alpha = auto_hide_t * rest_vis;
+    if fill != Color32::TRANSPARENT {
+        crate::squircle::paint_squircle_filled(painter, spec.rect, 9.0, fill);
+    } else if border_alpha <= 0.01 {
+        painter.rect_filled(spec.rect, CornerRadius::same(9), fill);
+    }
     if border_alpha > 0.01 {
-        painter.rect_stroke(
+        crate::squircle::paint_squircle_stroke(
+            painter,
             spec.rect.shrink(0.5),
-            CornerRadius::same(9),
+            9.0,
             Stroke::new(1.25, pal.active_border.gamma_multiply(border_alpha)),
-            StrokeKind::Inside,
         );
     }
 
@@ -1545,7 +1551,7 @@ fn draw_fullscreen_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             middle_down: i.pointer.middle_down(),
             primary_clicked,
             secondary_clicked,
-            pointer_pos: i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
+            pointer_pos: i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
             press_origin: i.pointer.press_origin(),
             press_start_s: i.pointer.press_start_time(),
             multi_touch_active: i.multi_touch().is_some(),
@@ -3398,9 +3404,10 @@ fn draw_color_dock_grip(
         act_t,
     );
     if ui.is_rect_visible(grip_rect) {
-        ui.painter().rect_filled(
+        paint_squircle_filled(
+            ui.painter(),
             grip_rect,
-            CornerRadius::same(COLOR_DOCK_INNER_CORNER_RADIUS),
+            f32::from(COLOR_DOCK_INNER_CORNER_RADIUS),
             pill_fill,
         );
         let icon_rect = egui::Rect::from_center_size(
@@ -3601,12 +3608,12 @@ fn draw_shape_channel_switch(
 
     if ui.is_rect_visible(track_rect) {
         let p = ui.painter();
-        p.rect(
+        crate::squircle::paint_squircle(
+            p,
             track_rect,
-            CornerRadius::same(8),
+            8.0,
             t.toolbar_bg,
             Stroke::new(1.0, t.border),
-            StrokeKind::Inside,
         );
 
         for idx in 0..2 {
@@ -3617,9 +3624,10 @@ fn draw_shape_channel_switch(
                 hovered[idx] && !is_active,
             );
             if hover_t > 0.02 {
-                p.rect_filled(
+                crate::squircle::paint_squircle_filled(
+                    p,
                     seg_rects[idx],
-                    CornerRadius::same(6),
+                    6.0,
                     t.border.gamma_multiply(0.35 * hover_t),
                 );
             }
@@ -3644,12 +3652,12 @@ fn draw_shape_channel_switch(
             egui::pos2(target_r.left(), anim_y0),
             egui::pos2(target_r.right(), anim_y1),
         );
-        p.rect(
+        crate::squircle::paint_squircle(
+            p,
             pill_rect,
-            CornerRadius::same(6),
+            6.0,
             t.accent_soft,
             Stroke::new(1.2, t.accent),
-            StrokeKind::Inside,
         );
 
         for (idx, (_, icon, label, preview, _)) in segments.iter().enumerate() {
@@ -4155,12 +4163,12 @@ fn draw_preset_dock_tile(
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect(
+        paint_squircle(
+            p,
             rect,
-            CornerRadius::same(COLOR_DOCK_INNER_CORNER_RADIUS),
+            f32::from(COLOR_DOCK_INNER_CORNER_RADIUS),
             fill,
             Stroke::new(border_w, border_c),
-            StrokeKind::Inside,
         );
 
         let top_cy = rect.top() + 12.5;
@@ -4319,13 +4327,25 @@ fn draw_preset_dock_icon_button(
         };
         let (fill, stroke_c, icon_c) =
             crate::motion::lerp_reject_colors(base_fill, base_stroke, base_icon, t, shake_t);
-        p.rect(
-            paint_rect,
-            CornerRadius::same(spec.corner_radius),
-            fill,
-            Stroke::new(1.0, stroke_c),
-            StrokeKind::Inside,
-        );
+        let radius_f = f32::from(spec.corner_radius);
+        let visible_bg = fill != Color32::TRANSPARENT || stroke_c != Color32::TRANSPARENT;
+        if visible_bg && radius_f < spec.outer_size * 0.45 {
+            crate::squircle::paint_squircle(
+                p,
+                paint_rect,
+                radius_f,
+                fill,
+                Stroke::new(1.0, stroke_c),
+            );
+        } else {
+            p.rect(
+                paint_rect,
+                CornerRadius::same(spec.corner_radius),
+                fill,
+                Stroke::new(1.0, stroke_c),
+                StrokeKind::Inside,
+            );
+        }
         let icon_rect =
             egui::Rect::from_center_size(paint_rect.center(), Vec2::splat(spec.icon_size));
         paint_icon(p, icon_rect, spec.icon, icon_c);
@@ -6786,10 +6806,10 @@ fn show_top_context_tray_in_rect(
         .show(ui.ctx(), |ui| {
             ui.set_max_width(max_frame_w);
             ui.multiply_opacity(reveal);
-            egui::Frame::new()
+            SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(CONTEXT_TRAY_CORNER_RADIUS))
+                .corner_radius(CONTEXT_TRAY_CORNER_RADIUS)
                 .inner_margin(egui::Margin::symmetric(
                     CONTEXT_TRAY_INNER_MARGIN_X as i8,
                     CONTEXT_TRAY_INNER_MARGIN_Y as i8,
@@ -7914,10 +7934,10 @@ fn show_color_dock_in_rect(
         .show(ui.ctx(), |ui| {
             let area_layer_id = ui.layer_id();
             ui.multiply_opacity(reveal);
-            let frame_resp = egui::Frame::new()
+            let frame_resp = SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(COLOR_DOCK_BORDER_WIDTH, border_c))
-                .corner_radius(CornerRadius::same(COLOR_DOCK_CORNER_RADIUS))
+                .corner_radius(COLOR_DOCK_CORNER_RADIUS)
                 .shadow(shadow)
                 .inner_margin(egui::Margin::symmetric(
                     COLOR_DOCK_INNER_MARGIN_X as i8,
@@ -9276,7 +9296,7 @@ fn point_in_auto_hide_toolbar(app: &PaperCraftApp, pos: Pos2) -> bool {
         if !rect_is_valid(r) {
             return false;
         }
-        let hit_rect = if state.reveal >= 0.95 {
+        let hit_rect = if state.reveal >= 0.95 && state.last_target_visible {
             r.expand(4.0)
         } else {
             r
@@ -9504,6 +9524,29 @@ fn step_toolbar_auto_hide(
     let canvas_busy = auto_hide_canvas_busy(app);
     let canvas_drawing_busy = auto_hide_canvas_drawing_busy(app);
     let modal_open = app.view.active_modal.is_some() || app.view.motion.modal.rendered.is_some();
+    let (primary_down, live_pointer_pos) = ctx.input(|i| {
+        let down = i.pointer.primary_down();
+        let pos = i
+            .pointer
+            .hover_pos()
+            .or_else(|| down.then(|| i.pointer.interact_pos()).flatten());
+        (down, pos)
+    });
+    let mouse_pos = (!app.stylus.is_pen_in_proximity())
+        .then_some(live_pointer_pos)
+        .flatten();
+    let pen_pos = app
+        .stylus
+        .is_pen_in_proximity()
+        .then(|| app.stylus.last_pen_pos().or(live_pointer_pos))
+        .flatten();
+    let active_pointer_pos = pen_pos.or(mouse_pos);
+    let last_toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+    app.view.motion.fullscreen_hold.sync_auto_hide_engagement(
+        primary_down,
+        active_pointer_pos,
+        last_toolbar_rect,
+    );
     let popover_holds_toolbar = !modal_open
         && (app.view.elements_popover_open
             || app.view.smoothing_popover_open
@@ -9511,19 +9554,7 @@ fn step_toolbar_auto_hide(
             || app.view.color_picker.open
             || app.view.motion.toolbar_auto_hide.position_menu_open
             || app.view.motion.toolbar_auto_hide.tab_strip_hold
-            || app.view.motion.fullscreen_hold.is_pointer_engaged());
-    let mouse_pos = (!app.stylus.is_pen_in_proximity())
-        .then(|| ctx.input(|i| i.pointer.hover_pos()))
-        .flatten();
-    let pen_pos = app
-        .stylus
-        .is_pen_in_proximity()
-        .then(|| {
-            app.stylus
-                .last_pen_pos()
-                .or_else(|| ctx.input(|i| i.pointer.hover_pos()))
-        })
-        .flatten();
+            || (primary_down && app.view.motion.fullscreen_hold.is_pointer_engaged()));
     let press_pos = primary_press_origin_in_frame(ctx);
     let excluded = [mouse_pos, pen_pos]
         .into_iter()
@@ -10170,6 +10201,9 @@ pub(crate) fn show_editor_chrome(
         app.view.last_mobile_tool_dock_rect = None;
         app.view.motion.toolbar_auto_hide.position_menu_open = false;
         app.view.motion.toolbar_auto_hide.tab_strip_hold = false;
+        if !ui.ctx().input(|i| i.pointer.primary_down()) {
+            app.view.motion.fullscreen_hold.reset();
+        }
     }
     rect
 }
@@ -10257,8 +10291,7 @@ fn draw_sticker_search_input(
     );
     if ui.is_rect_visible(box_rect) {
         let p = ui.painter();
-        p.rect_filled(box_rect, CornerRadius::same(14), fill);
-        p.rect_stroke(box_rect, CornerRadius::same(14), stroke, StrokeKind::Inside);
+        crate::squircle::paint_squircle(p, box_rect, 12.0, fill, stroke);
     }
     let inner_rect = box_rect.shrink2(Vec2::new(10.0, 2.0));
     let mut child = ui.new_child(
@@ -10359,13 +10392,7 @@ fn draw_sticker_folder_pill_dropdown(
         let p = ui.painter();
         let fill = crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hov);
         let stroke_c = crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.55), hov);
-        p.rect_filled(rect, CornerRadius::same(14), fill);
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(14),
-            Stroke::new(1.0, stroke_c),
-            StrokeKind::Inside,
-        );
+        crate::squircle::paint_squircle(p, rect, 12.0, fill, Stroke::new(1.0, stroke_c));
         let folder_rect = egui::Rect::from_center_size(
             egui::pos2(rect.left() + pad_l + icon_dim * 0.5, rect.center().y),
             Vec2::splat(icon_dim),
@@ -10795,10 +10822,10 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         .constrain_to(viewport.shrink(6.0))
         .fade_in(false)
         .show(&ctx, |ui| {
-            egui::Frame::new()
+            SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(14))
+                .corner_radius(14)
                 .shadow(egui::Shadow {
                     offset: [0, 8],
                     blur: 22,
@@ -11670,12 +11697,12 @@ fn paint_smoothing_slider_readout(
     };
     let top = raw_top.clamp(screen.top(), max_y);
     let pill_rect = egui::Rect::from_min_size(egui::pos2(left, top), pill_size);
-    painter.rect(
+    crate::squircle::paint_squircle(
+        &painter,
         pill_rect,
-        CornerRadius::same(6),
+        6.0,
         t.field_bg,
         Stroke::new(1.0, t.border),
-        StrokeKind::Inside,
     );
     painter.galley(
         egui::pos2(
@@ -11860,10 +11887,10 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
         .constrain_to(viewport.shrink(6.0))
         .fade_in(false)
         .show(&ctx, |ui| {
-            egui::Frame::new()
+            SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(10)
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 18,
@@ -12029,10 +12056,10 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         .constrain_to(viewport.shrink(6.0))
         .fade_in(false)
         .show(&ctx, |ui| {
-            egui::Frame::new()
+            SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(10)
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 18,
@@ -12436,12 +12463,12 @@ fn draw_element_section(
                 };
                 if ui.is_rect_visible(rect) {
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(10), fill);
-                    p.rect_stroke(
+                    crate::squircle::paint_squircle(
+                        p,
                         rect,
-                        CornerRadius::same(10),
+                        10.0,
+                        fill,
                         Stroke::new(if is_renaming { 1.3 } else { 1.0 }, border_c),
-                        StrokeKind::Inside,
                     );
                     let tray_fill = t.preview_well_bg();
                     let show_label_row = ctx.show_names && !is_renaming;
@@ -12454,7 +12481,7 @@ fn draw_element_section(
                         rect.min + Vec2::new(6.0, 6.0),
                         Vec2::new(card_w - 12.0, preview_h),
                     );
-                    p.rect_filled(preview_rect, CornerRadius::same(7), tray_fill);
+                    crate::squircle::paint_squircle_filled(p, preview_rect, 7.0, tray_fill);
                     let paint_rect = if ctx.allow_delete {
                         preview_rect.shrink(3.0)
                     } else {
@@ -13028,6 +13055,14 @@ mod tests {
                         {
                             squares.push(rs.rect);
                         }
+                        egui::Shape::Path(path) if path.closed => {
+                            let r = path.visual_bounding_rect();
+                            if (r.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                                && (r.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                            {
+                                squares.push(r);
+                            }
+                        }
                         egui::Shape::Vec(items) => {
                             for item in items {
                                 scan(item, header, texts, tabs, squares);
@@ -13184,6 +13219,15 @@ mod tests {
                             tabs.push(rs.rect);
                         } else if (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5 {
                             squares.push(rs.rect);
+                        }
+                    }
+                    egui::Shape::Path(path) if path.closed => {
+                        let r = path.visual_bounding_rect();
+                        if header.contains(r.center())
+                            && (r.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                            && (r.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                        {
+                            squares.push(r);
                         }
                     }
                     egui::Shape::Vec(items) => {
@@ -13425,14 +13469,19 @@ mod tests {
         let toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
         let mut squares = Vec::new();
         for c in &shapes {
-            if let egui::Shape::Rect(rs) = &c.shape
-                && toolbar_rect.contains(rs.rect.center())
-                && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
-                && (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
-                && rs.rect.center().x > 55.0
-                && rs.rect.center().x < 240.0
+            let rect_opt = match &c.shape {
+                egui::Shape::Rect(rs) => Some(rs.rect),
+                egui::Shape::Path(path) if path.closed => Some(path.visual_bounding_rect()),
+                _ => None,
+            };
+            if let Some(r) = rect_opt
+                && toolbar_rect.contains(r.center())
+                && (r.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                && (r.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                && r.center().x > 55.0
+                && r.center().x < 240.0
             {
-                squares.push(rs.rect);
+                squares.push(r);
             }
         }
         squares.sort_by(|a, b| a.left().total_cmp(&b.left()));
@@ -13500,14 +13549,19 @@ mod tests {
     ) -> egui::Pos2 {
         let mut squares = Vec::new();
         for c in shapes {
-            if let egui::Shape::Rect(rs) = &c.shape
-                && toolbar_rect.contains(rs.rect.center())
-                && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
-                && (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
-                && rs.rect.center().x > 55.0
-                && rs.rect.center().x < 240.0
+            let rect_opt = match &c.shape {
+                egui::Shape::Rect(rs) => Some(rs.rect),
+                egui::Shape::Path(path) if path.closed => Some(path.visual_bounding_rect()),
+                _ => None,
+            };
+            if let Some(r) = rect_opt
+                && toolbar_rect.contains(r.center())
+                && (r.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                && (r.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                && r.center().x > 55.0
+                && r.center().x < 240.0
             {
-                squares.push(rs.rect);
+                squares.push(r);
             }
         }
         squares.sort_by(|a, b| a.left().total_cmp(&b.left()));
@@ -13706,6 +13760,93 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_hold_drag_out_after_activating_auto_hide_collapses_without_flicker() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        let shapes_init = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+        let toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let fs_pos = find_fullscreen_toolbar_button_pos(&shapes_init, toolbar_rect);
+
+        // Hold Fullscreen button until Auto-hide activates, keeping primary pointer pressed.
+        let _ = hold_fullscreen_button_to_toggle_auto_hide(&ctx, &mut app, viewport, &mut time, fs_pos);
+        assert!(app.session.prefs.toolbar_auto_hide);
+
+        // Drag smoothly out of the toolbar (including slight border jitter right outside the edge)
+        // while still holding the primary mouse/stylus button down.
+        let bottom = toolbar_rect.bottom();
+        let drag_ys = [
+            fs_pos.y + 10.0,
+            bottom - 2.0,
+            bottom + 6.0,
+            bottom + 3.0, // subtle 3px jitter near bottom edge must not re-open toolbar
+            bottom + 14.0,
+            bottom + 40.0,
+            bottom + 80.0,
+            bottom + 120.0,
+        ];
+        let mut started_hiding = false;
+        let mut prev_reveal = app.view.motion.toolbar_auto_hide.reveal;
+        for step in 0..24 {
+            let y = drag_ys[step.min(drag_ys.len() - 1)];
+            let dt = 0.016_f32;
+            time += f64::from(dt);
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                dt,
+                vec![egui::Event::PointerMoved(egui::pos2(fs_pos.x, y))],
+            );
+            assert!(
+                app.session.prefs.toolbar_auto_hide,
+                "dragging out while pressed must never double-toggle Auto-hide"
+            );
+            let cur_reveal = app.view.motion.toolbar_auto_hide.reveal;
+            if cur_reveal < 0.999 {
+                started_hiding = true;
+            }
+            if started_hiding {
+                assert!(
+                    cur_reveal <= prev_reveal + 1e-4,
+                    "auto-hide toolbar flickered back open during drag-out on step {step} (prev={prev_reveal}, cur={cur_reveal})"
+                );
+            }
+            prev_reveal = cur_reveal;
+        }
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+            "toolbar must finish collapsing smoothly when pointer is dragged out after hold activation"
+        );
+        assert!(!app.view.motion.fullscreen_hold.is_pointer_engaged());
+
+        // Release pointer outside the toolbar afterwards: must not toggle fullscreen.
+        time += 0.016;
+        let _ = step_editor_frame(
+            &ctx,
+            &mut app,
+            viewport,
+            time,
+            0.016,
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(fs_pos.x, bottom + 120.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!app.is_fullscreen(&ctx));
+        assert!(!app.view.motion.fullscreen_hold.press_consumed);
+    }
+
+    #[test]
     fn fullscreen_toggle_while_auto_hide_active_does_not_bounce_toolbar_during_viewport_resize() {
         let mut app = PaperCraftApp::default();
         crate::open_notebook_in_editor(&mut app, 0);
@@ -13721,14 +13862,19 @@ mod tests {
         let toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
         let mut squares = Vec::new();
         for c in &shapes_init {
-            if let egui::Shape::Rect(rs) = &c.shape
-                && toolbar_rect.contains(rs.rect.center())
-                && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
-                && (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
-                && rs.rect.center().x > 55.0
-                && rs.rect.center().x < 240.0
+            let rect_opt = match &c.shape {
+                egui::Shape::Rect(rs) => Some(rs.rect),
+                egui::Shape::Path(path) if path.closed => Some(path.visual_bounding_rect()),
+                _ => None,
+            };
+            if let Some(r) = rect_opt
+                && toolbar_rect.contains(r.center())
+                && (r.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                && (r.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                && r.center().x > 55.0
+                && r.center().x < 240.0
             {
-                squares.push(rs.rect);
+                squares.push(r);
             }
         }
         squares.sort_by(|a, b| a.left().total_cmp(&b.left()));
@@ -14044,6 +14190,20 @@ mod tests {
                         *best = Some(rect_shape.rect);
                     }
                 }
+                egui::Shape::Path(path)
+                    if path.closed && path.fill == panel_bg && path.points.len() >= 16 =>
+                {
+                    let rect = path.visual_bounding_rect();
+                    if rect.top() >= header_bottom
+                        && rect.top() <= header_bottom + 24.0
+                        && rect.width() >= 80.0
+                        && rect.height() >= 30.0
+                        && rect.height() < 320.0
+                        && best.is_none_or(|cur| rect.area() > cur.area())
+                    {
+                        *best = Some(rect);
+                    }
+                }
                 egui::Shape::Vec(items) => {
                     for item in items {
                         visit(item, panel_bg, header_bottom, best);
@@ -14102,6 +14262,16 @@ mod tests {
                         && rs.rect.height() >= 14.0 =>
                 {
                     out.push(rs.rect);
+                }
+                egui::Shape::Path(path) if path.closed => {
+                    let r = path.visual_bounding_rect();
+                    if tray_rect.contains_rect(r.shrink(0.5))
+                        && (r.width() - tray_rect.width()).abs() > 2.0
+                        && r.width() >= 10.0
+                        && r.height() >= 14.0
+                    {
+                        out.push(r);
+                    }
                 }
                 egui::Shape::Circle(cs) if tray_rect.contains(cs.center) && cs.radius >= 5.0 => {
                     out.push(egui::Rect::from_center_size(
@@ -15440,6 +15610,14 @@ mod tests {
                         && rs.rect.height() >= 200.0 =>
                 {
                     *out = Some(rs.rect);
+                }
+                egui::Shape::Path(path)
+                    if path.closed && path.fill == fill && path.points.len() >= 16 =>
+                {
+                    let rect = path.visual_bounding_rect();
+                    if rect.width() >= 280.0 && rect.height() >= 200.0 {
+                        *out = Some(rect);
+                    }
                 }
                 egui::Shape::Vec(items) => {
                     for s in items {
@@ -17998,6 +18176,16 @@ mod tests {
                 {
                     out.push((rs.rect, clip_rect));
                 }
+                egui::Shape::Path(path) if path.closed && path.points.len() >= 16 => {
+                    let rect = path.visual_bounding_rect();
+                    if (rect.width() - PRESET_DOCK_TILE_SIZE.x).abs() < 0.6
+                        && (rect.height() - PRESET_DOCK_TILE_SIZE.y).abs() < 0.6
+                        && dock_rect.contains(rect.center())
+                        && rect.intersects(clip_rect)
+                    {
+                        out.push((rect, clip_rect));
+                    }
+                }
                 egui::Shape::Vec(items) => {
                     for s in items {
                         visit(s, clip_rect, dock_rect, out);
@@ -18207,6 +18395,19 @@ mod tests {
                 {
                     if best.is_none_or(|cur| rs.rect.area() > cur.area()) {
                         *best = Some(rs.rect);
+                    }
+                }
+                egui::Shape::Path(path)
+                    if path.closed && path.fill == fill && path.points.len() >= 16 =>
+                {
+                    let rect = path.visual_bounding_rect();
+                    if rect.width() >= min_size.x
+                        && rect.width() <= max_size.x
+                        && rect.height() >= min_size.y
+                        && rect.height() <= max_size.y
+                        && best.is_none_or(|cur| rect.area() > cur.area())
+                    {
+                        *best = Some(rect);
                     }
                 }
                 egui::Shape::Vec(items) => {
@@ -18451,6 +18652,24 @@ mod tests {
                         }
                         if rs.stroke.color != Color32::TRANSPARENT && rs.stroke.width > 0.0 {
                             *stroke = rs.stroke;
+                        }
+                    }
+                    egui::Shape::Path(path) if path.closed => {
+                        let r = path.visual_bounding_rect();
+                        if (r.width() - expected_size.x).abs() < 1.2
+                            && (r.height() - expected_size.y).abs() < 1.2
+                            && (r.center() - center).length() < 4.0
+                        {
+                            *found = true;
+                            if path.fill != Color32::TRANSPARENT {
+                                *fill = path.fill;
+                            }
+                            if let egui::epaint::ColorMode::Solid(c) = path.stroke.color
+                                && c != Color32::TRANSPARENT
+                                && path.stroke.width > 0.0
+                            {
+                                *stroke = Stroke::new(path.stroke.width, c);
+                            }
                         }
                     }
                     egui::Shape::Vec(items) => {
@@ -18892,6 +19111,24 @@ mod tests {
                         }
                         if rs.stroke.color != Color32::TRANSPARENT && rs.stroke.width > 0.0 {
                             *stroke = rs.stroke;
+                        }
+                    }
+                    egui::Shape::Path(path) if path.closed => {
+                        let r = path.visual_bounding_rect();
+                        if (r.width() - COLOR_DOCK_PALETTE_BTN_SIZE).abs() < 1.2
+                            && (r.height() - COLOR_DOCK_PALETTE_BTN_SIZE).abs() < 1.2
+                            && (r.center() - center).length() < 4.0
+                        {
+                            *found = true;
+                            if path.fill != Color32::TRANSPARENT {
+                                *fill = path.fill;
+                            }
+                            if let egui::epaint::ColorMode::Solid(c) = path.stroke.color
+                                && c != Color32::TRANSPARENT
+                                && path.stroke.width > 0.0
+                            {
+                                *stroke = Stroke::new(path.stroke.width, c);
+                            }
                         }
                     }
                     egui::Shape::Vec(items) => {
@@ -19444,6 +19681,15 @@ mod tests {
                         } else if (w - TOOLBAR_ROW_HEIGHT).abs() <= 0.6 {
                             out.square_btns.push(rs.rect);
                         }
+                    }
+                }
+                egui::Shape::Path(path) if path.closed => {
+                    let r = path.visual_bounding_rect();
+                    if header.contains(r.center())
+                        && (r.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.8
+                        && (r.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.8
+                    {
+                        out.square_btns.push(r);
                     }
                 }
                 egui::Shape::Mesh(m) if m.vertices.len() == 4 && m.indices.len() == 6 => {
@@ -20750,6 +20996,15 @@ mod tests {
                         && (30.0..=34.0).contains(&rs.rect.height()) =>
                 {
                     out.push(rs.rect);
+                }
+                egui::Shape::Path(path) if path.closed => {
+                    let r = path.visual_bounding_rect();
+                    if tray_rect.contains_rect(r.shrink(0.5))
+                        && (29.5..=34.5).contains(&r.width())
+                        && (29.5..=34.5).contains(&r.height())
+                    {
+                        out.push(r);
+                    }
                 }
                 egui::Shape::Vec(items) => {
                     for item in items {
@@ -22783,6 +23038,15 @@ mod tests {
                             tabs.push(rs.rect);
                         } else if (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5 {
                             squares.push(rs.rect);
+                        }
+                    }
+                    egui::Shape::Path(path) if path.closed => {
+                        let r = path.visual_bounding_rect();
+                        if header.contains(r.center())
+                            && (r.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                            && (r.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.6
+                        {
+                            squares.push(r);
                         }
                     }
                     egui::Shape::Vec(items) => {

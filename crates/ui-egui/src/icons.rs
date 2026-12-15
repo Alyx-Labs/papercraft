@@ -1632,18 +1632,24 @@ fn draw_styled_icon_button_with_opts(
             t,
             reject_t,
         );
-        painter.rect_filled(paint_rect, CornerRadius::same(style.corner_radius), fill);
-        if stroke_color.a() > 0 {
-            let stroke = Stroke::new(
-                crate::motion::lerp_f32(1.0, 1.5, select_t.max(reject_t * 0.5)),
-                stroke_color,
-            );
-            painter.rect_stroke(
+        if fill != Color32::TRANSPARENT || stroke_color.a() > 0 {
+            let stroke = if stroke_color.a() > 0 {
+                Stroke::new(
+                    crate::motion::lerp_f32(1.0, 1.5, select_t.max(reject_t * 0.5)),
+                    stroke_color,
+                )
+            } else {
+                Stroke::NONE
+            };
+            crate::squircle::paint_squircle(
+                painter,
                 paint_rect,
-                CornerRadius::same(style.corner_radius),
+                f32::from(style.corner_radius),
+                fill,
                 stroke,
-                StrokeKind::Inside,
             );
+        } else {
+            painter.rect_filled(paint_rect, CornerRadius::same(style.corner_radius), fill);
         }
 
         let icon_rect = match &galley {
@@ -2509,12 +2515,12 @@ fn paint_switch_track_and_segments(
     let pal = SwitchPalette::for_layout(paint.layout, t);
     let p = ui.painter();
     if !pal.on_header {
-        p.rect(
+        crate::squircle::paint_squircle(
+            p,
             paint.track_rect,
-            CornerRadius::same(paint.metrics.track_radius),
+            f32::from(paint.metrics.track_radius),
             pal.track_bg,
             Stroke::new(1.0, pal.track_border),
-            StrokeKind::Inside,
         );
     }
 
@@ -2553,9 +2559,10 @@ fn paint_switch_track_and_segments(
             } else {
                 t.border.gamma_multiply(0.35 * hover_t)
             };
-            p.rect_filled(
+            crate::squircle::paint_squircle_filled(
+                p,
                 paint.seg_rects[idx],
-                CornerRadius::same(paint.metrics.pill_radius),
+                f32::from(paint.metrics.pill_radius),
                 hov_fill,
             );
         }
@@ -2570,18 +2577,19 @@ fn paint_switch_track_and_segments(
             animate_y,
         );
         if pal.on_header {
-            p.rect_filled(
+            crate::squircle::paint_squircle_filled(
+                p,
                 pill_rect,
-                CornerRadius::same(paint.metrics.pill_radius),
+                f32::from(paint.metrics.pill_radius),
                 pal.active_fill,
             );
         } else {
-            p.rect(
+            crate::squircle::paint_squircle(
+                p,
                 pill_rect,
-                CornerRadius::same(paint.metrics.pill_radius),
+                f32::from(paint.metrics.pill_radius),
                 pal.active_fill,
                 Stroke::new(1.2, pal.active_border),
-                StrokeKind::Inside,
             );
         }
     }
@@ -3282,6 +3290,9 @@ mod tests {
         fn walk(shape: &egui::Shape, fill: Color32, out: &mut Vec<Rect>) {
             match shape {
                 egui::Shape::Rect(r) if r.fill == fill => out.push(r.rect),
+                egui::Shape::Path(p) if p.closed && p.fill == fill => {
+                    out.push(p.visual_bounding_rect());
+                }
                 egui::Shape::Vec(v) => {
                     for s in v {
                         walk(s, fill, out);

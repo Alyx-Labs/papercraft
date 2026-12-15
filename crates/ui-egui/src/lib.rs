@@ -38,6 +38,7 @@ pub mod profile_drawer;
 pub(crate) mod selection_popup;
 pub mod shortcuts_modal;
 pub(crate) mod snap;
+pub(crate) mod squircle;
 pub mod sticker_modal;
 pub mod stylus;
 pub mod sync_worker;
@@ -628,6 +629,7 @@ pub struct ViewState {
     pub tag_edit_focus_pending: bool,
     pub pages_bookmarked_only: bool,
     pub pages_select_mode: bool,
+    pub pages_footer_actions_open: bool,
     pub selected_page_indices: Vec<usize>,
     pub pages_drag_source: Option<usize>,
     pub pending_page_reorder: Option<PendingPageReorder>,
@@ -870,6 +872,7 @@ impl Default for ViewState {
             tag_edit_focus_pending: false,
             pages_bookmarked_only: false,
             pages_select_mode: false,
+            pages_footer_actions_open: false,
             selected_page_indices: Vec::new(),
             pages_drag_source: None,
             pending_page_reorder: None,
@@ -5964,15 +5967,15 @@ fn render_auto_hide_toast(
     let max_y = (bounds.bottom() - pill_h).max(bounds.top());
     let top = (top_y + offset_y).clamp(bounds.top(), max_y);
     let pill_rect = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(pill_w, pill_h));
-    let corners = egui::CornerRadius::same(16);
-
-    painter.add(shadow.as_shape(pill_rect, corners));
-    painter.rect(
+    squircle::paint_squircle_surface(
+        &painter,
         pill_rect,
-        corners,
-        fill,
-        egui::Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
+        squircle::SquircleSurface {
+            fill,
+            stroke: egui::Stroke::new(1.0, border),
+            corner_radius: 16,
+            shadow: Some(shadow),
+        },
     );
     let icon_rect = egui::Rect::from_center_size(
         egui::pos2(
@@ -6047,6 +6050,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.view.notebook_tag_input_draft.clear();
     app.view.pages_bookmarked_only = false;
     app.view.pages_select_mode = false;
+    app.view.pages_footer_actions_open = false;
     app.view.selected_page_indices.clear();
     app.view.export_target_pages = None;
     app.view.pages_drag_source = None;

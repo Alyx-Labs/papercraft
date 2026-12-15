@@ -270,10 +270,10 @@ fn show_mode_with_flow(
     let mut outcome = LayoutOutcome::default();
 
     let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
-    let modal_frame = egui::Frame::NONE
+    let modal_frame = crate::squircle::SquircleFrame::new()
         .fill(t.field_bg)
         .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(12.0)
+        .corner_radius(12)
         .inner_margin(Margin::ZERO)
         .shadow(shadow);
 

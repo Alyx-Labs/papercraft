@@ -5,15 +5,16 @@
 //! - Home screen: the minimalist `?` Keyboard Shortcuts pill.
 //! - Editor screen: Undo / Redo (`[↶ ↷]`), Zoom (`[− 100% +]`), and `?` Shortcuts pills.
 
-use egui::{
-    Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2,
-};
+use egui::{Color32, FontId, Margin, Pos2, Rect, Sense, Stroke, Vec2, pos2};
 use papercraft_doc::ToolbarPosition;
 use papercraft_geom::{Affine2, Point};
 
 use crate::PaperCraftApp;
 use crate::icons::{Icon, paint_icon};
 use crate::modal::ActiveModal;
+use crate::squircle::{
+    SquircleFrame, SquircleSurface, paint_squircle_filled, paint_squircle_surface,
+};
 use crate::theme::Tokens;
 
 pub(crate) const HUD_MARGIN_X: f32 = 14.0;
@@ -305,8 +306,7 @@ fn paint_slot_highlight(
         press_t,
     );
     if bg.a() > 0 {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(radius), bg);
+        paint_squircle_filled(ui.painter(), rect, f32::from(radius), bg);
     }
 }
 
@@ -324,7 +324,7 @@ fn frosted_pill_frame(
     m: HudMetrics,
     interactive: bool,
     t: &Tokens,
-) -> egui::Frame {
+) -> SquircleFrame {
     let pointer_inside = interactive && ui.rect_contains_pointer(predicted_rect);
     let hover_t = crate::motion::hover_factor(ui.ctx(), pill_id.with("hov"), pointer_inside);
     let (fill, border_c, shadow) = pill_surface_style(hover_t, 0.0, t);
@@ -334,10 +334,10 @@ fn frosted_pill_frame(
         (m.pad_x as i8 - stroke_w).max(0),
         (m.pad_y as i8 - stroke_w).max(0),
     );
-    egui::Frame::new()
+    SquircleFrame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, border_c))
-        .corner_radius(CornerRadius::same(m.pill_radius))
+        .corner_radius(m.pill_radius)
         .shadow(shadow)
         .inner_margin(inner_margin)
 }
@@ -688,8 +688,7 @@ fn zoom_menu_item(
             t.text
         };
         if hovered {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(8), t.border.gamma_multiply(0.45));
+            paint_squircle_filled(ui.painter(), rect, 8.0, t.border.gamma_multiply(0.45));
         }
         let gutter_icon = if selected {
             Some(Icon::Check)
@@ -759,14 +758,15 @@ fn draw_help_pill(
             active_fg,
             active_t,
         );
-        let radius = CornerRadius::same(m.pill_radius);
-        ui.painter().add(shadow.as_shape(rect, radius));
-        ui.painter().rect(
+        paint_squircle_surface(
+            ui.painter(),
             rect,
-            radius,
-            fill,
-            Stroke::new(1.0, border_c),
-            StrokeKind::Inside,
+            SquircleSurface {
+                fill,
+                stroke: Stroke::new(1.0, border_c),
+                corner_radius: m.pill_radius,
+                shadow: Some(shadow),
+            },
         );
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(m.help_icon));
         paint_icon(ui.painter(), icon_rect, Icon::Help, fg);

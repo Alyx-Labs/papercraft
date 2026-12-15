@@ -1394,10 +1394,10 @@ pub(crate) fn render_floating_error_banner(
         .fixed_pos(pos2(avail.center().x, avail.top() + 12.0))
         .constrain_to(avail.shrink(4.0))
         .show(ctx, |ui| {
-            egui::Frame::NONE
+            crate::squircle::SquircleFrame::new()
                 .fill(t.danger_bg)
                 .stroke(Stroke::new(1.0, t.danger_border))
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(8)
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_max_width(max_w);

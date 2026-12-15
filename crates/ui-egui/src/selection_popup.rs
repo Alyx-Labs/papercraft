@@ -5,13 +5,12 @@
 //! omitted because they live in the floating color dock.
 
 use egui::emath::GuiRounding as _;
-use egui::{
-    Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2,
-};
+use egui::{Color32, FontId, Margin, Pos2, Rect, Sense, Stroke, Vec2, pos2};
 use papercraft_doc::{MAX_SAVED_ELEMENTS, StrokeId};
 use papercraft_engine::ToolKind;
 
 use crate::icons::{Icon, paint_icon};
+use crate::squircle::{SquircleFrame, paint_squircle_filled, paint_squircle_stroke};
 use crate::theme::Tokens;
 use crate::{AppScreen, PaperCraftApp, SelectedObject};
 
@@ -636,10 +635,10 @@ pub(crate) fn show(
         .fade_in(false)
         .show(&ctx, |ui| {
             ui.multiply_opacity(eased);
-            egui::Frame::new()
+            SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(corner_radius))
+                .corner_radius(corner_radius)
                 .shadow(shadow)
                 .inner_margin(inner_margin)
                 .show(ui, |ui| {
@@ -782,8 +781,12 @@ fn draw_popup_icon_button(
         };
         let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hov);
         if fill.a() > 0 {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(POPUP_INNER_CORNER_RADIUS), fill);
+            paint_squircle_filled(
+                ui.painter(),
+                rect,
+                f32::from(POPUP_INNER_CORNER_RADIUS),
+                fill,
+            );
         }
         let icon_color = crate::motion::lerp_color(fg_rest, fg_hover, hov);
         let icon_dim = (btn_size * 0.5).round();
@@ -816,8 +819,12 @@ fn draw_overflow_trigger_button(
         };
         let fill = crate::motion::lerp_color(base_fill, t.accent_soft, hov);
         if fill.a() > 0 {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(POPUP_INNER_CORNER_RADIUS), fill);
+            paint_squircle_filled(
+                ui.painter(),
+                rect,
+                f32::from(POPUP_INNER_CORNER_RADIUS),
+                fill,
+            );
         }
         let stroke_c = if active {
             t.accent.gamma_multiply(0.55)
@@ -825,11 +832,11 @@ fn draw_overflow_trigger_button(
             t.border.gamma_multiply(0.65)
         };
         let ring_rect = rect.shrink(3.5);
-        ui.painter().rect_stroke(
+        paint_squircle_stroke(
+            ui.painter(),
             ring_rect,
-            CornerRadius::same(POPUP_INNER_CORNER_RADIUS),
+            f32::from(POPUP_INNER_CORNER_RADIUS),
             Stroke::new(1.0, stroke_c),
-            StrokeKind::Inside,
         );
         let fg = if active || hov > 0.3 {
             t.accent
@@ -884,10 +891,10 @@ fn show_overflow_menu(
         .constrain_to(viewport.shrink(6.0))
         .fade_in(false)
         .show(ctx, |ui| {
-            egui::Frame::new()
+            SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(12)
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 18,
@@ -927,8 +934,12 @@ fn draw_overflow_menu_row(
         };
         let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hov);
         if fill.a() > 0 {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(POPUP_INNER_CORNER_RADIUS), fill);
+            paint_squircle_filled(
+                ui.painter(),
+                rect,
+                f32::from(POPUP_INNER_CORNER_RADIUS),
+                fill,
+            );
         }
         let fg = crate::motion::lerp_color(fg_rest, fg_hover, hov);
         paint_icon(

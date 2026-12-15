@@ -1031,6 +1031,7 @@ pub struct FullscreenHoldState {
     pub holding: bool,
     pub triggered: bool,
     pub suppress_next_click: bool,
+    pub press_consumed: bool,
     pub elapsed_s: f32,
     pub press_origin: Option<egui::Pos2>,
     pub press_start_s: Option<f64>,
@@ -1048,6 +1049,7 @@ impl Default for FullscreenHoldState {
             holding: false,
             triggered: false,
             suppress_next_click: false,
+            press_consumed: false,
             elapsed_s: 0.0,
             press_origin: None,
             press_start_s: None,
@@ -1065,7 +1067,44 @@ impl FullscreenHoldState {
     /// Clears all active hold progress, fade-out visuals, and release-suppression flags.
     pub fn reset(&mut self) {
         self.clear_active_hold();
+        self.press_consumed = false;
         self.clear_ring_fade();
+    }
+
+    /// Synchronizes pointer engagement before toolbar auto-hide evaluation so dragging off the
+    /// button or toolbar (or lifting the pointer) right after a hold trigger disengages cleanly
+    /// without holding the toolbar open for an extra frame or causing collapse flicker.
+    pub fn sync_auto_hide_engagement(
+        &mut self,
+        primary_down: bool,
+        pointer_pos: Option<egui::Pos2>,
+        toolbar_rect: egui::Rect,
+    ) {
+        if !self.holding || !self.triggered {
+            return;
+        }
+        if !primary_down {
+            self.holding = false;
+            self.suppress_next_click = true;
+            return;
+        }
+        let drifted = match pointer_pos {
+            None => true,
+            Some(pos) if !pos.x.is_finite() || !pos.y.is_finite() => true,
+            Some(pos) => {
+                let moved_past_slop = self
+                    .press_origin
+                    .is_some_and(|origin| pos.distance(origin) > FULLSCREEN_HOLD_SLOP_PX);
+                let outside_toolbar = toolbar_rect.is_finite()
+                    && toolbar_rect.is_positive()
+                    && !toolbar_rect.contains(pos);
+                moved_past_slop || outside_toolbar
+            }
+        };
+        if drifted {
+            self.holding = false;
+            self.press_consumed = true;
+        }
     }
 
     fn clear_active_hold(&mut self) {
@@ -1172,6 +1211,7 @@ impl FullscreenHoldState {
                 self.start_ring_fade(prev_ring, None, input.pass_nr);
             }
             self.suppress_next_click = suppress && input.primary_down;
+            self.press_consumed = input.primary_down;
             return FullscreenHoldAction::None;
         }
         if input.secondary_clicked && !self.triggered {
@@ -1186,7 +1226,7 @@ impl FullscreenHoldState {
             if self.holding {
                 return self.step_active_hold(input);
             }
-            if input.is_pointer_down_on {
+            if !self.press_consumed && input.is_pointer_down_on {
                 return self.begin_hold(input);
             }
             return FullscreenHoldAction::None;
@@ -1232,6 +1272,10 @@ impl FullscreenHoldState {
 
     fn step_active_hold(&mut self, input: FullscreenHoldInput) -> FullscreenHoldAction {
         if self.triggered {
+            if !input.is_pointer_down_on || self.pointer_drifted_away(input) {
+                self.holding = false;
+                self.press_consumed = true;
+            }
             return FullscreenHoldAction::None;
         }
         if !input.is_pointer_down_on || self.pointer_drifted_away(input) {
@@ -1242,6 +1286,7 @@ impl FullscreenHoldState {
                 self.start_ring_fade(prev_ring, None, input.pass_nr);
             }
             self.suppress_next_click = suppress;
+            self.press_consumed = true;
             return FullscreenHoldAction::None;
         }
         if input.pass_nr != self.last_step_pass_nr {
@@ -1266,6 +1311,7 @@ impl FullscreenHoldState {
         let prev_ring = self.ring_progress();
         let suppressed = self.triggered || self.suppress_next_click;
         self.clear_active_hold();
+        self.press_consumed = false;
         if prev_ring > 0.01 {
             self.start_ring_fade(prev_ring, None, input.pass_nr);
         }
@@ -1639,6 +1685,72 @@ mod tests {
         let (fade_p, fade_a, _) = hold.ring_visual();
         assert!((fade_p - mid_p).abs() < 1e-4);
         assert!((fade_a - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn fullscreen_hold_drag_out_disengages_without_rearming_or_toggling_fullscreen() {
+        let mut hold = FullscreenHoldState::default();
+
+        // 1. Trigger Auto-hide via 0.5s hold, then drag pointer off the button while still pressed.
+        let mut t = 1.0_f64;
+        let mut triggered = false;
+        for step in 0..8_u64 {
+            let mut inp = base_hold_input(t, 10 + step);
+            inp.primary_down = true;
+            inp.is_pointer_down_on = true;
+            inp.press_start_s = Some(1.0);
+            if hold.step(inp) == FullscreenHoldAction::ToggleAutoHide {
+                triggered = true;
+                break;
+            }
+            t += 0.08;
+        }
+        assert!(triggered);
+        assert!(hold.is_pointer_engaged());
+
+        // Dragging away disengages immediately and never re-arms while egui still reports
+        // `is_pointer_down_on == true` for the active press.
+        for step in 0..4_u64 {
+            t += 0.04;
+            let mut drag = base_hold_input(t, 30 + step);
+            drag.primary_down = true;
+            drag.is_pointer_down_on = true;
+            drag.press_start_s = Some(1.0);
+            drag.pointer_pos = Some(egui::pos2(120.0, 140.0 + step as f32 * 8.0));
+            assert_eq!(hold.step(drag), FullscreenHoldAction::None);
+            assert!(
+                !hold.is_pointer_engaged(),
+                "dragging away after hold trigger must disengage toolbar hold"
+            );
+        }
+
+        // Releasing after drag-out must never toggle fullscreen, and clears press_consumed.
+        let mut rel = base_hold_input(t + 0.04, 40);
+        rel.primary_clicked = true;
+        assert_eq!(hold.step(rel), FullscreenHoldAction::None);
+        assert!(!hold.press_consumed);
+
+        // 2. Drifting off the button before 0.5s cancels and must not re-arm or spuriously
+        //    trigger ToggleAutoHide while the same press remains held.
+        let mut d1 = base_hold_input(5.0, 50);
+        d1.primary_down = true;
+        d1.is_pointer_down_on = true;
+        d1.press_start_s = Some(5.0);
+        assert_eq!(hold.step(d1), FullscreenHoldAction::None);
+
+        for step in 1..=8_u64 {
+            let mut drag = base_hold_input(5.0 + step as f64 * 0.08, 50 + step);
+            drag.primary_down = true;
+            drag.is_pointer_down_on = true;
+            drag.press_start_s = Some(5.0);
+            drag.pointer_pos = Some(egui::pos2(160.0, 120.0));
+            assert_eq!(
+                hold.step(drag),
+                FullscreenHoldAction::None,
+                "cancelled hold must never re-arm or toggle Auto-hide while pressed"
+            );
+            assert!(!hold.is_pointer_engaged());
+        }
     }
 
     #[test]
