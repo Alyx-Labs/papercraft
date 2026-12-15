@@ -1195,6 +1195,24 @@ fn draw_pages_edge_button(
     }
 }
 
+pub(crate) fn set_editor_read_only(app: &mut PaperCraftApp, enabled: bool) {
+    if enabled {
+        clear_overlay_tools(app, true);
+        app.view.ruler_active = false;
+        clear_ruler_drag(app);
+        app.view.elements_popover_open = false;
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        app.view.pages_select_mode = false;
+        app.view.selected_page_indices.clear();
+        app.view.pages_drag_source = None;
+        app.view.pending_page_reorder = None;
+    }
+    let _ = app
+        .session
+        .execute("editor.setReadOnly", &json!({ "enabled": enabled }));
+}
+
 fn draw_read_only_lock_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let read_only = app.session.is_read_only();
     let (lock_icon, lock_tip) = if read_only {
@@ -1212,19 +1230,7 @@ fn draw_read_only_lock_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
         .on_hover_text(lock_tip)
         .clicked()
     {
-        let next = !read_only;
-        if next {
-            clear_overlay_tools(app, true);
-            app.view.ruler_active = false;
-            clear_ruler_drag(app);
-            app.view.elements_popover_open = false;
-            app.view.pages_select_mode = false;
-            app.view.selected_page_indices.clear();
-            app.view.pages_drag_source = None;
-        }
-        let _ = app
-            .session
-            .execute("editor.setReadOnly", &json!({ "enabled": next }));
+        set_editor_read_only(app, !read_only);
     }
 }
 
@@ -8816,7 +8822,7 @@ pub(crate) fn blocks_canvas_at(app: &PaperCraftApp, pos: Pos2) -> bool {
             || (rect_is_valid(state.last_secondary_toolbar_rect)
                 && state.last_secondary_toolbar_rect.contains(pos)));
     let in_edge_click = state.reveal < 0.95
-        && !point_in_excluded_chrome(app, pos)
+        && !point_in_edge_trigger_exclusion(app, pos)
         && state
             .last_edge_click_rects
             .iter()
@@ -8946,6 +8952,22 @@ fn toolbar_extent(rect: egui::Rect, pos: ToolbarPosition) -> f32 {
     }
 }
 
+fn active_pages_rect(app: &PaperCraftApp) -> Option<egui::Rect> {
+    app.view
+        .pages_sidebar_open
+        .then_some(app.view.last_pages_rect)
+        .flatten()
+        .filter(|r| rect_is_valid(*r))
+}
+
+fn active_inspector_rect(app: &PaperCraftApp) -> Option<egui::Rect> {
+    app.view
+        .inspector_open
+        .then_some(app.view.last_inspector_rect)
+        .flatten()
+        .filter(|r| rect_is_valid(*r))
+}
+
 fn derive_editor_workspace_rect(app: &PaperCraftApp, avail: egui::Rect) -> egui::Rect {
     if !rect_is_valid(avail) {
         return avail;
@@ -8953,13 +8975,10 @@ fn derive_editor_workspace_rect(app: &PaperCraftApp, avail: egui::Rect) -> egui:
     let mid_x = avail.center().x;
     let mut left = avail.left();
     let mut right = avail.right();
-    for sidebar in [app.view.last_pages_rect, app.view.last_inspector_rect]
+    for sidebar in [active_pages_rect(app), active_inspector_rect(app)]
         .into_iter()
         .flatten()
     {
-        if !rect_is_valid(sidebar) {
-            continue;
-        }
         if sidebar.center().x < mid_x {
             left = left.max(sidebar.right());
         } else {
@@ -9202,30 +9221,22 @@ fn compute_auto_hide_geometry(
     }
 }
 
-fn point_in_excluded_chrome(app: &PaperCraftApp, pos: Pos2) -> bool {
-    let in_pages = app
-        .view
-        .last_pages_rect
-        .is_some_and(|r| rect_is_valid(r) && r.contains(pos));
-    let in_inspector = app
-        .view
-        .last_inspector_rect
-        .is_some_and(|r| rect_is_valid(r) && r.contains(pos));
-    let in_hud = app
-        .view
-        .last_bottom_hud_rect
-        .is_some_and(|r| rect_is_valid(r) && r.contains(pos));
-    in_pages || in_inspector || in_hud
+fn point_in_same_edge_drawer(app: &PaperCraftApp, pos: Pos2) -> bool {
+    if !app.session.prefs.toolbar_position.is_vertical() {
+        return false;
+    }
+    active_pages_rect(app).is_some_and(|r| r.contains(pos))
+        || active_inspector_rect(app).is_some_and(|r| r.contains(pos))
 }
 
-fn point_in_floating_overlays(app: &PaperCraftApp, pos: Pos2) -> bool {
-    let in_tray = app
-        .view
-        .last_tray_rect
-        .is_some_and(|r| rect_is_valid(r) && r.contains(pos));
-    let in_dock =
-        rect_is_valid(app.view.color_dock.last_rect) && app.view.color_dock.last_rect.contains(pos);
-    in_tray || in_dock
+fn point_in_bottom_hud(app: &PaperCraftApp, pos: Pos2) -> bool {
+    app.view
+        .last_bottom_hud_rect
+        .is_some_and(|r| rect_is_valid(r) && r.contains(pos))
+}
+
+fn point_in_edge_trigger_exclusion(app: &PaperCraftApp, pos: Pos2) -> bool {
+    point_in_same_edge_drawer(app, pos) || point_in_bottom_hud(app, pos)
 }
 
 fn primary_press_origin_in_frame(ctx: &egui::Context) -> Option<Pos2> {
@@ -9272,7 +9283,7 @@ fn auto_hide_canvas_busy(app: &PaperCraftApp) -> bool {
 
 fn point_in_auto_hide_toolbar(app: &PaperCraftApp, pos: Pos2) -> bool {
     let state = &app.view.motion.toolbar_auto_hide;
-    if state.reveal <= 0.05 || point_in_excluded_chrome(app, pos) {
+    if state.reveal <= 0.05 {
         return false;
     }
     let contains = |r: egui::Rect| {
@@ -9294,7 +9305,7 @@ fn point_in_auto_hide_edge_trigger(
     geom: &AutoHideGeometry,
     pos: Pos2,
 ) -> bool {
-    if point_in_excluded_chrome(app, pos) {
+    if point_in_edge_trigger_exclusion(app, pos) {
         return false;
     }
     let prev_handle_rect = app.view.motion.toolbar_auto_hide.last_handle_rect;
@@ -9306,15 +9317,19 @@ fn point_in_auto_hide_edge_trigger(
             .any(|r| rect_is_valid(r) && r.contains(pos))
 }
 
-fn point_in_drawing_workspace(app: &PaperCraftApp, geom: &AutoHideGeometry, pos: Pos2) -> bool {
-    let workspace = derive_editor_workspace_rect(app, geom.avail);
-    if !rect_is_valid(workspace) || !workspace.contains(pos) {
+fn point_in_auto_hide_dismiss_zone(
+    app: &PaperCraftApp,
+    geom: &AutoHideGeometry,
+    pos: Pos2,
+) -> bool {
+    if !pos.x.is_finite()
+        || !pos.y.is_finite()
+        || !rect_is_valid(geom.avail)
+        || !geom.avail.contains(pos)
+    {
         return false;
     }
-    if point_in_excluded_chrome(app, pos)
-        || point_in_floating_overlays(app, pos)
-        || point_in_auto_hide_toolbar(app, pos)
-    {
+    if point_in_same_edge_drawer(app, pos) || point_in_auto_hide_toolbar(app, pos) {
         return false;
     }
     !point_in_auto_hide_edge_trigger(app, geom, pos)
@@ -9340,8 +9355,7 @@ fn classify_auto_hide_press(
         PressAutoHideAction::PinOpen
     } else if point_in_auto_hide_toolbar(app, pos) {
         PressAutoHideAction::RefreshToolbar
-    } else if !point_in_excluded_chrome(app, pos)
-        && !point_in_floating_overlays(app, pos)
+    } else if !point_in_same_edge_drawer(app, pos)
         && !popover_holds_toolbar
         && !in_edge_or_handle
     {
@@ -9418,7 +9432,7 @@ struct AutoHideInteraction {
     pen_pos: Option<Pos2>,
     pointer_in_toolbar: bool,
     edge_hover_ok: bool,
-    mouse_in_drawing_canvas: bool,
+    pointer_in_dismiss_zone: bool,
     popover_holds_toolbar: bool,
     press_action: PressAutoHideAction,
     resize_settle: Option<bool>,
@@ -9472,7 +9486,7 @@ fn apply_auto_hide_interaction(
         }
         PressAutoHideAction::None => {}
     }
-    if input.mouse_in_drawing_canvas
+    if input.pointer_in_dismiss_zone
         && !input.popover_holds_toolbar
         && input.resize_settle != Some(true)
     {
@@ -9521,13 +9535,17 @@ fn step_toolbar_auto_hide(
     let pen_pos = app
         .stylus
         .is_pen_in_proximity()
-        .then(|| app.stylus.last_pen_pos())
+        .then(|| {
+            app.stylus
+                .last_pen_pos()
+                .or_else(|| ctx.input(|i| i.pointer.hover_pos()))
+        })
         .flatten();
     let press_pos = primary_press_origin_in_frame(ctx);
     let excluded = [mouse_pos, pen_pos]
         .into_iter()
         .flatten()
-        .any(|p| point_in_excluded_chrome(app, p));
+        .any(|p| point_in_edge_trigger_exclusion(app, p));
     let pointer_in_toolbar = [mouse_pos, pen_pos]
         .into_iter()
         .flatten()
@@ -9536,8 +9554,10 @@ fn step_toolbar_auto_hide(
         .into_iter()
         .flatten()
         .any(|p| point_in_auto_hide_edge_trigger(app, geom, p));
-    let mouse_in_drawing_canvas =
-        mouse_pos.is_some_and(|p| point_in_drawing_workspace(app, geom, p));
+    let pointer_in_dismiss_zone = [mouse_pos, pen_pos]
+        .into_iter()
+        .flatten()
+        .any(|p| point_in_auto_hide_dismiss_zone(app, geom, p));
     let press_action = classify_auto_hide_press(
         app,
         geom,
@@ -9570,7 +9590,7 @@ fn step_toolbar_auto_hide(
             pen_pos,
             pointer_in_toolbar,
             edge_hover_ok,
-            mouse_in_drawing_canvas,
+            pointer_in_dismiss_zone,
             popover_holds_toolbar,
             press_action,
             resize_settle,
@@ -9916,7 +9936,7 @@ fn draw_auto_hide_reveal_handle(
     let pointer_in_excluded = ui
         .ctx()
         .input(|i| i.pointer.hover_pos())
-        .is_some_and(|p| point_in_excluded_chrome(app, p));
+        .is_some_and(|p| point_in_edge_trigger_exclusion(app, p));
     let interactive = handle_alpha > 0.2 && !canvas_busy && !pointer_in_excluded;
     let mut handle_clicked = false;
     let mut handle_hovered = false;
@@ -22555,4 +22575,297 @@ mod tests {
         assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
         assert!(app.view.last_mobile_tool_dock_rect.is_none());
     }
+
+    #[test]
+    fn auto_hide_top_toolbar_reveals_and_dismisses_across_left_and_right_sidebar_regions() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = true;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1600.0, 900.0);
+        let mut time = 0.1_f64;
+        for _ in 0..3 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..10 {
+            time += 0.08;
+            let _ = step_editor_frame(
+                &ctx,
+                &mut app,
+                viewport,
+                time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(800.0, 450.0))],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+        let pages_rect = app
+            .view
+            .last_pages_rect
+            .expect("pages sidebar rect recorded");
+        let inspector_rect = app
+            .view
+            .last_inspector_rect
+            .expect("settings sidebar rect recorded");
+
+        for (label, edge_pos, down_pos) in [
+            (
+                "left Pages region",
+                egui::pos2(pages_rect.center().x, 6.0),
+                egui::pos2(pages_rect.center().x, 320.0),
+            ),
+            (
+                "right Settings region",
+                egui::pos2(inspector_rect.center().x, 6.0),
+                egui::pos2(inspector_rect.center().x, 320.0),
+            ),
+        ] {
+            for _ in 0..6 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(edge_pos)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                "{label}: hovering top edge at {edge_pos:?} must reveal auto-hide toolbar"
+            );
+
+            for _ in 0..10 {
+                time += 0.08;
+                let _ = step_editor_frame(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    time,
+                    0.08,
+                    vec![egui::Event::PointerMoved(down_pos)],
+                );
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "{label}: moving pointer down to {down_pos:?} must close auto-hide toolbar"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_hide_toolbar_dismisses_on_stylus_hover_across_full_viewport_and_sidebar_regions() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1920.0, 1080.0);
+        let mut time = 0.1_f64;
+        for _ in 0..2 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+
+        app.session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .expect("enable auto-hide");
+        for _ in 0..8 {
+            time += 0.08;
+            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+        let step_stylus_hover =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, time: &mut f64, pos: egui::Pos2| {
+                *time += 0.08;
+                app.stylus.set_platform_contact_state(false, None, true);
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(*time),
+                    predicted_dt: 0.08,
+                    ..Default::default()
+                };
+                app.stylus.apply_platform_stylus_point_events(
+                    &mut raw,
+                    1.0,
+                    &[crate::stylus::PlatformStylusPointEvent::HoverMove {
+                        x_px: pos.x,
+                        y_px: pos.y,
+                    }],
+                );
+                let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+                out.drop_without_applying_deltas();
+            };
+
+        for (label, edge_pos, canvas_pos) in [
+            (
+                "hidden left sidebar zone",
+                egui::pos2(120.0, 6.0),
+                egui::pos2(120.0, 420.0),
+            ),
+            (
+                "hidden right sidebar zone",
+                egui::pos2(1800.0, 6.0),
+                egui::pos2(1800.0, 420.0),
+            ),
+            (
+                "center canvas",
+                egui::pos2(960.0, 6.0),
+                egui::pos2(960.0, 420.0),
+            ),
+        ] {
+            for _ in 0..6 {
+                step_stylus_hover(&ctx, &mut app, &mut time, edge_pos);
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+                "{label}: stylus hover at {edge_pos:?} must reveal toolbar"
+            );
+
+            for _ in 0..10 {
+                step_stylus_hover(&ctx, &mut app, &mut time, canvas_pos);
+            }
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "{label}: moving stylus hover to {canvas_pos:?} without proximity exit must hide toolbar"
+            );
+        }
+    }
+
+    #[test]
+    fn activating_read_only_closes_open_sidebars_for_focus() {
+        fn find_read_only_button_pos(
+            shapes: &[egui::epaint::ClippedShape],
+            header: egui::Rect,
+        ) -> egui::Pos2 {
+            let mut tabs = Vec::new();
+            let mut squares = Vec::new();
+            fn visit(
+                shape: &egui::Shape,
+                header: egui::Rect,
+                tabs: &mut Vec<egui::Rect>,
+                squares: &mut Vec<egui::Rect>,
+            ) {
+                match shape {
+                    egui::Shape::Rect(rs)
+                        if header.contains(rs.rect.center())
+                            && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5 =>
+                    {
+                        if rs.corner_radius.ne >= 14 || rs.corner_radius.nw >= 14 {
+                            tabs.push(rs.rect);
+                        } else if (rs.rect.width() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5 {
+                            squares.push(rs.rect);
+                        }
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, header, tabs, squares);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in shapes {
+                visit(&c.shape, header, &mut tabs, &mut squares);
+            }
+            let left_tab = tabs
+                .into_iter()
+                .min_by(|a, b| a.left().total_cmp(&b.left()))
+                .expect("left edge tab");
+            squares
+                .into_iter()
+                .filter(|r| r.left() > left_tab.right() && r.center().x < 240.0)
+                .min_by(|a, b| a.left().total_cmp(&b.left()))
+                .expect("Read-Only lock button right of Notebook tab")
+                .center()
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session.dismiss_welcome_banner();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.active_modal = None;
+        app.view.motion.modal.sync(None);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+
+        // Start with both sidebars open and auxiliary editing state active.
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = true;
+        app.view.ruler_active = true;
+        app.view.elements_popover_open = true;
+        app.view.pages_select_mode = true;
+        app.view.selected_page_indices = vec![0];
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(app.view.pages_sidebar_open);
+        assert!(app.view.inspector_open);
+        assert!(app.view.last_pages_rect.is_some());
+        assert!(app.view.last_inspector_rect.is_some());
+
+        let lock_pos = find_read_only_button_pos(
+            &shapes,
+            app.view.motion.toolbar_auto_hide.last_toolbar_rect,
+        );
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, lock_pos);
+        assert!(app.session.is_read_only());
+        assert!(
+            !app.view.pages_sidebar_open,
+            "activating Read-Only must close open Pages sidebar"
+        );
+        assert!(
+            !app.view.inspector_open,
+            "activating Read-Only must close open Settings sidebar"
+        );
+        assert!(!app.view.ruler_active);
+        assert!(!app.view.elements_popover_open);
+        assert!(!app.view.pages_select_mode);
+        assert!(app.view.selected_page_indices.is_empty());
+
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 8);
+        assert_eq!(app.view.last_pages_rect, None);
+        assert_eq!(app.view.last_inspector_rect, None);
+
+        // Unlocking Read-Only keeps the sidebars closed rather than reopening them unexpectedly.
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, lock_pos);
+        assert!(!app.session.is_read_only());
+        assert!(!app.view.pages_sidebar_open);
+        assert!(!app.view.inspector_open);
+
+        // Re-activating Read-Only when only one sidebar is open closes it cleanly,
+        // including in vertical toolbar layouts.
+        app.view.pages_sidebar_open = true;
+        set_editor_read_only(&mut app, true);
+        assert!(app.session.is_read_only());
+        assert!(!app.view.pages_sidebar_open);
+
+        // Users can still open a sidebar manually while in Read-Only mode, and toggling
+        // Read-Only off then back on closes whichever sidebar is open.
+        crate::toggle_inspector_sidebar(&mut app, 1280.0);
+        assert!(app.view.inspector_open);
+        set_editor_read_only(&mut app, false);
+        assert!(app.view.inspector_open);
+
+        crate::apply_toolbar_position(&mut app, ToolbarPosition::Left);
+        set_editor_read_only(&mut app, true);
+        assert!(app.session.is_read_only());
+        assert!(!app.view.pages_sidebar_open);
+        assert!(!app.view.inspector_open);
+    }
 }
+
