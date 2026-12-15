@@ -15,11 +15,19 @@ use crate::icons::{Icon, paint_icon};
 use crate::theme::Tokens;
 use crate::{AppScreen, PaperCraftApp, SelectedObject};
 
-const POPUP_INNER_PAD_X: f32 = 8.0;
-const POPUP_INNER_PAD_Y: f32 = 5.0;
-const POPUP_BTN_SIZE: f32 = 30.0;
-const POPUP_BTN_SIZE_TOUCH: f32 = 36.0;
-const POPUP_ITEM_GAP: f32 = 4.0;
+const POPUP_INNER_PAD_X: f32 = 10.0;
+const POPUP_INNER_PAD_Y: f32 = 6.0;
+const POPUP_BTN_SIZE: f32 = 40.0;
+const POPUP_BTN_SIZE_TOUCH: f32 = 44.0;
+#[cfg(test)]
+const POPUP_HEIGHT_DESKTOP: f32 = POPUP_BTN_SIZE + POPUP_INNER_PAD_Y * 2.0;
+#[cfg(test)]
+const POPUP_HEIGHT_TOUCH: f32 = POPUP_BTN_SIZE_TOUCH + POPUP_INNER_PAD_Y * 2.0;
+const POPUP_CORNER_RADIUS_DESKTOP: u8 = 16;
+const POPUP_CORNER_RADIUS_TOUCH: u8 = 16;
+const POPUP_INNER_CORNER_RADIUS: u8 = 8;
+const POPUP_COMPACT_BTN_SIZE: f32 = 34.0;
+const POPUP_ITEM_GAP: f32 = 5.0;
 
 fn popup_btn_size(app: &PaperCraftApp) -> f32 {
     if app.view.touch_ergonomics_active {
@@ -28,9 +36,16 @@ fn popup_btn_size(app: &PaperCraftApp) -> f32 {
         POPUP_BTN_SIZE
     }
 }
-const POPUP_DIVIDER_W: f32 = 5.0;
-const POPUP_DIVIDER_H: f32 = 18.0;
-const POPUP_CORNER_RADIUS: u8 = 18;
+
+fn popup_corner_radius(app: &PaperCraftApp) -> u8 {
+    if app.view.touch_ergonomics_active {
+        POPUP_CORNER_RADIUS_TOUCH
+    } else {
+        POPUP_CORNER_RADIUS_DESKTOP
+    }
+}
+const POPUP_DIVIDER_W: f32 = 8.0;
+const POPUP_DIVIDER_H: f32 = 24.0;
 const POPUP_ANCHOR_GAP: f32 = 10.0;
 const POPUP_SETTLE_OFFSET_Y: f32 = 4.0;
 
@@ -566,8 +581,8 @@ pub(crate) fn show(
         }
     }
     let mut popup_size = compute_popup_size_for_btn(&spec, btn_size);
-    if popup_size.x > max_pill_w && btn_size > 30.0 {
-        btn_size = 30.0;
+    if popup_size.x > max_pill_w && btn_size > POPUP_COMPACT_BTN_SIZE {
+        btn_size = POPUP_COMPACT_BTN_SIZE;
         popup_size = compute_popup_size_for_btn(&spec, btn_size);
     }
     if popup_size.x <= 0.0 || popup_size.y <= 0.0 {
@@ -605,6 +620,13 @@ pub(crate) fn show(
     let mut toggle_overflow = false;
     let mut more_btn_rect = Rect::NOTHING;
 
+    let corner_radius = popup_corner_radius(app);
+    let stroke_w = 1_i8;
+    let inner_margin = Margin::symmetric(
+        (POPUP_INNER_PAD_X as i8 - stroke_w).max(0),
+        (POPUP_INNER_PAD_Y as i8 - stroke_w).max(0),
+    );
+
     let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_selection_popup"))
         .order(egui::Order::Middle)
         .fixed_pos(render_pos)
@@ -617,12 +639,9 @@ pub(crate) fn show(
             egui::Frame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(POPUP_CORNER_RADIUS))
+                .corner_radius(CornerRadius::same(corner_radius))
                 .shadow(shadow)
-                .inner_margin(Margin::symmetric(
-                    POPUP_INNER_PAD_X as i8,
-                    POPUP_INNER_PAD_Y as i8,
-                ))
+                .inner_margin(inner_margin)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(should_show, |ui| {
                         ui.horizontal(|ui| {
@@ -763,12 +782,14 @@ fn draw_popup_icon_button(
         };
         let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hov);
         if fill.a() > 0 {
-            ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(POPUP_INNER_CORNER_RADIUS), fill);
         }
         let icon_color = crate::motion::lerp_color(fg_rest, fg_hover, hov);
+        let icon_dim = (btn_size * 0.5).round();
         paint_icon(
             ui.painter(),
-            Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
+            Rect::from_center_size(rect.center(), Vec2::splat(icon_dim)),
             item.icon,
             icon_color,
         );
@@ -795,16 +816,18 @@ fn draw_overflow_trigger_button(
         };
         let fill = crate::motion::lerp_color(base_fill, t.accent_soft, hov);
         if fill.a() > 0 {
-            ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(POPUP_INNER_CORNER_RADIUS), fill);
         }
         let stroke_c = if active {
             t.accent.gamma_multiply(0.55)
         } else {
             t.border.gamma_multiply(0.65)
         };
+        let ring_rect = rect.shrink(3.5);
         ui.painter().rect_stroke(
-            rect.shrink(3.0),
-            CornerRadius::same(12),
+            ring_rect,
+            CornerRadius::same(POPUP_INNER_CORNER_RADIUS),
             Stroke::new(1.0, stroke_c),
             StrokeKind::Inside,
         );
@@ -813,9 +836,10 @@ fn draw_overflow_trigger_button(
         } else {
             t.text
         };
+        let icon_dim = ((btn_size * 0.5).round() - 1.0).max(12.0);
         paint_icon(
             ui.painter(),
-            Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+            Rect::from_center_size(rect.center(), Vec2::splat(icon_dim)),
             Icon::More,
             fg,
         );
@@ -832,8 +856,8 @@ fn show_overflow_menu(
     t: &Tokens,
     triggered_action: &mut Option<SelectionPopupAction>,
 ) -> Rect {
-    let menu_w = 176.0_f32;
-    let row_h = 30.0_f32;
+    let menu_w = 192.0_f32;
+    let row_h = 34.0_f32;
     let menu_h = items.len() as f32 * row_h + 10.0;
     let anchor = if anchor_btn_rect.is_positive() {
         anchor_btn_rect
@@ -863,7 +887,7 @@ fn show_overflow_menu(
             egui::Frame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(CornerRadius::same(12))
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 18,
@@ -903,21 +927,22 @@ fn draw_overflow_menu_row(
         };
         let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hov);
         if fill.a() > 0 {
-            ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(POPUP_INNER_CORNER_RADIUS), fill);
         }
         let fg = crate::motion::lerp_color(fg_rest, fg_hover, hov);
         paint_icon(
             ui.painter(),
-            Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(14.0)),
+            Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(16.0)),
             item.icon,
             fg,
         );
         let label_galley =
             ui.painter()
-                .layout_no_wrap(item.label.to_string(), FontId::proportional(12.0), fg);
+                .layout_no_wrap(item.label.to_string(), FontId::proportional(13.0), fg);
         ui.painter().galley(
             pos2(
-                rect.left() + 30.0,
+                rect.left() + 34.0,
                 rect.center().y - label_galley.size().y * 0.5,
             ),
             label_galley,
@@ -926,12 +951,12 @@ fn draw_overflow_menu_row(
         if let Some(shortcut) = item.shortcut {
             let sc_galley = ui.painter().layout_no_wrap(
                 shortcut.to_string(),
-                FontId::proportional(10.5),
+                FontId::proportional(11.5),
                 t.text_muted,
             );
             ui.painter().galley(
                 pos2(
-                    rect.right() - 8.0 - sc_galley.size().x,
+                    rect.right() - 10.0 - sc_galley.size().x,
                     rect.center().y - sc_galley.size().y * 0.5,
                 ),
                 sc_galley,
@@ -1198,9 +1223,49 @@ mod tests {
     }
 
     #[test]
+    fn selection_popup_and_bottom_hud_use_standardized_heights_and_dock_corners() {
+        for (touch, expected_popup_h, expected_hud_h) in [
+            (
+                false,
+                POPUP_HEIGHT_DESKTOP,
+                crate::bottom_hud::CAPSULE_HEIGHT_DESKTOP,
+            ),
+            (
+                true,
+                POPUP_HEIGHT_TOUCH,
+                crate::bottom_hud::CAPSULE_HEIGHT_TOUCH,
+            ),
+        ] {
+            let (ctx, mut app) = setup_editor_with_shape();
+            app.view.touch_ergonomics_active = touch;
+            let mut time = 0.40_f64;
+            settle_frames(&ctx, &mut app, 4, &mut time);
+
+            let popup_rect = app
+                .view
+                .selection_popup
+                .last_rect
+                .expect("selection popup rect");
+            let hud_rect = app.view.last_bottom_hud_rect.expect("bottom hud rect");
+            assert!(
+                (popup_rect.height() - expected_popup_h).abs() <= 0.5,
+                "touch={touch}: expected selection popup height {expected_popup_h}, got {popup_rect:?}"
+            );
+            assert!(
+                (hud_rect.height() - expected_hud_h).abs() <= 0.5,
+                "touch={touch}: expected bottom HUD height {expected_hud_h}, got {hud_rect:?}"
+            );
+            assert!(
+                f32::from(popup_corner_radius(&app)) < popup_rect.height() * 0.4,
+                "touch={touch}: selection popup corners must match rounded-rect floating dock style"
+            );
+        }
+    }
+
+    #[test]
     fn positioning_respects_rotation_handle_top_tray_and_flips_below() {
         let canvas = Rect::from_min_max(pos2(0.0, 50.0), pos2(1280.0, 800.0));
-        let popup_size = Vec2::new(220.0, 40.0);
+        let popup_size = Vec2::new(256.0, POPUP_HEIGHT_DESKTOP);
         let top_tray = Rect::from_min_max(pos2(400.0, 56.0), pos2(880.0, 104.0));
 
         // 1. Plenty of room above selection + rotation handle -> sits above top_clearance_y.

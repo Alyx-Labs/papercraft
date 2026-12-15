@@ -657,6 +657,9 @@ pub struct ViewState {
     pub(crate) live_action_started_s: Option<f64>,
     pub(crate) live_action_start_pos: Option<egui::Pos2>,
     pub(crate) live_action_is_pen: bool,
+    pub(crate) live_action_constant_touch_width: bool,
+    pub(crate) touch_pressure_verified: bool,
+    pub(crate) touch_pressure_baseline: Option<f32>,
     pub(crate) constraint_arm_touch_seq: Option<u64>,
     pub(crate) touch_constraint_active: bool,
     pub(crate) pre_drag_selection: Option<Vec<SelectedObject>>,
@@ -896,6 +899,9 @@ impl Default for ViewState {
             live_action_started_s: None,
             live_action_start_pos: None,
             live_action_is_pen: false,
+            live_action_constant_touch_width: false,
+            touch_pressure_verified: false,
+            touch_pressure_baseline: None,
             constraint_arm_touch_seq: None,
             touch_constraint_active: false,
             pre_drag_selection: None,
@@ -1040,6 +1046,9 @@ impl ViewState {
         self.live_action_started_s = None;
         self.live_action_start_pos = None;
         self.live_action_is_pen = false;
+        self.live_action_constant_touch_width = false;
+        self.touch_pressure_verified = false;
+        self.touch_pressure_baseline = None;
         self.constraint_arm_touch_seq = None;
         self.touch_constraint_active = false;
         self.active_snap_guides.clear();
@@ -5966,7 +5975,10 @@ fn render_auto_hide_toast(
         egui::StrokeKind::Inside,
     );
     let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(pill_rect.left() + pad_x + icon_dim * 0.5, pill_rect.center().y),
+        egui::pos2(
+            pill_rect.left() + pad_x + icon_dim * 0.5,
+            pill_rect.center().y,
+        ),
         egui::vec2(icon_dim, icon_dim),
     );
     icons::paint_icon(&painter, icon_rect, icon, icon_color);

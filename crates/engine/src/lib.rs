@@ -456,6 +456,39 @@ impl Session {
         });
     }
 
+    /// Forces the in-progress stroke to render at the active tool's exact selected width without
+    /// pressure scaling, synthetic velocity reduction, or endpoint tapers (used for non-stylus touch).
+    pub fn set_live_stroke_constant_width(&mut self) {
+        let Some(live) = self.live_stroke.as_mut() else {
+            return;
+        };
+        live.pen.pressure_enabled = false;
+        live.pen.start_taper_px = 0.0;
+        live.pen.end_taper_px = 0.0;
+        let normalize = |pts: &mut [StrokeSample]| {
+            for sample in pts {
+                sample.pressure = 1.0;
+                sample.tilt_x = 0.0;
+                sample.tilt_y = 0.0;
+                sample.rotation = 0.0;
+            }
+        };
+        normalize(&mut live.raw_points);
+        normalize(&mut live.stabilized_points);
+        normalize(&mut live.smoothed_preview);
+        normalize(&mut live.frozen_preview);
+        if let Some(vertices) = live.straightened_points.as_mut() {
+            normalize(vertices);
+        }
+        if let Some(dyn_vals) = live.locked_line_dynamics.as_mut() {
+            dyn_vals.pressure = 1.0;
+            dyn_vals.tilt_x = 0.0;
+            dyn_vals.tilt_y = 0.0;
+            dyn_vals.constant_mouse_pressure = true;
+        }
+        live.preview_generation = live.preview_generation.wrapping_add(1);
+    }
+
     pub fn update_live_stroke(&mut self, sample: StrokeSample) {
         self.update_live_stroke_inner(sample, true);
     }

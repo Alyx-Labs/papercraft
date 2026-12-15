@@ -2117,6 +2117,9 @@ fn clear_live_action_origin(app: &mut PaperCraftApp) {
     app.view.live_action_started_s = None;
     app.view.live_action_start_pos = None;
     app.view.live_action_is_pen = false;
+    app.view.live_action_constant_touch_width = false;
+    app.view.touch_pressure_verified = false;
+    app.view.touch_pressure_baseline = None;
     app.view.constraint_arm_touch_seq = None;
     app.view.touch_constraint_active = false;
 }
@@ -2826,8 +2829,26 @@ fn handle_pan_and_zoom(
     let mut xf = page_affine(app);
     let space_held = !app.view.text_editing && ui.input(|i| i.key_down(egui::Key::Space));
     let stylus_pan_held = !app.view.text_editing && app.stylus.pan_held();
-    let mid_drag =
-        !app.stylus.suppress_middle_pan() && resp.dragged_by(egui::PointerButton::Middle);
+    let editor_id = egui::Id::unique("inline_page_text_editor");
+    let mid_button_down = ui.input(|i| i.pointer.button_down(egui::PointerButton::Middle));
+    let mid_press_on_canvas = mid_button_down
+        && ui
+            .input(|i| {
+                i.pointer
+                    .press_origin()
+                    .or_else(|| i.pointer.interact_pos())
+            })
+            .is_some_and(|pos| {
+                can_start_on_canvas(app, ui, resp, pos)
+                    && !crate::selection_popup::blocks_canvas_at(app, pos)
+            });
+    let mid_drag = !app.stylus.suppress_middle_pan()
+        && (resp.dragged_by(egui::PointerButton::Middle)
+            || (app.view.text_editing
+                && mid_button_down
+                && (ui.ctx().dragged_id() == Some(editor_id)
+                    || mid_press_on_canvas
+                    || app.view.pan_dragging)));
     let space_drag = space_held && resp.dragged_by(egui::PointerButton::Primary);
     let stylus_pan_drag = stylus_pan_held
         && (resp.dragged_by(egui::PointerButton::Primary)
@@ -2897,7 +2918,13 @@ fn handle_pan_and_zoom(
         handle_finger_pan(app, ui, resp);
     }
 
-    if resp.hovered() && !suppress_single_finger {
+    let canvas_hovered = resp.hovered()
+        || (app.view.text_editing
+            && hover_pos.is_some_and(|pos| {
+                can_start_on_canvas(app, ui, resp, pos)
+                    && !crate::selection_popup::blocks_canvas_at(app, pos)
+            }));
+    if canvas_hovered && !suppress_single_finger {
         let anchor = hover_pos.unwrap_or_else(|| resp.rect.center());
         let anchor_pt = Point::new(f64::from(anchor.x), f64::from(anchor.y));
 
@@ -3285,19 +3312,43 @@ pub(crate) fn clamp_ruler_center(app: &PaperCraftApp, point: Point) -> Point {
     Point::new(x, y)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StrokeInputOrigin {
+    Pen,
+    Touch,
+    Mouse,
+}
+
 fn to_stroke_sample(
     app: &PaperCraftApp,
     screen_pos: Pos2,
     xf: Affine2,
     force: Option<f32>,
     sub: (usize, usize),
+    use_stylus_pressure: bool,
 ) -> StrokeSample {
     let mut page_pt = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
     if let Some(edge) = app.view.ruler_stroke_edge {
         page_pt = ruler_project_point(app, page_pt, edge);
     }
-    let fallback_pressure = normalized_touch_fallback(force);
     let s = app.stylus.sample();
+    let sub_offset_ms = (sub.0 as f64) * (4.0 / sub.1.max(1) as f64);
+    let time_ms = s
+        .and_then(|v| v.time_ms)
+        .unwrap_or(app.stylus.clock_ms + sub_offset_ms);
+    if !use_stylus_pressure {
+        return StrokeSample {
+            x: page_pt.x,
+            y: page_pt.y,
+            pressure: 1.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            rotation: 0.0,
+            time_ms,
+        }
+        .sanitized();
+    }
+    let fallback_pressure = normalized_touch_fallback(force);
     // Use per-event Touch force verbatim when no separate OS tablet packet stream is active so
     // ignored palm/pointer events never skew Touch pressure interpolation.
     let pressure = if force.is_some() && !app.stylus.has_hardware_samples() {
@@ -3308,10 +3359,6 @@ fn to_stroke_sample(
     let tilt_x = s.map_or(0.0, |v| v.tilt_x);
     let tilt_y = s.map_or(0.0, |v| v.tilt_y);
     let rotation = s.map_or(0.0, |v| v.rotation);
-    let sub_offset_ms = (sub.0 as f64) * (4.0 / sub.1.max(1) as f64);
-    let time_ms = s
-        .and_then(|v| v.time_ms)
-        .unwrap_or(app.stylus.clock_ms + sub_offset_ms);
 
     StrokeSample {
         x: page_pt.x,
@@ -3364,10 +3411,14 @@ fn begin_stroke_sample(
     force: Option<f32>,
     cursor: &mut SampleCursor,
     now_s: f64,
-    is_pen: bool,
+    origin: StrokeInputOrigin,
 ) {
     cancel_camera_glide(app);
-    note_live_action_origin(app, pos, now_s, is_pen);
+    note_live_action_origin(app, pos, now_s, origin == StrokeInputOrigin::Pen);
+    let constant_touch_width = origin == StrokeInputOrigin::Touch;
+    app.view.live_action_constant_touch_width = constant_touch_width;
+    app.view.touch_pressure_verified = !constant_touch_width;
+    app.view.touch_pressure_baseline = None;
     app.view.ruler_stroke_edge = if matches!(app.session.active_tool, ToolKind::Pen(_)) {
         let point = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
         ruler_edge_for_point(app, point)
@@ -3378,7 +3429,14 @@ fn begin_stroke_sample(
         app.session.straight_line_hold = true;
     }
     app.stylus.select(cursor.idx, cursor.total);
-    let sample = to_stroke_sample(app, pos, xf, force, (cursor.idx, cursor.total));
+    let sample = to_stroke_sample(
+        app,
+        pos,
+        xf,
+        force,
+        (cursor.idx, cursor.total),
+        !constant_touch_width,
+    );
     app.stylus.clear_selection();
     cursor.idx += 1;
     app.view.straighten_reference_point = Some(sample.point());
@@ -3386,6 +3444,9 @@ fn begin_stroke_sample(
     match app.session.active_tool {
         ToolKind::Pen(_) => {
             app.session.begin_live_stroke(sample);
+            if constant_touch_width {
+                app.session.set_live_stroke_constant_width();
+            }
             if app.view.ruler_stroke_edge.is_none()
                 && app
                     .session
@@ -3416,7 +3477,14 @@ fn update_stroke_sample(
     now_s: f64,
 ) {
     app.stylus.select(cursor.idx, cursor.total);
-    let sample = to_stroke_sample(app, pos, xf, force, (cursor.idx, cursor.total));
+    let sample = to_stroke_sample(
+        app,
+        pos,
+        xf,
+        force,
+        (cursor.idx, cursor.total),
+        !app.view.live_action_constant_touch_width,
+    );
     app.stylus.clear_selection();
     cursor.idx += 1;
     let draw_and_hold_settled = app.session.live_stroke.as_ref().is_some_and(|live| {
@@ -3869,6 +3937,52 @@ struct DrawingEventCtx<'a> {
     now_s: f64,
 }
 
+fn has_explicit_pen_pressure_source(app: &PaperCraftApp, id: egui::TouchId) -> bool {
+    app.stylus.has_hardware_samples()
+        || app.stylus.has_explicit_pen_contact(id)
+        || app.stylus.pointer_device_kind() == crate::stylus::PointerDeviceKind::Pen
+}
+
+fn note_touch_pressure_start(
+    app: &mut PaperCraftApp,
+    id: egui::TouchId,
+    force: Option<f32>,
+    is_pen: bool,
+) {
+    app.view.touch_pressure_verified = !is_pen || has_explicit_pen_pressure_source(app, id);
+    app.view.touch_pressure_baseline = force.filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0));
+}
+
+fn note_touch_pressure_sample(
+    app: &mut PaperCraftApp,
+    id: egui::TouchId,
+    force: Option<f32>,
+    ignore_zero_end_lift: bool,
+) {
+    if app.view.touch_pressure_verified || app.view.live_action_constant_touch_width {
+        return;
+    }
+    let clean_force = force
+        .filter(|f| f.is_finite() && (!ignore_zero_end_lift || *f > 0.0))
+        .map(|f| f.clamp(0.0, 1.0));
+    let varied = clean_force
+        .zip(app.view.touch_pressure_baseline)
+        .is_some_and(|(cur, base)| (cur - base).abs() > 1e-3);
+    if has_explicit_pen_pressure_source(app, id) || varied {
+        app.view.touch_pressure_verified = true;
+    }
+}
+
+fn finalize_unverified_touch_constant_width(app: &mut PaperCraftApp) {
+    if app.view.active_touch_id.is_some()
+        && !app.view.touch_pressure_verified
+        && !app.view.live_action_constant_touch_width
+    {
+        app.view.live_action_constant_touch_width = true;
+        app.session.set_live_stroke_constant_width();
+    }
+}
+
 fn handle_touch_canvas_event(
     app: &mut PaperCraftApp,
     ctx: &DrawingEventCtx<'_>,
@@ -3905,16 +4019,25 @@ fn handle_touch_canvas_event(
                 app.view.active_touch_id = Some(id);
                 app.view.active_pointer_stroke = false;
                 let is_pen = app.stylus.is_pen_touch(id, force);
-                begin_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s, is_pen);
+                let origin = if is_pen {
+                    StrokeInputOrigin::Pen
+                } else {
+                    StrokeInputOrigin::Touch
+                };
+                begin_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s, origin);
+                note_touch_pressure_start(app, id, force, is_pen);
             }
         }
         egui::TouchPhase::Move => {
             if app.view.active_touch_id == Some(id) && has_active_live(app) {
+                note_touch_pressure_sample(app, id, force, false);
                 update_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s);
             }
         }
         egui::TouchPhase::End => {
             if app.view.active_touch_id == Some(id) {
+                note_touch_pressure_sample(app, id, force, true);
+                finalize_unverified_touch_constant_width(app);
                 if has_active_live(app) && last_live_distance_sq(app, pos, ctx.xf) >= 0.0625 {
                     update_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s);
                 }
@@ -3928,6 +4051,7 @@ fn handle_touch_canvas_event(
                     && app.view.active_pointer_stroke
                     && ctx.has_pointer_gone)
             {
+                finalize_unverified_touch_constant_width(app);
                 finish_active_stroke(app);
             }
         }
@@ -3978,7 +4102,14 @@ fn handle_pointer_canvas_event(
                 app.view.active_pointer_stroke = true;
                 app.view.active_touch_id = None;
                 let is_pen = app.stylus.is_pen_in_proximity();
-                begin_stroke_sample(app, *pos, ctx.xf, None, cursor, ctx.now_s, is_pen);
+                let origin = if is_pen {
+                    StrokeInputOrigin::Pen
+                } else if touch_device_active {
+                    StrokeInputOrigin::Touch
+                } else {
+                    StrokeInputOrigin::Mouse
+                };
+                begin_stroke_sample(app, *pos, ctx.xf, None, cursor, ctx.now_s, origin);
             }
         }
         egui::Event::PointerMoved(pos) => {
@@ -4543,6 +4674,9 @@ fn evaluate_draw_and_hold(app: &mut PaperCraftApp, ui: &egui::Ui, now_s: f64) {
         .live_stroke
         .as_ref()
         .is_some_and(|live| live.scribble_erase_plan.is_some());
+    if held_s >= shape_delay_s {
+        finalize_unverified_touch_constant_width(app);
+    }
     if held_s >= shape_delay_s && app.session.lock_live_stroke_recognized_shape() {
         app.view.straighten_candidate_since_s = None;
         ui.ctx().request_repaint();
@@ -5205,7 +5339,7 @@ fn windows_blank_cursor_image() -> Option<egui::CustomCursorImage> {
 }
 
 fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Response) {
-    if !resp.hovered() {
+    if !resp.hovered() && !app.view.pan_dragging && !app.view.finger_pan_engaged {
         return;
     }
     let space_held = !app.view.text_editing && ui.input(|i| i.key_down(egui::Key::Space));
@@ -10386,6 +10520,79 @@ fn handle_inline_style_shortcuts(app: &mut PaperCraftApp, ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+fn apply_inline_text_draft_edit(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    state: &mut egui::text_edit::TextEditState,
+    editor_widget_id: egui::Id,
+) -> Option<usize> {
+    if app.view.text_draft == app.view.text_prev_draft {
+        return None;
+    }
+    let now_ms = papercraft_sync_protocol::now_unix_ms() as f64;
+    app.view.text_draft_last_edit_ms = now_ms;
+    if app.view.text_draft_dirty_since_ms <= 0.0 {
+        app.view.text_draft_dirty_since_ms = now_ms;
+    }
+    let mut new_cursor_char = None;
+    if let Some((continued, c_idx)) =
+        auto_continue_list_on_enter(&app.view.text_prev_draft, &app.view.text_draft)
+    {
+        app.view.text_draft = continued;
+        crate::mark_text_edit_programmatically_mutated(ctx);
+        new_cursor_char = Some(c_idx);
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(c_idx),
+            )));
+        state.clone().store(ctx, editor_widget_id);
+        ctx.request_repaint();
+    }
+    let mut temp = TextItem {
+        text: app.view.text_draft.clone(),
+        spans: std::mem::take(&mut app.view.text_spans_draft),
+        ..Default::default()
+    };
+    temp.adjust_spans_for_edit(&app.view.text_prev_draft, &app.view.text_draft);
+    app.view.text_spans_draft = temp.spans;
+    app.view.text_prev_draft = app.view.text_draft.clone();
+    new_cursor_char
+}
+
+fn update_inline_text_selection_and_shortcuts(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    editor_id: egui::Id,
+    new_cursor_char: Option<usize>,
+    has_ime_ownership: bool,
+    crange: Option<egui::text::CCursorRange>,
+) {
+    if let Some(c_idx) = new_cursor_char {
+        let b = char_idx_to_byte(&app.view.text_draft, c_idx);
+        app.view.text_selection_bytes = Some([b, b]);
+        app.view.text_selection_needs_restore = false;
+        return;
+    }
+    if app.view.text_selection_needs_restore && !has_ime_ownership {
+        restore_inline_text_selection(
+            ctx,
+            editor_id,
+            &app.view.text_draft,
+            app.view.text_selection_bytes,
+        );
+        ctx.request_repaint();
+    } else {
+        if let Some(crange) = crange {
+            let a = char_idx_to_byte(&app.view.text_draft, crange.primary.index.into());
+            let b = char_idx_to_byte(&app.view.text_draft, crange.secondary.index.into());
+            app.view.text_selection_bytes = Some([a.min(b), a.max(b)]);
+        }
+        app.view.text_selection_needs_restore = false;
+    }
+    handle_inline_style_shortcuts(app, ctx);
+}
+
 fn render_inline_text_editor(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -10608,41 +10815,9 @@ fn render_inline_text_editor(
         }
         app.view.text_editor_needs_focus = false;
     }
-    let mut new_cursor_char: Option<usize> = None;
     let text_changed = app.view.text_draft != app.view.text_prev_draft;
-    if text_changed {
-        let now_ms = papercraft_sync_protocol::now_unix_ms() as f64;
-        app.view.text_draft_last_edit_ms = now_ms;
-        if app.view.text_draft_dirty_since_ms <= 0.0 {
-            app.view.text_draft_dirty_since_ms = now_ms;
-        }
-        if let Some((continued, c_idx)) =
-            auto_continue_list_on_enter(&app.view.text_prev_draft, &app.view.text_draft)
-        {
-            app.view.text_draft = continued;
-            crate::mark_text_edit_programmatically_mutated(&ctx);
-            new_cursor_char = Some(c_idx);
-            output
-                .state
-                .cursor
-                .set_char_range(Some(egui::text::CCursorRange::one(
-                    egui::text::CCursor::new(c_idx),
-                )));
-            output
-                .state
-                .clone()
-                .store(&ctx, output.response.response.id);
-            ctx.request_repaint();
-        }
-        let mut temp = TextItem {
-            text: app.view.text_draft.clone(),
-            spans: std::mem::take(&mut app.view.text_spans_draft),
-            ..Default::default()
-        };
-        temp.adjust_spans_for_edit(&app.view.text_prev_draft, &app.view.text_draft);
-        app.view.text_spans_draft = temp.spans;
-        app.view.text_prev_draft = app.view.text_draft.clone();
-    }
+    let new_cursor_char =
+        apply_inline_text_draft_edit(app, &ctx, &mut output.state, output.response.response.id);
 
     let growth_pad = if alignment_draft != TextAlignment::Left {
         0.0
@@ -10656,10 +10831,11 @@ fn render_inline_text_editor(
         ctx.request_repaint();
     }
     let ime_shrunk_pan = app.view.safe_insets.ime_bottom > 0.5;
+    let cursor_range = output.state.cursor.char_range();
     if (text_changed || ime_shrunk_pan)
         && editor_focused
         && !toolbar_overlay_after
-        && let Some(crange) = output.state.cursor.char_range()
+        && let Some(crange) = cursor_range
     {
         nudge_pan_to_keep_text_cursor_visible(
             app,
@@ -10670,28 +10846,15 @@ fn render_inline_text_editor(
             crange.primary,
         );
     }
-    if let Some(c_idx) = new_cursor_char {
-        let b = char_idx_to_byte(&app.view.text_draft, c_idx);
-        app.view.text_selection_bytes = Some([b, b]);
-        app.view.text_selection_needs_restore = false;
-    } else if editor_focused && !toolbar_overlay_after {
-        if app.view.text_selection_needs_restore && !has_ime_ownership {
-            restore_inline_text_selection(
-                &ctx,
-                editor_id,
-                &app.view.text_draft,
-                app.view.text_selection_bytes,
-            );
-            ctx.request_repaint();
-        } else {
-            if let Some(crange) = output.state.cursor.char_range() {
-                let a = char_idx_to_byte(&app.view.text_draft, crange.primary.index.into());
-                let b = char_idx_to_byte(&app.view.text_draft, crange.secondary.index.into());
-                app.view.text_selection_bytes = Some([a.min(b), a.max(b)]);
-            }
-            app.view.text_selection_needs_restore = false;
-        }
-        handle_inline_style_shortcuts(app, &ctx);
+    if new_cursor_char.is_some() || (editor_focused && !toolbar_overlay_after) {
+        update_inline_text_selection_and_shortcuts(
+            app,
+            &ctx,
+            editor_id,
+            new_cursor_char,
+            has_ime_ownership,
+            cursor_range,
+        );
     }
     crate::record_text_edit_snapshot(
         &ctx,
@@ -10720,6 +10883,9 @@ fn render_inline_text_editor(
         Stroke::new(1.2, t.accent),
         StrokeKind::Outside,
     );
+    if app.view.pan_dragging || app.view.finger_pan_engaged {
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
 }
 
 fn checkbox_at_screen_pos(
@@ -13556,12 +13722,17 @@ fn draw_pen_cursor(
     t: &Tokens,
 ) {
     let pen = app.session.active_pen();
-    let cur_p = if has_active_live(app) {
+    let pressure_active = app
+        .session
+        .live_stroke
+        .as_ref()
+        .map_or(pen.pressure_enabled, |live| live.pen.pressure_enabled);
+    let cur_p = if has_active_live(app) && pressure_active {
         app.stylus.sample().map_or(1.0, |s| s.pressure)
     } else {
         1.0
     };
-    let p_factor = if pen.pressure_enabled {
+    let p_factor = if pressure_active {
         pen.pressure_size_min + (1.0 - pen.pressure_size_min) * pen.pressure_curve.eval(cur_p)
     } else {
         1.0
@@ -27373,5 +27544,521 @@ mod tests {
         assert_eq!(app.session.active_tool, ToolKind::Select);
         assert_eq!(app.session.doc.texts.len(), 2);
         assert!(app.view.motion.math_render_reveal.is_none());
+    }
+
+    #[test]
+    #[allow(clippy::cognitive_complexity)]
+    fn finger_touch_without_pressure_renders_at_exact_selected_tool_size_while_preserving_stylus_and_mouse()
+     {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session.prefs.stylus_only_drawing = false;
+
+        let pen_id_slot = Arc::new(AtomicU64::new(u64::MAX));
+        let pen_prox = Arc::new(AtomicBool::new(false));
+        let kind_flag = Arc::new(AtomicU8::new(3)); // Touch
+        let transitions_q: Arc<Mutex<Vec<crate::stylus::PlatformTouchTransition>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let p_id = Arc::clone(&pen_id_slot);
+        let p_prox = Arc::clone(&pen_prox);
+        let p_kind = Arc::clone(&kind_flag);
+        let t_q = Arc::clone(&transitions_q);
+
+        app.hooks.pen_pointer_id = Some(Box::new(move || {
+            let v = p_id.load(Ordering::Relaxed);
+            (v != u64::MAX).then_some(v)
+        }));
+        app.hooks.pen_in_proximity = Some(Box::new(move || p_prox.load(Ordering::Relaxed)));
+        app.hooks.pointer_device_kind =
+            Some(Box::new(move || match p_kind.load(Ordering::Relaxed) {
+                1 => crate::stylus::PointerDeviceKind::Mouse,
+                2 => crate::stylus::PointerDeviceKind::Pen,
+                3 => crate::stylus::PointerDeviceKind::Touch,
+                _ => crate::stylus::PointerDeviceKind::Unknown,
+            }));
+        app.hooks.touch_transitions = Some(Box::new(move || {
+            t_q.lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default()
+        }));
+
+        let xf = page_affine(&app);
+        let to_scr = |px: f64, py: f64| -> Pos2 {
+            let s = xf.to_screen(Point::new(px, py));
+            pos2(s.x as f32, s.y as f32)
+        };
+        let dev = egui::TouchDeviceId(1);
+
+        // 1. Mobile finger touch with force: Some(0.0) across Fountain, Brush, and Pencil must
+        // render every spine node at exact radius = pen.size * 0.5 and keep tool pressure_enabled.
+        for (idx, (tool_name, size, base_y)) in [
+            ("FountainPen", 10.0_f32, 160.0_f64),
+            ("BrushPen", 14.0_f32, 220.0_f64),
+            ("Pencil", 8.0_f32, 280.0_f64),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.session
+                .execute("tool.select", &serde_json::json!({ "tool": tool_name }))
+                .unwrap();
+            app.session
+                .execute(
+                    "pen.setSettings",
+                    &serde_json::json!({ "size": size, "pressure_enabled": true }),
+                )
+                .unwrap();
+
+            let finger_id = (idx as u64) + 1;
+            transitions_q
+                .lock()
+                .unwrap()
+                .push(crate::stylus::PlatformTouchTransition {
+                    pointer_id: finger_id,
+                    kind: crate::stylus::PlatformTouchTransitionKind::Start,
+                    class: crate::stylus::PlatformTouchClass::NonPen,
+                    pos_px: None,
+                });
+            run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                0.016 + (idx as f64) * 0.1,
+                vec![
+                    egui::Event::Touch {
+                        device_id: dev,
+                        id: egui::TouchId(finger_id),
+                        phase: egui::TouchPhase::Start,
+                        pos: to_scr(100.0, base_y),
+                        force: Some(0.0),
+                    },
+                    egui::Event::Touch {
+                        device_id: dev,
+                        id: egui::TouchId(finger_id),
+                        phase: egui::TouchPhase::Move,
+                        pos: to_scr(240.0, base_y),
+                        force: Some(0.0),
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+
+            let live = app
+                .session
+                .live_stroke
+                .as_ref()
+                .expect("active finger live stroke");
+            assert!(
+                !live.pen.pressure_enabled,
+                "{tool_name} live finger stroke must disable pressure thinning"
+            );
+            let live_nodes = evaluate_spine(&live.pen, &live.preview_samples());
+            assert!(!live_nodes.is_empty());
+            assert!(
+                live_nodes
+                    .iter()
+                    .all(|n| (n.radius - size * 0.5).abs() < 1e-3),
+                "{tool_name} live finger radius must equal exact {}, got {:?}",
+                size * 0.5,
+                live_nodes.iter().map(|n| n.radius).collect::<Vec<_>>()
+            );
+
+            run_editor_frame_with_hooks(
+                &ctx,
+                &mut app,
+                0.048 + (idx as f64) * 0.1,
+                vec![egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(finger_id),
+                    phase: egui::TouchPhase::End,
+                    pos: to_scr(300.0, base_y),
+                    force: Some(0.0),
+                }],
+            )
+            .drop_without_applying_deltas();
+
+            let committed = app
+                .session
+                .doc
+                .strokes
+                .last()
+                .expect("committed finger stroke");
+            let committed_nodes = evaluate_spine(&committed.pen, &committed.smoothed_points);
+            assert!(
+                committed_nodes
+                    .iter()
+                    .all(|n| (n.radius - size * 0.5).abs() < 1e-3),
+                "{tool_name} committed finger radius must equal exact {}",
+                size * 0.5
+            );
+            assert!(
+                app.session.active_pen().pressure_enabled,
+                "{tool_name} preset must remain pressure_enabled for subsequent stylus strokes"
+            );
+        }
+
+        // 2. Finger touch with constant non-zero nominal force (e.g. Some(0.35)) on Touch device
+        // or fallback device without pen-ID hook must also render at exact selected size.
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSettings",
+                &serde_json::json!({ "size": 12.0, "pressure_enabled": true }),
+            )
+            .unwrap();
+        transitions_q
+            .lock()
+            .unwrap()
+            .push(crate::stylus::PlatformTouchTransition {
+                pointer_id: 20,
+                kind: crate::stylus::PlatformTouchTransitionKind::Start,
+                class: crate::stylus::PlatformTouchClass::NonPen,
+                pos_px: None,
+            });
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.50,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(20),
+                    phase: egui::TouchPhase::Start,
+                    pos: to_scr(100.0, 340.0),
+                    force: Some(0.35),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(20),
+                    phase: egui::TouchPhase::Move,
+                    pos: to_scr(240.0, 340.0),
+                    force: Some(0.35),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(20),
+                    phase: egui::TouchPhase::End,
+                    pos: to_scr(300.0, 340.0),
+                    force: Some(0.0),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        let const_touch = app.session.doc.strokes.last().unwrap();
+        let const_nodes = evaluate_spine(&const_touch.pen, &const_touch.smoothed_points);
+        assert!(
+            const_nodes.iter().all(|n| (n.radius - 6.0).abs() < 1e-3),
+            "constant-force finger stroke must render at exact radius 6.0"
+        );
+
+        // 3. Subsequent hardware stylus stroke still preserves full pressure dynamics.
+        pen_id_slot.store(30, Ordering::Relaxed);
+        pen_prox.store(true, Ordering::Relaxed);
+        kind_flag.store(2, Ordering::Relaxed); // Pen
+        transitions_q
+            .lock()
+            .unwrap()
+            .push(crate::stylus::PlatformTouchTransition {
+                pointer_id: 30,
+                kind: crate::stylus::PlatformTouchTransitionKind::Start,
+                class: crate::stylus::PlatformTouchClass::Pen,
+                pos_px: None,
+            });
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.70,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(30),
+                    phase: egui::TouchPhase::Start,
+                    pos: to_scr(100.0, 400.0),
+                    force: Some(0.1),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(30),
+                    phase: egui::TouchPhase::Move,
+                    pos: to_scr(180.0, 400.0),
+                    force: Some(0.95),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(30),
+                    phase: egui::TouchPhase::Move,
+                    pos: to_scr(240.0, 400.0),
+                    force: Some(0.95),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(30),
+                    phase: egui::TouchPhase::End,
+                    pos: to_scr(300.0, 400.0),
+                    force: Some(0.05),
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        let pen_stroke = app.session.doc.strokes.last().unwrap();
+        assert!(pen_stroke.pen.pressure_enabled);
+        let pen_nodes = evaluate_spine(&pen_stroke.pen, &pen_stroke.smoothed_points);
+        let min_pen_r = pen_nodes
+            .iter()
+            .map(|n| n.radius)
+            .fold(f32::INFINITY, f32::min);
+        let max_pen_r = pen_nodes.iter().map(|n| n.radius).fold(0.0_f32, f32::max);
+        assert!(
+            max_pen_r > min_pen_r + 1.0,
+            "stylus stroke must still vary radius with pressure ({min_pen_r}..{max_pen_r})"
+        );
+
+        // 4. Desktop mouse stroke retains pressure_enabled velocity dynamics.
+        pen_id_slot.store(u64::MAX, Ordering::Relaxed);
+        pen_prox.store(false, Ordering::Relaxed);
+        kind_flag.store(1, Ordering::Relaxed); // Mouse
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.90,
+            vec![
+                egui::Event::PointerMoved(to_scr(100.0, 460.0)),
+                egui::Event::PointerButton {
+                    pos: to_scr(100.0, 460.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(to_scr(260.0, 460.0)),
+                egui::Event::PointerButton {
+                    pos: to_scr(260.0, 460.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        let mouse_stroke = app.session.doc.strokes.last().unwrap();
+        assert!(mouse_stroke.pen.pressure_enabled);
+
+        // 5. Fallback constant-force touch without OS pen hooks also normalizes to exact size.
+        let mut fallback_app = setup_editor_app(&ctx);
+        fallback_app.session.prefs.stylus_only_drawing = false;
+        fallback_app
+            .session
+            .execute("tool.select", &serde_json::json!({ "tool": "FountainPen" }))
+            .unwrap();
+        fallback_app
+            .session
+            .execute(
+                "pen.setSettings",
+                &serde_json::json!({ "size": 12.0, "pressure_enabled": true }),
+            )
+            .unwrap();
+        let fb_xf = page_affine(&fallback_app);
+        let fb_scr = |px: f64, py: f64| -> Pos2 {
+            let s = fb_xf.to_screen(Point::new(px, py));
+            pos2(s.x as f32, s.y as f32)
+        };
+        run_editor_frame(
+            &ctx,
+            &mut fallback_app,
+            0.10,
+            vec![
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(91),
+                    phase: egui::TouchPhase::Start,
+                    pos: fb_scr(100.0, 200.0),
+                    force: Some(0.35),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(91),
+                    phase: egui::TouchPhase::Move,
+                    pos: fb_scr(220.0, 200.0),
+                    force: Some(0.35),
+                },
+                egui::Event::Touch {
+                    device_id: dev,
+                    id: egui::TouchId(91),
+                    phase: egui::TouchPhase::End,
+                    pos: fb_scr(280.0, 200.0),
+                    force: Some(0.0),
+                },
+            ],
+        );
+        let fb_stroke = fallback_app.session.doc.strokes.last().unwrap();
+        let fb_nodes = evaluate_spine(&fb_stroke.pen, &fb_stroke.smoothed_points);
+        assert!(
+            fb_nodes.iter().all(|n| (n.radius - 6.0).abs() < 1e-3),
+            "fallback unvarying touch stroke must render at exact radius 6.0"
+        );
+    }
+
+    #[test]
+    fn middle_mouse_pan_and_wheel_work_over_active_inline_text_editor() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.view.text_insert_mode = true;
+
+        let xf = page_affine(&app);
+        let click_screen = xf.to_screen(Point::new(220.0, 220.0));
+        let click_pos = pos2(click_screen.x as f32, click_screen.y as f32);
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.016,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Text(r"\det(A) = \sum a_i".to_string()),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.text_editing);
+
+        let editor_center = active_inline_text_editor_rect(
+            &app,
+            page_affine(&app),
+            app.view.last_canvas_rect.expect("canvas rect"),
+        )
+        .expect("active inline text rect")
+        .center();
+        let initial_pan = app.view.pan;
+
+        // Hover inside the text editor, press Middle mouse button, and drag -> pans canvas cleanly.
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.048,
+            vec![egui::Event::PointerMoved(editor_center)],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.064,
+            vec![egui::Event::PointerButton {
+                pos: editor_center,
+                button: egui::PointerButton::Middle,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        let dragged_pos = editor_center + Vec2::new(64.0, 38.0);
+        let out_drag = run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.080,
+            vec![egui::Event::PointerMoved(dragged_pos)],
+        );
+        assert!(app.view.pan_dragging);
+        assert_eq!(
+            out_drag.platform_output.cursor_icon,
+            egui::CursorIcon::Grabbing
+        );
+        assert!((app.view.pan[0] - (initial_pan[0] + 64.0)).abs() < 0.5);
+        assert!((app.view.pan[1] - (initial_pan[1] + 38.0)).abs() < 0.5);
+        assert!(app.view.text_editing);
+        assert_eq!(app.view.text_draft, r"\det(A) = \sum a_i");
+        out_drag.drop_without_applying_deltas();
+
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.096,
+            vec![egui::Event::PointerButton {
+                pos: dragged_pos,
+                button: egui::PointerButton::Middle,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        assert!(!app.view.pan_dragging);
+        assert!(app.view.text_editing);
+
+        // Mouse wheel while hovering the moved inline text box also scrolls and Ctrl+scroll zooms.
+        let moved_center = active_inline_text_editor_rect(
+            &app,
+            page_affine(&app),
+            app.view.last_canvas_rect.expect("canvas rect"),
+        )
+        .expect("moved inline text rect")
+        .center();
+        let pan_before_wheel = app.view.pan;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.112,
+            vec![
+                egui::Event::PointerMoved(moved_center),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -40.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(
+            app.view.pan[1] < pan_before_wheel[1] - 5.0,
+            "expected mouse wheel down over active inline text box to pan page: before={}, after={}",
+            pan_before_wheel[1],
+            app.view.pan[1]
+        );
+        assert!(app.view.text_editing);
+
+        let zoom_before_wheel = app.view.zoom;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.128,
+            vec![
+                egui::Event::PointerMoved(moved_center),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::CTRL,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.view.zoom > zoom_before_wheel);
+        assert!(app.view.text_editing);
     }
 }

@@ -509,6 +509,20 @@ impl Stylus {
                 && force.is_some_and(|f| f.is_finite() && f > 0.0))
     }
 
+    /// True when `id` is verified as a stylus by explicit OS/platform identity rather than
+    /// solely by a non-zero touch force fallback.
+    #[must_use]
+    pub fn has_explicit_pen_contact(&self, id: egui::TouchId) -> bool {
+        if self.is_non_pen_touch(id) {
+            return false;
+        }
+        if self.platform_pen_identity_available {
+            self.os_pen_id == Some(id.0) || self.active_pen_touch_ids.contains(&id)
+        } else {
+            self.os_pen_id == Some(id.0) || self.active_pointer_kind == PointerDeviceKind::Pen
+        }
+    }
+
     #[must_use]
     pub fn is_touch_pointer_blocked_for_drawing(&self) -> bool {
         self.active_pointer_kind == PointerDeviceKind::Touch

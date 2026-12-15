@@ -1250,18 +1250,10 @@ fn fullscreen_button_palette(t: &Tokens) -> FullscreenButtonPalette {
     let header_is_dark =
         papercraft_color::relative_luminance(crate::theme::to_doc_color(t.header_bg)) < 0.35;
     if header_is_dark {
-        let theme_accent = crate::theme::ensure_contrast_against(
-            t.accent,
-            &[t.header_bg],
-            3.2,
-            Some(true),
-        );
-        let badge_fg = crate::theme::ensure_contrast_against(
-            t.on_accent,
-            &[theme_accent],
-            4.5,
-            None,
-        );
+        let theme_accent =
+            crate::theme::ensure_contrast_against(t.accent, &[t.header_bg], 3.2, Some(true));
+        let badge_fg =
+            crate::theme::ensure_contrast_against(t.on_accent, &[theme_accent], 4.5, None);
         FullscreenButtonPalette {
             active_fill: crate::motion::lerp_color(t.header_bg, theme_accent, 0.22),
             active_border: theme_accent.gamma_multiply(0.85),
@@ -1274,18 +1266,10 @@ fn fullscreen_button_palette(t: &Tokens) -> FullscreenButtonPalette {
             hint_dot: t.header_fg.gamma_multiply(0.55),
         }
     } else {
-        let theme_accent = crate::theme::ensure_contrast_against(
-            t.accent,
-            &[t.header_bg],
-            3.5,
-            Some(false),
-        );
-        let badge_fg = crate::theme::ensure_contrast_against(
-            t.on_accent,
-            &[theme_accent],
-            4.5,
-            None,
-        );
+        let theme_accent =
+            crate::theme::ensure_contrast_against(t.accent, &[t.header_bg], 3.5, Some(false));
+        let badge_fg =
+            crate::theme::ensure_contrast_against(t.on_accent, &[theme_accent], 4.5, None);
         FullscreenButtonPalette {
             active_fill: t.accent_soft,
             active_border: theme_accent.gamma_multiply(0.75),
@@ -1326,7 +1310,9 @@ fn fullscreen_button_tooltip(
         format!("Exit Fullscreen{shortcut_note}\n{action}: Restore normal view.\n{secondary_line}")
     } else {
         let action = if touch_layout { "Tap" } else { "Click" };
-        format!("Fullscreen{shortcut_note}\n{action}: Expand PaperCraft to fill your screen.\n{secondary_line}")
+        format!(
+            "Fullscreen{shortcut_note}\n{action}: Expand PaperCraft to fill your screen.\n{secondary_line}"
+        )
     }
 }
 
@@ -9355,10 +9341,7 @@ fn classify_auto_hide_press(
         PressAutoHideAction::PinOpen
     } else if point_in_auto_hide_toolbar(app, pos) {
         PressAutoHideAction::RefreshToolbar
-    } else if !point_in_same_edge_drawer(app, pos)
-        && !popover_holds_toolbar
-        && !in_edge_or_handle
-    {
+    } else if !point_in_same_edge_drawer(app, pos) && !popover_holds_toolbar && !in_edge_or_handle {
         PressAutoHideAction::Dismiss
     } else {
         PressAutoHideAction::None
@@ -13511,21 +13494,12 @@ mod tests {
         assert_eq!(set_calls.load(Ordering::Relaxed), 2);
     }
 
-    #[test]
-    fn fullscreen_button_hold_and_right_click_toggle_auto_hide_with_toast_and_reveal_pill() {
-        let mut app = PaperCraftApp::default();
-        crate::open_notebook_in_editor(&mut app, 0);
-        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
-        app.view.pages_sidebar_open = false;
-        app.view.inspector_open = false;
-
-        let ctx = egui::Context::default();
-        let viewport = Vec2::new(1280.0, 800.0);
-        let mut time = 0.1_f64;
-        let shapes_init = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
-        let toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+    fn find_fullscreen_toolbar_button_pos(
+        shapes: &[egui::epaint::ClippedShape],
+        toolbar_rect: egui::Rect,
+    ) -> egui::Pos2 {
         let mut squares = Vec::new();
-        for c in &shapes_init {
+        for c in shapes {
             if let egui::Shape::Rect(rs) = &c.shape
                 && toolbar_rect.contains(rs.rect.center())
                 && (rs.rect.height() - TOOLBAR_ROW_HEIGHT).abs() <= 0.5
@@ -13538,15 +13512,21 @@ mod tests {
         }
         squares.sort_by(|a, b| a.left().total_cmp(&b.left()));
         assert!(squares.len() >= 2);
-        let fs_pos = squares[1].center();
+        squares[1].center()
+    }
 
-        // 1. Press and hold for ~0.5s: ring progresses mid-hold, then toggles Auto-hide ON with toast
-        //    and transitions into a smooth ring fade-out instead of snapping to 0.
+    fn hold_fullscreen_button_to_toggle_auto_hide(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+        fs_pos: egui::Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
         let mut saw_ring_progress = false;
         let mut saw_ring_fade = false;
         let mut last_shapes = Vec::new();
         for step in 0..9 {
-            time += 0.08;
+            *time += 0.08;
             let events = if step == 0 {
                 vec![
                     egui::Event::PointerMoved(fs_pos),
@@ -13560,7 +13540,7 @@ mod tests {
             } else {
                 Vec::new()
             };
-            let (shapes, _) = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, events);
+            let (shapes, _) = step_editor_frame(ctx, app, viewport, *time, 0.08, events);
             last_shapes = shapes;
             if app.view.motion.fullscreen_hold.ring_progress() > 0.15 {
                 saw_ring_progress = true;
@@ -13577,6 +13557,67 @@ mod tests {
             saw_ring_fade,
             "completing Fullscreen hold must smoothly fade out the progress ring"
         );
+        last_shapes
+    }
+
+    fn collapse_auto_hide_toolbar_to_reveal_handle(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut hidden_shapes = Vec::new();
+        let mut prev_reveal = app.view.motion.toolbar_auto_hide.reveal;
+        let mut prev_bottom = app.view.motion.toolbar_auto_hide.last_toolbar_rect.bottom();
+        for step in 0..10 {
+            *time += 0.08;
+            let (shapes, _) = step_editor_frame(
+                ctx,
+                app,
+                viewport,
+                *time,
+                0.08,
+                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+            );
+            let cur_reveal = app.view.motion.toolbar_auto_hide.reveal;
+            assert!(
+                cur_reveal <= prev_reveal + 1e-4,
+                "auto-hide collapse must be monotonic on step {step} (prev={prev_reveal}, cur={cur_reveal})"
+            );
+            let cur_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+            if rect_is_valid(cur_rect) {
+                assert!(
+                    cur_rect.bottom() <= prev_bottom + 1.0,
+                    "toolbar bottom must not jump down during collapse step {step} (prev={prev_bottom}, cur={})",
+                    cur_rect.bottom()
+                );
+                prev_bottom = cur_rect.bottom();
+            }
+            prev_reveal = cur_reveal;
+            hidden_shapes = shapes;
+        }
+        hidden_shapes
+    }
+
+    #[test]
+    fn fullscreen_button_hold_and_right_click_toggle_auto_hide_with_toast_and_reveal_pill() {
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        let shapes_init = step_toolbar_frames(&ctx, &mut app, &mut time, 3);
+        let toolbar_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let fs_pos = find_fullscreen_toolbar_button_pos(&shapes_init, toolbar_rect);
+
+        // 1. Press and hold for ~0.5s: ring progresses mid-hold, then toggles Auto-hide ON with toast
+        //    and transitions into a smooth ring fade-out instead of snapping to 0.
+        let last_shapes =
+            hold_fullscreen_button_to_toggle_auto_hide(&ctx, &mut app, viewport, &mut time, fs_pos);
         assert!(
             app.session.prefs.toolbar_auto_hide,
             "0.5s hold must enable Auto-hide toolbar"
@@ -13610,36 +13651,8 @@ mod tests {
 
         // 2. Moving to canvas collapses toolbar monotonically (no bounce or height jump on
         //    static -> sliding handoff) and shows the minimal icon-only reveal tab (no text label).
-        let mut hidden_shapes = Vec::new();
-        let mut prev_reveal = app.view.motion.toolbar_auto_hide.reveal;
-        let mut prev_bottom = app.view.motion.toolbar_auto_hide.last_toolbar_rect.bottom();
-        for step in 0..10 {
-            time += 0.08;
-            let (shapes, _) = step_editor_frame(
-                &ctx,
-                &mut app,
-                viewport,
-                time,
-                0.08,
-                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
-            );
-            let cur_reveal = app.view.motion.toolbar_auto_hide.reveal;
-            assert!(
-                cur_reveal <= prev_reveal + 1e-4,
-                "auto-hide collapse must be monotonic on step {step} (prev={prev_reveal}, cur={cur_reveal})"
-            );
-            let cur_rect = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
-            if rect_is_valid(cur_rect) {
-                assert!(
-                    cur_rect.bottom() <= prev_bottom + 1.0,
-                    "toolbar bottom must not jump down during collapse step {step} (prev={prev_bottom}, cur={})",
-                    cur_rect.bottom()
-                );
-                prev_bottom = cur_rect.bottom();
-            }
-            prev_reveal = cur_reveal;
-            hidden_shapes = shapes;
-        }
+        let hidden_shapes =
+            collapse_auto_hide_toolbar_to_reveal_handle(&ctx, &mut app, viewport, &mut time);
         assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
         assert!(
             rect_is_valid(app.view.motion.toolbar_auto_hide.last_handle_rect),
@@ -22799,7 +22812,7 @@ mod tests {
         app.session.dismiss_welcome_banner();
         crate::open_notebook_in_editor(&mut app, 0);
         app.view.active_modal = None;
-        app.view.motion.modal.sync(None);
+        app.view.motion.modal = crate::motion::SlotTransition::default();
         app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
 
         // Start with both sidebars open and auxiliary editing state active.
@@ -22818,10 +22831,8 @@ mod tests {
         assert!(app.view.last_pages_rect.is_some());
         assert!(app.view.last_inspector_rect.is_some());
 
-        let lock_pos = find_read_only_button_pos(
-            &shapes,
-            app.view.motion.toolbar_auto_hide.last_toolbar_rect,
-        );
+        let lock_pos =
+            find_read_only_button_pos(&shapes, app.view.motion.toolbar_auto_hide.last_toolbar_rect);
         let _ = click_toolbar_pos(&ctx, &mut app, &mut time, lock_pos);
         assert!(app.session.is_read_only());
         assert!(
@@ -22868,4 +22879,3 @@ mod tests {
         assert!(!app.view.inspector_open);
     }
 }
-

@@ -1152,12 +1152,8 @@ impl FullscreenHoldState {
             return;
         }
         self.ring_fade_pass_nr = pass_nr;
-        self.ring_fade_alpha = step_towards(
-            self.ring_fade_alpha,
-            0.0,
-            dt_s,
-            FULLSCREEN_HOLD_RING_FADE_S,
-        );
+        self.ring_fade_alpha =
+            step_towards(self.ring_fade_alpha, 0.0, dt_s, FULLSCREEN_HOLD_RING_FADE_S);
         if self.ring_fade_alpha <= 0.001 {
             self.clear_ring_fade();
         }
@@ -1199,8 +1195,9 @@ impl FullscreenHoldState {
     }
 
     fn same_frame_action(&self, now_s: f64) -> bool {
-        self.last_action_time_s
-            .is_some_and(|prev| prev.is_finite() && now_s.is_finite() && (now_s - prev).abs() <= 1e-9)
+        self.last_action_time_s.is_some_and(|prev| {
+            prev.is_finite() && now_s.is_finite() && (now_s - prev).abs() <= 1e-9
+        })
     }
 
     fn record_action_time(&mut self, now_s: f64) {
@@ -1516,7 +1513,10 @@ mod tests {
             }
             t += 0.08;
         }
-        assert!(saw_mid_ring, "radial progress ring must charge while holding");
+        assert!(
+            saw_mid_ring,
+            "radial progress ring must charge while holding"
+        );
         assert!(triggered, "0.5s hold must trigger ToggleAutoHide");
         assert!(
             hold.is_pointer_engaged() && !hold.is_holding(),

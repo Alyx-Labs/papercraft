@@ -18,7 +18,10 @@ use crate::theme::Tokens;
 
 pub(crate) const HUD_MARGIN_X: f32 = 14.0;
 pub(crate) const HUD_MARGIN_BOTTOM: f32 = 12.0;
-pub(crate) const HELP_PILL_SIZE_DESKTOP: f32 = 28.0;
+pub(crate) const CAPSULE_HEIGHT_DESKTOP: f32 = 50.0;
+pub(crate) const CAPSULE_HEIGHT_TOUCH: f32 = 54.0;
+pub(crate) const CAPSULE_PAD_Y: f32 = 9.0;
+pub(crate) const HELP_PILL_SIZE_DESKTOP: f32 = CAPSULE_HEIGHT_DESKTOP;
 
 const MIN_WORKSPACE_HEIGHT: f32 = 96.0;
 const MIN_HOME_WORKSPACE_WIDTH: f32 = 260.0;
@@ -55,37 +58,37 @@ impl HudMetrics {
     const fn for_touch(touch: bool) -> Self {
         if touch {
             Self {
-                pill_h: 34.0,
-                pill_radius: 17,
-                pad_x: 3.0,
-                pad_y: 3.0,
-                btn_size: 28.0,
-                btn_radius: 14,
-                undo_gap: 2.0,
-                zoom_inner_gap: 1.0,
-                pct_w: 46.0,
-                pct_font: 12.0,
-                undo_icon: 16.0,
-                zoom_icon: 15.0,
-                help_icon: 18.0,
+                pill_h: CAPSULE_HEIGHT_TOUCH,
+                pill_radius: 16,
+                pad_x: 9.0,
+                pad_y: CAPSULE_PAD_Y,
+                btn_size: CAPSULE_HEIGHT_TOUCH - CAPSULE_PAD_Y * 2.0,
+                btn_radius: 8,
+                undo_gap: 2.5,
+                zoom_inner_gap: 2.0,
+                pct_w: 58.0,
+                pct_font: 15.0,
+                undo_icon: 21.0,
+                zoom_icon: 20.0,
+                help_icon: 23.0,
                 group_gap: 8.0,
             }
         } else {
             Self {
                 pill_h: HELP_PILL_SIZE_DESKTOP,
-                pill_radius: 14,
-                pad_x: 3.0,
-                pad_y: 2.0,
-                btn_size: 24.0,
-                btn_radius: 12,
+                pill_radius: 16,
+                pad_x: 9.0,
+                pad_y: CAPSULE_PAD_Y,
+                btn_size: HELP_PILL_SIZE_DESKTOP - CAPSULE_PAD_Y * 2.0,
+                btn_radius: 8,
                 undo_gap: 2.0,
-                zoom_inner_gap: 1.0,
-                pct_w: 42.0,
-                pct_font: 11.5,
-                undo_icon: 14.5,
-                zoom_icon: 13.5,
-                help_icon: 16.0,
-                group_gap: 6.0,
+                zoom_inner_gap: 2.0,
+                pct_w: 54.0,
+                pct_font: 14.0,
+                undo_icon: 19.0,
+                zoom_icon: 18.0,
+                help_icon: 21.0,
+                group_gap: 8.0,
             }
         }
     }
@@ -173,16 +176,20 @@ pub(crate) fn show_editor(
 ) {
     app.view.last_bottom_hud_rect = None;
     let safe_w = crate::safe_viewport_rect(app, ui.ctx()).width();
+    let m = HudMetrics::for_touch(app.view.touch_ergonomics_active);
+    let min_no_help_w = m.undo_pill_width() + m.group_gap + m.zoom_pill_width();
+    let min_with_help_w = min_no_help_w + m.group_gap + m.help_pill_width();
     if !workspace_rect.is_positive()
-        || workspace_rect.width() < MIN_EDITOR_WORKSPACE_WIDTH
+        || workspace_rect.width()
+            < (min_no_help_w + HUD_MARGIN_X * 2.0).max(MIN_EDITOR_WORKSPACE_WIDTH)
         || workspace_rect.height() < MIN_WORKSPACE_HEIGHT
         || app.view.safe_insets.ime_bottom > 0.5
     {
         return;
     }
 
-    let m = HudMetrics::for_touch(app.view.touch_ergonomics_active);
-    let show_help = workspace_rect.width() >= MIN_HELP_VISIBLE_WIDTH
+    let show_help = workspace_rect.width()
+        >= (min_with_help_w + HUD_MARGIN_X * 2.0).max(MIN_HELP_VISIBLE_WIDTH)
         && !(app.view.touch_ergonomics_active && safe_w < 600.0);
     let cluster_w = m.undo_pill_width()
         + m.group_gap
@@ -618,7 +625,7 @@ fn draw_zoom_percent_slot(
     }
 
     if interactive {
-        egui::Popup::context_menu(&resp).width(152.0).show(|ui| {
+        egui::Popup::context_menu(&resp).width(156.0).show(|ui| {
             if zoom_menu_item(ui, Some(Icon::FitPage), "Fit Page", at_fit, true, t).clicked() {
                 app.view.motion.fit_glide_requested = true;
                 ui.ctx().request_repaint();
@@ -670,7 +677,7 @@ fn zoom_menu_item(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 26.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
     if ui.is_rect_visible(rect) {
         let hovered = enabled && resp.hovered();
         let fg = if !enabled {
@@ -682,7 +689,7 @@ fn zoom_menu_item(
         };
         if hovered {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(6), t.border.gamma_multiply(0.45));
+                .rect_filled(rect, CornerRadius::same(8), t.border.gamma_multiply(0.45));
         }
         let gutter_icon = if selected {
             Some(Icon::Check)
@@ -692,15 +699,15 @@ fn zoom_menu_item(
         if let Some(icon) = gutter_icon {
             let icon_rect = Rect::from_center_size(
                 pos2(rect.left() + 14.0, rect.center().y),
-                Vec2::splat(13.5),
+                Vec2::splat(14.0),
             );
             paint_icon(ui.painter(), icon_rect, icon, fg);
         }
         let galley = ui
             .painter()
-            .layout_no_wrap(label.to_string(), FontId::proportional(12.5), fg);
+            .layout_no_wrap(label.to_string(), FontId::proportional(13.0), fg);
         ui.painter().galley(
-            pos2(rect.left() + 28.0, rect.center().y - galley.size().y * 0.5),
+            pos2(rect.left() + 30.0, rect.center().y - galley.size().y * 0.5),
             galley,
             fg,
         );
@@ -1324,8 +1331,8 @@ mod tests {
         let _ = settle_frames(&ctx, &mut app, Vec2::new(1280.0, 800.0), &mut time, 4);
         let touch_hud = app.view.last_bottom_hud_rect.expect("touch hud");
         assert!(
-            (touch_hud.height() - 34.0).abs() <= 0.5,
-            "expected 34px touch HUD height, got {touch_hud:?}"
+            (touch_hud.height() - CAPSULE_HEIGHT_TOUCH).abs() <= 0.5,
+            "expected {CAPSULE_HEIGHT_TOUCH}px touch HUD height, got {touch_hud:?}"
         );
 
         let _ = settle_frames(&ctx, &mut app, Vec2::new(360.0, 640.0), &mut time, 4);
