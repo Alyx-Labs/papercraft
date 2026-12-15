@@ -42,6 +42,16 @@ All third-party assets embedded in the repository or compiled binaries retain th
 
 ---
 
+## Distribution & Documentation Badges
+
+Repository README and Android distribution badges (not compiled into application binaries):
+
+| Component | Repository Path | Author / Source | License | Notes |
+|---|---|---|---|---|
+| **Get it on F-Droid** badge | [`distribution/android/fdroid/badge_fdroid.png`](distribution/android/fdroid/badge_fdroid.png) | F-Droid Project (`https://f-droid.org/docs/Badges/`, `https://gitlab.com/fdroid/artwork`) | CC-BY-SA-3.0 | Official `get-it-on.png` trimmed of outer transparent padding (`564×168` px) to align with the Obtainium badge |
+
+---
+
 ## Rust Crate Dependencies
 
 All Cargo dependencies declared in [Cargo.toml](Cargo.toml) and [Cargo.lock](Cargo.lock) are governed by their own open-source licenses and verified against the allowed license policy in [deny.toml](deny.toml) (`cargo deny check`).
