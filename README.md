@@ -98,7 +98,7 @@ PaperCraft is built around three simple principles:
   <tr>
     <td width="25%" valign="top">
       <h3>✍️ Made for handwriting</h3>
-      Use fountain, ball, and brush pens, a highlighter, and an eraser with pressure-aware strokes.
+      Use fountain, ball, brush, and pencil pens, freehand or straight highlighters, and stroke/precision erasers with pressure-aware strokes.
     </td>
     <td width="25%" valign="top">
       <h3>📖 Your pages, your way</h3>
@@ -106,7 +106,7 @@ PaperCraft is built around three simple principles:
     </td>
     <td width="25%" valign="top">
       <h3>🎨 Quick to adjust</h3>
-      Set ink color and thickness from the toolbar, then pick one of four smoothing feels in Settings.
+      Set thickness and per-pen smoothing (<code>Off</code>/<code>Low</code>/<code>Med</code>/<code>High</code> or <code>0%–100%</code>) in the floating context tray, and pick colors or saved presets from the floating color dock.
     </td>
     <td width="25%" valign="top">
       <h3>🗂️ Local-first notebooks</h3>
@@ -195,11 +195,11 @@ PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together
       Search notebooks, file books into folders, open <code>.pcraft</code> files or import PDFs, and return to recent pages from their cards.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/settings.png" alt="Writing workspace with Settings Pen drawer showing live stroke preview, four input stabilization presets, and stylus button shortcuts" width="100%">
+      <img src="docs/images/settings.png" alt="Writing workspace with Settings Pen drawer for touch palm rejection, scribble-to-erase, and stylus button shortcuts" width="100%">
       <br>
-      <sub>Preview smoothing live and map barrel buttons to quick actions on connected styluses.</sub>
-      <h3>Tune pen feel &amp; stylus shortcuts</h3>
-      Switch between four one-click input stabilization presets with a live stroke preview and customize side-button shortcuts for connected styluses.
+      <sub>Configure palm rejection, two/three-finger gestures, scribble-to-erase, and stylus barrel-button shortcuts.</sub>
+      <h3>Tune touch, scribble erase &amp; stylus shortcuts</h3>
+      Enable stylus-only drawing with palm rejection, toggle scribble-to-erase, and customize side-button and eraser-end shortcuts for connected styluses—while adjusting per-pen percentage smoothing right from the canvas tray.
     </td>
   </tr>
 </table>
@@ -232,11 +232,11 @@ PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together
       <h3>Ink that follows your hand</h3>
       Draw with fountain, ball, brush, and pencil pens. Pen samples can include pressure, tilt, rotation, barrel-button state, and eraser-end input where the platform provides them.
       <br><br>
-      Choose ink color, favorites, and thickness from the toolbar. A separate highlighter, precision eraser (with optional highlighter-only mode), ruler, shapes with Draw &amp; Hold recognition, and laser pointer keep common workflows close at hand.
+      Pick ink colors, palettes, and custom pen presets from the floating color dock, and adjust thickness in the context tray. Freehand and straight highlighters, stroke/precision erasers (including highlighter-only mode), optional <b>Scribble to Erase</b>, ruler, shapes with Draw &amp; Hold recognition, and a fading laser pointer keep common workflows close at hand.
     </td>
     <td width="50%" valign="top">
-      <h3>Four writing feels</h3>
-      Settings offers four one-click smoothing presets: Arithmetic Mean (10), Modeled Spring-Mass, Curved Cubic Spline, and Simple Direct. A live stroke preview shows how each choice shapes the line before you write with it.
+      <h3>Per-pen smoothing &amp; custom presets</h3>
+      Adjust stroke smoothing independently for each pen from the floating context tray using quick levels (<code>Off</code>, <code>Low</code>, <code>Med</code>, <code>High</code>) or a <code>0%–100%</code> slider backed by an arithmetic circular buffer. Save and pin your favorite tool, color, thickness, and smoothing combinations as custom pen presets in the floating color dock.
     </td>
   </tr>
   <tr>
@@ -244,13 +244,13 @@ PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together
       <h3>Paper, PDFs, and custom templates</h3>
       Create multi-page notebooks with reusable cover, page size/orientation, and paper presets—including ruled, grid, dotted, Cornell, isometric, music staff, planner, checklist, or custom image/PDF templates.
       <br><br>
-      Import PDFs as annotatable notebooks or insert PDF pages directly into an existing book with a protected background layer.
+      Import PDFs as annotatable notebooks or insert PDF pages directly into an existing book with a protected background layer, and export back to vector PDF while preserving original PDF vectors.
     </td>
     <td width="50%" valign="top">
       <h3>Rich editing in a calm workspace</h3>
-      Add rich text boxes, raster images, stickers, and geometric shapes, then organize selections with freeform lasso or box selection and copy/paste across pages.
+      Add rich text boxes with offline <b>LaTeX math and <code>mhchem</code> chemistry formulas</b> (rendered to vector SVG via <code>RaTeX</code>), raster/SVG images, stickers, and geometric shapes—then group objects, snap to grid or alignment guides, use freeform lasso or box selection, and copy/paste across pages.
       <br><br>
-      Switch between light and dark studio themes, manage page thumbnails in the left sidebar, and adjust pen or stylus settings in the right drawer.
+      Work across open notebook tabs, lock pages in Read-Only mode, dock or auto-hide the toolbar on any screen edge, switch between Light, Dark, and custom-colored <b>Infinite</b> studio themes, and configure pen or stylus options in the Settings drawer.
     </td>
   </tr>
 </table>
@@ -261,25 +261,25 @@ PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together
   <tr>
     <td width="33%" valign="top">
       <h4>🖊️ Writing &amp; presentation tools</h4>
-      Fountain, ball, brush, and pencil pens, highlighter, stroke/precision eraser (including highlighter-only mode), ruler, Draw &amp; Hold shape recognition, and a fading laser pointer.
+      Fountain, ball, brush, and pencil pens, freehand/straight highlighters, stroke/precision erasers (with highlighter-only mode and Scribble to Erase), ruler, Draw &amp; Hold shapes, Read-Only mode, touch gestures (2-finger undo / 3-finger redo, stylus-only palm rejection), and a laser pointer.
     </td>
     <td width="33%" valign="top">
-      <h4>🧩 Rich canvas &amp; PDFs</h4>
-      Rich text boxes (bold, italic, underline, lists, checkboxes), images, built-in stickers, geometric shapes with fill/border styles, freeform lasso selection, and full PDF import on a protected base layer.
+      <h4>🧩 Rich canvas, math &amp; PDFs</h4>
+      Rich text boxes (formatting, lists, checkboxes, links), offline LaTeX &amp; <code>mhchem</code> math/chemistry equations, images, built-in and custom stickers (<code>.pcraftstickers</code>), geometric shapes, freeform lasso, grouping, snap/alignment guides, native printing, and PDF import with vector pass-through export.
     </td>
     <td width="33%" valign="top">
-      <h4>📚 Organized library</h4>
-      Nested folders, favorites, tags, search, grid/list sorting, page reordering and bookmarks, batch page actions, custom templates, and Trash recovery.
+      <h4>📚 Organized library &amp; tabs</h4>
+      Nested folders, favorites, tags, search, grid/list sorting, open notebook tabs, page reordering and bookmarks, batch page actions, custom templates, and Trash recovery.
     </td>
   </tr>
   <tr>
     <td width="33%" valign="top">
-      <h4>〰️ Stroke shaping</h4>
-      Smooth incoming pen movement with four curated presets. The renderer supports stabilized strokes, pressure-sensitive outlines, and smooth curve interpolation.
+      <h4>〰️ Stroke smoothing &amp; presets</h4>
+      Per-pen percentage smoothing (<code>Off</code> or <code>1%–100%</code> from the context tray), expandable custom pen presets in the floating color dock, pressure-sensitive outlines, and smooth curve interpolation.
     </td>
     <td width="33%" valign="top">
       <h4>🌗 Studio appearance</h4>
-      Defaults to Dark studio mode with crisp Pure White starter sheets, and lets you switch anytime between Dark and Light themes, pick page sizes and orientations, and choose automatic color adaptation.
+      Defaults to Dark studio mode with Pure White starter sheets, and lets you switch anytime between Dark, Light, and custom-colored <b>Infinite</b> theme presets, dock or auto-hide the toolbar on any edge, adjust App Scale, and auto-adapt canvas colors.
     </td>
     <td width="33%" valign="top">
       <h4>☁️ Local-first + self-hosted sync</h4>
@@ -294,7 +294,8 @@ PaperCraft brings notebooks, paper, and a pressure-aware drawing engine together
 |---|---|
 | `.pcraft` | Native PaperCraft notebook file for saving and reopening editable notebooks (also reads legacy `.ncraft` files) |
 | `.pcraftpkg` | Complete workspace backup package containing notebooks and studio preferences (also reads legacy `.ncraftpkg`) |
-| `.pdf` | Import existing PDFs for annotation or export a notebook as a multi-page document |
+| `.pcraftstickers` | Portable custom sticker collection pack for exporting and importing saved elements |
+| `.pdf` | Import existing PDFs for annotation, print pages, or export notebooks as multi-page vector PDFs (with pass-through preservation of imported PDF vectors) |
 | `.png` | Share or print a page as a raster image |
 | `.svg` | Export a page as scalable vector artwork |
 
@@ -317,9 +318,9 @@ cargo run -p papercraft-cli -- run path/to/script.json --output target/page.png
 
 - **Rust workspace:** geometry, color, raster, document, painting, composition, file format, engine, sync, and UI crates are separated into layers.
 - **Serializable documents:** notebook data is independent of the UI, with large point buffers shared through `Arc`.
-- **CPU rendering reference:** the compositor renders pages and is used by the CLI and export paths.
+- **Rendering, math & vector export (`papercraft-compose`):** handles CPU page rasterization (used by the CLI and PNG paths), offline LaTeX/`mhchem` math SVG rendering (`RaTeX`), scalable SVG export, and multi-page vector PDF export with pass-through preservation of imported PDF vectors.
 - **Command-driven engine:** the `Session` owns document state and validates mutations before they are applied.
-- **Thin UI shells:** the desktop (`apps/papercraft`) and WebAssembly (`apps/papercraft-web`) apps share the same `egui`/`eframe` interface.
+- **Thin UI shells:** Desktop (`apps/papercraft`), WebAssembly (`apps/papercraft-web`), and Android (`apps/papercraft-android`) share the same `egui`/`eframe` interface.
 - **Offline-first storage:** notebooks remain available locally; sync runs through a separate optional server (`apps/papercraft-server` system-tray control app or `apps/papercraft-server-cli` headless CLI).
 
 ---
@@ -337,7 +338,7 @@ Install the Rust toolchain (**1.95+**, via [rustup](https://rustup.rs/)), clone 
 | **Windows (`x86_64`)** | Supported & tested | Native Desktop (`papercraft`), Server Tray App (`papercraft-server`), CLI server, full Windows Ink hardware stylus (pressure, tilt, barrel buttons, eraser end), clipboard text/image paste | Primary tested beta platform |
 | **Linux (`x86_64`, Wayland & X11)** | Supported (CI-verified) | Native Desktop (`papercraft`), Server Tray App (`papercraft-server` via `ksni`), CLI server, `zenity`/`kdialog` file dialogs, `wl-clipboard`/`xclip`/`xsel` text & image clipboard paste, `/sys/class/input` stylus detection | Native XInput2 / Wayland `zwp_tablet_v2` barrel/tilt monitor is planned; full stylus barrel/tilt works today in Linux browsers via WebAssembly `PointerEvent` |
 | **macOS (`aarch64` & `x86_64`)** | Experimental — **needs community testing** | Compiles in GitHub Actions release builds for both Apple Silicon (`arm64`) and Intel (`x86_64`) with `osascript` file dialogs and `pbpaste`/`pbcopy` text & image clipboard support | **Not yet tested on physical Mac hardware** — bug reports and test feedback from macOS users are very welcome; native AppKit stylus hook is planned |
-| **Web (WebAssembly)** | Supported & tested | Runs 100% client-side in modern browsers on Windows, Linux, macOS, and tablets ([web.papercraft.ink](https://web.papercraft.ink/)); W3C `PointerEvent` stylus pressure, tilt, rotation, barrel buttons, and inverted eraser end | Local cache in `localStorage`, optional sync via self-hosted server |
+| **Web (WebAssembly)** | Supported & tested | Runs 100% client-side in modern browsers on Windows, Linux, macOS, and tablets ([web.papercraft.ink](https://web.papercraft.ink/)); W3C `PointerEvent` stylus pressure, tilt, rotation, barrel buttons, and inverted eraser end | Offline persistence in IndexedDB (`papercraft_storage`, with cross-tab live sync and `localStorage` legacy migration/fallback), browser print, and optional self-hosted server sync |
 | **Android (`arm64-v8a`)** | Beta — available on GitHub Releases & [F-Droid](https://f-droid.org/packages/ink.papercraft.app/) | Native Android app for Android 8.0+ (`minSdk` 26): full notebook canvas, stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional self-hosted sync | APK attached to every clean release (also on [F-Droid](https://f-droid.org/packages/ink.papercraft.app/)); store listing metadata lives in `fastlane/metadata/android/` and `distribution/android/` |
 
 ### Quick command reference
@@ -412,7 +413,7 @@ cd apps/papercraft-web && trunk serve
 ```
 
 > [!TIP]
-> In the browser, notebooks and studio preferences are persisted locally in `localStorage` (`papercraft_workspace_v1`).
+> In the browser, notebooks and studio preferences are persisted locally in **IndexedDB** (`papercraft_storage`) with SHA-256 blob deduplication and cross-tab live synchronization (`localStorage` key `papercraft_workspace_v1` is migrated automatically and kept only as a fallback when IndexedDB is unavailable).
 
 </details>
 
@@ -422,7 +423,7 @@ PaperCraft works **100% locally and offline** without running any server—just 
 
 However, the **recommended everyday setup** is to keep the lightweight **`papercraft-server`** system-tray app running quietly in the background:
 
-- **Multiple local accounts & profile management:** Create isolated local workspaces and manage your **Profile & Server Sync** screen directly in the app (`Display Name`, `@username`, email, password updates, and workspace switching).
+- **Multiple local accounts & profile management:** Create isolated local workspaces and manage your **Profile & Settings** drawer directly in the app (`Display Name`, `@username`, email, password updates, and workspace switching).
 - **Seamless Desktop + Web sync:** Keep your notebooks and studio preferences synchronized automatically across clients while still working offline whenever the server is stopped or unreachable.
 - **Access from anywhere with a private mesh VPN:** Switch **Who can connect** to **Local network / VPN** (`0.0.0.0:8787`) and connect over your own encrypted mesh VPN so you can sync your notebooks from any of your devices anywhere—without exposing public ports or paying for third-party cloud storage. *(Note: if connecting from an `https://`-hosted Web client to a remote address, place the server behind a TLS reverse proxy to satisfy browser mixed-content rules.)*
 
@@ -430,7 +431,7 @@ However, the **recommended everyday setup** is to keep the lightweight **`paperc
 
 `papercraft-server` bundles the sync engine into a single standalone GUI app (`papercraft-server-windows-x86_64-portable.exe` on Windows, `papercraft-server-linux-x86_64.AppImage` on Linux, and `papercraft-server-macos-arm64.dmg` / `papercraft-server-macos-x86_64.dmg` on macOS from GitHub Releases) that runs in your OS system tray with a minimalist control window—no terminal flags required:
 
-- **Switch between Server & Users**: toggle cleanly between the **Server** configuration view and the **Users** directory to inspect all registered accounts (with search filtering, join dates, notebook counts, copyable user IDs, one-time **Reset** recovery code generation, and **Delete** user actions) whether the server is running or stopped.
+- **Overview, Users, Trash & Settings**: navigate across **Overview** (connection URLs, live counters, access rules), **Users** (search filtering, join dates, notebook counts, copyable user IDs, one-time **Reset** recovery code generation, and move-to-Trash actions), **Trash** (30-day account retention with restore and permanent delete), and **Settings** whether the server is running or stopped.
 - **Pick your data folder visually**: browse for where `papercraft.redb` is stored (defaults to `<executable_dir>/server-data`).
 - **Choose who can connect**: switch between **This PC only** (`127.0.0.1`), **Local network / VPN** (`0.0.0.0`), or **Custom IP**, plus port (default `8787`), with 1-click **Copy** buttons for client URLs.
 - **Manage sign-ups & advanced limits**: toggle **Allow new account sign-ups**, inspect live account/notebook/device counts, and adjust upload size, token lifetimes, or startup behavior under **Advanced settings**.
@@ -492,6 +493,7 @@ Join the community on **[Discord](https://discord.com/invite/ChmSuyG5tB)** to as
 - [Live Web Demo](https://web.papercraft.ink/) — try PaperCraft directly in your browser (100% client-side WebAssembly).
 - [Privacy Policy](PRIVACY.md) — local-first data practices, optional self-hosted sync, and contact details.
 - [Command Reference](docs/COMMANDS.md) — separated guide for dev mode, Windows `.exe` builds (Desktop & Server Tray App), Web builds, and server commands.
+- [Utility & Testing Commands](docs/UTILS.md) — isolated local testing on alternate ports (`8788`), debug data resets, and scoped verification checks.
 - [Self-hosted account and sync guide](docs/self-hosted-sync-server.md) — set up, run, and configure sync via the Server Tray App (`papercraft-server`) or headless CLI (`papercraft-server-cli`).
 - [Web & GitHub Pages deployment](docs/GITHUB_PAGES.md) — build and deploy the WebAssembly browser version.
 - [Release & store distribution guide](docs/RELEASING.md) — release channels, clean SemVer tags, lifecycle stages (`Alpha`/`Beta`/`Stable`), F-Droid/store onboarding, and release checklists.
