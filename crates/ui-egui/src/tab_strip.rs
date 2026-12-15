@@ -257,6 +257,10 @@ fn tab_strip_margin(pos: ToolbarPosition) -> egui::Margin {
     }
 }
 
+fn tab_strip_content_scope_id(screen: AppScreen, pos: ToolbarPosition) -> egui::Id {
+    egui::Id::unique(("papercraft_tab_strip_content_scope", screen, pos))
+}
+
 fn draw_strip_in_frame_ui(
     app: &PaperCraftApp,
     ui: &mut egui::Ui,
@@ -264,21 +268,25 @@ fn draw_strip_in_frame_ui(
     t: &Tokens,
     out: &mut TabStripOutput,
 ) -> Option<TabAction> {
-    let (action, hold) = if pos.is_horizontal() {
-        let (strip_rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width().max(0.0), TAB_HEIGHT),
-            Sense::hover(),
-        );
-        draw_strip(app, ui, strip_rect, pos, t, &mut out.active_span)
-    } else {
-        let (strip_rect, _) = ui.allocate_exact_size(
-            Vec2::new(VERT_TAB_WIDTH, ui.available_height().max(0.0)),
-            Sense::hover(),
-        );
-        draw_vertical_strip(app, ui, strip_rect, pos, t, &mut out.active_span)
-    };
-    out.interactive_hold = hold;
-    action
+    let scope_id = tab_strip_content_scope_id(app.view.screen, pos);
+    ui.scope_builder(egui::UiBuilder::new().scope_id(scope_id), |ui| {
+        let (action, hold) = if pos.is_horizontal() {
+            let (strip_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width().max(0.0), TAB_HEIGHT),
+                Sense::hover(),
+            );
+            draw_strip(app, ui, strip_rect, pos, t, &mut out.active_span)
+        } else {
+            let (strip_rect, _) = ui.allocate_exact_size(
+                Vec2::new(VERT_TAB_WIDTH, ui.available_height().max(0.0)),
+                Sense::hover(),
+            );
+            draw_vertical_strip(app, ui, strip_rect, pos, t, &mut out.active_span)
+        };
+        out.interactive_hold = hold;
+        action
+    })
+    .inner
 }
 
 /// Renders the tab strip on the active toolbar edge and applies any tab interaction.
@@ -297,10 +305,14 @@ pub(crate) fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> TabStripOutput
     let mut action = None;
     let panel = match pos {
         ToolbarPosition::Top => egui::Panel::top("papercraft_tab_strip")
+            .resizable(false)
             .show_separator_line(false)
+            .exact_size(TAB_STRIP_HEIGHT)
             .frame(frame),
         ToolbarPosition::Bottom => egui::Panel::bottom("papercraft_tab_strip_bottom")
+            .resizable(false)
             .show_separator_line(false)
+            .exact_size(TAB_STRIP_HEIGHT)
             .frame(frame),
         ToolbarPosition::Left => egui::Panel::left("papercraft_tab_strip_left")
             .resizable(false)

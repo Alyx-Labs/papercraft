@@ -4422,6 +4422,24 @@ impl PaperCraftApp {
         self.hooks.fullscreen_supported.as_ref().is_none_or(|f| f())
     }
 
+    pub(crate) fn sync_fullscreen_pending(&mut self, ctx: &egui::Context) {
+        if self.hooks.is_fullscreen.is_some() {
+            self.view.fullscreen_pending = None;
+            return;
+        }
+        let Some((expected, set_at)) = self.view.fullscreen_pending else {
+            return;
+        };
+        let (reported, now_s) = ctx.input(|i| (i.viewport().fullscreen, i.time));
+        let expired = !now_s.is_finite() || !set_at.is_finite() || (now_s - set_at) > 0.75;
+        if reported == Some(expected) || expired {
+            if let Some(actual) = reported {
+                self.view.fullscreen_fallback = actual;
+            }
+            self.view.fullscreen_pending = None;
+        }
+    }
+
     pub(crate) fn is_fullscreen(&self, ctx: &egui::Context) -> bool {
         if let Some(check) = self.hooks.is_fullscreen.as_ref() {
             return check();
@@ -4431,7 +4449,7 @@ impl PaperCraftApp {
             && reported != Some(expected)
             && now_s.is_finite()
             && set_at.is_finite()
-            && (now_s - set_at) <= 0.45
+            && (now_s - set_at) <= 0.75
         {
             return expected;
         }
@@ -4445,7 +4463,7 @@ impl PaperCraftApp {
         self.view.fullscreen_fallback = enabled;
         if self.session.prefs.toolbar_auto_hide {
             let state = &mut self.view.motion.toolbar_auto_hide;
-            state.resize_settle_s = 0.35;
+            state.resize_settle_s = 0.45;
             state.resize_settle_visible = state.reveal > 0.5;
         }
         if let Some(set_fn) = self.hooks.set_fullscreen.as_mut() {
@@ -4738,6 +4756,7 @@ impl PaperCraftApp {
         });
         self.install_rich_fonts_if_needed(&ctx);
         self.sync_ui_scale_before_render(&ctx);
+        self.sync_fullscreen_pending(&ctx);
         self.sync_writing_activity(&ctx);
         if self
             .hooks

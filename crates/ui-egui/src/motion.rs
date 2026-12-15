@@ -984,6 +984,8 @@ impl MathRenderReveal {
 pub const FULLSCREEN_HOLD_DURATION_S: f32 = 0.50;
 /// Short grace delay (seconds) before drawing the radial hold progress ring so quick taps stay crisp.
 pub const FULLSCREEN_HOLD_RING_DELAY_S: f32 = 0.08;
+/// Smooth fade-out duration (seconds) for the radial progress ring after trigger or cancel.
+pub const FULLSCREEN_HOLD_RING_FADE_S: f32 = MICRO_DURATION_S;
 /// Pointer drift tolerance (logical points) while holding the Fullscreen button.
 pub const FULLSCREEN_HOLD_SLOP_PX: f32 = 14.0;
 /// Total visibility duration (seconds) for the Auto-hide confirmation pill.
@@ -1034,6 +1036,10 @@ pub struct FullscreenHoldState {
     pub press_start_s: Option<f64>,
     pub last_step_pass_nr: u64,
     pub last_action_time_s: Option<f64>,
+    pub ring_fade_progress: f32,
+    pub ring_fade_alpha: f32,
+    pub ring_fade_activating: Option<bool>,
+    pub ring_fade_pass_nr: u64,
 }
 
 impl Default for FullscreenHoldState {
@@ -1047,13 +1053,22 @@ impl Default for FullscreenHoldState {
             press_start_s: None,
             last_step_pass_nr: u64::MAX,
             last_action_time_s: None,
+            ring_fade_progress: 0.0,
+            ring_fade_alpha: 0.0,
+            ring_fade_activating: None,
+            ring_fade_pass_nr: u64::MAX,
         }
     }
 }
 
 impl FullscreenHoldState {
-    /// Clears all active hold progress and release-suppression flags.
+    /// Clears all active hold progress, fade-out visuals, and release-suppression flags.
     pub fn reset(&mut self) {
+        self.clear_active_hold();
+        self.clear_ring_fade();
+    }
+
+    fn clear_active_hold(&mut self) {
         self.holding = false;
         self.triggered = false;
         self.suppress_next_click = false;
@@ -1062,10 +1077,35 @@ impl FullscreenHoldState {
         self.press_start_s = None;
     }
 
+    fn clear_ring_fade(&mut self) {
+        self.ring_fade_progress = 0.0;
+        self.ring_fade_alpha = 0.0;
+        self.ring_fade_activating = None;
+    }
+
+    /// Starts a calm ring fade-out from `progress` while keeping its color locked to `activating`.
+    pub fn start_ring_fade(&mut self, progress: f32, activating: Option<bool>, pass_nr: u64) {
+        let p = clamp01(progress);
+        if p <= 0.01 {
+            self.clear_ring_fade();
+            return;
+        }
+        self.ring_fade_progress = p;
+        self.ring_fade_alpha = 1.0;
+        self.ring_fade_activating = activating;
+        self.ring_fade_pass_nr = pass_nr;
+    }
+
     /// Returns `true` while the user is actively pressing and charging the hold ring.
     #[must_use]
     pub const fn is_holding(&self) -> bool {
         self.holding && !self.triggered
+    }
+
+    /// Returns `true` while the hold ring is smoothly fading out after trigger or cancel.
+    #[must_use]
+    pub fn is_ring_fading(&self) -> bool {
+        !self.is_holding() && self.ring_fade_alpha > 0.001 && self.ring_fade_progress > 0.01
     }
 
     /// Returns `true` while the primary pointer remains pressed on the Fullscreen button,
@@ -1085,11 +1125,56 @@ impl FullscreenHoldState {
         clamp01((self.elapsed_s - FULLSCREEN_HOLD_RING_DELAY_S) / span)
     }
 
+    /// Returns `(ring_progress, ring_alpha, locked_activating)` for painting the hold ring,
+    /// including its smooth fade-out after trigger or cancel.
+    #[must_use]
+    pub fn ring_visual(&self) -> (f32, f32, Option<bool>) {
+        let active_p = self.ring_progress();
+        if active_p > 0.001 {
+            return (active_p, 1.0, None);
+        }
+        if self.ring_fade_alpha > 0.001 && self.ring_fade_progress > 0.01 {
+            return (
+                clamp01(self.ring_fade_progress),
+                smoothstep(self.ring_fade_alpha),
+                self.ring_fade_activating,
+            );
+        }
+        (0.0, 0.0, None)
+    }
+
+    fn advance_ring_fade(&mut self, dt_s: f32, pass_nr: u64) {
+        if self.ring_fade_alpha <= 0.001 {
+            self.clear_ring_fade();
+            return;
+        }
+        if self.ring_fade_pass_nr == pass_nr {
+            return;
+        }
+        self.ring_fade_pass_nr = pass_nr;
+        self.ring_fade_alpha = step_towards(
+            self.ring_fade_alpha,
+            0.0,
+            dt_s,
+            FULLSCREEN_HOLD_RING_FADE_S,
+        );
+        if self.ring_fade_alpha <= 0.001 {
+            self.clear_ring_fade();
+        }
+    }
+
     /// Evaluates one frame of mouse/touch interaction on the Fullscreen button.
     pub fn step(&mut self, input: FullscreenHoldInput) -> FullscreenHoldAction {
+        if !self.is_holding() {
+            self.advance_ring_fade(input.dt_s, input.pass_nr);
+        }
         if input.touch_cancelled || input.escape_pressed || input.multi_touch_active {
+            let prev_ring = self.ring_progress();
             let suppress = self.holding || self.triggered;
-            self.reset();
+            self.clear_active_hold();
+            if prev_ring > 0.01 {
+                self.start_ring_fade(prev_ring, None, input.pass_nr);
+            }
             self.suppress_next_click = suppress && input.primary_down;
             return FullscreenHoldAction::None;
         }
@@ -1125,6 +1210,7 @@ impl FullscreenHoldState {
     }
 
     fn begin_hold(&mut self, input: FullscreenHoldInput) -> FullscreenHoldAction {
+        self.clear_ring_fade();
         self.holding = true;
         self.triggered = false;
         self.suppress_next_click = false;
@@ -1152,8 +1238,12 @@ impl FullscreenHoldState {
             return FullscreenHoldAction::None;
         }
         if !input.is_pointer_down_on || self.pointer_drifted_away(input) {
+            let prev_ring = self.ring_progress();
             let suppress = self.elapsed_s >= FULLSCREEN_HOLD_RING_DELAY_S;
-            self.reset();
+            self.clear_active_hold();
+            if prev_ring > 0.01 {
+                self.start_ring_fade(prev_ring, None, input.pass_nr);
+            }
             self.suppress_next_click = suppress;
             return FullscreenHoldAction::None;
         }
@@ -1176,8 +1266,12 @@ impl FullscreenHoldState {
     }
 
     fn finish_release(&mut self, input: FullscreenHoldInput) -> FullscreenHoldAction {
+        let prev_ring = self.ring_progress();
         let suppressed = self.triggered || self.suppress_next_click;
-        self.reset();
+        self.clear_active_hold();
+        if prev_ring > 0.01 {
+            self.start_ring_fade(prev_ring, None, input.pass_nr);
+        }
         if input.primary_clicked
             && !suppressed
             && input.fullscreen_supported
@@ -1469,6 +1563,82 @@ mod tests {
         unsup.primary_clicked = true;
         unsup.fullscreen_supported = false;
         assert_eq!(hold.step(unsup), FullscreenHoldAction::None);
+    }
+
+    #[test]
+    fn fullscreen_hold_ring_fades_out_smoothly_after_trigger_and_cancel() {
+        let mut hold = FullscreenHoldState::default();
+
+        // 1. Complete a 0.5s hold and start ring fade-out locked to activating = true.
+        let mut t = 1.0_f64;
+        let mut trigger_pass = 0_u64;
+        for step in 0..8_u64 {
+            let pass = 10 + step;
+            let mut inp = base_hold_input(t, pass);
+            inp.primary_down = true;
+            inp.is_pointer_down_on = true;
+            inp.press_start_s = Some(1.0);
+            if hold.step(inp) == FullscreenHoldAction::ToggleAutoHide {
+                trigger_pass = pass;
+                hold.start_ring_fade(1.0, Some(true), pass);
+                break;
+            }
+            t += 0.08;
+        }
+        assert!(trigger_pass > 0);
+        assert!(hold.is_ring_fading());
+        let (p0, a0, act0) = hold.ring_visual();
+        assert!((p0 - 1.0).abs() < 1e-4);
+        assert!((a0 - 1.0).abs() < 1e-4);
+        assert_eq!(act0, Some(true));
+
+        // Subsequent passes decay ring_alpha monotonically while keeping activating locked.
+        let mut prev_a = a0;
+        let mut saw_mid_alpha = false;
+        for step in 1..=6_u64 {
+            t += 0.04;
+            let mut inp = base_hold_input(t, trigger_pass + step);
+            inp.dt_s = 0.04;
+            inp.primary_down = true;
+            inp.is_pointer_down_on = true;
+            assert_eq!(hold.step(inp), FullscreenHoldAction::None);
+            let (_, alpha, act) = hold.ring_visual();
+            assert!(alpha <= prev_a + 1e-4, "ring fade alpha must not jump up");
+            if alpha > 0.05 && alpha < 0.95 {
+                saw_mid_alpha = true;
+                assert_eq!(act, Some(true));
+            }
+            prev_a = alpha;
+        }
+        assert!(saw_mid_alpha, "completed hold ring must fade out smoothly");
+        assert!(!hold.is_ring_fading());
+        assert_eq!(hold.ring_visual(), (0.0, 0.0, None));
+
+        // Release pointer after trigger cleanly.
+        let rel = base_hold_input(t + 0.04, trigger_pass + 10);
+        assert_eq!(hold.step(rel), FullscreenHoldAction::None);
+
+        // 2. Partial hold cancelled by early release also starts a smooth fade-out.
+        let mut c1 = base_hold_input(5.0, 100);
+        c1.primary_down = true;
+        c1.is_pointer_down_on = true;
+        c1.press_start_s = Some(5.0);
+        assert_eq!(hold.step(c1), FullscreenHoldAction::None);
+
+        let mut c2 = base_hold_input(5.26, 101);
+        c2.primary_down = true;
+        c2.is_pointer_down_on = true;
+        c2.press_start_s = Some(5.0);
+        assert_eq!(hold.step(c2), FullscreenHoldAction::None);
+        let mid_p = hold.ring_progress();
+        assert!(mid_p > 0.15 && mid_p < 0.85);
+
+        let c3 = base_hold_input(5.30, 102);
+        assert_eq!(hold.step(c3), FullscreenHoldAction::None);
+        assert!(hold.is_ring_fading());
+        let (fade_p, fade_a, _) = hold.ring_visual();
+        assert!((fade_p - mid_p).abs() < 1e-4);
+        assert!((fade_a - 1.0).abs() < 1e-4);
     }
 
     #[test]
