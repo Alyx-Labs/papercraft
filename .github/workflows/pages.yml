@@ -45,7 +45,7 @@ jobs:
       - name: Copy license and brand notices into Pages bundle
         run: |
           mkdir -p dist/licenses
-          cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md apps/papercraft/assets/branding/LICENSE-brand.txt dist/licenses/
+          cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md THIRD-PARTY-LICENSES.md apps/papercraft/assets/branding/LICENSE-brand.txt dist/licenses/
           cp crates/compose/assets/fonts/LICENSE dist/licenses/Roboto-LICENSE.txt
           cp crates/ui-egui/assets/fonts/OFL.txt dist/licenses/BricolageGrotesque-OFL.txt
           cp crates/ui-egui/assets/icons/lucide/LICENSE dist/licenses/Lucide-LICENSE.txt

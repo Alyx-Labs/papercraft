@@ -83,6 +83,67 @@ pub fn render_settings_page(
         render_updates_panel(ctrl, update_status, ui, t, actions);
         render_startup_panel(ctrl, ui, t);
     }
+
+    ui.add_space(14.0);
+    render_open_source_panel(ctx, ui, t);
+}
+
+const SERVER_NOTICE_TEXT: &str = include_str!("../../../../NOTICE");
+
+fn render_open_source_panel(ctx: &egui::Context, ui: &mut egui::Ui, t: &Tokens) {
+    let toggle_id = ui.make_persistent_id("bnc_srv_open_source_notice_open");
+    let mut expanded = ctx.data(|d| d.get_temp::<bool>(toggle_id)).unwrap_or(false);
+
+    draw_section_panel(ui, t, |ui| {
+        draw_section_header(
+            ui,
+            Icon::Info,
+            "Open Source & Licenses",
+            "PaperCraft Server is dual-licensed under MIT OR Apache-2.0 (brand assets remain proprietary).",
+            t,
+        );
+        ui.add_space(10.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Powered by pure-Rust open-source crates including axum, tokio, redb, argon2, sha2, serde, clap, ureq, rustls/ring, egui/eframe, tray-icon, zbus, ksni, clipboard-win, Lucide (ISC/MIT), and epaint_default_fonts (Ubuntu-Light UFL-1.0, Hack MIT/Bitstream Vera, egui-icons MIT).",
+                )
+                .size(11.2)
+                .color(t.text_muted),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        let btn_lbl = if expanded {
+            "Hide Third-Party Notices"
+        } else {
+            "View Third-Party Notices"
+        };
+        if icon_button(ui, Icon::Info, Some(btn_lbl), expanded, true, t).clicked() {
+            expanded = !expanded;
+            ctx.data_mut(|d| d.insert_temp(toggle_id, expanded));
+        }
+        if expanded {
+            ui.add_space(8.0);
+            draw_soft_strip(
+                ui,
+                t.toolbar_bg,
+                Stroke::new(1.0, t.border),
+                Margin::same(10),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(SERVER_NOTICE_TEXT.trim())
+                                .size(10.5)
+                                .monospace()
+                                .color(t.text_muted),
+                        )
+                        .wrap(),
+                    );
+                },
+            );
+        }
+    });
 }
 
 fn render_storage_panel(

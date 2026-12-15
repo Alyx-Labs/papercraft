@@ -10,4 +10,4 @@ Key features:
 
 Privacy & Open Source:
 - Zero ads, zero analytics, and zero third-party cloud lock-in.
-- Source code is dual-licensed under MIT OR Apache-2.0.
+- Source code is dual-licensed under MIT OR Apache-2.0; third-party attributions (including RaTeX, KaTeX, mhchem, hayro, resvg, Lucide, and Roboto) are listed in Settings -> System and THIRD-PARTY-LICENSES.md.

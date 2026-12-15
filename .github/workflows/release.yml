@@ -269,7 +269,7 @@ jobs:
             # TODO(branding): Use a dedicated papercraft-server.icns icon once designed.
             cp apps/papercraft/assets/branding/papercraft.icns \
               "${app_bundle}/Contents/Resources/papercraft.icns"
-            cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md apps/papercraft/assets/branding/LICENSE-brand.txt \
+            cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md THIRD-PARTY-LICENSES.md apps/papercraft/assets/branding/LICENSE-brand.txt \
               "${app_bundle}/Contents/Resources/licenses/"
             cp crates/compose/assets/fonts/LICENSE "${app_bundle}/Contents/Resources/licenses/Roboto-LICENSE.txt"
             cp crates/ui-egui/assets/fonts/OFL.txt "${app_bundle}/Contents/Resources/licenses/BricolageGrotesque-OFL.txt"

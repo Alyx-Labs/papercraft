@@ -15,20 +15,49 @@ not covered by the software licenses above; their terms are in
 apps/papercraft/assets/branding/LICENSE-brand.txt.
 
 Third-party material
-This product bundles third-party material under its own licenses, listed
-below. Per-file details, sources, and copyright notices are in ATTRIBUTION.md.
+This product bundles third-party libraries, fonts, icons, and data under their
+own licenses, summarized below. Full dependency inventory and upstream notices
+are documented in THIRD-PARTY-LICENSES.md and ATTRIBUTION.md.
 
+- RaTeX math typesetting crates (ratex-parser, ratex-layout, ratex-svg,
+  ratex-types, ratex-font, ratex-font-loader, ratex-katex-fonts, ratex-lexer,
+  ratex-unicode-font v0.1.16) — MIT License (RaTeX Contributors).
+- KaTeX & mhchem math/chemistry support (KaTeX layout metrics and symbol
+  tables; mhchem 3.3.0 chemistry extension \ce/\pu/\tripledash ported in
+  ratex-parser) — MIT License (KaTeX Contributors / Martin Hensel).
+- KaTeX Fonts (KaTeX_*.ttf bundled via ratex-katex-fonts v0.1.16) — SIL Open
+  Font License Version 1.1 (KaTeX Contributors). See upstream FONT_NOTICE.txt
+  and OFL.txt (referenced in THIRD-PARTY-LICENSES.md).
 - Roboto font family (crates/compose/assets/fonts/Roboto-*.ttf) —
   Apache License, Version 2.0. See crates/compose/assets/fonts/LICENSE.
 - Bricolage Grotesque Bold font
   (crates/ui-egui/assets/fonts/BricolageGrotesque-Bold.ttf) —
-  SIL Open Font License 1.1. See crates/ui-egui/assets/fonts/OFL.txt.
+  SIL Open Font License 1.1 (Copyright 2022 The Bricolage Grotesque Project
+  Authors). See crates/ui-egui/assets/fonts/OFL.txt.
 - Lucide outline SVG icons (crates/ui-egui/assets/icons/lucide/*.svg,
-  pinned at lucide-static v1.72.0) — ISC License (icons derived from Feather
-  are also under the MIT License). See crates/ui-egui/assets/icons/lucide/LICENSE
-  and docs/ICONOGRAPHY.md.
+  pinned at lucide-static v1.72.0) — ISC License (Copyright (c) 2026 Lucide
+  Icons and Contributors). Icons derived from Feather (Copyright (c)
+  2013-present Cole Bemis) are also under the MIT License. See
+  crates/ui-egui/assets/icons/lucide/LICENSE and docs/ICONOGRAPHY.md.
 - Default egui embedded fonts (bundled via epaint_default_fonts v0.37.0 when
   the `default_fonts` feature is enabled):
-  * Ubuntu-Light — Ubuntu Font Licence Version 1.0.
-  * Hack-Regular — MIT License and Bitstream Vera License.
+  * Ubuntu-Light — Ubuntu Font Licence Version 1.0 (Canonical Ltd.).
+  * Hack-Regular — MIT License (Copyright 2018 Source Foundry Authors) and
+    Bitstream Vera License (Copyright (c) 2003 Bitstream, Inc.).
   * egui-icons (subset of emoji-icon-font by John Slegers) — MIT License.
+- PDF & SVG rendering upstream notices:
+  * hayro / hayro-font (PDFium/Foxit standard font assets): Copyright 2014
+    PDFium Authors / Original code copyright 2014 Foxit Software Inc.
+    (BSD-3-Clause-style license).
+  * hayro-cmap: Copyright 1990-2023 Adobe (BSD-3-Clause).
+  * hayro-interpret / hayro-jpeg2000 ICC profiles (Compact-ICC-Profiles):
+    CC0-1.0.
+  * tiny-skia (resvg rasterizer backend): BSD-3-Clause.
+- Cryptography, TLS & platform runtime notices:
+  * ring & rustls-webpki: Copyright 2015-2025 Brian Smith (ISC License) and
+    BoringSSL components (Apache-2.0 / ISC).
+  * webpki-roots / webpki-root-certs: CDLA-Permissive-2.0.
+  * clipboard-win / error-code: Boost Software License 1.0 (BSL-1.0).
+  * ksni: The Unlicense.
+  * zlib-rs / slotmap / foldhash: Zlib License.
+  * icu4x / unicode-* data crates: Unicode-3.0.

@@ -40,6 +40,7 @@ pub enum ActiveModal {
     InfiniteTheme,
     InfinitePresetEditor,
     SaveSticker,
+    AboutLicenses,
 }
 
 struct DialogSpec {
@@ -80,6 +81,7 @@ impl ActiveModal {
             Self::InfiniteTheme => 22,
             Self::InfinitePresetEditor => 25,
             Self::SaveSticker => 23,
+            Self::AboutLicenses => 26,
         }
     }
 
@@ -253,6 +255,13 @@ impl ActiveModal {
                 width: 480.0,
                 min_body_height: 0.0,
             },
+            Self::AboutLicenses => DialogSpec {
+                icon: Icon::Info,
+                title: "About & Licenses",
+                subtitle: "PaperCraft license, third-party math/rendering credits, and bundled notices.",
+                width: 680.0,
+                min_body_height: 0.0,
+            },
         }
     }
 }
@@ -380,7 +389,8 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         | ActiveModal::KeyboardShortcuts
         | ActiveModal::WelcomeBanner
         | ActiveModal::FirstNotebookDataNotice
-        | ActiveModal::InfiniteTheme => {}
+        | ActiveModal::InfiniteTheme
+        | ActiveModal::AboutLicenses => {}
         ActiveModal::InfinitePresetEditor => {
             crate::infinite_preset_modal::ensure_initialized_from_session(app);
         }
@@ -834,6 +844,14 @@ fn show_inner_with_motion(
             motion,
             crate::sticker_modal::render_body,
             crate::sticker_modal::render_footer,
+        ),
+        ActiveModal::AboutLicenses => show_dialog(
+            app,
+            ui,
+            active,
+            motion,
+            crate::licenses_modal::render_body,
+            crate::licenses_modal::render_footer,
         ),
     }
 }
@@ -2816,6 +2834,7 @@ mod tests {
             ActiveModal::InfiniteTheme,
             ActiveModal::InfinitePresetEditor,
             ActiveModal::SaveSticker,
+            ActiveModal::AboutLicenses,
         ];
         for (vp_name, vp, ppp) in viewports {
             for modal in modals {

@@ -1,6 +1,6 @@
 # Attribution & Asset Licensing
 
-This document records the licensing status of PaperCraft's source code, brand assets, and bundled third-party materials.
+This document records the licensing status of PaperCraft's source code, brand assets, bundled third-party materials, and key workspace dependencies. For the full Cargo/Gradle inventory and preserved upstream notices, see [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) and [NOTICE](NOTICE).
 
 ## Source Code
 
@@ -24,21 +24,24 @@ The **Alyx Labs**, **PaperCraft**, **Paper Craft**, and **PaperCraft Server** na
 
 ---
 
-## Bundled Third-Party Assets
+## Bundled Third-Party Assets & Math Stack
 
-All third-party assets embedded in the repository or compiled binaries retain their respective upstream licenses:
+All third-party assets and math/typography libraries embedded in the repository or compiled binaries retain their respective upstream licenses:
 
 | Component | Repository Path / Crate | Author / Source | License | License Notice |
 |---|---|---|---|---|
-| **Roboto** font family (`Regular`, `Bold`, `Italic`, `BoldItalic`) | `crates/compose/assets/fonts/Roboto-*.ttf` | Google / Roboto authors | Apache-2.0 | [`crates/compose/assets/fonts/LICENSE`](crates/compose/assets/fonts/LICENSE) |
-| **Bricolage Grotesque** (`Bold`) | `crates/ui-egui/assets/fonts/BricolageGrotesque-Bold.ttf` | The Bricolage Grotesque Project Authors (`https://github.com/ateliertriay/bricolage`) | SIL Open Font License 1.1 | [`crates/ui-egui/assets/fonts/OFL.txt`](crates/ui-egui/assets/fonts/OFL.txt) |
-| **Lucide** outline SVG icons (`lucide-static` v1.72.0) | `crates/ui-egui/assets/icons/lucide/*.svg` | Lucide Icons and Contributors (`https://lucide.dev/`) | ISC License | [`crates/ui-egui/assets/icons/lucide/LICENSE`](crates/ui-egui/assets/icons/lucide/LICENSE), [`docs/ICONOGRAPHY.md`](docs/ICONOGRAPHY.md) |
-| **Feather**-derived icons within Lucide | Listed inside `crates/ui-egui/assets/icons/lucide/LICENSE` | Cole Bemis (Feather project) | MIT License | [`crates/ui-egui/assets/icons/lucide/LICENSE`](crates/ui-egui/assets/icons/lucide/LICENSE) |
-| **Ubuntu-Light** font | Embedded via `epaint_default_fonts` v0.37.0 (`egui` / `eframe` `default_fonts` feature) | Canonical Ltd. / Ubuntu font contributors (`https://design.ubuntu.com/font`) | Ubuntu Font Licence 1.0 | Upstream `epaint_default_fonts` `UFL.txt` |
-| **Hack-Regular** font | Embedded via `epaint_default_fonts` v0.37.0 | Source Foundry Authors (`https://github.com/source-foundry/Hack`), Bitstream Vera & DejaVu contributors | MIT License & Bitstream Vera License | Upstream `epaint_default_fonts` `Hack-Regular.txt` |
-| **egui-icons** (subset of `emoji-icon-font`) | Embedded via `epaint_default_fonts` v0.37.0 | John Slegers (`https://github.com/jslegers/emoji-icon-font`) | MIT License | Upstream `epaint_default_fonts` `emoji-icon-font-mit-license.txt` |
-| **RaTeX** math typesetting crates (`ratex-parser`, `ratex-layout`, `ratex-types`, `ratex-svg` v0.1.16) | `crates/compose` via Cargo dependencies | RaTeX Contributors (`https://github.com/erweixin/RaTeX`) | MIT License | Upstream `LICENSE` in `ratex-*` crates |
-| **KaTeX Fonts** (`KaTeX_*.ttf` math typography) | Embedded via `ratex-katex-fonts` v0.1.16 (`crates/compose`) | KaTeX Contributors (`https://katex.org/`) | SIL Open Font License 1.1 | Upstream `ratex-katex-fonts` `fonts/OFL.txt` & `fonts/FONT_NOTICE.txt` |
+| **Roboto** font family (`Regular`, `Bold`, `Italic`, `BoldItalic`) | `crates/compose/assets/fonts/Roboto-*.ttf` | Google / Roboto authors | `Apache-2.0` | [`crates/compose/assets/fonts/LICENSE`](crates/compose/assets/fonts/LICENSE) |
+| **Bricolage Grotesque** (`Bold`) | `crates/ui-egui/assets/fonts/BricolageGrotesque-Bold.ttf` | The Bricolage Grotesque Project Authors (`https://github.com/ateliertriay/bricolage`) | `OFL-1.1` | [`crates/ui-egui/assets/fonts/OFL.txt`](crates/ui-egui/assets/fonts/OFL.txt) |
+| **Lucide** outline SVG icons (`lucide-static` v1.72.0) | `crates/ui-egui/assets/icons/lucide/*.svg` | Lucide Icons and Contributors (`https://lucide.dev/`) | `ISC` | [`crates/ui-egui/assets/icons/lucide/LICENSE`](crates/ui-egui/assets/icons/lucide/LICENSE), [`docs/ICONOGRAPHY.md`](docs/ICONOGRAPHY.md) |
+| **Feather**-derived icons within Lucide | Listed inside `crates/ui-egui/assets/icons/lucide/LICENSE` | Cole Bemis (Feather project) | `MIT` | [`crates/ui-egui/assets/icons/lucide/LICENSE`](crates/ui-egui/assets/icons/lucide/LICENSE) |
+| **Ubuntu-Light** font | Embedded via `epaint_default_fonts` v0.37.0 (`egui` / `eframe` `default_fonts` feature) | Canonical Ltd. / Ubuntu font contributors (`https://design.ubuntu.com/font`) | `Ubuntu-font-1.0` | Upstream `epaint_default_fonts` `UFL.txt` ([`NOTICE`](NOTICE)) |
+| **Hack-Regular** font | Embedded via `epaint_default_fonts` v0.37.0 | Source Foundry Authors (`https://github.com/source-foundry/Hack`), Bitstream Vera & DejaVu contributors | `MIT` & Bitstream Vera License | Upstream `epaint_default_fonts` `Hack-Regular.txt` ([`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md)) |
+| **egui-icons** (subset of `emoji-icon-font`) | Embedded via `epaint_default_fonts` v0.37.0 | John Slegers (`https://github.com/jslegers/emoji-icon-font`) | `MIT` | Upstream `epaint_default_fonts` `emoji-icon-font-mit-license.txt` |
+| **NotoEmoji-Regular** *(optional, not enabled)* | `epaint_default_fonts` v0.37.0 (`monochrome_emoji_fonts` feature) | Google / Noto Authors | `OFL-1.1` | Declared in `epaint_default_fonts` metadata; feature disabled in PaperCraft |
+| **RaTeX** math typesetting crates (`ratex-parser`, `ratex-layout`, `ratex-svg`, `ratex-types`, `ratex-font`, `ratex-font-loader`, `ratex-lexer`, `ratex-unicode-font` v0.1.16) | `crates/compose` via Cargo dependencies | RaTeX Contributors (`https://github.com/erweixin/RaTeX`) | `MIT` | Upstream `LICENSE` in `ratex-*` crates |
+| **KaTeX** math metrics & symbol heritage | Ported into `ratex-font` / `ratex-parser` / `ratex-layout` | KaTeX Contributors (`https://katex.org/`, `https://github.com/KaTeX/KaTeX`) | `MIT` | [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md) |
+| **KaTeX Fonts** (`KaTeX_*.ttf` math typography) | Embedded via `ratex-katex-fonts` v0.1.16 (`crates/compose`) | KaTeX Contributors (`https://katex.org/`) | `OFL-1.1` | Upstream `ratex-katex-fonts` `fonts/OFL.txt` & `fonts/FONT_NOTICE.txt` |
+| **mhchem** (`\ce`, `\pu`, `\tripledash`) | Pure-Rust port of KaTeX `mhchem` 3.3.0 in `ratex-parser` (`mhchem` feature) | Martin Hensel & KaTeX Contributors | `MIT` | [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md) |
 
 ---
 
@@ -48,10 +51,11 @@ Repository README and Android distribution badges (not compiled into application
 
 | Component | Repository Path | Author / Source | License | Notes |
 |---|---|---|---|---|
-| **Get it on F-Droid** badge | [`distribution/android/fdroid/badge_fdroid.png`](distribution/android/fdroid/badge_fdroid.png) | F-Droid Project (`https://f-droid.org/docs/Badges/`, `https://gitlab.com/fdroid/artwork`) | CC-BY-SA-3.0 | Official `get-it-on.png` trimmed of outer transparent padding (`564×168` px) to align with the Obtainium badge |
+| **Get it on F-Droid** badge | [`distribution/android/fdroid/badge_fdroid.png`](distribution/android/fdroid/badge_fdroid.png) | F-Droid Project (`https://f-droid.org/docs/Badges/`, `https://gitlab.com/fdroid/artwork`) | `CC-BY-SA-3.0` | Official `get-it-on.png` trimmed of outer transparent padding (`564×168` px) to align with the Obtainium badge |
+| **Get it on Obtainium** badge | [`distribution/android/obtainium/badge_obtainium.png`](distribution/android/obtainium/badge_obtainium.png) | Obtainium Project (`https://github.com/ImranR98/Obtainium`) | Upstream project badge (`GPL-3.0` repo) | Documentation link badge used solely in `README.md` |
 
 ---
 
-## Rust Crate Dependencies
+## Rust Crate & Runtime Dependencies
 
-All Cargo dependencies declared in [Cargo.toml](Cargo.toml) and [Cargo.lock](Cargo.lock) are governed by their own open-source licenses and verified against the allowed license policy in [deny.toml](deny.toml) (`cargo deny check`).
+All Cargo dependencies declared in [Cargo.toml](Cargo.toml) and [Cargo.lock](Cargo.lock) (including `egui`/`eframe`, `hayro` with PDFium/Foxit and Adobe CMap notices, `resvg`/`tiny-skia`, `fontdue`, `image`, `redb`, `axum`, `tokio`, `argon2`, `ureq`/`rustls`/`ring`, `winit`, and `wasm-bindgen`) are governed by their own permissive open-source licenses, verified against [deny.toml](deny.toml), and cataloged in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).

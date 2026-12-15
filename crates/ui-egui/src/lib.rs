@@ -26,6 +26,7 @@ pub mod infinite_preset_modal;
 pub mod infinite_theme_modal;
 pub mod inspector;
 pub mod library_folders;
+pub mod licenses_modal;
 pub(crate) mod math_highlight;
 pub mod modal;
 pub mod motion;
@@ -12591,6 +12592,7 @@ mod tests {
             (modal::ActiveModal::InfiniteTheme, 0),
             (modal::ActiveModal::InfinitePresetEditor, 0),
             (modal::ActiveModal::SaveSticker, 0),
+            (modal::ActiveModal::AboutLicenses, 0),
         ];
         for (size, insets, label) in [
             (
