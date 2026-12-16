@@ -389,16 +389,6 @@ fn paint_size_tile_bg(
     select_t
 }
 
-fn draw_size_tile_bg(
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    selected: bool,
-) -> (egui::Rect, egui::Response, f32) {
-    let (tile_rect, resp) = allocate_size_tile(ui);
-    let select_t = paint_size_tile_bg(ui, tile_rect, &resp, t, selected);
-    (tile_rect, resp, select_t)
-}
-
 fn pen_path_size_range(kind: PenKind) -> ([(&'static str, f32); 3], f32, f32) {
     match kind {
         PenKind::Highlighter => (
@@ -23195,6 +23185,24 @@ mod tests {
             shapes.iter().find_map(|c| visit(&c.shape, area))
         }
 
+        fn find_bold_dot_center(
+            shapes: &[egui::epaint::ClippedShape],
+            tray_rect: egui::Rect,
+        ) -> Option<egui::Pos2> {
+            fn visit(shape: &egui::Shape, tray_rect: egui::Rect) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Circle(c)
+                        if tray_rect.contains(c.center) && (c.radius - 7.8).abs() <= 0.3 =>
+                    {
+                        Some(c.center)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, tray_rect)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, tray_rect))
+        }
+
         let mut app = PaperCraftApp::default();
         crate::open_notebook_in_editor(&mut app, 0);
         app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
@@ -23207,8 +23215,7 @@ mod tests {
         let tray = find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("tray rect");
         let track = find_slider_track_inside(&shapes, tray).expect("slider track");
         let thumb_before_x = find_thumb_center_x(&shapes, track).expect("settled thumb circle");
-        // Bold preset tile sits just left of the slider track inside the path-size group.
-        let bold_pos = egui::pos2(track.left() - CONTEXT_TRAY_TILE_SIZE * 0.5, track.center().y);
+        let bold_pos = find_bold_dot_center(&shapes, tray).expect("Bold preset dot inside tray");
 
         let before_size = app.session.pen(PenKind::FountainPen).size;
         assert!((before_size - 4.5).abs() < 0.2);

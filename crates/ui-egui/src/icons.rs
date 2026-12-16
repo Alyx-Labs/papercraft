@@ -4532,7 +4532,20 @@ mod tests {
 
     #[test]
     fn segmented_switch_click_targets_clicked_segment_immediately_and_requests_repaint() {
-        let ctx = Context::default();
+        fn find_pill_left(shapes: &[egui::epaint::ClippedShape], pill_fill: Color32) -> Option<f32> {
+            fn visit(shape: &egui::Shape, pill_fill: Color32) -> Option<f32> {
+                match shape {
+                    egui::Shape::Path(path) if path.closed && path.fill == pill_fill => {
+                        Some(path.visual_bounding_rect().left())
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, pill_fill)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, pill_fill))
+        }
+
+        let ctx = egui::Context::default();
         let t = Tokens::light();
         let mut active_idx = 0usize;
         let opts = [
@@ -4544,7 +4557,7 @@ mod tests {
                          events: Vec<egui::Event>,
                          active: &mut usize,
                          seg1_rect: &mut Rect|
-         -> (egui::FullOutput, Option<usize>) {
+         -> (Vec<egui::epaint::ClippedShape>, Option<usize>, std::time::Duration) {
             let mut clicked = None;
             let raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))),
@@ -4572,22 +4585,28 @@ mod tests {
                 }
                 clicked = c;
             });
-            (out, clicked)
+            let shapes = out.shapes.clone();
+            let repaint_delay = out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|o| o.repaint_delay)
+                .unwrap_or_default();
+            out.drop_without_applying_deltas();
+            (shapes, clicked, repaint_delay)
         };
 
         let mut seg1_rect = Rect::NOTHING;
+        let mut settled_shapes = Vec::new();
         for step in 0..4 {
-            let (out, _) = run_frame(f64::from(step) * 0.05, Vec::new(), &mut active_idx, &mut seg1_rect);
-            out.drop_without_applying_deltas();
+            settled_shapes =
+                run_frame(f64::from(step) * 0.05, Vec::new(), &mut active_idx, &mut seg1_rect).0;
         }
-        let track_id = Id::new("test_switch_immediate_target");
-        let x0_before = ctx
-            .data(|d| d.get_temp::<f32>(track_id.with("pill_x0")))
-            .unwrap_or(0.0);
+        let x0_before = find_pill_left(&settled_shapes, t.accent_soft)
+            .expect("settled active pill shape on segment 0");
 
         // Press then release on segment 1 ("List").
         let click_pos = seg1_rect.center();
-        let (out_press, _) = run_frame(
+        let _ = run_frame(
             0.25,
             vec![
                 egui::Event::PointerMoved(click_pos),
@@ -4601,9 +4620,8 @@ mod tests {
             &mut active_idx,
             &mut seg1_rect,
         );
-        out_press.drop_without_applying_deltas();
 
-        let (out_release, clicked) = run_frame(
+        let (release_shapes, clicked, repaint_delay) = run_frame(
             0.27,
             vec![egui::Event::PointerButton {
                 pos: click_pos,
@@ -4617,16 +4635,13 @@ mod tests {
         assert_eq!(clicked, Some(1));
         assert_eq!(active_idx, 1);
         assert!(
-            out_release.viewport_output[&egui::ViewportId::ROOT].repaint_delay
-                <= std::time::Duration::from_millis(20),
+            repaint_delay <= std::time::Duration::from_millis(20),
             "clicking segmented_switch must schedule immediate animation repaint"
         );
-        out_release.drop_without_applying_deltas();
 
-        // Next frame must already have moved the pill rightwards toward segment 1.
-        let x0_after = ctx
-            .data(|d| d.get_temp::<f32>(track_id.with("pill_x0")))
-            .unwrap_or(0.0);
+        // The click frame itself must already have moved the painted pill rightwards toward segment 1.
+        let x0_after =
+            find_pill_left(&release_shapes, t.accent_soft).expect("active pill shape on click frame");
         assert!(
             x0_after > x0_before + 1.0,
             "pill animation must advance toward clicked segment on click frame (before={x0_before}, after={x0_after})"
