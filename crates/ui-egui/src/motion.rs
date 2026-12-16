@@ -545,7 +545,7 @@ impl<K: PartialEq> FlowTransition<K> {
 
     #[inline]
     pub fn opacity(&self) -> f32 {
-        lerp_f32(0.18, 1.0, ease_out_cubic(self.progress))
+        lerp_f32(0.78, 1.0, ease_out_cubic(self.progress))
     }
 
     #[inline]
@@ -687,7 +687,7 @@ pub fn show_flow_content<R>(
 
 #[inline]
 fn reveal_opacity(progress: f32) -> f32 {
-    lerp_f32(0.15, 1.0, ease_out_cubic(progress))
+    lerp_f32(0.86, 1.0, ease_out_cubic(progress))
 }
 
 /// Key identifying the Home Library's active layout, sort order, and empty-state status.
@@ -1901,7 +1901,7 @@ mod tests {
         assert_eq!(fade.opacity(), 1.0);
 
         assert!(fade.advance("folder:test/mk".to_string(), 0.0));
-        assert!(fade.opacity() < 0.3);
+        assert!(fade.opacity() < 1.0 && fade.opacity() >= 0.80);
 
         for _ in 0..4 {
             fade.advance("folder:test/mk".to_string(), 0.04);

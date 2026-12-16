@@ -1,5 +1,8 @@
 //! Compact 3-zone header with a floating context tray for tool and selection settings.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use egui::epaint::{Vertex, WHITE_UV};
 use egui::{Color32, CornerRadius, FontId, Mesh, Pos2, Sense, Stroke, StrokeKind, Vec2};
 use papercraft_color::Color;
@@ -349,17 +352,23 @@ fn hairline_divider(ui: &mut egui::Ui, t: &Tokens) {
     hairline_divider_with_color(ui, TOOLBAR_ROW_HEIGHT, crate::theme::header_hairline(t));
 }
 
-fn draw_size_tile_bg(
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    selected: bool,
-) -> (egui::Rect, egui::Response, f32) {
+fn allocate_size_tile(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
     let (rect, resp) = ui.allocate_exact_size(
         Vec2::new(CONTEXT_TRAY_TILE_SIZE, CONTEXT_TRAY_ROW_HEIGHT),
         Sense::click(),
     );
     let tile_rect =
         egui::Rect::from_center_size(rect.center(), Vec2::splat(CONTEXT_TRAY_TILE_SIZE));
+    (tile_rect, resp)
+}
+
+fn paint_size_tile_bg(
+    ui: &egui::Ui,
+    tile_rect: egui::Rect,
+    resp: &egui::Response,
+    t: &Tokens,
+    selected: bool,
+) -> f32 {
     let hover_t =
         crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
     let select_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), selected);
@@ -377,6 +386,16 @@ fn draw_size_tile_bg(
     } else {
         p.rect_filled(tile_rect, CornerRadius::same(9), fill);
     }
+    select_t
+}
+
+fn draw_size_tile_bg(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    selected: bool,
+) -> (egui::Rect, egui::Response, f32) {
+    let (tile_rect, resp) = allocate_size_tile(ui);
+    let select_t = paint_size_tile_bg(ui, tile_rect, &resp, t, selected);
     (tile_rect, resp, select_t)
 }
 
@@ -428,6 +447,7 @@ struct PathSliderDragState {
     active: bool,
     history_recorded: bool,
     needs_persist: bool,
+    last_val: Option<f32>,
 }
 
 fn color_contrast_dist(a: Color32, b: Color32) -> f32 {
@@ -507,6 +527,7 @@ fn update_path_slider_drag(
         drag_state.active = true;
         if let Some(pos) = pointer_pos {
             let next_val = pos_to_size(pos);
+            drag_state.last_val = Some(next_val);
             if (next_val - current).abs() >= 0.05 {
                 let rec = !drag_state.history_recorded;
                 drag_state.history_recorded = true;
@@ -515,7 +536,10 @@ fn update_path_slider_drag(
             }
         }
     } else if drag_state.active {
-        let final_val = pointer_pos.map(pos_to_size).unwrap_or(current);
+        let final_val = pointer_pos
+            .map(pos_to_size)
+            .or(drag_state.last_val)
+            .unwrap_or(current);
         if drag_state.needs_persist || (final_val - current).abs() >= 0.05 {
             let rec = !drag_state.history_recorded;
             emission = Some((final_val, rec, true));
@@ -664,6 +688,9 @@ fn draw_path_size_slider(
 
     let drag_id = ui.make_persistent_id(id_salt);
     let emission = update_path_slider_drag(ui, &resp, drag_id, spec, travel_min_x, travel_w);
+    if emission.is_some() {
+        ui.ctx().request_repaint();
+    }
     let current = if spec.current.is_finite() {
         spec.current
     } else {
@@ -716,14 +743,22 @@ fn push_path_size_controls<'a>(
     on_apply: impl Fn(&mut PaperCraftApp, f32, bool, bool) + Clone + 'a,
 ) {
     flow.group();
+    let live_current = Rc::new(Cell::new(spec.current));
     for (idx, (label, preset_size)) in spec.presets.iter().copied().enumerate() {
-        let selected = (spec.current - preset_size).abs() < 0.3;
         let dot_r = [3.1_f32, 5.3, 7.8][idx];
         let disp_color = spec.display_color.sanitized();
         let tip = format!("{}{label}", spec.preset_tooltip_prefix);
         let apply = on_apply.clone();
+        let live = Rc::clone(&live_current);
         let draw_fn = move |app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens| {
-            let (rect, resp, _) = draw_size_tile_bg(ui, t, selected);
+            let (rect, resp) = allocate_size_tile(ui);
+            if resp.clicked() {
+                live.set(preset_size);
+                apply(app, preset_size, true, true);
+                ui.ctx().request_repaint();
+            }
+            let selected = (live.get() - preset_size).abs() < 0.3;
+            let _ = paint_size_tile_bg(ui, rect, &resp, t, selected);
             let dot_col = if disp_color.a <= 0.01 {
                 t.text_muted
             } else if disp_color.a < 0.25 {
@@ -732,9 +767,7 @@ fn push_path_size_controls<'a>(
                 to_color32(disp_color)
             };
             ui.painter().circle_filled(rect.center(), dot_r, dot_col);
-            if resp.on_hover_text(tip).clicked() {
-                apply(app, preset_size, true, true);
-            }
+            let _ = resp.on_hover_text(tip);
         };
         if idx == 0 {
             flow.push(CONTEXT_TRAY_TILE_SIZE, draw_fn);
@@ -744,11 +777,16 @@ fn push_path_size_controls<'a>(
     }
 
     let apply = on_apply;
+    let live = live_current;
     flow.push_cohesive(PATH_SIZE_SLIDER_WIDTH, move |app, ui, t| {
+        let mut live_spec = spec;
+        live_spec.current = live.get();
         if let Some((next_size, record_history, persist_size)) =
-            draw_path_size_slider(ui, id_salt, &spec, t)
+            draw_path_size_slider(ui, id_salt, &live_spec, t)
         {
+            live.set(next_size);
             apply(app, next_size, record_history, persist_size);
+            ui.ctx().request_repaint();
         }
     });
 }
@@ -2465,6 +2503,7 @@ fn push_shape_kind_controls<'a>(
                 draw_shape_kind_switch(ui, id_salt, active, tooltip_suffix, false, t)
             {
                 on_select(app, kind);
+                ui.ctx().request_repaint();
             }
         });
         return;
@@ -2481,6 +2520,7 @@ fn push_shape_kind_controls<'a>(
             if let Some(kind) = draw_shape_kind_switch(ui, id_salt, active, tooltip_suffix, true, t)
             {
                 on_select(app, kind);
+                ui.ctx().request_repaint();
             }
         });
     } else {
@@ -2494,6 +2534,7 @@ fn push_shape_kind_controls<'a>(
                     .clicked()
                 {
                     cb(app, kind);
+                    ui.ctx().request_repaint();
                 }
             });
         }
@@ -2502,13 +2543,16 @@ fn push_shape_kind_controls<'a>(
 
 fn push_shape_quick_bar<'a>(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow<'a>) {
     let active_kind = app.view.selected_shape_kind;
+    let live_kind = Rc::new(Cell::new(active_kind));
+    let live_kind_cb = Rc::clone(&live_kind);
     push_shape_kind_controls(
         flow,
         ui,
         "toolbar_shape_insert_kind_switch",
         Some(active_kind),
         " — drag across the page to draw",
-        |app, kind| {
+        move |app, kind| {
+            live_kind_cb.set(kind);
             app.view.selected_shape_kind = kind;
             app.view.shape_drag_start = None;
             app.view.shape_drag_end = None;
@@ -2529,17 +2573,18 @@ fn push_shape_quick_bar<'a>(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockF
         );
         if angle.changed() {
             app.view.shape_angle_degrees = normalized_degrees(angle_degrees);
+            ui.ctx().request_repaint();
         }
         angle.on_hover_text(
             "Shape angle in degrees — double-click to type a value or drag to adjust",
         );
     });
 
-    let curve_enabled = matches!(
-        active_kind,
-        ShapeKind::Rectangle | ShapeKind::Triangle | ShapeKind::Polygon
-    );
     flow.push(SHAPE_CURVE_CONTROL_WIDTH, move |app, ui, _t| {
+        let curve_enabled = matches!(
+            live_kind.get(),
+            ShapeKind::Rectangle | ShapeKind::Triangle | ShapeKind::Polygon
+        );
         let curve = ui.add_enabled_ui(curve_enabled, |ui| {
             ui.add_sized(
                 Vec2::new(SHAPE_CURVE_CONTROL_WIDTH, CONTEXT_TRAY_ROW_HEIGHT),
@@ -2562,50 +2607,45 @@ fn push_shape_quick_bar<'a>(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockF
     });
 }
 
-fn draw_line_style_button(
-    ui: &mut egui::Ui,
+fn paint_line_style_glyph(
+    ui: &egui::Ui,
+    rect: egui::Rect,
     style: ShapeLineStyle,
-    selected: bool,
+    select_t: f32,
     t: &Tokens,
-) -> egui::Response {
-    let (rect, resp, select_t) = draw_size_tile_bg(ui, t, selected);
-    if ui.is_rect_visible(rect) {
-        let stroke_c = crate::motion::lerp_color(t.text_muted, t.accent, select_t);
-        let y = rect.center().y;
-        let x0 = rect.left() + 5.0;
-        let x1 = rect.right() - 5.0;
-        let p = ui.painter();
-        match style {
-            ShapeLineStyle::Solid => {
-                p.line_segment(
-                    [egui::pos2(x0, y), egui::pos2(x1, y)],
-                    Stroke::new(2.0, stroke_c),
-                );
-            }
-            ShapeLineStyle::Dashed => {
-                p.line_segment(
-                    [egui::pos2(x0, y), egui::pos2(x0 + 6.5, y)],
-                    Stroke::new(2.0, stroke_c),
-                );
-                p.line_segment(
-                    [egui::pos2(x1 - 6.5, y), egui::pos2(x1, y)],
-                    Stroke::new(2.0, stroke_c),
-                );
-            }
-            ShapeLineStyle::Dotted => {
-                for frac in [0.0_f32, 0.5, 1.0] {
-                    let x = x0 + 1.8 + frac * (x1 - x0 - 3.6);
-                    p.circle_filled(egui::pos2(x, y), 1.55, stroke_c);
-                }
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let stroke_c = crate::motion::lerp_color(t.text_muted, t.accent, select_t);
+    let y = rect.center().y;
+    let x0 = rect.left() + 5.0;
+    let x1 = rect.right() - 5.0;
+    let p = ui.painter();
+    match style {
+        ShapeLineStyle::Solid => {
+            p.line_segment(
+                [egui::pos2(x0, y), egui::pos2(x1, y)],
+                Stroke::new(2.0, stroke_c),
+            );
+        }
+        ShapeLineStyle::Dashed => {
+            p.line_segment(
+                [egui::pos2(x0, y), egui::pos2(x0 + 6.5, y)],
+                Stroke::new(2.0, stroke_c),
+            );
+            p.line_segment(
+                [egui::pos2(x1 - 6.5, y), egui::pos2(x1, y)],
+                Stroke::new(2.0, stroke_c),
+            );
+        }
+        ShapeLineStyle::Dotted => {
+            for frac in [0.0_f32, 0.5, 1.0] {
+                let x = x0 + 1.8 + frac * (x1 - x0 - 3.6);
+                p.circle_filled(egui::pos2(x, y), 1.55, stroke_c);
             }
         }
     }
-    let tip = match style {
-        ShapeLineStyle::Solid => "Solid outline",
-        ShapeLineStyle::Dashed => "Dashed outline",
-        ShapeLineStyle::Dotted => "Dotted outline",
-    };
-    resp.on_hover_text(tip)
 }
 
 fn push_shape_line_style_controls<'a>(
@@ -2613,13 +2653,26 @@ fn push_shape_line_style_controls<'a>(
     active_line_style: Option<ShapeLineStyle>,
     on_select: impl Fn(&mut PaperCraftApp, ShapeLineStyle) + Clone + 'a,
 ) {
+    let live_style = Rc::new(Cell::new(active_line_style));
     for (idx, &style) in ShapeLineStyle::ALL.iter().enumerate() {
-        let selected = active_line_style == Some(style);
         let cb = on_select.clone();
+        let live = Rc::clone(&live_style);
+        let tip = match style {
+            ShapeLineStyle::Solid => "Solid outline",
+            ShapeLineStyle::Dashed => "Dashed outline",
+            ShapeLineStyle::Dotted => "Dotted outline",
+        };
         let draw_fn = move |app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens| {
-            if draw_line_style_button(ui, style, selected, t).clicked() {
+            let (rect, resp) = allocate_size_tile(ui);
+            if resp.clicked() {
+                live.set(Some(style));
                 cb(app, style);
+                ui.ctx().request_repaint();
             }
+            let selected = live.get() == Some(style);
+            let select_t = paint_size_tile_bg(ui, rect, &resp, t, selected);
+            paint_line_style_glyph(ui, rect, style, select_t, t);
+            let _ = resp.on_hover_text(tip);
         };
         if idx == 0 {
             flow.push(CONTEXT_TRAY_TILE_SIZE, draw_fn);
@@ -3591,7 +3644,6 @@ fn draw_shape_channel_switch(
         ),
     ];
 
-    let active_idx = usize::from(info.active_target == crate::ShapeColorTarget::Fill);
     let mut clicked = None;
     let mut hovered = [false; 2];
     for (idx, (target, _, _, _, tip)) in segments.iter().enumerate() {
@@ -3605,6 +3657,11 @@ fn draw_shape_channel_switch(
         }
         hovered[idx] = resp.hovered();
     }
+    if clicked.is_some() {
+        ui.ctx().request_repaint();
+    }
+    let display_target = clicked.unwrap_or(info.active_target);
+    let active_idx = usize::from(display_target == crate::ShapeColorTarget::Fill);
 
     if ui.is_rect_visible(track_rect) {
         let p = ui.painter();
@@ -5808,21 +5865,24 @@ fn push_eraser_quick_bar(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow
         ("Medium (28 px)", 28.0, 6.1),
         ("Large (56 px)", 56.0, 9.0),
     ];
+    let live_eraser_size = Rc::new(Cell::new(app.session.eraser_size));
     for (idx, (label, preset_size, icon_r)) in eraser_sizes.into_iter().enumerate() {
-        let selected = (app.session.eraser_size - preset_size).abs() < 4.0;
+        let live = Rc::clone(&live_eraser_size);
         let draw_fn = move |app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens| {
-            let (rect, resp, select_t) = draw_size_tile_bg(ui, t, selected);
-            let ring_c = crate::motion::lerp_color(t.text_muted, t.accent, select_t);
-            ui.painter()
-                .circle(rect.center(), icon_r, t.field_bg, Stroke::new(1.7, ring_c));
-            if resp
-                .on_hover_text(format!("Set eraser diameter to {label}"))
-                .clicked()
-            {
+            let (rect, resp) = allocate_size_tile(ui);
+            if resp.clicked() {
+                live.set(preset_size);
                 let _ = app
                     .session
                     .execute("eraser.setSettings", &json!({ "size": preset_size }));
+                ui.ctx().request_repaint();
             }
+            let selected = (live.get() - preset_size).abs() < 4.0;
+            let select_t = paint_size_tile_bg(ui, rect, &resp, t, selected);
+            let ring_c = crate::motion::lerp_color(t.text_muted, t.accent, select_t);
+            ui.painter()
+                .circle(rect.center(), icon_r, t.field_bg, Stroke::new(1.7, ring_c));
+            let _ = resp.on_hover_text(format!("Set eraser diameter to {label}"));
         };
         if idx == 0 {
             flow.push(CONTEXT_TRAY_TILE_SIZE, draw_fn);
@@ -5852,6 +5912,7 @@ fn push_eraser_quick_bar(app: &PaperCraftApp, ui: &egui::Ui, flow: &mut DockFlow
                     "eraser.setSettings",
                     &json!({ "highlighter_only": !app.session.eraser_highlighter_only }),
                 );
+                ui.ctx().request_repaint();
             }
         },
     );
@@ -11514,6 +11575,7 @@ const SMOOTHING_THUMB_HOVER_R: f32 = 8.2;
 struct SmoothingSliderDragState {
     active: bool,
     needs_persist: bool,
+    last_val: Option<f32>,
 }
 
 fn smoothing_value_label(strength: f32) -> String {
@@ -11608,13 +11670,17 @@ fn update_smoothing_slider_drag(
         state.active = true;
         if let Some(pos) = pointer_pos {
             let next = pos_to_val(pos);
+            state.last_val = Some(next);
             if (next - clean_cur).abs() >= 0.005 {
                 state.needs_persist = true;
                 emission = Some((next, false));
             }
         }
     } else if state.active {
-        let final_val = pointer_pos.map(pos_to_val).unwrap_or(clean_cur);
+        let final_val = pointer_pos
+            .map(pos_to_val)
+            .or(state.last_val)
+            .unwrap_or(clean_cur);
         if state.needs_persist || (final_val - clean_cur).abs() >= 0.005 {
             emission = Some((final_val, true));
         }
@@ -11701,6 +11767,9 @@ fn draw_smoothing_strength_slider(
     let drag_id = ui.make_persistent_id(id_salt);
     let emission =
         update_smoothing_slider_drag(ui, &resp, drag_id, clean_cur, travel_min_x, travel_w);
+    if emission.is_some() {
+        ui.ctx().request_repaint();
+    }
     let display_val = emission.map_or(clean_cur, |(v, _)| v);
     let is_dragging = resp.dragged_by(egui::PointerButton::Primary);
     let anim_frac = ui
@@ -11912,24 +11981,26 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                                 next_strength = Some((val, true));
                             }
 
+                            let slider_strength = next_strength.map_or(eff_strength, |(v, _)| v);
                             ui.add_space(4.0);
                             let slider_w = ui.available_width();
                             if let Some((val, persist)) = draw_smoothing_strength_slider(
                                 ui,
                                 ("toolbar_smoothing_strength_slider", kind),
-                                eff_strength,
+                                slider_strength,
                                 slider_w,
                                 &t,
                             ) {
                                 next_strength = Some((val, persist));
                             }
 
+                            let guide_strength = next_strength.map_or(slider_strength, |(v, _)| v);
                             ui.add_space(3.0);
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(
                                         papercraft_doc::SmoothingConfig::strength_guidance(
-                                            eff_strength,
+                                            guide_strength,
                                         ),
                                     )
                                     .size(11.0)
@@ -11950,6 +12021,7 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
 
     if let Some((val, persist)) = next_strength {
         apply_smoothing_strength(app, kind, val, persist);
+        ctx.request_repaint();
     }
 
     if pressed_outside_popover(&ctx, area_resp.response.rect, anchor) {
@@ -23099,5 +23171,89 @@ mod tests {
         assert!(app.session.is_read_only());
         assert!(!app.view.pages_sidebar_open);
         assert!(!app.view.inspector_open);
+    }
+
+    #[test]
+    fn size_preset_click_targets_new_size_immediately_on_same_frame() {
+        fn find_thumb_center_x(
+            shapes: &[egui::epaint::ClippedShape],
+            track_rect: egui::Rect,
+        ) -> Option<f32> {
+            fn visit(shape: &egui::Shape, area: egui::Rect) -> Option<f32> {
+                match shape {
+                    egui::Shape::Circle(c)
+                        if area.contains(c.center)
+                            && (c.radius - PATH_SIZE_THUMB_RADIUS).abs() <= 2.0 =>
+                    {
+                        Some(c.center.x)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, area)),
+                    _ => None,
+                }
+            }
+            let area = track_rect.expand(12.0);
+            shapes.iter().find_map(|c| visit(&c.shape, area))
+        }
+
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let mut time = 0.0_f64;
+
+        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        let tray = find_tray_frame_rect(&shapes, t.panel_bg, 90.0).expect("tray rect");
+        let track = find_slider_track_inside(&shapes, tray).expect("slider track");
+        let thumb_before_x = find_thumb_center_x(&shapes, track).expect("settled thumb circle");
+        // Bold preset tile sits just left of the slider track inside the path-size group.
+        let bold_pos = egui::pos2(track.left() - CONTEXT_TRAY_TILE_SIZE * 0.5, track.center().y);
+
+        let before_size = app.session.pen(PenKind::FountainPen).size;
+        assert!((before_size - 4.5).abs() < 0.2);
+
+        let mut click_out = None;
+        for pressed in [true, false] {
+            time += 0.03;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    predicted_dt: 0.03,
+                    events: vec![
+                        egui::Event::PointerMoved(bold_pos),
+                        egui::Event::PointerButton {
+                            pos: bold_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            let shapes = out.shapes.clone();
+            let root_delay = out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|o| o.repaint_delay)
+                .unwrap_or_default();
+            out.drop_without_applying_deltas();
+            click_out = Some((shapes, root_delay));
+        }
+        let (click_shapes, root_delay) = click_out.expect("click output");
+        assert!((app.session.pen(PenKind::FountainPen).size - 8.0).abs() < 0.05);
+        assert!(
+            root_delay <= std::time::Duration::from_millis(16),
+            "preset click must schedule an immediate repaint"
+        );
+        let thumb_on_click_x =
+            find_thumb_center_x(&click_shapes, track).expect("thumb on click frame");
+        assert!(
+            thumb_on_click_x > thumb_before_x + 1.0,
+            "slider thumb must advance toward Bold on the click frame itself (before={thumb_before_x}, click={thumb_on_click_x})"
+        );
     }
 }

@@ -75,6 +75,101 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let _ = show_inner(app, ui);
 }
 
+struct HomeBodySnapshot {
+    scope: LibraryScope,
+    tree: Vec<FolderNode>,
+    searching: bool,
+    show_trash: bool,
+    subfolders: Vec<FolderNode>,
+    folder_parent_path: String,
+    can_add_folder_here: bool,
+    show_folders_section: bool,
+    matching: Vec<usize>,
+    show_create_card: bool,
+    show_empty: bool,
+}
+
+fn collect_home_body_snapshot(app: &PaperCraftApp) -> HomeBodySnapshot {
+    let scope = current_scope(app);
+    let tree = folder_tree(app);
+    let searching = !app.view.library_search.trim().is_empty();
+    let show_trash = scope == LibraryScope::Trash;
+    let (subfolders, folder_parent_path) = if searching {
+        (Vec::new(), String::new())
+    } else {
+        match scope {
+            LibraryScope::All => (subfolders_of(&tree, ""), String::new()),
+            LibraryScope::Folder(ref path) => (subfolders_of(&tree, path), path.clone()),
+            _ => (Vec::new(), String::new()),
+        }
+    };
+    let can_add_folder_here =
+        tree.len() < MAX_LIBRARY_FOLDERS && folder_depth(&folder_parent_path) < MAX_FOLDER_DEPTH;
+    let show_folders_section = !searching
+        && (!subfolders.is_empty()
+            || (matches!(scope, LibraryScope::All | LibraryScope::Folder(_))
+                && can_add_folder_here));
+    let matching = if show_trash {
+        matching_trash_indices(app)
+    } else {
+        matching_notebook_indices(app)
+    };
+    let show_create_card = !searching
+        && app.session.notebooks.len() < papercraft_engine::MAX_NOTEBOOKS
+        && matches!(
+            scope,
+            LibraryScope::All | LibraryScope::Folder(_) | LibraryScope::Unfiled
+        );
+    let show_empty = matching.is_empty() && !show_folders_section && !show_create_card;
+    HomeBodySnapshot {
+        scope,
+        tree,
+        searching,
+        show_trash,
+        subfolders,
+        folder_parent_path,
+        can_add_folder_here,
+        show_folders_section,
+        matching,
+        show_create_card,
+        show_empty,
+    }
+}
+
+fn advance_home_transitions(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    snap: &HomeBodySnapshot,
+) -> (f32, f32) {
+    let scope_key = snap.scope.motion_key();
+    let view_key = (
+        app.session.prefs.library_view_mode,
+        app.session.prefs.library_sort_by,
+        app.session.prefs.library_sort_ascending,
+        snap.show_empty,
+    );
+    let dt = ctx.input(|i| i.stable_dt);
+    let scope_changed = app
+        .view
+        .motion
+        .home_scope
+        .last_key
+        .as_deref()
+        .is_some_and(|prev| prev != scope_key);
+    if app.view.motion.home_scope.advance(scope_key, dt) {
+        ctx.request_repaint();
+    }
+    if scope_changed {
+        app.view.motion.home_view.sync(view_key);
+    } else if app.view.motion.home_view.advance(view_key, dt) {
+        ctx.request_repaint();
+    }
+    (
+        app.view.motion.home_scope.opacity(),
+        app.view.motion.home_view.opacity(),
+    )
+}
+
 pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetrics {
     app.install_rich_fonts_if_needed(ui.ctx());
     crate::touch_drag::handle_frame_start(ui.ctx());
@@ -113,75 +208,19 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                 pos2(content_left, content_top),
                 pos2(content_right, content_bottom),
             );
-            let scope = current_scope(app);
-            let scope_key = scope.motion_key();
-            let tree = folder_tree(app);
-            let searching = !app.view.library_search.trim().is_empty();
-            let show_trash = scope == LibraryScope::Trash;
-            let (subfolders, folder_parent_path) = if searching {
-                (Vec::new(), "")
-            } else {
-                match scope {
-                    LibraryScope::All => (subfolders_of(&tree, ""), ""),
-                    LibraryScope::Folder(ref path) => (subfolders_of(&tree, path), path.as_str()),
-                    _ => (Vec::new(), ""),
-                }
-            };
-            let can_add_folder_here = tree.len() < MAX_LIBRARY_FOLDERS
-                && folder_depth(folder_parent_path) < MAX_FOLDER_DEPTH;
-            let show_folders_section = !searching
-                && (!subfolders.is_empty()
-                    || (matches!(scope, LibraryScope::All | LibraryScope::Folder(_))
-                        && can_add_folder_here));
-            let matching = if show_trash {
-                matching_trash_indices(app)
-            } else {
-                matching_notebook_indices(app)
-            };
-            let show_create_card = !searching
-                && app.session.notebooks.len() < papercraft_engine::MAX_NOTEBOOKS
-                && matches!(
-                    scope,
-                    LibraryScope::All | LibraryScope::Folder(_) | LibraryScope::Unfiled
-                );
-            let show_empty = matching.is_empty() && !show_folders_section && !show_create_card;
-            let view_key = (
-                app.session.prefs.library_view_mode,
-                app.session.prefs.library_sort_by,
-                app.session.prefs.library_sort_ascending,
-                show_empty,
-            );
-            let dt = ui.ctx().input(|i| i.stable_dt);
-            let scope_changed = app
-                .view
-                .motion
-                .home_scope
-                .last_key
-                .as_deref()
-                .is_some_and(|prev| prev != scope_key);
-            if app.view.motion.home_scope.advance(scope_key, dt) {
-                ui.ctx().request_repaint();
-            }
-            if scope_changed {
-                app.view.motion.home_view.sync(view_key);
-            } else if app.view.motion.home_view.advance(view_key, dt) {
-                ui.ctx().request_repaint();
-            }
-            let scope_opacity = app.view.motion.home_scope.opacity();
-            let view_opacity = app.view.motion.home_view.opacity();
-
+            let header_snap = collect_home_body_snapshot(app);
             let header_info = SectionHeaderInfo {
-                scope: &scope,
-                tree: &tree,
-                subfolder_count: subfolders.len(),
-                shown_count: matching.len(),
-                searching,
+                scope: &header_snap.scope,
+                tree: &header_snap.tree,
+                subfolder_count: header_snap.subfolders.len(),
+                shown_count: header_snap.matching.len(),
+                searching: header_snap.searching,
             };
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
-                ui.multiply_opacity(scope_opacity);
-                let unified_header =
-                    show_sidebar && !searching && layout.content_w >= UNIFIED_HEADER_MIN_W;
+                let unified_header = show_sidebar
+                    && !header_snap.searching
+                    && layout.content_w >= UNIFIED_HEADER_MIN_W;
                 let draw_top_chrome = |app: &mut PaperCraftApp, ui: &mut egui::Ui| {
                     ui.allocate_ui_with_layout(
                         Vec2::new(layout.content_w, 0.0),
@@ -199,14 +238,18 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                 !compact_vertical,
                                 &t,
                             );
-                            if !unified_header && (!show_trash || !show_sidebar || searching) {
+                            if !unified_header
+                                && (!header_snap.show_trash
+                                    || !show_sidebar
+                                    || header_snap.searching)
+                            {
                                 ui.add_space(if compact_vertical { 6.0 } else { 8.0 });
                                 draw_library_utility_bar(
                                     app,
                                     ui,
                                     show_sidebar,
-                                    show_trash,
-                                    searching,
+                                    header_snap.show_trash,
+                                    header_snap.searching,
                                     &t,
                                 );
                             }
@@ -229,20 +272,23 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                             draw_top_chrome(app, ui);
                             ui.add_space(10.0);
                         }
-                        ui.multiply_opacity(view_opacity);
-                        if show_empty {
+                        let body_snap = collect_home_body_snapshot(app);
+                        let (scope_opacity, view_opacity) =
+                            advance_home_transitions(app, ui.ctx(), &body_snap);
+                        ui.multiply_opacity(scope_opacity * view_opacity);
+                        if body_snap.show_empty {
                             ui.set_width(layout.content_w);
-                            if show_trash {
-                                draw_empty_trash_state(ui, searching, &t);
-                            } else if searching {
-                                draw_empty_search_state(app, ui, &scope, &t);
+                            if body_snap.show_trash {
+                                draw_empty_trash_state(ui, body_snap.searching, &t);
+                            } else if body_snap.searching {
+                                draw_empty_search_state(app, ui, &body_snap.scope, &t);
                             } else {
-                                draw_empty_scope_state(ui, &scope, &t);
+                                draw_empty_scope_state(ui, &body_snap.scope, &t);
                             }
                             return;
                         }
 
-                        if show_folders_section {
+                        if body_snap.show_folders_section {
                             draw_folders_section_heading(ui, &t);
                             ui.add_space(10.0);
                             folder_tile_rects =
@@ -251,9 +297,9 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                         app,
                                         ui,
                                         &FolderListSpec {
-                                            nodes: &subfolders,
-                                            parent_path: folder_parent_path,
-                                            show_new_folder_row: can_add_folder_here,
+                                            nodes: &body_snap.subfolders,
+                                            parent_path: &body_snap.folder_parent_path,
+                                            show_new_folder_row: body_snap.can_add_folder_here,
                                             list_w: layout.content_w,
                                         },
                                         &t,
@@ -263,9 +309,9 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                         app,
                                         ui,
                                         &FolderGridSpec {
-                                            nodes: &subfolders,
-                                            parent_path: folder_parent_path,
-                                            show_new_folder_card: can_add_folder_here,
+                                            nodes: &body_snap.subfolders,
+                                            parent_path: &body_snap.folder_parent_path,
+                                            show_new_folder_card: body_snap.can_add_folder_here,
                                             cols: layout.cols,
                                             tile_w: layout.card_w,
                                             gap: CARD_GAP,
@@ -273,32 +319,32 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                         &t,
                                     )
                                 };
-                            if !matching.is_empty() || show_create_card {
+                            if !body_snap.matching.is_empty() || body_snap.show_create_card {
                                 ui.add_space(22.0);
                                 draw_notebooks_section_heading(ui, layout.content_w, &t);
                                 ui.add_space(14.0);
                             }
                         }
 
-                        let mut slots: Vec<GridSlot> = if show_trash {
-                            matching.into_iter().map(GridSlot::Trash).collect()
+                        let mut slots: Vec<GridSlot> = if body_snap.show_trash {
+                            body_snap.matching.iter().copied().map(GridSlot::Trash).collect()
                         } else {
-                            matching.into_iter().map(GridSlot::Notebook).collect()
+                            body_snap.matching.iter().copied().map(GridSlot::Notebook).collect()
                         };
-                        if show_create_card {
+                        if body_snap.show_create_card {
                             slots.push(GridSlot::CreateNew);
                         }
 
-                        grid_metrics = if !show_trash
+                        grid_metrics = if !body_snap.show_trash
                             && app.session.prefs.library_view_mode == LibraryViewMode::List
                         {
-                            draw_notebook_list(app, ui, &slots, &tree, layout.content_w, &t)
+                            draw_notebook_list(app, ui, &slots, &body_snap.tree, layout.content_w, &t)
                         } else {
                             draw_notebook_grid(
                                 app,
                                 ui,
                                 &slots,
-                                &tree,
+                                &body_snap.tree,
                                 layout.cols,
                                 layout.card_w,
                                 &t,
@@ -4893,6 +4939,105 @@ mod tests {
             let _ = run_step(&ctx, &mut app, t, None);
         }
         assert_eq!(app.view.motion.home_view.opacity(), 1.0);
+    }
+
+    #[test]
+    fn clicking_grid_list_switch_updates_home_view_transition_on_click_frame() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("notebook.create", &json!({ "title": "Studio Notes" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+
+        let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Pos2> {
+            fn visit(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == needle => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, needle))
+        };
+
+        let mut t = 0.0;
+        let mut settled_shapes = Vec::new();
+        for _ in 0..4 {
+            t += 0.06;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(t),
+                    predicted_dt: 0.06,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            settled_shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            app.session.prefs.library_view_mode,
+            papercraft_doc::LibraryViewMode::Grid
+        );
+        assert_eq!(app.view.motion.home_view.opacity(), 1.0);
+
+        let list_pos = find_text(&settled_shapes, "List").expect("List segment in home utility bar");
+        let mut click_out = None;
+        for pressed in [true, false] {
+            t += 0.02;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(t),
+                    predicted_dt: 0.02,
+                    events: vec![
+                        egui::Event::PointerMoved(list_pos),
+                        egui::Event::PointerButton {
+                            pos: list_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            let vo = out.viewport_output.clone();
+            out.drop_without_applying_deltas();
+            click_out = Some(vo);
+        }
+        let vo = click_out.expect("click output");
+        assert_eq!(
+            app.session.prefs.library_view_mode,
+            papercraft_doc::LibraryViewMode::List
+        );
+        assert!(
+            app.view.motion.home_view.opacity() < 1.0,
+            "home_view transition must start on the click frame rather than 1 frame late"
+        );
+        assert!(
+            app.view.motion.home_view.opacity() >= 0.80,
+            "home_view opacity floor must stay high (>= 0.80) so switching does not flash"
+        );
+        let root_delay = vo
+            .get(&egui::ViewportId::ROOT)
+            .map(|o| o.repaint_delay)
+            .unwrap_or_default();
+        assert!(
+            root_delay <= std::time::Duration::from_millis(16),
+            "view mode switch click must request immediate repaint"
+        );
     }
 
     fn click_home_at(

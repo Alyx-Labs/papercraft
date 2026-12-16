@@ -2718,6 +2718,10 @@ pub fn segmented_switch_with_dividers(
     }
 
     let (clicked, hovered_flags) = interact_switch_segments(ui, track_id, options, &seg_rects);
+    let effective_active = clicked.or(active);
+    if clicked.is_some() {
+        ui.ctx().request_repaint();
+    }
     paint_switch_track_and_segments(
         ui,
         &SwitchPaintCtx {
@@ -2727,7 +2731,7 @@ pub fn segmented_switch_with_dividers(
             divider_xs: &divider_xs,
             options,
             measured: &measured,
-            active,
+            active: effective_active,
             hovered_flags: &hovered_flags,
             metrics: &metrics,
             layout,
@@ -2793,6 +2797,10 @@ pub fn segmented_switch_grid(
     }
 
     let (clicked, hovered_flags) = interact_switch_segments(ui, track_id, options, &seg_rects);
+    let effective_active = clicked.or(active);
+    if clicked.is_some() {
+        ui.ctx().request_repaint();
+    }
     paint_switch_track_and_segments(
         ui,
         &SwitchPaintCtx {
@@ -2802,7 +2810,7 @@ pub fn segmented_switch_grid(
             divider_xs: &[],
             options,
             measured: &measured,
-            active,
+            active: effective_active,
             hovered_flags: &hovered_flags,
             metrics: &metrics,
             layout,
@@ -2847,6 +2855,7 @@ pub fn toggle_switch(
     if interactive && resp.clicked() {
         *on = !*on;
         resp.mark_changed();
+        ui.ctx().request_repaint();
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, interactive, *on, ""));
 
@@ -4519,5 +4528,108 @@ mod tests {
         .expect("huge finite rect should clamp raster pixels instead of panicking");
         assert!(huge.raster_px[0] <= super::MAX_ICON_RASTER_PX);
         assert!(huge.raster_px[1] <= super::MAX_ICON_RASTER_PX);
+    }
+
+    #[test]
+    fn segmented_switch_click_targets_clicked_segment_immediately_and_requests_repaint() {
+        let ctx = Context::default();
+        let t = Tokens::light();
+        let mut active_idx = 0usize;
+        let opts = [
+            SwitchOption::new(None, Some("Grid"), "Grid", true),
+            SwitchOption::new(None, Some("List"), "List", true),
+        ];
+
+        let run_frame = |time: f64,
+                         events: Vec<egui::Event>,
+                         active: &mut usize,
+                         seg1_rect: &mut Rect|
+         -> (egui::FullOutput, Option<usize>) {
+            let mut clicked = None;
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))),
+                time: Some(time),
+                predicted_dt: 0.02,
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                let (c, resp) = segmented_switch(
+                    ui,
+                    "test_switch_immediate_target",
+                    &opts,
+                    Some(*active),
+                    SwitchLayout::Compact,
+                    &t,
+                );
+                let track = resp.rect;
+                *seg1_rect = Rect::from_min_max(
+                    pos2(track.center().x + 4.0, track.top() + 2.0),
+                    pos2(track.right() - 2.0, track.bottom() - 2.0),
+                );
+                if let Some(idx) = c {
+                    *active = idx;
+                }
+                clicked = c;
+            });
+            (out, clicked)
+        };
+
+        let mut seg1_rect = Rect::NOTHING;
+        for step in 0..4 {
+            let (out, _) = run_frame(f64::from(step) * 0.05, Vec::new(), &mut active_idx, &mut seg1_rect);
+            out.drop_without_applying_deltas();
+        }
+        let track_id = Id::new("test_switch_immediate_target");
+        let x0_before = ctx
+            .data(|d| d.get_temp::<f32>(track_id.with("pill_x0")))
+            .unwrap_or(0.0);
+
+        // Press then release on segment 1 ("List").
+        let click_pos = seg1_rect.center();
+        let (out_press, _) = run_frame(
+            0.25,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut active_idx,
+            &mut seg1_rect,
+        );
+        out_press.drop_without_applying_deltas();
+
+        let (out_release, clicked) = run_frame(
+            0.27,
+            vec![egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut active_idx,
+            &mut seg1_rect,
+        );
+        assert_eq!(clicked, Some(1));
+        assert_eq!(active_idx, 1);
+        assert!(
+            out_release.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                <= std::time::Duration::from_millis(20),
+            "clicking segmented_switch must schedule immediate animation repaint"
+        );
+        out_release.drop_without_applying_deltas();
+
+        // Next frame must already have moved the pill rightwards toward segment 1.
+        let x0_after = ctx
+            .data(|d| d.get_temp::<f32>(track_id.with("pill_x0")))
+            .unwrap_or(0.0);
+        assert!(
+            x0_after > x0_before + 1.0,
+            "pill animation must advance toward clicked segment on click frame (before={x0_before}, after={x0_after})"
+        );
     }
 }
