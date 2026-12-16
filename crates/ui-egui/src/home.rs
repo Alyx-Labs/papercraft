@@ -327,9 +327,19 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         }
 
                         let mut slots: Vec<GridSlot> = if body_snap.show_trash {
-                            body_snap.matching.iter().copied().map(GridSlot::Trash).collect()
+                            body_snap
+                                .matching
+                                .iter()
+                                .copied()
+                                .map(GridSlot::Trash)
+                                .collect()
                         } else {
-                            body_snap.matching.iter().copied().map(GridSlot::Notebook).collect()
+                            body_snap
+                                .matching
+                                .iter()
+                                .copied()
+                                .map(GridSlot::Notebook)
+                                .collect()
                         };
                         if body_snap.show_create_card {
                             slots.push(GridSlot::CreateNew);
@@ -338,7 +348,14 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         grid_metrics = if !body_snap.show_trash
                             && app.session.prefs.library_view_mode == LibraryViewMode::List
                         {
-                            draw_notebook_list(app, ui, &slots, &body_snap.tree, layout.content_w, &t)
+                            draw_notebook_list(
+                                app,
+                                ui,
+                                &slots,
+                                &body_snap.tree,
+                                layout.content_w,
+                                &t,
+                            )
                         } else {
                             draw_notebook_grid(
                                 app,
@@ -4988,7 +5005,8 @@ mod tests {
         );
         assert_eq!(app.view.motion.home_view.opacity(), 1.0);
 
-        let list_pos = find_text(&settled_shapes, "List").expect("List segment in home utility bar");
+        let list_pos =
+            find_text(&settled_shapes, "List").expect("List segment in home utility bar");
         let mut click_out = None;
         for pressed in [true, false] {
             t += 0.02;
@@ -5245,11 +5263,32 @@ mod tests {
                     {
                         *edge_tab = Some(rs.rect);
                     }
+                    egui::Shape::Path(path) if path.closed => {
+                        let rect = path.visual_bounding_rect();
+                        if header.contains(rect.center())
+                            && (rect.height() - HEADER_ROW_HEIGHT).abs() <= 0.5
+                        {
+                            *edge_tab = Some(rect);
+                        }
+                    }
                     egui::Shape::Mesh(mesh)
                         if logo_tex_id.is_some_and(|id| mesh.texture_id == id)
                             && header.contains(mesh.calc_bounds().center()) =>
                     {
                         *logo_rect = Some(mesh.calc_bounds());
+                    }
+                    egui::Shape::Mesh(mesh) => {
+                        let rect = mesh.calc_bounds();
+                        if header.contains(rect.center())
+                            && (rect.width() - 20.0).abs() <= 0.5
+                            && (rect.height() - 20.0).abs() <= 0.5
+                            && rect.right() >= header.right() - 32.0
+                        {
+                            *edge_tab = Some(Rect::from_min_max(
+                                pos2(rect.left() - 27.0, rect.top() - 8.0),
+                                pos2(header.right(), rect.bottom() + 8.0),
+                            ));
+                        }
                     }
                     egui::Shape::Vec(items) => {
                         for item in items {

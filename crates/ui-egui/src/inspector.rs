@@ -1868,36 +1868,6 @@ pub(crate) fn draw_appearance_tab_contents(app: &mut PaperCraftApp, ui: &mut egu
     draw_app_scale_card(app, ui, t);
 }
 
-fn draw_about_and_licenses_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        section_card_header(
-            ui,
-            Icon::Package,
-            "About & Open Source",
-            "Open-source license and third-party libraries compiled into PaperCraft.",
-            t,
-        );
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "PaperCraft is dual-licensed under MIT OR Apache-2.0 (brand assets remain proprietary under LICENSE-brand.txt). Built with RaTeX, KaTeX & KaTeX Fonts (OFL-1.1), mhchem, egui/eframe, hayro, resvg, Lucide, Roboto, Bricolage Grotesque, redb, axum, tokio, and rustls.",
-                )
-                .size(11.0)
-                .color(t.text_muted),
-            )
-            .wrap(),
-        );
-        ui.add_space(8.0);
-        if compact_icon_button(ui, Icon::Info, Some("Credits & Licenses"), false, true, t)
-            .on_hover_text("View full third-party attributions, font licenses, and NOTICE texts")
-            .clicked()
-        {
-            crate::modal::open(app, crate::modal::ActiveModal::AboutLicenses);
-        }
-    });
-}
-
 pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     draw_system_info_card(app, ui, t);
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -1905,8 +1875,6 @@ pub(crate) fn draw_system_tab_contents(app: &mut PaperCraftApp, ui: &mut egui::U
         ui.add_space(8.0);
         draw_app_updates_card(app, ui, t);
     }
-    ui.add_space(8.0);
-    draw_about_and_licenses_card(app, ui, t);
 }
 
 fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {

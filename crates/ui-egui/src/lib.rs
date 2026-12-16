@@ -10204,6 +10204,16 @@ mod tests {
                 {
                     Some(rs.rect)
                 }
+                egui::Shape::Path(path) if path.closed => {
+                    let rect = path.visual_bounding_rect();
+                    ((rect.width() - bottom_hud::CAPSULE_HEIGHT_DESKTOP).abs() <= 1.5
+                        && (rect.height() - bottom_hud::CAPSULE_HEIGHT_DESKTOP).abs() <= 1.5
+                        && rect.bottom() >= canvas.bottom() - 80.0
+                        && canvas.contains(rect.center())
+                        && (!color_dock_rect.is_positive()
+                            || !color_dock_rect.contains(rect.center())))
+                    .then_some(rect)
+                }
                 egui::Shape::Vec(items) => {
                     items.iter().find_map(|s| visit(s, canvas, color_dock_rect))
                 }

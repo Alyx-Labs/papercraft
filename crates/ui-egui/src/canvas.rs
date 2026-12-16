@@ -18018,6 +18018,13 @@ mod tests {
                 {
                     Some(r.rect)
                 }
+                egui::Shape::Path(path) if path.closed => {
+                    let rect = path.visual_bounding_rect();
+                    ((80.0..=190.0).contains(&rect.width())
+                        && (rect.height() - 108.0).abs() <= 0.5
+                        && rect.top() >= min_y)
+                        .then_some(rect)
+                }
                 egui::Shape::Vec(v) => v.iter().find_map(|c| find_card_rect_below(c, min_y)),
                 _ => None,
             }
@@ -27850,7 +27857,8 @@ mod tests {
         assert!(mouse_stroke.pen.pressure_enabled);
 
         // 5. Fallback constant-force touch without OS pen hooks also normalizes to exact size.
-        let mut fallback_app = setup_editor_app(&ctx);
+        let fallback_ctx = egui::Context::default();
+        let mut fallback_app = setup_editor_app(&fallback_ctx);
         fallback_app.session.prefs.stylus_only_drawing = false;
         fallback_app
             .session
@@ -27869,9 +27877,9 @@ mod tests {
             pos2(s.x as f32, s.y as f32)
         };
         run_editor_frame(
-            &ctx,
+            &fallback_ctx,
             &mut fallback_app,
-            0.10,
+            1.10,
             vec![
                 egui::Event::Touch {
                     device_id: dev,
@@ -27933,15 +27941,19 @@ mod tests {
             &ctx,
             &mut app,
             0.032,
-            vec![
-                egui::Event::PointerButton {
-                    pos: click_pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::Text(r"\det(A) = \sum a_i".to_string()),
-            ],
+            vec![egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.048,
+            vec![egui::Event::Text(r"\det(A) = \sum a_i".to_string())],
         )
         .drop_without_applying_deltas();
         assert!(app.view.text_editing);
@@ -27959,14 +27971,14 @@ mod tests {
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.048,
+            0.064,
             vec![egui::Event::PointerMoved(editor_center)],
         )
         .drop_without_applying_deltas();
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.064,
+            0.080,
             vec![egui::Event::PointerButton {
                 pos: editor_center,
                 button: egui::PointerButton::Middle,
@@ -27979,7 +27991,7 @@ mod tests {
         let out_drag = run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.080,
+            0.096,
             vec![egui::Event::PointerMoved(dragged_pos)],
         );
         assert!(app.view.pan_dragging);
@@ -27996,7 +28008,7 @@ mod tests {
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.096,
+            0.112,
             vec![egui::Event::PointerButton {
                 pos: dragged_pos,
                 button: egui::PointerButton::Middle,
@@ -28020,7 +28032,7 @@ mod tests {
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.112,
+            0.128,
             vec![
                 egui::Event::PointerMoved(moved_center),
                 egui::Event::MouseWheel {
@@ -28045,7 +28057,7 @@ mod tests {
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
-            0.128,
+            0.144,
             vec![
                 egui::Event::PointerMoved(moved_center),
                 egui::Event::MouseWheel {

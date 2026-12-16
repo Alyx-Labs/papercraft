@@ -2418,6 +2418,7 @@ struct SwitchPaintCtx<'a> {
     hovered_flags: &'a [bool],
     metrics: &'a SwitchMetrics,
     layout: SwitchLayout,
+    immediate_active: bool,
 }
 
 fn interact_switch_segments(
@@ -2456,21 +2457,14 @@ fn animate_active_pill(
     track_rect: Rect,
     target_r: Rect,
     animate_y: bool,
+    immediate_target: bool,
 ) -> Rect {
     let rel_x0 = target_r.left() - track_rect.left();
     let rel_x1 = target_r.right() - track_rect.left();
     let anim_x0 = track_rect.left()
-        + ctx.animate_value_with_time(
-            track_id.with("pill_x0"),
-            rel_x0,
-            crate::motion::MICRO_DURATION_S,
-        );
+        + animate_active_pill_value(ctx, track_id.with("pill_x0"), rel_x0, immediate_target);
     let anim_x1 = track_rect.left()
-        + ctx.animate_value_with_time(
-            track_id.with("pill_x1"),
-            rel_x1,
-            crate::motion::MICRO_DURATION_S,
-        );
+        + animate_active_pill_value(ctx, track_id.with("pill_x1"), rel_x1, immediate_target);
     if !animate_y {
         return Rect::from_min_max(
             pos2(anim_x0, target_r.top()),
@@ -2480,18 +2474,25 @@ fn animate_active_pill(
     let rel_y0 = target_r.top() - track_rect.top();
     let rel_y1 = target_r.bottom() - track_rect.top();
     let anim_y0 = track_rect.top()
-        + ctx.animate_value_with_time(
-            track_id.with("pill_y0"),
-            rel_y0,
-            crate::motion::MICRO_DURATION_S,
-        );
+        + animate_active_pill_value(ctx, track_id.with("pill_y0"), rel_y0, immediate_target);
     let anim_y1 = track_rect.top()
-        + ctx.animate_value_with_time(
-            track_id.with("pill_y1"),
-            rel_y1,
-            crate::motion::MICRO_DURATION_S,
-        );
+        + animate_active_pill_value(ctx, track_id.with("pill_y1"), rel_y1, immediate_target);
     Rect::from_min_max(pos2(anim_x0, anim_y0), pos2(anim_x1, anim_y1))
+}
+
+fn animate_active_pill_value(
+    ctx: &egui::Context,
+    id: egui::Id,
+    target: f32,
+    immediate_target: bool,
+) -> f32 {
+    let value = ctx.animate_value_with_time(id, target, crate::motion::MICRO_DURATION_S);
+    if !immediate_target || (value - target).abs() <= f32::EPSILON {
+        return value;
+    }
+    let predicted_half_frame = ctx.input(|i| i.predicted_dt.max(0.0) * 0.5);
+    let advance = (predicted_half_frame / crate::motion::MICRO_DURATION_S).clamp(0.0, 1.0);
+    crate::motion::lerp_f32(value, target, advance)
 }
 
 fn paint_switch_track_and_segments(
@@ -2566,6 +2567,7 @@ fn paint_switch_track_and_segments(
             paint.track_rect,
             paint.seg_rects[active_idx],
             animate_y,
+            paint.immediate_active,
         );
         if pal.on_header {
             crate::squircle::paint_squircle_filled(
@@ -2735,6 +2737,7 @@ pub fn segmented_switch_with_dividers(
             hovered_flags: &hovered_flags,
             metrics: &metrics,
             layout,
+            immediate_active: clicked.is_some(),
         },
         false,
         t,
@@ -2814,6 +2817,7 @@ pub fn segmented_switch_grid(
             hovered_flags: &hovered_flags,
             metrics: &metrics,
             layout,
+            immediate_active: clicked.is_some(),
         },
         true,
         t,
@@ -4532,7 +4536,10 @@ mod tests {
 
     #[test]
     fn segmented_switch_click_targets_clicked_segment_immediately_and_requests_repaint() {
-        fn find_pill_left(shapes: &[egui::epaint::ClippedShape], pill_fill: Color32) -> Option<f32> {
+        fn find_pill_left(
+            shapes: &[egui::epaint::ClippedShape],
+            pill_fill: Color32,
+        ) -> Option<f32> {
             fn visit(shape: &egui::Shape, pill_fill: Color32) -> Option<f32> {
                 match shape {
                     egui::Shape::Path(path) if path.closed && path.fill == pill_fill => {
@@ -4557,7 +4564,11 @@ mod tests {
                          events: Vec<egui::Event>,
                          active: &mut usize,
                          seg1_rect: &mut Rect|
-         -> (Vec<egui::epaint::ClippedShape>, Option<usize>, std::time::Duration) {
+         -> (
+            Vec<egui::epaint::ClippedShape>,
+            Option<usize>,
+            std::time::Duration,
+        ) {
             let mut clicked = None;
             let raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))),
@@ -4598,8 +4609,13 @@ mod tests {
         let mut seg1_rect = Rect::NOTHING;
         let mut settled_shapes = Vec::new();
         for step in 0..4 {
-            settled_shapes =
-                run_frame(f64::from(step) * 0.05, Vec::new(), &mut active_idx, &mut seg1_rect).0;
+            settled_shapes = run_frame(
+                f64::from(step) * 0.05,
+                Vec::new(),
+                &mut active_idx,
+                &mut seg1_rect,
+            )
+            .0;
         }
         let x0_before = find_pill_left(&settled_shapes, t.accent_soft)
             .expect("settled active pill shape on segment 0");
@@ -4640,8 +4656,8 @@ mod tests {
         );
 
         // The click frame itself must already have moved the painted pill rightwards toward segment 1.
-        let x0_after =
-            find_pill_left(&release_shapes, t.accent_soft).expect("active pill shape on click frame");
+        let x0_after = find_pill_left(&release_shapes, t.accent_soft)
+            .expect("active pill shape on click frame");
         assert!(
             x0_after > x0_before + 1.0,
             "pill animation must advance toward clicked segment on click frame (before={x0_before}, after={x0_after})"

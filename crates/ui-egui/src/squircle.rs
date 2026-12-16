@@ -158,12 +158,11 @@ fn squircle_points(rect: Rect, radius: f32) -> Vec<Pos2> {
 
 #[inline]
 fn has_visible_stroke(stroke: Stroke) -> bool {
-    stroke.width > 0.0 && stroke.color != Color32::TRANSPARENT
+    stroke.width.is_finite() && stroke.width > 0.0 && stroke.color != Color32::TRANSPARENT
 }
 
 /// Builds a single convex squircle [`Shape`] whose outer border stays strictly inside `rect`
 /// (matching `StrokeKind::Inside` / `egui::Frame` bounds without double-painting translucent fills).
-#[must_use]
 fn squircle_shape(rect: Rect, radius: f32, fill: Color32, stroke: Stroke) -> Shape {
     if !rect.is_positive() {
         return Shape::Noop;
@@ -362,7 +361,6 @@ pub(crate) struct SquircleSurface {
 }
 
 /// Builds the combined shadow + squircle background [`Shape`] for a floating chrome surface.
-#[must_use]
 fn squircle_surface_shape(rect: Rect, surface: SquircleSurface) -> Shape {
     let main = squircle_shape(
         rect,
@@ -618,7 +616,7 @@ mod tests {
             ..Default::default()
         };
         let out = ctx.run_ui(raw, |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let egui_resp = egui::Frame::new()
                     .fill(Color32::from_rgb(30, 34, 42))
                     .stroke(Stroke::new(1.0, Color32::from_rgb(70, 76, 88)))
@@ -667,6 +665,9 @@ mod tests {
             _ => false,
         });
         out.drop_without_applying_deltas();
-        assert!(has_squircle_path, "expected closed squircle PathShape in paint output");
+        assert!(
+            has_squircle_path,
+            "expected closed squircle PathShape in paint output"
+        );
     }
 }

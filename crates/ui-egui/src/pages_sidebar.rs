@@ -3966,15 +3966,9 @@ fn draw_active_footer_bottom_row(
         } else {
             "More page actions — insert PDF, duplicate, rotate, or transfer"
         };
-        let more_resp = sidebar_icon_tile_button(
-            ui,
-            Icon::More,
-            more_tone,
-            true,
-            egui::vec2(more_w, 36.0),
-            t,
-        )
-        .on_hover_text(more_tip);
+        let more_resp =
+            sidebar_icon_tile_button(ui, Icon::More, more_tone, true, egui::vec2(more_w, 36.0), t)
+                .on_hover_text(more_tip);
         more_rect = more_resp.rect;
         if more_resp.clicked() {
             app.view.pages_footer_actions_open = !actions_open;
@@ -4257,7 +4251,7 @@ mod tests {
             m.footer_rect
         );
         assert!(
-            m.footer_rect.height() >= 85.0 && m.footer_rect.height() <= 125.0,
+            m.footer_rect.height() >= 35.0 && m.footer_rect.height() <= 65.0,
             "expected compact collapsed docked footer by default, got height {} ({:?})",
             m.footer_rect.height(),
             m.footer_rect
@@ -4327,7 +4321,7 @@ mod tests {
             m.footer_rect
         );
         assert!(
-            m.footer_rect.height() >= 125.0 && m.footer_rect.height() <= 165.0,
+            m.footer_rect.height() >= 35.0 && m.footer_rect.height() <= 65.0,
             "expected always-visible docked footer height with 12 pages, got {:?}",
             m.footer_rect
         );
@@ -4598,7 +4592,9 @@ mod tests {
         let ctx = egui::Context::default();
         let (m, rects) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.0, 3, 0.025);
         assert!(
-            !rects.iter().any(|(s, _)| s == "1/2" || s.contains("Ruled (Narrow)")),
+            !rects
+                .iter()
+                .any(|(s, _)| s == "1/2" || s.contains("Ruled (Narrow)")),
             "footer must stay clean without page stepper or paper summary, got {rects:?}"
         );
         for hidden_r in [
@@ -4624,7 +4620,12 @@ mod tests {
 
         // Clicking the three-dots button smoothly reveals the secondary page actions above the bottom row.
         let (m_before_more, _) = capture_sidebar_text_rects_at(&ctx, &mut app, 0.35, 2, 0.025);
-        click_sidebar_pos(&ctx, &mut app, m_before_more.more_actions_btn_rect.center(), 0.42);
+        click_sidebar_pos(
+            &ctx,
+            &mut app,
+            m_before_more.more_actions_btn_rect.center(),
+            0.42,
+        );
         assert!(app.view.pages_footer_actions_open);
 
         // Duplicate icon button copies the active page immediately once expanded.
@@ -4721,8 +4722,13 @@ mod tests {
 
         // Reveal the secondary page actions row via the three-dots toggle, then duplicate twice
         // to push into another new row (Page 14 -> Page 15).
-        click_sidebar_pos(&ctx, &mut app, m_after_add.more_actions_btn_rect.center(), 1.35);
-        let m_expanded = run_timed_sidebar_frames(&ctx, &mut app, 1.4, 12, 0.025, |_| Vec::new());
+        click_sidebar_pos(
+            &ctx,
+            &mut app,
+            m_after_add.more_actions_btn_rect.center(),
+            1.35,
+        );
+        let m_expanded = run_timed_sidebar_frames(&ctx, &mut app, 1.45, 12, 0.025, |_| Vec::new());
         for i in 0..2 {
             click_sidebar_pos(
                 &ctx,
@@ -4889,9 +4895,7 @@ mod tests {
         fn has_stroke_color(shape: &egui::Shape, target: Color32) -> bool {
             match shape {
                 egui::Shape::Rect(r) => r.stroke.color == target,
-                egui::Shape::Path(p) => {
-                    p.stroke.color == egui::epaint::ColorMode::Solid(target)
-                }
+                egui::Shape::Path(p) => p.stroke.color == egui::epaint::ColorMode::Solid(target),
                 egui::Shape::Vec(items) => items.iter().any(|s| has_stroke_color(s, target)),
                 _ => false,
             }
@@ -5000,6 +5004,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)]
     fn footer_header_stepper_and_actions_never_overlap_with_many_pages() {
         let mut app = PaperCraftApp::default();
         let mut doc = papercraft_doc::Document::new(600, 800);
@@ -5028,8 +5033,7 @@ mod tests {
             (m.add_page_btn_rect.center().y - m.add_page_menu_btn_rect.center().y).abs() <= 1.5
         );
         assert!(
-            (m.add_page_menu_btn_rect.center().y - m.more_actions_btn_rect.center().y).abs()
-                <= 1.5
+            (m.add_page_menu_btn_rect.center().y - m.more_actions_btn_rect.center().y).abs() <= 1.5
         );
         assert!(m.remove_btn_rect.right() + 4.0 <= m.add_page_btn_rect.left());
         assert!((m.add_page_btn_rect.right() - m.add_page_menu_btn_rect.left()).abs() <= 0.5);

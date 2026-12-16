@@ -1,0 +1,6 @@
+PaperCraft 0.13.0 adds:
+
+- Notebook library with folders, favorites, tags, trash, search, sorting, and grid/list views.
+- Responsive toolbar, pages sidebar, settings inspector, color picker, bottom HUD, and icon system.
+- Expanded handwriting, shape recognition, selection, rich text, image, sticker, ruler, and PDF workflows.
+- Smoother layouts and fixes for toolbar feedback, responsive geometry, and hostile inputs.

@@ -316,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn system_settings_opens_about_licenses_modal_with_math_and_font_credits() {
+    fn system_settings_hides_open_source_card_but_keeps_license_modal_contents() {
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
         app.view.active_modal = None;
@@ -350,11 +350,12 @@ mod tests {
             time += 0.1;
         }
         assert!(
-            texts.iter().any(|s| s.contains("About & Open Source")),
-            "expected About & Open Source card in System settings: {texts:?}"
+            !texts.iter().any(|s| s.contains("About & Open Source")),
+            "Open Source card should stay hidden in System settings: {texts:?}"
         );
-        assert!(texts.iter().any(|s| s == "Credits & Licenses"));
+        assert!(!texts.iter().any(|s| s == "Credits & Licenses"));
 
+        // Keep the attribution modal ready for a future entry point without showing the card.
         modal::open(&mut app, ActiveModal::AboutLicenses);
         let mut modal_texts = Vec::new();
         for _ in 0..6 {

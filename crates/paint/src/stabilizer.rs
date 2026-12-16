@@ -901,22 +901,20 @@ impl CircularBufferStabilizer {
         let n = self.arith_buf.len().max(1) as f64;
         let mut sum_x = 0.0_f64;
         let mut sum_y = 0.0_f64;
-        let mut sum_p = 0.0_f64;
-        let mut sum_tx = 0.0_f64;
-        let mut sum_ty = 0.0_f64;
         for item in &self.arith_buf {
             sum_x += item.x;
             sum_y += item.y;
-            sum_p += f64::from(item.pressure);
-            sum_tx += f64::from(item.tilt_x);
-            sum_ty += f64::from(item.tilt_y);
         }
         StrokeSample {
             x: sum_x / n,
             y: sum_y / n,
-            pressure: ((sum_p / n) as f32).clamp(0.0, 1.0),
-            tilt_x: ((sum_tx / n) as f32).clamp(-90.0, 90.0),
-            tilt_y: ((sum_ty / n) as f32).clamp(-90.0, 90.0),
+            // Position stabilization must not turn a real pressure change into a delayed,
+            // diluted response: the arithmetic window starts full of the touchdown sample.
+            // Pressure is smoothed later over distance by the paint evaluator, while the
+            // current stylus state remains available for responsive width and tilt dynamics.
+            pressure: ev.pressure,
+            tilt_x: ev.tilt_x,
+            tilt_y: ev.tilt_y,
             rotation: ev.rotation,
             time_ms: ev.time_ms,
         }
@@ -1967,12 +1965,16 @@ mod tests {
         stab.push(StrokeSample::from_xy_pressure(0.0, 0.0, 0.5), &mut out);
         stab.push(StrokeSample::from_xy_pressure(20.0, 0.0, 0.6), &mut out);
         // Buffer size 10 prefilled with 0.0 => 9 copies of 0.0 + 1 copy of 20.0 => mean x = 2.0.
-        assert_eq!(out.len(), 2);
+        // The responsive 0.5 -> 0.6 pressure change also inserts one spatial ramp sample.
+        assert_eq!(out.len(), 3);
+        assert!((out[1].pressure - 0.55).abs() < 1e-6);
+        let latest = out.last().expect("arithmetic buffer should emit movement");
         assert!(
-            (out[1].x - 2.0).abs() < 1e-6,
+            (latest.x - 2.0).abs() < 1e-6,
             "expected 2.0, got {}",
-            out[1].x
+            latest.x
         );
+        assert!((latest.pressure - 0.6).abs() < 1e-6);
 
         for i in 2..=30 {
             stab.push(
@@ -1991,6 +1993,28 @@ mod tests {
             last.x
         );
         assert!(out.len() > 31, "finalize spline should subdivide tail gap");
+    }
+
+    #[test]
+    fn arithmetic_buffer_keeps_current_stylus_pressure_and_tilt_responsive() {
+        let cfg = SmoothingConfig::classic_arithmetic_buffer();
+        let mut stab = StrokeStabilizer::new(&cfg, 1.0);
+        let mut out = Vec::new();
+        stab.push(StrokeSample::from_xy_pressure(0.0, 0.0, 0.10), &mut out);
+        let second = StrokeSample {
+            x: 20.0,
+            y: 0.0,
+            pressure: 0.95,
+            tilt_x: 32.0,
+            tilt_y: -18.0,
+            ..StrokeSample::from_xy_pressure(20.0, 0.0, 0.95)
+        };
+        stab.push(second, &mut out);
+
+        let latest = out.last().expect("arithmetic buffer should emit movement");
+        assert!((latest.pressure - 0.95).abs() < 1e-6);
+        assert!((latest.tilt_x - 32.0).abs() < 1e-6);
+        assert!((latest.tilt_y + 18.0).abs() < 1e-6);
     }
 
     #[test]
