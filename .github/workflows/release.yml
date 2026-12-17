@@ -185,6 +185,8 @@ jobs:
               "${appdir}/usr/share/licenses/${bin_name}/"
             cp crates/compose/assets/fonts/LICENSE "${appdir}/usr/share/licenses/${bin_name}/Roboto-LICENSE.txt"
             cp crates/ui-egui/assets/fonts/OFL.txt "${appdir}/usr/share/licenses/${bin_name}/BricolageGrotesque-OFL.txt"
+            cp crates/ui-egui/assets/fonts/NotoEmoji-OFL.txt "${appdir}/usr/share/licenses/${bin_name}/NotoEmoji-OFL.txt"
+            cp crates/ui-egui/assets/fonts/emoji-icon-font-LICENSE.txt "${appdir}/usr/share/licenses/${bin_name}/emoji-icon-font-LICENSE.txt"
             cp crates/ui-egui/assets/icons/lucide/LICENSE "${appdir}/usr/share/licenses/${bin_name}/Lucide-LICENSE.txt"
 
             # TODO(branding): Use a dedicated papercraft-server icon PNG once designed.
@@ -273,6 +275,8 @@ jobs:
               "${app_bundle}/Contents/Resources/licenses/"
             cp crates/compose/assets/fonts/LICENSE "${app_bundle}/Contents/Resources/licenses/Roboto-LICENSE.txt"
             cp crates/ui-egui/assets/fonts/OFL.txt "${app_bundle}/Contents/Resources/licenses/BricolageGrotesque-OFL.txt"
+            cp crates/ui-egui/assets/fonts/NotoEmoji-OFL.txt "${app_bundle}/Contents/Resources/licenses/NotoEmoji-OFL.txt"
+            cp crates/ui-egui/assets/fonts/emoji-icon-font-LICENSE.txt "${app_bundle}/Contents/Resources/licenses/emoji-icon-font-LICENSE.txt"
             cp crates/ui-egui/assets/icons/lucide/LICENSE "${app_bundle}/Contents/Resources/licenses/Lucide-LICENSE.txt"
 
             cat > "${app_bundle}/Contents/Info.plist" <<EOF
@@ -381,6 +385,8 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md apps/papercraft/assets/branding/LICENSE-brand.txt web-pkg/licenses/
           cp crates/compose/assets/fonts/LICENSE web-pkg/licenses/Roboto-LICENSE.txt
           cp crates/ui-egui/assets/fonts/OFL.txt web-pkg/licenses/BricolageGrotesque-OFL.txt
+          cp crates/ui-egui/assets/fonts/NotoEmoji-OFL.txt web-pkg/licenses/NotoEmoji-OFL.txt
+          cp crates/ui-egui/assets/fonts/emoji-icon-font-LICENSE.txt web-pkg/licenses/emoji-icon-font-LICENSE.txt
           cp crates/ui-egui/assets/icons/lucide/LICENSE web-pkg/licenses/Lucide-LICENSE.txt
           (cd web-pkg && zip -r ../papercraft-web.zip .)
       - uses: actions/upload-artifact@v4

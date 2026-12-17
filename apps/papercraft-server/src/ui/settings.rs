@@ -106,7 +106,7 @@ fn render_open_source_panel(ctx: &egui::Context, ui: &mut egui::Ui, t: &Tokens) 
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Powered by pure-Rust open-source crates including axum, tokio, redb, argon2, sha2, serde, clap, ureq, rustls/ring, egui/eframe, tray-icon, zbus, ksni, clipboard-win, Lucide (ISC/MIT), and epaint_default_fonts (Ubuntu-Light UFL-1.0, Hack MIT/Bitstream Vera, egui-icons MIT).",
+                    "Powered by pure-Rust open-source crates including axum, tokio, redb, argon2, sha2, serde, clap, ureq, rustls/ring, egui/eframe, tray-icon, zbus, ksni, clipboard-win, Lucide (ISC/MIT), and epaint_default_fonts (Ubuntu-Light UFL-1.0, Hack MIT/Bitstream Vera, egui-icons/emoji-icon-font MIT, NotoEmoji-Regular OFL-1.1).",
                 )
                 .size(11.2)
                 .color(t.text_muted),

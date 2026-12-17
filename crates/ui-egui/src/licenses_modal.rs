@@ -10,6 +10,8 @@ use crate::theme::Tokens;
 
 const REPO_NOTICE: &str = include_str!("../../../NOTICE");
 const OFL_1_1_TEXT: &str = include_str!("../assets/fonts/OFL.txt");
+const NOTO_EMOJI_OFL_TEXT: &str = include_str!("../assets/fonts/NotoEmoji-OFL.txt");
+const EMOJI_ICON_LICENSE_TEXT: &str = include_str!("../assets/fonts/emoji-icon-font-LICENSE.txt");
 const LUCIDE_LICENSE_TEXT: &str = include_str!("../assets/icons/lucide/LICENSE");
 
 struct CreditRow {
@@ -61,6 +63,11 @@ const GRAPHICS_FONT_CREDITS: &[CreditRow] = &[
         name: "epaint_default_fonts (v0.37.0)",
         license: "UFL-1.0 / MIT / Bitstream Vera",
         summary: "Ubuntu-Light (Canonical), Hack-Regular (Source Foundry / Bitstream Vera), and egui-icons (John Slegers).",
+    },
+    CreditRow {
+        name: "NotoEmoji-Regular & emoji-icon-font",
+        license: "OFL-1.1 / MIT",
+        summary: "Monochrome emoji fallbacks for readable Unicode characters in folder names and UI text (Google / Noto Authors; John Slegers).",
     },
     CreditRow {
         name: "hayro (PDF Engine)",
@@ -242,7 +249,7 @@ pub(crate) fn render_body(_app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
         ui.add(
             egui::Label::new(
                 RichText::new(
-                    "Includes the bundled NOTICE file, SIL Open Font License 1.1 (KaTeX & Bricolage Grotesque), and Lucide/Feather notices. Complete Cargo.lock inventory lives in THIRD-PARTY-LICENSES.md.",
+                    "Includes the bundled NOTICE file, SIL Open Font License 1.1 (KaTeX, Bricolage Grotesque & Noto Emoji), emoji-icon-font MIT terms, and Lucide/Feather notices. Complete Cargo.lock inventory lives in THIRD-PARTY-LICENSES.md.",
                 )
                 .size(10.8)
                 .color(t.text_muted),
@@ -257,6 +264,20 @@ pub(crate) fn render_body(_app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
                 ui,
                 "SIL Open Font License 1.1 (KaTeX Fonts & Bricolage Grotesque)",
                 OFL_1_1_TEXT,
+                t,
+            );
+            ui.add_space(8.0);
+            draw_notice_block(
+                ui,
+                "SIL Open Font License 1.1 (NotoEmoji-Regular)",
+                NOTO_EMOJI_OFL_TEXT,
+                t,
+            );
+            ui.add_space(8.0);
+            draw_notice_block(
+                ui,
+                "emoji-icon-font MIT License",
+                EMOJI_ICON_LICENSE_TEXT,
                 t,
             );
             ui.add_space(8.0);

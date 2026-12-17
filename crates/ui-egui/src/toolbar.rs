@@ -47,9 +47,10 @@ const VERTICAL_TOOLBAR_DUAL_WIDTH: f32 = 88.0;
 const VERTICAL_SINGLE_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_SINGLE_WIDTH - 2.0;
 const VERTICAL_DUAL_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_DUAL_WIDTH - 2.0;
 const VERTICAL_SINGLE_COL_MIN_H: f32 = 920.0;
-const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 301.0;
-const VERTICAL_DUAL_BODY_MIN_H: f32 = 307.0;
-const RIGHT_UTILITIES_WIDTH: f32 = TOOLBAR_ROW_HEIGHT;
+const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 340.0;
+const VERTICAL_DUAL_BODY_MIN_H: f32 = 346.0;
+const RIGHT_UTILITIES_WIDTH: f32 =
+    TOOLBAR_ROW_HEIGHT * 2.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 2.0;
 const MOBILE_TOOL_DOCK_MARGIN_Y: i8 = 5;
 const MOBILE_TOOL_DOCK_HEIGHT: f32 = TOOLBAR_ROW_HEIGHT + (MOBILE_TOOL_DOCK_MARGIN_Y as f32) * 2.0;
 const MOBILE_TOOL_DOCK_OUTER_PAD_X: f32 = 8.0;
@@ -323,9 +324,7 @@ fn measure_center_zone(ui: &egui::Ui) -> f32 {
 }
 
 fn measure_right_edge_zone(ui: &egui::Ui) -> f32 {
-    TOOLBAR_ROW_HEIGHT
-        + ZONE_ITEM_SPACING
-        + sidebar_edge_button_sized_width(ui, "", None, SidebarEdgeSize::Toolbar)
+    sidebar_edge_button_sized_width(ui, "", None, SidebarEdgeSize::Toolbar)
 }
 
 fn measure_right_zone(ui: &egui::Ui) -> f32 {
@@ -6068,9 +6067,26 @@ fn draw_clear_page_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     }
 }
 
+fn draw_export_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let export_active = app.view.active_modal == Some(crate::modal::ActiveModal::Export);
+    if toolbar_thin_icon_button(ui, Icon::Export, None, export_active, true, t)
+        .on_hover_text("Export or print notebook (PDF, PNG, SVG, Print, .pcraft)")
+        .clicked()
+    {
+        if export_active {
+            crate::modal::close(app);
+        } else {
+            app.view.export_print_mode = false;
+            crate::modal::open(app, crate::modal::ActiveModal::Export);
+        }
+    }
+}
+
 fn draw_right_utility_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = ZONE_ITEM_SPACING;
     draw_clear_page_button(app, ui, t);
+    hairline_divider(ui, t);
+    draw_export_button(app, ui, t);
 }
 
 fn draw_settings_edge_button_sized(
@@ -6125,6 +6141,34 @@ fn draw_settings_edge_button_sized(
         };
         ui.painter().circle_filled(dot_c, 4.2, ring_bg);
         ui.painter().circle_filled(dot_c, 3.0, badge_dot);
+    }
+    if ui.is_rect_visible(settings_resp.rect) {
+        let summary = app.session.sync_status_summary();
+        let status_dot = if summary.viewing_cloud {
+            crate::account_modal::header_status_dot_color(summary.connection, t)
+        } else if !t.is_dark {
+            if app.view.inspector_open {
+                t.header_active_fg
+            } else {
+                t.header_fg
+            }
+        } else {
+            t.accent
+        };
+        let dot_x = match edge {
+            SidebarEdge::Right => settings_resp.rect.right() - 8.5,
+            SidebarEdge::Left => settings_resp.rect.left() + 23.5,
+        };
+        let dot_c = egui::pos2(dot_x, settings_resp.rect.bottom() - 7.5);
+        let ring_bg = if app.view.inspector_open {
+            t.header_active_bg
+        } else if settings_resp.hovered() {
+            t.header_control_hover
+        } else {
+            t.header_bg
+        };
+        ui.painter().circle_filled(dot_c, 4.2, ring_bg);
+        ui.painter().circle_filled(dot_c, 3.0, status_dot);
     }
     if settings_resp.clicked() {
         crate::toggle_inspector_sidebar(app, crate::safe_viewport_rect(app, ui.ctx()).width());
@@ -8175,11 +8219,12 @@ fn horizontal_hairline_divider(ui: &mut egui::Ui, width: f32, t: &Tokens) {
 
 fn push_right_utility_controls_to_flow(flow: &mut DockFlow<'_>) {
     flow.push(TOOLBAR_ROW_HEIGHT, draw_clear_page_button);
+    flow.divider();
+    flow.push(TOOLBAR_ROW_HEIGHT, draw_export_button);
 }
 
 fn draw_right_edge_zone(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     draw_settings_edge_button(app, ui, t);
-    crate::profile_drawer::draw_header_sync_button(app, ui, t);
 }
 
 fn draw_horizontal_edge_row(
@@ -8312,7 +8357,7 @@ pub(crate) fn is_compact_ime_single_bar_mode(app: &PaperCraftApp, ctx: &egui::Co
 }
 
 fn measure_mobile_tool_dock_width(ui: &egui::Ui) -> f32 {
-    measure_center_zone(ui) + ZONE_ITEM_SPACING * 2.0 + DIVIDER_WIDTH + RIGHT_UTILITIES_WIDTH
+    measure_center_zone(ui)
 }
 
 fn toolbar_content_scope_id(pos: ToolbarPosition) -> egui::Id {
@@ -8365,8 +8410,6 @@ fn draw_mobile_tool_dock(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens)
                         ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
                         ui.add_space(edge_spacer);
                         draw_tool_section(app, ui, t);
-                        hairline_divider(ui, t);
-                        draw_right_utility_controls(app, ui, t);
                         ui.add_space(edge_spacer);
                     });
                 });
@@ -8436,7 +8479,11 @@ fn draw_horizontal_toolbar_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
         return;
     }
     if app.uses_mobile_split_horizontal_toolbar(ui.ctx()) {
-        draw_horizontal_edge_row(app, ui, t, draw_right_edge_zone);
+        draw_horizontal_edge_row(app, ui, t, |app, ui, t| {
+            draw_right_edge_zone(app, ui, t);
+            hairline_divider(ui, t);
+            draw_right_utility_controls(app, ui, t);
+        });
         return;
     }
     let left_w = measure_left_zone(ui);
@@ -8543,7 +8590,6 @@ fn draw_vertical_dual_row(
             draw_read_only_lock_button(app, ui, t);
         } else {
             draw_settings_edge_button_sized(app, ui, edge, SidebarEdgeSize::ToolbarCompact, t);
-            crate::profile_drawer::draw_header_sync_button(app, ui, t);
         }
     };
     ui.horizontal(|ui| {
@@ -8590,7 +8636,7 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
         ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
         draw_clear_page_button(app, ui, t);
         horizontal_hairline_divider(ui, 24.0, t);
-        crate::profile_drawer::draw_header_sync_button(app, ui, t);
+        draw_export_button(app, ui, t);
     });
 }
 
@@ -8683,8 +8729,9 @@ fn draw_vertical_dual_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
         horizontal_hairline_divider(ui, 60.0, t);
         draw_vertical_pair_row(ui, |ui| {
             draw_clear_page_button(app, ui, t);
-            draw_fullscreen_button(app, ui, t);
+            draw_export_button(app, ui, t);
         });
+        draw_fullscreen_button(app, ui, t);
     });
 }
 
@@ -17422,7 +17469,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_toolbar_sync_icon_button_sits_next_to_settings_and_handles_local_and_cloud() {
+    fn editor_toolbar_settings_show_sync_status_dot_without_sync_button() {
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -17478,10 +17525,7 @@ mod tests {
             "editor toolbar sync button must be icon-only without label text: {bar_text}"
         );
 
-        let sync_pos = egui::pos2(
-            bar_rect.right() - settings_w - ZONE_ITEM_SPACING - TOOLBAR_ROW_HEIGHT * 0.5,
-            bar_rect.center().y,
-        );
+        let settings_pos = egui::pos2(bar_rect.right() - settings_w * 0.5, bar_rect.center().y);
         for (idx, pressed) in [true, false].into_iter().enumerate() {
             let out = ctx.run_ui(
                 egui::RawInput {
@@ -17489,9 +17533,9 @@ mod tests {
                     time: Some(0.30 + f64::from(idx as u32) * 0.04),
                     predicted_dt: 0.04,
                     events: vec![
-                        egui::Event::PointerMoved(sync_pos),
+                        egui::Event::PointerMoved(settings_pos),
                         egui::Event::PointerButton {
-                            pos: sync_pos,
+                            pos: settings_pos,
                             button: egui::PointerButton::Primary,
                             pressed,
                             modifiers: egui::Modifiers::NONE,
@@ -17506,12 +17550,16 @@ mod tests {
             );
             out.drop_without_applying_deltas();
         }
-        assert_eq!(
-            app.view.active_modal,
-            Some(crate::modal::ActiveModal::ConvertLocalAccount),
-            "clicking unlinked editor toolbar Sync button must open ConvertLocalAccount modal"
+        assert!(
+            app.view.inspector_open,
+            "clicking Settings must open the notebook settings drawer"
         );
-        crate::modal::close(&mut app);
+        assert_eq!(
+            sync_dispatches.load(Ordering::Relaxed),
+            0,
+            "Settings must not trigger manual sync"
+        );
+        app.view.inspector_open = false;
 
         let acct = papercraft_sync::ActiveAccountSession {
             server_url: papercraft_sync_protocol::DEFAULT_SERVER_URL.to_string(),
@@ -17539,6 +17587,27 @@ mod tests {
             studio_prefs: None,
         };
         app.session.enter_online_server_session(acct, pull);
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let expected_status_dot = crate::account_modal::header_status_dot_color(
+            app.session.sync_status_summary().connection,
+            &t,
+        );
+        let mut status_dots = Vec::new();
+        fn collect_status_dots(shape: &egui::Shape, header: egui::Rect, out: &mut Vec<Color32>) {
+            match shape {
+                egui::Shape::Circle(circle)
+                    if header.contains(circle.center) && (circle.radius - 3.0).abs() <= 0.4 =>
+                {
+                    out.push(circle.fill);
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_status_dots(item, header, out);
+                    }
+                }
+                _ => {}
+            }
+        }
         for (idx, pressed) in [true, false].into_iter().enumerate() {
             let out = ctx.run_ui(
                 egui::RawInput {
@@ -17546,9 +17615,9 @@ mod tests {
                     time: Some(0.50 + f64::from(idx as u32) * 0.04),
                     predicted_dt: 0.04,
                     events: vec![
-                        egui::Event::PointerMoved(sync_pos),
+                        egui::Event::PointerMoved(settings_pos),
                         egui::Event::PointerButton {
-                            pos: sync_pos,
+                            pos: settings_pos,
                             button: egui::PointerButton::Primary,
                             pressed,
                             modifiers: egui::Modifiers::NONE,
@@ -17561,9 +17630,21 @@ mod tests {
                     let _ = show_inner(&mut app, ui);
                 },
             );
+            status_dots.clear();
+            for clipped in &out.shapes {
+                collect_status_dots(&clipped.shape, bar_rect, &mut status_dots);
+            }
             out.drop_without_applying_deltas();
         }
-        assert_eq!(sync_dispatches.load(Ordering::Relaxed), 1);
+        assert!(
+            status_dots.contains(&expected_status_dot),
+            "Settings must show the synced status dot {expected_status_dot:?}, got {status_dots:?}"
+        );
+        assert_eq!(
+            sync_dispatches.load(Ordering::Relaxed),
+            0,
+            "the removed Sync button must not dispatch manual sync"
+        );
     }
 
     #[test]
@@ -19775,35 +19856,32 @@ mod tests {
             }
         }
 
-        let primary_switch_on_row1 = |s: &HeaderShapes,
-                                      left_w: f32,
-                                      right_limit: f32|
-         -> egui::Rect {
-            let mut row1_icons: Vec<egui::Rect> = s
-                .icon_quads
-                .iter()
-                .copied()
-                .filter(|r| {
-                    !s.edge_tabs.iter().any(|tab| tab.contains(r.center()))
-                        && r.center().x > left_w
-                        && r.center().x < right_limit
-                })
-                .collect();
-            row1_icons.sort_by(|a, b| a.left().total_cmp(&b.left()));
-            assert!(
-                row1_icons.len() >= 10,
-                "expected at least 10 primary tool icons on row 1 within x={left_w}..{right_limit}, got {} from {:?}",
-                row1_icons.len(),
-                s.icon_quads
-            );
-            let pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
-            let first = row1_icons[0];
-            let tenth = row1_icons[9];
-            egui::Rect::from_min_max(
-                egui::pos2(first.left() - pad, first.top() - pad),
-                egui::pos2(tenth.right() + pad, first.bottom() + pad),
-            )
-        };
+        let primary_switch_on_row1 =
+            |s: &HeaderShapes, left_w: f32, right_limit: f32| -> egui::Rect {
+                let mut row1_icons: Vec<egui::Rect> = s
+                    .icon_quads
+                    .iter()
+                    .copied()
+                    .filter(|r| {
+                        !s.edge_tabs.iter().any(|tab| tab.contains(r.center()))
+                            && r.center().x > left_w
+                            && r.center().x < right_limit
+                    })
+                    .collect();
+                row1_icons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                assert!(
+                    row1_icons.len() >= 10,
+                    "expected at least 10 primary tool icons on row 1, got {}",
+                    row1_icons.len()
+                );
+                let pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
+                let first = row1_icons[0];
+                let tenth = row1_icons[9];
+                egui::Rect::from_min_max(
+                    egui::pos2(first.left() - pad, first.top() - pad),
+                    egui::pos2(tenth.right() + pad, first.bottom() + pad),
+                )
+            };
 
         let render_at =
             |width: f32, app: &mut PaperCraftApp| -> (egui::Rect, HeaderShapes, f32, f32, f32) {
@@ -19842,8 +19920,8 @@ mod tests {
 
         let icon_pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
 
-        // 1. Single-row widths (including 1090px, 1024px, 840px & 800px) keep center tools equidistant from left & right.
-        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 840.0, 800.0] {
+        // 1. Single-row widths (including 1090px, 1024px, 900px, 880px & 800px) keep center tools equidistant from left & right.
+        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 900.0, 880.0, 800.0] {
             let (header, s, left_w, center_w, right_w) = render_at(width, &mut app);
             assert!(
                 header.height() <= 56.0,
@@ -19862,8 +19940,8 @@ mod tests {
             );
         }
 
-        // 2. Medium split widths (746..788) keep tools centered on row 1 and center utilities on row 2.
-        for width in [760.0_f32, 746.0] {
+        // 2. Medium split widths (707..799) keep tools centered on row 1 and center utilities on row 2.
+        for width in [760.0_f32, 720.0] {
             let (header, s, left_w, center_w, _) = render_at(width, &mut app);
             assert!(
                 header.height() > 56.0 && header.height() <= 98.0,
@@ -19876,13 +19954,6 @@ mod tests {
                 .max_by(|a, b| a.right().total_cmp(&b.right()))
                 .copied()
                 .expect("right edge tab");
-            let sync_btn = s
-                .square_btns
-                .iter()
-                .filter(|r| r.top() < right_edge_tab.bottom() && r.right() < right_edge_tab.left())
-                .max_by(|a, b| a.right().total_cmp(&b.right()))
-                .copied()
-                .expect("sync button next to settings");
             let row1_bottom = right_edge_tab.bottom() + 2.0;
             let row1_only = HeaderShapes {
                 icon_quads: s
@@ -19895,9 +19966,9 @@ mod tests {
                 edge_tabs: s.edge_tabs.clone(),
                 dividers: s.dividers.clone(),
             };
-            let switch = primary_switch_on_row1(&row1_only, left_w, sync_btn.left());
+            let switch = primary_switch_on_row1(&row1_only, left_w, right_edge_tab.left());
             let left_gap = switch.left() - left_w;
-            let right_gap = sync_btn.left() - (switch.left() + center_w);
+            let right_gap = right_edge_tab.left() - (switch.left() + center_w);
             assert!(
                 (left_gap - right_gap).abs() <= 2.0,
                 "width {width}: row-1 tools not centered (left_gap={left_gap:.1}, right_gap={right_gap:.1})"
@@ -20000,8 +20071,8 @@ mod tests {
             }
         }
 
-        // 3. Narrow widths (< 746) center every wrapped row and never leave orphan boundary dividers.
-        for width in [720.0_f32, 640.0, 520.0, 480.0, 400.0, 340.0] {
+        // 3. Narrow widths (< 707) center every wrapped row and never leave orphan boundary dividers.
+        for width in [700.0_f32, 640.0, 520.0, 480.0, 400.0, 340.0] {
             let (header, s, _, _, _) = render_at(width, &mut app);
             assert_narrow_rows_centered(width, header, &s, icon_pad);
         }
@@ -22731,7 +22802,7 @@ mod tests {
         );
         let initial_tool = app.session.active_tool;
 
-        // Horizontal swipe starting on BallPen must scroll right to reveal Clear/Sticker without selecting BallPen.
+        // Horizontal swipe starting on BallPen must scroll right to reveal Sticker without selecting BallPen.
         shapes = swipe_horizontal_touch(
             &ctx,
             &mut app,
@@ -22746,16 +22817,15 @@ mod tests {
             "horizontal swipe across dock must scroll without clicking the starting tool"
         );
         let scrolled_icons = collect_dock_icon_centers(&shapes, dock);
-        let rightmost_utility_pos = *scrolled_icons
+        let sticker_pos = *scrolled_icons
             .last()
-            .expect("scrolled dock should contain the Clear Page button");
+            .expect("scrolled tool dock should contain Sticker as its last tool");
         assert!(
-            rightmost_utility_pos.x > 300.0
-                && rightmost_utility_pos.x < dock.right() - 8.0
+            sticker_pos.x > 300.0
+                && sticker_pos.x < dock.right() - 8.0
                 && scrolled_icons.len() >= 5,
-            "expected rightmost utility icons scrolled into view: {scrolled_icons:?}"
+            "expected rightmost tools scrolled into view without Export or Clear Page: {scrolled_icons:?}"
         );
-        let sticker_pos = scrolled_icons[scrolled_icons.len() - 2];
 
         // Tap Sticker -> opens Elements popover ABOVE bottom dock.
         let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, sticker_pos, false);
@@ -22775,19 +22845,23 @@ mod tests {
             "elements popover {pop_rect:?} must open ABOVE bottom dock {dock:?}"
         );
 
-        // Close the popover and tap the rightmost utility: Clear Page remains, while the
-        // former Export shortcut must stay absent from every toolbar layout.
+        // Close the popover and tap Export in the top mobile controls -> opens Export modal.
         app.view.elements_popover_open = false;
         time += 0.04;
-        let shapes_before_clear =
+        let shapes_before_export =
             step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
-        let utility_icons = collect_dock_icon_centers(&shapes_before_clear, dock);
-        let clear_click_pos = *utility_icons.last().expect("Clear Page icon center");
-        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, clear_click_pos, false);
-        assert_ne!(
+        let header = app.view.motion.toolbar_auto_hide.last_toolbar_rect;
+        let header_icons = collect_dock_icon_centers(&shapes_before_export, header);
+        assert!(
+            header_icons.len() >= 2,
+            "expected Export and Clear Page in top mobile controls: header={header:?}, icons={header_icons:?}"
+        );
+        let export_click_pos = header_icons[header_icons.len() - 2];
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, export_click_pos, false);
+        assert_eq!(
             app.view.active_modal,
             Some(crate::modal::ActiveModal::Export),
-            "the Export toolbar shortcut must stay removed"
+            "tapping Export in the top mobile controls must open Export modal; header icons: {header_icons:?}"
         );
 
         // Switch to Bottom mode -> tool dock is at TOP and Stickers popover opens BELOW top dock.
@@ -22815,7 +22889,7 @@ mod tests {
         );
         let top_icons = collect_dock_icon_centers(&shapes, top_dock);
         assert!(top_icons.len() >= 5);
-        let top_sticker_pos = top_icons[top_icons.len() - 2];
+        let top_sticker_pos = top_icons[top_icons.len() - 1];
         let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, top_sticker_pos, false);
         for _ in 0..3 {
             time += 0.04;

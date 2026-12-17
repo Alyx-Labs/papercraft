@@ -7888,6 +7888,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rich_fonts_include_emoji_fallbacks_for_all_ui_text_families() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+        let definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        assert!(definitions.font_data.contains_key("NotoEmoji-Regular"));
+        assert!(definitions.font_data.contains_key("emoji-icon-font"));
+        assert!(!definitions.families.is_empty());
+        for (family, fonts) in &definitions.families {
+            assert!(
+                fonts.iter().any(|name| name == "NotoEmoji-Regular"),
+                "{family:?} must include the monochrome Noto Emoji fallback"
+            );
+            assert!(
+                fonts.iter().any(|name| name == "emoji-icon-font"),
+                "{family:?} must include the complete emoji icon fallback"
+            );
+        }
+    }
+
+    #[test]
     fn default_view_state_splits_sidebars_and_hides_modals() {
         let view = ViewState::default();
         assert_eq!(view.screen, AppScreen::Home);

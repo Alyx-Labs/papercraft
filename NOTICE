@@ -45,6 +45,12 @@ are documented in THIRD-PARTY-LICENSES.md and ATTRIBUTION.md.
   * Hack-Regular — MIT License (Copyright 2018 Source Foundry Authors) and
     Bitstream Vera License (Copyright (c) 2003 Bitstream, Inc.).
   * egui-icons (subset of emoji-icon-font by John Slegers) — MIT License.
+  * NotoEmoji-Regular (enabled via `monochrome_emoji_fonts`) — SIL Open Font
+    License 1.1 (Google / Noto Authors). See
+    crates/ui-egui/assets/fonts/NotoEmoji-OFL.txt.
+  * emoji-icon-font (complete fallback enabled via `monochrome_emoji_fonts`) —
+    MIT License (Copyright (c) 2014 John Slegers). See
+    crates/ui-egui/assets/fonts/emoji-icon-font-LICENSE.txt.
 - PDF & SVG rendering upstream notices:
   * hayro / hayro-font (PDFium/Foxit standard font assets): Copyright 2014
     PDFium Authors / Original code copyright 2014 Foxit Software Inc.
