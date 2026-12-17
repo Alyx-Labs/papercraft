@@ -1,0 +1,5 @@
+Improvements:
+- Refreshed Library folder icons with open and closed designs and soft folder-color tints.
+
+Bug Fixes:
+- Removed unwanted Home sidebar and header border lines for a cleaner layout.
