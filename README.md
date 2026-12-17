@@ -16,7 +16,7 @@
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache%202.0-3a3a3a?style=flat-square">
   <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-f59e0b?style=flat-square">
   <br>
-  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.13.1-beta" src="https://img.shields.io/badge/release-v0.13.1--beta-10b981?style=flat-square"></a>
+  <a href="https://github.com/Alyx-Labs/papercraft/releases/latest"><img alt="Release v0.13.2-beta" src="https://img.shields.io/badge/release-v0.13.2--beta-10b981?style=flat-square"></a>
   <a href="https://web.papercraft.ink/"><img alt="Live Web Demo" src="https://img.shields.io/badge/live%20demo-web.papercraft.ink-2f7bf5?style=flat-square"></a>
 </p>
 
@@ -120,7 +120,7 @@ PaperCraft is built around three simple principles:
 > [!TIP]
 > **Try PaperCraft right now — no installation required:** open **[web.papercraft.ink](https://web.papercraft.ink/)** and start writing in your browser. It runs 100% client-side via WebAssembly.
 
-Pre-built binaries are published on [GitHub Releases (`v0.13.1-beta`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, **macOS**, and **Android**. PaperCraft ships as **two separate standalone desktop apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
+Pre-built binaries are published on [GitHub Releases (`v0.13.2-beta`)](https://github.com/Alyx-Labs/papercraft/releases/latest) for **Windows**, **Linux**, **macOS**, and **Android**. PaperCraft ships as **two separate standalone desktop apps**—install the Desktop App on its own for offline note-taking, and add the Server only if you want self-hosted multi-device sync:
 
 <table>
   <tr>

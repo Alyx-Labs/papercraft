@@ -1,0 +1,2 @@
+Improvements:
+- Simplified every editor toolbar layout by removing the Export shortcut. Notebook and page export remain available in the Pages sidebar and existing menus.
