@@ -42,6 +42,7 @@ const TREE_POPUP_ROW_HEIGHT: f32 = 32.0;
 const INDENT: f32 = 16.0;
 const FOLDER_CARD_HEIGHT: f32 = 188.0;
 const SIDEBAR_FOOTER_HEIGHT: f32 = 28.0;
+pub(crate) const FOLDER_NAV_ICON_ASPECT: f32 = 20.0 / 24.0;
 
 // ---------------------------------------------------------------------------
 // Folder paths
@@ -1175,10 +1176,12 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
         x += m.chevron_size + 4.0;
         r
     });
-    let icon_rect = Rect::from_center_size(
-        pos2(x + m.icon_size * 0.5, rect.center().y),
-        Vec2::splat(m.icon_size),
-    );
+    let icon_size = if matches!(spec.icon, Icon::FolderSidebar | Icon::FolderSidebarOpen) {
+        Vec2::new(m.icon_size, m.icon_size * FOLDER_NAV_ICON_ASPECT)
+    } else {
+        Vec2::splat(m.icon_size)
+    };
+    let icon_rect = Rect::from_center_size(pos2(x + m.icon_size * 0.5, rect.center().y), icon_size);
     x += m.icon_size + m.icon_gap;
     let slot_rect = Rect::from_min_max(
         pos2(rect.right() - m.slot_width - 4.0, rect.top() + 4.0),
@@ -1467,9 +1470,8 @@ pub(crate) fn show_sidebar_panel_in(
 ) -> Rect {
     let frame = egui::Frame::NONE
         .fill(t.toolbar_bg)
-        .stroke(Stroke::new(1.0, t.border))
         .inner_margin(Margin::symmetric(14, 14));
-    crate::fixed_side_panel_with_peer_in(
+    let rect = crate::fixed_side_panel_with_peer_in(
         ui,
         egui::Panel::left("papercraft_home_library_sidebar")
             .drag_to_open(false)
@@ -1483,7 +1485,9 @@ pub(crate) fn show_sidebar_panel_in(
         draw_library_nav(app, ui, t, NavMode::Sidebar);
     })
     .response
-    .rect
+    .rect;
+    crate::paint_sidebar_inner_edge(ui, rect, crate::icons::SidebarEdge::Left, t);
+    rect
 }
 
 /// Draws the Library navigation (views, folder tree, tags) and applies the
@@ -2034,6 +2038,15 @@ fn draw_folder_section(
     }
 }
 
+fn folder_nav_icon(mode: NavMode, selected: bool) -> Icon {
+    match (mode, selected) {
+        (NavMode::Sidebar, true) => Icon::FolderSidebarOpen,
+        (NavMode::Sidebar, false) => Icon::FolderSidebar,
+        (NavMode::Popup, true) => Icon::FolderOpen,
+        (NavMode::Popup, false) => Icon::Folder,
+    }
+}
+
 fn draw_folder_row(
     ui: &mut egui::Ui,
     snap: &NavSnapshot,
@@ -2055,11 +2068,7 @@ fn draw_folder_row(
         id: ui.scope_id().with(("nav_folder", node.path.to_lowercase())),
         tier: NavRowTier::Tree,
         mode,
-        icon: if selected {
-            Icon::FolderOpen
-        } else {
-            Icon::Folder
-        },
+        icon: folder_nav_icon(mode, selected),
         label: node.name(),
         count: Some(node.total_notebooks),
         depth: node.depth,
@@ -3487,6 +3496,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folder_navigation_uses_new_open_and_closed_art_only_in_sidebar() {
+        assert_eq!(
+            folder_nav_icon(NavMode::Sidebar, false),
+            Icon::FolderSidebar
+        );
+        assert_eq!(
+            folder_nav_icon(NavMode::Sidebar, true),
+            Icon::FolderSidebarOpen
+        );
+        assert_eq!(folder_nav_icon(NavMode::Popup, false), Icon::Folder);
+        assert_eq!(folder_nav_icon(NavMode::Popup, true), Icon::FolderOpen);
+    }
+
+    #[test]
     fn folder_path_helpers_handle_nesting_case_and_hostile_input() {
         assert_eq!(folder_parent("School/Math/Calc"), "School/Math");
         assert_eq!(folder_parent("School"), "");
@@ -4350,6 +4373,52 @@ mod tests {
                 assert!(PRIMARY_ROW_HEIGHT >= 40.0);
                 assert!(TREE_ROW_HEIGHT >= 34.0);
             }
+
+            fn has_full_panel_stroke(shape: &egui::Shape, panel: Rect, border: Color32) -> bool {
+                match shape {
+                    egui::Shape::Rect(r)
+                        if r.stroke.width > 0.0
+                            && r.stroke.color == border
+                            && (r.rect.width() - panel.width()).abs() <= 1.0
+                            && (r.rect.height() - panel.height()).abs() <= 1.0 =>
+                    {
+                        true
+                    }
+                    egui::Shape::Vec(items) => items
+                        .iter()
+                        .any(|item| has_full_panel_stroke(item, panel, border)),
+                    _ => false,
+                }
+            }
+            fn has_vertical_inner_edge(shape: &egui::Shape, panel: Rect) -> bool {
+                match shape {
+                    egui::Shape::LineSegment { points, .. } => {
+                        let expected_x = panel.right() - 0.5;
+                        points
+                            .iter()
+                            .all(|point| (point.x - expected_x).abs() <= 0.1)
+                            && (points[0].y - points[1].y).abs() >= panel.height() - 1.0
+                    }
+                    egui::Shape::Vec(items) => items
+                        .iter()
+                        .any(|item| has_vertical_inner_edge(item, panel)),
+                    _ => false,
+                }
+            }
+            assert!(
+                !shapes.iter().any(|clipped| has_full_panel_stroke(
+                    &clipped.shape,
+                    sidebar_rect,
+                    t.border
+                )),
+                "Home sidebar must not draw a full border or a horizontal toolbar seam"
+            );
+            assert!(
+                shapes
+                    .iter()
+                    .any(|clipped| has_vertical_inner_edge(&clipped.shape, sidebar_rect)),
+                "Home sidebar must keep the same canvas-facing vertical divider as Pages"
+            );
         }
     }
 

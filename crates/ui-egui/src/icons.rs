@@ -77,6 +77,8 @@ pub enum Icon {
     Link,
     Folder,
     FolderOpen,
+    FolderSidebar,
+    FolderSidebarOpen,
     FolderPlus,
     FolderPen,
     MoveToFolder,
@@ -240,6 +242,8 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::Link => include_str!("../assets/icons/lucide/link.svg"),
         Icon::Folder => include_str!("../assets/icons/lucide/folder.svg"),
         Icon::FolderOpen => include_str!("../assets/icons/lucide/folder-open.svg"),
+        Icon::FolderSidebar => include_str!("../assets/icons/navigation/folder-closed.svg"),
+        Icon::FolderSidebarOpen => include_str!("../assets/icons/navigation/folder-open.svg"),
         Icon::FolderPlus => include_str!("../assets/icons/lucide/folder-plus.svg"),
         Icon::FolderPen => include_str!("../assets/icons/lucide/folder-pen.svg"),
         Icon::MoveToFolder => include_str!("../assets/icons/lucide/folder-input.svg"),
@@ -3071,6 +3075,8 @@ mod tests {
             (Icon::Link, "Link"),
             (Icon::Folder, "Folder"),
             (Icon::FolderOpen, "FolderOpen"),
+            (Icon::FolderSidebar, "FolderSidebar"),
+            (Icon::FolderSidebarOpen, "FolderSidebarOpen"),
             (Icon::FolderPlus, "FolderPlus"),
             (Icon::FolderPen, "FolderPen"),
             (Icon::MoveToFolder, "MoveToFolder"),
@@ -4002,6 +4008,19 @@ mod tests {
             click_out.drop_without_applying_deltas();
         }
         assert_eq!(grid_2_click, Some(3));
+    }
+
+    #[test]
+    fn sidebar_folder_assets_use_light_tintable_fills() {
+        for icon in [Icon::FolderSidebar, Icon::FolderSidebarOpen] {
+            let svg = super::icon_svg(icon);
+            assert!(svg.contains("viewBox=\"0 0 24 20\""));
+            assert!(svg.contains("fill=\"currentColor\""));
+            assert!(svg.contains("fill-opacity="));
+            assert!(svg.contains("stroke=\"currentColor\""));
+            assert!(!svg.contains("#342B4B"));
+            assert!(!svg.contains("#6F4EC4"));
+        }
     }
 
     #[test]

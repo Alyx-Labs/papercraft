@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="20" viewBox="0 0 24 20" fill="none">
+  <path
+    d="M1.5 3.6C1.5 2.16 2.66 1 4.1 1H8.2C9.1 1 9.85 1.48 10.3 2.25L10.95 3.35C11.15 3.7 11.52 3.9 11.92 3.9H19.9C21.34 3.9 22.5 5.06 22.5 6.5V15.9C22.5 17.34 21.34 18.5 19.9 18.5H4.1C2.66 18.5 1.5 17.34 1.5 15.9V3.6Z"
+    fill="currentColor"
+    fill-opacity="0.24"
+    stroke="currentColor"
+    stroke-width="1"
+  />
+</svg>

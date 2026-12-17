@@ -17,10 +17,10 @@ use crate::icons::{
     sidebar_edge_button_sized, toolbar_icon_button,
 };
 use crate::library_folders::{
-    FolderGridSpec, FolderListSpec, FolderNode, LibraryAction, LibraryScope, NotebookDragPayload,
-    SIDEBAR_MIN_VIEWPORT, apply_library_action, current_scope, display_folder_path,
-    draw_browse_button, draw_scope_breadcrumb, draw_subfolder_list, draw_subfolder_tiles,
-    folder_depth, folder_leaf, folder_tree, folder_visual_colors, menu_item,
+    FOLDER_NAV_ICON_ASPECT, FolderGridSpec, FolderListSpec, FolderNode, LibraryAction,
+    LibraryScope, NotebookDragPayload, SIDEBAR_MIN_VIEWPORT, apply_library_action, current_scope,
+    display_folder_path, draw_browse_button, draw_scope_breadcrumb, draw_subfolder_list,
+    draw_subfolder_tiles, folder_depth, folder_leaf, folder_tree, folder_visual_colors, menu_item,
     move_to_folder_menu_contents, path_within, plural, show_sidebar_panel_in, subfolders_of,
 };
 use crate::modal::{self, ActiveModal};
@@ -186,6 +186,8 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
     let home_outer_h = avail_rect.height();
     let show_sidebar = home_outer_w >= SIDEBAR_MIN_VIEWPORT && home_outer_h >= 460.0;
     let sidebar_rect = show_sidebar.then(|| show_sidebar_panel_in(app, ui, &t, home_outer_w));
+    let canvas_rect = ui.available_rect_before_wrap();
+    crate::toolbar::paint_editor_header_outer_edge(ui, header_rect, canvas_rect, toolbar_pos, &t);
 
     let mut folder_tile_rects = Vec::new();
     let mut grid_metrics = (Vec::new(), None, Rect::NOTHING);
@@ -1087,7 +1089,7 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
         bottom: 8,
     });
 
-    let rect = match pos {
+    match pos {
         papercraft_doc::ToolbarPosition::Top => {
             egui::Panel::top("papercraft_home_header")
                 .show_separator_line(false)
@@ -1128,9 +1130,7 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
                 .response
                 .rect
         }
-    };
-    crate::toolbar::paint_header_outer_edge(ui, rect, pos, t);
-    rect
+    }
 }
 
 fn draw_search_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -1461,6 +1461,13 @@ struct SectionTitleLayout {
     allow_badge_wrap: bool,
 }
 
+fn section_header_icon(scope: &LibraryScope) -> Icon {
+    match scope {
+        LibraryScope::Folder(_) => Icon::FolderSidebarOpen,
+        _ => scope.icon(),
+    }
+}
+
 fn draw_section_header_title(
     ui: &mut egui::Ui,
     scope: &LibraryScope,
@@ -1474,7 +1481,20 @@ fn draw_section_header_title(
     let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(row_h), Sense::hover());
     ui.painter()
         .rect_filled(icon_box, CornerRadius::same(8), vis.soft_fill);
-    paint_icon(ui.painter(), icon_box.shrink(6.0), scope.icon(), vis.icon);
+    let icon = section_header_icon(scope);
+    let icon_rect = icon_box.shrink(6.0);
+    let icon_rect = if icon == Icon::FolderSidebarOpen {
+        Rect::from_center_size(
+            icon_rect.center(),
+            Vec2::new(
+                icon_rect.width(),
+                icon_rect.width() * FOLDER_NAV_ICON_ASPECT,
+            ),
+        )
+    } else {
+        icon_rect
+    };
+    paint_icon(ui.painter(), icon_rect, icon, vis.icon);
 
     let badge_galley = egui::WidgetText::from(
         RichText::new(badge_text)
@@ -5206,6 +5226,84 @@ mod tests {
     }
 
     #[test]
+    fn home_header_seam_starts_after_library_sidebar() {
+        let mut app = PaperCraftApp::default();
+        app.session.prefs.toolbar_position = papercraft_doc::ToolbarPosition::Top;
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let seam_color = crate::theme::header_outer_edge(&t);
+        let mut header_rect = Rect::NOTHING;
+        let mut sidebar_rect = None;
+        let mut seam_segments = Vec::new();
+
+        fn collect_horizontal_seams(
+            shape: &egui::Shape,
+            y: f32,
+            color: Color32,
+            out: &mut Vec<[Pos2; 2]>,
+        ) {
+            match shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.color == color
+                        && points.iter().all(|point| (point.y - y).abs() <= 0.1) =>
+                {
+                    out.push(*points);
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_horizontal_seams(item, y, color, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_prefs_visuals(ui.ctx(), &app.session.prefs);
+                    let metrics = show_inner(&mut app, ui);
+                    header_rect = metrics.header_rect;
+                    sidebar_rect = metrics.sidebar_rect;
+                },
+            );
+            seam_segments.clear();
+            for clipped in &out.shapes {
+                collect_horizontal_seams(
+                    &clipped.shape,
+                    header_rect.bottom() - 0.5,
+                    seam_color,
+                    &mut seam_segments,
+                );
+            }
+            out.drop_without_applying_deltas();
+        }
+
+        let sidebar_rect = sidebar_rect.expect("wide Home should show its Library sidebar");
+        assert!(
+            !seam_segments.is_empty(),
+            "Home should retain the header seam above its notebook content"
+        );
+        for points in &seam_segments {
+            let left = points[0].x.min(points[1].x);
+            assert!(
+                left >= sidebar_rect.right() - 0.5,
+                "Home header seam must not cross the Library sidebar: {points:?}, sidebar={sidebar_rect:?}"
+            );
+        }
+        assert!(seam_segments.iter().any(|points| {
+            let left = points[0].x.min(points[1].x);
+            let right = points[0].x.max(points[1].x);
+            left <= sidebar_rect.right() + 0.5 && right > sidebar_rect.right() + 100.0
+        }));
+    }
+
+    #[test]
     fn home_header_renders_brand_logo_omits_new_notebook_and_toggles_profile_drawer() {
         let mut app = PaperCraftApp::default();
         app.session
@@ -8106,6 +8204,12 @@ mod tests {
             }
             out
         }
+
+        assert_eq!(
+            section_header_icon(&LibraryScope::Folder("Math/Geometry".to_string())),
+            Icon::FolderSidebarOpen
+        );
+        assert_eq!(section_header_icon(&LibraryScope::All), Icon::Library);
 
         let mut app = PaperCraftApp::default();
         app.session
