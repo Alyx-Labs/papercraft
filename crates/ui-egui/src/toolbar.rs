@@ -47,10 +47,9 @@ const VERTICAL_TOOLBAR_DUAL_WIDTH: f32 = 88.0;
 const VERTICAL_SINGLE_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_SINGLE_WIDTH - 2.0;
 const VERTICAL_DUAL_CONTENT_WIDTH: f32 = VERTICAL_TOOLBAR_DUAL_WIDTH - 2.0;
 const VERTICAL_SINGLE_COL_MIN_H: f32 = 920.0;
-const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 340.0;
-const VERTICAL_DUAL_BODY_MIN_H: f32 = 346.0;
-const RIGHT_UTILITIES_WIDTH: f32 =
-    TOOLBAR_ROW_HEIGHT * 2.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 2.0;
+const VERTICAL_DUAL_BODY_CONTENT_H: f32 = 301.0;
+const VERTICAL_DUAL_BODY_MIN_H: f32 = 307.0;
+const RIGHT_UTILITIES_WIDTH: f32 = TOOLBAR_ROW_HEIGHT;
 const MOBILE_TOOL_DOCK_MARGIN_Y: i8 = 5;
 const MOBILE_TOOL_DOCK_HEIGHT: f32 = TOOLBAR_ROW_HEIGHT + (MOBILE_TOOL_DOCK_MARGIN_Y as f32) * 2.0;
 const MOBILE_TOOL_DOCK_OUTER_PAD_X: f32 = 8.0;
@@ -6069,26 +6068,9 @@ fn draw_clear_page_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     }
 }
 
-fn draw_export_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let export_active = app.view.active_modal == Some(crate::modal::ActiveModal::Export);
-    if toolbar_thin_icon_button(ui, Icon::Export, None, export_active, true, t)
-        .on_hover_text("Export or print notebook (PDF, PNG, SVG, Print, .pcraft)")
-        .clicked()
-    {
-        if export_active {
-            crate::modal::close(app);
-        } else {
-            app.view.export_print_mode = false;
-            crate::modal::open(app, crate::modal::ActiveModal::Export);
-        }
-    }
-}
-
 fn draw_right_utility_controls(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = ZONE_ITEM_SPACING;
     draw_clear_page_button(app, ui, t);
-    hairline_divider(ui, t);
-    draw_export_button(app, ui, t);
 }
 
 fn draw_settings_edge_button_sized(
@@ -8193,8 +8175,6 @@ fn horizontal_hairline_divider(ui: &mut egui::Ui, width: f32, t: &Tokens) {
 
 fn push_right_utility_controls_to_flow(flow: &mut DockFlow<'_>) {
     flow.push(TOOLBAR_ROW_HEIGHT, draw_clear_page_button);
-    flow.divider();
-    flow.push(TOOLBAR_ROW_HEIGHT, draw_export_button);
 }
 
 fn draw_right_edge_zone(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -8610,7 +8590,6 @@ fn draw_vertical_single_bottom_controls(app: &mut PaperCraftApp, ui: &mut egui::
         ui.spacing_mut().item_spacing = Vec2::splat(ZONE_ITEM_SPACING);
         draw_clear_page_button(app, ui, t);
         horizontal_hairline_divider(ui, 24.0, t);
-        draw_export_button(app, ui, t);
         crate::profile_drawer::draw_header_sync_button(app, ui, t);
     });
 }
@@ -8620,7 +8599,7 @@ fn vertical_single_zone_heights() -> (f32, f32, f32, f32) {
     let switch_h = segmented_switch_grid_size(10, 1, SwitchLayout::Toolbar).y;
     let center_h = switch_h + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 4.0 + TOOLBAR_ROW_HEIGHT * 3.0;
     let bottom_h =
-        TOOLBAR_ROW_HEIGHT * 4.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 3.0 + EDGE_TAB_NEIGHBOR_GAP;
+        TOOLBAR_ROW_HEIGHT * 3.0 + DIVIDER_WIDTH + ZONE_ITEM_SPACING * 2.0 + EDGE_TAB_NEIGHBOR_GAP;
     let min_non_scroll_h = top_h + 8.0 + center_h + 8.0 + bottom_h;
     (top_h, center_h, bottom_h, min_non_scroll_h)
 }
@@ -8704,9 +8683,8 @@ fn draw_vertical_dual_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
         horizontal_hairline_divider(ui, 60.0, t);
         draw_vertical_pair_row(ui, |ui| {
             draw_clear_page_button(app, ui, t);
-            draw_export_button(app, ui, t);
+            draw_fullscreen_button(app, ui, t);
         });
-        draw_fullscreen_button(app, ui, t);
     });
 }
 
@@ -19797,32 +19775,35 @@ mod tests {
             }
         }
 
-        let primary_switch_on_row1 =
-            |s: &HeaderShapes, left_w: f32, right_limit: f32| -> egui::Rect {
-                let mut row1_icons: Vec<egui::Rect> = s
-                    .icon_quads
-                    .iter()
-                    .copied()
-                    .filter(|r| {
-                        !s.edge_tabs.iter().any(|tab| tab.contains(r.center()))
-                            && r.center().x > left_w
-                            && r.center().x < right_limit
-                    })
-                    .collect();
-                row1_icons.sort_by(|a, b| a.left().total_cmp(&b.left()));
-                assert!(
-                    row1_icons.len() >= 10,
-                    "expected at least 10 primary tool icons on row 1, got {}",
-                    row1_icons.len()
-                );
-                let pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
-                let first = row1_icons[0];
-                let tenth = row1_icons[9];
-                egui::Rect::from_min_max(
-                    egui::pos2(first.left() - pad, first.top() - pad),
-                    egui::pos2(tenth.right() + pad, first.bottom() + pad),
-                )
-            };
+        let primary_switch_on_row1 = |s: &HeaderShapes,
+                                      left_w: f32,
+                                      right_limit: f32|
+         -> egui::Rect {
+            let mut row1_icons: Vec<egui::Rect> = s
+                .icon_quads
+                .iter()
+                .copied()
+                .filter(|r| {
+                    !s.edge_tabs.iter().any(|tab| tab.contains(r.center()))
+                        && r.center().x > left_w
+                        && r.center().x < right_limit
+                })
+                .collect();
+            row1_icons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            assert!(
+                row1_icons.len() >= 10,
+                "expected at least 10 primary tool icons on row 1 within x={left_w}..{right_limit}, got {} from {:?}",
+                row1_icons.len(),
+                s.icon_quads
+            );
+            let pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
+            let first = row1_icons[0];
+            let tenth = row1_icons[9];
+            egui::Rect::from_min_max(
+                egui::pos2(first.left() - pad, first.top() - pad),
+                egui::pos2(tenth.right() + pad, first.bottom() + pad),
+            )
+        };
 
         let render_at =
             |width: f32, app: &mut PaperCraftApp| -> (egui::Rect, HeaderShapes, f32, f32, f32) {
@@ -19861,8 +19842,8 @@ mod tests {
 
         let icon_pad = (TOOLBAR_ROW_HEIGHT - crate::icons::TOOLBAR_ICON_DIM) * 0.5;
 
-        // 1. Single-row widths (including 1090px, 1024px & 840px) keep center tools equidistant from left & right.
-        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 840.0] {
+        // 1. Single-row widths (including 1090px, 1024px, 840px & 800px) keep center tools equidistant from left & right.
+        for width in [1440.0_f32, 1280.0, 1090.0, 1024.0, 840.0, 800.0] {
             let (header, s, left_w, center_w, right_w) = render_at(width, &mut app);
             assert!(
                 header.height() <= 56.0,
@@ -19881,8 +19862,8 @@ mod tests {
             );
         }
 
-        // 2. Medium split widths (746..838) keep tools centered on row 1 and center utilities on row 2.
-        for width in [800.0_f32, 760.0] {
+        // 2. Medium split widths (746..788) keep tools centered on row 1 and center utilities on row 2.
+        for width in [760.0_f32, 746.0] {
             let (header, s, left_w, center_w, _) = render_at(width, &mut app);
             assert!(
                 header.height() > 56.0 && header.height() <= 98.0,
@@ -22750,7 +22731,7 @@ mod tests {
         );
         let initial_tool = app.session.active_tool;
 
-        // Horizontal swipe starting on BallPen must scroll right to reveal Export/Sticker without selecting BallPen.
+        // Horizontal swipe starting on BallPen must scroll right to reveal Clear/Sticker without selecting BallPen.
         shapes = swipe_horizontal_touch(
             &ctx,
             &mut app,
@@ -22765,14 +22746,16 @@ mod tests {
             "horizontal swipe across dock must scroll without clicking the starting tool"
         );
         let scrolled_icons = collect_dock_icon_centers(&shapes, dock);
-        let export_pos = *scrolled_icons
+        let rightmost_utility_pos = *scrolled_icons
             .last()
-            .expect("scrolled dock should contain Export button");
+            .expect("scrolled dock should contain the Clear Page button");
         assert!(
-            export_pos.x > 300.0 && export_pos.x < dock.right() - 8.0 && scrolled_icons.len() >= 5,
+            rightmost_utility_pos.x > 300.0
+                && rightmost_utility_pos.x < dock.right() - 8.0
+                && scrolled_icons.len() >= 5,
             "expected rightmost utility icons scrolled into view: {scrolled_icons:?}"
         );
-        let sticker_pos = scrolled_icons[scrolled_icons.len() - 3];
+        let sticker_pos = scrolled_icons[scrolled_icons.len() - 2];
 
         // Tap Sticker -> opens Elements popover ABOVE bottom dock.
         let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, sticker_pos, false);
@@ -22792,18 +22775,19 @@ mod tests {
             "elements popover {pop_rect:?} must open ABOVE bottom dock {dock:?}"
         );
 
-        // Close popover and tap Export -> opens Export modal.
+        // Close the popover and tap the rightmost utility: Clear Page remains, while the
+        // former Export shortcut must stay absent from every toolbar layout.
         app.view.elements_popover_open = false;
         time += 0.04;
-        let shapes_before_export =
+        let shapes_before_clear =
             step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
-        let export_icons = collect_dock_icon_centers(&shapes_before_export, dock);
-        let export_click_pos = *export_icons.last().expect("Export icon center");
-        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, export_click_pos, false);
-        assert_eq!(
+        let utility_icons = collect_dock_icon_centers(&shapes_before_clear, dock);
+        let clear_click_pos = *utility_icons.last().expect("Clear Page icon center");
+        let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, clear_click_pos, false);
+        assert_ne!(
             app.view.active_modal,
             Some(crate::modal::ActiveModal::Export),
-            "tapping scrolled Export button must open Export modal"
+            "the Export toolbar shortcut must stay removed"
         );
 
         // Switch to Bottom mode -> tool dock is at TOP and Stickers popover opens BELOW top dock.
@@ -22831,7 +22815,7 @@ mod tests {
         );
         let top_icons = collect_dock_icon_centers(&shapes, top_dock);
         assert!(top_icons.len() >= 5);
-        let top_sticker_pos = top_icons[top_icons.len() - 3];
+        let top_sticker_pos = top_icons[top_icons.len() - 2];
         let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, top_sticker_pos, false);
         for _ in 0..3 {
             time += 0.04;
