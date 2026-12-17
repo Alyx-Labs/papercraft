@@ -900,7 +900,6 @@ fn draw_home_header_horizontal(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
                 ui.spacing_mut().item_spacing.x = 6.0;
 
                 draw_home_profile_button(app, ui, t);
-                crate::profile_drawer::draw_header_sync_button(app, ui, t);
                 draw_home_package_button(app, ui, t);
                 draw_home_open_pcraft_button(app, ui, t);
                 draw_search_input(app, ui, t);
@@ -915,7 +914,6 @@ fn draw_home_header_horizontal(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
                 ui.set_height(HEADER_ROW_HEIGHT);
                 ui.spacing_mut().item_spacing.x = 6.0;
                 draw_home_profile_button(app, ui, t);
-                crate::profile_drawer::draw_header_sync_button(app, ui, t);
             });
         });
         ui.add_space(6.0);
@@ -1021,7 +1019,7 @@ fn draw_home_header_vertical(
             draw_home_package_button_with_align(app, ui, Some(menu_align), t);
         });
 
-        let bottom_h = 8.0 + 4.0 + HEADER_ROW_HEIGHT + 6.0 + HEADER_ROW_HEIGHT;
+        let bottom_h = 8.0 + 6.0 + HEADER_ROW_HEIGHT;
         let rem_h = if compact_v {
             6.0
         } else {
@@ -1033,7 +1031,6 @@ fn draw_home_header_vertical(
             ui.set_width(content_w);
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
             home_rail_hairline_divider(ui, t);
-            crate::profile_drawer::draw_header_sync_button(app, ui, t);
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -6353,7 +6350,7 @@ mod tests {
     }
 
     #[test]
-    fn home_header_sync_icon_button_links_local_and_triggers_manual_sync() {
+    fn home_header_profile_button_opens_profile_without_sync_shortcut() {
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -6426,11 +6423,11 @@ mod tests {
         }
         assert!(
             !header_text.contains("Sync") && !header_text.contains("Offline"),
-            "header sync button must be icon-only without label text: {header_text}"
+            "Home header must not include a Sync shortcut or label: {header_text}"
         );
 
-        let sync_btn_pos = pos2(
-            header_rect.right() - profile_w - 6.0 - crate::icons::TOOLBAR_CONTROL_HEIGHT * 0.5,
+        let profile_pos = pos2(
+            header_rect.right() - profile_w * 0.5,
             header_rect.center().y,
         );
         for (idx, pressed) in [true, false].into_iter().enumerate() {
@@ -6440,9 +6437,9 @@ mod tests {
                     time: Some(0.30 + f64::from(idx as u32) * 0.04),
                     predicted_dt: 0.04,
                     events: vec![
-                        egui::Event::PointerMoved(sync_btn_pos),
+                        egui::Event::PointerMoved(profile_pos),
                         egui::Event::PointerButton {
-                            pos: sync_btn_pos,
+                            pos: profile_pos,
                             button: egui::PointerButton::Primary,
                             pressed,
                             modifiers: egui::Modifiers::NONE,
@@ -6457,12 +6454,16 @@ mod tests {
             );
             out.drop_without_applying_deltas();
         }
-        assert_eq!(
-            app.view.active_modal,
-            Some(crate::modal::ActiveModal::ConvertLocalAccount),
-            "clicking unlinked header Sync button must open ConvertLocalAccount modal"
+        assert!(
+            app.view.inspector_open,
+            "clicking the Home profile button must open Profile & Settings"
         );
-        crate::modal::close(&mut app);
+        assert_eq!(
+            sync_dispatches.load(Ordering::Relaxed),
+            0,
+            "the removed Home Sync button must not dispatch manual sync"
+        );
+        app.view.inspector_open = false;
 
         let acct = papercraft_sync::ActiveAccountSession {
             server_url: papercraft_sync_protocol::DEFAULT_SERVER_URL.to_string(),
@@ -6497,9 +6498,9 @@ mod tests {
                     time: Some(0.50 + f64::from(idx as u32) * 0.04),
                     predicted_dt: 0.04,
                     events: vec![
-                        egui::Event::PointerMoved(sync_btn_pos),
+                        egui::Event::PointerMoved(profile_pos),
                         egui::Event::PointerButton {
-                            pos: sync_btn_pos,
+                            pos: profile_pos,
                             button: egui::PointerButton::Primary,
                             pressed,
                             modifiers: egui::Modifiers::NONE,
@@ -6514,7 +6515,11 @@ mod tests {
             );
             out.drop_without_applying_deltas();
         }
-        assert_eq!(sync_dispatches.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            sync_dispatches.load(Ordering::Relaxed),
+            0,
+            "the Home profile button must not dispatch manual sync"
+        );
     }
 
     #[test]

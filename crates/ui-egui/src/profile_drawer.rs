@@ -1,15 +1,17 @@
 //! Right-hand Profile, Account Switching, Sync, Appearance & System drawer rendered on Home.
 
-use egui::{Color32, CornerRadius, Margin, Rect, Sense, Stroke, Vec2};
+#[cfg(test)]
+use egui::Color32;
+use egui::{CornerRadius, Margin, Sense, Stroke, Vec2};
 use papercraft_sync::{SyncConnectionState, SyncStatusSummary};
 
 use crate::PaperCraftApp;
 use crate::account_modal::{
     AddAccountMode, BannerTone, ProfileSection, ServerProbeState, account_avatar_icon_and_colors,
     draw_active_pill, draw_hairline, draw_section_card, draw_status_banner, fixed_secondary_button,
-    format_notebook_count, header_sync_button_colors, hollow_secondary_button, norm_probe_url_key,
-    probe_all_known_servers, render_account_email_card, render_accounts_switcher_section,
-    render_auth_banners, render_change_password_card, render_expired_session_reauth_box,
+    format_notebook_count, hollow_secondary_button, norm_probe_url_key, probe_all_known_servers,
+    render_account_email_card, render_accounts_switcher_section, render_auth_banners,
+    render_change_password_card, render_expired_session_reauth_box,
     render_forget_server_account_confirmation, render_local_profile_identity_card,
     render_profile_identity_card, render_server_probe_section, render_signed_in_server_card,
     render_startup_picker_switch, render_unsynced_switch_confirmation, sync_draft_from_session,
@@ -19,7 +21,7 @@ use crate::icons::{
     Icon, SwitchLayout, SwitchOption, compact_icon_button, paint_icon, segmented_switch,
 };
 use crate::modal::{danger_action_button, primary_action_button};
-use crate::sync_worker::{complete_sign_out, trigger_manual_sync};
+use crate::sync_worker::complete_sign_out;
 use crate::theme::Tokens;
 
 /// Renders the Profile & Settings header, section switches, and scrollable body.
@@ -384,108 +386,6 @@ fn open_convert_active_local_account(app: &mut PaperCraftApp) -> bool {
     } else {
         false
     }
-}
-
-/// Renders the icon-only Sync status & action button in the Home/Editor top bar.
-pub(crate) fn draw_header_sync_button(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-) -> egui::Response {
-    let summary = app.session.sync_status_summary();
-    let in_flight = app.session.is_sync_in_flight();
-    let cloud_pending = app.session.cloud_pending_changes_count();
-    let size = Vec2::splat(crate::icons::TOOLBAR_CONTROL_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let hover_t =
-            crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), response.hovered());
-        let (fill, border_stroke, icon_fg) = if !summary.signed_in {
-            let rest_fg = if t.is_dark {
-                t.header_fg_muted.gamma_multiply(0.55)
-            } else if t.header_fg_muted == Color32::WHITE {
-                t.header_fg_muted.gamma_multiply(0.85)
-            } else {
-                t.header_fg_muted
-            };
-            (
-                crate::motion::lerp_color(Color32::TRANSPARENT, t.header_control_hover, hover_t),
-                Stroke::NONE,
-                crate::motion::lerp_color(rest_fg, t.header_fg, hover_t),
-            )
-        } else {
-            let effective_state = if in_flight {
-                SyncConnectionState::Syncing
-            } else if summary.connection == SyncConnectionState::Synced && cloud_pending > 0 {
-                SyncConnectionState::Offline
-            } else {
-                summary.connection
-            };
-            let (fg, base_fill, base_border) = header_sync_button_colors(effective_state, t);
-            (
-                crate::motion::lerp_color(base_fill, fg, hover_t * 0.12),
-                Stroke::new(
-                    1.0,
-                    crate::motion::lerp_color(base_border, fg, hover_t * 0.45),
-                ),
-                fg,
-            )
-        };
-        let p = ui.painter();
-        p.rect(
-            rect,
-            CornerRadius::same(9),
-            fill,
-            border_stroke,
-            egui::StrokeKind::Inside,
-        );
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(18.0));
-        let sync_icon = if summary.signed_in {
-            Icon::Sync
-        } else {
-            Icon::SyncOff
-        };
-        paint_icon(p, icon_rect, sync_icon, icon_fg);
-    }
-
-    let tip = if !summary.signed_in {
-        "Not linked to a sync server — click to link this local account with email and password"
-            .to_string()
-    } else if app.session.is_session_expired() {
-        "Session expired — click to sign in and resume sync".to_string()
-    } else if in_flight {
-        "Syncing changes with server...".to_string()
-    } else {
-        match summary.connection {
-            SyncConnectionState::Error => "Sync issue — click to retry sync".to_string(),
-            SyncConnectionState::Offline => "Offline — click to retry sync".to_string(),
-            SyncConnectionState::Syncing => "Syncing changes with server...".to_string(),
-            SyncConnectionState::Synced if cloud_pending > 0 => {
-                format!("{cloud_pending} pending change(s) — click to sync now")
-            }
-            _ => "Synced with server — click to sync now".to_string(),
-        }
-    };
-
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip);
-    if response.clicked() {
-        if !summary.signed_in {
-            if !open_convert_active_local_account(app) {
-                app.view.account.add_account_mode = AddAccountMode::Server;
-                crate::modal::open(app, crate::modal::ActiveModal::AddAccount);
-            }
-        } else if app.session.is_session_expired() {
-            crate::open_profile_drawer(app);
-        } else if !in_flight {
-            app.view.account.error_message = None;
-            app.view.account.status_message = None;
-            trigger_manual_sync(app, ui.ctx());
-        }
-    }
-    response
 }
 
 fn draw_active_account_summary_card(

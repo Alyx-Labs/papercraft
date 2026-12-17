@@ -7912,6 +7912,38 @@ mod tests {
     }
 
     #[test]
+    fn rich_fonts_cover_representative_unicode_folder_names() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+
+        let families = ctx.fonts(|fonts| {
+            fonts
+                .definitions()
+                .families
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let sample = "Studies 📚 · Atenção · naïve · Ελληνικά · Русский";
+        ctx.fonts_mut(|fonts| {
+            for family in families {
+                let font_id = egui::FontId::new(14.0, family.clone());
+                for ch in sample.chars().filter(|ch| !ch.is_whitespace()) {
+                    assert!(
+                        fonts.has_glyph(&font_id, ch),
+                        "{family:?} is missing {ch:?} (U+{:04X}) from a folder name",
+                        ch as u32
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
     fn default_view_state_splits_sidebars_and_hides_modals() {
         let view = ViewState::default();
         assert_eq!(view.screen, AppScreen::Home);

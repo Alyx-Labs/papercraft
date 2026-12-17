@@ -7586,6 +7586,7 @@ pub(crate) fn status_badge_style(
 
 /// Semantic `(fg, fill, border)` colors for top-bar sync icon buttons that keep server status
 /// hues intact while guaranteeing clear button-background and border contrast on any header.
+#[cfg(test)]
 pub(crate) fn header_sync_button_colors(
     state: SyncConnectionState,
     t: &Tokens,

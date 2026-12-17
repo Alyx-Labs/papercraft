@@ -3538,6 +3538,10 @@ mod tests {
         assert!(validate_folder_name("   ", "", &existing, None).is_err());
         assert!(validate_folder_name("a/b", "", &existing, None).is_err());
         assert!(validate_folder_name("..", "", &existing, None).is_err());
+        assert_eq!(
+            validate_folder_name(" Estudos 📚 – Atenção ", "Escola", &existing, None),
+            Ok("Escola/Estudos 📚 – Atenção".to_string())
+        );
         assert!(validate_folder_name(&"x".repeat(49), "", &existing, None).is_err());
         let dup = validate_folder_name("math", "School", &existing, None);
         assert!(dup.is_err_and(|msg| msg.contains("already exists")));
