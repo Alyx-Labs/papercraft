@@ -952,7 +952,7 @@ fn resolved_dialog_spec(app: &PaperCraftApp, active: ActiveModal) -> DialogSpec 
     }
     if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing() {
         spec.title = "Edit Theme Preset";
-        spec.subtitle = "Update this preset's name, UI color, surface tint, or icon color.";
+        spec.subtitle = "Update this preset's name, UI colors, or canvas backdrop.";
     }
     spec
 }

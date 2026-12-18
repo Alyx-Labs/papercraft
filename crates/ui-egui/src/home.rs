@@ -12,9 +12,8 @@ use std::sync::Arc;
 use crate::PaperCraftApp;
 use crate::customization_modals::{paint_hardcover_book_cover, paint_paper_preview_colors};
 use crate::icons::{
-    Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, SwitchLayout, SwitchOption,
-    TOOLBAR_CONTROL_HEIGHT, compact_icon_button, icon_button, paint_icon, segmented_switch,
-    sidebar_edge_button_sized, toolbar_icon_button,
+    Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, TOOLBAR_CONTROL_HEIGHT,
+    compact_icon_button, icon_button, paint_icon, sidebar_edge_button_sized, toolbar_icon_button,
 };
 use crate::library_folders::{
     FOLDER_NAV_ICON_ASPECT, FolderGridSpec, FolderListSpec, FolderNode, LibraryAction,
@@ -30,7 +29,7 @@ use crate::theme::Tokens;
 const HEADER_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
 const UTILITY_BAR_ROW_HEIGHT: f32 = 28.0;
 const UNIFIED_HEADER_MIN_W: f32 = 820.0;
-const UNIFIED_RIGHT_CONTROLS_W: f32 = 504.0;
+const UNIFIED_RIGHT_CONTROLS_W: f32 = 264.0;
 const BRAND_BADGE_SIZE: f32 = HEADER_ROW_HEIGHT;
 const VERTICAL_HOME_HEADER_WIDTH: f32 = 52.0;
 const MIN_CARD_WIDTH: f32 = 232.0;
@@ -1315,6 +1314,14 @@ fn matching_notebook_indices(app: &PaperCraftApp) -> Vec<usize> {
     matched
 }
 
+fn notebook_content_type_rank(doc: &Document) -> u8 {
+    u8::from(
+        !doc.pdf_documents.is_empty()
+            || doc.pdf_backdrop.is_some()
+            || doc.pages.iter().any(|page| page.pdf_backdrop.is_some()),
+    )
+}
+
 /// Compare two notebooks deterministically for library sorting so instances with
 /// different slot orders (e.g. disk mtime vs. server pull order) render the same sequence.
 fn compare_notebook_sort_order(
@@ -1331,7 +1338,9 @@ fn compare_notebook_sort_order(
         .then_with(|| {
             let primary = match sort_by {
                 LibrarySortBy::ModifiedDate => da.updated_at_ms.cmp(&db.updated_at_ms),
-                LibrarySortBy::CreatedDate => da.created_at_ms.cmp(&db.created_at_ms),
+                LibrarySortBy::Type => {
+                    notebook_content_type_rank(da).cmp(&notebook_content_type_rank(db))
+                }
                 LibrarySortBy::Name => da
                     .title
                     .to_ascii_lowercase()
@@ -1341,7 +1350,8 @@ fn compare_notebook_sort_order(
         })
         .then_with(|| match sort_by {
             LibrarySortBy::ModifiedDate => apply_dir(da.created_at_ms.cmp(&db.created_at_ms)),
-            LibrarySortBy::CreatedDate => apply_dir(da.updated_at_ms.cmp(&db.updated_at_ms)),
+            LibrarySortBy::Type => apply_dir(da.created_at_ms.cmp(&db.created_at_ms))
+                .then_with(|| apply_dir(da.updated_at_ms.cmp(&db.updated_at_ms))),
             LibrarySortBy::Name => da
                 .title
                 .cmp(&db.title)
@@ -1400,25 +1410,26 @@ fn scope_badge_text(app: &PaperCraftApp, info: &SectionHeaderInfo<'_>) -> String
 #[derive(Default)]
 struct SectionHeaderClicks {
     actions: Vec<LibraryAction>,
+    create_notebook: bool,
     import_pdf: bool,
 }
 
-fn draw_import_pdf_header_button(
+fn draw_add_to_library_button(
     ui: &mut egui::Ui,
     can_create: bool,
     t: &Tokens,
     clicks: &mut SectionHeaderClicks,
 ) {
     let tip = if can_create {
-        "Import a PDF file as a new annotated notebook"
+        "Create a notebook or import a PDF"
     } else {
         "Maximum number of notebooks reached"
     };
-    let btn_id = ui.make_persistent_id("home_header_import_pdf_btn");
-    if crate::icons::compact_icon_button_rejectable(
+    let btn_id = ui.make_persistent_id("home_header_add_btn");
+    let response = crate::icons::compact_icon_button_rejectable(
         ui,
-        Icon::AddPage,
-        Some("Import PDF"),
+        Icon::Plus,
+        Some("New"),
         false,
         can_create,
         crate::icons::RejectClickOptions {
@@ -1427,28 +1438,21 @@ fn draw_import_pdf_header_button(
         },
         t,
     )
-    .on_hover_text(tip)
-    .clicked()
-    {
-        if can_create {
-            crate::motion::clear_reject_shake(ui.ctx(), btn_id);
-            clicks.import_pdf = true;
-        } else {
-            crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
-        }
-    }
-}
+    .on_hover_text(tip);
 
-fn draw_header_controls_divider(ui: &mut egui::Ui, t: &Tokens) {
-    let (slot, _) = ui.allocate_exact_size(Vec2::new(5.0, UTILITY_BAR_ROW_HEIGHT), Sense::hover());
-    if ui.is_rect_visible(slot) {
-        let x = slot.center().x.round();
-        let half_h = 8.0;
-        ui.painter().vline(
-            x,
-            (slot.center().y - half_h)..=(slot.center().y + half_h),
-            Stroke::new(1.0, t.border),
-        );
+    if can_create {
+        egui::Popup::menu(&response).width(188.0).show(|ui| {
+            if menu_item(ui, Icon::Notebook, "Create Notebook", true, false, t).clicked() {
+                clicks.create_notebook = true;
+                ui.close();
+            }
+            if menu_item(ui, Icon::AddPage, "Import PDF", true, false, t).clicked() {
+                clicks.import_pdf = true;
+                ui.close();
+            }
+        });
+    } else if response.clicked() {
+        crate::motion::trigger_reject_shake(ui.ctx(), btn_id);
     }
 }
 
@@ -1592,13 +1596,13 @@ fn draw_library_section_header(
     };
 
     let badge_text = scope_badge_text(app, info);
-    let show_import_pdf = !matches!(info.scope, LibraryScope::Trash);
+    let show_add_button = !matches!(info.scope, LibraryScope::Trash);
     let can_create = app.session.notebooks.len() < papercraft_engine::MAX_NOTEBOOKS;
     let avail_w = ui.available_width();
     let wide_row = avail_w >= 480.0;
 
     if unified_controls {
-        let max_group_w = if show_import_pdf {
+        let max_group_w = if show_add_button {
             (avail_w - UNIFIED_RIGHT_CONTROLS_W - 16.0).max(160.0)
         } else {
             avail_w
@@ -1617,17 +1621,16 @@ fn draw_library_section_header(
                 },
                 t,
             );
-            if show_import_pdf {
+            if show_add_button {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    draw_import_pdf_header_button(ui, can_create, t, &mut clicks);
-                    draw_header_controls_divider(ui, t);
+                    draw_add_to_library_button(ui, can_create, t, &mut clicks);
                     draw_library_view_controls_rtl(app, ui, false, t);
                 });
             }
         });
-    } else if wide_row || !show_import_pdf {
-        let max_group_w = if show_import_pdf {
+    } else if wide_row || !show_add_button {
+        let max_group_w = if show_add_button {
             (avail_w - 132.0).max(160.0)
         } else {
             avail_w
@@ -1646,9 +1649,9 @@ fn draw_library_section_header(
                 },
                 t,
             );
-            if show_import_pdf {
+            if show_add_button {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    draw_import_pdf_header_button(ui, can_create, t, &mut clicks);
+                    draw_add_to_library_button(ui, can_create, t, &mut clicks);
                 });
             }
         });
@@ -1668,7 +1671,7 @@ fn draw_library_section_header(
         });
         ui.add_space(6.0);
         crate::theme::studio_wrapped_row(ui, Vec2::new(6.0, 4.0), UTILITY_BAR_ROW_HEIGHT, |ui| {
-            draw_import_pdf_header_button(ui, can_create, t, &mut clicks);
+            draw_add_to_library_button(ui, can_create, t, &mut clicks);
         });
     }
 
@@ -1677,7 +1680,9 @@ fn draw_library_section_header(
         ui.add(egui::Label::new(RichText::new(description).size(12.0).color(t.text_muted)).wrap());
     }
 
-    if clicks.import_pdf {
+    if clicks.create_notebook {
+        modal::open(app, ActiveModal::NewNotebook);
+    } else if clicks.import_pdf {
         app.trigger_import_pdf_dialog(crate::PdfImportTarget::NewNotebook);
     }
     for action in clicks.actions {
@@ -1729,9 +1734,9 @@ fn draw_library_utility_bar(
     let est_right_w = if show_trash {
         0.0
     } else if compact_controls {
-        296.0
+        176.0
     } else {
-        386.0
+        190.0
     };
     let single_row_fits = if has_left {
         avail_w >= est_left_w + est_right_w + 16.0
@@ -1777,80 +1782,23 @@ fn draw_library_utility_bar(
     }
 }
 
-fn draw_library_view_switch(
-    app: &mut PaperCraftApp,
-    ui: &mut egui::Ui,
-    compact_icons: bool,
-    t: &Tokens,
-) {
+fn draw_library_view_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let view_mode = app.session.prefs.library_view_mode;
-    let active = match view_mode {
-        LibraryViewMode::Grid => 0,
-        LibraryViewMode::List => 1,
+    let (icon, tooltip) = match view_mode {
+        LibraryViewMode::Grid => (Icon::GridView, "Switch to list view"),
+        LibraryViewMode::List => (Icon::ListView, "Switch to grid view"),
     };
-    let options = [
-        SwitchOption::new(
-            Some(Icon::GridView),
-            (!compact_icons).then_some("Grid"),
-            "Switch to visual book grid layout",
-            true,
-        ),
-        SwitchOption::new(
-            Some(Icon::ListView),
-            (!compact_icons).then_some("List"),
-            "Switch to detailed list layout",
-            true,
-        ),
-    ];
-    let (clicked, _) = segmented_switch(
-        ui,
-        "home_library_view_switch",
-        &options,
-        Some(active),
-        SwitchLayout::Compact,
-        t,
-    );
-    if let Some(idx) = clicked {
-        let next = if idx == 0 { "grid" } else { "list" };
+    if compact_icon_button(ui, icon, None, false, true, t)
+        .on_hover_text(tooltip)
+        .clicked()
+    {
+        let next = match view_mode {
+            LibraryViewMode::Grid => "list",
+            LibraryViewMode::List => "grid",
+        };
         let _ = app
             .session
             .execute("library.setViewPrefs", &json!({ "view_mode": next }));
-    }
-}
-
-fn draw_library_sort_dir_switch(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let sort_by = app.session.prefs.library_sort_by;
-    let asc = app.session.prefs.library_sort_ascending;
-    let (labels, active, asc_for_idx) = if sort_by == LibrarySortBy::Name {
-        (["A-Z", "Z-A"], usize::from(!asc), [true, false])
-    } else {
-        (["Newest", "Oldest"], usize::from(asc), [false, true])
-    };
-    let options = [
-        SwitchOption::new(None, Some(labels[0]), "Sort ascending / newest first", true),
-        SwitchOption::new(
-            None,
-            Some(labels[1]),
-            "Sort descending / oldest first",
-            true,
-        ),
-    ];
-    let (clicked, _) = segmented_switch(
-        ui,
-        "home_library_sort_dir_switch",
-        &options,
-        Some(active),
-        SwitchLayout::Compact,
-        t,
-    );
-    if let Some(idx) = clicked {
-        let next_asc = asc_for_idx[idx];
-        if next_asc != asc {
-            let _ = app.session.execute(
-                "library.setViewPrefs",
-                &json!({ "sort_ascending": next_asc }),
-            );
-        }
     }
 }
 
@@ -1881,7 +1829,7 @@ fn draw_library_sort_combo(
     .response
     .on_hover_text("Choose how notebooks are sorted (favorites always appear first)");
     if selected_sort != sort_by {
-        let default_asc = selected_sort == LibrarySortBy::Name;
+        let default_asc = matches!(selected_sort, LibrarySortBy::Type | LibrarySortBy::Name);
         let _ = app.session.execute(
             "library.setViewPrefs",
             &json!({ "sort_by": selected_sort, "sort_ascending": default_asc }),
@@ -1896,8 +1844,7 @@ fn draw_library_view_controls_rtl(
     t: &Tokens,
 ) {
     ui.spacing_mut().item_spacing.x = 6.0;
-    draw_library_view_switch(app, ui, compact_controls, t);
-    draw_library_sort_dir_switch(app, ui, t);
+    draw_library_view_toggle(app, ui, t);
     draw_library_sort_combo(app, ui, compact_controls, t);
 }
 
@@ -1909,8 +1856,7 @@ fn draw_library_view_controls_ltr(
 ) {
     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
     draw_library_sort_combo(app, ui, compact_controls, t);
-    draw_library_sort_dir_switch(app, ui, t);
-    draw_library_view_switch(app, ui, compact_controls, t);
+    draw_library_view_toggle(app, ui, t);
 }
 
 fn draw_notebook_list(
@@ -4385,12 +4331,11 @@ mod tests {
                         draw_browse_button(&mut app, ui, &t);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            draw_library_view_switch(&mut app, ui, false, &t);
-                            draw_library_sort_dir_switch(&mut app, ui, &t);
+                            draw_library_view_toggle(&mut app, ui, &t);
                             let resp = crate::theme::studio_combo_box(
                                 ui,
                                 "test_uniform_combo",
-                                "Modified Date",
+                                "Date",
                                 128.0,
                                 |_| {},
                             )
@@ -4613,21 +4558,27 @@ mod tests {
             "expected '+' create card subtitle inside create_card_rect"
         );
 
-        let import_pdf_matches: Vec<Rect> = content_texts
+        let add_matches: Vec<Rect> = content_texts
             .iter()
-            .filter(|(txt, r)| txt == "Import PDF" && !create_rect.contains(r.center()))
+            .filter(|(txt, r)| txt == "New" && !create_rect.contains(r.center()))
             .map(|(_, r)| *r)
             .collect();
         assert_eq!(
-            import_pdf_matches.len(),
+            add_matches.len(),
             1,
-            "expected single 'Import PDF' button in folder header, got {import_pdf_matches:?}"
+            "expected single 'New' button in folder header, got {add_matches:?}"
         );
         assert!(
-            import_pdf_matches[0].bottom() < create_rect.top(),
-            "'Import PDF' header button ({:?}) must be above '+' card ({create_rect:?})",
-            import_pdf_matches[0]
+            add_matches[0].bottom() < create_rect.top(),
+            "'New' header button ({:?}) must be above '+' card ({create_rect:?})",
+            add_matches[0]
         );
+        for hidden_action in ["Create Notebook", "Import PDF"] {
+            assert!(
+                !content_texts.iter().any(|(txt, _)| txt == hidden_action),
+                "'{hidden_action}' must stay inside the closed New menu"
+            );
+        }
         for forbidden in [
             "All Notebooks",
             "New Notebook Here",
@@ -4650,7 +4601,7 @@ mod tests {
             "redundant 'New Notebook' button should not appear in folder header"
         );
 
-        // Narrow viewport wraps Import PDF cleanly without overflowing content_rect.
+        // Narrow viewport wraps the New button cleanly without overflowing content_rect.
         let narrow = Vec2::new(420.0, 640.0);
         for _ in 0..2 {
             let raw = egui::RawInput {
@@ -4667,16 +4618,16 @@ mod tests {
                 .find(|(txt, _)| txt == "mk")
                 .expect("mk folder title")
                 .1;
-            let import_r = narrow_texts
+            let add_r = narrow_texts
                 .iter()
-                .find(|(txt, _)| txt == "Import PDF")
-                .expect("Import PDF button")
+                .find(|(txt, _)| txt == "New")
+                .expect("New button")
                 .1;
             assert!(
-                import_r.top() > mk_title_r.bottom(),
-                "expected narrow Import PDF button ({import_r:?}) to wrap below title ({mk_title_r:?})"
+                add_r.top() > mk_title_r.bottom(),
+                "expected narrow New button ({add_r:?}) to wrap below title ({mk_title_r:?})"
             );
-            assert!(import_r.right() <= metrics.content_rect.right() + 2.0);
+            assert!(add_r.right() <= metrics.content_rect.right() + 2.0);
             out.drop_without_applying_deltas();
         }
 
@@ -4750,7 +4701,7 @@ mod tests {
     }
 
     #[test]
-    fn import_pdf_is_the_only_section_header_button_and_hidden_in_trash() {
+    fn add_menu_offers_create_and_import_actions_and_stays_hidden_in_trash() {
         fn header_button_rect(
             shapes: &[egui::epaint::ClippedShape],
             m: &HomeMetrics,
@@ -4768,6 +4719,51 @@ mod tests {
                 }
             }
             shapes.iter().find_map(|c| visit(&c.shape, m, label))
+        }
+
+        fn render(
+            ctx: &egui::Context,
+            app: &mut PaperCraftApp,
+            viewport: Vec2,
+            time: f64,
+        ) -> (Vec<egui::epaint::ClippedShape>, HomeMetrics) {
+            let mut metrics = HomeMetrics {
+                header_rect: Rect::NOTHING,
+                sidebar_rect: None,
+                drawer_rect: None,
+                content_rect: Rect::NOTHING,
+                folder_tile_rects: Vec::new(),
+                card_rects: Vec::new(),
+                create_card_rect: None,
+                first_card_actions_rect: Rect::NOTHING,
+            };
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    metrics = show_inner(app, ui);
+                },
+            );
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            (shapes, metrics)
+        }
+
+        fn open_add_menu(
+            ctx: &egui::Context,
+            app: &mut PaperCraftApp,
+            viewport: Vec2,
+            time: f64,
+        ) -> (Vec<egui::epaint::ClippedShape>, HomeMetrics) {
+            let (shapes, metrics) = render(ctx, app, viewport, time);
+            let add_rect = header_button_rect(&shapes, &metrics, "New")
+                .expect("New button should render before opening its menu");
+            click_home_at(ctx, app, viewport, add_rect.center(), time + 0.02);
+            render(ctx, app, viewport, time + 0.12)
         }
 
         let pdf_pick_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4794,100 +4790,61 @@ mod tests {
             LibraryScope::Tag("work".to_string()),
             LibraryScope::Trash,
         ];
+        let mut time = 0.2;
         for scope in scopes {
             crate::library_folders::set_scope(&mut app, scope.clone());
-            let mut new_rect = None;
-            let mut import_rect = None;
-            let mut subfolder_rect = None;
-            let mut rename_rect = None;
-            let mut color_rect = None;
-            let mut time = ctx.input(|i| i.time);
-            for _ in 0..3 {
-                time += 0.05;
-                let raw = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
-                    time: Some(time),
-                    ..Default::default()
-                };
-                let mut metrics = None;
-                let out = ctx.run_ui(raw, |ui| {
-                    crate::theme::apply_light_visuals(ui.ctx());
-                    metrics = Some(show_inner(&mut app, ui));
-                });
-                new_rect = metrics
-                    .as_ref()
-                    .and_then(|m| header_button_rect(&out.shapes, m, "New Notebook"));
-                import_rect = metrics
-                    .as_ref()
-                    .and_then(|m| header_button_rect(&out.shapes, m, "Import PDF"));
-                subfolder_rect = metrics
-                    .as_ref()
-                    .and_then(|m| header_button_rect(&out.shapes, m, "Subfolder"));
-                rename_rect = metrics
-                    .as_ref()
-                    .and_then(|m| header_button_rect(&out.shapes, m, "Rename"));
-                color_rect = metrics
-                    .as_ref()
-                    .and_then(|m| header_button_rect(&out.shapes, m, "Color"));
-                out.drop_without_applying_deltas();
+            let (shapes, metrics) = render(&ctx, &mut app, viewport, time);
+            let add_rect = header_button_rect(&shapes, &metrics, "New");
+            for hidden in ["New Notebook", "Create Notebook", "Import PDF"] {
+                assert!(
+                    header_button_rect(&shapes, &metrics, hidden).is_none(),
+                    "{hidden} must not render outside the New menu in {scope:?}"
+                );
             }
-
-            assert!(
-                new_rect.is_none(),
-                "redundant New Notebook header button must not render in {scope:?}"
-            );
-            assert!(
-                subfolder_rect.is_none(),
-                "redundant Subfolder header button must not render in {scope:?}"
-            );
-            assert!(
-                rename_rect.is_none(),
-                "redundant Rename header button must not render in {scope:?}"
-            );
-            assert!(
-                color_rect.is_none(),
-                "redundant Color header button must not render in {scope:?}"
-            );
+            for redundant in ["Subfolder", "Rename", "Color"] {
+                assert!(
+                    header_button_rect(&shapes, &metrics, redundant).is_none(),
+                    "redundant {redundant} header button must not render in {scope:?}"
+                );
+            }
 
             if scope == LibraryScope::Trash {
-                assert!(import_rect.is_none(), "Trash must not offer Import PDF");
+                assert!(add_rect.is_none(), "Trash must not offer the New menu");
+                time += 0.25;
                 continue;
             }
-            let import_r =
-                import_rect.unwrap_or_else(|| panic!("missing Import PDF button in {scope:?}"));
+            assert!(add_rect.is_some(), "missing New button in {scope:?}");
+
+            if scope == LibraryScope::All {
+                let (menu_shapes, menu_metrics) = open_add_menu(&ctx, &mut app, viewport, time);
+                let create_rect =
+                    header_button_rect(&menu_shapes, &menu_metrics, "Create Notebook")
+                        .expect("Create Notebook action in New menu");
+                assert!(
+                    header_button_rect(&menu_shapes, &menu_metrics, "Import PDF").is_some(),
+                    "Import PDF action should accompany Create Notebook"
+                );
+                click_home_at(&ctx, &mut app, viewport, create_rect.center(), time + 0.14);
+                assert_eq!(app.view.active_modal, Some(ActiveModal::NewNotebook));
+                modal::close(&mut app);
+                time += 0.25;
+            }
 
             let before_picks = pdf_pick_count.load(std::sync::atomic::Ordering::Relaxed);
-            let import_pos = import_r.center();
-            for (pressed, dt) in [(true, 0.05), (false, 0.10)] {
-                let raw = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
-                    time: Some(time + dt),
-                    events: vec![
-                        egui::Event::PointerMoved(import_pos),
-                        egui::Event::PointerButton {
-                            pos: import_pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                };
-                let out = ctx.run_ui(raw, |ui| {
-                    crate::theme::apply_light_visuals(ui.ctx());
-                    let _ = show_inner(&mut app, ui);
-                });
-                out.drop_without_applying_deltas();
-            }
+            let (menu_shapes, menu_metrics) = open_add_menu(&ctx, &mut app, viewport, time);
+            let import_rect = header_button_rect(&menu_shapes, &menu_metrics, "Import PDF")
+                .unwrap_or_else(|| panic!("missing Import PDF menu action in {scope:?}"));
+            click_home_at(&ctx, &mut app, viewport, import_rect.center(), time + 0.14);
             assert_eq!(
                 pdf_pick_count.load(std::sync::atomic::Ordering::Relaxed),
                 before_picks + 1,
-                "clicking Import PDF in {scope:?} should open the PDF file picker"
+                "Import PDF in {scope:?} should open the PDF file picker"
             );
             assert_eq!(
                 app.view.pdf_import_target,
                 crate::PdfImportTarget::NewNotebook
             );
+            time += 0.25;
         }
     }
 
@@ -4976,7 +4933,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_grid_list_switch_updates_home_view_transition_on_click_frame() {
+    fn clicking_grid_list_toggle_updates_home_view_transition_on_click_frame() {
         let mut app = PaperCraftApp::default();
         app.session
             .execute("notebook.create", &json!({ "title": "Studio Notes" }))
@@ -4984,11 +4941,11 @@ mod tests {
         let ctx = egui::Context::default();
         let viewport = Vec2::new(1280.0, 800.0);
 
-        let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Pos2> {
-            fn visit(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
+        let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Rect> {
+            fn visit(shape: &egui::Shape, needle: &str) -> Option<Rect> {
                 match shape {
                     egui::Shape::Text(t) if t.galley.text() == needle => {
-                        Some(t.pos + t.galley.rect.center().to_vec2())
+                        Some(t.visual_bounding_rect())
                     }
                     egui::Shape::Vec(items) => items.iter().find_map(|s| visit(s, needle)),
                     _ => None,
@@ -5022,8 +4979,9 @@ mod tests {
         );
         assert_eq!(app.view.motion.home_view.opacity(), 1.0);
 
-        let list_pos =
-            find_text(&settled_shapes, "List").expect("List segment in home utility bar");
+        let date_rect = find_text(&settled_shapes, "Date").expect("Date sort control");
+        // In the unified header the icon-only view toggle sits 6px after the 128px sort combo.
+        let view_toggle_pos = pos2(date_rect.left() + 138.0, date_rect.center().y);
         let mut click_out = None;
         for pressed in [true, false] {
             t += 0.02;
@@ -5033,9 +4991,9 @@ mod tests {
                     time: Some(t),
                     predicted_dt: 0.02,
                     events: vec![
-                        egui::Event::PointerMoved(list_pos),
+                        egui::Event::PointerMoved(view_toggle_pos),
                         egui::Event::PointerButton {
-                            pos: list_pos,
+                            pos: view_toggle_pos,
                             button: egui::PointerButton::Primary,
                             pressed,
                             modifiers: egui::Modifiers::NONE,
@@ -5483,7 +5441,7 @@ mod tests {
         let ctx = egui::Context::default();
         let viewport = Vec2::new(1280.0, 800.0);
         let mut color_btn_pos = None;
-        let mut import_btn_pos = None;
+        let mut add_btn_pos = None;
         let mut saw_lecture_notes = false;
         for _ in 0..2 {
             let raw = egui::RawInput {
@@ -5510,7 +5468,7 @@ mod tests {
             let mut lecture_pos = None;
             for clipped in &out.shapes {
                 find_label(&clipped.shape, "Color", &mut color_btn_pos);
-                find_label(&clipped.shape, "Import PDF", &mut import_btn_pos);
+                find_label(&clipped.shape, "New", &mut add_btn_pos);
                 find_label(&clipped.shape, "Lecture Notes", &mut lecture_pos);
             }
             saw_lecture_notes = lecture_pos.is_some();
@@ -5522,8 +5480,8 @@ mod tests {
             "redundant Color button should not clutter tag section header"
         );
         assert!(
-            import_btn_pos.is_some(),
-            "expected Import PDF button in tag section header"
+            add_btn_pos.is_some(),
+            "expected New button in tag section header"
         );
         assert!(saw_lecture_notes);
         assert_eq!(
@@ -6269,6 +6227,35 @@ mod tests {
     }
 
     #[test]
+    fn type_sort_separates_plain_notebooks_from_pdf_backed_notebooks() {
+        let plain = Document {
+            id: "plain".to_string(),
+            title: "Plain".to_string(),
+            ..Default::default()
+        };
+        let mut imported = Document {
+            id: "imported".to_string(),
+            title: "Imported".to_string(),
+            ..Default::default()
+        };
+        imported.pdf_documents.push(papercraft_doc::EmbeddedPdf {
+            name: "Imported.pdf".to_string(),
+            bytes: std::sync::Arc::new(b"%PDF-1.4\n".to_vec()),
+        });
+
+        assert_eq!(notebook_content_type_rank(&plain), 0);
+        assert_eq!(notebook_content_type_rank(&imported), 1);
+        assert_eq!(
+            compare_notebook_sort_order(&plain, &imported, 0, 1, LibrarySortBy::Type, true),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_notebook_sort_order(&plain, &imported, 0, 1, LibrarySortBy::Type, false),
+            std::cmp::Ordering::Greater
+        );
+    }
+
+    #[test]
     fn matching_notebook_indices_is_order_independent_for_inverted_slot_orders() {
         let mut english = papercraft_doc::Document {
             id: "nb-english".to_string(),
@@ -6302,7 +6289,7 @@ mod tests {
 
         for sort_by in [
             papercraft_doc::LibrarySortBy::ModifiedDate,
-            papercraft_doc::LibrarySortBy::CreatedDate,
+            papercraft_doc::LibrarySortBy::Type,
             papercraft_doc::LibrarySortBy::Name,
         ] {
             for asc in [false, true] {
@@ -8054,7 +8041,7 @@ mod tests {
         fn find_utility_bar_y(shapes: &[egui::epaint::ClippedShape]) -> Option<f32> {
             fn visit(shape: &egui::Shape, out: &mut Option<f32>) {
                 match shape {
-                    egui::Shape::Text(text) if text.galley.text() == "Grid" => {
+                    egui::Shape::Text(text) if text.galley.text() == "Date" => {
                         *out = Some(text.visual_bounding_rect().center().y);
                     }
                     egui::Shape::Vec(items) => {
@@ -8095,7 +8082,7 @@ mod tests {
                 y = find_utility_bar_y(&out.shapes);
                 out.drop_without_applying_deltas();
             }
-            y.expect("utility bar Grid control should render")
+            y.expect("utility bar Date control should render")
         };
 
         let root_y = measure_y(&mut app);
@@ -8266,18 +8253,18 @@ mod tests {
             "folder header must not render the cluttered instructional description, got {texts:?}"
         );
 
-        let import_r = texts
+        let add_r = texts
             .iter()
-            .find(|(s, _)| s == "Import PDF")
-            .expect("expected Import PDF button in folder header")
+            .find(|(s, _)| s == "New")
+            .expect("expected New button in folder header")
             .1;
         let title_r = texts
             .iter()
             .filter(|(s, _)| s == "Math")
             .min_by(|(_, a), (_, b)| {
-                (a.center().y - import_r.center().y)
+                (a.center().y - add_r.center().y)
                     .abs()
-                    .total_cmp(&(b.center().y - import_r.center().y).abs())
+                    .total_cmp(&(b.center().y - add_r.center().y).abs())
             })
             .expect("expected Math folder title")
             .1;
@@ -8288,38 +8275,30 @@ mod tests {
             .1;
         let sort_r = texts
             .iter()
-            .find(|(s, _)| s == "Modified Date")
-            .expect("expected Modified Date selector")
-            .1;
-        let newest_r = texts
-            .iter()
-            .find(|(s, _)| s == "Newest")
-            .expect("expected Newest sort switch")
-            .1;
-        let grid_r = texts
-            .iter()
-            .find(|(s, _)| s == "Grid")
-            .expect("expected Grid view switch")
+            .find(|(s, _)| s == "Date")
+            .expect("expected Date selector")
             .1;
 
         for (name, rect) in [
             ("title", title_r),
             ("badge", badge_r),
-            ("Modified Date", sort_r),
-            ("Newest", newest_r),
-            ("Grid", grid_r),
-            ("Import PDF", import_r),
+            ("Date", sort_r),
+            ("New", add_r),
         ] {
             assert!(
-                (rect.center().y - import_r.center().y).abs() <= 3.0,
-                "expected {name} ({rect:?}) to share the same centerline as Import PDF ({import_r:?})"
+                (rect.center().y - add_r.center().y).abs() <= 3.0,
+                "expected {name} ({rect:?}) to share the same centerline as New ({add_r:?})"
             );
         }
         assert!(title_r.right() < badge_r.left());
         assert!(badge_r.right() < sort_r.left());
-        assert!(sort_r.right() < newest_r.left());
-        assert!(newest_r.right() < grid_r.left());
-        assert!(grid_r.right() < import_r.left());
+        assert!(sort_r.right() < add_r.left());
+        for removed in ["Newest", "Oldest", "A-Z", "Z-A", "Grid", "List"] {
+            assert!(
+                !texts.iter().any(|(s, _)| s == removed),
+                "redundant view/sort control '{removed}' should not render"
+            );
+        }
 
         // Trash keeps its 30-day retention notice while non-Trash scopes omit descriptions.
         crate::library_folders::set_scope(&mut app, LibraryScope::Trash);

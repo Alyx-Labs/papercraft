@@ -51,6 +51,13 @@ are documented in THIRD-PARTY-LICENSES.md and ATTRIBUTION.md.
   * emoji-icon-font (complete fallback enabled via `monochrome_emoji_fonts`) —
     MIT License (Copyright (c) 2014 John Slegers). See
     crates/ui-egui/assets/fonts/emoji-icon-font-LICENSE.txt.
+- Updated NotoEmoji variable font
+  (crates/ui-egui/assets/fonts/NotoEmoji-Variable.ttf) —
+  SIL Open Font License 1.1 (Copyright 2013 Google LLC / Noto Authors).
+  See crates/ui-egui/assets/fonts/NotoEmoji-OFL.txt.
+- Noto Color Emoji (crates/ui-egui/assets/fonts/NotoColorEmoji-Regular.ttf) —
+  SIL Open Font License 1.1 (Google / Noto Authors).
+  See crates/ui-egui/assets/fonts/NotoColorEmoji-OFL.txt.
 - PDF & SVG rendering upstream notices:
   * hayro / hayro-font (PDFium/Foxit standard font assets): Copyright 2014
     PDFium Authors / Original code copyright 2014 Foxit Software Inc.

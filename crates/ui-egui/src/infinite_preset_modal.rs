@@ -2,12 +2,12 @@
 //!
 //! Keeps the Appearance sidebar uncluttered while giving users a focused, three-tab workspace
 //! (`UI Color`, `Icon Color`, and `Canvas`) to configure a preset's name, Light/Dark base mode,
-//! UI color, surface tint intensity, direct icon color, canvas backdrop color outside the page
-//! sheet, and Auto-contrast toggle with instant live preview and clean cancel rollback.
+//! UI color, direct icon color, canvas backdrop color outside the page sheet, and Auto-contrast
+//! toggle with instant live preview and clean cancel rollback.
 
 use egui::{
-    Color32, CornerRadius, FontId, Frame, Margin, Mesh, Rect, RichText, Sense, Stroke, StrokeKind,
-    Vec2, pos2,
+    Color32, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+    pos2,
 };
 use papercraft_color::Color;
 use papercraft_doc::{
@@ -58,6 +58,9 @@ const CANVAS_STARTER_COLORS: &[(&str, &str)] = &[
 
 const WHITE_ICON_COLOR: Color = Color::WHITE;
 const DARK_ICON_COLOR: Color = Color::new(27.0 / 255.0, 32.0 / 255.0, 40.0 / 255.0, 1.0);
+const PRESET_TAB_CONTENT_HEIGHT: f32 = 224.0;
+const COLOR_PICKER_HEIGHT: f32 = 128.0;
+const CANVAS_PICKER_HEIGHT: f32 = 110.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PresetEditorTab {
@@ -504,7 +507,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         SwitchOption::new(
             Some(Icon::Palette),
             Some("UI Color"),
-            "Choose the main studio color and surface tint strength",
+            "Choose the main studio color",
             true,
         ),
         SwitchOption::new(
@@ -543,19 +546,29 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     ui.add_space(10.0);
 
     section_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let tab_changed = match app.view.infinite_preset_editor.active_tab {
-            PresetEditorTab::Ui => render_ui_color_tab(ui, &mut app.view.infinite_preset_editor, t),
-            PresetEditorTab::Icon => {
-                render_icon_color_tab(ui, &mut app.view.infinite_preset_editor, t)
-            }
-            PresetEditorTab::Canvas => {
-                render_canvas_color_tab(ui, &mut app.view.infinite_preset_editor, t)
-            }
-        };
-        if tab_changed {
-            draft_changed = true;
-        }
+        let tab_content_w = ui.available_width();
+        ui.allocate_ui_with_layout(
+            Vec2::new(tab_content_w, PRESET_TAB_CONTENT_HEIGHT),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(tab_content_w);
+                ui.set_min_height(PRESET_TAB_CONTENT_HEIGHT);
+                let tab_changed = match app.view.infinite_preset_editor.active_tab {
+                    PresetEditorTab::Ui => {
+                        render_ui_color_tab(ui, &mut app.view.infinite_preset_editor, t)
+                    }
+                    PresetEditorTab::Icon => {
+                        render_icon_color_tab(ui, &mut app.view.infinite_preset_editor, t)
+                    }
+                    PresetEditorTab::Canvas => {
+                        render_canvas_color_tab(ui, &mut app.view.infinite_preset_editor, t)
+                    }
+                };
+                if tab_changed {
+                    draft_changed = true;
+                }
+            },
+        );
     });
 
     ui.add_space(10.0);
@@ -617,7 +630,7 @@ fn render_ui_color_tab(
     if draw_sv_hue_hex_picker(
         ui,
         ui_hex_id,
-        92.0,
+        COLOR_PICKER_HEIGHT,
         &mut draft.hsv,
         &mut draft.hex_draft,
         &mut draft.synced_rgb,
@@ -625,20 +638,6 @@ fn render_ui_color_tab(
     )
     .is_some()
     {
-        changed = true;
-    }
-
-    ui.add_space(11.0);
-    let ui_col_now = draft.current_ui_color();
-    if let Some(next_tint) = draw_tint_slider(
-        ui,
-        "infinite_preset_modal_tint_slider",
-        draft.base_theme,
-        ui_col_now,
-        draft.tint_intensity,
-        t,
-    ) {
-        draft.tint_intensity = next_tint;
         changed = true;
     }
 
@@ -676,7 +675,7 @@ fn render_icon_color_tab(
     if draw_sv_hue_hex_picker(
         ui,
         icon_hex_id,
-        92.0,
+        COLOR_PICKER_HEIGHT,
         &mut draft.icon_hsv,
         &mut draft.icon_hex_draft,
         &mut draft.icon_synced_rgb,
@@ -731,7 +730,7 @@ fn render_canvas_color_tab(
     if draw_sv_hue_hex_picker(
         ui,
         canvas_hex_id,
-        92.0,
+        CANVAS_PICKER_HEIGHT,
         &mut draft.canvas_hsv,
         &mut draft.canvas_hex_draft,
         &mut draft.canvas_synced_rgb,
@@ -743,70 +742,7 @@ fn render_canvas_color_tab(
         changed = true;
     }
 
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.set_min_height(24.0);
-        let status_text = if draft.canvas_color_custom {
-            "Custom backdrop color active"
-        } else {
-            "Matching UI theme automatically"
-        };
-        ui.label(RichText::new(status_text).size(11.0).color(t.text_muted));
-        if draft.canvas_color_custom {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let reset_resp = draw_match_ui_button(ui, t);
-                if reset_resp.clicked() {
-                    draft.canvas_color_custom = false;
-                    let derived = draft.derived_canvas_color();
-                    draft.sync_canvas_picker(derived);
-                    changed = true;
-                }
-            });
-        }
-    });
-
     changed
-}
-
-fn draw_match_ui_button(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
-    let label = "Match UI";
-    let font = FontId::proportional(11.0);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, t.text);
-    let icon_sz = 12.0;
-    let gap = 5.0;
-    let pad_x = 8.0;
-    let w = pad_x * 2.0 + icon_sz + gap + galley.size().x;
-    let h = 24.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let fill = crate::motion::lerp_color(t.field_bg, t.toolbar_bg, hover_t);
-        let border = crate::motion::lerp_color(t.border, t.accent, hover_t);
-        let fg = crate::motion::lerp_color(t.text_muted, t.text, hover_t);
-        p.rect(
-            rect,
-            CornerRadius::same(5),
-            fill,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
-        let icon_rect = Rect::from_center_size(
-            pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
-            Vec2::splat(icon_sz),
-        );
-        paint_icon(p, icon_rect, Icon::Reset, fg);
-        p.galley_with_override_text_color(
-            pos2(
-                icon_rect.right() + gap,
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            fg,
-        );
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Reset the canvas area to follow the UI theme automatically")
 }
 
 pub(crate) fn render_footer(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
@@ -1189,184 +1125,6 @@ fn draw_sv_hue_hex_picker(
     });
 
     picked_out
-}
-
-fn draw_tint_slider(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    base_theme: UiTheme,
-    target_color: Color,
-    current: f32,
-    t: &Tokens,
-) -> Option<f32> {
-    const TRACK_H: f32 = 10.0;
-    const THUMB_R: f32 = 7.0;
-    const THUMB_HOVER_R: f32 = 8.0;
-    const GRADIENT_STEPS: usize = 24;
-
-    let min = InfiniteThemeConfig::MIN_TINT_INTENSITY;
-    let max = InfiniteThemeConfig::MAX_TINT_INTENSITY;
-    let span = (max - min).max(1.0);
-    let clean_cur = InfiniteThemeConfig::sanitize_tint_intensity(current);
-    let is_default = (clean_cur - InfiniteThemeConfig::DEFAULT_TINT_INTENSITY).abs() < 0.5;
-    let neutral = match base_theme {
-        UiTheme::Light => Color32::from_rgb(0xE6, 0xE9, 0xEE),
-        UiTheme::Dark => Color32::from_rgb(0x26, 0x29, 0x2E),
-    };
-    let sample_color = |val: f32| -> Color32 {
-        let frac = ((val - min) / span).clamp(0.0, 1.0);
-        crate::motion::lerp_color(neutral, to_color32(target_color), frac)
-    };
-
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            Frame::new()
-                .fill(if is_default {
-                    t.toolbar_bg
-                } else {
-                    t.accent_soft
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    if is_default { t.border } else { t.accent },
-                ))
-                .corner_radius(CornerRadius::same(5))
-                .inner_margin(Margin::symmetric(7, 2))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!("{clean_cur:.0}%"))
-                            .size(11.0)
-                            .strong()
-                            .monospace()
-                            .color(if is_default { t.text_muted } else { t.accent }),
-                    );
-                });
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(RichText::new("Surface tint").size(12.0).color(t.text));
-            });
-        });
-    });
-
-    let slider_w = ui.available_width().max(80.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(slider_w, 24.0), Sense::click_and_drag());
-    let track_rect = Rect::from_min_max(
-        pos2(rect.left() + 4.0, rect.center().y - TRACK_H * 0.5),
-        pos2(rect.right() - 4.0, rect.center().y + TRACK_H * 0.5),
-    );
-    let cap_pad = TRACK_H * 0.5;
-    let travel_min_x = track_rect.left() + cap_pad;
-    let travel_max_x = (track_rect.right() - cap_pad).max(travel_min_x + 1.0);
-    let travel_w = (travel_max_x - travel_min_x).max(1.0);
-
-    let pointer_pos = resp
-        .interact_pointer_pos()
-        .or_else(|| ui.input(|i| i.pointer.interact_pos()));
-    let mut emitted = None;
-    if (resp.dragged_by(egui::PointerButton::Primary)
-        || resp.clicked_by(egui::PointerButton::Primary))
-        && let Some(pos) = pointer_pos
-    {
-        let frac = ((pos.x - travel_min_x) / travel_w).clamp(0.0, 1.0);
-        let next = (min + frac * span).round().clamp(min, max);
-        if (next - clean_cur).abs() >= 0.5 {
-            emitted = Some(next);
-        }
-    }
-
-    let display_val = emitted.unwrap_or(clean_cur);
-    let is_dragging = resp.dragged_by(egui::PointerButton::Primary);
-    let id = ui.make_persistent_id(id_salt);
-    let target_frac = ((display_val - min) / span).clamp(0.0, 1.0);
-    let anim_frac = ui
-        .ctx()
-        .animate_value_with_time(
-            id.with("frac"),
-            target_frac,
-            if is_dragging {
-                0.0
-            } else {
-                crate::motion::MICRO_DURATION_S
-            },
-        )
-        .clamp(0.0, 1.0);
-    let hover_t =
-        crate::motion::hover_factor(ui.ctx(), id.with("hov"), resp.hovered() && !is_dragging);
-    let drag_t = crate::motion::hover_factor(ui.ctx(), id.with("act"), is_dragging);
-    let active_t = hover_t.max(drag_t);
-
-    let thumb_center = pos2(travel_min_x + anim_frac * travel_w, track_rect.center().y);
-    if ui.is_rect_visible(track_rect) {
-        let p = ui.painter();
-        p.circle_filled(
-            pos2(travel_min_x, track_rect.center().y),
-            cap_pad,
-            sample_color(min),
-        );
-        p.circle_filled(
-            pos2(travel_max_x, track_rect.center().y),
-            cap_pad,
-            sample_color(max),
-        );
-
-        let mut mesh = Mesh::default();
-        for idx in 0..=GRADIENT_STEPS {
-            let frac = idx as f32 / GRADIENT_STEPS as f32;
-            let x = travel_min_x + frac * travel_w;
-            let col = sample_color(min + frac * span);
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: pos2(x, track_rect.top()),
-                uv: egui::epaint::WHITE_UV,
-                color: col,
-            });
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: pos2(x, track_rect.bottom()),
-                uv: egui::epaint::WHITE_UV,
-                color: col,
-            });
-            if idx > 0 {
-                let base = (idx as u32 - 1) * 2;
-                mesh.add_triangle(base, base + 2, base + 3);
-                mesh.add_triangle(base, base + 3, base + 1);
-            }
-        }
-        p.add(egui::Shape::mesh(mesh));
-
-        let track_border =
-            crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.7), active_t);
-        p.rect_stroke(
-            track_rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0, track_border),
-            StrokeKind::Inside,
-        );
-
-        let thumb_r = crate::motion::lerp_f32(THUMB_R, THUMB_HOVER_R, active_t);
-        if active_t > 0.01 {
-            p.circle_filled(
-                thumb_center,
-                thumb_r + 2.5 * active_t,
-                t.accent.gamma_multiply(0.20 * active_t),
-            );
-        }
-        p.circle(
-            thumb_center,
-            thumb_r,
-            t.field_bg,
-            Stroke::new(2.2, t.accent),
-        );
-        p.circle_filled(thumb_center, 3.0, sample_color(display_val));
-    }
-
-    resp.on_hover_cursor(if is_dragging {
-        egui::CursorIcon::Grabbing
-    } else {
-        egui::CursorIcon::PointingHand
-    })
-    .on_hover_text(format!(
-        "Adjust how strongly studio chrome absorbs the preset color ({display_val:.0}%)"
-    ));
-
-    emitted
 }
 
 fn checkbox_row(

@@ -2639,7 +2639,7 @@ mod auto_contrast_ui_tests {
         assert!(find_text_rect_in_shapes(&shapes_modal, "UI Color").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Icon Color").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Canvas").is_some());
-        assert!(find_text_rect_in_shapes(&shapes_modal, "Surface tint").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Surface tint").is_none());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Auto-contrast").is_some());
     }
 
@@ -2665,17 +2665,40 @@ mod auto_contrast_ui_tests {
             .expect("Light base mode button inside centered modal");
         let shapes_light_mode = click_at(ctx, app, modal_light.center(), time_s);
         assert_eq!(app.session.prefs.theme, UiTheme::Light);
+        let ui_auto_contrast_y =
+            find_exact_text_rect_in_shapes(&shapes_light_mode, "Auto-contrast")
+                .expect("Auto-contrast on UI Color tab")
+                .center()
+                .y;
 
         let icon_tab_r = find_text_rect_in_shapes(&shapes_light_mode, "Icon Color")
             .expect("Icon Color tab in centered modal");
         let shapes_icon_tab = click_at(ctx, app, icon_tab_r.center(), time_s);
         assert!(find_text_rect_in_shapes(&shapes_icon_tab, "Hex").is_some());
         assert!(find_exact_text_rect_in_shapes(&shapes_icon_tab, "Custom").is_none());
+        let icon_auto_contrast_y =
+            find_exact_text_rect_in_shapes(&shapes_icon_tab, "Auto-contrast")
+                .expect("Auto-contrast on Icon Color tab")
+                .center()
+                .y;
+        assert!(
+            (icon_auto_contrast_y - ui_auto_contrast_y).abs() <= 0.5,
+            "switching UI Color -> Icon Color moved Auto-contrast from {ui_auto_contrast_y} to {icon_auto_contrast_y}"
+        );
 
         let canvas_tab_r = find_text_rect_in_shapes(&shapes_icon_tab, "Canvas")
             .expect("Canvas tab in centered modal");
         let shapes_canvas_tab = click_at(ctx, app, canvas_tab_r.center(), time_s);
         assert!(find_text_rect_in_shapes(&shapes_canvas_tab, "Hex").is_some());
+        let canvas_auto_contrast_y =
+            find_exact_text_rect_in_shapes(&shapes_canvas_tab, "Auto-contrast")
+                .expect("Auto-contrast on Canvas tab")
+                .center()
+                .y;
+        assert!(
+            (canvas_auto_contrast_y - ui_auto_contrast_y).abs() <= 0.5,
+            "switching UI Color -> Canvas moved Auto-contrast from {ui_auto_contrast_y} to {canvas_auto_contrast_y}"
+        );
         let forest_swatch_r = find_modal_swatch_rect(&shapes_canvas_tab, forest_backdrop)
             .expect("Deep Forest canvas starter swatch");
         let shapes_canvas_picked = click_at(ctx, app, forest_swatch_r.center(), time_s);
@@ -2688,20 +2711,17 @@ mod auto_contrast_ui_tests {
                 .map(papercraft_color::Color::to_hex),
             Some("#14221C".to_string())
         );
-        let match_ui_r = find_text_rect_in_shapes(&shapes_canvas_picked, "Match UI")
-            .expect("Match UI reset button on Canvas tab");
-        let shapes_canvas_reset = click_at(ctx, app, match_ui_r.center(), time_s);
-        assert!(!app.view.infinite_preset_editor.canvas_color_custom);
-        assert!(app.session.prefs.infinite_theme.canvas_color.is_none());
-        assert!(
-            find_text_rect_in_shapes(&shapes_canvas_reset, "Matching UI theme automatically")
-                .is_some()
-        );
-
-        // Pick Deep Forest backdrop again so it is saved with the preset.
-        let forest_swatch_r2 = find_modal_swatch_rect(&shapes_canvas_reset, forest_backdrop)
-            .expect("Deep Forest canvas starter swatch after reset");
-        let shapes_canvas_final = click_at(ctx, app, forest_swatch_r2.center(), time_s);
+        for removed in [
+            "Match UI",
+            "Custom backdrop color active",
+            "Matching UI theme automatically",
+        ] {
+            assert!(
+                find_text_rect_in_shapes(&shapes_canvas_picked, removed).is_none(),
+                "removed Canvas status/action '{removed}' must not render"
+            );
+        }
+        let shapes_canvas_final = shapes_canvas_picked;
         assert_eq!(
             Tokens::for_prefs(&app.session.prefs).canvas_bg,
             forest_backdrop

@@ -1916,6 +1916,8 @@ impl Default for PaperCraftApp {
 pub(crate) const BRAND_DISPLAY_FAMILY: &str = "BrandDisplay";
 pub(crate) const BRAND_DISPLAY_BOLD_TTF: &[u8] =
     include_bytes!("../assets/fonts/BricolageGrotesque-Bold.ttf");
+const NOTO_EMOJI_VARIABLE_TTF: &[u8] = include_bytes!("../assets/fonts/NotoEmoji-Variable.ttf");
+const NOTO_COLOR_EMOJI_TTF: &[u8] = include_bytes!("../assets/fonts/NotoColorEmoji-Regular.ttf");
 
 impl PaperCraftApp {
     pub fn new(session: Session, mut hooks: PlatformHooks) -> Self {
@@ -4664,11 +4666,88 @@ impl PaperCraftApp {
         }
     }
 
+    #[cfg(windows)]
+    fn load_platform_unicode_font_fallbacks() -> Vec<(String, egui::FontData)> {
+        const MAX_SYSTEM_FONT_BYTES: u64 = 32 * 1024 * 1024;
+        let windows_dir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+        let fonts_dir = std::path::Path::new(&windows_dir).join("Fonts");
+        let candidates = [
+            ("Segoe UI Emoji", "segoeuiemoji.ttf"),
+            ("Segoe UI Symbol", "seguisym.ttf"),
+            ("Segoe UI", "segoeui.ttf"),
+        ];
+        let mut loaded = Vec::new();
+        for (name, filename) in candidates {
+            let path = fonts_dir.join(filename);
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_SYSTEM_FONT_BYTES
+            {
+                continue;
+            }
+            match std::fs::read(&path) {
+                Ok(bytes) => loaded.push((name.to_string(), egui::FontData::from_owned(bytes))),
+                Err(err) => log::debug!("Could not load system font `{}`: {err}", path.display()),
+            }
+        }
+        loaded
+    }
+
+    #[cfg(not(windows))]
+    fn load_platform_unicode_font_fallbacks() -> Vec<(String, egui::FontData)> {
+        Vec::new()
+    }
+
+    fn install_platform_unicode_font_fallbacks(fonts: &mut egui::FontDefinitions) {
+        let loaded = Self::load_platform_unicode_font_fallbacks();
+        if loaded.is_empty() {
+            return;
+        }
+        let mut names = Vec::with_capacity(loaded.len());
+        for (name, data) in loaded {
+            names.push(name.clone());
+            fonts.font_data.insert(name, std::sync::Arc::new(data));
+        }
+        for family in fonts.families.values_mut() {
+            let insert_at = family
+                .iter()
+                .position(|name| name == "NotoEmoji-Regular")
+                .unwrap_or(family.len());
+            let additional = names
+                .iter()
+                .filter(|name| !family.contains(name))
+                .cloned()
+                .collect::<Vec<_>>();
+            family.splice(insert_at..insert_at, additional);
+        }
+    }
+
     pub(crate) fn install_rich_fonts_if_needed(&mut self, ctx: &egui::Context) {
         if self.view.rich_fonts_installed {
             return;
         }
         let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "NotoColorEmoji".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(NOTO_COLOR_EMOJI_TTF)),
+        );
+        for family in fonts.families.values_mut() {
+            let insert_at = family
+                .iter()
+                .position(|name| name == "NotoEmoji-Regular")
+                .unwrap_or(family.len());
+            family.insert(insert_at, "NotoColorEmoji".to_owned());
+        }
+        fonts.font_data.insert(
+            "NotoEmoji-Regular".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(NOTO_EMOJI_VARIABLE_TTF).tweak(
+                egui::FontTweak {
+                    scale: 0.81,
+                    ..Default::default()
+                },
+            )),
+        );
         fonts.font_data.insert(
             "bricolage_bold".to_owned(),
             std::sync::Arc::new(egui::FontData::from_static(BRAND_DISPLAY_BOLD_TTF)),
@@ -4737,6 +4816,7 @@ impl PaperCraftApp {
                 .families
                 .insert(egui::FontFamily::Name(name.into()), list);
         }
+        Self::install_platform_unicode_font_fallbacks(&mut fonts);
         ctx.set_fonts(fonts);
         self.view.rich_fonts_installed = true;
     }
@@ -7911,6 +7991,34 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_unicode_font_fallbacks_register_in_all_families() {
+        let expected = PaperCraftApp::load_platform_unicode_font_fallbacks()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        if expected.is_empty() {
+            return;
+        }
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+        let definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        for name in expected {
+            assert!(definitions.font_data.contains_key(&name));
+            for (family, fonts) in &definitions.families {
+                assert!(
+                    fonts.iter().any(|entry| entry == &name),
+                    "{family:?} must include the Windows font fallback {name}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn rich_fonts_cover_representative_unicode_folder_names() {
         let mut app = PaperCraftApp::default();
@@ -7941,6 +8049,83 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn rich_fonts_cover_modern_emoji_folder_names() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+
+        let families = ctx.fonts(|fonts| {
+            fonts
+                .definitions()
+                .families
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let sample = "😀 🩷 👍 🚀 ✨ 🧠 🗂 🎉 🔥 ❤ 😊 · Atenção · Ελληνικά · Русский";
+        ctx.fonts_mut(|fonts| {
+            for family in families {
+                let font_id = egui::FontId::new(14.0, family.clone());
+                for ch in sample.chars().filter(|ch| !ch.is_whitespace()) {
+                    assert!(
+                        fonts.has_glyph(&font_id, ch),
+                        "{family:?} is missing {ch:?} (U+{:04X}) from a folder name",
+                        ch as u32
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn modern_emoji_rasterizes_as_actual_color_glyph_not_monochrome_outline() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+
+        let families = ctx.fonts(|fonts| {
+            fonts
+                .definitions()
+                .families
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        for family in families {
+            let galley = ctx.fonts_mut(|fonts| {
+                fonts.layout_no_wrap(
+                    "🩷".to_string(),
+                    egui::FontId::new(24.0, family.clone()),
+                    egui::Color32::WHITE,
+                )
+            });
+            let glyph = galley
+                .rows
+                .iter()
+                .flat_map(|row| &row.row.glyphs)
+                .find(|glyph| glyph.chr == '🩷')
+                .expect("modern emoji glyph should be present in the laid-out text");
+            assert!(
+                glyph.is_color,
+                "{family:?} must retain the emoji's rendered colors instead of a monochrome outline"
+            );
+        }
+        let atlas = ctx.fonts(|fonts| fonts.image());
+        assert!(
+            atlas.pixels.iter().any(|pixel| {
+                pixel.r() != pixel.g() || pixel.g() != pixel.b() || pixel.r() != pixel.b()
+            }),
+            "emoji atlas must contain actual color pixels"
+        );
     }
 
     #[test]

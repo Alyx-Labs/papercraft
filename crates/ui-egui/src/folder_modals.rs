@@ -1479,6 +1479,54 @@ mod tests {
     }
 
     #[test]
+    fn folder_name_text_edit_accepts_unicode_emoji_end_to_end() {
+        let mut app = PaperCraftApp::default();
+        open_new_folder(&mut app, "", None);
+        let ctx = egui::Context::default();
+        let sample = "Estudos 📚 Atenção 🩷";
+
+        for events in [
+            Vec::new(),
+            vec![egui::Event::Text(sample.to_string())],
+            Vec::new(),
+        ] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420.0, 100.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.install_rich_fonts_if_needed(ui.ctx());
+                    let _ = draw_name_field(
+                        ui,
+                        &mut app.view.folder_dialog_name,
+                        &mut app.view.folder_dialog_focus_pending,
+                    );
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+
+        assert_eq!(app.view.folder_dialog_name, sample);
+        assert_eq!(new_folder_validation(&app), Ok(sample.to_string()));
+        assert!(submit_new_folder(&mut app));
+        assert!(
+            app.session
+                .prefs
+                .library_folders
+                .contains(&sample.to_string())
+        );
+        assert_eq!(
+            current_scope(&app),
+            LibraryScope::Folder(sample.to_string())
+        );
+    }
+
+    #[test]
     fn rename_dialog_moves_folder_and_keeps_open_view_in_sync() {
         let mut app = PaperCraftApp::default();
         app.session

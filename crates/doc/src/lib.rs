@@ -5281,17 +5281,19 @@ impl LibraryViewMode {
 pub enum LibrarySortBy {
     #[default]
     ModifiedDate,
-    CreatedDate,
+    /// Content type, using the legacy `created_date` wire value for save compatibility.
+    #[serde(rename = "created_date")]
+    Type,
     Name,
 }
 
 impl LibrarySortBy {
-    pub const ALL: &[Self] = &[Self::ModifiedDate, Self::CreatedDate, Self::Name];
+    pub const ALL: &[Self] = &[Self::Type, Self::ModifiedDate, Self::Name];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ModifiedDate => "Modified Date",
-            Self::CreatedDate => "Created Date",
+            Self::ModifiedDate => "Date",
+            Self::Type => "Type",
             Self::Name => "Name",
         }
     }
@@ -10421,6 +10423,40 @@ mod tests {
         }
         let tiny = paper_template_geometry(8, 8, PaperTemplate::Checklist);
         assert!(tiny.lines.is_empty());
+    }
+
+    #[test]
+    fn library_type_sort_preserves_legacy_saved_preference_wire_format() {
+        assert_eq!(
+            serde_json::to_string(&LibrarySortBy::Type).expect("serialize Type sort"),
+            "\"created_date\""
+        );
+        assert_eq!(
+            serde_json::from_str::<LibrarySortBy>("\"created_date\"")
+                .expect("deserialize legacy Type sort"),
+            LibrarySortBy::Type
+        );
+        let labels: Vec<&str> = LibrarySortBy::ALL.iter().map(|sort| sort.label()).collect();
+        assert_eq!(labels, vec!["Type", "Date", "Name"]);
+    }
+
+    #[test]
+    fn folder_sanitizing_preserves_unicode_emoji_and_utf8_boundaries() {
+        assert_eq!(
+            sanitize_folder_path("  Estudos 📚/Atenção 🩷/中文  "),
+            "Estudos 📚/Atenção 🩷/中文"
+        );
+        assert_eq!(
+            folder_path_suffix("Estudos 📚/Atenção 🩷", "Estudos 📚").as_deref(),
+            Some("Atenção 🩷")
+        );
+
+        let long = "🩷".repeat(60);
+        let clean = sanitize_folder_path(&long);
+        assert_eq!(clean, "🩷".repeat(48));
+        assert_eq!(clean.chars().count(), 48);
+        assert!(clean.is_char_boundary(clean.len()));
+        assert!(std::str::from_utf8(clean.as_bytes()).is_ok());
     }
 
     #[test]

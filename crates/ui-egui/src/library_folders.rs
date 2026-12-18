@@ -3526,6 +3526,8 @@ mod tests {
         // Multi-byte names never panic on slicing.
         assert!(!path_within("Ünï/x", "Ün"));
         assert!(path_within("Ünï/x", "Ünï"));
+        assert!(path_within("Estudos 📚/Atenção 🩷", "Estudos 📚"));
+        assert!(!path_within("Estudos 📚/Atenção 🩷", "Estudos"));
     }
 
     #[test]

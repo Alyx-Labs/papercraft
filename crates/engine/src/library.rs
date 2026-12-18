@@ -3009,6 +3009,46 @@ mod tests {
     }
 
     #[test]
+    fn unicode_emoji_folder_names_persist_and_rename_without_utf8_loss() {
+        let dir = temp_lib_dir("unicode_emoji_folders");
+        let original = "Estudos 📚/Atenção 🩷";
+        let renamed = "Estudos 📚/Planejamento 🚀";
+        {
+            let mut session = Session::open_library(dir.0.clone());
+            session
+                .execute("library.folder.create", &json!({ "path": original }))
+                .unwrap();
+            session
+                .execute(
+                    "notebook.create",
+                    &json!({ "title": "Unicode Notes", "folder_path": original }),
+                )
+                .unwrap();
+            session
+                .execute(
+                    "library.folder.rename",
+                    &json!({ "old_path": original, "new_path": renamed }),
+                )
+                .unwrap();
+            assert_eq!(session.notebooks[0].folder_path, renamed);
+            session.save_library().unwrap();
+        }
+
+        let reopened = Session::open_library(dir.0.clone());
+        assert!(
+            reopened
+                .prefs
+                .library_folders
+                .contains(&renamed.to_string())
+        );
+        assert_eq!(reopened.notebooks[0].folder_path, renamed);
+        let raw = std::fs::read_to_string(dir.0.join(STUDIO_PREFS_FILE)).unwrap();
+        assert!(raw.contains("Estudos 📚"));
+        assert!(raw.contains("Planejamento 🚀"));
+        assert!(!raw.contains('�'));
+    }
+
+    #[test]
     fn large_embedded_pdf_notebook_persists_reloads_and_moves_to_trash() {
         let dir = temp_lib_dir("large_pdf_library");
         let mut large_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << >> >>\nendobj\n%".to_vec();
