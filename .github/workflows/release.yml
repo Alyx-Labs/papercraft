@@ -381,6 +381,10 @@ jobs:
     name: Build WebAssembly Bundle
     needs: [resolve]
     runs-on: ubuntu-latest
+    env:
+      # Preserve target_features so wasm-bindgen can configure wasm-opt,
+      # including when rebuilding older tags that stripped symbols globally.
+      CARGO_PROFILE_RELEASE_STRIP: none
     steps:
       - uses: actions/checkout@v4
         with:
