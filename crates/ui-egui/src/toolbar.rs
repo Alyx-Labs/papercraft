@@ -1236,6 +1236,37 @@ fn draw_pages_edge_button(
     }
 }
 
+/// Whether Editor chrome should currently use the auto-hide behavior.
+///
+/// Read-Only activates the same behavior temporarily without changing the
+/// user's persisted toolbar preference.
+pub(crate) fn chrome_auto_hide_active(app: &PaperCraftApp) -> bool {
+    app.session.prefs.toolbar_auto_hide || app.session.is_read_only()
+}
+
+fn sync_read_only_chrome_visibility(app: &mut PaperCraftApp) {
+    let read_only = app.session.is_read_only();
+    let static_chrome = !read_only && !app.session.prefs.toolbar_auto_hide;
+    if !read_only && !static_chrome {
+        return;
+    }
+
+    let state = &mut app.view.motion.toolbar_auto_hide;
+    state.hover_open = false;
+    state.activated_by_stylus = false;
+    state.pinned_by_click = false;
+    state.was_hovered_in_toolbar = false;
+    state.position_menu_open = false;
+    state.tab_strip_hold = false;
+    state.linger_remaining_s = 0.0;
+    state.resize_settle_s = 0.0;
+    state.last_step_time_s = None;
+    state.reveal = if static_chrome { 1.0 } else { 0.0 };
+    state.last_target_visible = static_chrome;
+    state.prev_enabled = !static_chrome;
+    state.initialized = true;
+}
+
 pub(crate) fn set_editor_read_only(app: &mut PaperCraftApp, enabled: bool) {
     if enabled {
         clear_overlay_tools(app, true);
@@ -1252,6 +1283,7 @@ pub(crate) fn set_editor_read_only(app: &mut PaperCraftApp, enabled: bool) {
     let _ = app
         .session
         .execute("editor.setReadOnly", &json!({ "enabled": enabled }));
+    sync_read_only_chrome_visibility(app);
 }
 
 fn draw_read_only_lock_button(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -6860,7 +6892,7 @@ fn show_top_context_tray_in_rect(
     } else {
         viewport.bottom()
     };
-    let auto_hide_clearance = if app.session.prefs.toolbar_auto_hide {
+    let auto_hide_clearance = if chrome_auto_hide_active(app) {
         (1.0 - crate::motion::ease_out_cubic(app.view.motion.toolbar_auto_hide.reveal))
             * (AUTO_HIDE_HANDLE_THICKNESS + 4.0)
     } else {
@@ -8889,7 +8921,7 @@ pub(crate) fn paint_editor_header_outer_edge(
 /// keeping canvas strokes from starting when revealing or tapping the toolbar.
 pub(crate) fn blocks_canvas_at(app: &PaperCraftApp, pos: Pos2) -> bool {
     if app.view.screen != crate::AppScreen::Editor
-        || !app.session.prefs.toolbar_auto_hide
+        || !chrome_auto_hide_active(app)
         || !pos.x.is_finite()
         || !pos.y.is_finite()
     {
@@ -10127,7 +10159,7 @@ fn reset_auto_hide_state_for_static(
 
 pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Rect {
     let t = Tokens::for_prefs(&app.session.prefs);
-    if app.session.prefs.toolbar_auto_hide {
+    if chrome_auto_hide_active(app) {
         show_editor_chrome(app, ui, &t)
     } else {
         let avail = ui.available_rect_before_wrap();
@@ -10143,7 +10175,7 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> egui::Re
             app.view.last_mobile_tool_dock_rect = None;
             egui::Rect::NOTHING
         };
-        if app.session.prefs.toolbar_auto_hide {
+        if chrome_auto_hide_active(app) {
             sync_auto_hide_geometry_for_enabled(app, rect, rect, avail, pos);
         } else {
             reset_auto_hide_state_for_static(app, rect, rect, avail, pos);
@@ -10166,7 +10198,7 @@ pub(crate) fn show_editor_chrome(
     let pos = app.session.prefs.toolbar_position;
     let avail = ui.available_rect_before_wrap();
     let split_mobile = app.uses_mobile_split_horizontal_toolbar(ui.ctx());
-    if !app.session.prefs.toolbar_auto_hide {
+    if !chrome_auto_hide_active(app) {
         let tab_out = crate::tab_strip::show(app, ui);
         let bar_rect = draw_static_toolbar_panel(app, ui, pos, t, false);
         crate::tab_strip::paint_active_tab_bridge(ui, &tab_out, t);
@@ -10179,7 +10211,7 @@ pub(crate) fn show_editor_chrome(
             egui::Rect::NOTHING
         };
         let combined_rect = union_valid_rects(tab_out.rect, bar_rect);
-        if app.session.prefs.toolbar_auto_hide {
+        if chrome_auto_hide_active(app) {
             sync_auto_hide_geometry_for_enabled(app, combined_rect, bar_rect, avail, pos);
         } else {
             reset_auto_hide_state_for_static(app, combined_rect, bar_rect, avail, pos);
@@ -10263,7 +10295,7 @@ pub(crate) fn show_auto_hide_reveal_handle(
     workspace_rect: egui::Rect,
     t: &Tokens,
 ) {
-    if !app.session.prefs.toolbar_auto_hide {
+    if !chrome_auto_hide_active(app) {
         app.view.motion.toolbar_auto_hide.last_handle_rect = egui::Rect::NOTHING;
         return;
     }
@@ -13248,7 +13280,9 @@ mod tests {
         assert!(!app.session.is_read_only());
         click_at(read_only_rect.center(), &mut app);
         assert!(app.session.is_read_only());
-        click_at(read_only_rect.center(), &mut app);
+        // Read-Only hides the chrome; the full-app reveal-flow test covers
+        // restoring it before using the lock button again.
+        set_editor_read_only(&mut app, false);
         assert!(!app.session.is_read_only());
 
         let was_pages_open = app.view.pages_sidebar_open;
@@ -23260,6 +23294,14 @@ mod tests {
         assert_eq!(app.view.last_inspector_rect, None);
 
         // Unlocking Read-Only keeps the sidebars closed rather than reopening them unexpectedly.
+        // Reveal the hidden chrome first, then use the same lock button again.
+        let handle = app.view.motion.toolbar_auto_hide.last_handle_rect;
+        assert!(rect_is_valid(handle));
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, handle.center());
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        let shapes = step_toolbar_frames(&ctx, &mut app, &mut time, 1);
+        let lock_pos =
+            find_read_only_button_pos(&shapes, app.view.motion.toolbar_auto_hide.last_toolbar_rect);
         let _ = click_toolbar_pos(&ctx, &mut app, &mut time, lock_pos);
         assert!(!app.session.is_read_only());
         assert!(!app.view.pages_sidebar_open);
@@ -23284,6 +23326,65 @@ mod tests {
         assert!(app.session.is_read_only());
         assert!(!app.view.pages_sidebar_open);
         assert!(!app.view.inspector_open);
+    }
+
+    #[test]
+    fn read_only_hides_and_reveals_chrome_without_changing_auto_hide_preference() {
+        let mut app = PaperCraftApp::default();
+        app.session.dismiss_welcome_banner();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.pages_sidebar_open = false;
+        app.view.inspector_open = false;
+
+        let ctx = egui::Context::default();
+        let mut time = 0.0_f64;
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 4);
+        assert!(!app.session.prefs.toolbar_auto_hide);
+        assert!(rect_is_valid(
+            app.view.motion.toolbar_auto_hide.last_toolbar_rect
+        ));
+        assert!(app.view.motion.toolbar_auto_hide.reveal >= 0.999);
+
+        set_editor_read_only(&mut app, true);
+        assert!(app.session.is_read_only());
+        assert!(!app.session.prefs.toolbar_auto_hide);
+        assert_eq!(app.view.motion.toolbar_auto_hide.reveal, 0.0);
+
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+        assert!(!rect_is_valid(
+            app.view.motion.toolbar_auto_hide.last_toolbar_rect
+        ));
+        let handle = app.view.motion.toolbar_auto_hide.last_handle_rect;
+        assert!(
+            rect_is_valid(handle),
+            "Read-Only must expose the reveal handle"
+        );
+
+        let _ = click_toolbar_pos(&ctx, &mut app, &mut time, handle.center());
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 6);
+        assert!(
+            app.view.motion.toolbar_auto_hide.reveal >= 0.99,
+            "the existing reveal interaction must restore toolbar and tabs"
+        );
+        assert!(rect_is_valid(
+            app.view.motion.toolbar_auto_hide.last_toolbar_rect
+        ));
+        assert!(!app.session.prefs.toolbar_auto_hide);
+
+        set_editor_read_only(&mut app, false);
+        let _ = step_toolbar_frames(&ctx, &mut app, &mut time, 2);
+        assert!(!app.session.is_read_only());
+        assert!(app.view.motion.toolbar_auto_hide.reveal >= 0.999);
+        assert!(rect_is_valid(
+            app.view.motion.toolbar_auto_hide.last_toolbar_rect
+        ));
+        assert_eq!(
+            app.view.motion.toolbar_auto_hide.last_handle_rect,
+            egui::Rect::NOTHING
+        );
+        assert!(!app.session.prefs.toolbar_auto_hide);
     }
 
     #[test]

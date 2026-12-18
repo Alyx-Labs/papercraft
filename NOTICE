@@ -57,6 +57,7 @@ are documented in THIRD-PARTY-LICENSES.md and ATTRIBUTION.md.
   See crates/ui-egui/assets/fonts/NotoEmoji-OFL.txt.
 - Noto Color Emoji (crates/ui-egui/assets/fonts/NotoColorEmoji-Regular.ttf) —
   SIL Open Font License 1.1 (Google / Noto Authors).
+  COLRv1-only repack; the unused OpenType SVG table is omitted.
   See crates/ui-egui/assets/fonts/NotoColorEmoji-OFL.txt.
 - PDF & SVG rendering upstream notices:
   * hayro / hayro-font (PDFium/Foxit standard font assets): Copyright 2014

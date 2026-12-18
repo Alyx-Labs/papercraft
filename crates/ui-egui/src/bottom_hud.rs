@@ -178,7 +178,13 @@ pub(crate) fn show_editor(
     app.view.last_bottom_hud_rect = None;
     let safe_w = crate::safe_viewport_rect(app, ui.ctx()).width();
     let m = HudMetrics::for_touch(app.view.touch_ergonomics_active);
-    let min_no_help_w = m.undo_pill_width() + m.group_gap + m.zoom_pill_width();
+    let show_history = !app.session.is_read_only();
+    let history_w = if show_history {
+        m.undo_pill_width() + m.group_gap
+    } else {
+        0.0
+    };
+    let min_no_help_w = history_w + m.zoom_pill_width();
     let min_with_help_w = min_no_help_w + m.group_gap + m.help_pill_width();
     if !workspace_rect.is_positive()
         || workspace_rect.width()
@@ -192,8 +198,7 @@ pub(crate) fn show_editor(
     let show_help = workspace_rect.width()
         >= (min_with_help_w + HUD_MARGIN_X * 2.0).max(MIN_HELP_VISIBLE_WIDTH)
         && !(app.view.touch_ergonomics_active && safe_w < 600.0);
-    let cluster_w = m.undo_pill_width()
-        + m.group_gap
+    let cluster_w = history_w
         + m.zoom_pill_width()
         + if show_help {
             m.group_gap + m.help_pill_width()
@@ -243,9 +248,13 @@ pub(crate) fn show_editor(
                             help_clicked = draw_help_pill(app, ui, m, interactive, t);
                         }
                         draw_zoom_pill(app, ui, m, interactive, t);
-                        draw_history_pill(app, ui, m, interactive, t);
+                        if show_history {
+                            draw_history_pill(app, ui, m, interactive, t);
+                        }
                     } else {
-                        draw_history_pill(app, ui, m, interactive, t);
+                        if show_history {
+                            draw_history_pill(app, ui, m, interactive, t);
+                        }
                         draw_zoom_pill(app, ui, m, interactive, t);
                         if show_help {
                             help_clicked = draw_help_pill(app, ui, m, interactive, t);
@@ -1170,11 +1179,19 @@ mod tests {
             "Redo pill must restore undone stroke without drawing stray ink (hud={hud:?}, undo={undo_pos:?}, redo={redo_pos:?})"
         );
 
-        // Read-Only disables Undo/Redo cleanly.
+        // Read-Only removes the history pill entirely instead of leaving disabled buttons.
         app.session
             .execute("editor.setReadOnly", &json!({ "enabled": true }))
             .unwrap();
         let _ = settle_frames(&ctx, &mut app, viewport, &mut time, 2);
+        let read_only_hud = app.view.last_bottom_hud_rect.expect("read-only bottom hud");
+        let m = HudMetrics::for_touch(false);
+        let expected_read_only_w = m.zoom_pill_width() + m.group_gap + m.help_pill_width();
+        assert!(
+            (read_only_hud.width() - expected_read_only_w).abs() <= 2.0,
+            "Read-Only HUD must contain only Zoom and Help (expected ~{expected_read_only_w}, got {read_only_hud:?})"
+        );
+        assert!(read_only_hud.width() < hud.width() - m.undo_pill_width());
         click_pos(&ctx, &mut app, viewport, &mut time, undo_pos);
         assert_eq!(app.session.doc.strokes.len(), 1);
     }

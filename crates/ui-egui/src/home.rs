@@ -3753,7 +3753,9 @@ mod tests {
         assert!(app.session.is_read_only());
         assert_eq!(app.view.screen, crate::AppScreen::Editor);
 
-        click_lock(0.3, &mut app);
+        // Read-Only now hides the chrome; the dedicated reveal-flow test covers
+        // restoring it before using the lock button again.
+        crate::toolbar::set_editor_read_only(&mut app, false);
         assert!(!app.session.is_read_only());
         assert_eq!(app.view.screen, crate::AppScreen::Editor);
     }

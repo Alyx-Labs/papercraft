@@ -20498,10 +20498,13 @@ mod tests {
             ctx.run_ui(raw, |ui| app.show_ui(ui))
         };
 
+        // Let the new auto-hide chrome settle before checking hover interaction.
+        run_editor_frame(&ctx, &mut app, 0.016, Vec::new());
+
         // Hover over canvas in Read-Only mode displays the Grab cursor instead of hiding it.
         let out_hover = run_frame_out(
             &mut app,
-            0.016,
+            0.032,
             vec![egui::Event::PointerMoved(pos2(600.0, 400.0))],
         );
         assert_eq!(
@@ -20514,7 +20517,7 @@ mod tests {
         run_editor_frame(
             &ctx,
             &mut app,
-            0.032,
+            0.048,
             vec![egui::Event::PointerButton {
                 pos: pos2(600.0, 400.0),
                 button: egui::PointerButton::Primary,
@@ -20524,7 +20527,7 @@ mod tests {
         );
         let out_drag = run_frame_out(
             &mut app,
-            0.048,
+            0.064,
             vec![egui::Event::PointerMoved(pos2(655.0, 435.0))],
         );
         assert_eq!(
@@ -20535,7 +20538,7 @@ mod tests {
         run_editor_frame(
             &ctx,
             &mut app,
-            0.064,
+            0.080,
             vec![egui::Event::PointerButton {
                 pos: pos2(655.0, 435.0),
                 button: egui::PointerButton::Primary,

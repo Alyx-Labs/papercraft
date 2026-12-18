@@ -17,6 +17,7 @@ mod clipboard_images;
 pub mod color_picker;
 pub mod customization_modals;
 pub mod data_privacy_modal;
+mod emoji_keycaps;
 pub mod export_modal;
 pub mod folder_modals;
 pub(crate) mod gpu_ink;
@@ -4475,7 +4476,7 @@ impl PaperCraftApp {
             return;
         }
         self.view.fullscreen_fallback = enabled;
-        if self.session.prefs.toolbar_auto_hide {
+        if toolbar::chrome_auto_hide_active(self) {
             let state = &mut self.view.motion.toolbar_auto_hide;
             state.resize_settle_s = 0.45;
             state.resize_settle_visible = state.reveal > 0.5;
@@ -4818,6 +4819,7 @@ impl PaperCraftApp {
         }
         Self::install_platform_unicode_font_fallbacks(&mut fonts);
         ctx.set_fonts(fonts);
+        emoji_keycaps::install(ctx);
         self.view.rich_fonts_installed = true;
     }
 
@@ -4927,7 +4929,7 @@ impl PaperCraftApp {
         let tokens = theme::Tokens::for_prefs(&self.session.prefs);
         let mobile_split_dock_edge = if self.view.motion.screen.rendered == AppScreen::Editor
             && self.uses_mobile_split_horizontal_toolbar(&ctx)
-            && (!self.session.prefs.toolbar_auto_hide
+            && (!toolbar::chrome_auto_hide_active(self)
                 || self.view.motion.toolbar_auto_hide.reveal > 0.5)
         {
             Some(toolbar::opposite_horizontal_pos(
@@ -5962,6 +5964,7 @@ fn render_auto_hide_toast(
     t: &theme::Tokens,
 ) {
     let pass_nr = ctx.cumulative_pass_nr();
+    let chrome_auto_hide = toolbar::chrome_auto_hide_active(app);
     let Some(toast) = app.view.motion.auto_hide_toast.as_mut() else {
         return;
     };
@@ -5990,7 +5993,7 @@ fn render_auto_hide_toast(
     if resolve_storage_banner(app).is_some() {
         top_y += 44.0;
     }
-    if app.session.prefs.toolbar_auto_hide
+    if chrome_auto_hide
         && app.session.prefs.toolbar_position == papercraft_doc::ToolbarPosition::Top
     {
         let handle = app.view.motion.toolbar_auto_hide.last_handle_rect;
@@ -7991,6 +7994,84 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bundled_color_emoji_font_is_compact_and_preserves_every_colr_v1_glyph() {
+        fn be_u16(bytes: &[u8], offset: usize) -> u16 {
+            u16::from_be_bytes(bytes[offset..offset + 2].try_into().unwrap())
+        }
+
+        fn be_u32(bytes: &[u8], offset: usize) -> u32 {
+            u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap())
+        }
+
+        fn table<'a>(font: &'a [u8], wanted: &[u8; 4]) -> Option<&'a [u8]> {
+            let count = be_u16(font, 4) as usize;
+            (0..count).find_map(|index| {
+                let record = 12 + index * 16;
+                let tag: &[u8; 4] = font[record..record + 4].try_into().unwrap();
+                if tag != wanted {
+                    return None;
+                }
+                let offset = be_u32(font, record + 8) as usize;
+                let length = be_u32(font, record + 12) as usize;
+                Some(&font[offset..offset + length])
+            })
+        }
+
+        // The COLR renderer does not consume OpenType SVG documents. Keep them out
+        // of every platform binary while retaining the complete COLRv1 glyph set.
+        assert!(
+            NOTO_COLOR_EMOJI_TTF.len() <= 5 * 1024 * 1024,
+            "the embedded emoji font must stay compact ({} bytes)",
+            NOTO_COLOR_EMOJI_TTF.len()
+        );
+        assert!(table(NOTO_COLOR_EMOJI_TTF, b"SVG ").is_none());
+
+        let colr = table(NOTO_COLOR_EMOJI_TTF, b"COLR").unwrap();
+        assert_eq!(be_u16(colr, 0), 1, "the font must retain COLRv1 paints");
+        let base_list = be_u32(colr, 14) as usize;
+        let base_count = be_u32(colr, base_list) as usize;
+        assert!(
+            base_count >= 4_000,
+            "unexpectedly small COLRv1 base glyph set: {base_count}"
+        );
+        let base_glyphs = (0..base_count)
+            .map(|index| be_u16(colr, base_list + 4 + index * 6))
+            .collect::<std::collections::HashSet<_>>();
+
+        let cmap = table(NOTO_COLOR_EMOJI_TTF, b"cmap").unwrap();
+        let encoding_count = be_u16(cmap, 2) as usize;
+        let format_12 = (0..encoding_count)
+            .map(|index| be_u32(cmap, 4 + index * 8 + 4) as usize)
+            .find(|offset| be_u16(cmap, *offset) == 12)
+            .expect("the emoji font must provide a Unicode format-12 cmap");
+        let group_count = be_u32(cmap, format_12 + 12) as usize;
+        let mut mappings = 0_u32;
+        for group in 0..group_count {
+            let record = format_12 + 16 + group * 12;
+            let start = be_u32(cmap, record);
+            let end = be_u32(cmap, record + 4);
+            let first_glyph = be_u32(cmap, record + 8);
+            for codepoint in start..=end {
+                mappings += 1;
+                // Space, joiners, and tag characters intentionally have no color
+                // paint; every other mapped glyph must retain its COLRv1 record.
+                if matches!(codepoint, 0x20 | 0x200D | 0xE0000..=0xE01EF) {
+                    continue;
+                }
+                let glyph = (first_glyph + codepoint - start) as u16;
+                assert!(
+                    base_glyphs.contains(&glyph),
+                    "U+{codepoint:04X} maps to glyph {glyph}, which has no COLRv1 paint"
+                );
+            }
+        }
+        assert!(
+            mappings >= 1_500,
+            "emoji cmap coverage regressed: {mappings}"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_unicode_font_fallbacks_register_in_all_families() {
@@ -8101,23 +8182,26 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         for family in families {
-            let galley = ctx.fonts_mut(|fonts| {
-                fonts.layout_no_wrap(
-                    "🩷".to_string(),
-                    egui::FontId::new(24.0, family.clone()),
-                    egui::Color32::WHITE,
-                )
-            });
-            let glyph = galley
-                .rows
-                .iter()
-                .flat_map(|row| &row.row.glyphs)
-                .find(|glyph| glyph.chr == '🩷')
-                .expect("modern emoji glyph should be present in the laid-out text");
-            assert!(
-                glyph.is_color,
-                "{family:?} must retain the emoji's rendered colors instead of a monochrome outline"
-            );
+            for emoji in ['😀', '🩷', '👍', '🚀', '✨', '🧠', '🎉', '🔥', '😊', '🫠']
+            {
+                let galley = ctx.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(
+                        emoji.to_string(),
+                        egui::FontId::new(24.0, family.clone()),
+                        egui::Color32::WHITE,
+                    )
+                });
+                let glyph = galley
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.row.glyphs)
+                    .find(|glyph| glyph.chr == emoji)
+                    .unwrap_or_else(|| panic!("{emoji} should be present in the laid-out text"));
+                assert!(
+                    glyph.is_color,
+                    "{family:?} must retain {emoji}'s rendered colors instead of a monochrome outline"
+                );
+            }
         }
         let atlas = ctx.fonts(|fonts| fonts.image());
         assert!(
@@ -8126,6 +8210,57 @@ mod tests {
             }),
             "emoji atlas must contain actual color pixels"
         );
+    }
+
+    #[test]
+    fn complex_emoji_sequences_keep_color_presentation() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+
+        let families = ctx.fonts(|fonts| {
+            fonts
+                .definitions()
+                .families
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        for family in families {
+            for sequence in [
+                "👨👩👧👦",
+                "👩💻",
+                "👍🏽",
+                "🇧🇷",
+                "❤️",
+                "🏳️🌈",
+                "🧑🏽🚀",
+                "1️⃣",
+                "#️⃣",
+                "*️⃣",
+                "0️⃣",
+                "9️⃣",
+            ] {
+                let galley = ctx.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(
+                        sequence.to_string(),
+                        egui::FontId::new(24.0, family.clone()),
+                        egui::Color32::WHITE,
+                    )
+                });
+                assert!(
+                    galley
+                        .rows
+                        .iter()
+                        .flat_map(|row| &row.row.glyphs)
+                        .any(|glyph| glyph.is_color),
+                    "{family:?} must keep color presentation for {sequence}"
+                );
+            }
+        }
     }
 
     #[test]
