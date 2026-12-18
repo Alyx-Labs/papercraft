@@ -33,7 +33,8 @@ const UNIFIED_RIGHT_CONTROLS_W: f32 = 264.0;
 const BRAND_BADGE_SIZE: f32 = HEADER_ROW_HEIGHT;
 const VERTICAL_HOME_HEADER_WIDTH: f32 = 52.0;
 const MIN_CARD_WIDTH: f32 = 232.0;
-const CARD_HEIGHT: f32 = 272.0;
+const CARD_HEIGHT: f32 = 234.0;
+const TRASH_CARD_HEIGHT: f32 = 272.0;
 const CARD_MARGIN: i8 = 12;
 const CARD_GAP: f32 = 16.0;
 const ROW_GAP: f32 = 16.0;
@@ -322,8 +323,15 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                                 };
                             if !body_snap.matching.is_empty() || body_snap.show_create_card {
                                 ui.add_space(22.0);
-                                draw_notebooks_section_heading(ui, layout.content_w, &t);
-                                ui.add_space(14.0);
+                                draw_notebooks_section_heading(ui, &t);
+                                let notebooks_gap = if app.session.prefs.library_view_mode
+                                    == LibraryViewMode::List
+                                {
+                                    10.0
+                                } else {
+                                    6.0
+                                };
+                                ui.add_space(notebooks_gap);
                             }
                         }
 
@@ -462,14 +470,19 @@ fn draw_notebook_grid(
     let grid_w = cols as f32 * card_w + cols.saturating_sub(1) as f32 * CARD_GAP;
 
     ui.spacing_mut().item_spacing = Vec2::new(CARD_GAP, ROW_GAP);
+    let row_height = if slots.iter().any(|slot| matches!(slot, GridSlot::Trash(_))) {
+        TRASH_CARD_HEIGHT
+    } else {
+        CARD_HEIGHT
+    };
     for row in slots.chunks(cols) {
-        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(grid_w, CARD_HEIGHT), Sense::hover());
+        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(grid_w, row_height), Sense::hover());
         for (col_idx, &slot) in row.iter().enumerate() {
             let cell_min = pos2(
                 row_rect.left() + col_idx as f32 * (card_w + CARD_GAP),
                 row_rect.top(),
             );
-            let cell_rect = Rect::from_min_size(cell_min, Vec2::new(card_w, CARD_HEIGHT));
+            let cell_rect = Rect::from_min_size(cell_min, Vec2::new(card_w, row_height));
             let mut cell_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(cell_rect)
@@ -2088,17 +2101,8 @@ fn draw_folders_section_heading(ui: &mut egui::Ui, t: &Tokens) {
     ui.label(RichText::new("Folders").size(15.0).strong().color(t.text));
 }
 
-fn draw_notebooks_section_heading(ui: &mut egui::Ui, content_w: f32, t: &Tokens) {
+fn draw_notebooks_section_heading(ui: &mut egui::Ui, t: &Tokens) {
     ui.label(RichText::new("Notebooks").size(15.0).strong().color(t.text));
-    ui.add_space(8.0);
-    let (line_rect, _) = ui.allocate_exact_size(Vec2::new(content_w, 1.0), Sense::hover());
-    if ui.is_rect_visible(line_rect) {
-        ui.painter().hline(
-            line_rect.x_range(),
-            line_rect.center().y,
-            Stroke::new(1.0, t.border),
-        );
-    }
 }
 
 fn draw_notebook_sync_pill(ui: &mut egui::Ui, status: EntitySyncStatus, t: &Tokens) {
@@ -2592,7 +2596,7 @@ fn draw_trash_card(
     let hover_id = ui.make_persistent_id(("papercraft_home_trash_hover", idx));
     let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
     let inner_w = (card_w - f32::from(CARD_MARGIN) * 2.0).max(1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, TRASH_CARD_HEIGHT), Sense::hover());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(12), t.field_bg);
@@ -3121,7 +3125,7 @@ fn rounded_rect_asym_outline_points(
 }
 
 fn floating_showcase_rects(well_rect: Rect, hover_t: f32) -> (Rect, Rect) {
-    let avail_h = (well_rect.height() - 28.0).clamp(112.0, 166.0);
+    let avail_h = well_rect.height().clamp(112.0, 166.0);
     let max_book_w = ((well_rect.width() - 24.0) / 1.54).max(52.0);
     let book_w = (avail_h * 0.72).min(max_book_w).round();
     let book_h = (book_w / 0.72).min(avail_h).round();
@@ -7630,7 +7634,7 @@ mod tests {
     }
 
     #[test]
-    fn all_notebooks_shows_folders_section_new_folder_card_and_notebooks_divider() {
+    fn all_notebooks_shows_folders_section_new_folder_card_and_notebooks_heading() {
         fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
             fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
                 match shape {
