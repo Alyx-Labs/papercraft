@@ -254,6 +254,17 @@ jobs:
             APP_VER="0.13.3"
           fi
 
+          # hdiutil needs space for both a temporary read-write image and the
+          # final compressed image. Reclaim the Cargo build intermediates first,
+          # keeping only the final executables needed by the app bundles.
+          MACOS_BIN_DIR="${RUNNER_TEMP}/papercraft-macos-${{ matrix.macos_arch }}"
+          rm -rf "${MACOS_BIN_DIR}"
+          mkdir -p "${MACOS_BIN_DIR}"
+          cp "target/${{ matrix.target }}/release/papercraft" "${MACOS_BIN_DIR}/papercraft"
+          cp "target/${{ matrix.target }}/release/papercraft-server" "${MACOS_BIN_DIR}/papercraft-server"
+          rm -rf target
+          df -h .
+
           build_macos_dmg() {
             local bin_src="$1"
             local bin_name="$2"
@@ -328,7 +339,7 @@ jobs:
 
           # TODO(org): Adjust bundle_id prefix if Alyx Labs uses a custom domain other than com.alyxlabs.
           build_macos_dmg \
-            "target/${{ matrix.target }}/release/papercraft" \
+            "${MACOS_BIN_DIR}/papercraft" \
             "papercraft" \
             "PaperCraft" \
             "com.alyxlabs.papercraft" \
@@ -337,13 +348,14 @@ jobs:
             "${{ matrix.tar_artifact }}"
 
           build_macos_dmg \
-            "target/${{ matrix.target }}/release/papercraft-server" \
+            "${MACOS_BIN_DIR}/papercraft-server" \
             "papercraft-server" \
             "PaperCraft Server" \
             "com.alyxlabs.papercraft.server" \
             "public.app-category.utilities" \
             "${{ matrix.server_artifact }}" \
             "${{ matrix.server_tar_artifact }}"
+          rm -rf "${MACOS_BIN_DIR}"
       - uses: actions/upload-artifact@v4
         with:
           name: app-${{ matrix.target }}
