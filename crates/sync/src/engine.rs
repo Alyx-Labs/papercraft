@@ -903,9 +903,10 @@ fn merge_pulled_folders(
 ) -> Vec<RemoteFolderRecord> {
     let mut by_id: HashMap<String, RemoteFolderRecord> = HashMap::new();
     for rf in pre_pull_folders.iter().cloned().chain(final_folders) {
+        // Skip our own accepted writes and any older pre-push snapshot of the same folder.
         if accepted_folders
             .iter()
-            .any(|af| af.folder_id == rf.folder_id && af.new_version == rf.version)
+            .any(|af| af.folder_id == rf.folder_id && af.new_version >= rf.version)
         {
             continue;
         }
@@ -991,9 +992,12 @@ fn select_pulled_prefs(
         (None, Some(c)) => Some(c),
         (None, None) => None,
     }?;
-    if let Some((acked_ver, acked_hash)) = ack_prefs
+    // Any record at or below the version this cycle just pushed is either our own echo or a
+    // stale pre-push snapshot (e.g. the pre-pull taken before a prefs-only push that skipped
+    // the final pull). Returning it would roll freshly pushed local prefs back and then forward
+    // again on the next watch-triggered pull, causing visible UI ping-pong.
+    if let Some((acked_ver, _)) = ack_prefs
         && best.version <= *acked_ver
-        && best.content_hash == *acked_hash
     {
         return None;
     }
