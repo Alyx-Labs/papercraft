@@ -967,6 +967,7 @@ struct ButtonStyle {
     pad_right: f32,
     on_header: bool,
     borderless_at_rest: bool,
+    accent_filled: bool,
 }
 
 impl ButtonStyle {
@@ -983,6 +984,7 @@ impl ButtonStyle {
             pad_right: 10.0,
             on_header: false,
             borderless_at_rest: false,
+            accent_filled: false,
         }
     }
 
@@ -999,6 +1001,7 @@ impl ButtonStyle {
             pad_right: 8.0,
             on_header: false,
             borderless_at_rest: false,
+            accent_filled: false,
         }
     }
 
@@ -1015,6 +1018,7 @@ impl ButtonStyle {
             pad_right: 10.0,
             on_header: false,
             borderless_at_rest: false,
+            accent_filled: false,
         }
     }
 
@@ -1031,6 +1035,7 @@ impl ButtonStyle {
             pad_right: 9.5,
             on_header: false,
             borderless_at_rest: false,
+            accent_filled: false,
         }
     }
 
@@ -1047,6 +1052,7 @@ impl ButtonStyle {
             pad_right: 10.0,
             on_header: true,
             borderless_at_rest: false,
+            accent_filled: false,
         }
     }
 
@@ -1073,6 +1079,25 @@ impl ButtonStyle {
             pad_right: 10.0,
             on_header: false,
             borderless_at_rest,
+            accent_filled: false,
+        }
+    }
+
+    /// Solid theme-accent button with a lightly rounded (rectangular) shape.
+    const fn accent_rect() -> Self {
+        Self {
+            max_width: None,
+            height: 28.0,
+            min_width: 28.0,
+            corner_radius: 7,
+            icon_dim: 14.0,
+            font_size: 11.8,
+            pad_left: 10.0,
+            gap: 5.0,
+            pad_right: 11.0,
+            on_header: false,
+            borderless_at_rest: false,
+            accent_filled: true,
         }
     }
 }
@@ -1378,6 +1403,35 @@ pub fn compact_icon_button_rejectable(
     )
 }
 
+/// Rectangular tactile button filled with the theme's accent color (`28.0` px tall).
+///
+/// Used for primary create actions so they inherit the active theme color instead of
+/// blending into the toolbar. Supports disabled-click rejection shake and an explicit ID.
+pub fn accent_rect_button_rejectable(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: Option<&str>,
+    enabled: bool,
+    opts: RejectClickOptions,
+    t: &Tokens,
+) -> Response {
+    draw_styled_icon_button_with_opts(
+        ui,
+        icon,
+        label,
+        ButtonInteractState {
+            selected: false,
+            icon_active: false,
+            enabled,
+            opts,
+            dynamic_color: None,
+            thin_lucide: false,
+        },
+        &ButtonStyle::accent_rect(),
+        t,
+    )
+}
+
 /// Tactile button scaled proportionally (`32.0` px tall) for the floating context tray.
 pub fn tray_icon_button(
     ui: &mut egui::Ui,
@@ -1567,7 +1621,16 @@ fn draw_styled_icon_button_with_opts(
             0.0
         };
         let (hover_fill, active_fill, rest_stroke_base, hover_stroke, active_stroke, active_fg) =
-            if style.on_header {
+            if style.accent_filled {
+                (
+                    t.accent_hover,
+                    t.accent_hover,
+                    Color32::TRANSPARENT,
+                    Color32::TRANSPARENT,
+                    Color32::TRANSPARENT,
+                    t.on_accent,
+                )
+            } else if style.on_header {
                 (
                     t.header_control_hover,
                     t.header_active_bg,
@@ -1591,7 +1654,15 @@ fn draw_styled_icon_button_with_opts(
                     t.accent,
                 )
             };
-        let rest_fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t);
+        let rest_fill = if style.accent_filled {
+            if enabled {
+                t.accent
+            } else {
+                t.accent.gamma_multiply(0.5)
+            }
+        } else {
+            crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t)
+        };
         let base_fill = crate::motion::lerp_color(rest_fill, active_fill, select_t);
         let rest_stroke = crate::motion::lerp_color(rest_stroke_base, hover_stroke, hover_t);
         let base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
@@ -1612,6 +1683,8 @@ fn draw_styled_icon_button_with_opts(
         } else if style.on_header {
             let c = crate::motion::lerp_color(text_rest, active_fg, select_t);
             (c, c)
+        } else if style.accent_filled {
+            (t.on_accent, t.on_accent)
         } else {
             let text_c = crate::motion::lerp_color(text_rest, active_fg, select_t);
             let icon_active = if t.has_custom_icon_color {

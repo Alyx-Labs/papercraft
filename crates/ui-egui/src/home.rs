@@ -1439,11 +1439,10 @@ fn draw_add_to_library_button(
         "Maximum number of notebooks reached"
     };
     let btn_id = ui.make_persistent_id("home_header_add_btn");
-    let response = crate::icons::compact_icon_button_rejectable(
+    let response = crate::icons::accent_rect_button_rejectable(
         ui,
         Icon::Plus,
         Some("New"),
-        false,
         can_create,
         crate::icons::RejectClickOptions {
             allow_reject_click: true,
@@ -1828,19 +1827,44 @@ fn draw_library_sort_combo(
     } else {
         128.0
     };
-    crate::theme::studio_combo_box(
-        ui,
-        "home_sort_by_combo",
-        RichText::new(sort_by.label()).size(11.8).color(t.text),
-        combo_w,
-        |ui| {
-            for &opt in LibrarySortBy::ALL {
-                ui.selectable_value(&mut selected_sort, opt, opt.label());
+    // Match the compact grid/list toggle: no fill at rest, a hairline border, and the
+    // theme accent on hover/selection. Keep the popup menu on the regular theme visuals.
+    let original_visuals = ui.visuals().clone();
+    let response = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for visuals in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                visuals.corner_radius = CornerRadius::same(9);
             }
-        },
-    )
-    .response
-    .on_hover_text("Choose how notebooks are sorted (favorites always appear first)");
+            widgets.inactive.bg_fill = Color32::TRANSPARENT;
+            widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            widgets.inactive.bg_stroke = Stroke::new(1.0, t.border);
+            widgets.hovered.bg_fill = t.border.gamma_multiply(0.45);
+            widgets.hovered.weak_bg_fill = t.border.gamma_multiply(0.45);
+            widgets.hovered.bg_stroke = Stroke::new(1.0, t.text_muted.gamma_multiply(0.5));
+            widgets.active.bg_fill = t.accent_soft;
+            widgets.active.weak_bg_fill = t.accent_soft;
+            widgets.active.bg_stroke = Stroke::new(1.0, t.accent);
+            crate::theme::studio_combo_box(
+                ui,
+                "home_sort_by_combo",
+                RichText::new(sort_by.label()).size(11.8).color(t.text),
+                combo_w,
+                |ui| {
+                    *ui.visuals_mut() = original_visuals.clone();
+                    for &opt in LibrarySortBy::ALL {
+                        ui.selectable_value(&mut selected_sort, opt, opt.label());
+                    }
+                },
+            )
+            .response
+        })
+        .inner;
+    response.on_hover_text("Choose how notebooks are sorted (favorites always appear first)");
     if selected_sort != sort_by {
         let default_asc = matches!(selected_sort, LibrarySortBy::Type | LibrarySortBy::Name);
         let _ = app.session.execute(
@@ -4315,6 +4339,102 @@ mod tests {
         assert!(m_480_settings.header_rect.right() <= 480.5);
         assert!(m_480_settings.content_rect.right() <= 480.5);
         assert!(m_480_settings.drawer_rect.unwrap().right() <= 480.5);
+    }
+
+    #[test]
+    fn library_new_button_has_accent_fill_and_sort_combo_matches_compact_toggle() {
+        fn collect_texts(shape: &egui::Shape, target: &str, out: &mut Vec<Rect>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == target => {
+                    out.push(text.visual_bounding_rect());
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_texts(item, target, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn has_accent_squircle(shape: &egui::Shape, center: Pos2, accent: Color32) -> bool {
+            match shape {
+                egui::Shape::Path(path)
+                    if path.closed
+                        && path.fill == accent
+                        && (path.visual_bounding_rect().height() - UTILITY_BAR_ROW_HEIGHT).abs()
+                            <= 1.0
+                        && path.visual_bounding_rect().contains(center) =>
+                {
+                    true
+                }
+                egui::Shape::Vec(items) => items
+                    .iter()
+                    .any(|item| has_accent_squircle(item, center, accent)),
+                _ => false,
+            }
+        }
+        fn has_filled_combo_frame(shape: &egui::Shape, center: Pos2, fill: Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == fill
+                        && (rect.rect.height() - UTILITY_BAR_ROW_HEIGHT).abs() <= 1.0
+                        && (100.0..=140.0).contains(&rect.rect.width())
+                        && rect.rect.contains(center) =>
+                {
+                    true
+                }
+                egui::Shape::Vec(items) => items
+                    .iter()
+                    .any(|item| has_filled_combo_frame(item, center, fill)),
+                _ => false,
+            }
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session.prefs.theme = papercraft_doc::UiTheme::Light;
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+
+        let t = Tokens::for_prefs(&app.session.prefs);
+        let (mut new_rects, mut date_rects) = (Vec::new(), Vec::new());
+        for clipped in &shapes {
+            collect_texts(&clipped.shape, "New", &mut new_rects);
+            collect_texts(&clipped.shape, "Date", &mut date_rects);
+        }
+        let new_center = new_rects
+            .iter()
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("header New button label")
+            .center();
+        let date_center = date_rects.first().expect("sort combo label").center();
+
+        assert!(
+            shapes
+                .iter()
+                .any(|c| has_accent_squircle(&c.shape, new_center, t.accent)),
+            "New button must be filled with the theme accent color"
+        );
+        assert!(
+            !shapes
+                .iter()
+                .any(|c| has_filled_combo_frame(&c.shape, date_center, t.field_bg)),
+            "sort combo must use the compact button styling (transparent rest fill)"
+        );
     }
 
     #[test]
