@@ -76,6 +76,10 @@
   <sub>Listed on <a href="https://idmo.app/p/paper-craft">idmo.app</a> and <a href="https://alternativeto.net/software/paper-craft/about/">AlternativeTo</a> — stars, follows, and reviews help others discover PaperCraft.</sub>
 </p>
 
+<p align="center">
+  <img src="docs/images/papercraft-highlight.svg" alt="PaperCraft — Key Highlights" width="100%">
+</p>
+
 > [!IMPORTANT]
 > **Public Beta — Feature Polish & Community Testing**
 >
@@ -114,6 +118,10 @@ PaperCraft is built around three simple principles:
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="docs/images/papercraft-status.svg" alt="PaperCraft — Platform & Engine Status" width="100%">
+</p>
 
 ## Downloads
 
@@ -316,6 +324,10 @@ cargo run -p papercraft-cli -- run path/to/script.json --output target/page.png
 
 ## Under the hood
 
+<p align="center">
+  <img src="docs/images/papercraft-architecture.svg" alt="PaperCraft — Pure-Rust Architecture & Sync Flow" width="100%">
+</p>
+
 - **Rust workspace:** geometry, color, raster, document, painting, composition, file format, engine, sync, and UI crates are separated into layers.
 - **Serializable documents:** notebook data is independent of the UI, with large point buffers shared through `Arc`.
 - **Rendering, math & vector export (`papercraft-compose`):** handles CPU page rasterization (used by the CLI and PNG paths), offline LaTeX/`mhchem` math SVG rendering (`RaTeX`), scalable SVG export, and multi-page vector PDF export with pass-through preservation of imported PDF vectors.
@@ -331,15 +343,20 @@ Install the Rust toolchain (**1.95+**, via [rustup](https://rustup.rs/)), clone 
 
 > Need the full step-by-step guide? See the [Command Reference](docs/COMMANDS.md).
 
-### Supported platforms & testing status
+### Supported platforms & status
+
+<p align="center">
+  <img src="docs/images/papercraft-charts.svg" alt="PaperCraft — Metrics & Capability Charts" width="100%">
+</p>
 
 | Platform | Status | What works today | Notes |
 |---|---|---|---|
-| **Windows (`x86_64`)** | Supported & tested | Native Desktop (`papercraft`), Server Tray App (`papercraft-server`), CLI server, full Windows Ink hardware stylus (pressure, tilt, barrel buttons, eraser end), clipboard text/image paste | Primary tested beta platform |
-| **Linux (`x86_64`, Wayland & X11)** | Supported (CI-verified) | Native Desktop (`papercraft`), Server Tray App (`papercraft-server` via `ksni`), CLI server, `zenity`/`kdialog` file dialogs, `wl-clipboard`/`xclip`/`xsel` text & image clipboard paste, `/sys/class/input` stylus detection | Native XInput2 / Wayland `zwp_tablet_v2` barrel/tilt monitor is planned; full stylus barrel/tilt works today in Linux browsers via WebAssembly `PointerEvent` |
-| **macOS (`aarch64` & `x86_64`)** | Experimental — **needs community testing** | Compiles in GitHub Actions release builds for both Apple Silicon (`arm64`) and Intel (`x86_64`) with `osascript` file dialogs and `pbpaste`/`pbcopy` text & image clipboard support | **Not yet tested on physical Mac hardware** — bug reports and test feedback from macOS users are very welcome; native AppKit stylus hook is planned |
-| **Web (WebAssembly)** | Supported & tested | Runs 100% client-side in modern browsers on Windows, Linux, macOS, and tablets ([web.papercraft.ink](https://web.papercraft.ink/)); W3C `PointerEvent` stylus pressure, tilt, rotation, barrel buttons, and inverted eraser end | Offline persistence in IndexedDB (`papercraft_storage`, with cross-tab live sync and `localStorage` legacy migration/fallback), browser print, and optional self-hosted server sync |
-| **Android (`arm64-v8a`)** | Beta — available on GitHub Releases & [F-Droid](https://f-droid.org/packages/ink.papercraft.app/) | Native Android app for Android 8.0+ (`minSdk` 26): full notebook canvas, stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional self-hosted sync | APK attached to every clean release (also on [F-Droid](https://f-droid.org/packages/ink.papercraft.app/)); store listing metadata lives in `fastlane/metadata/android/` and `distribution/android/` |
+| **Windows (`x86_64`)** | Public Beta | Native Desktop (`papercraft`), Server Tray App (`papercraft-server`), CLI server, full Windows Ink hardware stylus (pressure, tilt, barrel buttons, eraser end), clipboard text/image paste | Primary desktop beta target |
+| **Linux (`x86_64`, Wayland & X11)** | Public Beta (CI-verified) | Native Desktop (`papercraft`), Server Tray App (`papercraft-server` via `ksni`), CLI server, `zenity`/`kdialog` file dialogs, `wl-clipboard`/`xclip`/`xsel` text & image clipboard paste, `/sys/class/input` stylus detection | Native XInput2 / Wayland `zwp_tablet_v2` barrel/tilt monitor is planned; full stylus barrel/tilt works today in Linux browsers via WebAssembly `PointerEvent` |
+| **macOS (`aarch64` & `x86_64`)** | Experimental (Beta) | Compiles in GitHub Actions release builds for both Apple Silicon (`arm64`) and Intel (`x86_64`) with `osascript` file dialogs and `pbpaste`/`pbcopy` text & image clipboard support | Needs physical Mac hardware feedback; native AppKit stylus hook is planned |
+| **Web (WebAssembly)** | Public Beta | Runs 100% client-side in modern browsers on Windows, Linux, macOS, and tablets ([web.papercraft.ink](https://web.papercraft.ink/)); W3C `PointerEvent` stylus pressure, tilt, rotation, barrel buttons, and inverted eraser end | Offline persistence in IndexedDB (`papercraft_storage`, with cross-tab live sync and `localStorage` legacy migration/fallback), browser print, and optional self-hosted server sync |
+| **Android (`arm64-v8a`)** | Public Beta — GitHub Releases & [F-Droid](https://f-droid.org/packages/ink.papercraft.app/) | Native Android app for Android 8.0+ (`minSdk` 26): full notebook canvas, stylus pressure/tilt/rotation, barrel buttons, eraser end, local-first storage, and optional self-hosted sync | APK attached to every clean release (also on [F-Droid](https://f-droid.org/packages/ink.papercraft.app/)); store listing metadata lives in `fastlane/metadata/android/` and `distribution/android/` |
+| **iOS & iPadOS** | Upcoming | Planned lightweight native port powered by the same decoupled `L0–L5` Rust engine | Architecture is already decoupled from the UI shell (`L6`) to support future iOS and iPadOS builds without rewriting the core |
 
 ### Quick command reference
 

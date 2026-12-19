@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="370" viewBox="0 0 880 370" role="img" aria-label="PaperCraft v0.13.4-beta Platform and Engine Status">
+  <defs>
+    <linearGradient id="mainBarGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1f6feb"/>
+      <stop offset="100%" stop-color="#93d7ff"/>
+    </linearGradient>
+    <linearGradient id="iceBarGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1f6feb"/>
+      <stop offset="100%" stop-color="#93d7ff"/>
+    </linearGradient>
+    <linearGradient id="iceSoftGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1f6feb" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#93d7ff" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace; }
+    .title { fill: #f0f6fc; }
+    .body { fill: #c9d1d9; }
+    .muted { fill: #8b949e; }
+    .accent { fill: #93d7ff; }
+    .card-border { fill: none; stroke: #8b949e; stroke-opacity: 0.28; }
+    .divider { stroke: #8b949e; stroke-opacity: 0.22; }
+    .track { fill: #8b949e; fill-opacity: 0.18; }
+
+    @media (prefers-color-scheme: light) {
+      .title { fill: #1f2328; }
+      .body { fill: #24292f; }
+      .muted { fill: #59636e; }
+      .accent { fill: #0969da; }
+    }
+  </style>
+
+  <!-- Card Container (Transparent Background) -->
+  <rect x="0.5" y="0.5" width="879" height="369" rx="10" class="card-border" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="38" class="sans title" font-size="16" font-weight="600">PaperCraft · Platform &amp; Engine Status</text>
+  <text x="852" y="38" class="mono accent" font-size="14" font-weight="600" text-anchor="end">v0.13.4-beta · Public Beta</text>
+
+  <!-- Top Progress Bar -->
+  <rect x="28" y="52" width="824" height="10" rx="5" class="track"/>
+  <rect x="28" y="52" width="660" height="10" rx="5" fill="url(#mainBarGrad)"/>
+
+  <!-- Subtitle -->
+  <text x="28" y="84" class="sans muted" font-size="12.5">Public Beta · 100% Pure Rust L0–L6 core · Local-first offline storage · Optional self-hosted sync</text>
+
+  <!-- Divider -->
+  <line x1="28" y1="100" x2="852" y2="100" class="divider" stroke-width="1"/>
+
+  <!-- Column Headers -->
+  <text x="28" y="122" class="sans accent" font-size="11" font-weight="600" letter-spacing="0.7">PLATFORMS (PUBLIC BETA)</text>
+  <text x="460" y="122" class="sans accent" font-size="11" font-weight="600" letter-spacing="0.7">ENGINE &amp; CAPABILITIES</text>
+
+  <!-- Left Column: Platforms -->
+  <text x="28" y="152" class="sans body" font-size="12.5">Windows (x86_64)</text>
+  <rect x="188" y="143" width="136" height="8" rx="4" class="track"/>
+  <rect x="188" y="143" width="122" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="424" y="152" class="mono accent" font-size="11.5" text-anchor="end">Public Beta</text>
+
+  <text x="28" y="182" class="sans body" font-size="12.5">Web (WebAssembly)</text>
+  <rect x="188" y="173" width="136" height="8" rx="4" class="track"/>
+  <rect x="188" y="173" width="122" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="424" y="182" class="mono accent" font-size="11.5" text-anchor="end">Public Beta</text>
+
+  <text x="28" y="212" class="sans body" font-size="12.5">Linux (Wayland / X11)</text>
+  <rect x="188" y="203" width="136" height="8" rx="4" class="track"/>
+  <rect x="188" y="203" width="110" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="424" y="212" class="mono accent" font-size="11.5" text-anchor="end">Public Beta</text>
+
+  <text x="28" y="242" class="sans body" font-size="12.5">Android (arm64-v8a)</text>
+  <rect x="188" y="233" width="136" height="8" rx="4" class="track"/>
+  <rect x="188" y="233" width="102" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="424" y="242" class="mono accent" font-size="11.5" text-anchor="end">Public Beta</text>
+
+  <text x="28" y="272" class="sans body" font-size="12.5">macOS (arm64 / x64)</text>
+  <rect x="188" y="263" width="136" height="8" rx="4" class="track"/>
+  <rect x="188" y="263" width="68" height="8" rx="4" fill="url(#iceSoftGrad)"/>
+  <text x="424" y="272" class="mono muted" font-size="11.5" text-anchor="end">Experimental</text>
+
+  <text x="28" y="302" class="sans muted" font-size="12.5">iOS &amp; iPadOS</text>
+  <rect x="188" y="293" width="136" height="8" rx="4" class="track"/>
+  <rect x="188" y="293" width="24" height="8" rx="4" fill="#1f6feb" fill-opacity="0.45"/>
+  <text x="424" y="302" class="mono muted" font-size="11.5" text-anchor="end">Upcoming</text>
+
+  <!-- Right Column: Engine & Capabilities -->
+  <text x="460" y="152" class="sans body" font-size="12.5">Architecture layers</text>
+  <rect x="616" y="143" width="136" height="8" rx="4" class="track"/>
+  <rect x="616" y="143" width="136" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="852" y="152" class="mono accent" font-size="11.5" text-anchor="end">L0 – L6</text>
+
+  <text x="460" y="182" class="sans body" font-size="12.5">Pen &amp; ink engine</text>
+  <rect x="616" y="173" width="136" height="8" rx="4" class="track"/>
+  <rect x="616" y="173" width="136" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="852" y="182" class="mono accent" font-size="11.5" text-anchor="end">4 pens + ink</text>
+
+  <text x="460" y="212" class="sans body" font-size="12.5">Paper &amp; templates</text>
+  <rect x="616" y="203" width="136" height="8" rx="4" class="track"/>
+  <rect x="616" y="203" width="136" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="852" y="212" class="mono accent" font-size="11.5" text-anchor="end">11 rulings</text>
+
+  <text x="460" y="242" class="sans body" font-size="12.5">Math &amp; vector PDF</text>
+  <rect x="616" y="233" width="136" height="8" rx="4" class="track"/>
+  <rect x="616" y="233" width="136" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="852" y="242" class="mono accent" font-size="11.5" text-anchor="end">RaTeX + PDF</text>
+
+  <text x="460" y="272" class="sans body" font-size="12.5">File &amp; export formats</text>
+  <rect x="616" y="263" width="136" height="8" rx="4" class="track"/>
+  <rect x="616" y="263" width="136" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="852" y="272" class="mono accent" font-size="11.5" text-anchor="end">6 formats</text>
+
+  <text x="460" y="302" class="sans body" font-size="12.5">Self-hosted sync</text>
+  <rect x="616" y="293" width="136" height="8" rx="4" class="track"/>
+  <rect x="616" y="293" width="136" height="8" rx="4" fill="url(#iceBarGrad)"/>
+  <text x="852" y="302" class="mono accent" font-size="11.5" text-anchor="end">redb · Argon2id</text>
+
+  <!-- Footer -->
+  <line x1="28" y1="326" x2="852" y2="326" class="divider" stroke-width="1"/>
+  <text x="28" y="348" class="sans muted" font-size="11.5">Offline-first (redb / IndexedDB) · Optional papercraft-server · Shared egui/eframe UI</text>
+  <text x="852" y="348" class="mono accent" font-size="11.5" text-anchor="end">MIT / Apache-2.0</text>
+</svg>

@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-label="PaperCraft Pure-Rust Architecture and Sync Flow">
+  <defs>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace; }
+    .title { fill: #f0f6fc; }
+    .muted { fill: #8b949e; }
+    .accent { fill: #93d7ff; }
+    .accent-bar { fill: #93d7ff; }
+    .connector { stroke: #93d7ff; }
+    .card-border { fill: none; stroke: #8b949e; stroke-opacity: 0.28; }
+    .panel { fill: #8b949e; fill-opacity: 0.06; stroke: #8b949e; stroke-opacity: 0.24; }
+    .panel-highlight { fill: #8b949e; fill-opacity: 0.06; stroke: #58a6ff; stroke-opacity: 0.55; }
+    .subpanel { fill: #8b949e; fill-opacity: 0.05; stroke: #8b949e; stroke-opacity: 0.22; }
+    .divider { stroke: #8b949e; stroke-opacity: 0.22; }
+
+    @media (prefers-color-scheme: light) {
+      .title { fill: #1f2328; }
+      .muted { fill: #59636e; }
+      .accent { fill: #0969da; }
+      .accent-bar { fill: #0969da; }
+      .connector { stroke: #0969da; }
+    }
+  </style>
+
+  <!-- Card Container (Transparent Background) -->
+  <rect x="0.5" y="0.5" width="879" height="359" rx="10" class="card-border" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="38" class="sans title" font-size="16" font-weight="600">PaperCraft · Pure-Rust Architecture &amp; Sync</text>
+  <text x="852" y="38" class="mono accent" font-size="13.5" font-weight="600" text-anchor="end">L0–L6 Decoupled Core</text>
+
+  <!-- Subtitle -->
+  <text x="28" y="60" class="sans muted" font-size="12.5">Shared Rust workspace powering Desktop, WebAssembly, Android, and headless CLI automation</text>
+
+  <!-- Divider -->
+  <line x1="28" y1="76" x2="852" y2="76" class="divider" stroke-width="1"/>
+
+  <!-- Column 1: UI Shells (L6) -->
+  <rect x="28" y="94" width="248" height="202" rx="8" class="panel" stroke-width="1"/>
+  <text x="44" y="116" class="sans accent" font-size="11" font-weight="600" letter-spacing="0.7">UI SHELLS · L6 (EGUI / EFRAME)</text>
+
+  <rect x="42" y="128" width="220" height="46" rx="6" class="subpanel" stroke-width="1"/>
+  <rect x="42" y="128" width="3" height="46" rx="1.5" class="accent-bar"/>
+  <text x="54" y="147" class="sans title" font-size="12.5" font-weight="600">Desktop App</text>
+  <text x="54" y="164" class="mono muted" font-size="11">Windows · Linux · macOS</text>
+
+  <rect x="42" y="182" width="220" height="46" rx="6" class="subpanel" stroke-width="1"/>
+  <rect x="42" y="182" width="3" height="46" rx="1.5" class="accent-bar"/>
+  <text x="54" y="201" class="sans title" font-size="12.5" font-weight="600">WebAssembly</text>
+  <text x="54" y="218" class="mono muted" font-size="11">web.papercraft.ink · WASM</text>
+
+  <rect x="42" y="236" width="220" height="46" rx="6" class="subpanel" stroke-width="1"/>
+  <rect x="42" y="236" width="3" height="46" rx="1.5" class="accent-bar"/>
+  <text x="54" y="255" class="sans title" font-size="12.5" font-weight="600">Android Native</text>
+  <text x="54" y="272" class="mono muted" font-size="11">arm64-v8a · Stylus Input</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="278" y1="195" x2="312" y2="195" class="connector" stroke-width="1.5" marker-end="url(#arrowBlue)" marker-start="url(#arrowBlue)"/>
+
+  <!-- Column 2: Core Engine (L0-L5) -->
+  <rect x="316" y="94" width="248" height="202" rx="8" class="panel-highlight" stroke-width="1"/>
+  <text x="332" y="116" class="sans accent" font-size="11" font-weight="600" letter-spacing="0.7">CORE ENGINE · L0–L5</text>
+
+  <rect x="330" y="128" width="220" height="46" rx="6" class="subpanel" stroke-width="1"/>
+  <text x="342" y="147" class="sans accent" font-size="12.5" font-weight="600">papercraft-engine</text>
+  <text x="342" y="164" class="mono muted" font-size="11">Session · Command Registry</text>
+
+  <rect x="330" y="182" width="220" height="46" rx="6" class="subpanel" stroke-width="1"/>
+  <text x="342" y="201" class="sans accent" font-size="12.5" font-weight="600">papercraft-compose</text>
+  <text x="342" y="218" class="mono muted" font-size="11">RaTeX Math · hayro PDF</text>
+
+  <rect x="330" y="236" width="220" height="46" rx="6" class="subpanel" stroke-width="1"/>
+  <text x="342" y="255" class="sans accent" font-size="12.5" font-weight="600">Ink &amp; Document Model</text>
+  <text x="342" y="272" class="mono muted" font-size="11">Arc buffers · Stroke smoothing</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="566" y1="195" x2="600" y2="195" class="connector" stroke-width="1.5" marker-end="url(#arrowBlue)" marker-start="url(#arrowBlue)"/>
+
+  <!-- Column 3: Storage & Sync -->
+  <rect x="604" y="94" width="248" height="202" rx="8" class="panel" stroke-width="1"/>
+  <text x="620" y="116" class="sans accent" font-size="11" font-weight="600" letter-spacing="0.7">STORAGE &amp; SYNC</text>
+
+  <rect x="618" y="128" width="220" height="72" rx="6" class="subpanel" stroke-width="1"/>
+  <text x="630" y="148" class="sans title" font-size="12.5" font-weight="600">Local-First Library</text>
+  <text x="630" y="166" class="sans muted" font-size="11.5">100% offline · IndexedDB / disk</text>
+  <text x="630" y="185" class="mono accent" font-size="11">.pcraft · .pcraftpkg · .pdf</text>
+
+  <rect x="618" y="210" width="220" height="72" rx="6" class="subpanel" stroke-width="1"/>
+  <text x="630" y="230" class="sans title" font-size="12.5" font-weight="600">papercraft-server</text>
+  <text x="630" y="248" class="sans muted" font-size="11.5">Optional tray &amp; headless sync</text>
+  <text x="630" y="267" class="mono accent" font-size="11">redb · Argon2id · Mesh VPN</text>
+
+  <!-- Footer -->
+  <line x1="28" y1="314" x2="852" y2="314" class="divider" stroke-width="1"/>
+  <text x="28" y="337" class="sans muted" font-size="11.5">Scriptable headless automation via <tspan class="mono accent">papercraft-cli</tspan> · Zero heavy runtime overhead</text>
+  <text x="852" y="337" class="mono accent" font-size="11.5" text-anchor="end">6 export &amp; archive formats</text>
+</svg>

@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-label="PaperCraft Metrics and Capability Charts">
+  <defs>
+    <linearGradient id="iceBarH" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1f6feb"/>
+      <stop offset="100%" stop-color="#93d7ff"/>
+    </linearGradient>
+    <linearGradient id="iceBarV" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#1f6feb"/>
+      <stop offset="100%" stop-color="#93d7ff"/>
+    </linearGradient>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace; }
+    .title { fill: #f0f6fc; }
+    .body { fill: #c9d1d9; }
+    .muted { fill: #8b949e; }
+    .accent { fill: #93d7ff; }
+    .card-border { fill: none; stroke: #8b949e; stroke-opacity: 0.28; }
+    .panel { fill: #8b949e; fill-opacity: 0.06; stroke: #8b949e; stroke-opacity: 0.24; }
+    .divider { stroke: #8b949e; stroke-opacity: 0.22; }
+    .track { fill: #8b949e; fill-opacity: 0.18; }
+    .track-stroke { stroke: #8b949e; stroke-opacity: 0.18; }
+
+    @media (prefers-color-scheme: light) {
+      .title { fill: #1f2328; }
+      .body { fill: #24292f; }
+      .muted { fill: #59636e; }
+      .accent { fill: #0969da; }
+    }
+  </style>
+
+  <!-- Card Container (Transparent Background) -->
+  <rect x="0.5" y="0.5" width="879" height="359" rx="10" class="card-border" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="38" class="sans title" font-size="16" font-weight="600">PaperCraft · Metrics &amp; Capability Charts</text>
+  <text x="852" y="38" class="mono accent" font-size="13.5" font-weight="600" text-anchor="end">v0.13.4-beta · Public Beta</text>
+
+  <!-- Subtitle -->
+  <text x="28" y="60" class="sans muted" font-size="12.5">Platform readiness, pure-Rust stack distribution, and built-in studio toolkit counts</text>
+
+  <!-- Divider -->
+  <line x1="28" y1="76" x2="852" y2="76" class="divider" stroke-width="1"/>
+
+  <!-- PANEL 1: Horizontal Bar Chart (Platform Maturity) -->
+  <rect x="28" y="92" width="320" height="208" rx="8" class="panel" stroke-width="1"/>
+  <text x="44" y="114" class="sans accent" font-size="11" font-weight="600" letter-spacing="0.7">PLATFORM READINESS</text>
+
+  <!-- Vertical Gridlines -->
+  <line x1="154" y1="128" x2="154" y2="278" class="divider" stroke-width="1"/>
+  <line x1="194" y1="128" x2="194" y2="278" class="divider" stroke-width="1" stroke-dasharray="2,3"/>
+  <line x1="234" y1="128" x2="234" y2="278" class="divider" stroke-width="1" stroke-dasharray="2,3"/>
+  <line x1="274" y1="128" x2="274" y2="278" class="divider" stroke-width="1" stroke-dasharray="2,3"/>
+  <line x1="304" y1="128" x2="304" y2="278" class="divider" stroke-width="1" stroke-dasharray="2,3"/>
+
+  <text x="44" y="144" class="sans body" font-size="12">Windows</text>
+  <rect x="154" y="135" width="150" height="10" rx="4" class="track"/>
+  <rect x="154" y="135" width="135" height="10" rx="4" fill="url(#iceBarH)"/>
+  <text x="336" y="144" class="mono accent" font-size="11" text-anchor="end">90%</text>
+
+  <text x="44" y="175" class="sans body" font-size="12">Web (WASM)</text>
+  <rect x="154" y="166" width="150" height="10" rx="4" class="track"/>
+  <rect x="154" y="166" width="135" height="10" rx="4" fill="url(#iceBarH)"/>
+  <text x="336" y="175" class="mono accent" font-size="11" text-anchor="end">90%</text>
+
+  <text x="44" y="206" class="sans body" font-size="12">Linux</text>
+  <rect x="154" y="197" width="150" height="10" rx="4" class="track"/>
+  <rect x="154" y="197" width="124" height="10" rx="4" fill="url(#iceBarH)"/>
+  <text x="336" y="206" class="mono accent" font-size="11" text-anchor="end">83%</text>
+
+  <text x="44" y="237" class="sans body" font-size="12">Android</text>
+  <rect x="154" y="228" width="150" height="10" rx="4" class="track"/>
+  <rect x="154" y="228" width="114" height="10" rx="4" fill="url(#iceBarH)"/>
+  <text x="336" y="237" class="mono accent" font-size="11" text-anchor="end">76%</text>
+
+  <text x="44" y="268" class="sans body" font-size="12">macOS</text>
+  <rect x="154" y="259" width="150" height="10" rx="4" class="track"/>
+  <rect x="154" y="259" width="82" height="10" rx="4" fill="#388bfd" fill-opacity="0.7"/>
+  <text x="336" y="268" class="mono muted" font-size="11" text-anchor="end">55%</text>
+
+  <!-- PANEL 2: Donut Chart (Rust Stack Share) -->
+  <rect x="364" y="92" width="220" height="208" rx="8" class="panel" stroke-width="1"/>
+  <text x="380" y="114" class="sans accent" font-size="11" font-weight="600" letter-spacing="0.7">PURE-RUST STACK</text>
+
+  <g transform="translate(474, 184) rotate(-90)">
+    <circle cx="0" cy="0" r="46" fill="none" class="track-stroke" stroke-width="14"/>
+    <circle cx="0" cy="0" r="46" fill="none" stroke="#93d7ff" stroke-width="14" stroke-dasharray="128 289.03" stroke-dashoffset="0"/>
+    <circle cx="0" cy="0" r="46" fill="none" stroke="#58a6ff" stroke-width="14" stroke-dasharray="70 289.03" stroke-dashoffset="-130.06"/>
+    <circle cx="0" cy="0" r="46" fill="none" stroke="#1f6feb" stroke-width="14" stroke-dasharray="50 289.03" stroke-dashoffset="-202.32"/>
+    <circle cx="0" cy="0" r="46" fill="none" stroke="#388bfd" stroke-opacity="0.65" stroke-width="14" stroke-dasharray="32 289.03" stroke-dashoffset="-254.35"/>
+  </g>
+
+  <text x="474" y="182" class="mono title" font-size="17" font-weight="700" text-anchor="middle">100%</text>
+  <text x="474" y="198" class="sans accent" font-size="11" text-anchor="middle">Rust Core</text>
+
+  <circle cx="384" cy="256" r="4" fill="#93d7ff"/>
+  <text x="394" y="260" class="sans body" font-size="11">Engine L0–L5</text>
+
+  <circle cx="482" cy="256" r="4" fill="#58a6ff"/>
+  <text x="492" y="260" class="sans body" font-size="11">Compose/PDF</text>
+
+  <circle cx="384" cy="278" r="4" fill="#1f6feb"/>
+  <text x="394" y="282" class="sans body" font-size="11">UI Shell L6</text>
+
+  <circle cx="482" cy="278" r="4" fill="#388bfd" fill-opacity="0.65"/>
+  <text x="492" y="282" class="sans body" font-size="11">Sync &amp; Storage</text>
+
+  <!-- PANEL 3: Vertical Column Chart (Studio Toolkit) -->
+  <rect x="600" y="92" width="252" height="208" rx="8" class="panel" stroke-width="1"/>
+  <text x="616" y="114" class="sans accent" font-size="11" font-weight="600" letter-spacing="0.7">STUDIO TOOLKIT</text>
+
+  <line x1="616" y1="154" x2="836" y2="154" class="divider" stroke-width="1" stroke-dasharray="2,3"/>
+  <line x1="616" y1="190" x2="836" y2="190" class="divider" stroke-width="1" stroke-dasharray="2,3"/>
+  <line x1="616" y1="226" x2="836" y2="226" class="divider" stroke-width="1" stroke-dasharray="2,3"/>
+  <line x1="616" y1="262" x2="836" y2="262" class="divider" stroke-width="1"/>
+
+  <rect x="628" y="152" width="28" height="110" rx="4" fill="url(#iceBarV)"/>
+  <text x="642" y="144" class="mono accent" font-size="11.5" font-weight="600" text-anchor="middle">11</text>
+  <text x="642" y="280" class="sans body" font-size="11" text-anchor="middle">Rulings</text>
+
+  <rect x="684" y="192" width="28" height="70" rx="4" fill="url(#iceBarV)"/>
+  <text x="698" y="184" class="mono accent" font-size="11.5" font-weight="600" text-anchor="middle">7</text>
+  <text x="698" y="280" class="sans body" font-size="11" text-anchor="middle">Layers</text>
+
+  <rect x="740" y="202" width="28" height="60" rx="4" fill="url(#iceBarV)"/>
+  <text x="754" y="194" class="mono accent" font-size="11.5" font-weight="600" text-anchor="middle">6</text>
+  <text x="754" y="280" class="sans body" font-size="11" text-anchor="middle">Formats</text>
+
+  <rect x="796" y="222" width="28" height="40" rx="4" fill="url(#iceBarV)"/>
+  <text x="810" y="214" class="mono accent" font-size="11.5" font-weight="600" text-anchor="middle">4</text>
+  <text x="810" y="280" class="sans body" font-size="11" text-anchor="middle">Pens</text>
+
+  <!-- Footer -->
+  <line x1="28" y1="316" x2="852" y2="316" class="divider" stroke-width="1"/>
+  <text x="28" y="338" class="sans muted" font-size="11.5">Local-first notebook studio · <tspan class="mono accent">RaTeX</tspan> offline math · <tspan class="mono accent">hayro</tspan> vector PDF</text>
+  <text x="852" y="338" class="mono accent" font-size="11.5" text-anchor="end">Desktop · Web · Android</text>
+</svg>
