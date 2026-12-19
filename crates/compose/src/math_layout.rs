@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use papercraft_color::Color;
 use papercraft_doc::{
-    ListItemKind, MAX_IMAGE_SVG_BYTES, TextAlignment, TextFont, TextItem, TextSpan, TextUrlSpan,
-    normalize_text_spans, parse_list_line_prefix,
+    ListItemKind, MAX_IMAGE_SVG_BYTES, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TextAlignment, TextFont,
+    TextItem, TextSpan, TextUrlSpan, normalize_text_spans, parse_list_line_prefix,
 };
 
 use crate::export::xml_escape;
@@ -768,7 +768,9 @@ impl StyleResolver<'_> {
         let eff_color = color.map_or(self.base_color, |c| (self.resolve_color)(c.sanitized()));
         SpanStyle {
             font: font.unwrap_or(self.item.font),
-            size: size.unwrap_or(self.item.size).clamp(6.0, 120.0),
+            size: size
+                .unwrap_or(self.item.size)
+                .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE),
             color: eff_color,
             bold,
             italic,
@@ -1178,7 +1180,7 @@ impl<'a> MixedLayoutBuilder<'a> {
     }
 
     fn emit_wrapped_line(&mut self, atoms: Vec<InlineAtom>, indent_w: f64, avail_w: f64) {
-        let base_size = self.item.size.clamp(6.0, 120.0);
+        let base_size = self.item.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
         let mut line_max_size = base_size;
         let mut raw_width = 0.0_f64;
         for atom in &atoms {
@@ -1342,7 +1344,9 @@ impl<'a> MixedLayoutBuilder<'a> {
         }
 
         let base_line_h = f64::from(
-            (self.item.size.clamp(6.0, 120.0) * self.item.line_spacing.clamp(0.8, 3.0)).max(1.0),
+            (self.item.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)
+                * self.item.line_spacing.clamp(0.8, 3.0))
+            .max(1.0),
         );
         let mut content_width = 0.0_f64;
         for line in &self.lines {
@@ -1401,7 +1405,7 @@ pub fn matching_text_size_for_math_scale(
         let factor = if display_mode { 1.24 } else { 1.08 };
         scale * SVG_EM_PX / factor
     };
-    (raw as f32).clamp(6.0, 120.0)
+    (raw as f32).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)
 }
 
 fn can_merge_text_run(last: Option<&MixedLineItem>, tok: &InlineTextToken) -> bool {
@@ -1426,7 +1430,8 @@ fn scale_math_box(
     avail_w: f64,
 ) -> (f64, f64, f64) {
     let factor = if display_mode { 1.24 } else { 1.08 };
-    let mut scale = (f64::from(text_size.clamp(6.0, 120.0)) * factor / SVG_EM_PX).clamp(0.05, 8.0);
+    let mut scale = (f64::from(text_size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)) * factor / SVG_EM_PX)
+        .clamp(0.05, 8.0);
     let iw = svg.intrinsic_width.max(1.0);
     let ih = svg.intrinsic_height.max(1.0);
     if iw * scale > avail_w.max(24.0) {

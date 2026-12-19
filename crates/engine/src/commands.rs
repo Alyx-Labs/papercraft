@@ -24,18 +24,18 @@ use papercraft_doc::{
     MAX_IMAGE_SVG_BYTES, MAX_INFINITE_THEME_PRESETS, MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS,
     MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS,
     MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS, MAX_PALETTE_PRESETS, MAX_POLYGON_VERTICES,
-    MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, MathEquation, NotebookCover,
-    NotebookPage, NotebookPreset, PageImage, PageOrientation, PageResolutionPreset,
-    PageSelectionClipboard, PaletteTarget, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind,
-    PenPreset, PenSettings, PressureCurve, PressureCurvePreset, SavedElement, ShapeKind,
-    ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode, StrokeId, StrokeSample,
-    StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment, TextFont, TextItem,
-    TextSpan, ToolbarPosition, UiTheme, UserStudioConfig, base64_decode_bytes_unbounded,
-    base64_decode_bytes_with_limit, folder_path_suffix, normalize_sticker_folders_and_elements,
-    sanitize_folder_path, sanitize_infinite_preset_name, sanitize_library_folders,
-    sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title,
-    sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id,
-    sanitize_preset_name, sanitize_template_id,
+    MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, MAX_TEXT_SIZE, MIN_TEXT_SIZE,
+    MathEquation, NotebookCover, NotebookPage, NotebookPreset, PageImage, PageOrientation,
+    PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor, PaperTemplate,
+    PdfPageBackdrop, PenKind, PenPreset, PenSettings, PressureCurve, PressureCurvePreset,
+    SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode,
+    StrokeId, StrokeSample, StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment,
+    TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme, UserStudioConfig,
+    base64_decode_bytes_unbounded, base64_decode_bytes_with_limit, folder_path_suffix,
+    normalize_sticker_folders_and_elements, sanitize_folder_path, sanitize_infinite_preset_name,
+    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
+    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
+    sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -3014,7 +3014,8 @@ fn cmd_transform_selection(
                 item.y = anchor.y;
                 if is_uniform_scale {
                     let old_size = f64::from(item.size);
-                    let new_size = (old_size * scale_x).clamp(6.0, 120.0);
+                    let new_size = (old_size * scale_x)
+                        .clamp(f64::from(MIN_TEXT_SIZE), f64::from(MAX_TEXT_SIZE));
                     let size_scale = if old_size > f64::EPSILON {
                         new_size / old_size
                     } else {
@@ -8935,7 +8936,8 @@ fn stamp_clipboard_onto_doc(
         let mut text = tx.clone();
         text.x = dst_x + text.x * scale;
         text.y = dst_y + text.y * scale;
-        text.size = (f64::from(text.size) * scale).clamp(6.0, 120.0) as f32;
+        text.size = (f64::from(text.size) * scale)
+            .clamp(f64::from(MIN_TEXT_SIZE), f64::from(MAX_TEXT_SIZE)) as f32;
         text.max_width = text.max_width.map(|w| (f64::from(w) * scale) as f32);
         text.z_order = text_z[b_idx];
         text.group_id = remap_group(text.group_id);

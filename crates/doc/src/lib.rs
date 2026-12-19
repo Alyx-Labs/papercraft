@@ -37,6 +37,10 @@ pub const TEXT_PAGE_RIGHT_MARGIN_PT: f64 = 8.0;
 pub const MIN_TEXT_BOX_WIDTH: f32 = 16.0;
 /// Maximum user-defined text wrap width in page points.
 pub const MAX_TEXT_BOX_WIDTH: f32 = 8192.0;
+/// Minimum permitted font size for notebook text, in page pixels.
+pub const MIN_TEXT_SIZE: f32 = 6.0;
+/// Maximum permitted font size for notebook text, in page pixels.
+pub const MAX_TEXT_SIZE: f32 = 1024.0;
 /// Maximum length in characters accepted for a text hyperlink URL.
 pub const MAX_LINK_URL_CHARS: usize = 2048;
 
@@ -583,7 +587,7 @@ pub fn normalize_text_spans(text: &str, raw: &[TextSpan]) -> Vec<TextSpan> {
             let size = span
                 .size
                 .filter(|s| s.is_finite())
-                .map(|s| s.clamp(6.0, 120.0));
+                .map(|s| s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE));
             let color = span.color.map(|c| c.sanitized());
             let clean = TextSpan {
                 start,
@@ -686,7 +690,7 @@ impl TextItem {
                 0.0
             },
             size: if self.size.is_finite() {
-                self.size.clamp(6.0, 120.0)
+                self.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)
             } else {
                 24.0
             },
@@ -871,7 +875,7 @@ impl TextItem {
     /// Queries the active size across `range_start..range_end`, or `None` if mixed.
     pub fn effective_size_across(&self, range_start: usize, range_end: usize) -> Option<f32> {
         let base_size = if self.size.is_finite() {
-            self.size.clamp(6.0, 120.0)
+            self.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)
         } else {
             24.0
         };
@@ -953,7 +957,9 @@ impl TextItem {
         range_end: usize,
         size: Option<f32>,
     ) -> bool {
-        let clean_size = size.filter(|s| s.is_finite()).map(|s| s.clamp(6.0, 120.0));
+        let clean_size = size
+            .filter(|s| s.is_finite())
+            .map(|s| s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE));
         self.mutate_spans_in_range(range_start, range_end, |seg| {
             seg.size = clean_size;
         })
@@ -9697,6 +9703,30 @@ pub fn normalize_sticker_folders_and_elements(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_size_max_is_1024_and_sanitizes_hostile_values() {
+        assert_eq!(MAX_TEXT_SIZE, 1024.0);
+
+        let mut item = TextItem {
+            text: "Large".into(),
+            size: MAX_TEXT_SIZE,
+            ..TextItem::default()
+        };
+        assert_eq!(item.sanitized().size, MAX_TEXT_SIZE);
+
+        item.size = 4096.0;
+        assert_eq!(item.sanitized().size, MAX_TEXT_SIZE);
+        item.size = f32::NAN;
+        assert_eq!(item.sanitized().size, 24.0);
+
+        assert!(item.set_span_size(0, 5, Some(2000.0)));
+        assert_eq!(item.spans[0].size, Some(MAX_TEXT_SIZE));
+        assert_eq!(
+            normalize_text_spans(&item.text, &item.spans)[0].size,
+            Some(MAX_TEXT_SIZE)
+        );
+    }
 
     #[test]
     fn pressure_curve_monotone_hermite_stays_within_unit_bounds() {

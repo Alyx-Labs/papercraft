@@ -8,10 +8,10 @@ use egui::{
     Color32, CornerRadius, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2,
 };
 use papercraft_doc::{
-    Document, GeometricShape, InkStroke, ListItemKind, PageImage, PagePaintStep, PaperColor,
-    PaperTemplate, PenKind, PenSettings, ShapeKind, ShapeLineStyle, StrokeId, StrokeSample,
-    TextAlignment, TextFont, TextItem, TextSpan, TextStyleAttr, UiTheme, normalize_text_spans,
-    parse_list_line_prefix,
+    Document, GeometricShape, InkStroke, ListItemKind, MAX_TEXT_SIZE, MIN_TEXT_SIZE, PageImage,
+    PagePaintStep, PaperColor, PaperTemplate, PenKind, PenSettings, ShapeKind, ShapeLineStyle,
+    StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan, TextStyleAttr, UiTheme,
+    normalize_text_spans, parse_list_line_prefix,
 };
 use papercraft_engine::ToolKind;
 use papercraft_geom::{Affine2, Point};
@@ -5547,7 +5547,7 @@ fn quantize_layout_font_size(size_px: f32) -> f32 {
     if !size_px.is_finite() {
         return 16.0;
     }
-    size_px.clamp(1.0, 400.0)
+    size_px.clamp(1.0, MAX_TEXT_SIZE)
 }
 
 fn push_valid_byte_bounds(text: &str, pairs: &[(usize, usize)], bounds: &mut Vec<usize>) {
@@ -5775,7 +5775,9 @@ fn build_text_layout_job(text: &str, spec: &TextLayoutSpec) -> egui::text::Layou
             let span_style = resolve_section_span_style(start, end, &norm_spans, is_link);
             let eff_font = span_style.font.unwrap_or(spec.font);
             let eff_size_px = span_style.size.map_or(font_size, |s| {
-                quantize_layout_font_size(s.clamp(6.0, 120.0) * spec.zoom.max(0.05))
+                quantize_layout_font_size(
+                    s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * spec.zoom.max(0.05),
+                )
             });
             let eff_color = span_style
                 .color
@@ -5835,7 +5837,7 @@ fn build_text_layout_job_for_item(
     color: Color32,
     ink_ctx: Option<TextInkResolveCtx>,
 ) -> egui::text::LayoutJob {
-    let size_px = (item.size * zoom).clamp(1.0, 400.0);
+    let size_px = (item.size * zoom).clamp(1.0, MAX_TEXT_SIZE);
     let max_width_px = item.effective_max_width(doc_width) * zoom.max(0.05);
     let link_spans = item
         .resolved_links()
@@ -5896,7 +5898,7 @@ fn text_item_rough_page_rect(doc_width: u32, item: &TextItem) -> Rect {
         .iter()
         .filter_map(|s| s.size.filter(|sz| sz.is_finite()))
         .fold(base_size, f32::max)
-        .clamp(6.0, 120.0);
+        .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
     let raw_ls = if item.line_spacing.is_finite() {
         item.line_spacing
     } else {
@@ -6157,7 +6159,7 @@ fn text_selection_geometry_from_size_in_clip(
     clip_rect: Rect,
 ) -> TextSelectionGeometry {
     let safe_zoom = zoom.max(0.05);
-    let size_px = (item.size * zoom).clamp(1.0, 400.0);
+    let size_px = (item.size * zoom).clamp(1.0, MAX_TEXT_SIZE);
     let line_spacing = item.line_spacing.clamp(0.8, 3.0);
     let min_h = (size_px * line_spacing).max(size_px);
     let content_w = match item.max_width {
@@ -10623,7 +10625,7 @@ fn render_inline_text_editor(
     ));
     let pos = pos2(screen.x as f32, screen.y as f32);
     let safe_zoom = app.view.zoom.max(0.05);
-    let editor_font_size = (app.view.text_size_draft * app.view.zoom).clamp(1.0, 400.0);
+    let editor_font_size = (app.view.text_size_draft * app.view.zoom).clamp(1.0, MAX_TEXT_SIZE);
     let line_spacing = app.view.text_line_spacing_draft.clamp(0.8, 3.0);
     let letter_spacing_px = app.view.text_letter_spacing_draft.clamp(-4.0, 32.0) * app.view.zoom;
     let has_explicit_max_width = app.view.text_max_width_draft.is_some();
@@ -11630,7 +11632,7 @@ fn emit_mixed_math_quad(
     let local_y = mb.y as f32 * safe_zoom;
     let disp_w = (mb.width as f32 * safe_zoom).max(1.0);
     let disp_h = (mb.height as f32 * safe_zoom).max(1.0);
-    let run_size = mb.text_size.clamp(6.0, 120.0);
+    let run_size = mb.text_size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
 
     if !mb.display_mode
         && let Some(hl) = mb.highlight

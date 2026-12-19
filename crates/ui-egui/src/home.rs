@@ -4361,7 +4361,8 @@ mod tests {
                 egui::Shape::Path(path)
                     if path.closed
                         && path.fill == accent
-                        && (path.visual_bounding_rect().height() - UTILITY_BAR_ROW_HEIGHT).abs()
+                        && (path.visual_bounding_rect().height() - UTILITY_BAR_ROW_HEIGHT)
+                            .abs()
                             <= 1.0
                         && path.visual_bounding_rect().contains(center) =>
                 {

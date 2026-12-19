@@ -8,11 +8,11 @@ use papercraft_doc::{
     GeometricShape, InkStroke, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES,
     MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_PAGE_IMAGES,
     MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES, MAX_TAGS_PER_NOTEBOOK,
-    MAX_TEXT_SPANS, MathEquation, NotebookCover, NotebookPage, PageImage, PaperColor,
-    PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point, PressureCurve, QuantizedSample,
-    ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizerMode, StrokeId, StrokeSample,
-    TextAlignment, TextFont, TextItem, TextSpan, sanitize_folder_path, sanitize_notebook_id,
-    sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
+    MAX_TEXT_SIZE, MAX_TEXT_SPANS, MIN_TEXT_SIZE, MathEquation, NotebookCover, NotebookPage,
+    PageImage, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point,
+    PressureCurve, QuantizedSample, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizerMode,
+    StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan, sanitize_folder_path,
+    sanitize_notebook_id, sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
 };
 
 use crate::FormatError;
@@ -1542,7 +1542,8 @@ fn read_shapes_and_rich_text_extension(
                 };
                 let size = if (bits & 0b0010_0000) != 0 {
                     let raw = r.read_f32()?;
-                    raw.is_finite().then(|| raw.clamp(6.0, 120.0))
+                    raw.is_finite()
+                        .then(|| raw.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE))
                 } else {
                     None
                 };

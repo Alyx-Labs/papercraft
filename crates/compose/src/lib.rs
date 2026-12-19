@@ -46,7 +46,8 @@ pub use svg::{
 
 use papercraft_color::BlendMode;
 use papercraft_doc::{
-    Document, GeometricShape, PageImage, PaperTemplate, PenSettings, StrokeSample, TextItem,
+    Document, GeometricShape, MAX_TEXT_SIZE, MIN_TEXT_SIZE, PageImage, PaperTemplate, PenSettings,
+    StrokeSample, TextItem,
 };
 use papercraft_geom::{IRect, Point};
 use papercraft_paint::render_stroke_to_surface;
@@ -346,7 +347,7 @@ fn draw_text_list_marker(
 #[must_use]
 pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
     let clean = item.sanitized();
-    let size = clean.size.clamp(6.0, 120.0);
+    let size = clean.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
     let min_h = f64::from((size * clean.line_spacing).max(size));
     if math_layout::text_has_mixed_math_delimiters(&clean.text)
         && let Some(mixed) = math_layout::layout_mixed_text_item(doc_width, &clean, |c| c)
@@ -376,7 +377,7 @@ pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
             .iter()
             .filter_map(|r| r.size)
             .fold(size, f32::max)
-            .clamp(6.0, 120.0);
+            .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
         let line_h = f64::from((line_max_size * clean.line_spacing).max(1.0));
         let has_list_indent = line.list_kind.is_some() || line.is_continuation;
         let indent_w = if has_list_indent { gutter_w } else { 0.0 };
@@ -386,7 +387,7 @@ pub fn measure_text_item_size(doc_width: u32, item: &TextItem) -> (f64, f64) {
             .map(|run| {
                 let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
                 let run_font = run.font.unwrap_or(clean.font);
-                let run_size = run.size.unwrap_or(size).clamp(6.0, 120.0);
+                let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
                 measure_run_width(&clean, rfont, run_font, run_size, &run.text)
             })
             .sum();
@@ -402,7 +403,7 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
     };
     let item = item.sanitized();
     let color = item.color.sanitized();
-    let size = item.size.clamp(6.0, 120.0);
+    let size = item.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
     let angle = item.angle_degrees.to_radians();
     let (sin, cos) = angle.sin_cos();
     if let Some(mixed) = math_layout::layout_mixed_text_item(doc_width, &item, |c| c) {
@@ -434,7 +435,7 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
             .iter()
             .filter_map(|r| r.size)
             .fold(size, f32::max)
-            .clamp(6.0, 120.0);
+            .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
         let ascent = base_font
             .horizontal_line_metrics(line_max_size)
             .map_or(line_max_size, |metrics| metrics.ascent);
@@ -452,7 +453,7 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
             .map(|run| {
                 let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
                 let run_font = run.font.unwrap_or(item.font);
-                let run_size = run.size.unwrap_or(size).clamp(6.0, 120.0);
+                let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
                 measure_run_width(&item, rfont, run_font, run_size, &run.text)
             })
             .sum();
@@ -473,7 +474,7 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
         for run in &line.runs {
             let rfont = text_font_variant(run.bold, run.italic).unwrap_or(base_font);
             let run_font = run.font.unwrap_or(item.font);
-            let run_size = run.size.unwrap_or(size).clamp(6.0, 120.0);
+            let run_size = run.size.unwrap_or(size).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
             let run_color = run.color.map_or(color, |c| c.sanitized());
             let run_ctx = TextGlyphContext {
                 color: run_color,
@@ -580,7 +581,7 @@ fn draw_mixed_text_run(
         color: run_color,
     };
     let run_start_x = item.x + run.x;
-    let run_size = run.size.clamp(6.0, 120.0);
+    let run_size = run.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
     if let Some(hl) = run.highlight {
         fill_local_rect_rotated(
             surface,
@@ -632,7 +633,7 @@ fn draw_mixed_math_box(
 ) {
     let lx = item.x + mb.x;
     let ly = item.y + mb.y;
-    let run_size = mb.text_size.clamp(6.0, 120.0);
+    let run_size = mb.text_size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
     if !mb.display_mode
         && let Some(hl) = mb.highlight
         && hl.a > 0.0

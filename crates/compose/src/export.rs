@@ -9,8 +9,8 @@ use std::sync::Arc;
 use flate2::{Compression, write::ZlibEncoder};
 use papercraft_color::Color;
 use papercraft_doc::{
-    Document, GeometricShape, InkStroke, NotebookPage, PageImage, PaperColor, PaperTemplate,
-    PenKind, TextItem, base64_encode_bytes,
+    Document, GeometricShape, InkStroke, MAX_TEXT_SIZE, MIN_TEXT_SIZE, NotebookPage, PageImage,
+    PaperColor, PaperTemplate, PenKind, TextItem, base64_encode_bytes,
 };
 use papercraft_geom::{Point, Vec2, distance_to_segment, rdp_indices};
 use papercraft_paint::outline::build_stroke_contour_with_flat_caps;
@@ -819,7 +819,7 @@ fn append_svg_text_run(
         Some(sz) if (sz - item.size).abs() > 0.05 => {
             format!(
                 " font-size=\"{}\"",
-                fmt_number(f64::from(sz.clamp(6.0, 120.0)))
+                fmt_number(f64::from(sz.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)))
             )
         }
         _ => String::new(),
@@ -993,7 +993,7 @@ fn append_svg_text_indices(
                 .iter()
                 .filter_map(|r| r.size)
                 .fold(item.size, f32::max)
-                .clamp(6.0, 120.0);
+                .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
             let line_top = cur_top;
             let baseline = line_top + f64::from(line_max_size) * 0.86;
             cur_top += f64::from(line_max_size * item.line_spacing);
@@ -1007,7 +1007,9 @@ fn append_svg_text_indices(
                     export_approx_text_w_for(
                         &r.text,
                         r.font.unwrap_or(item.font),
-                        r.size.unwrap_or(item.size).clamp(6.0, 120.0),
+                        r.size
+                            .unwrap_or(item.size)
+                            .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE),
                         item.letter_spacing,
                     )
                 })
@@ -1028,7 +1030,10 @@ fn append_svg_text_indices(
             let mut run_x = content_x;
             for run in &line.runs {
                 let run_font = run.font.unwrap_or(item.font);
-                let run_size = run.size.unwrap_or(item.size).clamp(6.0, 120.0);
+                let run_size = run
+                    .size
+                    .unwrap_or(item.size)
+                    .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
                 let rw =
                     export_approx_text_w_for(&run.text, run_font, run_size, item.letter_spacing);
                 if let Some(hl) = run.highlight
@@ -1115,7 +1120,7 @@ fn append_svg_mixed_text_item(
         for elem in &line.items {
             match elem {
                 crate::math_layout::MixedLineItem::Text(run) => {
-                    let run_size = run.size.clamp(6.0, 120.0);
+                    let run_size = run.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
                     let run_x = item.x + run.x;
                     if let Some(hl) = run.highlight
                         && hl.a > 0.0
@@ -1164,7 +1169,7 @@ fn append_svg_mixed_text_item(
                     );
                 }
                 crate::math_layout::MixedLineItem::Math(mb) => {
-                    let run_size = mb.text_size.clamp(6.0, 120.0);
+                    let run_size = mb.text_size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
                     let mx = item.x + mb.x;
                     if !mb.display_mode
                         && let Some(hl) = mb.highlight
@@ -1820,7 +1825,7 @@ fn append_pdf_text(
             .iter()
             .filter_map(|r| r.size)
             .fold(item.size, f32::max)
-            .clamp(6.0, 120.0);
+            .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
         let line_top = cur_top;
         let baseline = line_top + f64::from(line_max_size) * 0.86;
         cur_top += f64::from(line_max_size * item.line_spacing);
@@ -1834,7 +1839,9 @@ fn append_pdf_text(
                 export_approx_text_w_for(
                     &r.text,
                     r.font.unwrap_or(item.font),
-                    r.size.unwrap_or(item.size).clamp(6.0, 120.0),
+                    r.size
+                        .unwrap_or(item.size)
+                        .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE),
                     item.letter_spacing,
                 )
             })
@@ -1901,7 +1908,10 @@ fn append_pdf_text(
         let mut run_x = content_x;
         for run in &line.runs {
             let run_font = run.font.unwrap_or(item.font);
-            let run_size = run.size.unwrap_or(item.size).clamp(6.0, 120.0);
+            let run_size = run
+                .size
+                .unwrap_or(item.size)
+                .clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
             let run_color = run.color.map_or(color, |c| c.sanitized());
             let run_state =
                 (run_color.a < 0.995).then(|| register_pdf_state(states, false, run_color.a));
@@ -2049,7 +2059,7 @@ fn append_pdf_mixed_math_box(
 ) {
     let mx = ctx.item.x + mb.x;
     let my = ctx.item.y + mb.y;
-    let run_size = mb.text_size.clamp(6.0, 120.0);
+    let run_size = mb.text_size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
     if !mb.display_mode
         && let Some(hl) = mb.highlight
         && hl.a > 0.0
@@ -2163,7 +2173,7 @@ fn append_pdf_mixed_text_run(
     baseline: f64,
     states: &mut Vec<(bool, u8)>,
 ) {
-    let run_size = run.size.clamp(6.0, 120.0);
+    let run_size = run.size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE);
     let run_color = run.color.sanitized();
     let run_x = item.x + run.x;
     if let Some(hl) = run.highlight

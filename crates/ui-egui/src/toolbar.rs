@@ -8,9 +8,9 @@ use egui::{Color32, CornerRadius, FontId, Mesh, Pos2, Sense, Stroke, StrokeKind,
 use papercraft_color::Color;
 use papercraft_doc::{
     CustomPenPreset, EraserMode, HighlighterMode, ListItemKind, MAX_CUSTOM_PRESETS,
-    MAX_ELEMENT_NAME_LEN, MAX_SAVED_ELEMENTS, PaletteTarget, PenKind, SavedElement, ShapeKind,
-    ShapeLineStyle, SmoothingConfig, StabilizationPreset, TextAlignment, TextFont, TextItem,
-    TextStyleAttr, ToolbarPosition, find_text_url_spans, folder_path_suffix,
+    MAX_ELEMENT_NAME_LEN, MAX_SAVED_ELEMENTS, MAX_TEXT_SIZE, MIN_TEXT_SIZE, PaletteTarget, PenKind,
+    SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, TextAlignment,
+    TextFont, TextItem, TextStyleAttr, ToolbarPosition, find_text_url_spans, folder_path_suffix,
     parse_list_line_prefix, sanitize_folder_path, sanitize_link_url,
 };
 use papercraft_engine::ToolKind;
@@ -5148,7 +5148,7 @@ fn push_selected_text_controls(
         let size_response = ui.add_sized(
             Vec2::new(68.0, CONTEXT_TRAY_ROW_HEIGHT),
             egui::DragValue::new(&mut size)
-                .range(6.0..=120.0)
+                .range(MIN_TEXT_SIZE..=MAX_TEXT_SIZE)
                 .speed(1.0)
                 .suffix(" px"),
         );
@@ -6297,7 +6297,7 @@ pub(crate) fn apply_draft_text_font(app: &mut PaperCraftApp, font: TextFont) {
 
 pub(crate) fn apply_draft_text_size(app: &mut PaperCraftApp, size: f32) {
     let clamped = if size.is_finite() {
-        size.clamp(6.0, 120.0)
+        size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)
     } else {
         24.0
     };
@@ -6384,7 +6384,7 @@ fn push_text_insert_controls(
                 .add_sized(
                     Vec2::new(72.0, CONTEXT_TRAY_ROW_HEIGHT),
                     egui::DragValue::new(&mut size_val)
-                        .range(6.0..=120.0)
+                        .range(MIN_TEXT_SIZE..=MAX_TEXT_SIZE)
                         .speed(1.0)
                         .suffix(" px"),
                 )
@@ -12905,6 +12905,17 @@ pub(crate) fn paint_element_preview(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_text_size_allows_1024px_and_clamps_hostile_values() {
+        let mut app = crate::PaperCraftApp::default();
+        apply_draft_text_size(&mut app, MAX_TEXT_SIZE);
+        assert_eq!(app.view.text_size_draft, MAX_TEXT_SIZE);
+        apply_draft_text_size(&mut app, 4096.0);
+        assert_eq!(app.view.text_size_draft, MAX_TEXT_SIZE);
+        apply_draft_text_size(&mut app, f32::NAN);
+        assert_eq!(app.view.text_size_draft, 24.0);
+    }
 
     fn edge_tab_from_icon_bounds(icon: egui::Rect, header: egui::Rect) -> Option<egui::Rect> {
         if !header.contains(icon.center())
