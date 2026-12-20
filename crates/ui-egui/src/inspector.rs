@@ -1,6 +1,8 @@
 //! Dedicated minimalist Settings drawer: Pen stylus shortcuts, studio appearance, and system info.
 
-use egui::{CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
+use egui::{
+    Color32, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
+};
 use papercraft_doc::{
     InfiniteThemePreset, MAX_INFINITE_THEME_PRESETS, StylusButtonAction, StylusButtonConfig,
     ToolbarPosition, UiTheme, UserStudioConfig,
@@ -11,7 +13,7 @@ use crate::icons::{
     Icon, SquareButtonSpec, SwitchLayout, SwitchOption, compact_icon_button, paint_icon,
     section_card_header, segmented_switch, sized_borderless_icon_button, toggle_switch_row,
 };
-use crate::theme::{Tokens, to_color32};
+use crate::theme::Tokens;
 use crate::{PaperCraftApp, SettingsTab};
 
 pub(crate) fn card_frame(t: &Tokens) -> crate::squircle::SquircleFrame {
@@ -408,7 +410,135 @@ enum PresetRowAction {
     Delete,
 }
 
-fn draw_infinite_preset_row(
+/// Miniature studio mockup drawn exclusively from a preset's own color tokens, so the
+/// palette a preset applies to the shell is immediately visible in its card.
+fn draw_preset_theme_preview(ui: &mut egui::Ui, preview: &Tokens, width: f32) {
+    let height = 62.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    if !ui.is_rect_visible(rect) || !rect.is_positive() {
+        return;
+    }
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(7), preview.canvas_bg);
+
+    // Top chrome strip: brand mark, active tab pill, and trailing window controls.
+    let header_h = 18.0;
+    let header = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + header_h));
+    p.rect_filled(
+        header,
+        CornerRadius {
+            nw: 7,
+            ne: 7,
+            sw: 0,
+            se: 0,
+        },
+        preview.header_bg,
+    );
+    let brand = Rect::from_center_size(
+        pos2(header.left() + 8.0, header.center().y),
+        Vec2::splat(7.0),
+    );
+    p.rect_filled(brand, CornerRadius::same(2), preview.accent);
+    let tab_w = (width * 0.40).clamp(24.0, 66.0);
+    let tab = Rect::from_min_size(
+        pos2(header.left() + 15.0, header.top() + 3.0),
+        Vec2::new(tab_w, header_h - 4.0),
+    );
+    p.rect_filled(tab, CornerRadius::same(3), preview.toolbar_bg);
+    for i in 0..3 {
+        p.circle(
+            pos2(header.right() - 7.0 - i as f32 * 6.0, header.center().y),
+            1.4,
+            preview.header_fg_muted,
+            Stroke::NONE,
+        );
+    }
+
+    // Left tool rail with the themed icon colors and primary button tint.
+    let body_top = header.bottom();
+    let side_w = (width * 0.24).clamp(26.0, 42.0);
+    let side = Rect::from_min_max(
+        pos2(rect.left(), body_top),
+        pos2(rect.left() + side_w, rect.bottom()),
+    );
+    p.rect_filled(
+        side,
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 7,
+            se: 0,
+        },
+        preview.panel_bg,
+    );
+    p.vline(
+        side.right(),
+        body_top..=rect.bottom(),
+        Stroke::new(1.0, preview.border),
+    );
+    let tool_cy = body_top + (rect.bottom() - body_top) * 0.36;
+    paint_icon(
+        p,
+        Rect::from_center_size(pos2(side.left() + side_w * 0.5, tool_cy), Vec2::splat(10.0)),
+        Icon::FountainPen,
+        preview.icon_fg,
+    );
+    paint_icon(
+        p,
+        Rect::from_center_size(
+            pos2(side.left() + side_w * 0.5, tool_cy + 13.0),
+            Vec2::splat(10.0),
+        ),
+        Icon::Palette,
+        preview.icon_fg_muted,
+    );
+    let cta = Rect::from_min_size(
+        pos2(side.left() + 4.0, rect.bottom() - 11.0),
+        Vec2::new((side_w - 8.0).max(6.0), 7.0),
+    );
+    p.rect_filled(cta, CornerRadius::same(2), preview.primary_btn_bg);
+
+    // Neutral inking page: documents and exports never follow the UI theme.
+    let page = Rect::from_min_max(
+        pos2(side.right() + 7.0, body_top + 5.0),
+        pos2(rect.right() - 7.0, rect.bottom() - 5.0),
+    );
+    if page.width() > 18.0 && page.height() > 12.0 {
+        p.rect_filled(page, CornerRadius::same(3), Color32::WHITE);
+        p.rect_stroke(
+            page,
+            CornerRadius::same(3),
+            Stroke::new(1.0, preview.border),
+            StrokeKind::Inside,
+        );
+        let lx = page.left() + 6.0;
+        let lw = (page.width() - 12.0).max(4.0);
+        p.rect_filled(
+            Rect::from_min_size(pos2(lx, page.top() + 5.0), Vec2::new(lw * 0.62, 2.5)),
+            CornerRadius::same(1),
+            preview.accent,
+        );
+        for (i, frac) in [0.9_f32, 0.75, 0.85].into_iter().enumerate() {
+            p.rect_filled(
+                Rect::from_min_size(
+                    pos2(lx, page.top() + 12.0 + i as f32 * 5.5),
+                    Vec2::new(lw * frac, 1.5),
+                ),
+                CornerRadius::same(1),
+                preview.text_muted.gamma_multiply(0.55),
+            );
+        }
+    }
+
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(7),
+        Stroke::new(1.0, preview.border),
+        StrokeKind::Inside,
+    );
+}
+
+fn draw_infinite_preset_card(
     ui: &mut egui::Ui,
     preset: &InfiniteThemePreset,
     active: bool,
@@ -416,182 +546,123 @@ fn draw_infinite_preset_row(
     t: &Tokens,
 ) -> PresetRowAction {
     let mut action = PresetRowAction::None;
+    let clean = preset.sanitized();
+    let preview_tokens =
+        Tokens::for_theme_with_infinite(clean.base_theme, clean.to_infinite_config());
     let fill = if active { t.accent_soft } else { t.field_bg };
     let border = if active { t.accent } else { t.border };
-    let stroke_w = if active { 1.3 } else { 1.0 };
+    let stroke_w = if active { 2.0 } else { 1.0 };
 
-    crate::squircle::SquircleFrame::new()
+    let card = crate::squircle::SquircleFrame::new()
         .fill(fill)
         .stroke(Stroke::new(stroke_w, border))
         .corner_radius(10)
-        .inner_margin(Margin::symmetric(8, 4))
+        .inner_margin(Margin::symmetric(7, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let click_min = ui.cursor().min;
+            let width = ui.available_width().max(60.0);
+            draw_preset_theme_preview(ui, &preview_tokens, width);
+            ui.add_space(4.0);
+
+            let buttons_w = if editable { 46.0 } else { 0.0 };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if editable {
-                        let btn_spec = SquareButtonSpec {
-                            size: 24.0,
-                            icon_dim: 13.5,
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut title = RichText::new(&clean.name).size(11.5).color(if active {
+                        t.accent
+                    } else {
+                        t.text
+                    });
+                    if active {
+                        title = title.strong();
+                    }
+                    ui.add(egui::Label::new(title).truncate().selectable(false));
+                    let meta = if editable {
+                        format!(
+                            "{} · {:.0}%",
+                            clean.base_theme.label(),
+                            clean.tint_intensity
+                        )
+                    } else {
+                        "Built in".to_string()
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(meta).size(9.5).color(t.text_muted))
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+                if editable {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let spec = SquareButtonSpec {
+                            size: 20.0,
+                            icon_dim: 11.0,
                             corner_radius: 5,
                         };
-                        if sized_borderless_icon_button(ui, Icon::Trash, btn_spec, false, true, t)
+                        if sized_borderless_icon_button(ui, Icon::Trash, spec, false, true, t)
                             .on_hover_text("Delete this theme preset")
                             .clicked()
                         {
                             action = PresetRowAction::Delete;
                         }
-                        if sized_borderless_icon_button(ui, Icon::Edit, btn_spec, false, true, t)
+                        if sized_borderless_icon_button(ui, Icon::Edit, spec, false, true, t)
                             .on_hover_text("Edit this theme preset")
                             .clicked()
                         {
                             action = PresetRowAction::Edit;
                         }
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let row_w = ui.available_width().max(48.0);
-                        let inner = ui.allocate_ui_with_layout(
-                            Vec2::new(row_w, 26.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let (sw_rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                                if ui.is_rect_visible(sw_rect) {
-                                    let p = ui.painter();
-                                    let clean = preset.color.sanitized().with_alpha(1.0);
-                                    p.rect_filled(
-                                        sw_rect,
-                                        CornerRadius::same(6),
-                                        to_color32(clean),
-                                    );
-                                    let rim = if t.is_dark {
-                                        egui::Color32::from_white_alpha(44)
-                                    } else {
-                                        egui::Color32::from_black_alpha(32)
-                                    };
-                                    p.rect_stroke(
-                                        sw_rect,
-                                        CornerRadius::same(6),
-                                        Stroke::new(1.0, rim),
-                                        StrokeKind::Inside,
-                                    );
-                                    if active {
-                                        let lum =
-                                            0.2126 * clean.r + 0.7152 * clean.g + 0.0722 * clean.b;
-                                        let check_col = if lum > 0.52 {
-                                            egui::Color32::from_rgb(0x14, 0x19, 0x23)
-                                        } else {
-                                            egui::Color32::WHITE
-                                        };
-                                        let check_r = Rect::from_center_size(
-                                            sw_rect.center(),
-                                            Vec2::splat(12.0),
-                                        );
-                                        paint_icon(p, check_r, Icon::Check, check_col);
-                                    }
-                                    // Subtle corner badge showing custom icon color or Light/Dark base
-                                    let badge_center =
-                                        pos2(sw_rect.right() - 2.5, sw_rect.bottom() - 2.5);
-                                    let badge_fill = if let Some(ic) = preset.icon_color {
-                                        to_color32(ic.sanitized().with_alpha(1.0))
-                                    } else {
-                                        match preset.base_theme {
-                                            UiTheme::Light => {
-                                                egui::Color32::from_rgb(0xF8, 0xFA, 0xFC)
-                                            }
-                                            UiTheme::Dark => {
-                                                egui::Color32::from_rgb(0x1E, 0x22, 0x2A)
-                                            }
-                                        }
-                                    };
-                                    p.circle(badge_center, 4.0, badge_fill, Stroke::new(1.0, fill));
-                                }
-
-                                let meta = if editable {
-                                    format!(
-                                        "{} · {:.0}%",
-                                        preset.base_theme.label(),
-                                        preset.tint_intensity
-                                    )
-                                } else {
-                                    format!(
-                                        "{} · {:.0}% · Fixed",
-                                        preset.base_theme.label(),
-                                        preset.tint_intensity
-                                    )
-                                };
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                    let mut title = RichText::new(&preset.name)
-                                        .size(12.0)
-                                        .color(if active { t.accent } else { t.text });
-                                    if active {
-                                        title = title.strong();
-                                    }
-                                    ui.add(egui::Label::new(title).truncate().selectable(false));
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(meta).size(10.5).color(t.text_muted),
-                                        )
-                                        .truncate()
-                                        .selectable(false),
-                                    );
-                                });
-                            },
-                        );
-
-                        let click_rect = Rect::from_min_size(
-                            inner.response.rect.min,
-                            Vec2::new(row_w, inner.response.rect.height().max(30.0)),
-                        );
-                        let tip = if editable {
-                            format!(
-                                "{} ({}, {}) — Click to apply",
-                                preset.name,
-                                preset.base_theme.label(),
-                                preset.color.to_hex()
-                            )
-                        } else {
-                            format!(
-                                "{} ({}, {}) — Built-in fixed preset. Click to apply",
-                                preset.name,
-                                preset.base_theme.label(),
-                                preset.color.to_hex()
-                            )
-                        };
-                        let click_resp = ui
-                            .interact(
-                                click_rect,
-                                ui.make_persistent_id(("infinite_preset_row", &preset.id)),
-                                Sense::click(),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(tip);
-                        if click_resp.clicked() {
-                            action = PresetRowAction::Apply;
-                        }
-                        click_resp.context_menu(|ui| {
-                            if ui.button("Apply").clicked() {
-                                action = PresetRowAction::Apply;
-                                ui.close();
-                            }
-                            if editable {
-                                if ui.button("Edit preset").clicked() {
-                                    action = PresetRowAction::Edit;
-                                    ui.close();
-                                }
-                                if ui.button("Delete preset").clicked() {
-                                    action = PresetRowAction::Delete;
-                                    ui.close();
-                                }
-                            }
-                        });
                     });
-                });
+                }
             });
+            // Exclude the trailing edit/delete buttons so they never also apply the preset.
+            let click_right = (ui.cursor().max.x - buttons_w).max(click_min.x + 16.0);
+            Rect::from_min_max(click_min, pos2(click_right, ui.cursor().max.y))
         });
+
+    let tip = if editable {
+        format!(
+            "{} ({}, {}) — Click to apply · Right-click for options",
+            clean.name,
+            clean.base_theme.label(),
+            clean.color.to_hex()
+        )
+    } else {
+        format!(
+            "{} ({}, {}) — Built-in fixed preset. Click to apply",
+            clean.name,
+            clean.base_theme.label(),
+            clean.color.to_hex()
+        )
+    };
+    let click_resp = ui
+        .interact(
+            card.inner,
+            ui.make_persistent_id(("infinite_preset_card", &preset.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    if click_resp.clicked() {
+        action = PresetRowAction::Apply;
+    }
+    click_resp.context_menu(|ui| {
+        if ui.button("Apply").clicked() {
+            action = PresetRowAction::Apply;
+            ui.close();
+        }
+        if editable {
+            if ui.button("Edit preset").clicked() {
+                action = PresetRowAction::Edit;
+                ui.close();
+            }
+            if ui.button("Delete preset").clicked() {
+                action = PresetRowAction::Delete;
+                ui.close();
+            }
+        }
+    });
 
     action
 }
@@ -806,44 +877,44 @@ fn draw_appearance_controls(
                         .wrap(),
                     );
                 } else {
-                    let mut render_rows = |ui: &mut egui::Ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            for preset in visible_presets {
-                                let is_active = preset.matches_active(current, infinite);
-                                match draw_infinite_preset_row(
-                                    ui,
-                                    preset,
-                                    is_active,
-                                    editable_rows,
-                                    t,
-                                ) {
-                                    PresetRowAction::Apply => {
-                                        apply_preset_id = Some(preset.id.clone());
+                    // Two preview cards per row make each palette easy to compare at a glance.
+                    let mut render_grid = |ui: &mut egui::Ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        for pair in visible_presets.chunks(2) {
+                            ui.columns(2, |columns| {
+                                for (col, preset) in columns.iter_mut().zip(pair.iter()) {
+                                    let is_active = preset.matches_active(current, infinite);
+                                    match draw_infinite_preset_card(
+                                        col,
+                                        preset,
+                                        is_active,
+                                        editable_rows,
+                                        t,
+                                    ) {
+                                        PresetRowAction::Apply => {
+                                            apply_preset_id = Some(preset.id.clone());
+                                        }
+                                        PresetRowAction::Edit if editable_rows => {
+                                            edit_preset = Some(preset.clone());
+                                        }
+                                        PresetRowAction::Delete if editable_rows => {
+                                            delete_preset_id = Some(preset.id.clone());
+                                        }
+                                        _ => {}
                                     }
-                                    PresetRowAction::Edit if editable_rows => {
-                                        edit_preset = Some(preset.clone());
-                                    }
-                                    PresetRowAction::Delete if editable_rows => {
-                                        delete_preset_id = Some(preset.id.clone());
-                                    }
-                                    _ => {}
                                 }
-                            }
-                        });
+                            });
+                        }
                     };
-                    if visible_presets.len() > 6 || (ui.available_width() < 330.0 && visible_presets.len() > 3) {
-                        let max_scroll_h = if ui.available_width() < 330.0 {
-                            144.0
-                        } else {
-                            220.0
-                        };
+                    // Show three full rows (~6 palettes) at once instead of the old
+                    // single-column list; the drawer scroll covers any remaining rows.
+                    if visible_presets.len() > 4 {
                         egui::ScrollArea::vertical()
-                            .id_salt("infinite_theme_presets_list_scroll")
-                            .max_height(max_scroll_h)
-                            .show(ui, render_rows);
+                            .id_salt("infinite_theme_presets_grid_scroll")
+                            .max_height(330.0)
+                            .show(ui, render_grid);
                     } else {
-                        render_rows(ui);
+                        render_grid(ui);
                     }
                 }
 
@@ -4044,7 +4115,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_infinite_theme_panel_stays_compact_vertically() {
+    fn narrow_infinite_theme_panel_uses_tall_two_column_preview_grid() {
         let ctx = egui::Context::default();
         let hooks = crate::PlatformHooks {
             prefer_touch_layout: true,
@@ -4084,25 +4155,57 @@ mod tests {
             "UI only · documents unchanged",
         )
         .expect("Infinite hint text");
-        let auto_r = auto_contrast_ui_tests::find_text_rect_in_shapes(
-            &shapes,
-            "Auto-adapt canvas colors to theme",
-        )
-        .expect("Auto-adapt switch");
+        let first_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Orange Dark")
+            .expect("first preset in the preview grid");
+        let second_r = auto_contrast_ui_tests::find_text_rect_in_shapes(&shapes, "Asuka")
+            .expect("second preset in the preview grid");
 
-        let gap_hint_to_auto = auto_r.top() - hint_r.bottom();
         let panel_span = hint_r.bottom() - presets_hdr_r.top();
         assert!(
             (presets_hdr_r.center().y - new_preset_r.center().y).abs() <= 8.0,
             "Theme Presets header and New Preset button should align on the same row"
         );
         assert!(
-            panel_span <= 260.0,
-            "Infinite preset panel must stay compact vertically at 360px (span={panel_span:.1})"
+            (330.0..=460.0).contains(&panel_span),
+            "Infinite preset grid should be tall enough to show several palettes at 360px (span={panel_span:.1})"
         );
         assert!(
-            (0.0..=48.0).contains(&gap_hint_to_auto),
-            "Auto-adapt switch must sit closely below Infinite hint (gap={gap_hint_to_auto:.1}, hint={hint_r:?}, auto={auto_r:?})"
+            (first_r.center().y - second_r.center().y).abs() <= 2.0
+                && first_r.right() < second_r.left(),
+            "presets should render as two cards per row ({first_r:?}, {second_r:?})"
+        );
+
+        // The auto-adapt and sync switches now sit just below the taller grid; the
+        // drawer scrolls down so both stay reachable on a narrow phone viewport.
+        let mut scroll_input = phone_input();
+        scroll_input
+            .events
+            .push(egui::Event::PointerMoved(presets_hdr_r.center()));
+        scroll_input.events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -520.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, scroll_input, &mut time_s);
+        let scrolled =
+            auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, phone_input(), &mut time_s);
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(
+                &scrolled,
+                "Auto-adapt canvas colors to theme"
+            )
+            .is_some(),
+            "Auto-adapt switch must stay reachable by scrolling the settings drawer"
+        );
+        assert!(
+            auto_contrast_ui_tests::find_text_rect_in_shapes(
+                &scrolled,
+                "Sync theme across devices"
+            )
+            .is_some(),
+            "Sync theme switch must stay reachable by scrolling the settings drawer"
         );
     }
 
@@ -4194,6 +4297,61 @@ mod tests {
             assert!(
                 presets_hdr_r.right() < new_preset_r.left(),
                 "{theme} {hex}: Theme Presets label {presets_hdr_r:?} should sit to the left of New Preset button {new_preset_r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn infinite_preset_cards_preview_each_presets_own_palette() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.view.inspector_open = true;
+        app.view.settings_tab = SettingsTab::Appearance;
+        app.session
+            .execute("theme.set", &json!({ "infinite_enabled": true }))
+            .unwrap();
+
+        let mut time_s = 1.0_f64;
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, input(), &mut time_s);
+        let shapes = auto_contrast_ui_tests::run_editor_frame(&ctx, &mut app, input(), &mut time_s);
+
+        fn has_preview_well(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32) -> bool {
+            fn visit(shape: &egui::Shape, fill: egui::Color32) -> bool {
+                match shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == fill && (60.0..=64.0).contains(&r.rect.height()) =>
+                    {
+                        true
+                    }
+                    egui::Shape::Vec(items) => items.iter().any(|s| visit(s, fill)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|cs| visit(&cs.shape, fill))
+        }
+
+        // Each card's mock studio is painted from that preset's own tokens, not from
+        // the theme currently applied to the app.
+        for name in ["Orange Dark", "Discord Dark", "Spotify Dark"] {
+            let preset = papercraft_doc::starter_infinite_theme_presets()
+                .into_iter()
+                .find(|p| p.name == name)
+                .unwrap();
+            let tokens =
+                Tokens::for_theme_with_infinite(preset.base_theme, preset.to_infinite_config());
+            assert!(
+                has_preview_well(&shapes, tokens.canvas_bg),
+                "`{name}` card must preview its own canvas color {:?}",
+                tokens.canvas_bg
             );
         }
     }

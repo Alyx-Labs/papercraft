@@ -4208,7 +4208,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_cards_and_rows_render_bordered_sync_icon_without_dot_or_theme_color_drift() {
+    fn folder_tile_renders_sync_dot_and_list_row_keeps_bordered_icon_badge() {
         use papercraft_color::Color;
         use papercraft_doc::{InfiniteThemeConfig, UiTheme};
         use papercraft_sync::EntitySyncStatus;
@@ -4311,14 +4311,14 @@ mod tests {
                     .map(|c| count_bordered_badges(&c.shape, expected_fill, expected_border))
                     .sum();
                 assert_eq!(
-                    badge_count, 2,
-                    "expected bordered sync icon badge on both folder tile and folder list row for {status:?}"
+                    badge_count, 1,
+                    "only the folder list row should keep a bordered sync icon badge for {status:?}"
                 );
                 assert!(
-                    !out.shapes
+                    out.shapes
                         .iter()
                         .any(|c| has_sync_dot(&c.shape, expected_fg)),
-                    "folder tile and row must not render sync circle dot for {status:?}"
+                    "folder grid tile must render a plain sync color dot for {status:?}"
                 );
                 out.drop_without_applying_deltas();
             }

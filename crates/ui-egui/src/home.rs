@@ -2097,6 +2097,22 @@ pub(crate) fn paint_notebook_sync_icon_badge(
     paint_icon(painter, icon_rect, icon, fg);
 }
 
+/// Fixed-color sync dot rendered inline before folder and notebook titles, replacing the
+/// bordered icon badge so the caption stays minimal while still signaling sync state.
+pub(crate) fn paint_notebook_sync_dot(
+    painter: &egui::Painter,
+    badge_rect: Rect,
+    status: EntitySyncStatus,
+    t: &Tokens,
+) {
+    let (_, fg, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
+    let center = badge_rect.center();
+    if !badge_rect.is_positive() || !center.x.is_finite() || !center.y.is_finite() {
+        return;
+    }
+    painter.circle_filled(center, 3.5, fg);
+}
+
 #[cfg(test)]
 fn paint_notebook_sync_corner_badge(
     ui: &egui::Ui,
@@ -2799,7 +2815,7 @@ fn paint_caption_subtitle(
 }
 
 /// Paints a borderless centered Library grid item caption:
-/// `[sync badge] Title [⌄]` with an optional muted centered subtitle line below.
+/// `[sync dot] Title [⌄]` with an optional muted centered subtitle line below.
 pub(crate) fn draw_grid_item_caption(
     ui: &mut egui::Ui,
     spec: &GridCaptionSpec<'_>,
@@ -2864,7 +2880,7 @@ pub(crate) fn draw_grid_item_caption(
             paint_ui.multiply_opacity(alpha);
         }
         let p = paint_ui.painter();
-        paint_notebook_sync_icon_badge(p, badge_rect, spec.sync_status, t);
+        paint_notebook_sync_dot(p, badge_rect, spec.sync_status, t);
 
         let title_pos = if centered_multiline {
             pos2(title_left + title_w * 0.5, title_top)
@@ -5997,32 +6013,20 @@ mod tests {
             }
 
             assert!(
-                out.shapes.iter().any(|c| has_bordered_badge(
+                out.shapes
+                    .iter()
+                    .any(|c| has_sync_dot(&c.shape, expected_fg)),
+                "expected plain sync color dot on notebook card in {base_theme:?}"
+            );
+            assert!(
+                !out.shapes.iter().any(|c| has_bordered_badge(
                     &c.shape,
                     expected_fill,
                     expected_border
                 )),
-                "expected 20px bordered sync icon badge on notebook card in {base_theme:?}"
+                "notebook card must render sync dot instead of a bordered icon badge"
             );
-            assert!(
-                !out.shapes
-                    .iter()
-                    .any(|c| has_sync_dot(&c.shape, expected_fg)),
-                "notebook card must render bordered sync icon badge instead of sync circle dot"
-            );
-            let primitives = ctx.tessellate(out.shapes.clone(), 1.0);
             out.drop_without_applying_deltas();
-            let has_icon_mesh = primitives.iter().any(|clipped| {
-                matches!(
-                    &clipped.primitive,
-                    egui::epaint::Primitive::Mesh(mesh)
-                        if mesh.vertices.iter().any(|v| v.color == expected_fg)
-                )
-            });
-            assert!(
-                has_icon_mesh,
-                "expected sync icon mesh tinted with fixed {expected_fg:?} on notebook card"
-            );
         }
     }
 
@@ -6110,7 +6114,7 @@ mod tests {
             }
         }
 
-        // Verify card title and 20px sync badge sit vertically aligned with optical title bounds.
+        // Verify card title and sync dot sit vertically aligned with optical title bounds.
         let ctx = egui::Context::default();
         let mut app = PaperCraftApp::default();
         let _ = app
@@ -6118,8 +6122,7 @@ mod tests {
             .execute("notebook.rename", &json!({ "title": "Daily Notebook" }));
         let expected_title = app.session.doc.title.clone();
         let card_status = app.session.notebook_sync_status(0);
-        let (_, _, card_fill, card_border) =
-            crate::account_modal::notebook_status_badge_style(card_status, &t);
+        let (_, card_fg, _, _) = crate::account_modal::notebook_status_badge_style(card_status, &t);
         let folder_tree = Vec::new();
         let out = ctx.run_ui(
             egui::RawInput {
@@ -6134,32 +6137,20 @@ mod tests {
         fn find_card_rects(
             shape: &egui::Shape,
             expected_title: &str,
-            card_fill: Color32,
-            card_border: Color32,
+            card_fg: Color32,
             badge_r: &mut Rect,
             title_r: &mut Rect,
         ) {
             match shape {
-                egui::Shape::Rect(r)
-                    if r.fill == card_fill
-                        && r.stroke.color == card_border
-                        && (r.rect.width() - INLINE_NOTEBOOK_SYNC_BADGE_SIZE).abs() <= 0.5 =>
-                {
-                    *badge_r = r.rect;
+                egui::Shape::Circle(c) if c.fill == card_fg => {
+                    *badge_r = Rect::from_center_size(c.center, Vec2::splat(c.radius * 2.0));
                 }
                 egui::Shape::Text(txt) if txt.galley.text() == expected_title => {
                     *title_r = Rect::from_min_size(txt.pos, txt.galley.size());
                 }
                 egui::Shape::Vec(items) => {
                     for item in items {
-                        find_card_rects(
-                            item,
-                            expected_title,
-                            card_fill,
-                            card_border,
-                            badge_r,
-                            title_r,
-                        );
+                        find_card_rects(item, expected_title, card_fg, badge_r, title_r);
                     }
                 }
                 _ => {}
@@ -6171,8 +6162,7 @@ mod tests {
             find_card_rects(
                 &c.shape,
                 &expected_title,
-                card_fill,
-                card_border,
+                card_fg,
                 &mut badge_r,
                 &mut title_r,
             );
@@ -6182,7 +6172,7 @@ mod tests {
         assert!(
             (badge_r.center().y - title_r.center().y).abs() <= 2.5
                 && badge_r.right() < title_r.left(),
-            "sync badge {badge_r:?} must align cleanly inline before title {title_r:?}"
+            "sync dot {badge_r:?} must align cleanly inline before title {title_r:?}"
         );
     }
 
