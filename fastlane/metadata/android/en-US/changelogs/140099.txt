@@ -1,0 +1,5 @@
+- Pinned drawable Cover Page on Page 1 of every notebook (editor, sidebar, Home cards, and exports)
+- Upload reusable custom book covers (PNG, JPG, WebP, GIF, BMP, SVG) in New Notebook and Settings
+- 24 curated notebook covers with aspect-adaptive book silhouettes
+- Right-click folder creation with Color/Emoji picker, auto-contrast icons, and theme-matched tint
+- Live theme previews, per-tab notebook info popovers, and sync v4 reliability improvements
