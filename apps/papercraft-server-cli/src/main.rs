@@ -2665,6 +2665,11 @@ mod tests {
         let mut auth_lap2 = laptop.active_account_session().unwrap().clone();
         let out_lap = run_sync_cycle(&client, &mut auth_lap2, &batch_laptop).unwrap();
         laptop.apply_sync_outcome(out_lap).unwrap();
+        assert_eq!(
+            laptop.prefs.toolbar_position,
+            ToolbarPosition::Right,
+            "freshly pushed toolbar position must not roll back on apply_sync_outcome"
+        );
 
         let batch_pc1_pull = pc1.prepare_sync_batch().unwrap();
         let mut auth_pc1_2 = pc1.active_account_session().unwrap().clone();
@@ -2745,5 +2750,111 @@ mod tests {
         assert_eq!(login_resp.status().as_u16(), 200);
         let login: AuthResponse = login_resp.body_mut().read_json().unwrap();
         assert_eq!(login.server_id.as_deref(), Some(sid_a_initial.as_str()));
+    }
+
+    #[test]
+    fn client_switches_and_auto_hide_sync_do_not_ping_pong_with_live_server() {
+        use papercraft_doc::{LibraryViewMode, PenKind};
+        use papercraft_engine::Session;
+        use papercraft_sync::{SyncHttpClient, run_sync_cycle};
+        use papercraft_sync_protocol::{LoginRequest, RegisterRequest};
+        use serde_json::json;
+
+        let srv_dir = temp_dir("switch_ping_pong_srv");
+        let srv = spawn_server_on(&srv_dir.0);
+        let dev1_dir = temp_dir("switch_ping_pong_dev1");
+        let dev2_dir = temp_dir("switch_ping_pong_dev2");
+        let client = SyncHttpClient::new();
+
+        // Register & establish initial prefs_version >= 1 on device 1.
+        let mut auth1 = client
+            .register(
+                &srv.base_url,
+                &RegisterRequest {
+                    email: Some("pingpong@example.com".to_string()),
+                    username: "pingpong".to_string(),
+                    password: "strong-password-1".to_string(),
+                    display_name: Some("PingPong".to_string()),
+                    device_name: Some("Dev1".to_string()),
+                },
+                "Dev1",
+            )
+            .unwrap();
+        let (pull1, _) = client.pull_with_refresh(&mut auth1, 0).unwrap();
+        let mut dev1 = Session::open_desktop_library(dev1_dir.0.clone());
+        dev1.enter_online_server_session(auth1, pull1);
+
+        // Establish initial studio_prefs v1 on the live server (Grid, auto-hide OFF, default brush size).
+        dev1.execute("library.setViewPrefs", &json!({ "view_mode": "grid" }))
+            .unwrap();
+        let init_batch = dev1.prepare_sync_batch().unwrap();
+        assert!(init_batch.prefs_push.is_some());
+        let mut auth1_sync = dev1.active_account_session().unwrap().clone();
+        let init_out = run_sync_cycle(&client, &mut auth1_sync, &init_batch).unwrap();
+        dev1.apply_sync_outcome(init_out).unwrap();
+        let pre_push_prefs_ver = dev1.synced_prefs_version();
+        assert!(pre_push_prefs_ver >= 1);
+
+        // Toggle auto-hide, list view, and brush size on device 1 and run live sync cycle.
+        dev1.execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .unwrap();
+        dev1.execute("library.setViewPrefs", &json!({ "view_mode": "list" }))
+            .unwrap();
+        dev1.execute(
+            "pen.setSettings",
+            &json!({ "kind": "BrushPen", "size": 8.0, "persist_size": true }),
+        )
+        .unwrap();
+
+        let batch = dev1.prepare_sync_batch().unwrap();
+        assert!(batch.prefs_push.is_some());
+        let outcome = run_sync_cycle(&client, &mut auth1_sync, &batch).unwrap();
+        dev1.apply_sync_outcome(outcome).unwrap();
+
+        // Immediately after apply_sync_outcome, nothing may roll back or stay dirty.
+        assert!(dev1.prefs.toolbar_auto_hide);
+        assert_eq!(dev1.prefs.library_view_mode, LibraryViewMode::List);
+        assert!((dev1.prefs.pen_sizes[PenKind::BrushPen.index()] - 8.0).abs() < 1e-4);
+        assert_eq!(dev1.cloud_pending_changes_count(), 0);
+        let post_push_prefs_ver = dev1.synced_prefs_version();
+        assert!(post_push_prefs_ver > pre_push_prefs_ver);
+
+        // wait_changes with the pre-push version reports the exact new prefs_version matching local.
+        let wait_stale = client
+            .wait_changes(&auth1_sync, dev1.last_server_cursor(), pre_push_prefs_ver, 1_000)
+            .unwrap();
+        assert!(wait_stale.changed);
+        assert_eq!(wait_stale.prefs_version, post_push_prefs_ver);
+
+        // wait_changes with the updated watermark must report no pending change.
+        let wait_current = client
+            .wait_changes(
+                &auth1_sync,
+                dev1.last_server_cursor(),
+                post_push_prefs_ver,
+                1_000,
+            )
+            .unwrap();
+        assert!(!wait_current.changed);
+
+        // A second device pulling from the live server receives all three updated values.
+        let mut auth2 = client
+            .login(
+                &srv.base_url,
+                &LoginRequest {
+                    email: Some("pingpong@example.com".to_string()),
+                    username: String::new(),
+                    password: "strong-password-1".to_string(),
+                    device_name: Some("Dev2".to_string()),
+                },
+                "Dev2",
+            )
+            .unwrap();
+        let (pull2, _) = client.pull_with_refresh(&mut auth2, 0).unwrap();
+        let mut dev2 = Session::open_desktop_library(dev2_dir.0.clone());
+        dev2.enter_online_server_session(auth2, pull2);
+        assert!(dev2.prefs.toolbar_auto_hide);
+        assert_eq!(dev2.prefs.library_view_mode, LibraryViewMode::List);
+        assert!((dev2.prefs.pen_sizes[PenKind::BrushPen.index()] - 8.0).abs() < 1e-4);
     }
 }

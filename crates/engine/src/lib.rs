@@ -386,6 +386,31 @@ impl Session {
         }
     }
 
+    pub(crate) fn apply_changed_pen_size_preferences(
+        &mut self,
+        prev_sizes: &[f32; 5],
+        prev_smoothings: &[papercraft_doc::SmoothingConfig; 5],
+    ) {
+        let sizes = self.prefs.pen_sizes;
+        let smoothings = self.prefs.pen_smoothings.clone();
+        for kind in PenKind::ALL {
+            let idx = kind.index();
+            if let Some(pen) = self.pens.get_mut(idx) {
+                if let (Some(&old_size), Some(&new_size)) = (prev_sizes.get(idx), sizes.get(idx))
+                    && old_size != new_size
+                {
+                    pen.size = new_size;
+                }
+                if let (Some(old_sm), Some(new_sm)) =
+                    (prev_smoothings.get(idx), smoothings.get(idx))
+                    && old_sm != new_sm
+                {
+                    pen.smoothing = new_sm.sanitized();
+                }
+            }
+        }
+    }
+
     pub fn active_pen(&self) -> &PenSettings {
         self.pen(self.active_pen_kind())
     }

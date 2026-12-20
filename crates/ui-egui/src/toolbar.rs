@@ -14678,7 +14678,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let t = Tokens::for_prefs(&app.session.prefs);
-        let viewport_w = 1040.0_f32; // canvas = 1040 - 280 - 372 = 388px (wraps compactly with open sidebars)
+        let viewport_w = 1040.0_f32; // canvas = 1040 - 372 - 372 = 296px (wraps compactly with open sidebars)
         let mut tray_rect_opt = None;
         for frame in 0..4 {
             let raw = egui::RawInput {

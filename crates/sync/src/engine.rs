@@ -370,8 +370,15 @@ impl SyncCycleDriver {
         let clean_chunk = resp.conflicts.is_empty()
             && resp.folder_conflicts.is_empty()
             && resp.prefs_conflict.is_none();
+        let known_prefs_ver = self
+            .pre_pull_prefs
+            .as_ref()
+            .map_or(0, |p| p.version)
+            .max(self.accum.ack_prefs.as_ref().map_or(0, |(v, _)| *v));
+        let concurrent_prefs_change = sent_prefs.is_none() && resp.prefs_version > known_prefs_ver;
         if !self.need_final_pull
             && clean_chunk
+            && !concurrent_prefs_change
             && let Some(cursor_before) = resp.cursor_before_push
             && cursor_before <= self.last_pulled_cursor
         {
@@ -932,7 +939,7 @@ fn merge_pulled_records(
     for record in records {
         let is_own_upload = !record.deleted
             && accepted.iter().any(|acc| {
-                acc.notebook_id == record.notebook_id && acc.new_version == record.version
+                acc.notebook_id == record.notebook_id && acc.new_version >= record.version
             });
         let is_own_delete = record.deleted
             && cleared_tombstones
@@ -1739,5 +1746,267 @@ mod tests {
         server_thread.join().unwrap();
         assert_eq!(health_hits.load(Ordering::Relaxed), 2);
         assert_eq!(sync_hits.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn prefs_and_folder_push_fast_path_skips_stale_pre_pull_and_keeps_newer_remote_prefs() {
+        use papercraft_doc::{LibraryViewMode, UserStudioConfig};
+        use papercraft_sync_protocol::{LocalFolderChange, canonical_prefs_hash};
+
+        let user = UserProfile {
+            user_id: "u-prefs".to_string(),
+            email: Some("prefs@example.com".to_string()),
+            username: "prefs".to_string(),
+            display_name: "Prefs".to_string(),
+            created_at_ms: 1,
+            must_change_password: false,
+        };
+
+        let v5_prefs = UserStudioConfig {
+            library_view_mode: LibraryViewMode::Grid,
+            toolbar_auto_hide: false,
+            ..Default::default()
+        };
+        let v5_hash = canonical_prefs_hash(&v5_prefs);
+
+        let v6_prefs = UserStudioConfig {
+            library_view_mode: LibraryViewMode::List,
+            toolbar_auto_hide: true,
+            ..Default::default()
+        };
+        let v6_hash = canonical_prefs_hash(&v6_prefs);
+
+        let v7_prefs = UserStudioConfig {
+            library_view_mode: LibraryViewMode::List,
+            toolbar_auto_hide: true,
+            snap_to_grid: false,
+            ..Default::default()
+        };
+        let v7_hash = canonical_prefs_hash(&v7_prefs);
+
+        let folder_v1 = RemoteFolderRecord {
+            folder_id: "fld-1".to_string(),
+            version: 1,
+            cursor: 5,
+            path: "Work".to_string(),
+            color_hex: None,
+            deleted: false,
+            updated_at_ms: 1_000,
+            deleted_at_ms: None,
+        };
+
+        let batch = SyncBatch {
+            client_cursor: 5,
+            device_name: "DevA".to_string(),
+            local_docs: Vec::new(),
+            tombstones: Vec::new(),
+            folder_changes: vec![LocalFolderChange {
+                folder_id: "fld-1".to_string(),
+                base_version: 1,
+                path: "Work".to_string(),
+                color_hex: Some("#2563EB".to_string()),
+                deleted: false,
+                updated_at_ms: 2_000,
+                deleted_at_ms: None,
+            }],
+            prefs_push: Some(LocalPrefsPush {
+                base_version: 5,
+                content_hash: v6_hash.clone(),
+                prefs: v6_prefs.clone(),
+            }),
+            force_overwrite: false,
+        };
+
+        let mut driver = SyncCycleDriver::new(&batch);
+        driver.apply_pre_pull(
+            SyncPullResponse {
+                server_cursor: 5,
+                user: user.clone(),
+                notebooks: Vec::new(),
+                folders: vec![folder_v1.clone()],
+                studio_prefs: Some(RemotePrefsRecord {
+                    version: 5,
+                    updated_at_ms: 1_000,
+                    content_hash: v5_hash.clone(),
+                    prefs: v5_prefs.clone(),
+                }),
+            },
+            &batch,
+        );
+
+        let push_req = driver.next_push_request(&batch).expect("prefs+folder push");
+        assert!(push_req.studio_prefs.is_some());
+        driver.record_push_chunk_response(
+            SyncPushResponse {
+                server_cursor: 6,
+                cursor_before_push: Some(5),
+                accepted: Vec::new(),
+                conflicts: Vec::new(),
+                accepted_folders: vec![AcceptedFolderSync {
+                    folder_id: "fld-1".to_string(),
+                    new_version: 2,
+                    cursor: 6,
+                    deleted: false,
+                }],
+                folder_conflicts: Vec::new(),
+                prefs_version: 6,
+                prefs_conflict: None,
+            },
+            &batch,
+        );
+        assert!(!driver.needs_final_pull());
+        let outcome = driver.finish_from_pre_pull(None);
+        assert_eq!(outcome.ack_prefs, Some((6, v6_hash.clone())));
+        assert!(
+            outcome.updated_prefs.is_none(),
+            "stale pre-pull v5 prefs must never leak back after pushing v6"
+        );
+        assert!(
+            outcome.downloaded_folders.is_empty(),
+            "stale pre-pull v1 folder must be suppressed after accepting v2"
+        );
+
+        // Final pull returning exact v6 echo is suppressed, while strictly newer v7 is kept.
+        let mut echo_driver = SyncCycleDriver::new(&batch);
+        echo_driver.apply_pre_pull(
+            SyncPullResponse {
+                server_cursor: 5,
+                user: user.clone(),
+                notebooks: Vec::new(),
+                folders: vec![folder_v1],
+                studio_prefs: Some(RemotePrefsRecord {
+                    version: 5,
+                    updated_at_ms: 1_000,
+                    content_hash: v5_hash,
+                    prefs: v5_prefs,
+                }),
+            },
+            &batch,
+        );
+        echo_driver.record_push_chunk_response(
+            SyncPushResponse {
+                server_cursor: 6,
+                cursor_before_push: Some(5),
+                accepted: Vec::new(),
+                conflicts: Vec::new(),
+                accepted_folders: Vec::new(),
+                folder_conflicts: Vec::new(),
+                prefs_version: 6,
+                prefs_conflict: None,
+            },
+            &batch,
+        );
+        let echo_outcome = echo_driver.finish(
+            SyncPullResponse {
+                server_cursor: 6,
+                user: user.clone(),
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: Some(RemotePrefsRecord {
+                    version: 6,
+                    updated_at_ms: 2_000,
+                    content_hash: v6_hash.clone(),
+                    prefs: v6_prefs,
+                }),
+            },
+            None,
+        );
+        assert!(echo_outcome.updated_prefs.is_none());
+
+        let v7_record = RemotePrefsRecord {
+            version: 7,
+            updated_at_ms: 3_000,
+            content_hash: v7_hash,
+            prefs: v7_prefs,
+        };
+        let picked = select_pulled_prefs(
+            Some(v7_record.clone()),
+            None,
+            Some(&(6, v6_hash)),
+        );
+        assert_eq!(picked, Some(v7_record));
+    }
+
+    #[test]
+    fn notebook_push_requests_final_pull_when_remote_prefs_version_advanced_concurrently() {
+        use papercraft_doc::UserStudioConfig;
+        use papercraft_sync_protocol::canonical_prefs_hash;
+
+        let mut doc = Document::new(1200, 1600);
+        doc.id = "nb-conc-prefs".to_string();
+        let s = doc.alloc_stroke_id();
+        doc.strokes.push(make_stroke(s.0, 10.0, 10.0, 30.0, 30.0));
+        doc.sync_active_to_pages();
+
+        let batch = SyncBatch {
+            client_cursor: 5,
+            device_name: "DevA".to_string(),
+            local_docs: vec![LocalNotebookSnapshot {
+                notebook_id: "nb-conc-prefs".to_string(),
+                base_version: 1,
+                cloud_dirty: true,
+                content_hash: String::new(),
+                doc: doc.clone(),
+                merge_base: DocumentMergeBase::default(),
+            }],
+            tombstones: Vec::new(),
+            folder_changes: Vec::new(),
+            prefs_push: None,
+            force_overwrite: false,
+        };
+        let user = UserProfile {
+            user_id: "u-conc".to_string(),
+            email: Some("conc@example.com".to_string()),
+            username: "conc".to_string(),
+            display_name: "Conc".to_string(),
+            created_at_ms: 1,
+            must_change_password: false,
+        };
+        let v5_prefs = UserStudioConfig::default();
+        let v5_hash = canonical_prefs_hash(&v5_prefs);
+
+        let mut driver = SyncCycleDriver::new(&batch);
+        driver.apply_pre_pull(
+            SyncPullResponse {
+                server_cursor: 5,
+                user,
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: Some(RemotePrefsRecord {
+                    version: 5,
+                    updated_at_ms: 1_000,
+                    content_hash: v5_hash,
+                    prefs: v5_prefs,
+                }),
+            },
+            &batch,
+        );
+        let req = driver.next_push_request(&batch).unwrap();
+        let pushed = req.changes[0].document.as_ref().unwrap();
+        driver.record_push_chunk_response(
+            SyncPushResponse {
+                server_cursor: 6,
+                cursor_before_push: Some(5),
+                accepted: vec![AcceptedNotebookSync {
+                    notebook_id: "nb-conc-prefs".to_string(),
+                    new_version: 2,
+                    cursor: 6,
+                    deleted: false,
+                    content_hash: canonical_document_hash(pushed),
+                    body_hash: canonical_document_body_hash(pushed),
+                    meta_hash: canonical_document_meta_hash(pushed),
+                }],
+                conflicts: Vec::new(),
+                accepted_folders: Vec::new(),
+                folder_conflicts: Vec::new(),
+                prefs_version: 6,
+                prefs_conflict: None,
+            },
+            &batch,
+        );
+        assert!(
+            driver.needs_final_pull(),
+            "notebook-only push observing a higher server prefs_version must run final pull"
+        );
     }
 }

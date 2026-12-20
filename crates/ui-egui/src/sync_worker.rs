@@ -380,6 +380,8 @@ pub enum SyncWorkerEvent {
     },
     RemoteChangesAvailable {
         session_generation: u64,
+        server_cursor: u64,
+        prefs_version: u64,
     },
     WatchIdle {
         session_generation: u64,
@@ -443,7 +445,9 @@ impl SyncWorkerEvent {
             | Self::SyncErr {
                 session_generation, ..
             }
-            | Self::RemoteChangesAvailable { session_generation }
+            | Self::RemoteChangesAvailable {
+                session_generation, ..
+            }
             | Self::WatchIdle { session_generation }
             | Self::WatchUnsupported { session_generation }
             | Self::WatchErr {
@@ -584,6 +588,7 @@ pub(crate) struct BackgroundSyncWorker {
     startup_sync_queued: bool,
     pending_focus_sync: bool,
     pending_remote_change_pull: bool,
+    pending_remote_watermark: Option<(u64, u64)>,
     watch_in_flight: bool,
     watch_unsupported: bool,
     watch_backoff_until_ui_ms: f64,
@@ -648,6 +653,7 @@ impl BackgroundSyncWorker {
             startup_sync_queued: false,
             pending_focus_sync: false,
             pending_remote_change_pull: false,
+            pending_remote_watermark: None,
             watch_in_flight: false,
             watch_unsupported: false,
             watch_backoff_until_ui_ms: 0.0,
@@ -687,6 +693,7 @@ impl BackgroundSyncWorker {
         self.session_generation = self.session_generation.wrapping_add(1);
         self.pending_focus_sync = false;
         self.pending_remote_change_pull = false;
+        self.pending_remote_watermark = None;
         self.watch_in_flight = false;
         self.watch_unsupported = false;
         self.watch_backoff_until_ui_ms = 0.0;
@@ -848,6 +855,7 @@ pub(crate) fn trigger_manual_sync(app: &mut PaperCraftApp, ctx: &egui::Context) 
     app.session.set_sync_in_flight(true);
     app.sync_worker.pending_focus_sync = false;
     app.sync_worker.pending_remote_change_pull = false;
+    app.sync_worker.pending_remote_watermark = None;
     app.sync_worker.last_attempt_ui_ms = ctx.input(|i| i.time * 1000.0);
     if !dispatch_command(
         app,
@@ -883,6 +891,7 @@ pub(crate) fn trigger_suspend_sync_if_dirty(app: &mut PaperCraftApp) {
     let session_gen = app.sync_worker.current_session_generation();
     app.session.set_sync_in_flight(true);
     app.sync_worker.pending_remote_change_pull = false;
+    app.sync_worker.pending_remote_watermark = None;
     if !dispatch_command(
         app,
         None,
@@ -1114,6 +1123,8 @@ fn maybe_apply_pending_sync_outcome(
     let prev_rev = app.session.revision;
     app.drain_background_autosave();
     if let Err(err) = app.session.apply_sync_outcome(outcome) {
+        app.sync_worker.pending_remote_watermark = None;
+        app.sync_worker.pending_remote_change_pull = false;
         app.session.record_sync_failure(false, err);
         app.view.account.clear_transient_auth_status();
         return;
@@ -1130,7 +1141,16 @@ fn maybe_apply_pending_sync_outcome(
         );
     }
     app.sync_worker.next_retry_delay_ms = AUTO_SYNC_INITIAL_RETRY_MS;
-    app.sync_worker.pending_remote_change_pull = false;
+    let still_behind = app
+        .sync_worker
+        .pending_remote_watermark
+        .take()
+        .is_some_and(|(rc, rp)| {
+            (rc == 0 && rp == 0)
+                || rc > app.session.last_server_cursor()
+                || rp > app.session.synced_prefs_version()
+        });
+    app.sync_worker.pending_remote_change_pull = still_behind;
     app.view.account.clear_transient_auth_status();
     let active_url = app.session.server_url().to_string();
     app.view.account.clear_offline_after_sync(&active_url);
@@ -1249,6 +1269,8 @@ fn maybe_arm_remote_watch(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_m
         || !app.session.is_sync_persistence_enabled()
         || !app.web_tab_visible
         || !app.sync_worker.startup_sync_queued
+        || app.session.is_sync_in_flight()
+        || app.sync_worker.pending_outcome.is_some()
         || app.sync_worker.watch_in_flight
         || app.sync_worker.watch_unsupported
         || app.sync_worker.pending_remote_change_pull
@@ -1416,6 +1438,29 @@ fn handle_health_ok_reconnect(app: &mut PaperCraftApp, ctx: &egui::Context, serv
     {
         trigger_manual_sync(app, ctx);
     }
+}
+
+fn handle_remote_changes_available(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    server_cursor: u64,
+    prefs_version: u64,
+) {
+    app.sync_worker.watch_in_flight = false;
+    let watermark_known = server_cursor > 0 || prefs_version > 0;
+    let ahead = !watermark_known
+        || server_cursor > app.session.last_server_cursor()
+        || prefs_version > app.session.synced_prefs_version();
+    if !ahead {
+        return;
+    }
+    let next = match app.sync_worker.pending_remote_watermark {
+        Some((prev_c, prev_p)) => (prev_c.max(server_cursor), prev_p.max(prefs_version)),
+        None => (server_cursor, prefs_version),
+    };
+    app.sync_worker.pending_remote_watermark = Some(next);
+    app.sync_worker.pending_remote_change_pull = true;
+    ctx.request_repaint();
 }
 
 pub(crate) fn apply_worker_event(
@@ -1672,6 +1717,7 @@ pub(crate) fn apply_worker_event(
                 app.session.record_pending_push_bases(attempted_push_bases);
             }
             app.sync_worker.pending_remote_change_pull = false;
+            app.sync_worker.pending_remote_watermark = None;
             app.view.account.clear_transient_auth_status();
             let active_url = app
                 .session
@@ -1699,11 +1745,11 @@ pub(crate) fn apply_worker_event(
                     };
             }
         }
-        SyncWorkerEvent::RemoteChangesAvailable { .. } => {
-            app.sync_worker.watch_in_flight = false;
-            app.sync_worker.pending_remote_change_pull = true;
-            ctx.request_repaint();
-        }
+        SyncWorkerEvent::RemoteChangesAvailable {
+            server_cursor,
+            prefs_version,
+            ..
+        } => handle_remote_changes_available(app, ctx, server_cursor, prefs_version),
         SyncWorkerEvent::WatchIdle { .. } => {
             app.sync_worker.watch_in_flight = false;
             ctx.request_repaint();
@@ -1842,7 +1888,11 @@ fn execute_watch_command(
     };
     match client.wait_changes(&session, since_cursor, prefs_version, timeout_ms) {
         Ok(resp) => Some(if resp.changed {
-            SyncWorkerEvent::RemoteChangesAvailable { session_generation }
+            SyncWorkerEvent::RemoteChangesAvailable {
+                session_generation,
+                server_cursor: resp.server_cursor,
+                prefs_version: resp.prefs_version,
+            }
         } else {
             SyncWorkerEvent::WatchIdle { session_generation }
         }),
@@ -3484,6 +3534,8 @@ mod tests {
             &ctx,
             SyncWorkerEvent::RemoteChangesAvailable {
                 session_generation: session_gen,
+                server_cursor: 2,
+                prefs_version: 0,
             },
         );
         assert!(!app.sync_worker.watch_in_flight);
@@ -3801,5 +3853,341 @@ mod tests {
                 .is_server_incompatible("http://127.0.0.1:8787")
         );
         assert_eq!(sync_dispatches.load(Ordering::Relaxed), before + 1);
+    }
+
+    #[test]
+    fn watch_self_echo_watermark_is_ignored_while_newer_remote_watermark_triggers_pull() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = egui::Context::default();
+        let sync_dispatches = Arc::new(AtomicUsize::new(0));
+        let watch_watermarks = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let sync_clone = Arc::clone(&sync_dispatches);
+        let watch_clone = Arc::clone(&watch_watermarks);
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| match cmd {
+                SyncWorkerCommand::SyncNow { .. } => {
+                    sync_clone.fetch_add(1, Ordering::Relaxed);
+                }
+                SyncWorkerCommand::WatchChanges {
+                    since_cursor,
+                    prefs_version,
+                    ..
+                } => {
+                    watch_clone
+                        .lock()
+                        .unwrap()
+                        .push((since_cursor, prefs_version));
+                }
+                _ => {}
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let session = papercraft_engine::Session::open_web_cache(None);
+        let mut app = PaperCraftApp::new(session, hooks);
+        let auth = make_test_auth("u-echo", "echo@example.com", "echo", "Echo");
+        let v5_prefs = papercraft_doc::UserStudioConfig::default();
+        let v5_hash = papercraft_sync_protocol::canonical_prefs_hash(&v5_prefs);
+        let pull = SyncPullResponse {
+            server_cursor: 5,
+            user: auth.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: Some(papercraft_sync_protocol::RemotePrefsRecord {
+                version: 5,
+                updated_at_ms: 1_000,
+                content_hash: v5_hash,
+                prefs: v5_prefs,
+            }),
+        };
+        complete_authenticated_switch(&mut app, &ctx, auth.clone(), pull);
+        app.sync_worker.startup_sync_queued = true;
+        app.sync_worker.last_attempt_ui_ms = 100_000.0;
+        let session_gen = app.sync_worker.current_session_generation();
+
+        // 1. Self-echo arriving after SyncOk already bumped watermark to (6, 6) is ignored.
+        let v6_prefs = papercraft_doc::UserStudioConfig {
+            toolbar_auto_hide: true,
+            ..Default::default()
+        };
+        let v6_hash = papercraft_sync_protocol::canonical_prefs_hash(&v6_prefs);
+        app.session.set_sync_in_flight(true);
+        let outcome_v6 = SyncCycleOutcome {
+            new_cursor: 6,
+            refreshed_session: None,
+            server_user: auth.user.clone(),
+            accepted_uploads: Vec::new(),
+            accepted_page_hashes: HashMap::new(),
+            accepted_page_elements: HashMap::new(),
+            rebased_docs: HashMap::new(),
+            rebased_ancestors: HashMap::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            pulled_count: 0,
+            downloaded_updates: Vec::new(),
+            conflict_updates: Vec::new(),
+            downloaded_folders: Vec::new(),
+            updated_prefs: None,
+            ack_prefs: Some((6, v6_hash)),
+            pushed_count: 0,
+            synced_at_ms: 2_000,
+        };
+        // Watch must NOT re-arm while sync is in flight.
+        watch_watermarks.lock().unwrap().clear();
+        maybe_arm_remote_watch(&mut app, &ctx, 100_100.0);
+        assert!(watch_watermarks.lock().unwrap().is_empty());
+
+        // Self-echo (6, 6) arrives while outcome_v6 is still pending application.
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::SyncOk {
+                session_generation: session_gen,
+                outcome: Box::new(outcome_v6.clone()),
+            },
+        );
+        // Watch must NOT re-arm while pending_outcome is waiting to be applied.
+        maybe_arm_remote_watch(&mut app, &ctx, 100_100.0);
+        assert!(watch_watermarks.lock().unwrap().is_empty());
+
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::RemoteChangesAvailable {
+                session_generation: session_gen,
+                server_cursor: 6,
+                prefs_version: 6,
+            },
+        );
+        let syncs_before = sync_dispatches.load(Ordering::Relaxed);
+        poll_and_tick(&mut app, &ctx, 100_200.0);
+        assert_eq!(app.session.last_server_cursor(), 6);
+        assert_eq!(app.session.synced_prefs_version(), 6);
+        assert!(!app.sync_worker.pending_remote_change_pull);
+        assert_eq!(
+            sync_dispatches.load(Ordering::Relaxed),
+            syncs_before,
+            "self-echo arriving during in-flight sync must not trigger redundant pull"
+        );
+        assert_eq!(
+            watch_watermarks.lock().unwrap().as_slice(),
+            &[(6, 6)],
+            "watch must arm cleanly with updated (6, 6) watermark after outcome applies"
+        );
+
+        // Self-echo arriving AFTER SyncOk applied is also ignored.
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::RemoteChangesAvailable {
+                session_generation: session_gen,
+                server_cursor: 6,
+                prefs_version: 6,
+            },
+        );
+        assert!(!app.sync_worker.pending_remote_change_pull);
+        assert!(app.sync_worker.pending_remote_watermark.is_none());
+
+        // 2. Newer remote watermark (6, 7) arriving during an in-flight sync triggers follow-up pull.
+        app.session.set_sync_in_flight(true);
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::RemoteChangesAvailable {
+                session_generation: session_gen,
+                server_cursor: 6,
+                prefs_version: 7,
+            },
+        );
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::SyncOk {
+                session_generation: session_gen,
+                outcome: Box::new(outcome_v6),
+            },
+        );
+        poll_and_tick(&mut app, &ctx, 100_500.0);
+        assert_eq!(
+            sync_dispatches.load(Ordering::Relaxed),
+            syncs_before + 1,
+            "newer remote watermark observed while sync was in flight must trigger immediate pull"
+        );
+    }
+
+    #[test]
+    fn auto_hide_and_switch_prefs_push_do_not_reopen_hidden_toolbar_or_ping_pong() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = egui::Context::default();
+        let sync_dispatches = Arc::new(AtomicUsize::new(0));
+        let sync_clone = Arc::clone(&sync_dispatches);
+        let hooks = crate::PlatformHooks {
+            web_sync_dispatch: Some(Box::new(move |cmd, _tx, _ctx| {
+                if matches!(cmd, SyncWorkerCommand::SyncNow { .. }) {
+                    sync_clone.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let session = papercraft_engine::Session::open_web_cache(None);
+        let mut app = PaperCraftApp::new(session, hooks);
+        app.session.dismiss_welcome_banner();
+        app.view.active_modal = None;
+        let auth = make_test_auth("u-ah-sync", "ahsync@example.com", "ahsync", "AutoHide");
+        let v5_prefs = papercraft_doc::UserStudioConfig {
+            library_view_mode: papercraft_doc::LibraryViewMode::Grid,
+            toolbar_auto_hide: false,
+            ..Default::default()
+        };
+        let v5_hash = papercraft_sync_protocol::canonical_prefs_hash(&v5_prefs);
+        let pull = SyncPullResponse {
+            server_cursor: 5,
+            user: auth.user.clone(),
+            notebooks: Vec::new(),
+            folders: Vec::new(),
+            studio_prefs: Some(papercraft_sync_protocol::RemotePrefsRecord {
+                version: 5,
+                updated_at_ms: 1_000,
+                content_hash: v5_hash.clone(),
+                prefs: v5_prefs.clone(),
+            }),
+        };
+        complete_authenticated_switch(&mut app, &ctx, auth.clone(), pull);
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        app.sync_worker.startup_sync_queued = true;
+        app.sync_worker.last_attempt_ui_ms = 0.0;
+
+        let viewport = egui::Vec2::new(1280.0, 800.0);
+        let mut time = 0.1_f64;
+        let step = |ctx: &egui::Context,
+                    app: &mut PaperCraftApp,
+                    time: &mut f64,
+                    events: Vec<egui::Event>| {
+            *time += 0.08;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(*time),
+                predicted_dt: 0.08,
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
+            out.drop_without_applying_deltas();
+        };
+
+        step(&ctx, &mut app, &mut time, Vec::new());
+        app.session
+            .execute(
+                "theme.set",
+                &serde_json::json!({ "toolbar_auto_hide": true }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "library.setViewPrefs",
+                &serde_json::json!({ "view_mode": "list" }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "pen.setSettings",
+                &serde_json::json!({ "kind": "BrushPen", "size": 8.0, "persist_size": true }),
+            )
+            .unwrap();
+
+        let batch = app.session.prepare_sync_batch().unwrap();
+        assert!(batch.prefs_push.is_some());
+        app.session.set_sync_in_flight(true);
+        let session_gen = app.sync_worker.current_session_generation();
+
+        // Hide toolbar by pulling pointer into canvas before sync response returns.
+        for _ in 0..10 {
+            step(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+            );
+        }
+        assert!(app.view.motion.toolbar_auto_hide.reveal <= 0.001);
+
+        // Simulate stale pre-pull (v5) followed by fast-path push ack (v6) and self-echo watch event.
+        let mut driver = SyncCycleDriver::new(&batch);
+        driver.apply_pre_pull(
+            SyncPullResponse {
+                server_cursor: 5,
+                user: auth.user.clone(),
+                notebooks: Vec::new(),
+                folders: Vec::new(),
+                studio_prefs: Some(papercraft_sync_protocol::RemotePrefsRecord {
+                    version: 5,
+                    updated_at_ms: 1_000,
+                    content_hash: v5_hash,
+                    prefs: v5_prefs,
+                }),
+            },
+            &batch,
+        );
+        driver.record_push_chunk_response(
+            papercraft_sync_protocol::SyncPushResponse {
+                server_cursor: 6,
+                cursor_before_push: Some(5),
+                accepted: Vec::new(),
+                conflicts: Vec::new(),
+                accepted_folders: Vec::new(),
+                folder_conflicts: Vec::new(),
+                prefs_version: 6,
+                prefs_conflict: None,
+            },
+            &batch,
+        );
+        let outcome = driver.finish_from_pre_pull(None);
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::SyncOk {
+                session_generation: session_gen,
+                outcome: Box::new(outcome),
+            },
+        );
+        apply_worker_event(
+            &mut app,
+            &ctx,
+            SyncWorkerEvent::RemoteChangesAvailable {
+                session_generation: session_gen,
+                server_cursor: 6,
+                prefs_version: 6,
+            },
+        );
+        let syncs_after_push = sync_dispatches.load(Ordering::Relaxed);
+
+        for _ in 0..8 {
+            step(
+                &ctx,
+                &mut app,
+                &mut time,
+                vec![egui::Event::PointerMoved(egui::pos2(640.0, 420.0))],
+            );
+            assert!(app.session.prefs.toolbar_auto_hide);
+            assert!(
+                app.view.motion.toolbar_auto_hide.reveal <= 0.001,
+                "hidden toolbar must not reopen after prefs push/self-echo"
+            );
+            assert_eq!(
+                app.session.prefs.library_view_mode,
+                papercraft_doc::LibraryViewMode::List
+            );
+            assert!(
+                (app.session.prefs.pen_sizes[papercraft_doc::PenKind::BrushPen.index()] - 8.0)
+                    .abs()
+                    < 1e-4
+            );
+            assert!(
+                (app.session.pen(papercraft_doc::PenKind::BrushPen).size - 8.0).abs() < 1e-4
+            );
+        }
+        assert_eq!(sync_dispatches.load(Ordering::Relaxed), syncs_after_push);
     }
 }

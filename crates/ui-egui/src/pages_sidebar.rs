@@ -18,7 +18,8 @@ use crate::modal::{self, ActiveModal};
 use crate::squircle::{SquircleFrame, paint_squircle, paint_squircle_filled};
 use crate::theme::{Tokens, to_color32};
 
-pub(crate) const DEFAULT_SIDEBAR_WIDTH: f32 = crate::STANDARD_SIDEBAR_WIDTH;
+/// Matches the Settings drawer width so both editor sidebars align edge-to-edge.
+pub(crate) const DEFAULT_SIDEBAR_WIDTH: f32 = crate::inspector::DEFAULT_INSPECTOR_WIDTH;
 const ACTIVE_FOOTER_COLLAPSED_HEIGHT_ESTIMATE: f32 = 45.0;
 const ACTIVE_FOOTER_ACTIONS_HEIGHT_ESTIMATE: f32 = 40.0;
 const BATCH_FOOTER_HEIGHT_ESTIMATE: f32 = 141.0;

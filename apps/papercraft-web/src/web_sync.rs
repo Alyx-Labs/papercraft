@@ -477,7 +477,11 @@ async fn exec_web_watch_changes(
     match fetch_json::<(), SyncWaitResponse>(&url, "GET", Some(&session.access_token), None).await {
         Ok(resp) => {
             if resp.changed {
-                SyncWorkerEvent::RemoteChangesAvailable { session_generation }
+                SyncWorkerEvent::RemoteChangesAvailable {
+                    session_generation,
+                    server_cursor: resp.server_cursor,
+                    prefs_version: resp.prefs_version,
+                }
             } else {
                 SyncWorkerEvent::WatchIdle { session_generation }
             }

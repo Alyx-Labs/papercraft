@@ -2150,7 +2150,7 @@ impl Session {
             if let Some(ref rp) = outcome.updated_prefs {
                 let clean_rp = rp.prefs.clone().sanitized();
                 next.sync.manifest.record_remote_prefs(&clean_rp);
-                next.apply_remote_prefs_preserving_folders_with_policy(&clean_rp);
+                next.apply_remote_prefs_preserving_folders_with_policy(&clean_rp, true);
                 next.sync.manifest.prefs_version = rp.version;
                 next.sync.manifest.prefs_hash = rp.content_hash.clone();
             } else {
@@ -2602,7 +2602,9 @@ impl Session {
             let syncable = self.build_syncable_prefs();
             let hash = canonical_prefs_hash(&syncable);
             self.sync.manifest.mark_prefs_dirty(&hash);
-            self.sync.prefs_dirty_pending = false;
+            if self.sync.in_flight_pushed_prefs.is_none() {
+                self.sync.prefs_dirty_pending = false;
+            }
         }
     }
 
@@ -2900,7 +2902,9 @@ impl Session {
             let syncable = self.build_syncable_prefs();
             let hash = canonical_prefs_hash(&syncable);
             self.sync.manifest.mark_prefs_dirty(&hash);
-            self.sync.prefs_dirty_pending = false;
+            if self.sync.in_flight_pushed_prefs.is_none() {
+                self.sync.prefs_dirty_pending = false;
+            }
         }
 
         let prefs_push = if self.sync.manifest.prefs_dirty {
@@ -2994,7 +2998,11 @@ impl Session {
             }
         }
 
-        self.sync.manifest.last_server_cursor = outcome.new_cursor;
+        self.sync.manifest.last_server_cursor = self
+            .sync
+            .manifest
+            .last_server_cursor
+            .max(outcome.new_cursor);
         let rebased_changed = self.ack_accepted_uploads(
             &outcome.accepted_uploads,
             &outcome.accepted_page_hashes,
@@ -3040,60 +3048,11 @@ impl Session {
             }
         }
 
-        if let Some((ver, ref sent_hash)) = outcome.ack_prefs {
-            if let Some((ref inflight_hash, ref pushed_app, ref pushed_tb)) =
-                self.sync.in_flight_pushed_prefs
-                && inflight_hash == sent_hash
-            {
-                self.sync.manifest.synced_appearance = Some(pushed_app.clone());
-                self.sync.manifest.synced_toolbar = Some(*pushed_tb);
-            } else {
-                let syncable = self.build_syncable_prefs();
-                if canonical_prefs_hash(&syncable) == *sent_hash {
-                    self.sync.manifest.record_remote_prefs(&syncable);
-                }
-            }
-            self.sync.in_flight_pushed_prefs = None;
-            let cur_hash = canonical_prefs_hash(&self.build_syncable_prefs());
-            self.sync.manifest.prefs_version = ver;
-            self.sync.manifest.prefs_hash = sent_hash.clone();
-            self.sync.manifest.prefs_dirty =
-                self.sync.prefs_dirty_pending || cur_hash != *sent_hash;
-        } else {
-            self.sync.in_flight_pushed_prefs = None;
-        }
-        if let Some(ref rp) = outcome.updated_prefs {
-            let clean_rp = rp.prefs.clone().sanitized();
-            self.sync.manifest.record_remote_prefs(&clean_rp);
-            if !self.sync.manifest.prefs_dirty && !self.sync.prefs_dirty_pending {
-                self.apply_remote_prefs_preserving_folders_with_policy(&clean_rp);
-                self.sync.manifest.prefs_version = rp.version;
-                self.sync.manifest.prefs_hash = rp.content_hash.clone();
-                self.sync.manifest.prefs_dirty = false;
-                updated_any_doc = true;
-            } else if outcome.ack_prefs.is_none() && rp.version > self.sync.manifest.prefs_version {
-                let syncable_before = self.build_syncable_prefs();
-                if !self.sync.prefs_dirty_pending
-                    && self.sync.manifest.prefs_version == 0
-                    && prefs_matches_default_ignoring_uncustomized_toolbar(&syncable_before)
-                {
-                    self.apply_remote_prefs_preserving_folders_with_policy(&clean_rp);
-                    self.sync.manifest.prefs_version = rp.version;
-                    self.sync.manifest.prefs_hash = rp.content_hash.clone();
-                    self.sync.manifest.prefs_dirty = false;
-                } else {
-                    let mut incoming_filtered = clean_rp.clone();
-                    self.preserve_disabled_sync_prefs(&mut incoming_filtered);
-                    merge_studio_prefs(&mut self.prefs, incoming_filtered, false);
-                    self.apply_pen_size_preferences();
-                    let cur_hash = canonical_prefs_hash(&self.build_syncable_prefs());
-                    self.sync.manifest.prefs_version = rp.version;
-                    self.sync.manifest.prefs_hash = rp.content_hash.clone();
-                    self.sync.manifest.prefs_dirty =
-                        self.sync.prefs_dirty_pending || cur_hash != rp.content_hash;
-                }
-                updated_any_doc = true;
-            }
+        if self.reconcile_synced_prefs_outcome(
+            outcome.ack_prefs.as_ref(),
+            outcome.updated_prefs.as_ref(),
+        ) {
+            updated_any_doc = true;
         }
 
         self.sync.manifest.last_sync_at_ms = Some(outcome.synced_at_ms);
@@ -3115,6 +3074,88 @@ impl Session {
             self.bump_revision();
         }
         Ok(())
+    }
+
+    fn reconcile_synced_prefs_outcome(
+        &mut self,
+        ack_prefs: Option<&(u64, String)>,
+        updated_prefs: Option<&papercraft_sync_protocol::RemotePrefsRecord>,
+    ) -> bool {
+        if let Some((ver, sent_hash)) = ack_prefs {
+            if let Some((ref inflight_hash, ref pushed_app, ref pushed_tb)) =
+                self.sync.in_flight_pushed_prefs
+                && inflight_hash == sent_hash
+            {
+                self.sync.manifest.synced_appearance = Some(pushed_app.clone());
+                self.sync.manifest.synced_toolbar = Some(*pushed_tb);
+            } else {
+                let syncable = self.build_syncable_prefs();
+                if canonical_prefs_hash(&syncable) == *sent_hash {
+                    self.sync.manifest.record_remote_prefs(&syncable);
+                }
+            }
+            self.sync.in_flight_pushed_prefs = None;
+            let cur_hash = canonical_prefs_hash(&self.build_syncable_prefs());
+            self.sync.manifest.prefs_version = self.sync.manifest.prefs_version.max(*ver);
+            self.sync.manifest.prefs_hash = sent_hash.clone();
+            let still_dirty = cur_hash != *sent_hash;
+            self.sync.manifest.prefs_dirty = still_dirty;
+            self.sync.prefs_dirty_pending = still_dirty;
+        } else {
+            self.sync.in_flight_pushed_prefs = None;
+        }
+
+        let Some(rp) = updated_prefs else {
+            return false;
+        };
+        let local_ver = self.sync.manifest.prefs_version;
+        let is_newer_version = rp.version > local_ver;
+        let is_initial_unhashed_match = ack_prefs.is_none()
+            && rp.version > 0
+            && rp.version == local_ver
+            && self.sync.manifest.prefs_hash.is_empty();
+        if !is_newer_version && !is_initial_unhashed_match {
+            return false;
+        }
+
+        let clean_rp = rp.prefs.clone().sanitized();
+        self.sync.manifest.record_remote_prefs(&clean_rp);
+        if !self.sync.manifest.prefs_dirty && !self.sync.prefs_dirty_pending {
+            let prev_prefs = self.prefs.clone();
+            self.apply_remote_prefs_preserving_folders_with_policy(&clean_rp, false);
+            self.sync.manifest.prefs_version = rp.version;
+            self.sync.manifest.prefs_hash = rp.content_hash.clone();
+            self.sync.manifest.prefs_dirty = false;
+            return self.prefs != prev_prefs;
+        }
+        if !is_newer_version {
+            return false;
+        }
+
+        let syncable_before = self.build_syncable_prefs();
+        if !self.sync.prefs_dirty_pending
+            && local_ver == 0
+            && prefs_matches_default_ignoring_uncustomized_toolbar(&syncable_before)
+        {
+            self.apply_remote_prefs_preserving_folders_with_policy(&clean_rp, false);
+            self.sync.manifest.prefs_version = rp.version;
+            self.sync.manifest.prefs_hash = rp.content_hash.clone();
+            self.sync.manifest.prefs_dirty = false;
+        } else {
+            let prev_sizes = self.prefs.pen_sizes;
+            let prev_smoothings = self.prefs.pen_smoothings.clone();
+            let mut incoming_filtered = clean_rp;
+            self.preserve_disabled_sync_prefs(&mut incoming_filtered);
+            merge_studio_prefs(&mut self.prefs, incoming_filtered, false);
+            self.apply_changed_pen_size_preferences(&prev_sizes, &prev_smoothings);
+            let cur_hash = canonical_prefs_hash(&self.build_syncable_prefs());
+            self.sync.manifest.prefs_version = rp.version;
+            self.sync.manifest.prefs_hash = rp.content_hash.clone();
+            let still_dirty = cur_hash != rp.content_hash;
+            self.sync.manifest.prefs_dirty = still_dirty;
+            self.sync.prefs_dirty_pending = still_dirty;
+        }
+        true
     }
 
     pub(crate) fn sync_mark_slot_dirty(&mut self, index: usize) {
@@ -3642,7 +3683,10 @@ impl Session {
     fn apply_remote_prefs_preserving_folders_with_policy(
         &mut self,
         remote_prefs: &UserStudioConfig,
+        apply_all_pens: bool,
     ) {
+        let prev_sizes = self.prefs.pen_sizes;
+        let prev_smoothings = self.prefs.pen_smoothings.clone();
         let local_folders = self.prefs.library_folders.clone();
         let local_folder_colors = self.prefs.library_folder_colors.clone();
         let mut merged = remote_prefs.clone().sanitized();
@@ -3652,7 +3696,11 @@ impl Session {
             merged.library_folder_colors = local_folder_colors;
         }
         self.prefs = merged.sanitized();
-        self.apply_pen_size_preferences();
+        if apply_all_pens {
+            self.apply_pen_size_preferences();
+        } else {
+            self.apply_changed_pen_size_preferences(&prev_sizes, &prev_smoothings);
+        }
     }
 
     fn compute_pending_changes_fast(&self) -> usize {
@@ -8495,5 +8543,152 @@ mod tests {
         ));
         assert_eq!(session.remembered_server_accounts().len(), 2);
         assert!(cand_scoped.exists());
+    }
+
+    #[test]
+    fn apply_sync_outcome_ignores_stale_and_unchanged_prefs_preserving_live_pen_drag_and_switches() {
+        let acct = fake_account("u-stale-prefs", "staleprefs@example.com", "staleprefs");
+        let mut session = Session::open_web_cache(None);
+
+        let v5_prefs = papercraft_doc::UserStudioConfig {
+            library_view_mode: papercraft_doc::LibraryViewMode::Grid,
+            toolbar_auto_hide: false,
+            ..Default::default()
+        };
+        session.enter_online_server_session(
+            acct.clone(),
+            make_pull_prefs_response(acct.user.clone(), 5, v5_prefs.clone(), 5),
+        );
+
+        // Toggle Grid -> List, auto-hide ON, brush size 8.0 and push v6.
+        session
+            .execute("library.setViewPrefs", &json!({ "view_mode": "list" }))
+            .unwrap();
+        session
+            .execute("theme.set", &json!({ "toolbar_auto_hide": true }))
+            .unwrap();
+        session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "BrushPen", "size": 8.0, "persist_size": true }),
+            )
+            .unwrap();
+        let push_v6 = session
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("v6 prefs push");
+        assert_eq!(push_v6.base_version, 5);
+
+        let mut ack_and_stale =
+            make_ack_prefs_outcome(acct.user.clone(), 6, push_v6.content_hash.clone(), 6);
+        ack_and_stale.updated_prefs = Some(papercraft_sync_protocol::RemotePrefsRecord {
+            version: 5,
+            updated_at_ms: 5_000,
+            content_hash: papercraft_sync_protocol::canonical_prefs_hash(&v5_prefs),
+            prefs: v5_prefs.clone(),
+        });
+        session.apply_sync_outcome(ack_and_stale).unwrap();
+        assert_eq!(session.synced_prefs_version(), 6);
+        assert_eq!(
+            session.prefs.library_view_mode,
+            papercraft_doc::LibraryViewMode::List
+        );
+        assert!(session.prefs.toolbar_auto_hide);
+        assert!(
+            (session.prefs.pen_sizes[papercraft_doc::PenKind::BrushPen.index()] - 8.0).abs() < 1e-4
+        );
+
+        // Older standalone remote prefs (v5 < v6) must also be completely ignored.
+        let rev_before_stale = session.revision;
+        session
+            .apply_sync_outcome(make_remote_prefs_outcome(acct.user.clone(), 5, v5_prefs, 5))
+            .unwrap();
+        assert_eq!(session.revision, rev_before_stale);
+        assert_eq!(session.last_server_cursor(), 6);
+        assert_eq!(session.synced_prefs_version(), 6);
+        assert_eq!(
+            session.prefs.library_view_mode,
+            papercraft_doc::LibraryViewMode::List
+        );
+        assert!(session.prefs.toolbar_auto_hide);
+
+        // Unchanged v6 pull during a live unpersisted brush-size drag must not snap back or bump rev.
+        session
+            .execute(
+                "pen.setSettings",
+                &json!({ "kind": "BrushPen", "size": 12.5, "persist_size": false }),
+            )
+            .unwrap();
+        let rev_before_noop = session.revision;
+        session
+            .apply_sync_outcome(make_remote_prefs_outcome(
+                acct.user.clone(),
+                6,
+                push_v6.prefs.clone(),
+                6,
+            ))
+            .unwrap();
+        assert_eq!(session.revision, rev_before_noop);
+        assert!(
+            (session.pen(papercraft_doc::PenKind::BrushPen).size - 12.5).abs() < 1e-4,
+            "unchanged pull must preserve active unpersisted brush size drag"
+        );
+
+        // Rapid toggle List -> Grid (push in flight) -> List with mid-flight flush keeps List dirty.
+        session
+            .execute("library.setViewPrefs", &json!({ "view_mode": "grid" }))
+            .unwrap();
+        let grid_push = session
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("grid push");
+        assert_eq!(grid_push.base_version, 6);
+        assert_eq!(
+            grid_push.prefs.library_view_mode,
+            papercraft_doc::LibraryViewMode::Grid
+        );
+
+        session
+            .execute("library.setViewPrefs", &json!({ "view_mode": "list" }))
+            .unwrap();
+        // Simulate Web frame flush while push is in flight.
+        session.sync_flush_dirty_flags_to_manifest();
+        assert!(
+            session.sync.prefs_dirty_pending,
+            "mid-flight flush must preserve prefs_dirty_pending while a push is in flight"
+        );
+
+        session
+            .apply_sync_outcome(make_ack_prefs_outcome(
+                acct.user,
+                7,
+                grid_push.content_hash,
+                7,
+            ))
+            .unwrap();
+        assert_eq!(session.synced_prefs_version(), 7);
+        assert_eq!(
+            session.prefs.library_view_mode,
+            papercraft_doc::LibraryViewMode::List
+        );
+        assert!(session.sync.manifest.prefs_dirty);
+        assert!(
+            !session.sync.prefs_dirty_pending,
+            "flush_active_workspace_to_storage promotes prefs_dirty_pending into manifest.prefs_dirty once in_flight_pushed_prefs is cleared"
+        );
+        assert_eq!(session.cloud_pending_changes_count(), 1);
+
+        let follow_up = session
+            .prepare_sync_batch()
+            .unwrap()
+            .prefs_push
+            .expect("follow-up push for toggled-back List");
+        assert_eq!(follow_up.base_version, 7);
+        assert_eq!(
+            follow_up.prefs.library_view_mode,
+            papercraft_doc::LibraryViewMode::List
+        );
     }
 }
