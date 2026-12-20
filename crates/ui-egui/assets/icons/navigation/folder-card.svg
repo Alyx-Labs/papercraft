@@ -1,14 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="360" height="310" viewBox="0 0 360 310" role="img" aria-label="Translucent Blue Documents Folder SVG (No Text)">
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="310" viewBox="0 0 360 310" role="img" aria-label="Blue Documents Folder SVG (No Text, No Blur or Drop Shadow)">
   <defs>
-    <!-- Soft outer drop shadow -->
-    <filter id="folderShadow" x="0" y="0" width="360" height="310" filterUnits="userSpaceOnUse">
-      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#2589e6" flood-opacity="0.28"/>
-    </filter>
-    <!-- Front pocket shadow -->
-    <filter id="frontShadow" x="0" y="0" width="360" height="310" filterUnits="userSpaceOnUse">
-      <feDropShadow dx="0" dy="-3" stdDeviation="5" flood-color="#0d477a" flood-opacity="0.16"/>
-    </filter>
-
     <!-- Back flap gradient -->
     <linearGradient id="backFlapGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#3fa3f5"/>
@@ -55,15 +46,11 @@
     "/>
   </defs>
 
-  <g filter="url(#folderShadow)">
-    <!-- Back Flap -->
-    <use href="#backFlapPath" fill="url(#backFlapGrad)"/>
-    <use href="#backFlapPath" fill="none" stroke="#8cd1ff" stroke-opacity="0.55" stroke-width="1.3"/>
+  <!-- Back Flap -->
+  <use href="#backFlapPath" fill="url(#backFlapGrad)"/>
+  <use href="#backFlapPath" fill="none" stroke="#8cd1ff" stroke-opacity="0.55" stroke-width="1.3"/>
 
-    <!-- Clean Translucent Front Flap -->
-    <g filter="url(#frontShadow)">
-      <use href="#frontFlapPath" fill="url(#frontGlassGrad)"/>
-      <use href="#frontFlapPath" fill="none" stroke="#b8e7ff" stroke-opacity="0.75" stroke-width="1.5"/>
-    </g>
-  </g>
+  <!-- Clean Translucent Front Flap -->
+  <use href="#frontFlapPath" fill="url(#frontGlassGrad)"/>
+  <use href="#frontFlapPath" fill="none" stroke="#b8e7ff" stroke-opacity="0.75" stroke-width="1.5"/>
 </svg>

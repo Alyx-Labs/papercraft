@@ -463,8 +463,6 @@ fn apply_dynamic_tool_color(icon: Icon, raw_svg: &str, rgb: [u8; 3]) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FolderCardPalette {
-    shadow_outer: [u8; 3],
-    shadow_inner: [u8; 3],
     back_top: [u8; 3],
     back_bottom: [u8; 3],
     front_top: [u8; 3],
@@ -479,8 +477,6 @@ impl FolderCardPalette {
         let luma = rgb_luma(rgb);
         if luma < 32.0 {
             Self {
-                shadow_outer: rgb,
-                shadow_inner: [0, 0, 0],
                 back_top: mix_rgb(rgb, [148, 163, 184], 0.28),
                 back_bottom: mix_rgb(rgb, [15, 23, 42], 0.35),
                 front_top: mix_rgb(rgb, [203, 213, 225], 0.42),
@@ -491,8 +487,6 @@ impl FolderCardPalette {
             }
         } else if luma > 228.0 {
             Self {
-                shadow_outer: mix_rgb(rgb, [100, 116, 139], 0.38),
-                shadow_inner: mix_rgb(rgb, [30, 41, 59], 0.58),
                 back_top: mix_rgb(rgb, [148, 163, 184], 0.16),
                 back_bottom: mix_rgb(rgb, [100, 116, 139], 0.32),
                 front_top: mix_rgb(rgb, [255, 255, 255], 0.40),
@@ -503,8 +497,6 @@ impl FolderCardPalette {
             }
         } else {
             Self {
-                shadow_outer: mix_rgb(rgb, [0, 0, 0], 0.06),
-                shadow_inner: mix_rgb(rgb, [0, 0, 0], 0.56),
                 back_top: mix_rgb(rgb, [255, 255, 255], 0.14),
                 back_bottom: mix_rgb(rgb, [0, 0, 0], 0.14),
                 front_top: mix_rgb(rgb, [255, 255, 255], 0.46),
@@ -520,8 +512,6 @@ impl FolderCardPalette {
 fn apply_folder_card_color(raw_svg: &str, rgb: [u8; 3]) -> String {
     let pal = FolderCardPalette::from_rgb(rgb);
     raw_svg
-        .replace("#2589e6", "__PC_FC_SHADOW_OUTER__")
-        .replace("#0d477a", "__PC_FC_SHADOW_INNER__")
         .replace("#3fa3f5", "__PC_FC_BACK_TOP__")
         .replace("#2580d4", "__PC_FC_BACK_BOTTOM__")
         .replace("#7fd0ff", "__PC_FC_FRONT_TOP__")
@@ -529,8 +519,6 @@ fn apply_folder_card_color(raw_svg: &str, rgb: [u8; 3]) -> String {
         .replace("#217bd1", "__PC_FC_FRONT_BOTTOM__")
         .replace("#8cd1ff", "__PC_FC_BACK_STROKE__")
         .replace("#b8e7ff", "__PC_FC_FRONT_STROKE__")
-        .replace("__PC_FC_SHADOW_OUTER__", &rgb_hex(pal.shadow_outer))
-        .replace("__PC_FC_SHADOW_INNER__", &rgb_hex(pal.shadow_inner))
         .replace("__PC_FC_BACK_TOP__", &rgb_hex(pal.back_top))
         .replace("__PC_FC_BACK_BOTTOM__", &rgb_hex(pal.back_bottom))
         .replace("__PC_FC_FRONT_TOP__", &rgb_hex(pal.front_top))
@@ -1081,7 +1069,7 @@ pub(crate) fn paint_thin_icon(painter: &egui::Painter, rect: Rect, icon: Icon, c
     paint_icon_styled_ex(painter, rect, icon, color, false, None, true);
 }
 
-/// Paints the translucent Library grid folder card SVG (`navigation/folder-card.svg`)
+/// Paints the Library grid folder card SVG (`navigation/folder-card.svg`)
 /// snapped to physical pixels and dynamically recolored when `color` is `Some`.
 pub(crate) fn paint_folder_card_icon(
     painter: &egui::Painter,
