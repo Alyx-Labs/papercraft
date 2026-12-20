@@ -376,6 +376,24 @@ mod tests {
     }
 
     #[test]
+    fn v1_json_and_v2_binary_roundtrip_all_builtin_covers() {
+        for &cover in papercraft_doc::NotebookCover::ALL {
+            let mut doc = Document::new(800, 1000);
+            doc.title = cover.label().to_string();
+            doc.cover = cover;
+            doc.sync_active_to_pages();
+
+            let json_bytes = save_document_compact(&doc).unwrap();
+            let from_json = load_document_bytes(json_bytes.as_bytes()).unwrap();
+            assert_eq!(from_json.cover, cover, "JSON roundtrip for {cover:?}");
+
+            let bin_bytes = save_document_bytes(&doc).unwrap();
+            let from_bin = load_document_bytes(&bin_bytes).unwrap();
+            assert_eq!(from_bin.cover, cover, "binary roundtrip for {cover:?}");
+        }
+    }
+
+    #[test]
     fn v1_json_and_v2_binary_roundtrip_embedded_pdfs_and_page_backdrops() {
         use papercraft_doc::{EmbeddedPdf, PdfPageBackdrop};
 
@@ -847,5 +865,38 @@ mod tests {
             let loaded_bin = load_document_bytes(&bytes).unwrap();
             assert_eq!(loaded_bin.paper_color, color);
         }
+    }
+
+    #[test]
+    fn v1_json_and_v2_binary_roundtrip_cover_page_and_custom_cover() {
+        let mut plain = Document::new(800, 1000);
+        plain.sync_active_to_pages();
+        let plain_bin = save_document_bytes(&plain).unwrap();
+        let plain_loaded = load_document_bytes(&plain_bin).unwrap();
+        assert!(!plain_loaded.has_cover_page());
+        assert!(plain_loaded.custom_cover.is_none());
+
+        let mut doc = Document::new(800, 1000);
+        assert!(doc.ensure_cover_page());
+        doc.custom_cover = Some(papercraft_doc::EmbeddedCoverImage {
+            id: "cov_42".to_string(),
+            name: "Studio Art".to_string(),
+            png_bytes: Arc::new(vec![137, 80, 78, 71, 13, 10, 26, 10, 9, 8, 7, 6]),
+        });
+        doc.sync_active_to_pages();
+
+        let json = save_document(&doc).unwrap();
+        let from_json = load_document(&json).unwrap();
+        assert!(from_json.has_cover_page());
+        assert!(from_json.is_cover);
+        assert!(!from_json.pages[1].is_cover);
+        assert_eq!(from_json.custom_cover, doc.custom_cover);
+
+        let bin = save_document_bytes(&doc).unwrap();
+        let from_bin = load_document_bytes(&bin).unwrap();
+        assert!(from_bin.has_cover_page());
+        assert!(from_bin.is_cover);
+        assert!(!from_bin.pages[1].is_cover);
+        assert_eq!(from_bin.custom_cover, doc.custom_cover);
     }
 }

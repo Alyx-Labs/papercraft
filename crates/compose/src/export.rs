@@ -1342,6 +1342,7 @@ const RESERVED_PAGE_SVG_IDS: &[&str] = &[
     "geometric-shapes",
     "pdf-backdrop",
     "custom-template-backdrop",
+    "cover-backdrop",
 ];
 
 fn compute_svg_id_collisions(images: &[Arc<PageImage>], indices: &[usize]) -> Vec<HashSet<String>> {
@@ -1463,6 +1464,37 @@ fn write_svg_backdrop_image(out: &mut String, group_id: &str, w: u32, h: u32, ro
     let _ = writeln!(out, "  </g>");
 }
 
+fn append_svg_cover_backdrop(out: &mut String, doc: &Document) -> bool {
+    if !doc.is_cover {
+        return false;
+    }
+    let w = doc.width.clamp(64, 8192);
+    let h = doc.height.clamp(64, 8192);
+    let bg = color_hex(doc.cover.primary_color());
+    let _ = writeln!(
+        out,
+        "  <rect x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" fill=\"{bg}\"/>"
+    );
+    if let Some(cov) = doc
+        .custom_cover
+        .as_ref()
+        .and_then(papercraft_doc::EmbeddedCoverImage::sanitized)
+    {
+        let b64 = base64_encode_bytes(&cov.png_bytes);
+        let _ = writeln!(
+            out,
+            "  <g id=\"cover-backdrop\"><image x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"xMidYMid slice\" href=\"data:image/png;base64,{b64}\"/></g>"
+        );
+        return true;
+    }
+    let inner = crate::cover::cover_artwork_inner_svg(doc.cover);
+    let _ = writeln!(
+        out,
+        "  <g id=\"cover-backdrop\"><svg x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 1536 1960\" preserveAspectRatio=\"xMinYMid slice\">{inner}</svg></g>"
+    );
+    true
+}
+
 fn append_svg_pdf_backdrop(out: &mut String, doc: &Document) -> bool {
     let w = doc.width.clamp(64, 8192);
     let h = doc.height.clamp(64, 8192);
@@ -1525,7 +1557,7 @@ pub fn render_document_svg(doc: &Document) -> String {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">"
     );
     let _ = writeln!(out, "  <title>{title}</title>");
-    if !append_svg_pdf_backdrop(&mut out, doc) {
+    if !append_svg_cover_backdrop(&mut out, doc) && !append_svg_pdf_backdrop(&mut out, doc) {
         append_svg_paper(&mut out, doc);
     }
     append_svg_page_defs(&mut out, w, h, !doc.texts.is_empty());
@@ -2578,6 +2610,26 @@ fn build_pdf_backdrop_entry(
     }
 }
 
+fn render_single_cover_backdrop(
+    doc: &Document,
+    page: &NotebookPage,
+    writer: &mut PdfWriterState,
+) -> Option<PdfImageEntry> {
+    let (px_w, px_h) = fit_pdf_export_pixels(page.width, page.height, 2400);
+    let rgba =
+        crate::cover::render_cover_page_rgba(doc.cover, doc.custom_cover.as_ref(), px_w, px_h)?;
+    let obj_id = writer.alloc_obj_id();
+    Some(build_pdf_backdrop_entry(
+        page,
+        crate::pdf::RenderedPdfPage {
+            width: px_w,
+            height: px_h,
+            rgba,
+        },
+        obj_id,
+    ))
+}
+
 fn render_single_pdf_backdrop_fallback(
     doc: &Document,
     page: &NotebookPage,
@@ -3262,7 +3314,8 @@ impl PdfExportSession {
             id
         };
 
-        if let Some(backdrop) = page.pdf_backdrop
+        if !page.is_cover
+            && let Some(backdrop) = page.pdf_backdrop
             && let Some(Some(Some(parsed_pdf))) = self.parsed_pdfs.get(backdrop.pdf_index)
             && let Some(Some(src_ctx)) = self.source_contexts.get_mut(backdrop.pdf_index)
         {
@@ -3281,8 +3334,10 @@ impl PdfExportSession {
             src_ctx.all_exported_pages_passthrough = false;
         }
 
-        // Streaming 1-page fallback for custom image backdrops, native pages, or malformed PDFs.
-        let backdrop_entry = if page.pdf_backdrop.is_some() {
+        // Streaming 1-page fallback for cover pages, custom image backdrops, native pages, or malformed PDFs.
+        let backdrop_entry = if page.is_cover {
+            render_single_cover_backdrop(doc, page, writer)
+        } else if page.pdf_backdrop.is_some() {
             render_single_pdf_backdrop_fallback(doc, page, writer)
         } else {
             decode_single_custom_image_backdrop(doc, page, writer)

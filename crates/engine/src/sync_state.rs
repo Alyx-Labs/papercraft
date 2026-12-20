@@ -4510,6 +4510,13 @@ pub(crate) fn merge_studio_prefs(
             target.library_folder_colors.entry(k).or_insert(v);
         }
     }
+    for (k, v) in incoming.library_folder_icons {
+        if overwrite_appearance {
+            target.library_folder_icons.insert(k, v);
+        } else {
+            target.library_folder_icons.entry(k).or_insert(v);
+        }
+    }
     for (k, v) in incoming.library_tag_colors {
         if overwrite_appearance {
             target.library_tag_colors.insert(k, v);
@@ -4520,6 +4527,11 @@ pub(crate) fn merge_studio_prefs(
     for tmpl in incoming.custom_templates {
         if !target.custom_templates.iter().any(|t| t.id == tmpl.id) {
             target.custom_templates.push(tmpl);
+        }
+    }
+    for cov in incoming.custom_covers {
+        if !target.custom_covers.iter().any(|c| c.id == cov.id) {
+            target.custom_covers.push(cov);
         }
     }
     let mut combined_sticker_folders = target.sticker_folders.clone();

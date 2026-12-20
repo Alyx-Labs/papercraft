@@ -1109,31 +1109,52 @@ fn paint_page_sheet_contents(
         crate::effective_page_ink_context(page, &app.session.prefs);
     let paper_colors = eff_paper_color.resolved_colors(theme, auto_contrast);
     let has_backdrop = page.pdf_backdrop.is_some() || page.custom_image_backdrop.is_some();
-    let eff_tpl = if has_backdrop {
-        papercraft_doc::PaperTemplate::Blank
-    } else {
-        page.paper_template
-    };
-    paint_paper_preview_colors(
-        ui.painter(),
-        sheet_rect,
-        eff_tpl,
-        paper_colors,
-        opts.border_color,
-    );
-    if has_backdrop {
+    if page.is_cover {
         #[cfg(target_arch = "wasm32")]
-        let thumb_pdf_max_dim = 160;
+        let thumb_cover_max_dim = 160;
         #[cfg(not(target_arch = "wasm32"))]
-        let thumb_pdf_max_dim = 240;
-        crate::pdf_view::paint_page_pdf_backdrop_if_present(
+        let thumb_cover_max_dim = 240;
+        crate::cover_art::paint_flat_cover_page(
             ui.ctx(),
             ui.painter(),
             sheet_rect,
-            &app.session.doc,
-            page,
-            thumb_pdf_max_dim,
+            app.session.doc.cover,
+            app.session.doc.custom_cover.as_ref(),
+            thumb_cover_max_dim,
         );
+        ui.painter().rect_stroke(
+            sheet_rect,
+            4.0,
+            egui::Stroke::new(1.0, opts.border_color),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        let eff_tpl = if has_backdrop {
+            papercraft_doc::PaperTemplate::Blank
+        } else {
+            page.paper_template
+        };
+        paint_paper_preview_colors(
+            ui.painter(),
+            sheet_rect,
+            eff_tpl,
+            paper_colors,
+            opts.border_color,
+        );
+        if has_backdrop {
+            #[cfg(target_arch = "wasm32")]
+            let thumb_pdf_max_dim = 160;
+            #[cfg(not(target_arch = "wasm32"))]
+            let thumb_pdf_max_dim = 240;
+            crate::pdf_view::paint_page_pdf_backdrop_if_present(
+                ui.ctx(),
+                ui.painter(),
+                sheet_rect,
+                &app.session.doc,
+                page,
+                thumb_pdf_max_dim,
+            );
+        }
     }
     paint_thumbnail_images(ui, sheet_rect, page);
     paint_thumbnail_foreground_cached(
@@ -1361,6 +1382,16 @@ fn page_tile_tooltip(app: &PaperCraftApp, page: &NotebookPage, page_idx: usize) 
         page.width,
         page.height
     );
+    if page.is_cover {
+        return if app.view.pages_select_mode {
+            "Select or deselect Cover (pinned to Page 1)".to_string()
+        } else {
+            format!(
+                "Jump to Cover ({} • {size_summary})",
+                app.session.doc.cover_display_label()
+            )
+        };
+    }
     if app.view.pages_select_mode {
         if !app.session.is_read_only()
             && !app.view.pages_bookmarked_only
@@ -1426,6 +1457,7 @@ struct TileVisualStyle {
 
 struct TileVisualQuery {
     page_idx: usize,
+    is_cover: bool,
     selected: bool,
     batch_selected: bool,
     modal_open: bool,
@@ -1443,8 +1475,10 @@ fn compute_tile_visual_style(ui: &egui::Ui, q: TileVisualQuery, t: &Tokens) -> T
     );
 
     let is_drag_source = !q.modal_open && q.drag_source == Some(q.page_idx);
-    let is_drop_target =
-        !q.modal_open && q.drag_source.is_some_and(|src| src != q.page_idx) && q.prev_hovered;
+    let is_drop_target = !q.modal_open
+        && !q.is_cover
+        && q.drag_source.is_some_and(|src| src != q.page_idx)
+        && q.prev_hovered;
 
     let rest_fill = crate::motion::lerp_color(t.field_bg, t.border.gamma_multiply(0.32), hover_t);
     let base_fill = crate::motion::lerp_color(
@@ -1545,6 +1579,29 @@ fn attach_page_tile_context_menu(
     crate::touch_drag::context_menu(resp, suppress_long_touch)
         .width(196.0)
         .show(|ui| {
+            let has_cover = app.session.doc.has_cover_page();
+            if has_cover && page_idx == 0 {
+                let can_edit = !app.session.is_read_only();
+                if crate::library_folders::menu_item(
+                    ui,
+                    Icon::Notebook,
+                    "Change Cover...",
+                    can_edit,
+                    false,
+                    t,
+                )
+                .on_hover_text(if can_edit {
+                    "Open Notebook Settings to change or upload a cover"
+                } else {
+                    "Disabled in Read-Only mode"
+                })
+                .clicked()
+                {
+                    modal::open(app, ActiveModal::NotebookSettings);
+                    app.view.notebook_settings_step = 0;
+                    ui.close();
+                }
+            }
             let targets =
                 if app.view.pages_select_mode && !app.view.selected_page_indices.is_empty() {
                     app.view.selected_page_indices.clone()
@@ -1553,6 +1610,8 @@ fn attach_page_tile_context_menu(
                 };
             let tip = if targets.len() > 1 {
                 format!("Open Export modal for {} selected pages", targets.len())
+            } else if has_cover && page_idx == 0 {
+                "Open Export modal for the Cover page".to_string()
             } else {
                 format!("Open Export modal for Page {}", page_idx + 1)
             };
@@ -1598,10 +1657,12 @@ fn draw_page_tile(
         app.view.pages_select_mode && app.view.selected_page_indices.contains(&page_idx);
     let modal_open = app.view.active_modal.is_some();
     let drag_source = app.view.pages_drag_source;
+    let is_cover_tile = args.page.is_cover;
     let style = compute_tile_visual_style(
         ui,
         TileVisualQuery {
             page_idx,
+            is_cover: is_cover_tile,
             selected: args.selected,
             batch_selected,
             modal_open,
@@ -1613,6 +1674,7 @@ fn draw_page_tile(
 
     let read_only = app.session.is_read_only();
     let can_drag = !read_only
+        && !is_cover_tile
         && app.view.pages_select_mode
         && !app.view.pages_bookmarked_only
         && args.total_pages > 1;
@@ -1821,19 +1883,25 @@ fn draw_page_tile_footer(
     ui.horizontal(|ui| {
         ui.set_width(ui.available_width());
         let read_only = app.session.is_read_only();
+        let has_cover = app.session.doc.has_cover_page();
+        let min_move_idx = usize::from(has_cover);
         let has_move_arrows = !read_only
+            && !page.is_cover
             && (selected || app.view.pages_select_mode)
             && !app.view.pages_bookmarked_only
             && total_pages > 1;
-        let arrow_count = if has_move_arrows {
-            usize::from(page_idx > 0) + usize::from(page_idx + 1 < total_pages)
-        } else {
-            0
-        };
+        let can_move_up = has_move_arrows && page_idx > min_move_idx;
+        let can_move_down = has_move_arrows && page_idx + 1 < total_pages;
+        let arrow_count = usize::from(can_move_up) + usize::from(can_move_down);
         let right_reserve = match arrow_count {
             2 => 54.0,
             1 => 37.0,
             _ => 20.0,
+        };
+        let label_text = if page.is_cover {
+            "Cover".to_string()
+        } else {
+            format!("Page {}", page_idx + 1)
         };
         let label_max_w = (ui.available_width() - right_reserve).max(28.0);
         ui.allocate_ui_with_layout(
@@ -1843,7 +1911,7 @@ fn draw_page_tile_footer(
                 label_resp = Some(
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(format!("Page {}", page_idx + 1))
+                            egui::RichText::new(label_text)
                                 .size(11.0)
                                 .strong()
                                 .color(label_color),
@@ -1911,7 +1979,7 @@ fn draw_page_tile_footer(
             }
 
             if has_move_arrows {
-                if page_idx + 1 < total_pages
+                if can_move_down
                     && mini_icon_button(
                         ui,
                         Icon::MoveDown,
@@ -1928,7 +1996,7 @@ fn draw_page_tile_footer(
                         to: page_idx + 1,
                     });
                 }
-                if page_idx > 0
+                if can_move_up
                     && mini_icon_button(
                         ui,
                         Icon::MoveUp,
@@ -2054,6 +2122,8 @@ fn draw_batch_action_row(
 ) -> [egui::Rect; 4] {
     let editable = !app.session.is_read_only();
     let has_sel = !selected.is_empty();
+    let cover_selected = app.session.doc.has_cover_page() && selected.contains(&0);
+    let can_dup = editable && has_sel && !cover_selected;
     let gap = 6.0_f32;
     let avail_w = ui.available_width();
     let btn_w = ((avail_w - gap * 3.0) / 4.0).max(24.0);
@@ -2068,14 +2138,16 @@ fn draw_batch_action_row(
             ui,
             Icon::Duplicate,
             ActionTone::Surface,
-            editable && has_sel,
+            can_dup,
             btn_size,
             t,
         )
-        .on_hover_text(if editable {
-            "Duplicate — duplicate all selected pages"
-        } else {
+        .on_hover_text(if !editable {
             "Disabled in Read-Only mode"
+        } else if cover_selected {
+            "Deselect Cover — the Cover page cannot be duplicated"
+        } else {
+            "Duplicate — duplicate all selected pages"
         });
         rects[0] = dup_resp.rect;
         let dup_id = dup_resp.id;
@@ -2165,7 +2237,10 @@ fn draw_batch_selection_footer(
     let selected = app.view.selected_page_indices.clone();
     let count = selected.len();
     let has_sel = count > 0;
-    let can_delete = has_sel && count < page_count;
+    let has_cover = app.session.doc.has_cover_page();
+    let cover_selected = has_cover && selected.contains(&0);
+    let removable_pool = page_count.saturating_sub(usize::from(has_cover));
+    let can_delete = has_sel && !cover_selected && count < removable_pool;
     let editable = !app.session.is_read_only();
     let mut out = FooterLayout::default();
 
@@ -2215,8 +2290,14 @@ fn draw_batch_selection_footer(
                 "Disabled in Read-Only mode".to_string()
             } else if !has_sel {
                 "Select one or more pages above to remove them".to_string()
+            } else if cover_selected {
+                "Deselect Cover — the Cover page is pinned on Page 1".to_string()
             } else if !can_delete {
-                "At least one page must remain in the notebook".to_string()
+                if has_cover {
+                    "At least one writing page must remain in the notebook".to_string()
+                } else {
+                    "At least one page must remain in the notebook".to_string()
+                }
             } else {
                 format!("Delete {count} selected page(s) from this notebook")
             };
@@ -2252,6 +2333,7 @@ fn draw_batch_selection_footer(
 struct CachedThumbStroke {
     color: Color32,
     width: f32,
+    #[cfg(test)]
     is_highlighter: bool,
     pts: Vec<egui::Pos2>,
 }
@@ -2342,11 +2424,13 @@ fn build_single_thumb_stroke(
     Some(CachedThumbStroke {
         color,
         width,
+        #[cfg(test)]
         is_highlighter,
         pts,
     })
 }
 
+#[cfg(test)]
 fn build_thumbnail_strokes(
     sheet_size: egui::Vec2,
     page: &NotebookPage,
@@ -2358,7 +2442,7 @@ fn build_thumbnail_strokes(
     }
     let sx = sheet_size.x / (page.width.max(1) as f32);
     let sy = sheet_size.y / (page.height.max(1) as f32);
-    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() {
+    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() || page.is_cover {
         (false, papercraft_doc::PaperColor::PureWhite)
     } else {
         (auto_contrast, page.paper_color)
@@ -2607,6 +2691,7 @@ fn rasterize_single_thumb_stroke(
     }
 }
 
+#[cfg(test)]
 fn rasterize_thumbnail_strokes_image(
     sheet_size: egui::Vec2,
     strokes: &[CachedThumbStroke],
@@ -2709,7 +2794,7 @@ fn build_thumbnail_foreground_assets(
 
     let sx = sheet_size.x / (page.width.max(1) as f32);
     let sy = sheet_size.y / (page.height.max(1) as f32);
-    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() {
+    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() || page.is_cover {
         (false, papercraft_doc::PaperColor::PureWhite)
     } else {
         (auto_contrast, page.paper_color)
@@ -2801,8 +2886,8 @@ fn paint_thumbnail_foreground_cached(
         text_count: page.texts.len(),
         shape_count: page.shapes.len(),
         theme: target.theme,
-        auto_contrast: target.auto_contrast && page.pdf_backdrop.is_none(),
-        paper_color: if page.pdf_backdrop.is_some() {
+        auto_contrast: target.auto_contrast && page.pdf_backdrop.is_none() && !page.is_cover,
+        paper_color: if page.pdf_backdrop.is_some() || page.is_cover {
             papercraft_doc::PaperColor::PureWhite
         } else {
             page.paper_color
@@ -2913,6 +2998,39 @@ fn paint_thumbnail_foreground_cached(
     }
 }
 
+/// Paints annotations drawn on Page 1 (Cover) over a Library card's front cover face.
+pub(crate) fn paint_cover_page_annotations(
+    ui: &mut egui::Ui,
+    face_rect: egui::Rect,
+    doc: &papercraft_doc::Document,
+    notebook_idx: usize,
+    frame_counter: u64,
+) {
+    if !doc.has_cover_page() || !face_rect.is_positive() {
+        return;
+    }
+    let _ = doc.with_resolved_page(0, |page| {
+        if !page.has_annotations() {
+            return;
+        }
+        paint_thumbnail_images(ui, face_rect, page);
+        paint_thumbnail_foreground_cached(
+            ui,
+            face_rect,
+            ThumbForegroundTarget {
+                page,
+                notebook_idx,
+                page_idx: 0,
+                scope: "home_cover",
+                theme: papercraft_doc::UiTheme::Light,
+                auto_contrast: false,
+                defer_rebuild: false,
+                frame_counter,
+            },
+        );
+    });
+}
+
 fn paint_thumbnail_images(ui: &egui::Ui, sheet_rect: egui::Rect, page: &NotebookPage) {
     if page.images.is_empty() {
         return;
@@ -2949,91 +3067,6 @@ fn paint_thumbnail_images(ui: &egui::Ui, sheet_rect: egui::Rect, page: &Notebook
         ];
         crate::canvas::paint_textured_image_quad(&clipped, handle.id(), corners);
     }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct HomeThumbStrokeKey {
-    created_at_ms: i64,
-    width_bits: u32,
-    height_bits: u32,
-    page_width: u32,
-    page_height: u32,
-    stroke_count: usize,
-    stroke_digest: u64,
-    theme: papercraft_doc::UiTheme,
-    auto_contrast: bool,
-    paper_color: papercraft_doc::PaperColor,
-}
-
-#[derive(Clone)]
-struct HomeThumbStrokeCache {
-    key: HomeThumbStrokeKey,
-    stroke_sources: Vec<Arc<InkStroke>>,
-    texture: egui::TextureHandle,
-}
-
-pub(crate) fn paint_thumbnail_strokes_cached(
-    ui: &egui::Ui,
-    sheet_rect: egui::Rect,
-    page: &NotebookPage,
-    doc_id: (i64, &str),
-    theme: papercraft_doc::UiTheme,
-    auto_contrast: bool,
-) {
-    if page.strokes.is_empty() {
-        return;
-    }
-    let stroke_digest = page
-        .strokes
-        .iter()
-        .fold(0u64, |acc, s| acc.rotate_left(7) ^ s.id.0);
-    let key = HomeThumbStrokeKey {
-        created_at_ms: doc_id.0,
-        width_bits: sheet_rect.width().to_bits(),
-        height_bits: sheet_rect.height().to_bits(),
-        page_width: page.width,
-        page_height: page.height,
-        stroke_count: page.strokes.len(),
-        stroke_digest,
-        theme,
-        auto_contrast: auto_contrast && page.pdf_backdrop.is_none(),
-        paper_color: if page.pdf_backdrop.is_some() {
-            papercraft_doc::PaperColor::PureWhite
-        } else {
-            page.paper_color
-        },
-    };
-    let cache_id = ui.make_persistent_id(("papercraft_home_thumb_strokes", doc_id.0, doc_id.1));
-    let cached = ui
-        .ctx()
-        .data(|d| d.get_temp::<HomeThumbStrokeCache>(cache_id));
-    let texture = match cached {
-        Some(entry) if entry.key == key && arcs_match(&entry.stroke_sources, &page.strokes) => {
-            entry.texture
-        }
-        _ => {
-            let strokes = build_thumbnail_strokes(sheet_rect.size(), page, theme, auto_contrast);
-            let img = rasterize_thumbnail_strokes_image(sheet_rect.size(), &strokes);
-            let tex = ui.ctx().load_texture(
-                format!("home_thumb_{}_{}", doc_id.0, doc_id.1),
-                img,
-                egui::TextureOptions::LINEAR,
-            );
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(
-                    cache_id,
-                    HomeThumbStrokeCache {
-                        key,
-                        stroke_sources: page.strokes.clone(),
-                        texture: tex.clone(),
-                    },
-                );
-            });
-            tex
-        }
-    };
-    let clipped = ui.painter().with_clip_rect(sheet_rect);
-    paint_thumb_texture_quad(&clipped, sheet_rect, texture.id());
 }
 
 fn rasterize_thumb_micro_line(
@@ -3112,7 +3145,7 @@ fn append_thumbnail_single_text_asset(
     let scale = sx.min(sy);
     let sx_img = (tex_w as f32) / page.width.max(1) as f32;
     let sy_img = (tex_h as f32) / page.height.max(1) as f32;
-    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() {
+    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() || page.is_cover {
         (false, papercraft_doc::PaperColor::PureWhite)
     } else {
         (auto_contrast, page.paper_color)
@@ -3352,7 +3385,7 @@ fn rasterize_single_thumbnail_shape(
     let sy_sheet = sheet_size.y / page.height.max(1) as f32;
     let scale_img = sx_img.min(sy_img);
     let _ = (sx_sheet, sy_sheet);
-    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() {
+    let (eff_contrast, eff_paper) = if page.pdf_backdrop.is_some() || page.is_cover {
         (false, papercraft_doc::PaperColor::PureWhite)
     } else {
         (auto_contrast, page.paper_color)
@@ -3426,18 +3459,22 @@ fn draw_active_footer_action_row(
             app.trigger_import_pdf_dialog(crate::PdfImportTarget::InsertIntoActive);
         }
 
+        let is_cover = app.session.doc.is_cover;
+        let can_dup = editable && !is_cover;
         let dup_resp = sidebar_icon_tile_button(
             ui,
             Icon::Duplicate,
             ActionTone::Surface,
-            editable,
+            can_dup,
             btn_size,
             t,
         )
-        .on_hover_text(if editable {
-            format!("Duplicate Page — create a copy of Page {page_num} right after it")
-        } else {
+        .on_hover_text(if !editable {
             "Disabled in Read-Only mode".to_string()
+        } else if is_cover {
+            "The Cover page cannot be duplicated".to_string()
+        } else {
+            format!("Duplicate Page — create a copy of Page {page_num} right after it")
         });
         rects[1] = dup_resp.rect;
         let dup_id = dup_resp.id;
@@ -3912,7 +3949,10 @@ fn draw_active_footer_bottom_row(
     t: &Tokens,
 ) -> [egui::Rect; 4] {
     let editable = !app.session.is_read_only();
-    let can_remove = editable && total_pages > 1;
+    let has_cover = app.session.doc.has_cover_page();
+    let is_cover = app.session.doc.is_cover;
+    let min_pages = if has_cover { 2 } else { 1 };
+    let can_remove = editable && !is_cover && total_pages > min_pages;
     let avail_w = ui.available_width();
     let gap = 6.0_f32;
     let remove_w = 38.0_f32;
@@ -3929,8 +3969,12 @@ fn draw_active_footer_bottom_row(
 
         let remove_tip = if !editable {
             "Disabled in Read-Only mode".to_string()
+        } else if is_cover {
+            "The Cover page stays pinned on Page 1".to_string()
         } else if can_remove {
             format!("Remove Page — delete Page {page_num} from this notebook")
+        } else if has_cover {
+            "A notebook must keep at least one writing page".to_string()
         } else {
             "A notebook must keep at least one page".to_string()
         };
@@ -6657,5 +6701,137 @@ mod tests {
         );
         assert_eq!(app.view.pages_drag_source, None);
         assert_eq!(app.view.active_modal, Some(ActiveModal::ConfirmReorderPage));
+    }
+
+    fn run_sidebar_metrics(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> (SidebarMetrics, Vec<String>) {
+        let mut metrics = SidebarMetrics::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_visuals(ui.ctx(), app.session.prefs.theme);
+                metrics = show_inner(app, ui);
+            },
+        );
+        let mut texts = Vec::new();
+        fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        visit(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            visit(&clipped.shape, &mut texts);
+        }
+        out.drop_without_applying_deltas();
+        (metrics, texts)
+    }
+
+    fn click_sidebar_point(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        pos: egui::Pos2,
+        time: f64,
+    ) {
+        let _ = run_sidebar_metrics(
+            ctx,
+            app,
+            time,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_sidebar_metrics(
+            ctx,
+            app,
+            time + 0.04,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn cover_page_tile_shows_cover_label_pins_position_and_switches_pages() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("notebook.create", &json!({ "title": "Cover Test" }))
+            .unwrap();
+        assert!(app.session.doc.has_cover_page());
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert_eq!(app.session.doc.active_page_index(), 0);
+        app.view.pages_footer_actions_open = true;
+
+        let (metrics, texts) = run_sidebar_metrics(&ctx, &mut app, 0.05, vec![]);
+        assert!(
+            texts.iter().any(|t| t == "Cover"),
+            "missing Cover label: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Page 2"),
+            "missing Page 2 label: {texts:?}"
+        );
+
+        // Remove and Duplicate must be no-ops while Cover is active.
+        click_sidebar_point(&ctx, &mut app, metrics.remove_btn_rect.center(), 0.10);
+        click_sidebar_point(&ctx, &mut app, metrics.duplicate_btn_rect.center(), 0.20);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(app.session.doc.pages[0].is_cover);
+
+        // Switching to Page 2 keeps Cover pinned at index 0; Remove stays disabled for the last writing page.
+        app.session
+            .execute("page.select", &json!({ "index": 1 }))
+            .unwrap();
+        assert_eq!(app.session.doc.active_page_index(), 1);
+        assert!(!app.session.doc.is_cover);
+        let (p2_metrics, _) = run_sidebar_metrics(&ctx, &mut app, 0.30, vec![]);
+        click_sidebar_point(&ctx, &mut app, p2_metrics.remove_btn_rect.center(), 0.35);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(app.session.doc.pages[0].is_cover);
+
+        // Batch mode selecting Cover disables batch Duplicate and batch Remove.
+        app.session.execute("page.add", &json!({})).unwrap();
+        app.view.pages_select_mode = true;
+        app.view.selected_page_indices = vec![0];
+        let (batch_metrics, _) = run_sidebar_metrics(&ctx, &mut app, 0.45, vec![]);
+        click_sidebar_point(
+            &ctx,
+            &mut app,
+            batch_metrics.batch_dup_btn_rect.center(),
+            0.50,
+        );
+        click_sidebar_point(&ctx, &mut app, batch_metrics.remove_btn_rect.center(), 0.60);
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert!(app.session.doc.pages[0].is_cover);
     }
 }

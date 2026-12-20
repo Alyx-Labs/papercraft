@@ -21,6 +21,14 @@ use crate::modal::{
 };
 use crate::theme::{Tokens, to_color32};
 
+/// Active customization tab in the New Folder and Rename Folder dialogs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderCustomizeTab {
+    #[default]
+    Color,
+    Emoji,
+}
+
 /// Interactive draft state for picking a custom RGB folder color.
 #[derive(Clone, Debug)]
 pub struct FolderColorDraftState {
@@ -88,6 +96,8 @@ pub(crate) fn open_new_folder(app: &mut PaperCraftApp, parent: &str, move_notebo
     app.view.folder_dialog_move_notebook = move_notebook;
     app.view.folder_dialog_focus_pending = true;
     app.view.folder_dialog_color = None;
+    app.view.folder_dialog_icon = None;
+    app.view.folder_dialog_customize_tab = FolderCustomizeTab::Color;
     app.view.folder_color_draft.sync_from_color(None);
     modal::open(app, ActiveModal::NewFolder);
 }
@@ -95,12 +105,15 @@ pub(crate) fn open_new_folder(app: &mut PaperCraftApp, parent: &str, move_notebo
 /// Opens the Rename Folder dialog for `path`.
 pub(crate) fn open_rename_folder(app: &mut PaperCraftApp, path: &str) {
     let existing_color = app.session.prefs.folder_color(path);
+    let existing_icon = app.session.prefs.folder_icon(path).map(str::to_string);
     app.view.folder_dialog_target = path.to_string();
     app.view.folder_dialog_name = folder_leaf(path).to_string();
     app.view.folder_dialog_parent = folder_parent(path).to_string();
     app.view.folder_dialog_move_notebook = None;
     app.view.folder_dialog_focus_pending = true;
     app.view.folder_dialog_color = existing_color;
+    app.view.folder_dialog_icon = existing_icon;
+    app.view.folder_dialog_customize_tab = FolderCustomizeTab::Color;
     app.view.folder_color_draft.sync_from_color(existing_color);
     modal::open(app, ActiveModal::RenameFolder);
 }
@@ -290,9 +303,8 @@ fn draw_location_list(
                         } else {
                             Icon::Folder
                         };
-                        let icon_color = prefs
-                            .folder_color(folder)
-                            .map(|c| folder_visual_colors(Some(c), t).icon);
+                        let icon_color =
+                            Some(folder_visual_colors(prefs.folder_color(folder), t).icon);
                         if location_row(
                             ui,
                             icon,
@@ -328,6 +340,232 @@ fn draw_folder_color_section(
     );
 }
 
+fn draw_centered_folder_preview(
+    ui: &mut egui::Ui,
+    color: Option<Color>,
+    emoji: Option<&str>,
+    t: &Tokens,
+) {
+    let svg_h = if crate::context_safe_viewport(ui.ctx()).height() < 450.0 {
+        92.0
+    } else {
+        124.0
+    };
+    let svg_w = svg_h * crate::icons::FOLDER_CARD_SVG_ASPECT;
+    let (band_rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(svg_w), svg_h + 4.0),
+        Sense::hover(),
+    );
+    if ui.is_rect_visible(band_rect) {
+        let svg_rect = Rect::from_center_size(band_rect.center(), Vec2::new(svg_w, svg_h));
+        crate::library_folders::paint_folder_card_artwork(ui, svg_rect, color, emoji, 1.0, t);
+    }
+}
+
+fn draw_customize_mode_switch(ui: &mut egui::Ui, tab: &mut FolderCustomizeTab, t: &Tokens) {
+    let total_w = ui.available_width().clamp(140.0, 240.0);
+    let track_h = 34.0_f32;
+    ui.horizontal(|ui| {
+        let side_pad = ((ui.available_width() - total_w) * 0.5).max(0.0);
+        if side_pad > 0.0 {
+            ui.add_space(side_pad);
+        }
+        egui::Frame::NONE
+            .fill(t.panel_bg)
+            .stroke(Stroke::new(1.0, t.border))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin::same(3))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let inner_h = (track_h - 6.0).max(24.0);
+                let seg_w = ((total_w - 9.0) * 0.5).max(60.0);
+                ui.horizontal(|ui| {
+                    for (candidate, icon, label) in [
+                        (FolderCustomizeTab::Color, Icon::Palette, "Color"),
+                        (FolderCustomizeTab::Emoji, Icon::Preset, "Emoji"),
+                    ] {
+                        let active = *tab == candidate;
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(seg_w, inner_h), Sense::click());
+                        let hover_t = crate::motion::hover_factor(
+                            ui.ctx(),
+                            resp.id.with("hov"),
+                            resp.hovered() && !active,
+                        );
+                        if ui.is_rect_visible(rect) {
+                            let p = ui.painter();
+                            let fill = if active {
+                                t.accent_soft
+                            } else {
+                                t.border.gamma_multiply(0.35 * hover_t)
+                            };
+                            p.rect_filled(rect, CornerRadius::same(6), fill);
+                            if active {
+                                p.rect_stroke(
+                                    rect,
+                                    CornerRadius::same(6),
+                                    Stroke::new(1.0, t.accent),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            let text_fg = if active { t.accent } else { t.text_muted };
+                            let icon_fg = if active {
+                                t.accent_icon_fg()
+                            } else {
+                                t.icon_fg_muted
+                            };
+                            let galley = p.layout_no_wrap(
+                                label.to_string(),
+                                egui::FontId::proportional(12.5),
+                                text_fg,
+                            );
+                            let icon_sz = 14.0;
+                            let gap = 6.0;
+                            let content_w = icon_sz + gap + galley.size().x;
+                            let start_x = rect.center().x - content_w * 0.5;
+                            let icon_rect = Rect::from_center_size(
+                                pos2(start_x + icon_sz * 0.5, rect.center().y),
+                                Vec2::splat(icon_sz),
+                            );
+                            paint_icon(p, icon_rect, icon, icon_fg);
+                            p.galley(
+                                pos2(
+                                    icon_rect.right() + gap,
+                                    rect.center().y - galley.size().y * 0.5,
+                                ),
+                                galley,
+                                text_fg,
+                            );
+                        }
+                        if resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(match candidate {
+                                FolderCustomizeTab::Color => "Choose a color for this folder",
+                                FolderCustomizeTab::Emoji => {
+                                    "Choose a monochrome emoji icon for this folder"
+                                }
+                            })
+                            .clicked()
+                        {
+                            *tab = candidate;
+                        }
+                    }
+                });
+            });
+    });
+}
+
+fn draw_folder_emoji_picker(ui: &mut egui::Ui, selected: &mut Option<String>, t: &Tokens) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+        let tile_size = Vec2::splat(32.0);
+
+        let (none_rect, none_resp) = ui.allocate_exact_size(tile_size, Sense::click());
+        if ui.is_rect_visible(none_rect) {
+            let p = ui.painter();
+            let center = none_rect.center();
+            let none_selected = selected.is_none();
+            let hover_t = crate::motion::hover_factor(
+                ui.ctx(),
+                none_resp.id.with("hov"),
+                none_resp.hovered() && !none_selected,
+            );
+            let select_t =
+                crate::motion::hover_factor(ui.ctx(), none_resp.id.with("sel"), none_selected);
+            let fill = if none_selected {
+                t.accent_soft
+            } else {
+                crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hover_t)
+            };
+            let stroke_c = crate::motion::lerp_color(t.border, t.accent, select_t);
+            let stroke_w = crate::motion::lerp_f32(1.0, 1.5, select_t);
+            p.rect_filled(none_rect, CornerRadius::same(7), fill);
+            p.rect_stroke(
+                none_rect,
+                CornerRadius::same(7),
+                Stroke::new(stroke_w, stroke_c),
+                StrokeKind::Inside,
+            );
+            p.circle_stroke(center, 7.5, Stroke::new(1.2, t.text_muted));
+            let offset = Vec2::splat(5.0);
+            p.line_segment(
+                [center - offset, center + offset],
+                Stroke::new(1.2, t.text_muted),
+            );
+        }
+        if none_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("No emoji — show only the folder color")
+            .clicked()
+        {
+            *selected = None;
+        }
+
+        for &(label, emoji) in crate::library_folders::FOLDER_EMOJI_PRESETS {
+            let active = selected.as_deref() == Some(emoji);
+            let (rect, resp) = ui.allocate_exact_size(tile_size, Sense::click());
+            if ui.is_rect_visible(rect) {
+                let p = ui.painter();
+                let hover_t = crate::motion::hover_factor(
+                    ui.ctx(),
+                    resp.id.with("hov"),
+                    resp.hovered() && !active,
+                );
+                let fill = if active {
+                    t.accent_soft
+                } else {
+                    crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hover_t)
+                };
+                let stroke = if active {
+                    Stroke::new(1.5, t.accent)
+                } else {
+                    Stroke::new(1.0, t.border)
+                };
+                p.rect_filled(rect, CornerRadius::same(7), fill);
+                p.rect_stroke(rect, CornerRadius::same(7), stroke, StrokeKind::Inside);
+                let fg = if active { t.accent } else { t.text };
+                crate::library_folders::paint_folder_emoji(ui, rect.center(), 17.5, emoji, fg);
+            }
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label)
+                .clicked()
+            {
+                *selected = Some(emoji.to_string());
+            }
+        }
+    });
+}
+
+fn draw_folder_appearance_customizer(
+    ui: &mut egui::Ui,
+    tab: &mut FolderCustomizeTab,
+    selected_color: &mut Option<Color>,
+    draft: &mut FolderColorDraftState,
+    selected_icon: &mut Option<String>,
+    t: &Tokens,
+) {
+    draw_centered_folder_preview(ui, *selected_color, selected_icon.as_deref(), t);
+    ui.add_space(10.0);
+    draw_customize_mode_switch(ui, tab, t);
+    ui.add_space(10.0);
+    match *tab {
+        FolderCustomizeTab::Color => {
+            draw_color_controls_body(
+                ui,
+                "folder",
+                "folder_color_studio_collapse",
+                selected_color,
+                draft,
+                t,
+            );
+        }
+        FolderCustomizeTab::Emoji => {
+            draw_folder_emoji_picker(ui, selected_icon, t);
+        }
+    }
+}
+
 fn draw_color_section(
     ui: &mut egui::Ui,
     target_noun: &str,
@@ -342,6 +580,17 @@ fn draw_color_section(
         "Pick a preset color or craft any custom shade.",
         t,
     );
+    draw_color_controls_body(ui, target_noun, collapse_salt, selected, draft, t);
+}
+
+fn draw_color_controls_body(
+    ui: &mut egui::Ui,
+    target_noun: &str,
+    collapse_salt: &str,
+    selected: &mut Option<Color>,
+    draft: &mut FolderColorDraftState,
+    t: &Tokens,
+) {
     let is_custom = selected.is_some_and(|c| !is_preset_folder_color(c));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
@@ -620,7 +869,7 @@ pub(crate) fn render_new_folder_body(
     ui: &mut egui::Ui,
     t: &Tokens,
 ) -> bool {
-    let folders = known_library_folders(app);
+    app.install_rich_fonts_if_needed(ui.ctx());
     section_title(ui, "Name", "What should this folder be called?", t);
     let enter = draw_name_field(
         ui,
@@ -636,27 +885,13 @@ pub(crate) fn render_new_folder_body(
         t,
     );
 
-    ui.add_space(10.0);
-    section_title(
+    ui.add_space(8.0);
+    draw_folder_appearance_customizer(
         ui,
-        "Location",
-        "Keep it at the top of your Library, or place it inside another folder.",
-        t,
-    );
-    draw_location_list(
-        ui,
-        &folders,
-        &app.session.prefs,
-        &mut app.view.folder_dialog_parent,
-        None,
-        t,
-    );
-
-    ui.add_space(10.0);
-    draw_folder_color_section(
-        ui,
+        &mut app.view.folder_dialog_customize_tab,
         &mut app.view.folder_dialog_color,
         &mut app.view.folder_color_draft,
+        &mut app.view.folder_dialog_icon,
         t,
     );
 
@@ -727,6 +962,9 @@ fn submit_new_folder(app: &mut PaperCraftApp) -> bool {
     if let Some(color) = app.view.folder_dialog_color {
         payload["color"] = json!(color);
     }
+    if let Some(icon) = app.view.folder_dialog_icon.as_deref() {
+        payload["icon"] = json!(icon);
+    }
     if app
         .session
         .execute("library.folder.create", &payload)
@@ -739,6 +977,7 @@ fn submit_new_folder(app: &mut PaperCraftApp) -> bool {
     }
     set_scope(app, LibraryScope::Folder(path));
     app.view.folder_dialog_name.clear();
+    app.view.folder_dialog_icon = None;
     true
 }
 
@@ -789,6 +1028,7 @@ pub(crate) fn render_rename_folder_body(
     ui: &mut egui::Ui,
     t: &Tokens,
 ) -> bool {
+    app.install_rich_fonts_if_needed(ui.ctx());
     let folders = known_library_folders(app);
     let target = app.view.folder_dialog_target.clone();
     let summary = folder_tree(app)
@@ -828,10 +1068,12 @@ pub(crate) fn render_rename_folder_body(
     );
 
     ui.add_space(10.0);
-    draw_folder_color_section(
+    draw_folder_appearance_customizer(
         ui,
+        &mut app.view.folder_dialog_customize_tab,
         &mut app.view.folder_dialog_color,
         &mut app.view.folder_color_draft,
+        &mut app.view.folder_dialog_icon,
         t,
     );
     if enter {
@@ -1036,17 +1278,30 @@ fn submit_rename_folder(app: &mut PaperCraftApp) -> bool {
     let desired_color = app.view.folder_dialog_color;
     let existing_color = app.session.prefs.folder_color(&old_path);
     let color_changed = desired_color != existing_color;
+    let desired_icon = app.view.folder_dialog_icon.clone();
+    let existing_icon = app.session.prefs.folder_icon(&old_path).map(str::to_string);
+    let icon_changed = desired_icon != existing_icon;
     if new_path == old_path {
-        if !color_changed {
-            return true;
+        let mut ok = true;
+        if color_changed {
+            ok &= apply_folder_color_command(app, &old_path, desired_color);
         }
-        return apply_folder_color_command(app, &old_path, desired_color);
+        if icon_changed {
+            ok &= apply_folder_icon_command(app, &old_path, desired_icon.as_deref());
+        }
+        return ok;
     }
     let mut payload = json!({ "old_path": old_path, "new_path": new_path });
     if color_changed {
         match desired_color {
             Some(c) => payload["color"] = json!(c),
             None => payload["clear_color"] = json!(true),
+        }
+    }
+    if icon_changed {
+        match desired_icon.as_deref() {
+            Some(icon) => payload["icon"] = json!(icon),
+            None => payload["clear_icon"] = json!(true),
         }
     }
     if app
@@ -1076,6 +1331,16 @@ fn apply_folder_color_command(app: &mut PaperCraftApp, path: &str, color: Option
     };
     app.session
         .execute("library.folder.setColor", &payload)
+        .is_ok()
+}
+
+fn apply_folder_icon_command(app: &mut PaperCraftApp, path: &str, icon: Option<&str>) -> bool {
+    let payload = match icon {
+        Some(sym) => json!({ "path": path, "icon": sym }),
+        None => json!({ "path": path, "clear": true }),
+    };
+    app.session
+        .execute("library.folder.setIcon", &payload)
         .is_ok()
 }
 
@@ -1728,7 +1993,7 @@ mod tests {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    Vec2::new(640.0, 520.0),
+                    Vec2::new(640.0, 760.0),
                 )),
                 time: Some(time),
                 predicted_dt: 0.03,
@@ -1856,5 +2121,163 @@ mod tests {
             &ctx,
             rename_folder_cta_id()
         ));
+    }
+
+    #[test]
+    fn new_folder_modal_hides_location_tree_and_supports_color_emoji_switch_with_live_preview() {
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_texts(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Math" }))
+            .unwrap();
+        open_new_folder(&mut app, "Math", None);
+        app.view.folder_dialog_name = "Algebra".to_string();
+
+        let ctx = egui::Context::default();
+        let t = Tokens::dark();
+        let render =
+            |ctx: &egui::Context, app: &mut PaperCraftApp, events: Vec<egui::Event>, time: f64| {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            Vec2::new(640.0, 640.0),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                        let _ = render_new_folder_body(app, ui, &t);
+                    },
+                );
+                let mut texts = Vec::new();
+                for clipped in &out.shapes {
+                    collect_texts(&clipped.shape, &mut texts);
+                }
+                out.drop_without_applying_deltas();
+                texts
+            };
+
+        let texts = render(&ctx, &mut app, Vec::new(), 0.02);
+        assert!(
+            !texts.iter().any(|(s, _)| s == "Location"),
+            "New Folder modal must not render Location section: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(s, _)| s == "Library (top level)"),
+            "New Folder modal must not render folder tree: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(s, _)| s == "Color"),
+            "New Folder modal must render Color switch option"
+        );
+        let emoji_pos = texts
+            .iter()
+            .find(|(s, _)| s == "Emoji")
+            .expect("New Folder modal must render Emoji switch option")
+            .1
+            .center();
+
+        // Click Emoji switch tab.
+        let _ = render(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(emoji_pos),
+                egui::Event::PointerButton {
+                    pos: emoji_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.06,
+        );
+        let emoji_texts = render(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: emoji_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.10,
+        );
+        assert_eq!(
+            app.view.folder_dialog_customize_tab,
+            FolderCustomizeTab::Emoji
+        );
+
+        // Pick an emoji tile and verify real-time draft update + submit persistence.
+        let books_pos = emoji_texts
+            .iter()
+            .find(|(s, _)| s == "📚")
+            .expect("Emoji grid should display Books emoji")
+            .1
+            .center();
+        let _ = render(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(books_pos),
+                egui::Event::PointerButton {
+                    pos: books_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.14,
+        );
+        let _ = render(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: books_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.18,
+        );
+        assert_eq!(app.view.folder_dialog_icon.as_deref(), Some("📚"));
+
+        let teal = Color::from_hex("#0D9488").unwrap();
+        app.view.folder_dialog_color = Some(teal);
+        assert!(submit_new_folder(&mut app));
+        assert_eq!(app.session.prefs.folder_color("Math/Algebra"), Some(teal));
+        assert_eq!(app.session.prefs.folder_icon("Math/Algebra"), Some("📚"));
+        assert_eq!(app.view.folder_dialog_icon, None);
+
+        // RenameFolder preserves, updates, and clears folder emoji icons.
+        open_rename_folder(&mut app, "Math/Algebra");
+        assert_eq!(app.view.folder_dialog_icon.as_deref(), Some("📚"));
+        app.view.folder_dialog_icon = Some("🧮".to_string());
+        assert!(submit_rename_folder(&mut app));
+        assert_eq!(app.session.prefs.folder_icon("Math/Algebra"), Some("🧮"));
+
+        open_rename_folder(&mut app, "Math/Algebra");
+        app.view.folder_dialog_name = "Linear".to_string();
+        app.view.folder_dialog_icon = None;
+        assert!(submit_rename_folder(&mut app));
+        assert_eq!(app.session.prefs.folder_icon("Math/Algebra"), None);
+        assert_eq!(app.session.prefs.folder_icon("Math/Linear"), None);
+        assert_eq!(app.session.prefs.folder_color("Math/Linear"), Some(teal));
     }
 }

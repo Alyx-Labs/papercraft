@@ -65,6 +65,7 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 | `getrandom` | `0.2.17`, `0.3.4`, `0.4.3` | The Rand Project Developers | `MIT OR Apache-2.0` | `papercraft-server-cli`, `workspace` | [github.com/rust-random/getrandom](https://github.com/rust-random/getrandom) |
 | `hayro` | `0.9.0` | Laurenz Stampfl | `Apache-2.0 OR MIT` | `papercraft-compose`, `workspace` | [github.com/LaurenzV/hayro](https://github.com/LaurenzV/hayro) |
 | `image` | `0.25.10` | The image-rs Developers | `MIT OR Apache-2.0` | `papercraft-compose`, `papercraft-engine`, `papercraft-ui-egui`, `workspace`, `xtask` | [github.com/image-rs/image](https://github.com/image-rs/image) |
+| `jiff` | `0.2.46` | Andrew Gallant | `Unlicense OR MIT` | `papercraft-ui-egui` | [github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `jni` | `0.22.4` | jni team | `MIT OR Apache-2.0` | `papercraft-tablet` | [github.com/jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `js-sys` | `0.3.107` | The wasm-bindgen Developers | `MIT OR Apache-2.0` | `papercraft-sync-protocol`, `papercraft-web` | [github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys) |
 | `log` | `0.4.35` | The Rust Project Developers | `MIT OR Apache-2.0` | `papercraft`, `papercraft-android`, `papercraft-engine`, `papercraft-server`, `papercraft-server-cli`, `papercraft-sync`, `papercraft-tablet`, `papercraft-ui-egui`, `papercraft-updater`, `papercraft-web`, `workspace` | [github.com/rust-lang/log](https://github.com/rust-lang/log) |
@@ -94,7 +95,7 @@ PaperCraft compiles and renders LaTeX math and chemistry expressions 100% locall
 
 ## 4. Transitive Cargo License Summary & Preserved Upstream Notices
 
-All **577** third-party Cargo packages resolved in `Cargo.lock` use permissive, OSI/FSF-compatible licenses verified against [`deny.toml`](deny.toml). No copyleft-only crates are used (dual-licensed `self_cell` `Apache-2.0 OR GPL-2.0-only` and `r-efi` `MIT OR Apache-2.0 OR LGPL-2.1-or-later` are used under `Apache-2.0` / `MIT`).
+All **579** third-party Cargo packages resolved in `Cargo.lock` use permissive, OSI/FSF-compatible licenses verified against [`deny.toml`](deny.toml). No copyleft-only crates are used (dual-licensed `self_cell` `Apache-2.0 OR GPL-2.0-only` and `r-efi` `MIT OR Apache-2.0 OR LGPL-2.1-or-later` are used under `Apache-2.0` / `MIT`).
 
 | SPDX License Expression | Package Count |
 |---|---|
@@ -105,8 +106,8 @@ All **577** third-party Cargo packages resolved in `Cargo.lock` use permissive, 
 | `Unicode-3.0` | 18 |
 | `Apache-2.0` | 15 |
 | `Zlib OR Apache-2.0 OR MIT` | 11 |
+| `Unlicense OR MIT` | 10 |
 | `MIT OR Apache-2.0 OR Zlib` | 9 |
-| `Unlicense OR MIT` | 8 |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 7 |
 | `BSD-3-Clause` | 5 |
 | `Zlib` | 4 |
@@ -167,7 +168,7 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 
 ---
 
-## 6. Complete `Cargo.lock` Third-Party Crate Inventory (577 packages)
+## 6. Complete `Cargo.lock` Third-Party Crate Inventory (579 packages)
 
 | Crate | Version | License | Repository |
 |---|---|---|---|
@@ -390,6 +391,8 @@ Compiled 100% from Rust to WebAssembly via `wasm-bindgen`, `js-sys`, `web-sys`, 
 | `jiff` | `0.2.46` | `Unlicense OR MIT` | [github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `jiff-core` | `0.1.8` | `Unlicense OR MIT` | [github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `jiff-static` | `0.2.46` | `Unlicense OR MIT` | [github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
+| `jiff-tzdb` | `0.1.10` | `Unlicense OR MIT` | [github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
+| `jiff-tzdb-platform` | `0.1.3` | `Unlicense OR MIT` | [github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `jni` | `0.22.4` | `MIT OR Apache-2.0` | [github.com/jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `jni-macros` | `0.22.4` | `MIT OR Apache-2.0` | [github.com/jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `jni-sys` | `0.3.1` | `MIT OR Apache-2.0` | [github.com/jni-rs/jni-sys](https://github.com/jni-rs/jni-sys) |

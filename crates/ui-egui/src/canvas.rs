@@ -14827,7 +14827,22 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             let theme = app.session.prefs.theme;
             let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
             let paper_colors = eff_paper_color.resolved_colors(theme, auto_contrast);
-            if app.session.doc.pdf_backdrop.is_some()
+            if app.session.doc.is_cover {
+                paint_page_sheet_base(
+                    &p,
+                    page_rect,
+                    to_color32(app.session.doc.cover.primary_color()),
+                );
+                let tier_dim = crate::pdf_view::canvas_pdf_tier_dim(ui.ctx(), page_rect);
+                crate::cover_art::paint_flat_cover_page(
+                    ui.ctx(),
+                    &p,
+                    page_rect,
+                    app.session.doc.cover,
+                    app.session.doc.custom_cover.as_ref(),
+                    tier_dim,
+                );
+            } else if app.session.doc.pdf_backdrop.is_some()
                 || app.session.doc.custom_image_backdrop.is_some()
             {
                 let base_bg = if app.session.doc.pdf_backdrop.is_some() {

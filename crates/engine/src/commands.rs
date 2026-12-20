@@ -15,9 +15,10 @@ use papercraft_compose::{
 };
 use papercraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
-    CustomPaperTemplate, CustomPenPreset, CustomTemplateKind, DEFAULT_TEXT_LETTER_SPACING,
-    DEFAULT_TEXT_LINE_SPACING, Document, EmbeddedPdf, EraserMode, GeometricShape, HighlighterMode,
-    InfiniteThemeConfig, InfiniteThemePreset, InkStroke, LibrarySortBy, LibraryViewMode,
+    CustomNotebookCover, CustomPaperTemplate, CustomPenPreset, CustomTemplateKind,
+    DEFAULT_TEXT_LETTER_SPACING, DEFAULT_TEXT_LINE_SPACING, Document, EmbeddedPdf, EraserMode,
+    GeometricShape, HighlighterMode, InfiniteThemeConfig, InfiniteThemePreset, InkStroke,
+    LibrarySortBy, LibraryViewMode, MAX_CUSTOM_COVER_IMAGE_BYTES, MAX_CUSTOM_COVERS,
     MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_CUSTOM_TEMPLATE_PDF_BYTES,
     MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN, MAX_ELEMENT_SHAPES,
     MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM, MAX_IMAGE_PNG_BYTES,
@@ -168,6 +169,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Set or clear a custom color on a library folder",
     },
     CommandSpec {
+        id: "library.folder.setIcon",
+        label: "Set Library Folder Icon",
+        description: "Set or clear a custom monochrome emoji icon on a library folder",
+    },
+    CommandSpec {
         id: "library.tag.setColor",
         label: "Set Library Tag Color",
         description: "Set or clear a custom color on a library tag",
@@ -191,6 +197,21 @@ const COMMANDS: &[CommandSpec] = &[
         id: "template.delete",
         label: "Delete Custom Template",
         description: "Remove a saved user custom paper template",
+    },
+    CommandSpec {
+        id: "cover.saveFromImage",
+        label: "Save Image as Cover",
+        description: "Import a raster image or SVG and save it as a reusable custom notebook cover",
+    },
+    CommandSpec {
+        id: "cover.delete",
+        label: "Delete Custom Cover",
+        description: "Remove a saved user custom notebook cover",
+    },
+    CommandSpec {
+        id: "notebook.ensureCoverPage",
+        label: "Ensure Cover Page",
+        description: "Ensure a notebook has its pinned drawable Cover page on Page 1",
     },
     CommandSpec {
         id: "notebook.delete",
@@ -1312,6 +1333,8 @@ struct CreateNotebookParams {
     tags: Option<Vec<String>>,
     #[serde(default)]
     custom_template_id: Option<String>,
+    #[serde(default)]
+    custom_cover_id: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1321,6 +1344,10 @@ struct RenameNotebookParams {
     title: Option<String>,
     cover: Option<NotebookCover>,
     cover_hex: Option<String>,
+    #[serde(default)]
+    custom_cover_id: Option<String>,
+    #[serde(default)]
+    clear_custom_cover: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1348,6 +1375,8 @@ struct CreateFolderParams {
     color: Option<Color>,
     #[serde(default)]
     color_hex: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1360,6 +1389,10 @@ struct RenameFolderParams {
     color_hex: Option<String>,
     #[serde(default)]
     clear_color: Option<bool>,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
+    clear_icon: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1376,6 +1409,15 @@ struct SetFolderColorParams {
     color: Option<Color>,
     #[serde(default)]
     color_hex: Option<String>,
+    #[serde(default)]
+    clear: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SetFolderIconParams {
+    path: String,
+    #[serde(default)]
+    icon: Option<String>,
     #[serde(default)]
     clear: Option<bool>,
 }
@@ -1576,6 +1618,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "notebook.create" => cmd_notebook_create(session, id, params),
         "notebook.select" => cmd_notebook_select(session, id, params),
         "notebook.rename" => cmd_notebook_rename(session, id, params),
+        "notebook.ensureCoverPage" => cmd_notebook_ensure_cover_page(session, id, params),
         "notebook.setMetadata" => cmd_notebook_set_metadata(session, id, params),
         "notebook.merge" => cmd_notebook_merge(session, id, params),
         "notebook.delete" => cmd_notebook_delete(session, id, params),
@@ -1589,11 +1632,14 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "library.folder.rename" => cmd_library_folder_rename(session, id, params),
         "library.folder.delete" => cmd_library_folder_delete(session, id, params),
         "library.folder.setColor" => cmd_library_folder_set_color(session, id, params),
+        "library.folder.setIcon" => cmd_library_folder_set_icon(session, id, params),
         "library.tag.setColor" => cmd_library_tag_set_color(session, id, params),
         "library.setViewPrefs" => cmd_library_set_view_prefs(session, id, params),
         "template.saveFromImage" => cmd_template_save_from_image(session, id, params),
         "template.saveFromPdf" => cmd_template_save_from_pdf(session, id, params),
         "template.delete" => cmd_template_delete(session, id, params),
+        "cover.saveFromImage" => cmd_cover_save_from_image(session, id, params),
+        "cover.delete" => cmd_cover_delete(session, id, params),
         "pdf.import" => cmd_pdf_import(session, id, params),
         "export.png" => cmd_export_png(session, id, params),
         "export.svg" => cmd_export_svg(session, id, params),
@@ -1701,7 +1747,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "updates.setAutoCheck"
                 || id == "updates.setDesktopShortcut"
                 || id.starts_with("library.")
-                || id.starts_with("template."))
+                || id.starts_with("template.")
+                || id.starts_with("cover."))
         {
             session.sync_mark_prefs_dirty();
         }
@@ -1761,6 +1808,9 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "library.folder.create"
                     | "library.folder.rename"
                     | "library.folder.delete"
+                    | "cover.saveFromImage"
+                    | "cover.delete"
+                    | "notebook.ensureCoverPage"
             ) {
                 session.bump_active_doc_modified_timestamp();
             }
@@ -3721,6 +3771,9 @@ fn cmd_page_select(session: &mut Session, id: &str, params: &Value) -> Result<Va
 }
 
 fn cmd_page_duplicate(session: &mut Session, id: &str) -> Result<Value, EngineError> {
+    if session.doc.is_cover {
+        return Err(invalid(id, "cannot duplicate the notebook cover page"));
+    }
     session.cancel_live_stroke();
     session.cancel_live_eraser();
     let before = Arc::clone(&session.doc);
@@ -3743,6 +3796,17 @@ fn cmd_page_remove(session: &mut Session, id: &str, params: &Value) -> Result<Va
         return Err(invalid(id, "cannot remove the last remaining page"));
     }
     let target = p.index.unwrap_or_else(|| session.doc.active_page_index());
+    if session.doc.has_cover_page() {
+        if target == 0 {
+            return Err(invalid(id, "cannot remove the notebook cover page"));
+        }
+        if session.doc.page_count() <= 2 {
+            return Err(invalid(
+                id,
+                "cannot remove the last writing page; at least one page must follow the cover",
+            ));
+        }
+    }
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
     if !next.remove_page(target) {
@@ -3765,6 +3829,9 @@ fn cmd_page_move(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     let count = session.doc.page_count();
     if p.from >= count || p.to >= count {
         return Err(invalid(id, "page index out of bounds"));
+    }
+    if session.doc.has_cover_page() && (p.from == 0 || p.to == 0) {
+        return Err(invalid(id, "the cover page must stay pinned on Page 1"));
     }
     if p.from != p.to {
         let before = Arc::clone(&session.doc);
@@ -3980,6 +4047,9 @@ fn cmd_page_batch_duplicate(
     session.cancel_live_eraser();
     let count = session.doc.page_count();
     let unique = validate_page_selection(id, &p.indices, count)?;
+    if session.doc.has_cover_page() && unique.contains(&0) {
+        return Err(invalid(id, "cannot duplicate the notebook cover page"));
+    }
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
     let mut duplicated = 0usize;
@@ -4011,6 +4081,17 @@ fn cmd_page_batch_remove(
     session.cancel_live_eraser();
     let count = session.doc.page_count();
     let unique = validate_page_selection(id, &p.indices, count)?;
+    if session.doc.has_cover_page() {
+        if unique.contains(&0) {
+            return Err(invalid(id, "cannot remove the notebook cover page"));
+        }
+        if unique.len() >= count.saturating_sub(1) {
+            return Err(invalid(
+                id,
+                "cannot remove every writing page; at least one page must follow the cover",
+            ));
+        }
+    }
     if unique.len() >= count {
         return Err(invalid(
             id,
@@ -4055,6 +4136,17 @@ fn cmd_page_transfer(
     if move_pages && session.is_read_only() {
         return Err(invalid(id, "source notebook is in read-only mode"));
     }
+    if move_pages && source_doc.has_cover_page() {
+        if selected.contains(&0) {
+            return Err(invalid(id, "cannot move the notebook cover page"));
+        }
+        if selected.len() >= source_pages.len().saturating_sub(1) {
+            return Err(invalid(
+                id,
+                "cannot move every writing page out of the source notebook; at least one page must follow the cover",
+            ));
+        }
+    }
     if move_pages && selected.len() >= source_pages.len() {
         return Err(invalid(
             id,
@@ -4090,6 +4182,7 @@ fn cmd_page_transfer(
                     format!("{} (Extract)", sanitize_notebook_title(&source_doc.title))
                 });
             created.cover = source_doc.cover;
+            created.custom_cover = source_doc.custom_cover.clone();
             created.folder_path = source_doc.folder_path.clone();
             let now = papercraft_sync_protocol::now_unix_ms();
             created.created_at_ms = now;
@@ -4105,6 +4198,9 @@ fn cmd_page_transfer(
             .append_cloned_page(&source_pages[page_idx], &source_doc)
             .map_err(|reason| invalid(id, reason))?;
         transferred += 1;
+    }
+    if is_new_notebook {
+        let _ = dst_doc.ensure_cover_page();
     }
     let now = papercraft_sync_protocol::now_unix_ms();
     if dst_doc.created_at_ms == 0 {
@@ -4207,6 +4303,12 @@ fn cmd_notebook_create(
         }
         _ => None,
     };
+    let custom_cov = match p.custom_cover_id.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(find_custom_cover(&session.prefs, id, raw)?.clone())
+        }
+        _ => None,
+    };
     validate_page_dimension_bounds(id, p.width, p.height)?;
     if session.notebooks.len() >= MAX_NOTEBOOKS {
         return Err(invalid(id, "open notebook limit reached"));
@@ -4241,6 +4343,9 @@ fn cmd_notebook_create(
     if let Some(cover) = cover_override {
         doc.cover = cover;
     }
+    if let Some(ref cov) = custom_cov {
+        doc.custom_cover = cov.to_embedded();
+    }
     if let Some(t) = p.template {
         doc.paper_template = t;
     }
@@ -4263,18 +4368,24 @@ fn cmd_notebook_create(
     doc.updated_at_ms = now;
     doc.meta_updated_at_ms = now;
     doc.sync_active_to_pages();
+    let _ = doc.ensure_cover_page();
     if let Some(ref tpl) = custom_tpl {
         let override_dims = has_size_override.then_some((doc.width, doc.height));
-        doc.apply_custom_template_to_page(0, tpl)
+        doc.apply_custom_template_to_page(1, tpl)
             .map_err(|reason| invalid(id, reason))?;
         if let Some(c) = p.paper_color {
-            doc.paper_color = c;
-            doc.sync_active_to_pages();
+            doc.pages[1].paper_color = c;
+            doc.pages[0].paper_color = c;
         }
         if let Some((w, h)) = override_dims {
             doc.set_page_dimensions(0, w, h);
+            doc.set_page_dimensions(1, w, h);
+        } else {
+            doc.set_page_dimensions(0, doc.pages[1].width, doc.pages[1].height);
         }
     }
+    doc.current_page = 0;
+    doc.load_active_from_pages();
 
     let title = doc.title.clone();
     let arc_doc = Arc::new(doc);
@@ -4394,10 +4505,15 @@ fn cmd_notebook_merge(
     let source_doc = (*session.notebooks[p.source_index]).clone();
     let mut target_doc = (*session.notebooks[p.target_index]).clone();
     let src_pages = source_doc.resolved_pages();
+    let mut merged_pages = 0usize;
     for page in &src_pages {
+        if page.is_cover && !page.has_annotations() {
+            continue;
+        }
         target_doc
             .append_cloned_page(page, &source_doc)
             .map_err(|reason| invalid(id, reason))?;
+        merged_pages += 1;
     }
     let now = papercraft_sync_protocol::now_unix_ms();
     if target_doc.created_at_ms == 0 {
@@ -4444,7 +4560,7 @@ fn cmd_notebook_merge(
     Ok(json!({
         "targetNotebookIndex": final_target_idx,
         "pageCount": page_count,
-        "mergedPages": src_pages.len(),
+        "mergedPages": merged_pages,
         "deletedSource": deleted_source,
         "notebookCount": session.notebooks.len(),
     }))
@@ -4467,6 +4583,22 @@ fn parse_optional_folder_color(
     Ok(None)
 }
 
+fn parse_optional_folder_icon(
+    cmd_id: &str,
+    icon: Option<&str>,
+    clear: Option<bool>,
+) -> Result<Option<Option<String>>, EngineError> {
+    if clear == Some(true) {
+        return Ok(Some(None));
+    }
+    if let Some(raw) = icon {
+        let clean = papercraft_doc::sanitize_folder_icon(raw)
+            .ok_or_else(|| invalid(cmd_id, "folder icon must be a single valid symbol"))?;
+        return Ok(Some(Some(clean)));
+    }
+    Ok(None)
+}
+
 fn cmd_library_folder_create(
     session: &mut Session,
     id: &str,
@@ -4478,11 +4610,15 @@ fn cmd_library_folder_create(
         return Err(invalid(id, "folder path must not be empty"));
     }
     let color_update = parse_optional_folder_color(id, p.color, p.color_hex.as_deref(), None)?;
+    let icon_update = parse_optional_folder_icon(id, p.icon.as_deref(), None)?;
     let mut combined = session.prefs.library_folders.clone();
     combined.push(clean.clone());
     session.prefs.library_folders = sanitize_library_folders(&combined);
     if let Some(Some(color)) = color_update {
         session.prefs.set_folder_color(&clean, Some(color));
+    }
+    if let Some(Some(icon)) = icon_update {
+        session.prefs.set_folder_icon(&clean, Some(&icon));
     }
     session.prefs = session.prefs.sanitized();
     session.persist_prefs_best_effort();
@@ -4491,6 +4627,7 @@ fn cmd_library_folder_create(
         "path": clean,
         "folders": session.prefs.library_folders,
         "color": session.prefs.folder_color(&clean),
+        "icon": session.prefs.folder_icon(&clean),
     }))
 }
 
@@ -4513,6 +4650,7 @@ fn cmd_library_folder_rename(
     }
     let color_update =
         parse_optional_folder_color(id, p.color, p.color_hex.as_deref(), p.clear_color)?;
+    let icon_update = parse_optional_folder_icon(id, p.icon.as_deref(), p.clear_icon)?;
     session.sync_active_notebook_slot();
 
     let rewrite = |candidate: &str| -> Option<String> {
@@ -4552,6 +4690,12 @@ fn cmd_library_folder_rename(
     if let Some(next_color) = color_update {
         session.prefs.set_folder_color(&new_clean, next_color);
     }
+    session.prefs.remap_folder_icons(&old_clean, &new_clean);
+    if let Some(next_icon) = icon_update {
+        session
+            .prefs
+            .set_folder_icon(&new_clean, next_icon.as_deref());
+    }
     session.prefs = session.prefs.sanitized();
     session.persist_prefs_best_effort();
 
@@ -4584,6 +4728,7 @@ fn cmd_library_folder_rename(
         "updatedNotebooks": moved_notebooks,
         "folders": session.prefs.library_folders,
         "color": session.prefs.folder_color(&new_clean),
+        "icon": session.prefs.folder_icon(&new_clean),
     }))
 }
 
@@ -4614,6 +4759,7 @@ fn cmd_library_folder_delete(
         .library_folders
         .retain(|folder| folder_matches_prefix(folder, &target).is_none());
     session.prefs.remove_folder_colors(&target);
+    session.prefs.remove_folder_icons(&target);
     session.prefs = session.prefs.sanitized();
     session.persist_prefs_best_effort();
 
@@ -4688,6 +4834,42 @@ fn cmd_library_folder_set_color(
         "path": clean,
         "color": saved,
         "color_hex": saved.map(Color::to_hex),
+    }))
+}
+
+fn cmd_library_folder_set_icon(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetFolderIconParams = parse_params(id, params)?;
+    let clean = sanitize_folder_path(&p.path);
+    if clean.is_empty() {
+        return Err(invalid(id, "folder path must not be empty"));
+    }
+    let Some(next_icon) = parse_optional_folder_icon(id, p.icon.as_deref(), p.clear)? else {
+        return Err(invalid(id, "provide `icon` or `clear: true`"));
+    };
+
+    let already_has_icon = session.prefs.folder_icon(&clean).is_some();
+    if next_icon.is_some()
+        && !already_has_icon
+        && session.prefs.library_folder_icons.len() >= MAX_LIBRARY_FOLDERS
+    {
+        return Err(invalid(id, "folder icon limit reached"));
+    }
+    if next_icon.is_some() {
+        ensure_folder_tracked_in_prefs(session, &clean);
+    }
+    let changed = session.prefs.set_folder_icon(&clean, next_icon.as_deref());
+    session.prefs = session.prefs.sanitized();
+    if changed {
+        session.persist_prefs_best_effort();
+        session.bump_revision();
+    }
+    Ok(json!({
+        "path": clean,
+        "icon": session.prefs.folder_icon(&clean),
     }))
 }
 
@@ -5024,6 +5206,165 @@ fn cmd_template_delete(
     }))
 }
 
+fn next_custom_cover_id(existing: &[CustomNotebookCover]) -> String {
+    let mut seq = 1usize;
+    loop {
+        let candidate = format!("cov_{seq}");
+        if !existing.iter().any(|c| c.id == candidate) {
+            return candidate;
+        }
+        seq = seq.saturating_add(1);
+    }
+}
+
+fn find_custom_cover<'a>(
+    prefs: &'a UserStudioConfig,
+    cmd_id: &str,
+    raw_id: &str,
+) -> Result<&'a CustomNotebookCover, EngineError> {
+    let clean_id = sanitize_template_id(raw_id);
+    prefs
+        .custom_covers
+        .iter()
+        .find(|c| c.id == clean_id)
+        .ok_or_else(|| invalid(cmd_id, format!("unknown custom cover `{clean_id}`")))
+}
+
+fn decode_custom_cover_image(id: &str, raw: &[u8]) -> Result<(u32, u32, Vec<u8>), EngineError> {
+    if looks_like_svg_bytes(raw) {
+        let info = normalize_and_validate_svg(raw, MAX_RAW_IMAGE_BYTES)
+            .map_err(|e| invalid(id, format!("invalid SVG cover image: {e}")))?;
+        let iw = info.intrinsic_width.max(1.0);
+        let ih = info.intrinsic_height.max(1.0);
+        let scale = (1960.0 / iw.max(ih)).min(1960.0);
+        let tw = (iw * scale).round().clamp(64.0, 1960.0) as u32;
+        let th = (ih * scale).round().clamp(64.0, 1960.0) as u32;
+        let rgba = render_svg_to_rgba_unmultiplied(&info.svg_bytes, tw, th, None)
+            .ok_or_else(|| invalid(id, "failed rasterizing SVG cover image"))?;
+        let png = papercraft_raster::png_encode(tw, th, &rgba)
+            .map_err(|e| invalid(id, format!("failed encoding SVG cover PNG: {e}")))?;
+        return Ok((tw, th, png));
+    }
+    decode_and_normalize_image(id, raw)
+}
+
+fn cmd_cover_save_from_image(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SaveImageTemplateParams = parse_params(id, params)?;
+    if session.prefs.custom_covers.len() >= MAX_CUSTOM_COVERS {
+        return Err(invalid(
+            id,
+            format!("reached the {MAX_CUSTOM_COVERS} custom notebook covers limit"),
+        ));
+    }
+    let raw = extract_binary_payload(
+        id,
+        p.path.as_deref(),
+        p.bytes.as_deref(),
+        p.base64_bytes.as_deref(),
+        Some(MAX_RAW_IMAGE_BYTES),
+    )?;
+    let (px_w, px_h, png) = decode_custom_cover_image(id, &raw)?;
+    let png = shrink_png_to_limit(id, png, MAX_CUSTOM_COVER_IMAGE_BYTES)?;
+    let (pw, ph) = template_page_size_for_pixels(px_w, px_h);
+    let cov_id = next_custom_cover_id(&session.prefs.custom_covers);
+    let cov = CustomNotebookCover {
+        id: cov_id,
+        name: p.name,
+        width: pw,
+        height: ph,
+        png_bytes: Arc::new(png),
+    };
+    let clean_cov = cov
+        .sanitized()
+        .ok_or_else(|| invalid(id, "custom cover image failed validation"))?;
+    let mut next_prefs = session.prefs.clone();
+    next_prefs.custom_covers.push(clean_cov.clone());
+    session.prefs = next_prefs.sanitized();
+    if !session
+        .prefs
+        .custom_covers
+        .iter()
+        .any(|c| c.id == clean_cov.id)
+    {
+        return Err(invalid(
+            id,
+            "custom covers storage budget exceeded; remove older custom covers first",
+        ));
+    }
+    session.persist_prefs_best_effort();
+    session.bump_revision();
+    Ok(json!({
+        "id": clean_cov.id,
+        "name": clean_cov.name,
+        "width": clean_cov.width,
+        "height": clean_cov.height,
+        "count": session.prefs.custom_covers.len(),
+    }))
+}
+
+fn cmd_cover_delete(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
+    let p: DeleteCustomTemplateParams = parse_params(id, params)?;
+    let clean_id = sanitize_template_id(&p.id);
+    let Some(pos) = session
+        .prefs
+        .custom_covers
+        .iter()
+        .position(|c| c.id == clean_id)
+    else {
+        return Err(invalid(id, format!("unknown custom cover `{clean_id}`")));
+    };
+    session.prefs.custom_covers.remove(pos);
+    session.persist_prefs_best_effort();
+    session.bump_revision();
+    Ok(json!({
+        "deleted": clean_id,
+        "count": session.prefs.custom_covers.len(),
+    }))
+}
+
+fn cmd_notebook_ensure_cover_page(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: OptionalIndexParams = parse_optional_params(id, params)?;
+    session.sync_active_notebook_slot();
+    let idx = p.index.unwrap_or(session.active_notebook);
+    let Some(existing_arc) = session.notebooks.get(idx).cloned() else {
+        return Err(invalid(id, "notebook index out of bounds"));
+    };
+    if session.is_notebook_read_only(idx) {
+        return Err(invalid(id, "notebook is in read-only mode"));
+    }
+    let mut next = (*existing_arc).clone();
+    let changed = next.ensure_cover_page();
+    if changed {
+        let updated = Arc::new(next);
+        session.notebooks[idx] = Arc::clone(&updated);
+        if idx == session.active_notebook {
+            session.doc = Arc::clone(&updated);
+            session.mark_active_dirty();
+        } else {
+            let count = session.notebooks.len();
+            session.library.mark_dirty(idx, count);
+            session.sync_mark_slot_dirty(idx);
+        }
+        session.bump_revision();
+        session.persist_library_best_effort();
+    }
+    let nb = &session.notebooks[idx];
+    Ok(json!({
+        "notebookIndex": idx,
+        "changed": changed,
+        "hasCoverPage": nb.has_cover_page(),
+        "pageCount": nb.page_count(),
+    }))
+}
+
 fn cmd_notebook_select(
     session: &mut Session,
     id: &str,
@@ -5046,8 +5387,21 @@ fn cmd_notebook_rename(
 ) -> Result<Value, EngineError> {
     let p: RenameNotebookParams = parse_params(id, params)?;
     let cover_override = resolve_cover_override(id, p.cover, p.cover_hex.as_deref())?;
-    if p.title.is_none() && cover_override.is_none() {
-        return Err(invalid(id, "provide `title`, `cover`, and/or `cover_hex`"));
+    let custom_cov = match p.custom_cover_id.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(find_custom_cover(&session.prefs, id, raw)?.clone())
+        }
+        _ => None,
+    };
+    if p.title.is_none()
+        && cover_override.is_none()
+        && custom_cov.is_none()
+        && p.clear_custom_cover.is_none()
+    {
+        return Err(invalid(
+            id,
+            "provide `title`, `cover`, `cover_hex`, `custom_cover_id`, and/or `clear_custom_cover`",
+        ));
     }
     session.sync_active_notebook_slot();
     let idx = p.index.unwrap_or(session.active_notebook);
@@ -5063,6 +5417,11 @@ fn cmd_notebook_rename(
     }
     if let Some(cover) = cover_override {
         next.cover = cover;
+    }
+    if let Some(ref cov) = custom_cov {
+        next.custom_cover = cov.to_embedded();
+    } else if p.clear_custom_cover == Some(true) || cover_override.is_some() {
+        next.custom_cover = None;
     }
     if next != *existing_arc {
         let now = papercraft_sync_protocol::now_unix_ms();
@@ -5082,11 +5441,23 @@ fn cmd_notebook_rename(
         session.bump_revision();
         session.persist_library_best_effort();
     }
-    let (title, cover) = session.notebooks.get(idx).map_or_else(
-        || (session.doc.title.clone(), session.doc.cover),
-        |nb| (nb.title.clone(), nb.cover),
+    let (title, cover, custom_cover_id) = session.notebooks.get(idx).map_or_else(
+        || {
+            (
+                session.doc.title.clone(),
+                session.doc.cover,
+                session.doc.custom_cover.as_ref().map(|c| c.id.clone()),
+            )
+        },
+        |nb| {
+            (
+                nb.title.clone(),
+                nb.cover,
+                nb.custom_cover.as_ref().map(|c| c.id.clone()),
+            )
+        },
     );
-    Ok(json!({ "title": title, "cover": cover }))
+    Ok(json!({ "title": title, "cover": cover, "customCoverId": custom_cover_id }))
 }
 
 fn cmd_notebook_delete(
@@ -5484,22 +5855,32 @@ fn commit_pdf_as_notebook(
         name: pdf_name.clone(),
         bytes: req.bytes,
     }];
-    doc.pages = build_pdf_backdrop_pages(0, &req.summary);
+    let mut cover_page = NotebookPage::new(
+        first.page_width,
+        first.page_height,
+        PaperTemplate::Blank,
+        PaperColor::PureWhite,
+    );
+    cover_page.is_cover = true;
+    let mut pages = Vec::with_capacity(req.summary.pages.len().saturating_add(1));
+    pages.push(cover_page);
+    pages.extend(build_pdf_backdrop_pages(0, &req.summary));
+    doc.pages = pages;
     doc.current_page = 0;
     doc.load_active_from_pages();
 
     let mut out =
         insert_loaded_document(id, session, doc, source_ref, replace_active, persist_now)?;
-    let page_count = session.doc.page_count();
+    let pdf_page_count = req.summary.pages.len();
     session.last_export_status = Some(format!(
-        "Imported PDF \"{}\" ({page_count} {}).",
+        "Imported PDF \"{}\" ({pdf_page_count} {}).",
         session.doc.title,
-        if page_count == 1 { "page" } else { "pages" }
+        if pdf_page_count == 1 { "page" } else { "pages" }
     ));
     if let Some(obj) = out.as_object_mut() {
         obj.insert("mode".to_string(), json!("new_notebook"));
         obj.insert("pdfName".to_string(), json!(pdf_name));
-        obj.insert("insertedPages".to_string(), json!(page_count));
+        obj.insert("insertedPages".to_string(), json!(pdf_page_count));
     }
     Ok(out)
 }
@@ -10437,5 +10818,92 @@ mod tests {
         assert_eq!(session.doc.texts[0].group_id, 77);
         session.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(session.doc.images[0].group_id, 77);
+    }
+
+    #[test]
+    fn custom_cover_commands_and_cover_page_pinning_work_end_to_end() {
+        let mut s = Session::default();
+        let png = papercraft_raster::png_encode(4, 4, &[10, 80, 190, 255].repeat(16)).unwrap();
+        let saved_png = s
+            .execute(
+                "cover.saveFromImage",
+                &json!({ "name": "Ocean Print", "bytes": png }),
+            )
+            .expect("save png cover");
+        let cov_png_id = saved_png["id"].as_str().unwrap().to_string();
+
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="260" viewBox="0 0 200 260"><rect width="200" height="260" fill="#B91C1C"/></svg>"##;
+        let saved_svg = s
+            .execute(
+                "cover.saveFromImage",
+                &json!({ "name": "Crimson Vector", "bytes": svg.to_vec() }),
+            )
+            .expect("save svg cover");
+        let cov_svg_id = saved_svg["id"].as_str().unwrap().to_string();
+        assert_eq!(s.prefs.custom_covers.len(), 2);
+
+        let created = s
+            .execute(
+                "notebook.create",
+                &json!({
+                    "title": "Art Journal",
+                    "template": "Dotted",
+                    "custom_cover_id": cov_png_id,
+                }),
+            )
+            .expect("create notebook with custom cover");
+        assert_eq!(created["title"], "Art Journal");
+        assert!(s.doc.has_cover_page());
+        assert_eq!(s.doc.page_count(), 2);
+        assert_eq!(s.doc.active_page_index(), 0);
+        assert!(s.doc.is_cover);
+        assert!(!s.doc.pages[1].is_cover);
+        assert_eq!(s.doc.pages[1].paper_template, PaperTemplate::Dotted);
+        assert_eq!(
+            s.doc.custom_cover.as_ref().map(|c| c.name.as_str()),
+            Some("Ocean Print")
+        );
+
+        // Pinning rules reject cover deletion, duplication, reordering, and last writing page removal.
+        assert!(s.execute("page.remove", &json!({ "index": 0 })).is_err());
+        assert!(s.execute("page.remove", &json!({ "index": 1 })).is_err());
+        assert!(
+            s.execute("page.move", &json!({ "from": 0, "to": 1 }))
+                .is_err()
+        );
+        assert!(s.execute("page.duplicate", &Value::Null).is_err());
+
+        // Switching cover via notebook.rename updates embedded cover or clears it when selecting built-in.
+        s.execute("notebook.rename", &json!({ "custom_cover_id": cov_svg_id }))
+            .expect("switch custom cover");
+        assert_eq!(
+            s.doc.custom_cover.as_ref().map(|c| c.name.as_str()),
+            Some("Crimson Vector")
+        );
+        s.execute("notebook.rename", &json!({ "cover": "SageGreen" }))
+            .expect("switch back to built-in cover");
+        assert!(s.doc.custom_cover.is_none());
+        assert_eq!(s.doc.cover, NotebookCover::SageGreen);
+
+        // Deleting saved custom covers removes them from prefs cleanly.
+        s.execute("cover.delete", &json!({ "id": cov_png_id }))
+            .unwrap();
+        s.execute("cover.delete", &json!({ "id": cov_svg_id }))
+            .unwrap();
+        assert!(s.prefs.custom_covers.is_empty());
+
+        // Legacy 1-page notebook gets Cover prepended without pushing onto undo history.
+        let mut legacy_s = Session::default();
+        assert!(!legacy_s.doc.has_cover_page());
+        let ensured = legacy_s
+            .execute("notebook.ensureCoverPage", &json!({}))
+            .expect("ensure cover");
+        assert_eq!(ensured["changed"], true);
+        assert_eq!(ensured["pageCount"], 2);
+        assert!(legacy_s.doc.has_cover_page());
+        let ensured_again = legacy_s
+            .execute("notebook.ensureCoverPage", &json!({}))
+            .expect("ensure cover idempotent");
+        assert_eq!(ensured_again["changed"], false);
     }
 }

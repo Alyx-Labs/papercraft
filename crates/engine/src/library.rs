@@ -577,6 +577,7 @@ pub(crate) fn starter_documents() -> Vec<Document> {
             for page in &mut doc.pages {
                 page.paper_color = papercraft_doc::PaperColor::PureWhite;
             }
+            let _ = doc.ensure_cover_page();
             doc.load_active_from_pages();
             doc
         })
@@ -3226,6 +3227,67 @@ mod tests {
     }
 
     #[test]
+    fn folder_icons_create_set_rename_delete_and_persist() {
+        let dir = temp_lib_dir("folder_icons_persist");
+        {
+            let mut s = Session::open_library(dir.0.clone());
+            s.execute(
+                "library.folder.create",
+                &json!({ "path": "School/Math", "icon": "🧮" }),
+            )
+            .unwrap();
+            assert_eq!(s.prefs.folder_icon("School/Math"), Some("🧮"));
+
+            s.execute(
+                "library.folder.setIcon",
+                &json!({ "path": "School", "icon": "🎓" }),
+            )
+            .unwrap();
+            assert_eq!(s.prefs.folder_icon("school"), Some("🎓"));
+
+            // Invalid icons are rejected cleanly.
+            assert!(
+                s.execute(
+                    "library.folder.setIcon",
+                    &json!({ "path": "School", "icon": "a/b" }),
+                )
+                .is_err()
+            );
+
+            s.execute(
+                "library.folder.rename",
+                &json!({ "old_path": "School", "new_path": "College" }),
+            )
+            .unwrap();
+            assert_eq!(s.prefs.folder_icon("School"), None);
+            assert_eq!(s.prefs.folder_icon("College"), Some("🎓"));
+            assert_eq!(s.prefs.folder_icon("College/Math"), Some("🧮"));
+
+            s.execute("library.folder.delete", &json!({ "path": "College/Math" }))
+                .unwrap();
+            assert_eq!(s.prefs.folder_icon("College/Math"), None);
+            assert_eq!(s.prefs.folder_icon("College"), Some("🎓"));
+
+            s.execute(
+                "library.folder.create",
+                &json!({ "path": "Work", "icon": "💼" }),
+            )
+            .unwrap();
+            s.execute(
+                "library.folder.setIcon",
+                &json!({ "path": "Work", "clear": true }),
+            )
+            .unwrap();
+            assert_eq!(s.prefs.folder_icon("Work"), None);
+            assert!(s.prefs.library_folders.iter().any(|f| f == "Work"));
+        }
+
+        let reopened = Session::open_library(dir.0.clone());
+        assert_eq!(reopened.prefs.folder_icon("College"), Some("🎓"));
+        assert_eq!(reopened.prefs.folder_icon("Work"), None);
+    }
+
+    #[test]
     fn tag_colors_set_clear_and_persist() {
         let dir = temp_lib_dir("tag_colors_persist");
         let blue = papercraft_color::Color::from_hex("#2563EB").unwrap();
@@ -3454,7 +3516,8 @@ mod tests {
                 && doc.images.is_empty()
                 && doc.pdf_documents.is_empty();
             assert!(empty_content);
-            assert_eq!(doc.page_count(), 1);
+            assert!(doc.has_cover_page());
+            assert_eq!(doc.page_count(), 2);
             assert_eq!(doc.folder_path, "Notes");
             assert_eq!(doc.tags, vec!["example"]);
             assert_eq!(doc.paper_color, papercraft_doc::PaperColor::PureWhite);

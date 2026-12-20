@@ -347,6 +347,9 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             }
             app.view.new_notebook_tag_input.clear();
             app.view.new_notebook_custom_template_id = None;
+            app.view.new_notebook_custom_cover_id = None;
+            app.view.pending_cover_import = None;
+            app.view.cover_import_error = None;
             app.view.template_import_error = None;
             app.view.folder_picker_new_open = false;
             app.view.folder_picker_new_name.clear();
@@ -355,6 +358,16 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             app.view.notebook_settings_step = 0;
             app.view.notebook_title_draft = app.session.doc.title.clone();
             app.view.notebook_cover_draft = app.session.doc.cover;
+            app.view.notebook_settings_custom_cover_id = app
+                .session
+                .doc
+                .custom_cover
+                .as_ref()
+                .map(|c| c.id.clone())
+                .filter(|id| !id.is_empty());
+            app.view.notebook_settings_clear_custom_cover = false;
+            app.view.pending_cover_import = None;
+            app.view.cover_import_error = None;
             app.view.notebook_folder_draft = app.session.doc.folder_path.clone();
             app.view.notebook_favorite_draft = app.session.doc.favorite;
             app.view.notebook_tags_draft = app.session.doc.tags.clone();
@@ -364,14 +377,38 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
             app.view
                 .cover_color_draft
                 .sync_from_cover(app.session.doc.cover);
-            app.view.page_setup_format =
-                crate::page_format_picker::PageFormatDraft::from_dimensions(
+            if app.session.doc.custom_cover.is_some() {
+                app.view.cover_color_draft.open = false;
+            }
+            let ref_idx = if app.session.doc.is_cover {
+                app.session.doc.first_content_page_index()
+            } else {
+                app.session.doc.active_page_index()
+            };
+            let (pw, ph, ptpl, pcol, pcust) = app
+                .session
+                .doc
+                .with_resolved_page(ref_idx, |p| {
+                    (
+                        p.width,
+                        p.height,
+                        p.paper_template,
+                        p.paper_color,
+                        p.custom_template_id.clone(),
+                    )
+                })
+                .unwrap_or((
                     app.session.doc.width,
                     app.session.doc.height,
-                );
-            app.view.page_setup_template = app.session.doc.paper_template;
-            app.view.page_setup_color = app.session.doc.paper_color;
-            app.view.page_setup_custom_template_id = app.session.doc.custom_template_id.clone();
+                    app.session.doc.paper_template,
+                    app.session.doc.paper_color,
+                    app.session.doc.custom_template_id.clone(),
+                ));
+            app.view.page_setup_format =
+                crate::page_format_picker::PageFormatDraft::from_dimensions(pw, ph);
+            app.view.page_setup_template = ptpl;
+            app.view.page_setup_color = pcol;
+            app.view.page_setup_custom_template_id = pcust;
             app.view.page_setup_clear_custom = false;
             app.view.page_setup_quarter_turns = 0;
             app.view.page_setup_apply_all = false;
@@ -524,12 +561,16 @@ pub(crate) fn close(app: &mut PaperCraftApp) {
     app.view.pending_page_reorder = None;
     app.view.folder_dialog_move_notebook = None;
     app.view.folder_dialog_focus_pending = false;
+    app.view.folder_dialog_icon = None;
+    app.view.folder_dialog_customize_tab = crate::folder_modals::FolderCustomizeTab::Color;
     app.view.folder_picker_new_open = false;
     app.view.folder_picker_new_name.clear();
     app.view.tag_edit_index = None;
     app.view.tag_edit_draft.clear();
     app.view.tag_edit_focus_pending = false;
     app.view.template_import_error = None;
+    app.view.pending_cover_import = None;
+    app.view.cover_import_error = None;
     app.cancel_active_pdf_export_silently();
     app.cancel_active_print_silently();
     app.view.export_target_pages = None;
@@ -2466,17 +2507,23 @@ mod tests {
         app.session
             .execute(
                 "library.folder.create",
-                &serde_json::json!({ "path": "test" }),
+                &serde_json::json!({ "path": "Keep" }),
             )
             .unwrap();
         app.session
             .execute(
                 "library.folder.create",
-                &serde_json::json!({ "path": "test/mk" }),
+                &serde_json::json!({ "path": "Keep/Sub" }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "library.folder.create",
+                &serde_json::json!({ "path": "Moving" }),
             )
             .unwrap();
 
-        folder_modals::open_new_folder(&mut app, "test", None);
+        folder_modals::open_rename_folder(&mut app, "Moving");
         let ctx = egui::Context::default();
         let mut small_metrics = ModalMetrics {
             modal_rect: egui::Rect::NOTHING,
@@ -2490,20 +2537,20 @@ mod tests {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
+                    egui::vec2(1280.0, 1000.0),
                 )),
                 ..Default::default()
             };
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_light_visuals(ui.ctx());
-                small_metrics = show_inner(&mut app, ui, ActiveModal::NewFolder);
+                small_metrics = show_inner(&mut app, ui, ActiveModal::RenameFolder);
             });
             last_shapes = out.shapes.clone();
             out.drop_without_applying_deltas();
         }
 
-        // All 3 rows ("Library (top level)", "test", "mk") must fit without vertical clipping.
-        for label in ["Library (top level)", "test", "mk"] {
+        // All 3 rows ("Library (top level)", "Keep", "Sub") must fit without vertical clipping.
+        for label in ["Library (top level)", "Keep", "Sub"] {
             let rects = find_unclipped_text_rects(&last_shapes, label);
             assert!(
                 !rects.is_empty(),
@@ -2529,20 +2576,20 @@ mod tests {
                 .unwrap();
         }
         close(&mut app);
-        folder_modals::open_new_folder(&mut app, "test", None);
+        folder_modals::open_rename_folder(&mut app, "Moving");
 
         let mut large_metrics = small_metrics;
         for _ in 0..3 {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
+                    egui::vec2(1280.0, 1000.0),
                 )),
                 ..Default::default()
             };
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_light_visuals(ui.ctx());
-                large_metrics = show_inner(&mut app, ui, ActiveModal::NewFolder);
+                large_metrics = show_inner(&mut app, ui, ActiveModal::RenameFolder);
             });
             out.drop_without_applying_deltas();
         }
@@ -2566,7 +2613,7 @@ mod tests {
             let mut m = large_metrics;
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_light_visuals(ui.ctx());
-                m = show_inner(&mut app, ui, ActiveModal::NewFolder);
+                m = show_inner(&mut app, ui, ActiveModal::RenameFolder);
             });
             compact_heights.push(m.modal_rect.height());
             assert!(

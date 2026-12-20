@@ -15,6 +15,7 @@ mod bottom_hud;
 pub mod canvas;
 mod clipboard_images;
 pub mod color_picker;
+pub(crate) mod cover_art;
 pub mod customization_modals;
 pub mod data_privacy_modal;
 mod emoji_keycaps;
@@ -400,6 +401,13 @@ pub enum PendingTemplateImport {
     },
 }
 
+/// Destination context when uploading a custom notebook cover image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingCoverImport {
+    NewNotebook,
+    NotebookSettings,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LaserPoint {
     pub x: f64,
@@ -417,7 +425,7 @@ pub struct ScribbleEraseGhost {
 }
 
 pub(crate) fn effective_doc_ink_context(app: &PaperCraftApp) -> (bool, papercraft_doc::PaperColor) {
-    if app.session.doc.pdf_backdrop.is_some() {
+    if app.session.doc.pdf_backdrop.is_some() || app.session.doc.is_cover {
         (false, papercraft_doc::PaperColor::PureWhite)
     } else {
         (
@@ -431,7 +439,7 @@ pub(crate) fn effective_page_ink_context(
     page: &papercraft_doc::NotebookPage,
     prefs: &papercraft_doc::UserStudioConfig,
 ) -> (bool, papercraft_doc::PaperColor) {
-    if page.pdf_backdrop.is_some() {
+    if page.pdf_backdrop.is_some() || page.is_cover {
         (false, papercraft_doc::PaperColor::PureWhite)
     } else {
         (prefs.auto_contrast_with_theme, page.paper_color)
@@ -608,6 +616,10 @@ pub struct ViewState {
     pub rename_notebook_focus_pending: bool,
     /// Optional custom color selected in the New / Rename / Color Folder dialogs.
     pub folder_dialog_color: Option<papercraft_color::Color>,
+    /// Optional monochrome emoji selected in the New / Rename Folder dialogs.
+    pub folder_dialog_icon: Option<String>,
+    /// Active tab (`Color` or `Emoji`) in the New / Rename Folder dialogs.
+    pub folder_dialog_customize_tab: folder_modals::FolderCustomizeTab,
     pub folder_color_draft: folder_modals::FolderColorDraftState,
     /// Existing tag targeted by the Tag Color dialog.
     pub tag_dialog_target: String,
@@ -626,6 +638,9 @@ pub struct ViewState {
     pub new_notebook_tags: Vec<String>,
     pub new_notebook_tag_input: String,
     pub new_notebook_custom_template_id: Option<String>,
+    pub new_notebook_custom_cover_id: Option<String>,
+    pub notebook_settings_custom_cover_id: Option<String>,
+    pub notebook_settings_clear_custom_cover: bool,
     pub tag_edit_index: Option<usize>,
     pub tag_edit_draft: String,
     pub tag_edit_focus_pending: bool,
@@ -646,6 +661,8 @@ pub struct ViewState {
     pub template_import_name: String,
     pub template_import_pdf_page: usize,
     pub template_import_error: Option<String>,
+    pub pending_cover_import: Option<PendingCoverImport>,
+    pub cover_import_error: Option<String>,
     pub settings_tab: SettingsTab,
     pub pan_dragging: bool,
     pub finger_pan_touch_id: Option<egui::TouchId>,
@@ -854,6 +871,8 @@ impl Default for ViewState {
             rename_notebook_draft: String::new(),
             rename_notebook_focus_pending: false,
             folder_dialog_color: None,
+            folder_dialog_icon: None,
+            folder_dialog_customize_tab: folder_modals::FolderCustomizeTab::Color,
             folder_color_draft: folder_modals::FolderColorDraftState::default(),
             tag_dialog_target: String::new(),
             tag_dialog_color: None,
@@ -869,6 +888,9 @@ impl Default for ViewState {
             new_notebook_tags: Vec::new(),
             new_notebook_tag_input: String::new(),
             new_notebook_custom_template_id: None,
+            new_notebook_custom_cover_id: None,
+            notebook_settings_custom_cover_id: None,
+            notebook_settings_clear_custom_cover: false,
             tag_edit_index: None,
             tag_edit_draft: String::new(),
             tag_edit_focus_pending: false,
@@ -889,6 +911,8 @@ impl Default for ViewState {
             template_import_name: String::new(),
             template_import_pdf_page: 0,
             template_import_error: None,
+            pending_cover_import: None,
+            cover_import_error: None,
             settings_tab: SettingsTab::Pen,
             pan_dragging: false,
             finger_pan_touch_id: None,
@@ -1918,6 +1942,9 @@ impl Default for PaperCraftApp {
 }
 
 pub(crate) const BRAND_DISPLAY_FAMILY: &str = "BrandDisplay";
+/// Dedicated monochrome emoji family backed by `NotoEmoji-Regular` so folder emojis
+/// can always be tinted cleanly with an automatic light or dark contrast color.
+pub(crate) const FOLDER_EMOJI_FONT_FAMILY: &str = "FolderEmojiMono";
 pub(crate) const BRAND_DISPLAY_BOLD_TTF: &[u8] =
     include_bytes!("../assets/fonts/BricolageGrotesque-Bold.ttf");
 const NOTO_EMOJI_VARIABLE_TTF: &[u8] = include_bytes!("../assets/fonts/NotoEmoji-Variable.ttf");
@@ -3146,6 +3173,88 @@ impl PaperCraftApp {
         }
     }
 
+    pub(crate) fn trigger_import_custom_cover(&mut self, target: PendingCoverImport) -> bool {
+        self.view.cover_import_error = None;
+        self.view.pending_cover_import = Some(target);
+        if let Some(pick) = self.hooks.pick_image_file.as_mut() {
+            if let Some(picked) = pick() {
+                self.view.pending_cover_import = None;
+                return self.finish_cover_import_from_picked(picked, target);
+            }
+            return true;
+        }
+        self.view.pending_cover_import = None;
+        let msg = "No image picker hook available to upload a custom cover image.".to_string();
+        self.view.cover_import_error = Some(msg.clone());
+        self.session.last_export_status = Some(msg);
+        false
+    }
+
+    pub(crate) fn finish_cover_import_from_picked(
+        &mut self,
+        picked: PickedOpenFile,
+        target: PendingCoverImport,
+    ) -> bool {
+        let (file_name, bytes_res) = match picked {
+            PickedOpenFile::Path(path) => {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Custom Cover")
+                    .to_string();
+                (stem, std::fs::read(&path).map_err(|e| e.to_string()))
+            }
+            PickedOpenFile::Bytes { name, bytes } => {
+                let stem = std::path::Path::new(&name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Custom Cover")
+                    .to_string();
+                (stem, Ok(bytes))
+            }
+        };
+        let bytes = match bytes_res {
+            Ok(b) => b,
+            Err(err) => {
+                let msg = format!("Failed reading cover image: {err}");
+                self.view.cover_import_error = Some(msg.clone());
+                self.session.last_export_status = Some(msg);
+                return false;
+            }
+        };
+        match self.session.execute(
+            "cover.saveFromImage",
+            &json!({ "name": file_name, "bytes": bytes }),
+        ) {
+            Ok(val) => {
+                self.view.cover_import_error = None;
+                if let Some(id) = val["id"].as_str() {
+                    match target {
+                        PendingCoverImport::NewNotebook => {
+                            self.view.new_notebook_custom_cover_id = Some(id.to_string());
+                        }
+                        PendingCoverImport::NotebookSettings => {
+                            self.view.notebook_settings_custom_cover_id = Some(id.to_string());
+                            self.view.notebook_settings_clear_custom_cover = false;
+                        }
+                    }
+                    self.view.cover_color_draft.open = false;
+                }
+                true
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.view.cover_import_error = Some(msg.clone());
+                self.session.last_export_status = Some(msg);
+                false
+            }
+        }
+    }
+
     pub(crate) fn trigger_import_custom_template(&mut self, target: PendingTemplateImport) -> bool {
         self.view.template_import_error = None;
         self.view.pending_template_import = Some(target);
@@ -3310,6 +3419,10 @@ impl PaperCraftApp {
             let _ = finish_sticker_pack_import_from_picked(self, picked);
             return;
         }
+        if let Some(target) = self.view.pending_cover_import.take() {
+            let _ = self.finish_cover_import_from_picked(picked, target);
+            return;
+        }
         if let Some(target) = self.view.pending_template_import.take() {
             let _ = self.finish_template_import_from_picked(picked, target);
             return;
@@ -3350,6 +3463,7 @@ impl PaperCraftApp {
 
     fn handle_external_open_file_event(&mut self, picked: PickedOpenFile) {
         self.view.pending_sticker_pack_import = false;
+        self.view.pending_cover_import = None;
         self.view.pending_template_import = None;
         self.view.pdf_import_error = None;
         if is_picked_pdf(&picked) {
@@ -3403,7 +3517,7 @@ impl PaperCraftApp {
         }
     }
 
-    fn poll_async_file_events_and_drops(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_async_file_events_and_drops(&mut self, ctx: &egui::Context) {
         if let Some(poll) = self.hooks.poll_file_events.as_mut() {
             let events = poll();
             for event in events {
@@ -3417,6 +3531,7 @@ impl PaperCraftApp {
                     }
                     AsyncFileEvent::Cancelled => {
                         self.view.pending_sticker_pack_import = false;
+                        self.view.pending_cover_import = None;
                         self.view.pending_template_import = None;
                         self.session.last_export_status =
                             Some("File dialog cancelled.".to_string());
@@ -3424,10 +3539,13 @@ impl PaperCraftApp {
                     AsyncFileEvent::Error(msg) => {
                         let had_sticker_import =
                             std::mem::take(&mut self.view.pending_sticker_pack_import);
+                        let had_cover_import = self.view.pending_cover_import.take().is_some();
                         let had_template_import =
                             self.view.pending_template_import.take().is_some();
                         if had_sticker_import {
                             self.view.sticker_import_error = Some(msg.clone());
+                        } else if had_cover_import {
+                            self.view.cover_import_error = Some(msg.clone());
                         } else if had_template_import {
                             self.view.template_import_error = Some(msg.clone());
                         } else {
@@ -4821,6 +4939,16 @@ impl PaperCraftApp {
                 .insert(egui::FontFamily::Name(name.into()), list);
         }
         Self::install_platform_unicode_font_fallbacks(&mut fonts);
+        // Install after platform unicode fallbacks so system color emoji fonts never
+        // override the monochrome folder-emoji family.
+        let mut folder_emoji_chain = vec!["NotoEmoji-Regular".to_owned()];
+        if fonts.font_data.contains_key("emoji-icon-font") {
+            folder_emoji_chain.push("emoji-icon-font".to_owned());
+        }
+        fonts.families.insert(
+            egui::FontFamily::Name(FOLDER_EMOJI_FONT_FAMILY.into()),
+            folder_emoji_chain,
+        );
         ctx.set_fonts(fonts);
         emoji_keycaps::install(ctx);
         self.view.rich_fonts_installed = true;
@@ -6175,6 +6303,11 @@ pub(crate) fn open_notebook_in_editor(app: &mut PaperCraftApp, index: usize) {
         .execute("notebook.select", &json!({ "index": index }))
         .is_ok()
     {
+        if !app.session.is_notebook_read_only(index) && !app.session.doc.has_cover_page() {
+            let _ = app
+                .session
+                .execute("notebook.ensureCoverPage", &json!({ "index": index }));
+        }
         sync_view_to_active_notebook(app);
         app.view.inspector_open = false;
         if app.hooks.prefer_touch_layout {
@@ -8125,9 +8258,13 @@ mod tests {
         });
         out.drop_without_applying_deltas();
         let definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        let folder_emoji_family = egui::FontFamily::Name(FOLDER_EMOJI_FONT_FAMILY.into());
         for name in expected {
             assert!(definitions.font_data.contains_key(&name));
             for (family, fonts) in &definitions.families {
+                if *family == folder_emoji_family {
+                    continue;
+                }
                 assert!(
                     fonts.iter().any(|entry| entry == &name),
                     "{family:?} must include the Windows font fallback {name}"
@@ -8145,11 +8282,13 @@ mod tests {
         });
         out.drop_without_applying_deltas();
 
+        let folder_emoji_family = egui::FontFamily::Name(FOLDER_EMOJI_FONT_FAMILY.into());
         let families = ctx.fonts(|fonts| {
             fonts
                 .definitions()
                 .families
                 .keys()
+                .filter(|f| **f != folder_emoji_family)
                 .cloned()
                 .collect::<Vec<_>>()
         });
@@ -8177,11 +8316,13 @@ mod tests {
         });
         out.drop_without_applying_deltas();
 
+        let folder_emoji_family = egui::FontFamily::Name(FOLDER_EMOJI_FONT_FAMILY.into());
         let families = ctx.fonts(|fonts| {
             fonts
                 .definitions()
                 .families
                 .keys()
+                .filter(|f| **f != folder_emoji_family)
                 .cloned()
                 .collect::<Vec<_>>()
         });
@@ -8209,11 +8350,13 @@ mod tests {
         });
         out.drop_without_applying_deltas();
 
+        let folder_emoji_family = egui::FontFamily::Name(FOLDER_EMOJI_FONT_FAMILY.into());
         let families = ctx.fonts(|fonts| {
             fonts
                 .definitions()
                 .families
                 .keys()
+                .filter(|f| **f != folder_emoji_family)
                 .cloned()
                 .collect::<Vec<_>>()
         });
@@ -8257,11 +8400,13 @@ mod tests {
         });
         out.drop_without_applying_deltas();
 
+        let folder_emoji_family = egui::FontFamily::Name(FOLDER_EMOJI_FONT_FAMILY.into());
         let families = ctx.fonts(|fonts| {
             fonts
                 .definitions()
                 .families
                 .keys()
+                .filter(|f| **f != folder_emoji_family)
                 .cloned()
                 .collect::<Vec<_>>()
         });
@@ -9751,8 +9896,9 @@ mod tests {
         assert!(app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
         assert_eq!(app.view.screen, AppScreen::Editor);
         assert_eq!(app.session.doc.title, "Syllabus");
-        assert_eq!(app.session.doc.page_count(), 2);
-        assert!(app.session.doc.pdf_backdrop.is_some());
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert!(app.session.doc.has_cover_page());
+        assert!(app.session.doc.pages[1].pdf_backdrop.is_some());
         assert_eq!(app.view.pdf_import_error, None);
 
         // Dark theme + auto-contrast must keep ink context un-inverted on white PDF sheets.
@@ -9794,7 +9940,7 @@ mod tests {
         // Insert PDF pages into an existing notebook via InsertIntoActive target.
         open_notebook_in_editor(&mut app, 0);
         assert!(app.trigger_import_pdf_dialog(PdfImportTarget::InsertIntoActive));
-        assert_eq!(app.session.doc.page_count(), 3);
+        assert_eq!(app.session.doc.page_count(), 4);
 
         // Invalid PDF populates dismissible UI error without crashing.
         return_invalid.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -9859,7 +10005,8 @@ mod tests {
         assert_eq!(app.view.pdf_import_in_flight, None);
         assert_eq!(app.view.pdf_import_error, None);
         assert_eq!(app.view.screen, AppScreen::Editor);
-        assert_eq!(app.session.doc.page_count(), 2);
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert!(app.session.doc.has_cover_page());
 
         // Pump a few frames so background PDF renderer finishes page 0 and thumbnails cleanly.
         for _ in 0..8 {

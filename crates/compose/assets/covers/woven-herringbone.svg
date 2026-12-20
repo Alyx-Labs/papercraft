@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <pattern id="pcHerringbone" width="160" height="160" patternUnits="userSpaceOnUse">
+      <rect width="160" height="160" fill="#E6DFD3"/>
+      <polygon points="0,0 80,40 80,80 0,40" fill="#CFC5B4"/>
+      <polygon points="80,40 160,0 160,40 80,80" fill="#B5A892"/>
+      <polygon points="0,80 80,120 80,160 0,120" fill="#CFC5B4"/>
+      <polygon points="80,120 160,80 160,120 80,160" fill="#B5A892"/>
+    </pattern>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#pcHerringbone)"/>
+  <rect x="0" y="0" width="170" height="1960" fill="#4A3B31"/>
+  <line x1="170" y1="0" x2="170" y2="1960" stroke="#31261F" stroke-width="4"/>
+</svg>

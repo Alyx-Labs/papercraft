@@ -10,6 +10,7 @@
     clippy::unreachable
 )]
 
+pub mod cover;
 pub mod export;
 pub mod math;
 pub mod math_layout;
@@ -1284,14 +1285,24 @@ pub fn render_document(
         .custom_image_backdrop
         .and_then(|idx| doc.image_templates.get(idx))
         .filter(|tpl| !tpl.png_bytes.is_empty());
-    let bg = if pdf_backdrop_source.is_some() {
+    let bg = if doc.is_cover {
+        doc.cover.primary_color()
+    } else if pdf_backdrop_source.is_some() {
         papercraft_color::Color::WHITE
     } else {
         doc.paper_color.background_color()
     };
     let mut surface = Surface::new(doc.width, doc.height, bg);
+    let sw = surface.width();
+    let sh = surface.height();
     let rot = doc.backdrop_rotation % 4;
-    if let Some((pdf, page_index)) = pdf_backdrop_source {
+    if doc.is_cover {
+        if let Some(rgba) =
+            crate::cover::render_cover_page_rgba(doc.cover, doc.custom_cover.as_ref(), sw, sh)
+        {
+            blit_opaque_rgba(&mut surface, &rgba, sw, sh);
+        }
+    } else if let Some((pdf, page_index)) = pdf_backdrop_source {
         let (req_w, req_h) = if rot.is_multiple_of(2) {
             (surface.width(), surface.height())
         } else {

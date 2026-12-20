@@ -114,6 +114,9 @@ fn canonical_page_props_hash(page: &NotebookPage) -> String {
         }
         None => Digest::update(&mut hasher, [0u8]),
     }
+    if page.is_cover {
+        Digest::update(&mut hasher, [0xC0, 1u8]);
+    }
     short_digest(hasher)
 }
 
@@ -279,6 +282,7 @@ fn apply_lww_metadata(target: &mut Document, local: &Document, remote: &Document
     };
     target.title = winner.title.clone();
     target.cover = winner.cover;
+    target.custom_cover = winner.custom_cover.clone();
     target.folder_path = winner.folder_path.clone();
     target.favorite = winner.favorite;
     target.tags = winner.tags.clone();
@@ -1046,6 +1050,7 @@ fn try_merge_single_page(
         backdrop_rotation: props_source.backdrop_rotation % 4,
         custom_image_backdrop: props_source.custom_image_backdrop,
         custom_template_id: props_source.custom_template_id.clone(),
+        is_cover: props_source.is_cover,
     };
     let base_counts = (
         base_fp.strokes.len().min(merged.strokes.len()),
@@ -1961,6 +1966,35 @@ mod tests {
                 assert_eq!(doc.strokes[0].id, s1);
             }
             other => panic!("expected MetadataOnly merge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn metadata_lww_merge_preserves_and_updates_custom_cover() {
+        let mut base = Document::new(800, 1000);
+        base.meta_updated_at_ms = 1_000;
+        base.sync_active_to_pages();
+        let merge_base = DocumentMergeBase {
+            page_hashes: vec![canonical_page_hash(&base.pages[0])],
+            page_elements: compute_document_page_elements(&base),
+            ..DocumentMergeBase::default()
+        };
+
+        let local = base.clone();
+        let mut remote = base;
+        remote.custom_cover = Some(papercraft_doc::EmbeddedCoverImage {
+            id: "cov_7".to_string(),
+            name: "Botanical Print".to_string(),
+            png_bytes: Arc::new(vec![137, 80, 78, 71, 13, 10, 26, 10]),
+        });
+        remote.meta_updated_at_ms = 2_000;
+
+        match merge_documents_three_way(&local, &remote, &merge_base) {
+            MergeDecision::Merged { doc, kind } => {
+                assert_eq!(kind, MergeKind::MetadataOnly);
+                assert_eq!(doc.custom_cover, remote.custom_cover);
+            }
+            other => panic!("expected MetadataOnly merge with custom_cover, got {other:?}"),
         }
     }
 }

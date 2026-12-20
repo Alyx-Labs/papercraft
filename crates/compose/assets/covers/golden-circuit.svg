@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <rect width="1536" height="1960" fill="#0F2922"/>
+  <g fill="none" stroke="#EAB308" stroke-width="5" opacity="0.78">
+    <polyline points="320,0 320,420 560,660 560,1240 860,1540 860,1960"/>
+    <polyline points="720,0 720,280 960,520 960,1040 1200,1280 1200,1960"/>
+    <polyline points="1140,0 1140,360 1320,540 1320,940"/>
+  </g>
+  <g fill="#EAB308">
+    <circle cx="560" cy="660" r="14"/>
+    <circle cx="860" cy="1540" r="14"/>
+    <circle cx="960" cy="520" r="14"/>
+    <circle cx="1200" cy="1280" r="14"/>
+    <circle cx="1320" cy="940" r="14"/>
+  </g>
+  <rect x="0" y="0" width="160" height="1960" fill="#091B16"/>
+</svg>

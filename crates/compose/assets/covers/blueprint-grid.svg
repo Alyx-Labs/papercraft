@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <pattern id="pcBlueprintGrid" width="128" height="128" patternUnits="userSpaceOnUse">
+      <rect width="128" height="128" fill="#1B4965"/>
+      <path d="M 64 0 L 64 128 M 0 64 L 128 64" stroke="#7DD3FC" stroke-width="1.5" opacity="0.22"/>
+      <path d="M 128 0 L 0 0 0 128" fill="none" stroke="#E0F2FE" stroke-width="2.5" opacity="0.34"/>
+    </pattern>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#pcBlueprintGrid)"/>
+  <g fill="none" stroke="#E0F2FE" opacity="0.62">
+    <circle cx="848" cy="960" r="360" stroke-width="4"/>
+    <circle cx="848" cy="960" r="220" stroke-width="2.5" stroke-dasharray="18 12"/>
+    <line x1="360" y1="960" x2="1336" y2="960" stroke-width="2.5"/>
+    <line x1="848" y1="472" x2="848" y2="1448" stroke-width="2.5"/>
+    <rect x="488" y="600" width="720" height="720" stroke-width="2" opacity="0.45"/>
+  </g>
+  <rect x="0" y="0" width="160" height="1960" fill="#112F42"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#7DD3FC" stroke-width="3" opacity="0.55"/>
+</svg>

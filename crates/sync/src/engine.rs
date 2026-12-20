@@ -824,6 +824,13 @@ fn estimate_change_bytes(change: &LocalNotebookChange) -> usize {
     for tag in &doc.tags {
         total = total.saturating_add(tag.len().saturating_add(4));
     }
+    if let Some(ref cov) = doc.custom_cover {
+        total = total
+            .saturating_add(64)
+            .saturating_add(cov.id.len())
+            .saturating_add(cov.name.len())
+            .saturating_add((cov.png_bytes.len() * 4) / 3);
+    }
     for pdf in &doc.pdf_documents {
         total = total
             .saturating_add(64)

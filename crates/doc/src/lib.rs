@@ -5080,6 +5080,10 @@ pub const MAX_FOLDER_DEPTH: usize = 8;
 
 /// Maximum number of explicitly tracked library folders in studio configuration.
 pub const MAX_LIBRARY_FOLDERS: usize = 128;
+/// Maximum Unicode scalar values allowed in a single folder icon/emoji cluster.
+pub const MAX_FOLDER_ICON_CHARS: usize = 16;
+/// Maximum UTF-8 bytes allowed in a single folder icon/emoji cluster.
+pub const MAX_FOLDER_ICON_BYTES: usize = 64;
 
 /// Maximum number of tags attached to a single notebook.
 pub const MAX_TAGS_PER_NOTEBOOK: usize = 16;
@@ -5110,6 +5114,15 @@ pub const MAX_DOCUMENT_IMAGE_TEMPLATES: usize = 24;
 
 /// Maximum combined bytes for embedded custom image templates on a notebook (24 MiB).
 pub const MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES: usize = 24 * 1024 * 1024;
+
+/// Maximum saved user custom notebook covers.
+pub const MAX_CUSTOM_COVERS: usize = 24;
+
+/// Maximum PNG payload size for a custom notebook cover image (3 MiB).
+pub const MAX_CUSTOM_COVER_IMAGE_BYTES: usize = 3 * 1024 * 1024;
+
+/// Maximum combined PNG bytes for all saved custom covers in studio preferences (24 MiB).
+pub const MAX_CUSTOM_COVERS_TOTAL_BYTES: usize = 24 * 1024 * 1024;
 
 mod arc_custom_template_bytes {
     use super::{MAX_CUSTOM_TEMPLATE_PDF_BYTES, deserialize_arc_base64, serialize_arc_base64};
@@ -5307,12 +5320,78 @@ pub fn sanitize_library_folder_colors(raw: &BTreeMap<String, Color>) -> BTreeMap
     })
 }
 
+/// Validates and trims a single folder icon/emoji string, rejecting empty, path-separator,
+/// whitespace, control, or oversized values.
+#[must_use]
+pub fn sanitize_folder_icon(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_FOLDER_ICON_BYTES
+        || trimmed.chars().count() > MAX_FOLDER_ICON_CHARS
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Normalizes folder icon mappings to lowercase sanitized folder paths and bounded emoji strings.
+#[must_use]
+pub fn sanitize_library_folder_icons(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (raw_path, raw_icon) in raw {
+        let key = sanitize_folder_path(raw_path).to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let Some(icon) = sanitize_folder_icon(raw_icon) else {
+            continue;
+        };
+        if !out.contains_key(&key) && out.len() >= MAX_LIBRARY_FOLDERS {
+            break;
+        }
+        out.insert(key, icon);
+    }
+    out
+}
+
 /// Normalizes tag color mappings to lowercase sanitized tag names and finite opaque colors.
 #[must_use]
 pub fn sanitize_library_tag_colors(raw: &BTreeMap<String, Color>) -> BTreeMap<String, Color> {
     sanitize_keyed_colors(raw, MAX_LIBRARY_TAG_COLORS, |raw_tag| {
         sanitize_notebook_tag(raw_tag).map(|clean| clean.to_ascii_lowercase())
     })
+}
+
+fn sanitize_custom_covers(raw: &[CustomNotebookCover]) -> Vec<CustomNotebookCover> {
+    let mut cov_ids = std::collections::HashSet::new();
+    let mut next_cov_seq = 1usize;
+    let mut custom_covers = Vec::with_capacity(raw.len().min(MAX_CUSTOM_COVERS));
+    let mut total_cov_bytes = 0usize;
+    for raw_cov in raw.iter().take(MAX_CUSTOM_COVERS) {
+        let Some(mut cov) = raw_cov.sanitized() else {
+            continue;
+        };
+        let next_bytes = total_cov_bytes.saturating_add(cov.png_bytes.len());
+        if next_bytes > MAX_CUSTOM_COVERS_TOTAL_BYTES {
+            continue;
+        }
+        total_cov_bytes = next_bytes;
+        if cov.id.is_empty() || !cov_ids.insert(cov.id.clone()) {
+            loop {
+                let candidate = format!("cov_{next_cov_seq}");
+                next_cov_seq = next_cov_seq.saturating_add(1);
+                if cov_ids.insert(candidate.clone()) {
+                    cov.id = candidate;
+                    break;
+                }
+            }
+        }
+        custom_covers.push(cov);
+    }
+    custom_covers
 }
 
 /// Sanitizes a single notebook label tag. Returns `None` if empty after trimming.
@@ -5484,6 +5563,72 @@ impl CustomPaperTemplate {
     }
 }
 
+/// Embedded custom cover image carried directly inside a notebook document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmbeddedCoverImage {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub name: String,
+    #[serde(with = "arc_base64_bytes")]
+    pub png_bytes: Arc<Vec<u8>>,
+}
+
+impl EmbeddedCoverImage {
+    /// Validates payload size and sanitizes identifier and display name.
+    #[must_use]
+    pub fn sanitized(&self) -> Option<Self> {
+        if self.png_bytes.is_empty() || self.png_bytes.len() > MAX_CUSTOM_COVER_IMAGE_BYTES {
+            return None;
+        }
+        Some(Self {
+            id: sanitize_template_id(&self.id),
+            name: sanitize_trimmed_text(&self.name, MAX_TEMPLATE_NAME_CHARS, "Custom Cover"),
+            png_bytes: Arc::clone(&self.png_bytes),
+        })
+    }
+}
+
+/// User-saved reusable custom notebook cover stored in studio preferences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomNotebookCover {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(with = "arc_custom_template_bytes")]
+    pub png_bytes: Arc<Vec<u8>>,
+}
+
+impl CustomNotebookCover {
+    /// Validates payload size, dimensions, and identifier bounds; returns `None` when empty/oversized.
+    #[must_use]
+    pub fn sanitized(&self) -> Option<Self> {
+        if self.png_bytes.is_empty() || self.png_bytes.len() > MAX_CUSTOM_COVER_IMAGE_BYTES {
+            return None;
+        }
+        Some(Self {
+            id: sanitize_template_id(&self.id),
+            name: sanitize_trimmed_text(&self.name, MAX_TEMPLATE_NAME_CHARS, "Custom Cover"),
+            width: self.width.clamp(64, 8192),
+            height: self.height.clamp(64, 8192),
+            png_bytes: Arc::clone(&self.png_bytes),
+        })
+    }
+
+    /// Converts this reusable cover preset into a self-contained embedded cover payload.
+    #[must_use]
+    pub fn to_embedded(&self) -> Option<EmbeddedCoverImage> {
+        let clean = self.sanitized()?;
+        Some(EmbeddedCoverImage {
+            id: clean.id,
+            name: clean.name,
+            png_bytes: clean.png_bytes,
+        })
+    }
+}
+
 pub const MAX_NOTEBOOK_ID_LEN: usize = 64;
 
 /// Sanitizes a stable client-generated notebook identifier (`UUID` or ASCII slug).
@@ -5508,6 +5653,54 @@ pub fn sanitize_template_id(raw: &str) -> String {
     cleaned
 }
 
+/// Visual grouping of built-in notebook covers in the cover gallery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CoverCategory {
+    Classic,
+    Editorial,
+    Technical,
+    Textured,
+}
+
+impl CoverCategory {
+    pub const ALL: &[Self] = &[
+        Self::Classic,
+        Self::Editorial,
+        Self::Technical,
+        Self::Textured,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic Hardcovers",
+            Self::Editorial => "Artistic & Editorial",
+            Self::Technical => "Technical & Precision",
+            Self::Textured => "Textured & Pattern",
+        }
+    }
+
+    #[must_use]
+    pub const fn id_key(self) -> &'static str {
+        match self {
+            Self::Classic => "cover_classic",
+            Self::Editorial => "cover_editorial",
+            Self::Technical => "cover_technical",
+            Self::Textured => "cover_textured",
+        }
+    }
+
+    #[must_use]
+    pub const fn covers(self) -> &'static [NotebookCover] {
+        match self {
+            Self::Classic => NotebookCover::CLASSIC,
+            Self::Editorial => NotebookCover::EDITORIAL,
+            Self::Technical => NotebookCover::TECHNICAL,
+            Self::Textured => NotebookCover::TEXTURED,
+        }
+    }
+}
+
 /// Notebook cover theme presets shown in the library and cover switcher, plus custom RGB covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NotebookCover {
@@ -5518,6 +5711,24 @@ pub enum NotebookCover {
     SlateGraphite,
     WarmSand,
     PlumStudio,
+    RisographArch,
+    SoftDusk,
+    BrutalistMonolith,
+    SunburstWaves,
+    BauhausBalance,
+    NordicAurora,
+    IsometricCubes,
+    CopperTopography,
+    GoldenCircuit,
+    BlueprintGrid,
+    OrbitalGeometry,
+    DraftingVellum,
+    BurgundyCorduroy,
+    SageCheck,
+    LinenGrid,
+    BotanicalFern,
+    TerrazzoStone,
+    WovenHerringbone,
     Custom {
         r: u8,
         g: u8,
@@ -5526,7 +5737,7 @@ pub enum NotebookCover {
 }
 
 impl NotebookCover {
-    pub const ALL: &[Self] = &[
+    pub const CLASSIC: &[Self] = &[
         Self::ClassicNavy,
         Self::SageGreen,
         Self::Terracotta,
@@ -5534,6 +5745,91 @@ impl NotebookCover {
         Self::WarmSand,
         Self::PlumStudio,
     ];
+
+    pub const EDITORIAL: &[Self] = &[
+        Self::RisographArch,
+        Self::SoftDusk,
+        Self::BrutalistMonolith,
+        Self::SunburstWaves,
+        Self::BauhausBalance,
+        Self::NordicAurora,
+    ];
+
+    pub const TECHNICAL: &[Self] = &[
+        Self::IsometricCubes,
+        Self::CopperTopography,
+        Self::GoldenCircuit,
+        Self::BlueprintGrid,
+        Self::OrbitalGeometry,
+        Self::DraftingVellum,
+    ];
+
+    pub const TEXTURED: &[Self] = &[
+        Self::BurgundyCorduroy,
+        Self::SageCheck,
+        Self::LinenGrid,
+        Self::BotanicalFern,
+        Self::TerrazzoStone,
+        Self::WovenHerringbone,
+    ];
+
+    pub const ALL: &[Self] = &[
+        Self::ClassicNavy,
+        Self::SageGreen,
+        Self::Terracotta,
+        Self::SlateGraphite,
+        Self::WarmSand,
+        Self::PlumStudio,
+        Self::RisographArch,
+        Self::SoftDusk,
+        Self::BrutalistMonolith,
+        Self::SunburstWaves,
+        Self::BauhausBalance,
+        Self::NordicAurora,
+        Self::IsometricCubes,
+        Self::CopperTopography,
+        Self::GoldenCircuit,
+        Self::BlueprintGrid,
+        Self::OrbitalGeometry,
+        Self::DraftingVellum,
+        Self::BurgundyCorduroy,
+        Self::SageCheck,
+        Self::LinenGrid,
+        Self::BotanicalFern,
+        Self::TerrazzoStone,
+        Self::WovenHerringbone,
+    ];
+
+    #[must_use]
+    pub const fn category(self) -> Option<CoverCategory> {
+        match self {
+            Self::ClassicNavy
+            | Self::SageGreen
+            | Self::Terracotta
+            | Self::SlateGraphite
+            | Self::WarmSand
+            | Self::PlumStudio => Some(CoverCategory::Classic),
+            Self::RisographArch
+            | Self::SoftDusk
+            | Self::BrutalistMonolith
+            | Self::SunburstWaves
+            | Self::BauhausBalance
+            | Self::NordicAurora => Some(CoverCategory::Editorial),
+            Self::IsometricCubes
+            | Self::CopperTopography
+            | Self::GoldenCircuit
+            | Self::BlueprintGrid
+            | Self::OrbitalGeometry
+            | Self::DraftingVellum => Some(CoverCategory::Technical),
+            Self::BurgundyCorduroy
+            | Self::SageCheck
+            | Self::LinenGrid
+            | Self::BotanicalFern
+            | Self::TerrazzoStone
+            | Self::WovenHerringbone => Some(CoverCategory::Textured),
+            Self::Custom { .. } => None,
+        }
+    }
 
     /// Builds a custom cover from 8-bit sRGB channels.
     #[inline]
@@ -5579,6 +5875,24 @@ impl NotebookCover {
             Self::SlateGraphite => "Slate Graphite",
             Self::WarmSand => "Warm Sand",
             Self::PlumStudio => "Plum Studio",
+            Self::RisographArch => "Risograph Arch",
+            Self::SoftDusk => "Soft Dusk",
+            Self::BrutalistMonolith => "Brutalist Monolith",
+            Self::SunburstWaves => "Sunburst Waves",
+            Self::BauhausBalance => "Bauhaus Balance",
+            Self::NordicAurora => "Nordic Aurora",
+            Self::IsometricCubes => "Isometric Cubes",
+            Self::CopperTopography => "Copper Topography",
+            Self::GoldenCircuit => "Golden Circuit",
+            Self::BlueprintGrid => "Blueprint Grid",
+            Self::OrbitalGeometry => "Orbital Geometry",
+            Self::DraftingVellum => "Drafting Vellum",
+            Self::BurgundyCorduroy => "Burgundy Corduroy",
+            Self::SageCheck => "Sage Check",
+            Self::LinenGrid => "Linen Grid",
+            Self::BotanicalFern => "Botanical Fern",
+            Self::TerrazzoStone => "Terrazzo Stone",
+            Self::WovenHerringbone => "Woven Herringbone",
             Self::Custom { .. } => "Custom",
         }
     }
@@ -5594,18 +5908,72 @@ impl NotebookCover {
     pub fn description(self) -> &'static str {
         match self {
             Self::ClassicNavy => {
-                "Deep indigo cloth binding for everyday lecture and meeting notes."
+                "Deep indigo satin binding for everyday lecture and meeting notes."
             }
             Self::SageGreen => "Calm botanical sage cover for study journals and reading notes.",
             Self::Terracotta => "Warm clay cover designed for creative sketching and idea logs.",
             Self::SlateGraphite => {
-                "Low-glare charcoal binding suited for technical diagrams and dark sheets."
+                "Low-glare charcoal satin binding suited for diagrams and dark sheets."
             }
             Self::WarmSand => "Soft linen-sand cover for minimal planners and clean handouts.",
             Self::PlumStudio => {
                 "Rich studio plum binding for reference binders and project notebooks."
             }
-            Self::Custom { .. } => "Custom hardcover color chosen specifically for this notebook.",
+            Self::RisographArch => {
+                "Overlapping terracotta and cobalt architectural arches on warm cream paper."
+            }
+            Self::SoftDusk => {
+                "Warm amber, rose, and deep indigo horizon gradient with a soft halo."
+            }
+            Self::BrutalistMonolith => {
+                "High-contrast stone and charcoal angled blocks accented with a crimson rule."
+            }
+            Self::SunburstWaves => {
+                "Layered cobalt-to-vermilion circular wave arcs over crisp off-white stock."
+            }
+            Self::BauhausBalance => {
+                "Primary cobalt, ochre, and vermilion geometric blocks with crisp charcoal lines."
+            }
+            Self::NordicAurora => {
+                "Translucent emerald and violet aurora ribbons over a starry twilight indigo sky."
+            }
+            Self::IsometricCubes => {
+                "Repeating cool-slate isometric cube grid with a cobalt-trimmed navy spine."
+            }
+            Self::CopperTopography => {
+                "Fine concentric copper contour ellipses etched over deep charcoal stock."
+            }
+            Self::GoldenCircuit => {
+                "Minimal gold trace paths and node dots over a deep forest-green surface."
+            }
+            Self::BlueprintGrid => {
+                "Architectural Prussian blue drafting grid with crisp cyan circle and crosshairs."
+            }
+            Self::OrbitalGeometry => {
+                "Fine silver-blue intersecting orbital ellipses over midnight indigo stock."
+            }
+            Self::DraftingVellum => {
+                "Warm architectural vellum with graphite compass arcs and a terracotta focal dot."
+            }
+            Self::BurgundyCorduroy => {
+                "Ribbed burgundy corduroy texture with a deep wine spine and gilded label frame."
+            }
+            Self::SageCheck => {
+                "Muted sage and cream checkerboard weave framed by a dark eucalyptus spine."
+            }
+            Self::LinenGrid => {
+                "Slate-teal cloth surface crossed with a crisp warm-ochre windowpane grid."
+            }
+            Self::BotanicalFern => {
+                "Minimal cream fern fronds arranged on a deep eucalyptus botanical background."
+            }
+            Self::TerrazzoStone => {
+                "Warm stone base inlaid with terracotta, sage, slate, and ochre terrazzo chips."
+            }
+            Self::WovenHerringbone => {
+                "Warm oatmeal diagonal herringbone weave paired with an espresso-brown spine."
+            }
+            Self::Custom { .. } => "Custom cover color chosen specifically for this notebook.",
         }
     }
 
@@ -5614,9 +5982,27 @@ impl NotebookCover {
             Self::ClassicNavy => Color::from_rgba8(0x23, 0x3D, 0x63, 0xFF),
             Self::SageGreen => Color::from_rgba8(0x3D, 0x6B, 0x58, 0xFF),
             Self::Terracotta => Color::from_rgba8(0xB8, 0x56, 0x3D, 0xFF),
-            Self::SlateGraphite => Color::from_rgba8(0x33, 0x38, 0x42, 0xFF),
+            Self::SlateGraphite => Color::from_rgba8(0x31, 0x35, 0x3D, 0xFF),
             Self::WarmSand => Color::from_rgba8(0xC9, 0xB4, 0x91, 0xFF),
             Self::PlumStudio => Color::from_rgba8(0x63, 0x37, 0x5E, 0xFF),
+            Self::RisographArch => Color::from_rgba8(0xD9, 0x5D, 0x39, 0xFF),
+            Self::SoftDusk => Color::from_rgba8(0xF4, 0x72, 0xB6, 0xFF),
+            Self::BrutalistMonolith => Color::from_rgba8(0xD6, 0xD3, 0xCD, 0xFF),
+            Self::SunburstWaves => Color::from_rgba8(0xF4, 0xBA, 0x00, 0xFF),
+            Self::BauhausBalance => Color::from_rgba8(0x1D, 0x4E, 0xD8, 0xFF),
+            Self::NordicAurora => Color::from_rgba8(0x1E, 0x1B, 0x4B, 0xFF),
+            Self::IsometricCubes => Color::from_rgba8(0xCB, 0xD5, 0xE1, 0xFF),
+            Self::CopperTopography => Color::from_rgba8(0x16, 0x18, 0x1D, 0xFF),
+            Self::GoldenCircuit => Color::from_rgba8(0x0F, 0x29, 0x22, 0xFF),
+            Self::BlueprintGrid => Color::from_rgba8(0x1B, 0x49, 0x65, 0xFF),
+            Self::OrbitalGeometry => Color::from_rgba8(0x14, 0x19, 0x2D, 0xFF),
+            Self::DraftingVellum => Color::from_rgba8(0xF3, 0xEF, 0xE6, 0xFF),
+            Self::BurgundyCorduroy => Color::from_rgba8(0x5B, 0x23, 0x33, 0xFF),
+            Self::SageCheck => Color::from_rgba8(0x7A, 0x91, 0x8D, 0xFF),
+            Self::LinenGrid => Color::from_rgba8(0x42, 0x72, 0x8C, 0xFF),
+            Self::BotanicalFern => Color::from_rgba8(0x2D, 0x4A, 0x3E, 0xFF),
+            Self::TerrazzoStone => Color::from_rgba8(0xF4, 0xEF, 0xE6, 0xFF),
+            Self::WovenHerringbone => Color::from_rgba8(0xE6, 0xDF, 0xD3, 0xFF),
             Self::Custom { r, g, b } => Color::from_rgba8(r, g, b, 0xFF),
         }
     }
@@ -5626,9 +6012,27 @@ impl NotebookCover {
             Self::ClassicNavy => Color::from_rgba8(0x16, 0x28, 0x44, 0xFF),
             Self::SageGreen => Color::from_rgba8(0x29, 0x4B, 0x3C, 0xFF),
             Self::Terracotta => Color::from_rgba8(0x8E, 0x3D, 0x29, 0xFF),
-            Self::SlateGraphite => Color::from_rgba8(0x20, 0x24, 0x2C, 0xFF),
+            Self::SlateGraphite => Color::from_rgba8(0x19, 0x1B, 0x20, 0xFF),
             Self::WarmSand => Color::from_rgba8(0xA3, 0x8C, 0x67, 0xFF),
             Self::PlumStudio => Color::from_rgba8(0x45, 0x23, 0x41, 0xFF),
+            Self::RisographArch => Color::from_rgba8(0x1D, 0x35, 0x57, 0xFF),
+            Self::SoftDusk => Color::from_rgba8(0x1E, 0x1B, 0x4B, 0xFF),
+            Self::BrutalistMonolith => Color::from_rgba8(0x1F, 0x22, 0x28, 0xFF),
+            Self::SunburstWaves => Color::from_rgba8(0x28, 0x54, 0x8C, 0xFF),
+            Self::BauhausBalance => Color::from_rgba8(0x1F, 0x24, 0x2D, 0xFF),
+            Self::NordicAurora => Color::from_rgba8(0x09, 0x0D, 0x16, 0xFF),
+            Self::IsometricCubes => Color::from_rgba8(0x1E, 0x29, 0x3B, 0xFF),
+            Self::CopperTopography => Color::from_rgba8(0x0E, 0x10, 0x14, 0xFF),
+            Self::GoldenCircuit => Color::from_rgba8(0x09, 0x1B, 0x16, 0xFF),
+            Self::BlueprintGrid => Color::from_rgba8(0x11, 0x2F, 0x42, 0xFF),
+            Self::OrbitalGeometry => Color::from_rgba8(0x0C, 0x10, 0x1E, 0xFF),
+            Self::DraftingVellum => Color::from_rgba8(0x33, 0x41, 0x55, 0xFF),
+            Self::BurgundyCorduroy => Color::from_rgba8(0x3D, 0x14, 0x20, 0xFF),
+            Self::SageCheck => Color::from_rgba8(0x4E, 0x61, 0x5E, 0xFF),
+            Self::LinenGrid => Color::from_rgba8(0x2E, 0x54, 0x68, 0xFF),
+            Self::BotanicalFern => Color::from_rgba8(0x1D, 0x33, 0x2A, 0xFF),
+            Self::TerrazzoStone => Color::from_rgba8(0x37, 0x41, 0x51, 0xFF),
+            Self::WovenHerringbone => Color::from_rgba8(0x4A, 0x3B, 0x31, 0xFF),
             Self::Custom { r, g, b } => derive_custom_spine_color(r, g, b),
         }
     }
@@ -6011,6 +6415,8 @@ pub struct NotebookPage {
     pub custom_image_backdrop: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_template_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_cover: bool,
 }
 
 impl NotebookPage {
@@ -6034,6 +6440,7 @@ impl NotebookPage {
             backdrop_rotation: 0,
             custom_image_backdrop: None,
             custom_template_id: None,
+            is_cover: false,
         }
     }
 
@@ -6077,6 +6484,7 @@ pub struct Document {
     pub id: String,
     pub title: String,
     pub cover: NotebookCover,
+    pub custom_cover: Option<EmbeddedCoverImage>,
     pub folder_path: String,
     pub favorite: bool,
     pub tags: Vec<String>,
@@ -6098,6 +6506,7 @@ pub struct Document {
     pub backdrop_rotation: u8,
     pub custom_image_backdrop: Option<usize>,
     pub custom_template_id: Option<String>,
+    pub is_cover: bool,
     pub image_templates: Vec<EmbeddedImageTemplate>,
     pub next_stroke_id: u64,
     pub pages: Vec<NotebookPage>,
@@ -6110,6 +6519,8 @@ struct DocumentWireSer<'a> {
     id: &'a str,
     title: &'a str,
     cover: NotebookCover,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_cover: Option<&'a EmbeddedCoverImage>,
     #[serde(skip_serializing_if = "String::is_empty")]
     folder_path: String,
     #[serde(skip_serializing_if = "is_false")]
@@ -6144,6 +6555,8 @@ struct DocumentWireSer<'a> {
     custom_image_backdrop: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     custom_template_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_cover: Option<bool>,
     #[serde(skip_serializing_if = "<[EmbeddedPdf]>::is_empty")]
     pdf_documents: &'a [EmbeddedPdf],
     #[serde(skip_serializing_if = "<[EmbeddedImageTemplate]>::is_empty")]
@@ -6161,6 +6574,8 @@ struct DocumentWireDe {
     title: String,
     #[serde(default)]
     cover: NotebookCover,
+    #[serde(default)]
+    custom_cover: Option<EmbeddedCoverImage>,
     #[serde(default)]
     folder_path: String,
     #[serde(default)]
@@ -6195,6 +6610,8 @@ struct DocumentWireDe {
     custom_image_backdrop: Option<usize>,
     #[serde(default)]
     custom_template_id: Option<String>,
+    #[serde(default)]
+    is_cover: Option<bool>,
     #[serde(default)]
     pdf_documents: Vec<EmbeddedPdf>,
     #[serde(default)]
@@ -6347,6 +6764,22 @@ fn sanitize_document_pdfs(doc: &mut Document) {
     }
 }
 
+fn sanitize_document_cover(doc: &mut Document) {
+    doc.custom_cover = doc
+        .custom_cover
+        .as_ref()
+        .and_then(EmbeddedCoverImage::sanitized);
+    for (idx, page) in doc.pages.iter_mut().enumerate() {
+        if idx > 0 {
+            page.is_cover = false;
+        }
+    }
+    if !doc.pages.is_empty() {
+        let active = doc.active_page_index();
+        doc.is_cover = doc.pages.get(active).is_some_and(|p| p.is_cover);
+    }
+}
+
 impl Serialize for Document {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -6370,11 +6803,13 @@ impl Serialize for Document {
         let custom_template_id = (!active_synced)
             .then_some(self.custom_template_id.as_deref())
             .flatten();
+        let is_cover = (!active_synced && self.is_cover).then_some(true);
         let clean_id = sanitize_notebook_id(&self.id);
         let wire = DocumentWireSer {
             id: &clean_id,
             title: &self.title,
             cover: self.cover,
+            custom_cover: self.custom_cover.as_ref(),
             folder_path: sanitize_folder_path(&self.folder_path),
             favorite: self.favorite,
             tags: &self.tags,
@@ -6394,6 +6829,7 @@ impl Serialize for Document {
             backdrop_rotation,
             custom_image_backdrop,
             custom_template_id,
+            is_cover,
             pdf_documents: &self.pdf_documents,
             image_templates: &self.image_templates,
             next_stroke_id: self.next_stroke_id,
@@ -6419,11 +6855,13 @@ impl<'de> Deserialize<'de> for Document {
             && wire.backdrop_rotation.is_none()
             && wire.custom_image_backdrop.is_none()
             && wire.custom_template_id.is_none()
+            && wire.is_cover.is_none()
             && !wire.pages.is_empty();
         let mut doc = Self {
             id: sanitize_notebook_id(&wire.id),
             title: sanitize_notebook_title(&wire.title),
             cover: wire.cover,
+            custom_cover: wire.custom_cover.and_then(|c| c.sanitized()),
             folder_path: sanitize_folder_path(&wire.folder_path),
             favorite: wire.favorite,
             tags: sanitize_notebook_tags(&wire.tags),
@@ -6444,6 +6882,7 @@ impl<'de> Deserialize<'de> for Document {
             backdrop_rotation: wire.backdrop_rotation.unwrap_or(0) % 4,
             custom_image_backdrop: wire.custom_image_backdrop,
             custom_template_id: wire.custom_template_id,
+            is_cover: wire.is_cover.unwrap_or(false),
             image_templates: wire.image_templates,
             next_stroke_id: wire.next_stroke_id,
             pages: wire.pages,
@@ -6457,6 +6896,7 @@ impl<'de> Deserialize<'de> for Document {
         sanitize_document_images(&mut doc);
         sanitize_document_pdfs(&mut doc);
         sanitize_document_image_templates(&mut doc);
+        sanitize_document_cover(&mut doc);
         Ok(doc)
     }
 }
@@ -6477,6 +6917,7 @@ impl Document {
             id: String::new(),
             title: default_notebook_title(),
             cover: NotebookCover::default(),
+            custom_cover: None,
             folder_path: String::new(),
             favorite: false,
             tags: Vec::new(),
@@ -6497,11 +6938,82 @@ impl Document {
             backdrop_rotation: 0,
             custom_image_backdrop: None,
             custom_template_id: None,
+            is_cover: false,
             image_templates: Vec::new(),
             next_stroke_id: 1,
             pages: vec![NotebookPage::new(w, h, template, color)],
             current_page: 0,
         }
+    }
+
+    /// Returns `true` when Page 1 (`pages[0]`) is pinned as the notebook cover page.
+    #[must_use]
+    pub fn has_cover_page(&self) -> bool {
+        if self.pages.is_empty() {
+            return self.is_cover;
+        }
+        if self.active_page_index() == 0 {
+            self.is_cover
+        } else {
+            self.pages.first().is_some_and(|p| p.is_cover)
+        }
+    }
+
+    /// Returns the index of the first non-cover writing sheet (`1` when a cover page exists and
+    /// at least one content page follows, otherwise `0`).
+    #[must_use]
+    pub fn first_content_page_index(&self) -> usize {
+        if self.has_cover_page() && self.page_count() > 1 {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Human-readable cover name preferring an uploaded custom cover's label.
+    #[must_use]
+    pub fn cover_display_label(&self) -> String {
+        if let Some(cov) = self
+            .custom_cover
+            .as_ref()
+            .and_then(EmbeddedCoverImage::sanitized)
+        {
+            cov.name
+        } else {
+            self.cover.display_label()
+        }
+    }
+
+    /// Idempotently ensures Page 1 (`pages[0]`) is a pinned drawable cover page.
+    ///
+    /// Existing pages and annotations are preserved; returns `true` when a cover page was added.
+    pub fn ensure_cover_page(&mut self) -> bool {
+        self.sync_active_to_pages();
+        for page in self.pages.iter_mut().skip(1) {
+            page.is_cover = false;
+        }
+        if self.pages.first().is_some_and(|p| p.is_cover) {
+            self.load_active_from_pages();
+            return false;
+        }
+        let first = self
+            .pages
+            .first()
+            .map(|p| (p.width, p.height, p.paper_template, p.paper_color))
+            .unwrap_or((
+                self.width,
+                self.height,
+                self.paper_template,
+                self.paper_color,
+            ));
+        let mut cover_page = NotebookPage::new(first.0, first.1, first.2, first.3);
+        cover_page.is_cover = true;
+        self.pages.insert(0, cover_page);
+        if self.current_page > 0 {
+            self.current_page = self.current_page.saturating_add(1);
+        }
+        self.load_active_from_pages();
+        true
     }
 
     pub fn alloc_stroke_id(&mut self) -> StrokeId {
@@ -6526,6 +7038,7 @@ impl Document {
             backdrop_rotation: self.backdrop_rotation % 4,
             custom_image_backdrop: self.custom_image_backdrop,
             custom_template_id: sanitize_template_id_opt(self.custom_template_id.as_deref()),
+            is_cover: self.is_cover,
         }
     }
 
@@ -6566,6 +7079,7 @@ impl Document {
             self.backdrop_rotation = page.backdrop_rotation % 4;
             self.custom_image_backdrop = page.custom_image_backdrop;
             self.custom_template_id = page.custom_template_id;
+            self.is_cover = page.is_cover;
         }
     }
 
@@ -6815,6 +7329,9 @@ impl Document {
         if page_index >= self.pages.len() {
             return Err("target page index out of bounds".to_string());
         }
+        if self.pages.get(page_index).is_some_and(|p| p.is_cover) {
+            return Err("cannot replace the notebook cover page with a paper template".to_string());
+        }
         match clean_tpl.kind {
             CustomTemplateKind::Image => {
                 let img_idx = self
@@ -6902,7 +7419,11 @@ impl Document {
     /// Reorders page `from` to index `to`, preserving the active page reference.
     pub fn move_page(&mut self, from: usize, to: usize) -> bool {
         self.sync_active_to_pages();
-        if from >= self.pages.len() || to >= self.pages.len() || from == to {
+        if from >= self.pages.len()
+            || to >= self.pages.len()
+            || from == to
+            || (self.has_cover_page() && (from == 0 || to == 0))
+        {
             return false;
         }
         let page = self.pages.remove(from);
@@ -6952,7 +7473,7 @@ impl Document {
             if let Some(col) = paper_color {
                 page.paper_color = col;
             }
-            if clear_custom_template {
+            if clear_custom_template && !page.is_cover {
                 page.pdf_backdrop = None;
                 page.custom_image_backdrop = None;
                 page.custom_template_id = None;
@@ -6972,10 +7493,20 @@ impl Document {
     ) -> Result<(), String> {
         let prev = self.active_page_index();
         self.sync_active_to_pages();
+        let cover_pinned = self.pages.first().is_some_and(|p| p.is_cover);
         for idx in 0..self.pages.len() {
+            if idx == 0 && cover_pinned {
+                self.pages[0].width = template.width.clamp(64, 8192);
+                self.pages[0].height = template.height.clamp(64, 8192);
+                if self.current_page == 0 {
+                    self.load_active_from_pages();
+                }
+                continue;
+            }
             self.apply_custom_template_to_page(idx, template)?;
         }
-        self.select_page(prev);
+        self.current_page = prev.min(self.pages.len().saturating_sub(1));
+        self.load_active_from_pages();
         Ok(())
     }
 
@@ -7055,11 +7586,20 @@ impl Document {
         paper_color: Option<PaperColor>,
     ) -> Option<usize> {
         self.sync_active_to_pages();
+        let fallback_style = if self.is_cover {
+            self.pages
+                .get(1)
+                .or_else(|| self.pages.first())
+                .map(|p| (p.paper_template, p.paper_color))
+                .unwrap_or((self.paper_template, self.paper_color))
+        } else {
+            (self.paper_template, self.paper_color)
+        };
         let page = NotebookPage::new(
             width.unwrap_or(self.width).clamp(64, 8192),
             height.unwrap_or(self.height).clamp(64, 8192),
-            template.unwrap_or(self.paper_template),
-            paper_color.unwrap_or(self.paper_color),
+            template.unwrap_or(fallback_style.0),
+            paper_color.unwrap_or(fallback_style.1),
         );
         let insert_at = self.current_page.saturating_add(1).min(self.pages.len());
         self.pages.insert(insert_at, page);
@@ -7072,6 +7612,9 @@ impl Document {
     pub fn duplicate_page_at(&mut self, page_index: usize) -> Option<usize> {
         self.sync_active_to_pages();
         let source = self.pages.get(page_index)?.clone();
+        if source.is_cover {
+            return None;
+        }
         let mut duplicated_strokes = Vec::with_capacity(source.strokes.len());
         for stroke in &source.strokes {
             let mut copy = (**stroke).clone();
@@ -7092,6 +7635,7 @@ impl Document {
             backdrop_rotation: source.backdrop_rotation,
             custom_image_backdrop: source.custom_image_backdrop,
             custom_template_id: source.custom_template_id,
+            is_cover: false,
         };
         let insert_at = page_index.saturating_add(1).min(self.pages.len());
         self.pages.insert(insert_at, page);
@@ -7164,6 +7708,7 @@ impl Document {
             backdrop_rotation: source.backdrop_rotation % 4,
             custom_image_backdrop,
             custom_template_id: sanitize_template_id_opt(source.custom_template_id.as_deref()),
+            is_cover: false,
         };
         let new_idx = self.pages.len();
         self.pages.push(page);
@@ -7174,6 +7719,9 @@ impl Document {
     pub fn remove_page(&mut self, index: usize) -> bool {
         self.sync_active_to_pages();
         if self.pages.len() <= 1 || index >= self.pages.len() {
+            return false;
+        }
+        if self.has_cover_page() && (index == 0 || self.pages.len() <= 2) {
             return false;
         }
         self.pages.remove(index);
@@ -7312,6 +7860,7 @@ impl Document {
         let mut doc = Document::new(page.width, page.height);
         doc.title = self.title.clone();
         doc.cover = self.cover;
+        doc.custom_cover = self.custom_cover.clone();
         doc.folder_path = self.folder_path.clone();
         doc.favorite = self.favorite;
         doc.tags = self.tags.clone();
@@ -7326,6 +7875,7 @@ impl Document {
         doc.bookmarked = page.bookmarked;
         doc.backdrop_rotation = page.backdrop_rotation % 4;
         doc.custom_template_id = page.custom_template_id;
+        doc.is_cover = page.is_cover;
         if let Some(backdrop) = page.pdf_backdrop
             && let Some(pdf) = self.pdf_documents.get(backdrop.pdf_index)
         {
@@ -9222,6 +9772,8 @@ pub struct UserStudioConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub library_folder_colors: BTreeMap<String, Color>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub library_folder_icons: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub library_tag_colors: BTreeMap<String, Color>,
     #[serde(default)]
     pub library_view_mode: LibraryViewMode,
@@ -9231,6 +9783,8 @@ pub struct UserStudioConfig {
     pub library_sort_ascending: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_templates: Vec<CustomPaperTemplate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_covers: Vec<CustomNotebookCover>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub style_favorites: Vec<StyleFavorite>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -9287,11 +9841,13 @@ impl Default for UserStudioConfig {
             custom_presets: Vec::new(),
             library_folders: Vec::new(),
             library_folder_colors: BTreeMap::new(),
+            library_folder_icons: BTreeMap::new(),
             library_tag_colors: BTreeMap::new(),
             library_view_mode: LibraryViewMode::Grid,
             library_sort_by: LibrarySortBy::ModifiedDate,
             library_sort_ascending: false,
             custom_templates: Vec::new(),
+            custom_covers: Vec::new(),
             style_favorites: Vec::new(),
             saved_elements: Vec::new(),
             sticker_folders: Vec::new(),
@@ -9558,6 +10114,100 @@ impl UserStudioConfig {
             .retain(|k, _| folder_path_suffix(&sanitize_folder_path(k), &clean).is_none());
     }
 
+    /// Returns the custom emoji/icon assigned to `path` (case-insensitively), if any.
+    #[must_use]
+    pub fn folder_icon(&self, path: &str) -> Option<&str> {
+        let clean = Self::normalize_folder_key(path)?;
+        let key = clean.to_ascii_lowercase();
+        self.library_folder_icons
+            .get(&key)
+            .map(String::as_str)
+            .or_else(|| {
+                self.library_folder_icons
+                    .iter()
+                    .find(|(k, _)| {
+                        Self::normalize_folder_key(k)
+                            .is_some_and(|c| c.eq_ignore_ascii_case(&clean))
+                    })
+                    .map(|(_, v)| v.as_str())
+            })
+    }
+
+    /// Assigns or clears a custom emoji/icon on `path`. Returns `true` when the mapping changed.
+    pub fn set_folder_icon(&mut self, path: &str, icon: Option<&str>) -> bool {
+        let Some(clean) = Self::normalize_folder_key(path) else {
+            return false;
+        };
+        let next = icon.and_then(sanitize_folder_icon);
+        if icon.is_some() && next.is_none() {
+            return false;
+        }
+        let prev = self.folder_icon(&clean).map(str::to_string);
+        let key = clean.to_ascii_lowercase();
+        self.library_folder_icons.retain(|k, _| {
+            !Self::normalize_folder_key(k).is_some_and(|c| c.eq_ignore_ascii_case(&clean))
+        });
+        match next {
+            Some(val) => {
+                if self.library_folder_icons.len() >= MAX_LIBRARY_FOLDERS {
+                    if let Some(old) = prev {
+                        self.library_folder_icons.insert(key, old);
+                    }
+                    return false;
+                }
+                let changed = prev.as_deref() != Some(val.as_str());
+                self.library_folder_icons.insert(key, val);
+                changed
+            }
+            None => prev.is_some(),
+        }
+    }
+
+    /// Moves folder icon mappings from `old_path` (and its subfolders) to `new_path`.
+    pub fn remap_folder_icons(&mut self, old_path: &str, new_path: &str) {
+        let old_clean = sanitize_folder_path(old_path);
+        let new_clean = sanitize_folder_path(new_path);
+        if old_clean.is_empty()
+            || new_clean.is_empty()
+            || old_clean.eq_ignore_ascii_case(&new_clean)
+        {
+            return;
+        }
+        let mut kept = BTreeMap::new();
+        let mut moved = BTreeMap::new();
+        for (raw_key, icon) in &self.library_folder_icons {
+            let clean_key = sanitize_folder_path(raw_key);
+            if clean_key.is_empty() {
+                continue;
+            }
+            let Some(clean_icon) = sanitize_folder_icon(icon) else {
+                continue;
+            };
+            if let Some(suffix) = folder_path_suffix(&clean_key, &old_clean) {
+                let next_key = if suffix.is_empty() {
+                    new_clean.to_ascii_lowercase()
+                } else {
+                    format!("{new_clean}/{suffix}").to_ascii_lowercase()
+                };
+                moved.insert(next_key, clean_icon);
+            } else {
+                kept.insert(clean_key.to_ascii_lowercase(), clean_icon);
+            }
+        }
+        kept.extend(moved);
+        self.library_folder_icons = sanitize_library_folder_icons(&kept);
+    }
+
+    /// Removes icon mappings for `target_path` and any nested subfolders inside it.
+    pub fn remove_folder_icons(&mut self, target_path: &str) {
+        let clean = sanitize_folder_path(target_path);
+        if clean.is_empty() {
+            return;
+        }
+        self.library_folder_icons
+            .retain(|k, _| folder_path_suffix(&sanitize_folder_path(k), &clean).is_none());
+    }
+
     /// Returns a sanitized copy with bounded palettes, unique preset IDs, and clean settings.
     pub fn sanitized(&self) -> Self {
         let mut clean_ink = sanitize_swatch_list(&self.ink_palette, Self::default_ink_palette);
@@ -9701,6 +10351,7 @@ impl UserStudioConfig {
 
         let library_folders = sanitize_library_folders(&self.library_folders);
         let library_folder_colors = sanitize_library_folder_colors(&self.library_folder_colors);
+        let library_folder_icons = sanitize_library_folder_icons(&self.library_folder_icons);
         let library_tag_colors = sanitize_library_tag_colors(&self.library_tag_colors);
         let mut tpl_ids = std::collections::HashSet::new();
         let mut next_tpl_seq = 1usize;
@@ -9729,6 +10380,8 @@ impl UserStudioConfig {
             }
             custom_templates.push(tpl);
         }
+
+        let custom_covers = sanitize_custom_covers(&self.custom_covers);
 
         let style_favorites = sanitize_style_favorites(&self.style_favorites);
         let mut saved_elements = sanitize_saved_elements(&self.saved_elements);
@@ -9768,11 +10421,13 @@ impl UserStudioConfig {
             custom_presets: presets,
             library_folders,
             library_folder_colors,
+            library_folder_icons,
             library_tag_colors,
             library_view_mode: self.library_view_mode,
             library_sort_by: self.library_sort_by,
             library_sort_ascending: self.library_sort_ascending,
             custom_templates,
+            custom_covers,
             style_favorites,
             saved_elements,
             sticker_folders,
@@ -10501,6 +11156,139 @@ mod tests {
         let json = serde_json::to_string(&parsed).expect("serialize custom cover");
         let restored: NotebookCover = serde_json::from_str(&json).expect("deserialize custom");
         assert_eq!(restored, parsed);
+
+        // Every built-in cover belongs to a category, has a unique label, and round-trips JSON.
+        let mut labels = std::collections::HashSet::new();
+        for &category in CoverCategory::ALL {
+            assert_eq!(category.covers().len(), 6);
+            for &cover in category.covers() {
+                assert_eq!(cover.category(), Some(category));
+            }
+        }
+        assert_eq!(NotebookCover::ALL.len(), 24);
+        assert_eq!(parsed.category(), None);
+        for &cover in NotebookCover::ALL {
+            assert!(
+                labels.insert(cover.label()),
+                "duplicate cover label: {}",
+                cover.label()
+            );
+            assert!(!cover.description().is_empty());
+            let encoded = serde_json::to_string(&cover).expect("serialize cover");
+            let decoded: NotebookCover = serde_json::from_str(&encoded).expect("deserialize cover");
+            assert_eq!(decoded, cover);
+        }
+    }
+
+    #[test]
+    fn cover_page_invariants_and_legacy_json_compatibility() {
+        let legacy_doc: Document = serde_json::from_str(
+            &serde_json::to_string(&Document::new(800, 1000)).expect("serialize doc"),
+        )
+        .expect("deserialize legacy doc");
+        assert!(!legacy_doc.has_cover_page());
+        assert_eq!(legacy_doc.first_content_page_index(), 0);
+        assert!(legacy_doc.custom_cover.is_none());
+
+        let legacy_cfg: UserStudioConfig = serde_json::from_str("{}").expect("legacy cfg");
+        assert!(legacy_cfg.custom_covers.is_empty());
+
+        let mut doc = Document::new(800, 1000);
+        doc.paper_template = PaperTemplate::Grid;
+        doc.paper_color = PaperColor::WarmCream;
+        let id = doc.alloc_stroke_id();
+        doc.strokes.push(Arc::new(InkStroke::new(
+            id,
+            PenSettings::ball_pen(),
+            vec![StrokeSample::from_xy_pressure(10.0, 20.0, 0.5)],
+            vec![StrokeSample::from_xy_pressure(10.0, 20.0, 0.5)],
+        )));
+        assert!(doc.ensure_cover_page());
+        assert!(doc.has_cover_page());
+        assert_eq!(doc.page_count(), 2);
+        assert_eq!(doc.active_page_index(), 0);
+        assert!(doc.is_cover);
+        assert_eq!(doc.first_content_page_index(), 1);
+        assert_eq!(doc.pages[1].strokes.len(), 1);
+        assert!(!doc.pages[1].is_cover);
+        assert!(!doc.ensure_cover_page());
+
+        assert_cover_page_pinning_invariants(&mut doc);
+
+        // Adding a page from the cover inherits the content page style, not is_cover.
+        let added = doc.add_page(None, None).expect("add page from cover");
+        assert_eq!(added, 1);
+        assert!(!doc.is_cover);
+        assert_eq!(doc.paper_template, PaperTemplate::Blank);
+        assert_eq!(doc.paper_color, PaperColor::WarmCream);
+
+        // Document snapshot propagates custom_cover and is_cover.
+        doc.custom_cover = Some(EmbeddedCoverImage {
+            id: "cov_1".to_string(),
+            name: "My Cover".to_string(),
+            png_bytes: Arc::new(vec![137, 80, 78, 71]),
+        });
+        assert_eq!(doc.cover_display_label(), "My Cover");
+        let cover_snap = doc.document_for_page(0).expect("cover snapshot");
+        assert!(cover_snap.is_cover);
+        assert_eq!(cover_snap.custom_cover, doc.custom_cover);
+        let roundtrip: Document =
+            serde_json::from_str(&serde_json::to_string(&doc).expect("ser")).expect("de");
+        assert!(roundtrip.has_cover_page());
+        assert_eq!(roundtrip.custom_cover, doc.custom_cover);
+    }
+
+    fn assert_cover_page_pinning_invariants(doc: &mut Document) {
+        assert!(!doc.remove_page(0));
+        assert!(!doc.remove_page(1));
+        assert!(!doc.move_page(0, 1));
+        assert!(!doc.move_page(1, 0));
+        assert!(doc.duplicate_page_at(0).is_none());
+        let tpl = CustomPaperTemplate {
+            id: "tpl_1".to_string(),
+            name: "Img".to_string(),
+            kind: CustomTemplateKind::Image,
+            width: 900,
+            height: 1200,
+            pdf_page_index: 0,
+            bytes: Arc::new(vec![1, 2, 3]),
+        };
+        assert!(doc.apply_custom_template_to_page(0, &tpl).is_err());
+        doc.apply_custom_template_to_all_pages(&tpl)
+            .expect("apply all skips cover");
+        assert!(doc.pages[0].is_cover);
+        assert_eq!((doc.pages[0].width, doc.pages[0].height), (900, 1200));
+        assert!(doc.pages[0].custom_image_backdrop.is_none());
+        assert!(doc.pages[1].custom_image_backdrop.is_some());
+    }
+
+    #[test]
+    fn custom_cover_budget_sanitization_enforces_unique_ids_and_caps() {
+        let mut cfg = UserStudioConfig::default();
+        for _ in 0..(MAX_CUSTOM_COVERS + 3) {
+            cfg.custom_covers.push(CustomNotebookCover {
+                id: "dup".to_string(),
+                name: "Cover".to_string(),
+                width: 1000,
+                height: 1400,
+                png_bytes: Arc::new(vec![1, 2, 3, 4]),
+            });
+        }
+        cfg.custom_covers.push(CustomNotebookCover {
+            id: "empty".to_string(),
+            name: "Empty".to_string(),
+            width: 1000,
+            height: 1400,
+            png_bytes: Arc::new(Vec::new()),
+        });
+        let clean_cfg = cfg.sanitized();
+        assert_eq!(clean_cfg.custom_covers.len(), MAX_CUSTOM_COVERS);
+        let unique_ids: std::collections::HashSet<&str> = clean_cfg
+            .custom_covers
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(unique_ids.len(), MAX_CUSTOM_COVERS);
     }
 
     #[test]
@@ -10882,6 +11670,48 @@ mod tests {
                 < 1e-6
         );
         assert!((UserStudioConfig::sanitize_ui_scale(1.254) - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn library_folder_icons_sanitize_remap_remove_and_deserialize_legacy() {
+        assert_eq!(sanitize_folder_icon("  📚  "), Some("📚".to_string()));
+        assert_eq!(sanitize_folder_icon("⚛️"), Some("⚛️".to_string()));
+        assert_eq!(sanitize_folder_icon(""), None);
+        assert_eq!(sanitize_folder_icon("a b"), None);
+        assert_eq!(sanitize_folder_icon("a/b"), None);
+        assert_eq!(sanitize_folder_icon("a\nb"), None);
+        assert_eq!(sanitize_folder_icon(&"⭐".repeat(20)), None);
+
+        let mut raw_icons = BTreeMap::new();
+        raw_icons.insert(r"..\School\\Math\".to_string(), " 🧮 ".to_string());
+        raw_icons.insert("Bad/Icon".to_string(), "a/b".to_string());
+        raw_icons.insert("  /..// ".to_string(), "⭐".to_string());
+        let mut clean = UserStudioConfig {
+            library_folder_icons: raw_icons,
+            ..UserStudioConfig::default()
+        }
+        .sanitized();
+        assert_eq!(clean.folder_icon("school/MATH"), Some("🧮"));
+        assert_eq!(clean.folder_icon("Bad/Icon"), None);
+
+        assert!(clean.set_folder_icon("School", Some("🎓")));
+        assert!(!clean.set_folder_icon("school", Some("🎓")));
+        assert!(!clean.set_folder_icon("School", Some("bad/slash")));
+        assert_eq!(clean.folder_icon("SCHOOL"), Some("🎓"));
+
+        clean.remap_folder_icons("School", "Archive/College");
+        assert_eq!(clean.folder_icon("School"), None);
+        assert_eq!(clean.folder_icon("Archive/College"), Some("🎓"));
+        assert_eq!(clean.folder_icon("archive/college/math"), Some("🧮"));
+
+        clean.remove_folder_icons("Archive/College");
+        assert_eq!(clean.folder_icon("Archive/College"), None);
+        assert_eq!(clean.folder_icon("Archive/College/Math"), None);
+
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy json");
+        assert!(legacy.library_folder_icons.is_empty());
+        let empty_json = serde_json::to_string(&legacy).expect("serialize empty");
+        assert!(!empty_json.contains("library_folder_icons"));
     }
 
     #[test]

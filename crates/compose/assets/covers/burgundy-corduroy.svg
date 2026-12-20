@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <pattern id="pcCorduroy" width="28" height="100" patternUnits="userSpaceOnUse">
+      <rect width="28" height="100" fill="#5B2333"/>
+      <rect x="0" width="12" height="100" fill="#6E2D40"/>
+      <rect x="12" width="4" height="100" fill="#421723"/>
+    </pattern>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#pcCorduroy)"/>
+  <rect x="0" y="0" width="200" height="1960" fill="#3D1420" opacity="0.85"/>
+  <line x1="200" y1="0" x2="200" y2="1960" stroke="#280B13" stroke-width="5"/>
+  <rect x="520" y="540" width="520" height="160" rx="16" fill="#421723" stroke="#C5A059" stroke-width="3" opacity="0.9"/>
+</svg>

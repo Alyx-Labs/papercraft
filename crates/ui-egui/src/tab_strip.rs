@@ -680,6 +680,7 @@ struct NotebookTabDraw<'a> {
     suppress_click: bool,
     title: &'a str,
     cover: papercraft_doc::NotebookCover,
+    custom_cover: Option<&'a papercraft_doc::EmbeddedCoverImage>,
     meta: TabMetaInfo,
     toolbar_pos: ToolbarPosition,
 }
@@ -972,7 +973,7 @@ fn paint_tab_drag_feedback(
         }
     }
 
-    if let Some((title, cover)) = tab_display_info(app, ds.tab_index) {
+    if let Some((title, cover, custom_cover)) = tab_display_info(app, ds.tab_index) {
         let ghost_painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             base_id.with("drag_ghost"),
@@ -1004,11 +1005,11 @@ fn paint_tab_drag_feedback(
                 ),
                 TAB_COVER_SIZE,
             );
-            crate::customization_modals::paint_hardcover_book_cover(
+            crate::cover_art::paint_notebook_cover_with_custom(
                 &ghost_painter,
                 cover_rect,
                 cover,
-                None,
+                custom_cover,
                 crate::theme::header_hairline(t),
             );
             let text_left = cover_rect.right() + 7.0;
@@ -1037,11 +1038,11 @@ fn paint_tab_drag_feedback(
                 StrokeKind::Inside,
             );
             let cover_rect = Rect::from_center_size(ghost_rect.center(), VERT_COVER_SIZE);
-            crate::customization_modals::paint_hardcover_book_cover(
+            crate::cover_art::paint_notebook_cover_with_custom(
                 &ghost_painter,
                 cover_rect,
                 cover,
-                None,
+                custom_cover,
                 crate::theme::header_hairline(t),
             );
         }
@@ -1281,16 +1282,24 @@ fn draw_tab_info_popover(
 fn tab_display_info(
     app: &PaperCraftApp,
     tab_index: usize,
-) -> Option<(&str, papercraft_doc::NotebookCover)> {
+) -> Option<(
+    &str,
+    papercraft_doc::NotebookCover,
+    Option<&papercraft_doc::EmbeddedCoverImage>,
+)> {
     if tab_index == app.session.active_notebook
         && app.session.active_notebook < app.session.notebooks.len()
     {
-        Some((app.session.doc.title.as_str(), app.session.doc.cover))
+        Some((
+            app.session.doc.title.as_str(),
+            app.session.doc.cover,
+            app.session.doc.custom_cover.as_ref(),
+        ))
     } else {
         app.session
             .notebooks
             .get(tab_index)
-            .map(|doc| (doc.title.as_str(), doc.cover))
+            .map(|doc| (doc.title.as_str(), doc.cover, doc.custom_cover.as_ref()))
     }
 }
 
@@ -1535,11 +1544,11 @@ fn draw_notebook_tab(
     );
 
     let content_painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    crate::customization_modals::paint_hardcover_book_cover(
+    crate::cover_art::paint_notebook_cover_with_custom(
         &content_painter,
         cover_rect,
         spec.cover,
-        None,
+        spec.custom_cover,
         crate::theme::header_hairline(t),
     );
 
@@ -1684,11 +1693,11 @@ fn draw_vertical_notebook_tab(
     let cover_scale = (rect.height() / VERT_TAB_HEIGHT).clamp(0.65, 1.0);
     let cover_center = pos2(rect.center().x - 1.0, rect.center().y + 3.5 * cover_scale);
     let cover_rect = Rect::from_center_size(cover_center, VERT_COVER_SIZE * cover_scale);
-    crate::customization_modals::paint_hardcover_book_cover(
+    crate::cover_art::paint_notebook_cover_with_custom(
         &content_painter,
         cover_rect,
         spec.cover,
-        None,
+        spec.custom_cover,
         crate::theme::header_hairline(t),
     );
 
@@ -1995,7 +2004,7 @@ fn draw_strip(
             let rect = Rect::from_min_size(pos2(x, strip.top()), Vec2::new(tab_w, strip.height()));
             let tab = &tabs[pos_idx];
             let active = active_pos == Some(pos_idx);
-            let Some((title, cover)) = tab_display_info(app, tab.index) else {
+            let Some((title, cover, custom_cover)) = tab_display_info(app, tab.index) else {
                 continue;
             };
             let meta = tab_meta_info(app, tab.index);
@@ -2021,6 +2030,7 @@ fn draw_strip(
                     suppress_click,
                     title,
                     cover,
+                    custom_cover,
                     meta,
                     toolbar_pos,
                 },
@@ -2179,7 +2189,7 @@ fn draw_vertical_strip(
                 Rect::from_min_size(pos2(strip.left(), y), Vec2::new(strip.width(), vert_tab_h));
             let tab = &tabs[pos_idx];
             let active = active_pos == Some(pos_idx);
-            let Some((title, cover)) = tab_display_info(app, tab.index) else {
+            let Some((title, cover, custom_cover)) = tab_display_info(app, tab.index) else {
                 continue;
             };
             let meta = tab_meta_info(app, tab.index);
@@ -2205,6 +2215,7 @@ fn draw_vertical_strip(
                     suppress_click,
                     title,
                     cover,
+                    custom_cover,
                     meta,
                     toolbar_pos,
                 },

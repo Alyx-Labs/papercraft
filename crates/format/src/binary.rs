@@ -4,8 +4,9 @@ use std::sync::Arc;
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use papercraft_color::Color;
 use papercraft_doc::{
-    BufferAveraging, BufferPreprocessor, Document, EmbeddedImageTemplate, EmbeddedPdf,
-    GeometricShape, InkStroke, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES,
+    BufferAveraging, BufferPreprocessor, Document, EmbeddedCoverImage, EmbeddedImageTemplate,
+    EmbeddedPdf, GeometricShape, InkStroke, MAX_CUSTOM_COVER_IMAGE_BYTES,
+    MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES,
     MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_PAGE_IMAGES,
     MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES, MAX_TAGS_PER_NOTEBOOK,
     MAX_TEXT_SIZE, MAX_TEXT_SPANS, MIN_TEXT_SIZE, MathEquation, NotebookCover, NotebookPage,
@@ -50,6 +51,24 @@ fn write_cover(out: &mut Vec<u8>, v: NotebookCover) {
             out.push(g);
             out.push(b);
         }
+        NotebookCover::RisographArch => out.push(7),
+        NotebookCover::SoftDusk => out.push(8),
+        NotebookCover::BrutalistMonolith => out.push(9),
+        NotebookCover::SunburstWaves => out.push(10),
+        NotebookCover::BauhausBalance => out.push(11),
+        NotebookCover::NordicAurora => out.push(12),
+        NotebookCover::IsometricCubes => out.push(13),
+        NotebookCover::CopperTopography => out.push(14),
+        NotebookCover::GoldenCircuit => out.push(15),
+        NotebookCover::BlueprintGrid => out.push(16),
+        NotebookCover::OrbitalGeometry => out.push(17),
+        NotebookCover::DraftingVellum => out.push(18),
+        NotebookCover::BurgundyCorduroy => out.push(19),
+        NotebookCover::SageCheck => out.push(20),
+        NotebookCover::LinenGrid => out.push(21),
+        NotebookCover::BotanicalFern => out.push(22),
+        NotebookCover::TerrazzoStone => out.push(23),
+        NotebookCover::WovenHerringbone => out.push(24),
     }
 }
 
@@ -66,6 +85,24 @@ fn read_cover(r: &mut Reader<'_>) -> Result<NotebookCover, FormatError> {
             g: r.read_u8()?,
             b: r.read_u8()?,
         }),
+        7 => Ok(NotebookCover::RisographArch),
+        8 => Ok(NotebookCover::SoftDusk),
+        9 => Ok(NotebookCover::BrutalistMonolith),
+        10 => Ok(NotebookCover::SunburstWaves),
+        11 => Ok(NotebookCover::BauhausBalance),
+        12 => Ok(NotebookCover::NordicAurora),
+        13 => Ok(NotebookCover::IsometricCubes),
+        14 => Ok(NotebookCover::CopperTopography),
+        15 => Ok(NotebookCover::GoldenCircuit),
+        16 => Ok(NotebookCover::BlueprintGrid),
+        17 => Ok(NotebookCover::OrbitalGeometry),
+        18 => Ok(NotebookCover::DraftingVellum),
+        19 => Ok(NotebookCover::BurgundyCorduroy),
+        20 => Ok(NotebookCover::SageCheck),
+        21 => Ok(NotebookCover::LinenGrid),
+        22 => Ok(NotebookCover::BotanicalFern),
+        23 => Ok(NotebookCover::TerrazzoStone),
+        24 => Ok(NotebookCover::WovenHerringbone),
         other => Err(FormatError::BinaryCorrupt(format!(
             "unknown cover tag {other}"
         ))),
@@ -278,6 +315,7 @@ const EXT_TAG_ELEMENT_Z_ORDER: u8 = 9;
 const EXT_TAG_ELEMENT_GROUPS: u8 = 10;
 const EXT_TAG_IMAGE_SVGS: u8 = 11;
 const EXT_TAG_IMAGE_MATH: u8 = 12;
+const EXT_TAG_COVER_PAGE_AND_CUSTOM_COVER: u8 = 13;
 
 fn write_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -638,6 +676,66 @@ fn write_page_extensions(
     write_document_identity_extension(out, doc);
     write_element_z_order_extension(out, pages);
     write_element_groups_extension(out, pages);
+    write_cover_page_and_custom_cover_extension(out, doc, pages)?;
+    Ok(())
+}
+
+fn write_cover_page_and_custom_cover_extension(
+    out: &mut Vec<u8>,
+    doc: &Document,
+    pages: &ResolvedPagesRef<'_>,
+) -> Result<(), FormatError> {
+    let has_cover_page = pages.iter().next().is_some_and(|p| p.is_cover);
+    let clean_cover = match &doc.custom_cover {
+        Some(raw) => {
+            if raw.png_bytes.len() > MAX_CUSTOM_COVER_IMAGE_BYTES {
+                return Err(FormatError::PayloadTooLarge {
+                    limit_bytes: MAX_CUSTOM_COVER_IMAGE_BYTES,
+                });
+            }
+            raw.sanitized()
+        }
+        None => None,
+    };
+    if !has_cover_page && clean_cover.is_none() {
+        return Ok(());
+    }
+    let flags = u8::from(has_cover_page) | (u8::from(clean_cover.is_some()) << 1);
+    out.push(EXT_TAG_COVER_PAGE_AND_CUSTOM_COVER);
+    out.push(flags);
+    if let Some(cov) = clean_cover {
+        write_str(out, &cov.id);
+        write_str(out, &cov.name);
+        write_varint(out, cov.png_bytes.len() as u64);
+        out.extend_from_slice(&cov.png_bytes);
+    }
+    Ok(())
+}
+
+fn read_cover_page_and_custom_cover_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+    ext: &mut DecodedExtensions,
+) -> Result<(), FormatError> {
+    let flags = r.read_u8()?;
+    let has_cover_page = (flags & 0x01) != 0;
+    let has_custom_cover = (flags & 0x02) != 0;
+    for (idx, page) in pages.iter_mut().enumerate() {
+        page.is_cover = idx == 0 && has_cover_page;
+    }
+    if has_custom_cover {
+        let id = r.read_str()?;
+        let name = r.read_str()?;
+        let byte_len =
+            r.read_varint_usize(MAX_CUSTOM_COVER_IMAGE_BYTES, "custom cover image bytes")?;
+        let png_bytes = r.read_bytes(byte_len)?.to_vec();
+        ext.custom_cover = EmbeddedCoverImage {
+            id,
+            name,
+            png_bytes: Arc::new(png_bytes),
+        }
+        .sanitized();
+    }
     Ok(())
 }
 
@@ -786,6 +884,7 @@ struct DecodedExtensions {
     updated_at_ms: i64,
     pdf_documents: Vec<EmbeddedPdf>,
     image_templates: Vec<EmbeddedImageTemplate>,
+    custom_cover: Option<EmbeddedCoverImage>,
 }
 
 fn write_document_identity_extension(out: &mut Vec<u8>, doc: &Document) {
@@ -1280,6 +1379,7 @@ fn read_page_extensions(
     let mut seen_element_groups = false;
     let mut seen_image_svgs = false;
     let mut seen_image_math = false;
+    let mut seen_cover_ext = false;
     while r.has_remaining() {
         let tag = r.read_u8()?;
         match tag {
@@ -1330,6 +1430,10 @@ fn read_page_extensions(
             EXT_TAG_IMAGE_MATH if seen_objects && !seen_image_math => {
                 seen_image_math = true;
                 read_image_math_extension(r, pages)?;
+            }
+            EXT_TAG_COVER_PAGE_AND_CUSTOM_COVER if !seen_cover_ext => {
+                seen_cover_ext = true;
+                read_cover_page_and_custom_cover_extension(r, pages, &mut ext)?;
             }
             _ => {
                 return Err(FormatError::BinaryCorrupt(format!(
@@ -2290,6 +2394,7 @@ pub fn decode_binary_v2(bytes: &[u8]) -> Result<Document, FormatError> {
     doc.id = ext.id;
     doc.title = sanitize_notebook_title(&title);
     doc.cover = cover;
+    doc.custom_cover = ext.custom_cover;
     doc.folder_path = ext.folder_path;
     doc.favorite = ext.favorite;
     doc.tags = ext.tags;

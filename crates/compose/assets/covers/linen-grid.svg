@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <pattern id="pcLinenGrid" width="150" height="150" patternUnits="userSpaceOnUse">
+      <rect width="150" height="150" fill="#42728C"/>
+      <path d="M 150 0 L 0 0 0 150" fill="none" stroke="#E2B75B" stroke-width="6"/>
+    </pattern>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#pcLinenGrid)"/>
+  <rect x="0" y="0" width="160" height="1960" fill="#2E5468"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#E2B75B" stroke-width="4" opacity="0.65"/>
+</svg>

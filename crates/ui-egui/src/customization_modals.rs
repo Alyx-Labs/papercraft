@@ -80,166 +80,6 @@ impl CoverColorDraftState {
     }
 }
 
-/// Paints a realistic hardcover book cover with spine, elastic band, shadow, and label plate.
-pub(crate) fn paint_hardcover_book_cover(
-    p: &egui::Painter,
-    rect: Rect,
-    cover: NotebookCover,
-    title: Option<&str>,
-    border: Color32,
-) {
-    let r_spine = (rect.width() * 0.045).clamp(2.0, 4.0).round() as u8;
-    let r_outer = (rect.width() * 0.085).clamp(3.0, 6.0).round() as u8;
-    let cover_radius = CornerRadius {
-        nw: r_spine,
-        sw: r_spine,
-        ne: r_outer,
-        se: r_outer,
-    };
-    let spine_radius = CornerRadius {
-        nw: r_spine,
-        sw: r_spine,
-        ne: 0,
-        se: 0,
-    };
-
-    let shadow_dy = (rect.height() * 0.028).clamp(1.5, 3.0);
-    p.rect_filled(
-        rect.translate(Vec2::new(0.0, shadow_dy)),
-        cover_radius,
-        Color32::from_black_alpha(30),
-    );
-
-    let primary = to_color32(cover.primary_color());
-    let spine = to_color32(cover.spine_color());
-    p.rect_filled(rect, cover_radius, primary);
-
-    let spine_w = (rect.width() * 0.21).clamp(5.0, 16.0);
-    let spine_rect = Rect::from_min_size(rect.min, Vec2::new(spine_w, rect.height()));
-    p.rect_filled(spine_rect, spine_radius, spine);
-    p.line_segment(
-        [
-            pos2(spine_rect.right(), rect.top() + 2.0),
-            pos2(spine_rect.right(), rect.bottom() - 2.0),
-        ],
-        Stroke::new(1.0, Color32::from_white_alpha(45)),
-    );
-
-    let has_band = rect.width() >= 24.0;
-    let band_x = if has_band {
-        let offset = (rect.width() * 0.11).clamp(4.0, 8.5);
-        let band_w = (rect.width() * 0.042).clamp(2.0, 3.2);
-        let x = rect.right() - offset;
-        p.rect_filled(
-            Rect::from_min_size(
-                pos2(x, rect.top() + 1.0),
-                Vec2::new(band_w, rect.height() - 2.0),
-            ),
-            0.0,
-            spine.gamma_multiply(0.85),
-        );
-        x
-    } else {
-        rect.right() - 3.0
-    };
-
-    if rect.width() >= 22.0 {
-        paint_cover_label_plate(p, rect, spine_rect.right(), band_x, primary, title);
-    }
-
-    p.rect_stroke(
-        rect,
-        cover_radius,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-}
-
-fn paint_cover_label_plate(
-    p: &egui::Painter,
-    rect: Rect,
-    spine_right: f32,
-    band_left: f32,
-    primary: Color32,
-    title: Option<&str>,
-) {
-    let plate_x = spine_right + (rect.width() * 0.10).clamp(3.0, 8.0);
-    let right_pad = (rect.width() * 0.075).clamp(2.0, 6.0);
-    let plate_w = (band_left - right_pad - plate_x).max(6.0);
-    let plate_h = (rect.height() * 0.25).max(5.0);
-    let plate_rect = Rect::from_min_size(
-        pos2(plate_x, rect.top() + rect.height() * 0.21),
-        Vec2::new(plate_w, plate_h),
-    );
-
-    p.rect_filled(
-        plate_rect,
-        2.5,
-        Color32::from_rgba_unmultiplied(252, 250, 246, 238),
-    );
-    p.rect_stroke(
-        plate_rect,
-        2.5,
-        Stroke::new(0.75, Color32::from_black_alpha(40)),
-        StrokeKind::Inside,
-    );
-
-    if let Some(title_txt) = title.map(str::trim).filter(|s| !s.is_empty())
-        && plate_w >= 24.0
-        && plate_h >= 14.0
-    {
-        let pad_x = if plate_w >= 40.0 { 3.5 } else { 2.0 };
-        let pad_y = if plate_h >= 24.0 { 2.5 } else { 1.5 };
-        let text_rect = plate_rect.shrink2(Vec2::new(pad_x, pad_y));
-        let font_size = (plate_h * 0.28).clamp(6.0, 9.5);
-        let mut job = egui::text::LayoutJob::single_section(
-            title_txt.to_string(),
-            egui::TextFormat {
-                font_id: egui::FontId::proportional(font_size),
-                color: Color32::from_rgb(0x1E, 0x22, 0x2B),
-                ..Default::default()
-            },
-        );
-        job.halign = egui::Align::Center;
-        job.wrap.max_width = text_rect.width().max(8.0);
-        job.wrap.max_rows = 2;
-        job.wrap.break_anywhere = true;
-        job.wrap.overflow_character = Some('…');
-        let galley = p.ctx().fonts_mut(|f| f.layout_job(job));
-        let text_y = (text_rect.center().y - galley.size().y * 0.5).max(text_rect.top());
-        p.with_clip_rect(plate_rect).galley(
-            pos2(text_rect.center().x, text_y),
-            galley,
-            Color32::BLACK,
-        );
-        return;
-    }
-
-    if plate_w >= 12.0 {
-        let line_y1 = plate_rect.top() + plate_rect.height() * 0.38;
-        let line_y2 = plate_rect.top() + plate_rect.height() * 0.68;
-        p.line_segment(
-            [
-                pos2(plate_rect.left() + 3.0, line_y1),
-                pos2(plate_rect.right() - 3.0, line_y1),
-            ],
-            Stroke::new(1.3, primary.gamma_multiply(0.85)),
-        );
-        if plate_w >= 18.0 {
-            p.line_segment(
-                [
-                    pos2(plate_rect.left() + 3.0, line_y2),
-                    pos2(
-                        (plate_rect.right() - 6.0).max(plate_rect.left() + 5.0),
-                        line_y2,
-                    ),
-                ],
-                Stroke::new(1.0, Color32::from_black_alpha(105)),
-            );
-        }
-    }
-}
-
 fn color32_luma(c: Color32) -> f32 {
     0.299 * (f32::from(c.r()) / 255.0)
         + 0.587 * (f32::from(c.g()) / 255.0)
@@ -623,6 +463,9 @@ pub(crate) fn create_new_notebook_from_draft(app: &mut PaperCraftApp) -> Result<
     if let Some(ref tpl_id) = app.view.new_notebook_custom_template_id {
         payload["custom_template_id"] = json!(tpl_id);
     }
+    if let Some(ref cov_id) = app.view.new_notebook_custom_cover_id {
+        payload["custom_cover_id"] = json!(cov_id);
+    }
     if let Err(err) = app.session.execute("notebook.create", &payload) {
         let msg = err.to_string();
         app.view.template_import_error = Some(msg.clone());
@@ -683,13 +526,39 @@ pub(crate) fn save_notebook_settings_from_draft(app: &mut PaperCraftApp) {
     // 1. Notebook identity & cover
     let trimmed_title = app.view.notebook_title_draft.trim().to_string();
     let title_changed = !trimmed_title.is_empty() && trimmed_title != app.session.doc.title;
-    let cover_changed = app.view.notebook_cover_draft != app.session.doc.cover;
+    let current_custom_id = app
+        .session
+        .doc
+        .custom_cover
+        .as_ref()
+        .map(|c| c.id.as_str())
+        .filter(|id| !id.is_empty());
+    let custom_cover_cleared =
+        app.view.notebook_settings_clear_custom_cover && app.session.doc.custom_cover.is_some();
+    let custom_cover_selected = app
+        .view
+        .notebook_settings_custom_cover_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && app.session.prefs.custom_covers.iter().any(|c| c.id == *id));
+    let custom_cover_changed = custom_cover_cleared
+        || custom_cover_selected.is_some_and(|id| Some(id) != current_custom_id);
+    let builtin_cover_changed =
+        app.view.notebook_cover_draft != app.session.doc.cover && custom_cover_selected.is_none();
+    let cover_changed = custom_cover_changed || builtin_cover_changed;
     if title_changed || cover_changed {
-        let mut rename_payload = json!({
-            "cover": app.view.notebook_cover_draft,
-        });
+        let mut rename_payload = json!({});
         if !trimmed_title.is_empty() {
             rename_payload["title"] = json!(trimmed_title);
+        }
+        if cover_changed {
+            if let Some(cov_id) = custom_cover_selected {
+                rename_payload["custom_cover_id"] = json!(cov_id);
+            } else {
+                rename_payload["cover"] = json!(app.view.notebook_cover_draft);
+                if custom_cover_cleared {
+                    rename_payload["clear_custom_cover"] = json!(true);
+                }
+            }
         }
         let _ = app.session.execute("notebook.rename", &rename_payload);
     }
@@ -734,13 +603,37 @@ pub(crate) fn save_notebook_settings_from_draft(app: &mut PaperCraftApp) {
 
     // 3. Page template / tint / custom backdrop / rotation / dimensions
     let prev_dims = (app.session.doc.width, app.session.doc.height);
+    let ref_idx = if app.session.doc.is_cover {
+        app.session.doc.first_content_page_index()
+    } else {
+        app.session.doc.active_page_index()
+    };
+    let (ref_w, ref_h, ref_tpl, ref_col, ref_cust) = app
+        .session
+        .doc
+        .with_resolved_page(ref_idx, |p| {
+            (
+                p.width,
+                p.height,
+                p.paper_template,
+                p.paper_color,
+                p.custom_template_id.clone(),
+            )
+        })
+        .unwrap_or((
+            app.session.doc.width,
+            app.session.doc.height,
+            app.session.doc.paper_template,
+            app.session.doc.paper_color,
+            app.session.doc.custom_template_id.clone(),
+        ));
     let template_changed = apply_all
-        || app.view.page_setup_template != app.session.doc.paper_template
-        || app.view.page_setup_color != app.session.doc.paper_color
-        || app.view.page_setup_custom_template_id != app.session.doc.custom_template_id
+        || app.view.page_setup_template != ref_tpl
+        || app.view.page_setup_color != ref_col
+        || app.view.page_setup_custom_template_id != ref_cust
         || app.view.page_setup_clear_custom;
     if template_changed {
-        let cmd = if apply_all {
+        let cmd = if apply_all || app.session.doc.is_cover {
             "page.applyTemplateAll"
         } else {
             "page.setTemplate"
@@ -776,7 +669,8 @@ pub(crate) fn save_notebook_settings_from_draft(app: &mut PaperCraftApp) {
         app.view.fit_requested = true;
     }
 
-    let needs_size_update = (app.session.doc.width, app.session.doc.height) != (eff_w, eff_h)
+    let size_apply_all = apply_all || app.session.doc.is_cover;
+    let needs_size_update = (ref_w, ref_h) != (eff_w, eff_h)
         || (apply_all
             && app
                 .session
@@ -788,7 +682,7 @@ pub(crate) fn save_notebook_settings_from_draft(app: &mut PaperCraftApp) {
         let _ = app.session.execute(
             "page.setSize",
             &json!({
-                "apply_all": apply_all,
+                "apply_all": size_apply_all,
                 "resolution": app.view.page_setup_format.preset,
                 "orientation": app.view.page_setup_format.orientation,
                 "width": eff_w,
@@ -2004,8 +1898,8 @@ mod tests {
                                     time_s: &mut f64,
                                     dark: bool,
                                     settings: bool| {
-            let mut joined = String::new();
-            for delta_y in [-450.0_f32, -450.0, 0.0] {
+            let mut seen = String::new();
+            for delta_y in [-450.0_f32, -450.0, -450.0, -450.0, -450.0, 0.0] {
                 let mut events = vec![egui::Event::PointerMoved(egui::pos2(800.0, 420.0))];
                 if delta_y.abs() > 0.1 {
                     events.push(egui::Event::MouseWheel {
@@ -2016,7 +1910,9 @@ mod tests {
                         modifiers: egui::Modifiers::NONE,
                     });
                 }
-                joined = run_step_texts(ctx, app, time_s, dark, settings, events);
+                let frame_txt = run_step_texts(ctx, app, time_s, dark, settings, events);
+                seen.push(' ');
+                seen.push_str(&frame_txt);
             }
             *time_s += 0.5;
             let _ = run_step_texts(
@@ -2027,7 +1923,7 @@ mod tests {
                 settings,
                 vec![egui::Event::PointerGone],
             );
-            joined
+            seen
         };
 
         modal::open(&mut app, modal::ActiveModal::NewNotebook);
@@ -2039,19 +1935,26 @@ mod tests {
         assert!(app.view.cover_color_draft.open);
         assert_eq!(app.view.cover_color_draft.hex_draft, "#2B7A78");
 
-        // Cover gallery renders Classic Hardcovers, Studio Palette, and Custom Color without Paper clutter.
+        // Cover gallery renders all cover categories, Studio Palette, and Custom Color without Paper clutter.
         let mut joined = String::new();
         for _ in 0..3 {
             joined = run_step_texts(&ctx, &mut app, &mut time_s, true, false, Vec::new());
         }
         assert!(joined.contains("New Notebook"));
         assert!(joined.contains("Classic Hardcovers"));
-        assert!(joined.contains("Studio Palette"));
+        assert!(joined.contains("Artistic & Editorial"));
         assert!(!joined.contains("Essentials"));
 
         let scrolled_joined = scroll_gallery_texts(&ctx, &mut app, &mut time_s, true, false);
-        assert!(scrolled_joined.contains("Custom Color"));
-        assert!(scrolled_joined.contains("Quick cover colors"));
+        for expected in [
+            "Technical & Precision",
+            "Textured & Pattern",
+            "Studio Palette",
+            "Custom Color",
+            "Quick cover colors",
+        ] {
+            assert!(scrolled_joined.contains(expected), "missing {expected:?}");
+        }
 
         // Switching to Paper mode renders categorized paper templates cleanly.
         app.view.new_notebook_step = 1;

@@ -263,6 +263,8 @@ pub(crate) struct FolderNode {
     pub(crate) total_notebooks: usize,
     /// Optional custom display color assigned by the user.
     pub(crate) color: Option<Color>,
+    /// Optional monochrome emoji icon assigned by the user.
+    pub(crate) icon: Option<String>,
 }
 
 impl FolderNode {
@@ -320,6 +322,7 @@ pub(crate) fn folder_tree(app: &PaperCraftApp) -> Vec<FolderNode> {
                 .filter(|doc| path_within(&doc.folder_path, path))
                 .count(),
             color: app.session.prefs.folder_color(path),
+            icon: app.session.prefs.folder_icon(path).map(str::to_string),
         })
         .collect()
 }
@@ -931,7 +934,7 @@ pub(crate) fn move_to_folder_menu_contents(
                     } else {
                         node.name().to_string()
                     };
-                    let icon_color = node.color.map(|c| folder_visual_colors(Some(c), t).icon);
+                    let icon_color = Some(folder_visual_colors(node.color, t).icon);
                     if menu_item_tinted(ui, icon, icon_color, &label, !here, false, t).clicked() {
                         actions.push(LibraryAction::MoveNotebook {
                             index,
@@ -1102,6 +1105,8 @@ struct NavRowSpec<'a> {
     drop: DropKind,
     muted: bool,
     item_color: Option<Color>,
+    tint_icon_at_rest: bool,
+    emoji_icon: Option<&'a str>,
     touch_ergonomics: bool,
 }
 
@@ -1242,7 +1247,7 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
             t.text
         };
         let fg = crate::motion::lerp_color(rest_fg, active_label_fg, select_t);
-        let icon_fg = if spec.item_color.is_some() {
+        let icon_fg = if spec.item_color.is_some() || spec.tint_icon_at_rest {
             crate::motion::lerp_color(vis.icon, vis.selected_text, select_t * 0.35)
         } else {
             crate::motion::lerp_color(rest_fg, vis.icon, select_t)
@@ -1257,7 +1262,19 @@ fn nav_row(ui: &mut egui::Ui, spec: &NavRowSpec<'_>, t: &Tokens) -> NavRowRespon
                 paint_icon(p, r.shrink(1.0), icon, t.icon_fg_muted);
             }
         }
-        paint_icon(p, icon_rect, spec.icon, icon_fg);
+        if let Some(emoji) = spec.emoji_icon {
+            let badge_rect = Rect::from_center_size(icon_rect.center(), Vec2::splat(m.icon_size));
+            p.rect_filled(badge_rect, CornerRadius::same(4), icon_fg);
+            paint_folder_emoji(
+                ui,
+                badge_rect.center(),
+                m.icon_size * 0.66,
+                emoji,
+                vis.on_icon,
+            );
+        } else {
+            paint_icon(p, icon_rect, spec.icon, icon_fg);
+        }
 
         let label_right = rect.right() - m.slot_width - 10.0;
         let galley = truncated_galley(ui, spec.label, m.font_size, fg, label_right - x);
@@ -1332,9 +1349,9 @@ fn sidebar_primary_heading(ui: &mut egui::Ui, title: &str, t: &Tokens) {
     );
 }
 
-fn section_header(ui: &mut egui::Ui, title: &str, add_tooltip: Option<&str>, t: &Tokens) -> bool {
+fn section_header(ui: &mut egui::Ui, title: &str, t: &Tokens) -> egui::Response {
     let width = ui.available_width().max(1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     let galley =
         ui.painter()
             .layout_no_wrap(title.to_string(), FontId::proportional(12.0), t.text_muted);
@@ -1343,36 +1360,7 @@ fn section_header(ui: &mut egui::Ui, title: &str, add_tooltip: Option<&str>, t: 
         galley,
         t.text_muted,
     );
-    let Some(tooltip) = add_tooltip else {
-        return false;
-    };
-    let btn_rect = Rect::from_center_size(
-        pos2(rect.right() - 14.0, rect.center().y),
-        Vec2::splat(26.0),
-    );
-    let resp = ui
-        .interact(
-            btn_rect,
-            ui.scope_id().with(("section_add", title)),
-            Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip);
-    let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
-    if hover_t > 0.02 {
-        ui.painter().rect_filled(
-            btn_rect,
-            CornerRadius::same(6),
-            t.border.gamma_multiply(0.7 * hover_t),
-        );
-    }
-    paint_icon(
-        ui.painter(),
-        btn_rect.shrink(5.5),
-        Icon::Plus,
-        crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hover_t),
-    );
-    resp.clicked()
+    resp
 }
 
 struct TagEntry {
@@ -1659,6 +1647,27 @@ fn draw_library_nav_with_notice(
             draw_tag_section(ui, &snapshot, mode, t, &mut actions);
         }
         ui.add_space(10.0);
+        if mode == NavMode::Sidebar {
+            let can_add = snapshot.folder_count < MAX_LIBRARY_FOLDERS;
+            let rem_h = ui.available_height().max(24.0);
+            let (_, bg_resp) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width().max(1.0), rem_h),
+                Sense::click(),
+            );
+            let menu_w = 220.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
+            egui::Popup::context_menu(&bg_resp)
+                .width(menu_w)
+                .show(|ui| {
+                    if menu_item(ui, Icon::FolderPlus, "New Folder...", can_add, false, t).clicked()
+                    {
+                        actions.push(LibraryAction::NewFolder {
+                            parent: String::new(),
+                            move_notebook: None,
+                        });
+                        ui.close();
+                    }
+                });
+        }
     });
     for action in actions {
         apply_library_action(app, action);
@@ -1910,6 +1919,8 @@ fn draw_primary_nav_entry(
         drop: entry.drop,
         muted: false,
         item_color: None,
+        tint_icon_at_rest: false,
+        emoji_icon: None,
         touch_ergonomics: snap.touch_ergonomics,
     };
     let resp = nav_row(ui, &spec, t);
@@ -1947,7 +1958,7 @@ fn draw_library_views(
         sidebar_primary_heading(ui, "Library", t);
         ui.add_space(6.0);
     } else {
-        let _ = section_header(ui, "LIBRARY", None, t);
+        let _ = section_header(ui, "LIBRARY", t);
     }
     let primary_entries = [
         PrimaryNavEntry {
@@ -2004,33 +2015,57 @@ fn draw_folder_section(
     actions: &mut Vec<LibraryAction>,
 ) {
     let can_add = snap.folder_count < MAX_LIBRARY_FOLDERS;
-    let add_tip = can_add.then_some("New folder");
-    if section_header(ui, "Folders", add_tip, t) {
-        actions.push(LibraryAction::NewFolder {
-            parent: String::new(),
-            move_notebook: None,
-        });
-        if mode == NavMode::Popup {
-            ui.close();
-        }
+    let sidebar = mode == NavMode::Sidebar;
+    let header_resp = section_header(ui, "Folders", t);
+    let menu_w = 220.0_f32.min((ui.ctx().content_rect().width() - 24.0).max(150.0));
+    if sidebar {
+        egui::Popup::context_menu(&header_resp)
+            .width(menu_w)
+            .show(|ui| {
+                if menu_item(ui, Icon::FolderPlus, "New Folder...", can_add, false, t).clicked() {
+                    actions.push(LibraryAction::NewFolder {
+                        parent: String::new(),
+                        move_notebook: None,
+                    });
+                    ui.close();
+                }
+            });
     }
     if snap.visible_folders.is_empty() {
-        ui.scope(|ui| {
-            ui.set_max_width((ui.available_width() - 10.0).max(40.0));
-            ui.horizontal(|ui| {
-                ui.add_space(10.0);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Group notebooks into folders to keep classes, projects, and journals apart.",
+        let empty_resp = ui
+            .scope(|ui| {
+                ui.set_max_width((ui.available_width() - 10.0).max(40.0));
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Group notebooks into folders to keep classes, projects, and journals apart.",
+                            )
+                            .size(11.5)
+                            .color(t.text_muted),
                         )
-                        .size(11.5)
-                        .color(t.text_muted),
+                        .wrap()
+                        .sense(Sense::click()),
                     )
-                    .wrap(),
-                );
-            });
-        });
+                })
+                .inner
+            })
+            .inner;
+        if sidebar {
+            egui::Popup::context_menu(&empty_resp)
+                .width(menu_w)
+                .show(|ui| {
+                    if menu_item(ui, Icon::FolderPlus, "New Folder...", can_add, false, t).clicked()
+                    {
+                        actions.push(LibraryAction::NewFolder {
+                            parent: String::new(),
+                            move_notebook: None,
+                        });
+                        ui.close();
+                    }
+                });
+        }
         ui.add_space(4.0);
     }
     for (node, collapsed) in &snap.visible_folders {
@@ -2082,6 +2117,8 @@ fn draw_folder_row(
         },
         muted: false,
         item_color: node.color,
+        tint_icon_at_rest: true,
+        emoji_icon: node.icon.as_deref(),
         touch_ergonomics: snap.touch_ergonomics,
     };
     let resp = nav_row(ui, &spec, t);
@@ -2134,7 +2171,7 @@ fn draw_tag_section(
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) {
-    let _ = section_header(ui, "Tags", None, t);
+    let _ = section_header(ui, "Tags", t);
     for entry in &snap.tags {
         draw_tag_row(ui, snap, entry, mode, t, actions);
     }
@@ -2165,6 +2202,8 @@ fn draw_tag_row(
         drop: DropKind::None,
         muted: false,
         item_color: entry.color,
+        tint_icon_at_rest: false,
+        emoji_icon: None,
         touch_ergonomics: snap.touch_ergonomics,
     };
     let resp = nav_row(ui, &spec, t);
@@ -2496,19 +2535,106 @@ fn paint_folder_silhouette_fill(
     );
 }
 
-/// Returns the tint passed to `Icon::FolderCard`: the contrast-safe custom folder color,
-/// `None` when using the default theme accent (preserving the original blue SVG), or the
-/// customized Infinite Theme accent color when active.
-pub(crate) fn folder_card_tint(custom: Option<Color>, t: &Tokens) -> Option<Color32> {
-    if custom.is_some() {
-        return Some(folder_visual_colors(custom, t).icon);
-    }
-    let default_accent = if t.is_dark {
-        Tokens::dark().accent
+/// Curated monochrome emoji presets shown in the folder customization modal.
+/// Every entry is verified to exist in the bundled monochrome `NotoEmoji-Regular` font.
+pub(crate) const FOLDER_EMOJI_PRESETS: &[(&str, &str)] = &[
+    ("Books", "📚"),
+    ("Open Book", "📖"),
+    ("Memo", "📝"),
+    ("Pencil", "✏️"),
+    ("Ruler", "📏"),
+    ("Abacus", "🧮"),
+    ("Microscope", "🔬"),
+    ("Test Tube", "🧪"),
+    ("Atom", "⚛️"),
+    ("Brain", "🧠"),
+    ("Light Bulb", "💡"),
+    ("Globe", "🌍"),
+    ("Compass", "🧭"),
+    ("Graduation", "🎓"),
+    ("Briefcase", "💼"),
+    ("Laptop", "💻"),
+    ("Gear", "⚙️"),
+    ("Chart", "📈"),
+    ("Calendar", "📅"),
+    ("Clock", "⏰"),
+    ("Pin", "📌"),
+    ("Bookmark", "🔖"),
+    ("Star", "⭐"),
+    ("Heart", "❤️"),
+    ("Fire", "🔥"),
+    ("Lightning", "⚡"),
+    ("Trophy", "🏆"),
+    ("Target", "🎯"),
+    ("Palette", "🎨"),
+    ("Music", "🎵"),
+    ("Camera", "📷"),
+    ("Rocket", "🚀"),
+    ("Home", "🏠"),
+    ("Coffee", "☕"),
+    ("Leaf", "🌿"),
+    ("Sparkles", "✨"),
+];
+
+/// Returns the font id for rendering monochrome folder emojis at approximately `visual_size` pt.
+/// Compensates for the `0.81` `FontTweak` scale applied to `NotoEmoji-Regular`.
+pub(crate) fn folder_emoji_font_id(ctx: &egui::Context, visual_size: f32) -> FontId {
+    let size = (visual_size / 0.81).max(6.0);
+    let mono_family = egui::FontFamily::Name(crate::FOLDER_EMOJI_FONT_FAMILY.into());
+    let has_mono = ctx.fonts(|f| f.definitions().families.contains_key(&mono_family));
+    let family = if has_mono {
+        mono_family
     } else {
-        Tokens::light().accent
+        egui::FontFamily::Proportional
     };
-    (t.accent != default_accent).then_some(t.accent)
+    FontId::new(size, family)
+}
+
+/// Paints a single monochrome emoji centered at `center` with exact foreground tint `fg`.
+pub(crate) fn paint_folder_emoji(
+    ui: &egui::Ui,
+    center: egui::Pos2,
+    visual_size: f32,
+    emoji: &str,
+    fg: Color32,
+) {
+    let font_id = folder_emoji_font_id(ui.ctx(), visual_size);
+    let galley = ui.painter().layout_no_wrap(emoji.to_string(), font_id, fg);
+    let pos = pos2(
+        center.x - galley.rect.center().x,
+        center.y - galley.rect.center().y,
+    );
+    ui.painter().galley(pos, galley, fg);
+}
+
+/// Paints the folder card SVG tinted with the folder's color (or active theme accent by default)
+/// plus an optional monochrome emoji centered on the front flap in the highest-contrast dark or
+/// light foreground.
+pub(crate) fn paint_folder_card_artwork(
+    ui: &egui::Ui,
+    svg_rect: Rect,
+    color: Option<Color>,
+    emoji: Option<&str>,
+    alpha: f32,
+    t: &Tokens,
+) {
+    let tint = folder_card_tint(color, t);
+    crate::icons::paint_folder_card_icon(ui.painter(), svg_rect, tint, alpha);
+    if let Some(emoji) = emoji {
+        let fg = crate::icons::folder_card_icon_fg(tint).gamma_multiply(alpha.clamp(0.0, 1.0));
+        let center = pos2(
+            svg_rect.left() + svg_rect.width() * 0.5,
+            svg_rect.top() + svg_rect.height() * 0.605,
+        );
+        let visual_size = (svg_rect.height() * 0.27).clamp(16.0, 44.0);
+        paint_folder_emoji(ui, center, visual_size, emoji, fg);
+    }
+}
+
+/// Returns the tint passed to `Icon::FolderCard`: the contrast-safe custom folder color,
+/// or the active theme accent (`Light`, `Dark`, or Infinite Theme) when uncolored.
+pub(crate) fn folder_card_tint(custom: Option<Color>, t: &Tokens) -> Option<Color32> {
+    Some(folder_visual_colors(custom, t).icon)
 }
 
 /// Lays out folder cards (plus an optional dashed New Folder card) in the library grid.
@@ -2646,7 +2772,7 @@ fn draw_folder_tile(
             artwork_rect.center().y + 3.0 - 2.5 * active_t,
         );
         let svg_rect = Rect::from_center_size(svg_center, Vec2::new(svg_w, svg_h));
-        crate::icons::paint_folder_card_icon(p, svg_rect, folder_card_tint(node.color, t), 1.0);
+        paint_folder_card_artwork(ui, svg_rect, node.color, node.icon.as_deref(), 1.0, t);
     }
 
     let title_color = crate::motion::lerp_color(t.text, vis.selected_text, active_t * 0.65);
@@ -2931,7 +3057,9 @@ fn draw_folder_list_row(
             pos2(rect.left() + 12.0 + 17.0, rect.center().y),
             Vec2::splat(34.0),
         );
-        let badge_fill = if has_color {
+        let badge_fill = if node.icon.is_some() {
+            vis.icon
+        } else if has_color {
             crate::motion::lerp_color(vis.soft_fill, vis.icon.gamma_multiply(0.24), active_t)
         } else {
             crate::motion::lerp_color(
@@ -2945,7 +3073,11 @@ fn draw_folder_list_row(
             )
         };
         p.rect_filled(badge_rect, CornerRadius::same(8), badge_fill);
-        paint_icon(p, badge_rect.shrink(8.0), Icon::Folder, vis.icon);
+        if let Some(emoji) = node.icon.as_deref() {
+            paint_folder_emoji(ui, badge_rect.center(), 18.0, emoji, vis.on_icon);
+        } else {
+            paint_icon(p, badge_rect.shrink(8.0), Icon::Folder, vis.icon);
+        }
 
         // Right Open indicator on non-compact widths + More menu button
         let compact_list = list_w < 460.0;
@@ -3946,8 +4078,8 @@ mod tests {
             (papercraft_doc::UiTheme::Light, Tokens::light()),
             (papercraft_doc::UiTheme::Dark, Tokens::dark()),
         ] {
-            // Default accent preserves the original vibrant blue folder SVG (`None`).
-            assert_eq!(folder_card_tint(None, &t), None);
+            // Default uncolored folders always tint with the exact active theme accent.
+            assert_eq!(folder_card_tint(None, &t), Some(t.accent));
 
             // Custom folder color resolves to its theme-safe contrast icon color.
             let custom_vis = folder_visual_colors(Some(green), &t);
@@ -4221,6 +4353,7 @@ mod tests {
             direct_notebooks: 5,
             total_notebooks: 5,
             color: None,
+            icon: None,
         };
         let ctx = egui::Context::default();
 
@@ -4370,6 +4503,7 @@ mod tests {
             direct_notebooks: 3,
             total_notebooks: 3,
             color: Some(Color::from_hex("#EA580C").unwrap()),
+            icon: None,
         };
         let t = Tokens::dark();
         let viewport = Vec2::new(360.0, 360.0);
@@ -4483,6 +4617,30 @@ mod tests {
 
         // 3) Right-clicking the folder card opens the exact same menu items.
         let ctx_rc = egui::Context::default();
+        // Warm up one frame so egui registers the folder tile rect before secondary press.
+        let warm_out = ctx_rc.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(0.05),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                let _ = draw_folder_tile(
+                    ui,
+                    &FolderCardDrawSpec {
+                        node: &node,
+                        sync_status: papercraft_sync::EntitySyncStatus::Synced,
+                        tile_w: 240.0,
+                        can_add: true,
+                        touch_ergonomics: false,
+                    },
+                    &t,
+                    &mut actions,
+                );
+            },
+        );
+        warm_out.drop_without_applying_deltas();
         let mut rc_menu_texts = Vec::new();
         for (pressed, time) in [(true, 0.1), (false, 0.15), (false, 0.2)] {
             actions.clear();
@@ -4533,5 +4691,195 @@ mod tests {
                 "expected right-click menu to contain '{expected}', got {rc_menu_texts:?}"
             );
         }
+    }
+
+    #[test]
+    fn sidebar_folders_header_removes_plus_button_opens_context_menu_and_tints_default_icon() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Math" }))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(320.0, 600.0);
+        let t = Tokens::light();
+
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_texts(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn has_tinted_mesh(shape: &egui::Shape, target: Color32) -> bool {
+            match shape {
+                egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == target),
+                egui::Shape::Vec(items) => items.iter().any(|item| has_tinted_mesh(item, target)),
+                _ => false,
+            }
+        }
+
+        let mut texts = Vec::new();
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    draw_library_nav(&mut app, ui, &t, NavMode::Sidebar);
+                },
+            );
+            texts.clear();
+            for clipped in &out.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+
+        let folders_hdr = texts
+            .iter()
+            .find(|(s, _)| s == "Folders")
+            .expect("Folders header")
+            .1;
+        // Sidebar header must not render any `+` button icon near the right edge of the header.
+        let right_of_header = Rect::from_min_max(
+            pos2(viewport.x - 48.0, folders_hdr.top() - 10.0),
+            pos2(viewport.x, folders_hdr.bottom() + 10.0),
+        );
+        fn has_shape_in(shape: &egui::Shape, region: Rect) -> bool {
+            match shape {
+                egui::Shape::Mesh(mesh) => {
+                    let b = mesh.calc_bounds();
+                    region.intersects(b) && !mesh.vertices.is_empty()
+                }
+                egui::Shape::Vec(items) => items.iter().any(|i| has_shape_in(i, region)),
+                _ => false,
+            }
+        }
+        assert!(
+            !shapes
+                .iter()
+                .any(|c| has_shape_in(&c.shape, right_of_header)),
+            "sidebar Folders header must not contain a '+' button on the right"
+        );
+
+        // Default uncolored folder row icon in the sidebar uses the active theme accent (not gray).
+        assert!(
+            shapes.iter().any(|c| has_tinted_mesh(&c.shape, t.accent)),
+            "expected default uncolored sidebar folder icon to be tinted with theme accent {:?}",
+            t.accent
+        );
+
+        // Right-clicking the Folders header opens a context menu with "New Folder..." at top level.
+        let rc_pos = folders_hdr.center();
+        let mut menu_texts = Vec::new();
+        for (pressed, time) in [(true, 0.05), (false, 0.10), (false, 0.15)] {
+            let mut events = vec![egui::Event::PointerMoved(rc_pos)];
+            if time < 0.12 {
+                events.push(egui::Event::PointerButton {
+                    pos: rc_pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    draw_library_nav(&mut app, ui, &t, NavMode::Sidebar);
+                },
+            );
+            menu_texts.clear();
+            for clipped in &out.shapes {
+                collect_texts(&clipped.shape, &mut menu_texts);
+            }
+            out.drop_without_applying_deltas();
+        }
+        let new_folder_pos = menu_texts
+            .iter()
+            .find(|(s, _)| s == "New Folder...")
+            .expect("expected 'New Folder...' in Folders header context menu")
+            .1
+            .center();
+        for (pressed, time) in [(true, 0.20), (false, 0.25)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(new_folder_pos),
+                        egui::Event::PointerButton {
+                            pos: new_folder_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    draw_library_nav(&mut app, ui, &t, NavMode::Sidebar);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(app.view.active_modal, Some(ActiveModal::NewFolder));
+        assert_eq!(app.view.folder_dialog_parent, "");
+    }
+
+    #[test]
+    fn all_folder_emoji_presets_render_monochrome_in_folder_emoji_font() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+            let font_id = folder_emoji_font_id(ui.ctx(), 24.0);
+            assert_eq!(
+                font_id.family,
+                egui::FontFamily::Name(crate::FOLDER_EMOJI_FONT_FAMILY.into())
+            );
+            for &(label, emoji) in FOLDER_EMOJI_PRESETS {
+                assert_eq!(
+                    papercraft_doc::sanitize_folder_icon(emoji).as_deref(),
+                    Some(emoji),
+                    "preset '{label}' ({emoji:?}) must pass sanitize_folder_icon"
+                );
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(emoji.to_string(), font_id.clone(), Color32::WHITE);
+                let visible: Vec<_> = galley
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.row.glyphs)
+                    .filter(|g| !g.uv_rect.is_nothing())
+                    .collect();
+                assert!(
+                    !visible.is_empty(),
+                    "preset '{label}' ({emoji:?}) produced no visible glyph"
+                );
+                assert!(
+                    visible.iter().all(|g| !g.is_color),
+                    "preset '{label}' ({emoji:?}) must render monochrome so contrast tint works"
+                );
+            }
+        });
+        out.drop_without_applying_deltas();
     }
 }

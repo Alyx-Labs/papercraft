@@ -473,6 +473,19 @@ struct FolderCardPalette {
 }
 
 impl FolderCardPalette {
+    /// Stops matching the un-tinted `navigation/folder-card.svg` artwork.
+    const fn default_svg() -> Self {
+        Self {
+            back_top: [0x3F, 0xA3, 0xF5],
+            back_bottom: [0x25, 0x80, 0xD4],
+            front_top: [0x7F, 0xD0, 0xFF],
+            front_mid: [0x42, 0xA5, 0xF5],
+            front_bottom: [0x21, 0x7B, 0xD1],
+            back_stroke: [0x8C, 0xD1, 0xFF],
+            front_stroke: [0xB8, 0xE7, 0xFF],
+        }
+    }
+
     fn from_rgb(rgb: [u8; 3]) -> Self {
         let luma = rgb_luma(rgb);
         if luma < 32.0 {
@@ -506,6 +519,33 @@ impl FolderCardPalette {
                 front_stroke: mix_rgb(rgb, [255, 255, 255], 0.68),
             }
         }
+    }
+
+    /// Approximate opaque pixel color at the center of the folder's front flap
+    /// (`frontGlassGrad` 50% stop at `0.62` alpha composited over `backFlapGrad` midpoint).
+    fn center_composite(self) -> Color32 {
+        let back_mid = mix_rgb(self.back_top, self.back_bottom, 0.5);
+        let blended = mix_rgb(back_mid, self.front_mid, 0.62);
+        Color32::from_rgb(blended[0], blended[1], blended[2])
+    }
+}
+
+/// Automatically picks the highest-contrast monochrome foreground (dark `#181A1F` or white)
+/// for a symbol painted on top of a folder card with `tint`.
+pub(crate) fn folder_card_icon_fg(tint: Option<Color32>) -> Color32 {
+    let pal = match tint {
+        Some(c) => {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            FolderCardPalette::from_rgb([r, g, b])
+        }
+        None => FolderCardPalette::default_svg(),
+    };
+    let bg = pal.center_composite();
+    let dark_fg = Color32::from_rgb(0x18, 0x1A, 0x1F);
+    if crate::theme::wcag_contrast(Color32::WHITE, bg) >= crate::theme::wcag_contrast(dark_fg, bg) {
+        Color32::WHITE
+    } else {
+        dark_fg
     }
 }
 
@@ -4994,5 +5034,32 @@ mod tests {
                 })
         });
         assert_eq!(cached_count, super::FOLDER_CARD_CACHE_CAPACITY);
+    }
+
+    #[test]
+    fn folder_card_icon_fg_picks_highest_contrast_dark_or_light() {
+        let dark = Color32::from_rgb(0x18, 0x1A, 0x1F);
+        // Default sky-blue folder card has light mid-tone -> dark icon gives stronger contrast.
+        assert_eq!(super::folder_card_icon_fg(None), dark);
+        // Bright yellow/white folders pick dark ink.
+        assert_eq!(
+            super::folder_card_icon_fg(Some(Color32::from_rgb(0xFA, 0xCC, 0x15))),
+            dark
+        );
+        assert_eq!(super::folder_card_icon_fg(Some(Color32::WHITE)), dark);
+        // Deep navy, black, purple, red, and dark blue folders pick white ink.
+        for rgb in [
+            [0x00, 0x00, 0x00],
+            [0x1E, 0x29, 0x3B],
+            [0x25, 0x63, 0xEB],
+            [0xDC, 0x26, 0x26],
+            [0x7C, 0x3A, 0xED],
+        ] {
+            assert_eq!(
+                super::folder_card_icon_fg(Some(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))),
+                Color32::WHITE,
+                "expected white icon on {rgb:?}"
+            );
+        }
     }
 }

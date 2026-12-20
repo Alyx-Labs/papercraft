@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use papercraft_doc::{
-    CustomPaperTemplate, CustomTemplateKind, Document, EmbeddedImageTemplate, EmbeddedPdf,
-    PdfPageBackdrop, UiTheme, UserStudioConfig, sanitize_notebook_id, sanitize_notebook_title,
+    CustomNotebookCover, CustomPaperTemplate, CustomTemplateKind, Document, EmbeddedCoverImage,
+    EmbeddedImageTemplate, EmbeddedPdf, PdfPageBackdrop, UiTheme, UserStudioConfig,
+    sanitize_notebook_id, sanitize_notebook_title,
 };
 use papercraft_format::{load_document_bytes, save_document_bytes_fast};
 use papercraft_sync::{
@@ -154,6 +155,20 @@ struct DetachedDocBlobTable {
     page_image_backdrops: Vec<(usize, usize)>,
     #[serde(default)]
     page_image_blobs: Vec<DetachedPageImageBlob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_cover_blob: Option<DetachedCustomCoverMeta>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct DetachedCustomCoverMeta {
+    #[serde(default)]
+    id: String,
+    name: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    hash: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -196,6 +211,8 @@ struct DetachedWorkspaceRecord {
     prefs: UserStudioConfig,
     #[serde(default)]
     custom_template_blobs: Vec<DetachedCustomTemplateMeta>,
+    #[serde(default)]
+    custom_cover_blobs: Vec<DetachedCustomCoverMeta>,
     #[serde(default)]
     saved_element_image_blobs: Vec<DetachedElementImageBlob>,
     #[serde(default)]
@@ -1384,6 +1401,24 @@ fn strip_document_pdfs_and_templates(
     stripped.pdf_backdrop = None;
     stripped.image_templates.clear();
     stripped.custom_image_backdrop = None;
+    if let Some(raw_cov) = stripped.custom_cover.take()
+        && let Some(clean_cov) = raw_cov.sanitized()
+    {
+        let hash = record_blob(
+            &clean_cov.png_bytes,
+            cache,
+            known_blobs,
+            emitted_hashes,
+            out_blobs,
+        );
+        table.custom_cover_blob = Some(DetachedCustomCoverMeta {
+            id: clean_cov.id,
+            name: clean_cov.name,
+            width: 0,
+            height: 0,
+            hash,
+        });
+    }
 }
 
 /// Encodes a [`Document`] into the compact `PCDB` detached binary envelope for IndexedDB,
@@ -1564,6 +1599,16 @@ pub fn decode_detached_notebook(
     for page in &mut doc.pages {
         page.images.retain(|im| im.has_payload());
     }
+    if let Some(meta_cov) = table.custom_cover_blob
+        && let Some(bytes) = blobs.get(&meta_cov.hash)
+    {
+        doc.custom_cover = EmbeddedCoverImage {
+            id: meta_cov.id,
+            name: meta_cov.name,
+            png_bytes: Arc::clone(bytes),
+        }
+        .sanitized();
+    }
     doc.load_active_from_pages();
     Ok(doc)
 }
@@ -1586,6 +1631,9 @@ pub fn extract_detached_notebook_blob_hashes(raw: &[u8]) -> Vec<String> {
     }
     for entry in table.page_image_blobs {
         out.push(entry.hash);
+    }
+    if let Some(cov) = table.custom_cover_blob {
+        out.push(cov.hash);
     }
     out
 }
@@ -1623,6 +1671,31 @@ fn build_detached_workspace_record(
             width: clean.width,
             height: clean.height,
             pdf_page_index: clean.pdf_page_index,
+            hash,
+        });
+    }
+
+    let mut custom_cover_blobs = Vec::with_capacity(stripped_prefs.custom_covers.len());
+    for cov in stripped_prefs.custom_covers.drain(..) {
+        let Some(clean) = cov.sanitized() else {
+            continue;
+        };
+        let hash = if emit_missing_blobs {
+            record_blob(
+                &clean.png_bytes,
+                cache,
+                known_blobs,
+                &mut emitted_hashes,
+                &mut out_blobs,
+            )
+        } else {
+            cache.hash_arc(&clean.png_bytes)
+        };
+        custom_cover_blobs.push(DetachedCustomCoverMeta {
+            id: clean.id,
+            name: clean.name,
+            width: clean.width,
+            height: clean.height,
             hash,
         });
     }
@@ -1688,6 +1761,7 @@ fn build_detached_workspace_record(
         &trash_entries,
         &stripped_prefs,
         &custom_template_blobs,
+        &custom_cover_blobs,
         &saved_element_image_blobs,
     ))
     .map_err(|err| format!("failed encoding workspace structural key: {err}"))?;
@@ -1699,6 +1773,7 @@ fn build_detached_workspace_record(
         trash_entries,
         prefs: stripped_prefs,
         custom_template_blobs,
+        custom_cover_blobs,
         saved_element_image_blobs,
         manifest: meta.manifest.clone(),
         slot_ids: meta.slot_ids.clone(),
@@ -1758,6 +1833,18 @@ pub fn decode_detached_workspace(
         }
     }
 
+    for meta_cov in record.custom_cover_blobs {
+        if let Some(bytes) = blobs.get(&meta_cov.hash) {
+            record.prefs.custom_covers.push(CustomNotebookCover {
+                id: meta_cov.id,
+                name: meta_cov.name,
+                width: meta_cov.width,
+                height: meta_cov.height,
+                png_bytes: Arc::clone(bytes),
+            });
+        }
+    }
+
     for entry in record.saved_element_image_blobs {
         if let Some(el) = record.prefs.saved_elements.get_mut(entry.element_idx)
             && let Some(im) = el.images.get_mut(entry.image_idx)
@@ -1801,9 +1888,14 @@ pub fn extract_detached_workspace_blob_hashes(json: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(
-        record.custom_template_blobs.len() + record.saved_element_image_blobs.len(),
+        record.custom_template_blobs.len()
+            + record.custom_cover_blobs.len()
+            + record.saved_element_image_blobs.len(),
     );
     for entry in record.custom_template_blobs {
+        out.push(entry.hash);
+    }
+    for entry in record.custom_cover_blobs {
         out.push(entry.hash);
     }
     for entry in record.saved_element_image_blobs {
@@ -5539,5 +5631,45 @@ mod tests {
         assert!(merged_global.remembered_server_accounts.is_empty());
         assert!(merged_global.cached_server_sessions.is_empty());
         assert_eq!(merged_global.active_workspace, ActiveWorkspaceTarget::Local);
+    }
+
+    #[test]
+    fn detached_storage_roundtrips_and_tracks_blob_hashes_for_custom_covers() {
+        let cov_bytes = Arc::new(vec![137u8, 80, 78, 71, 13, 10, 26, 10, 42, 43, 44]);
+        let mut doc = Document::new(800, 1000);
+        assert!(doc.ensure_cover_page());
+        doc.custom_cover = Some(EmbeddedCoverImage {
+            id: "cov_1".to_string(),
+            name: "Custom Art".to_string(),
+            png_bytes: Arc::clone(&cov_bytes),
+        });
+        doc.sync_active_to_pages();
+
+        let mut cache = BlobHashCache::default();
+        let known = HashSet::new();
+        let (nb_bytes, nb_blobs) = encode_detached_notebook(&doc, &mut cache, &known).unwrap();
+        assert_eq!(nb_blobs.len(), 1);
+        let nb_hashes = extract_detached_notebook_blob_hashes(&nb_bytes);
+        assert_eq!(nb_hashes, vec![nb_blobs[0].0.clone()]);
+        let nb_blob_map: HashMap<String, Arc<Vec<u8>>> = nb_blobs.into_iter().collect();
+        let decoded_doc = decode_detached_notebook(&nb_bytes, &nb_blob_map).unwrap();
+        assert!(decoded_doc.has_cover_page());
+        assert_eq!(decoded_doc.custom_cover, doc.custom_cover);
+
+        let mut meta = WebWorkspaceMetaSnapshot::default();
+        meta.prefs.custom_covers.push(CustomNotebookCover {
+            id: "cov_1".to_string(),
+            name: "Custom Art".to_string(),
+            width: 800,
+            height: 1000,
+            png_bytes: Arc::clone(&cov_bytes),
+        });
+        let (ws_json, ws_blobs) = encode_detached_workspace(&meta, &mut cache, &known).unwrap();
+        assert_eq!(ws_blobs.len(), 1);
+        let ws_hashes = extract_detached_workspace_blob_hashes(&ws_json);
+        assert_eq!(ws_hashes, vec![ws_blobs[0].0.clone()]);
+        let ws_blob_map: HashMap<String, Arc<Vec<u8>>> = ws_blobs.into_iter().collect();
+        let decoded_ws = decode_detached_workspace(&ws_json, &ws_blob_map).unwrap();
+        assert_eq!(decoded_ws.prefs.custom_covers, meta.prefs.custom_covers);
     }
 }

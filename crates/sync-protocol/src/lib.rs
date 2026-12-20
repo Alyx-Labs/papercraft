@@ -27,7 +27,12 @@ pub use compatibility::ServerCompatibilityStatus;
 /// servers cannot silently strip LaTeX equation metadata during document re-serialization.
 /// v3 adds expanded `PaperColor` presets (binary v2 color tags `3..=11` and JSON variant names)
 /// which older v2 servers would reject on decode.
-pub const PROTOCOL_VERSION: u32 = 3;
+/// v4 adds `UserStudioConfig::library_folder_icons`, expanded `NotebookCover` presets
+/// (binary v2 cover tags `7..=24` and JSON variant names), `NotebookPage::is_cover`,
+/// `Document::custom_cover`, `UserStudioConfig::custom_covers`, and binary v2
+/// `EXT_TAG_COVER_PAGE_AND_CUSTOM_COVER` (tag `13`) so older v3 servers cannot silently
+/// drop folder emoji icons, cover pages, or uploaded covers, or reject new covers on push.
+pub const PROTOCOL_VERSION: u32 = 4;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -904,6 +909,22 @@ fn hash_page_into<H: HashSink + ?Sized>(
     }
     hash_page_groups_into(hasher, page);
     hash_page_images_into(hasher, page);
+    if page.is_cover {
+        hasher.update(&[0xD9, 1]);
+    }
+}
+
+fn hash_custom_cover_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
+    if let Some(cov) = doc
+        .custom_cover
+        .as_ref()
+        .and_then(papercraft_doc::EmbeddedCoverImage::sanitized)
+    {
+        hasher.update(&[0xDA]);
+        hash_len_bytes(hasher, cov.id.as_bytes());
+        hash_len_bytes(hasher, cov.name.as_bytes());
+        hash_len_bytes(hasher, cov.png_bytes.as_slice());
+    }
 }
 
 fn hash_pdf_documents_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
@@ -997,6 +1018,7 @@ fn hash_document_meta_into(hasher: &mut Sha256, doc: &Document) {
     if let Ok(cover_bytes) = serde_json::to_vec(&doc.cover) {
         hash_len_bytes(hasher, &cover_bytes);
     }
+    hash_custom_cover_into(hasher, doc);
     let folder = papercraft_doc::sanitize_folder_path(&doc.folder_path);
     let tags = papercraft_doc::sanitize_notebook_tags(&doc.tags);
     hash_len_bytes(hasher, folder.as_bytes());
@@ -1034,6 +1056,7 @@ pub fn canonical_document_all_hashes(doc: &Document) -> DocumentCanonicalHashes 
         if let Ok(cover_bytes) = serde_json::to_vec(&doc.cover) {
             hash_len_bytes(&mut title_pair, &cover_bytes);
         }
+        hash_custom_cover_into(&mut title_pair, doc);
     }
 
     hash_document_meta_after_title_cover(&mut meta_hasher, doc);
@@ -1118,6 +1141,7 @@ pub fn canonical_document_hash(doc: &Document) -> String {
     if let Ok(cover_bytes) = serde_json::to_vec(&doc.cover) {
         hash_len_bytes(&mut hasher, &cover_bytes);
     }
+    hash_custom_cover_into(&mut hasher, doc);
     Digest::update(&mut hasher, doc.next_stroke_id.to_le_bytes());
 
     let page_count = doc.page_count();

@@ -82,5 +82,15 @@ Additional Lucide `1.72.0` outline assets for secondary tool modes, shape stylin
 - `minus.svg` (`Icon::Minus`) — clean zoom-out button icon in the bottom canvas HUD (shared with `Icon::LineShape`)
 - `maximize-2.svg` / `minimize-2.svg` (`Icon::Fullscreen` / `Icon::ExitFullscreen`) — enter and exit cross-platform fullscreen toggle in the editor toolbar
 
+## Notebook Cover SVGs (`crates/compose/assets/covers/`)
+
+PaperCraft embeds 18 shell-free `1536×1960` vector notebook cover artworks grouped into three illustrated categories (`Artistic & Editorial`, `Technical & Precision`, `Textured & Pattern`), paired with 6 dynamically shaded `Classic Hardcovers` and arbitrary `Custom` RGB covers rendered from the same satin-gradient spine template (`crates/compose/src/cover.rs`, wrapped for UI book thumbnails by `crates/ui-egui/src/cover_art.rs`):
+
+- **Artistic & Editorial**: `risograph-arch.svg`, `soft-dusk.svg`, `brutalist-monolith.svg`, `sunburst-waves.svg`, `bauhaus-balance.svg`, `nordic-aurora.svg`
+- **Technical & Precision**: `isometric-cubes.svg`, `copper-topography.svg`, `golden-circuit.svg`, `blueprint-grid.svg`, `orbital-geometry.svg`, `drafting-vellum.svg`
+- **Textured & Pattern**: `burgundy-corduroy.svg`, `sage-check.svg`, `linen-grid.svg`, `botanical-fern.svg`, `terrazzo-stone.svg`, `woven-herringbone.svg`
+
+At render time, `compose_notebook_cover_svg` wraps each artwork inside an adaptive sharp-left / rounded-right front cover clip with a white right-side stacked-paper edge matching the notebook's actual aspect ratio (portrait, square, landscape, or custom) using `preserveAspectRatio="xMinYMid slice"` so the left spine never distorts. Rendered covers are cached at exact `1:1` physical pixel size in the bounded scale-aware LRU `CoverTextureCache` (`MAX_COVER_CACHE_ENTRIES = 128`, `MAX_COVER_CACHE_BYTES = 24 MiB`, `CUSTOM_COVER_CACHE_CAPACITY = 16`).
+
 
 

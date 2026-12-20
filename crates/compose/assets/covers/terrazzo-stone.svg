@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <pattern id="pcTerrazzo" width="280" height="280" patternUnits="userSpaceOnUse">
+      <rect width="280" height="280" fill="#F4EFE6"/>
+      <polygon points="24,42 78,28 96,74 44,92" fill="#C96B4B"/>
+      <polygon points="154,30 218,52 192,102 140,76" fill="#6F8F7F"/>
+      <polygon points="222,150 264,132 272,188 232,202" fill="#D4A34A"/>
+      <polygon points="62,158 128,144 136,196 84,218" fill="#475569"/>
+      <polygon points="164,210 202,226 184,264 142,248" fill="#C96B4B" opacity="0.85"/>
+      <polygon points="18,220 50,204 58,252 24,264" fill="#D4A34A" opacity="0.9"/>
+      <circle cx="118" cy="112" r="10" fill="#475569" opacity="0.7"/>
+      <circle cx="242" cy="84" r="9" fill="#C96B4B" opacity="0.75"/>
+      <circle cx="38" cy="128" r="8" fill="#6F8F7F" opacity="0.8"/>
+    </pattern>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#pcTerrazzo)"/>
+  <rect x="0" y="0" width="160" height="1960" fill="#374151"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#1F2937" stroke-width="4"/>
+</svg>

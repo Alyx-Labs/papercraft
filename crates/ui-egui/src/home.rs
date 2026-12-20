@@ -10,7 +10,6 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::PaperCraftApp;
-use crate::customization_modals::{paint_hardcover_book_cover, paint_paper_preview_colors};
 use crate::icons::{
     Icon, SidebarEdge, SidebarEdgeButtonSpec, SidebarEdgeSize, TOOLBAR_CONTROL_HEIGHT,
     compact_icon_button, icon_button, paint_icon, sidebar_edge_button_sized, toolbar_icon_button,
@@ -23,7 +22,6 @@ use crate::library_folders::{
     move_to_folder_menu_contents, path_within, plural, show_sidebar_panel_in, subfolders_of,
 };
 use crate::modal::{self, ActiveModal};
-use crate::pages_sidebar::paint_thumbnail_strokes_cached;
 use crate::theme::Tokens;
 
 const HEADER_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
@@ -199,6 +197,11 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
         .show(ui, |ui| {
             let outer_rect = ui.available_rect_before_wrap();
             app.view.last_home_rect = Some(outer_rect);
+            let bg_resp = ui.interact(
+                outer_rect,
+                ui.make_persistent_id("papercraft_home_library_bg"),
+                Sense::click(),
+            );
             let compact_vertical = outer_rect.height() < 520.0;
             let v_pad = if compact_vertical { 8.0 } else { 20.0 };
             let layout = compute_grid_layout(outer_rect.width());
@@ -380,6 +383,48 @@ pub(crate) fn show_inner(app: &mut PaperCraftApp, ui: &mut egui::Ui) -> HomeMetr
                         ui.add_space(12.0);
                     });
             });
+
+            if !header_snap.show_trash
+                && !header_snap.searching
+                && matches!(
+                    header_snap.scope,
+                    LibraryScope::All | LibraryScope::Folder(_)
+                )
+            {
+                let label = if matches!(header_snap.scope, LibraryScope::Folder(_)) {
+                    "New Subfolder..."
+                } else {
+                    "New Folder..."
+                };
+                let menu_w = clamped_home_popup_width(app, ui.ctx(), 220.0, false);
+                let mut create_parent = None;
+                egui::Popup::context_menu(&bg_resp)
+                    .width(menu_w)
+                    .show(|ui| {
+                        if menu_item(
+                            ui,
+                            Icon::FolderPlus,
+                            label,
+                            header_snap.can_add_folder_here,
+                            false,
+                            &t,
+                        )
+                        .clicked()
+                        {
+                            create_parent = Some(header_snap.folder_parent_path.clone());
+                            ui.close();
+                        }
+                    });
+                if let Some(parent) = create_parent {
+                    apply_library_action(
+                        app,
+                        LibraryAction::NewFolder {
+                            parent,
+                            move_notebook: None,
+                        },
+                    );
+                }
+            }
         });
 
     let drawer_rect =
@@ -1485,28 +1530,35 @@ fn draw_section_header_title(
     scope: &LibraryScope,
     badge_text: &str,
     folder_color: Option<papercraft_color::Color>,
+    folder_icon: Option<&str>,
     title_layout: SectionTitleLayout,
     t: &Tokens,
 ) {
     let vis = folder_visual_colors(folder_color, t);
     let row_h = UTILITY_BAR_ROW_HEIGHT;
     let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(row_h), Sense::hover());
-    ui.painter()
-        .rect_filled(icon_box, CornerRadius::same(8), vis.soft_fill);
-    let icon = section_header_icon(scope);
-    let icon_rect = icon_box.shrink(6.0);
-    let icon_rect = if icon == Icon::FolderSidebarOpen {
-        Rect::from_center_size(
-            icon_rect.center(),
-            Vec2::new(
-                icon_rect.width(),
-                icon_rect.width() * FOLDER_NAV_ICON_ASPECT,
-            ),
-        )
+    if let Some(emoji) = folder_icon {
+        ui.painter()
+            .rect_filled(icon_box, CornerRadius::same(8), vis.icon);
+        crate::library_folders::paint_folder_emoji(ui, icon_box.center(), 15.0, emoji, vis.on_icon);
     } else {
-        icon_rect
-    };
-    paint_icon(ui.painter(), icon_rect, icon, vis.icon);
+        ui.painter()
+            .rect_filled(icon_box, CornerRadius::same(8), vis.soft_fill);
+        let icon = section_header_icon(scope);
+        let icon_rect = icon_box.shrink(6.0);
+        let icon_rect = if icon == Icon::FolderSidebarOpen {
+            Rect::from_center_size(
+                icon_rect.center(),
+                Vec2::new(
+                    icon_rect.width(),
+                    icon_rect.width() * FOLDER_NAV_ICON_ASPECT,
+                ),
+            )
+        } else {
+            icon_rect
+        };
+        paint_icon(ui.painter(), icon_rect, icon, vis.icon);
+    }
 
     let badge_galley = egui::WidgetText::from(
         RichText::new(badge_text)
@@ -1605,6 +1657,10 @@ fn draw_library_section_header(
         LibraryScope::Tag(tag) => app.session.prefs.tag_color(tag),
         _ => None,
     };
+    let scope_icon = match info.scope {
+        LibraryScope::Folder(path) => app.session.prefs.folder_icon(path).map(str::to_string),
+        _ => None,
+    };
 
     let badge_text = scope_badge_text(app, info);
     let show_add_button = !matches!(info.scope, LibraryScope::Trash);
@@ -1626,6 +1682,7 @@ fn draw_library_section_header(
                 info.scope,
                 &badge_text,
                 scope_color,
+                scope_icon.as_deref(),
                 SectionTitleLayout {
                     max_group_w,
                     allow_badge_wrap: false,
@@ -1654,6 +1711,7 @@ fn draw_library_section_header(
                 info.scope,
                 &badge_text,
                 scope_color,
+                scope_icon.as_deref(),
                 SectionTitleLayout {
                     max_group_w,
                     allow_badge_wrap: false,
@@ -1673,6 +1731,7 @@ fn draw_library_section_header(
                 info.scope,
                 &badge_text,
                 scope_color,
+                scope_icon.as_deref(),
                 SectionTitleLayout {
                     max_group_w: avail_w,
                     allow_badge_wrap: true,
@@ -2288,12 +2347,20 @@ fn draw_notebook_list_row(
     }
     child.spacing_mut().item_spacing.x = 10.0;
 
-    let (cover_rect, _) = child.allocate_exact_size(Vec2::new(30.0, 42.0), Sense::hover());
-    paint_hardcover_book_cover(child.painter(), cover_rect, doc.cover, None, t.border);
+    let (cover_slot, _) = child.allocate_exact_size(Vec2::new(38.0, 42.0), Sense::hover());
+    let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
+    let cover_rect = crate::cover_art::adaptive_notebook_cover_rect(cover_slot, dims, false, 0.0);
+    crate::cover_art::paint_notebook_cover_with_custom(
+        child.painter(),
+        cover_rect,
+        doc.cover,
+        doc.custom_cover.as_ref(),
+        t.border,
+    );
 
     let compact_list = list_w < 460.0;
     let reserved_right = if compact_list { 104.0 } else { 226.0 };
-    let info_w = (inner.width() - 30.0 - 20.0 - reserved_right).max(60.0);
+    let info_w = (inner.width() - 38.0 - 20.0 - reserved_right).max(60.0);
     let show_chips = !compact_list && info_w >= 140.0;
     let info_box = child.allocate_ui_with_layout(
         Vec2::new(info_w, 46.0),
@@ -2667,17 +2734,21 @@ fn draw_trash_card(
         body_ui.set_width(inner_w);
         body_ui.spacing_mut().item_spacing.y = 0.0;
         let (well_rect, _) = body_ui.allocate_exact_size(Vec2::new(inner_w, 116.0), Sense::hover());
-        paint_notebook_card_showcase(
-            &body_ui,
-            well_rect,
-            &doc,
+        let p = body_ui.painter();
+        p.rect_filled(well_rect, CornerRadius::same(8), t.toolbar_bg);
+        let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
+        let cover_rect = crate::cover_art::adaptive_notebook_cover_rect(
+            well_rect.shrink2(Vec2::new(16.0, 10.0)),
+            dims,
+            false,
             0.0,
-            ShowcaseLayout::CompactWell,
-            ShowcasePalette {
-                theme: app.session.prefs.theme,
-                auto_contrast: app.session.prefs.auto_contrast_with_theme,
-                t,
-            },
+        );
+        crate::cover_art::paint_notebook_cover_with_custom(
+            p,
+            cover_rect,
+            doc.cover,
+            doc.custom_cover.as_ref(),
+            t.border,
         );
         body_ui.add_space(8.0);
         draw_card_title_and_meta(&mut body_ui, inner_w, &doc, 0.0, t.text_muted, t);
@@ -2926,7 +2997,8 @@ pub(crate) fn draw_grid_item_caption(
 }
 
 fn notebook_paper_kind_label(doc: &Document) -> &'static str {
-    doc.with_resolved_page(0, |first_page| {
+    let idx = doc.first_content_page_index();
+    doc.with_resolved_page(idx, |first_page| {
         if first_page.pdf_backdrop.is_some() {
             "PDF"
         } else {
@@ -2992,29 +3064,46 @@ fn draw_notebook_card(
         if drag_vis.is_drag_source {
             showcase_ui.multiply_opacity(opacity);
         }
-        paint_notebook_card_showcase(
-            &showcase_ui,
+        let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
+        let cover_rect = crate::cover_art::adaptive_notebook_cover_rect(
             showcase_rect,
-            &doc,
-            hover_t,
-            ShowcaseLayout::FloatingOnBar,
-            ShowcasePalette {
-                theme: app.session.prefs.theme,
-                auto_contrast: app.session.prefs.auto_contrast_with_theme,
-                t,
-            },
+            dims,
+            true,
+            hover_t * 3.0,
         );
-        if doc.favorite && showcase_ui.is_rect_visible(showcase_rect) {
-            let star_rect = Rect::from_center_size(
-                pos2(showcase_rect.left() + 12.0, showcase_rect.top() + 11.0),
-                Vec2::splat(13.0),
-            );
-            paint_icon(
+        if showcase_ui.is_rect_visible(showcase_rect) {
+            let border_col = crate::motion::lerp_color(t.border, t.accent, hover_t * 0.65);
+            crate::cover_art::paint_notebook_cover_with_custom(
                 showcase_ui.painter(),
-                star_rect,
-                Icon::Star,
-                t.accent_icon_fg(),
+                cover_rect,
+                doc.cover,
+                doc.custom_cover.as_ref(),
+                border_col,
             );
+            let face_rect = crate::cover_art::cover_face_rect(cover_rect);
+            if doc.has_cover_page()
+                && doc
+                    .with_resolved_page(0, |p| p.has_annotations())
+                    .unwrap_or(false)
+            {
+                crate::pages_sidebar::paint_cover_page_annotations(
+                    &mut showcase_ui,
+                    face_rect,
+                    &doc,
+                    idx,
+                    app.frame_counter,
+                );
+            }
+            if doc.favorite {
+                let pill_center = pos2(face_rect.right() - 13.0, cover_rect.top() + 13.0);
+                showcase_ui.painter().circle_filled(
+                    pill_center,
+                    9.5,
+                    Color32::from_black_alpha(120),
+                );
+                let star_rect = Rect::from_center_size(pill_center, Vec2::splat(11.5));
+                paint_icon(showcase_ui.painter(), star_rect, Icon::Star, Color32::WHITE);
+            }
         }
     }
 
@@ -3270,30 +3359,6 @@ fn rounded_rect_asym_outline_points(
     pts
 }
 
-fn floating_showcase_rects(well_rect: Rect, hover_t: f32) -> (Rect, Rect) {
-    let avail_h = (well_rect.height() - 10.0).clamp(108.0, 152.0);
-    let max_book_w = ((well_rect.width() - 24.0) / 1.54).max(52.0);
-    let book_w = (avail_h * 0.72).min(max_book_w).round();
-    let book_h = (book_w / 0.72).min(avail_h).round();
-    let sheet_w = (book_w * 0.94).round();
-    let sheet_h = (book_h * 0.96).round();
-    let sheet_peek = (book_w * 0.54).round();
-    let group_w = sheet_peek + book_w;
-    let group_left = well_rect.center().x - group_w * 0.5;
-    let lift = hover_t * 3.0;
-    let bottom_y = well_rect.bottom() - 4.0 - lift;
-
-    let sheet_rect = Rect::from_min_size(
-        pos2(group_left, bottom_y - sheet_h),
-        Vec2::new(sheet_w, sheet_h),
-    );
-    let cover_rect = Rect::from_min_size(
-        pos2(group_left + sheet_peek, bottom_y - book_h),
-        Vec2::new(book_w, book_h),
-    );
-    (sheet_rect, cover_rect)
-}
-
 fn paint_create_notebook_silhouette(
     ui: &egui::Ui,
     showcase_rect: Rect,
@@ -3303,60 +3368,49 @@ fn paint_create_notebook_silhouette(
     t: &Tokens,
 ) {
     let p = ui.painter().with_clip_rect(showcase_rect);
-    let (sheet_rect, cover_rect) = floating_showcase_rects(showcase_rect, hover_t);
-
-    // Peeking page silhouette strictly clipped to the left of `cover_rect.left()`
-    // so it NEVER shows through the cover at rest or on hover.
-    let sheet_clip = Rect::from_min_max(
-        showcase_rect.min,
-        pos2(
-            cover_rect
-                .left()
-                .clamp(showcase_rect.left(), showcase_rect.right()),
-            showcase_rect.bottom(),
-        ),
+    let book_rect = crate::cover_art::adaptive_notebook_cover_rect(
+        showcase_rect,
+        (1200, 1600),
+        true,
+        hover_t * 3.0,
     );
-    let sheet_painter = ui.painter().with_clip_rect(sheet_clip);
-    let sheet_rest = if t.is_dark {
-        crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.42)
-    } else {
-        crate::motion::lerp_color(t.panel_bg, t.toolbar_bg, 0.52)
-    };
-    let sheet_hover = crate::motion::lerp_color(sheet_rest, t.accent_soft, 0.35);
-    let sheet_fill = crate::motion::lerp_color(sheet_rest, sheet_hover, hover_t);
-    let sheet_r = 4.0_f32;
-    sheet_painter.rect_filled(sheet_rect, CornerRadius::same(sheet_r as u8), sheet_fill);
-    let sheet_pts = rounded_rect_asym_outline_points(sheet_rect.shrink(0.75), sheet_r, sheet_r);
-    sheet_painter.add(egui::Shape::dashed_line(&sheet_pts, dash_stroke, 5.5, 4.0));
-
-    // Hardcover book silhouette in front, matching floating notebook proportions cleanly.
-    let r_spine = (cover_rect.width() * 0.045).clamp(2.0, 4.0).round();
-    let r_outer = (cover_rect.width() * 0.085).clamp(3.0, 6.0).round();
+    let page_depth = (book_rect.width() * 0.048).clamp(2.0, 11.0);
+    let cover_w = (book_rect.width() - page_depth).max(24.0);
+    let cover_rect = Rect::from_min_size(book_rect.min, Vec2::new(cover_w, book_rect.height()));
+    let r_right = (cover_w.min(book_rect.height()) * 0.085)
+        .clamp(2.0, 12.0)
+        .round();
     let cover_radius = CornerRadius {
-        nw: r_spine as u8,
-        sw: r_spine as u8,
-        ne: r_outer as u8,
-        se: r_outer as u8,
+        nw: 0,
+        sw: 0,
+        ne: r_right as u8,
+        se: r_right as u8,
     };
-    p.rect_filled(cover_rect, cover_radius, fill);
 
-    let spine_w = (cover_rect.width() * 0.21).clamp(5.0, 16.0);
+    // Subtle right-side stacked-paper silhouette matching the adaptive notebook cover style.
+    let page_rect = Rect::from_min_max(
+        pos2(cover_rect.left() + cover_w * 0.16, book_rect.top()),
+        book_rect.max,
+    );
+    let page_fill = if t.is_dark {
+        crate::motion::lerp_color(t.panel_bg, t.field_bg, 0.45)
+    } else {
+        t.field_bg
+    };
+    p.rect_filled(page_rect, cover_radius, page_fill);
+    let page_pts = rounded_rect_asym_outline_points(page_rect.shrink(0.75), 0.0, r_right);
+    p.add(egui::Shape::dashed_line(&page_pts, dash_stroke, 5.5, 4.0));
+
+    // Main cover silhouette: sharp left edge, rounded right outer corners.
+    p.rect_filled(cover_rect, cover_radius, fill);
+    let spine_w = (cover_w * 0.13).clamp(6.0, 15.0);
     let spine_rect = Rect::from_min_size(cover_rect.min, Vec2::new(spine_w, cover_rect.height()));
     let spine_fill = crate::motion::lerp_color(
         fill,
         if t.is_dark { t.field_bg } else { t.border },
         if t.is_dark { 0.35 } else { 0.22 },
     );
-    p.rect_filled(
-        spine_rect,
-        CornerRadius {
-            nw: r_spine as u8,
-            sw: r_spine as u8,
-            ne: 0,
-            se: 0,
-        },
-        spine_fill,
-    );
+    p.rect_filled(spine_rect, CornerRadius::ZERO, spine_fill);
     let seam_stroke = Stroke::new(
         1.0,
         crate::motion::lerp_color(
@@ -3375,12 +3429,12 @@ fn paint_create_notebook_silhouette(
         3.5,
     ));
 
-    let cover_pts = rounded_rect_asym_outline_points(cover_rect.shrink(0.75), r_spine, r_outer);
+    let cover_pts = rounded_rect_asym_outline_points(cover_rect.shrink(0.75), 0.0, r_right);
     p.add(egui::Shape::dashed_line(&cover_pts, dash_stroke, 5.5, 4.0));
 
-    // Centered circular '+' badge on the front cover face (matching New Folder's badge).
+    // Centered circular '+' badge on the front cover face.
     let face_w = (cover_rect.right() - spine_rect.right()).max(24.0);
-    let badge_d = (face_w * 0.52).clamp(26.0, 38.0).round();
+    let badge_d = (face_w * 0.46).clamp(26.0, 38.0).round();
     let badge_center = pos2(
         ((spine_rect.right() + cover_rect.right()) * 0.5).round(),
         cover_rect.center().y.round(),
@@ -3507,137 +3561,6 @@ fn draw_home_pdf_error_alert(
         });
     if dismiss {
         app.view.pdf_import_error = None;
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ShowcaseLayout {
-    FloatingOnBar,
-    CompactWell,
-}
-
-struct ShowcasePalette<'a> {
-    theme: papercraft_doc::UiTheme,
-    auto_contrast: bool,
-    t: &'a Tokens,
-}
-
-fn paint_showcase_page_sheet(
-    ui: &egui::Ui,
-    p: &egui::Painter,
-    sheet_rect: Rect,
-    doc: &Document,
-    hover_t: f32,
-    palette: &ShowcasePalette<'_>,
-) {
-    let t = palette.t;
-    if doc.page_count() > 1 {
-        let stack_rect = sheet_rect.translate(Vec2::new(3.0, 3.0));
-        p.rect_filled(stack_rect, 4.0, t.field_bg);
-        p.rect_stroke(
-            stack_rect,
-            4.0,
-            Stroke::new(1.0, t.border),
-            StrokeKind::Inside,
-        );
-    }
-    p.rect_filled(
-        sheet_rect.translate(Vec2::new(0.0, 2.0)),
-        4.0,
-        Color32::from_black_alpha(18),
-    );
-    doc.with_resolved_page(0, |first_page| {
-        let has_backdrop =
-            first_page.pdf_backdrop.is_some() || first_page.custom_image_backdrop.is_some();
-        let is_pdf = first_page.pdf_backdrop.is_some();
-        let eff_contrast = palette.auto_contrast && !is_pdf;
-        let eff_paper_color = if is_pdf {
-            papercraft_doc::PaperColor::PureWhite
-        } else {
-            first_page.paper_color
-        };
-        let eff_tpl = if has_backdrop {
-            papercraft_doc::PaperTemplate::Blank
-        } else {
-            first_page.paper_template
-        };
-        let paper_colors = eff_paper_color.resolved_colors(palette.theme, eff_contrast);
-        let border_color = crate::motion::lerp_color(t.border, t.accent, hover_t);
-        paint_paper_preview_colors(p, sheet_rect, eff_tpl, paper_colors, border_color);
-        if has_backdrop {
-            crate::pdf_view::paint_page_pdf_backdrop_if_present(
-                ui.ctx(),
-                p,
-                sheet_rect,
-                doc,
-                first_page,
-                240,
-            );
-        }
-        paint_thumbnail_strokes_cached(
-            ui,
-            sheet_rect,
-            first_page,
-            (doc.created_at_ms, doc.title.as_str()),
-            palette.theme,
-            eff_contrast,
-        );
-    });
-}
-
-fn paint_notebook_card_showcase(
-    ui: &egui::Ui,
-    well_rect: Rect,
-    doc: &Document,
-    hover_t: f32,
-    layout: ShowcaseLayout,
-    palette: ShowcasePalette<'_>,
-) {
-    let t = palette.t;
-    match layout {
-        ShowcaseLayout::FloatingOnBar => {
-            let p = ui.painter().with_clip_rect(well_rect);
-            let (sheet_rect, cover_rect) = floating_showcase_rects(well_rect, hover_t);
-            paint_showcase_page_sheet(ui, &p, sheet_rect, doc, hover_t, &palette);
-            p.rect_filled(
-                cover_rect.translate(Vec2::new(-3.0, 2.0)),
-                CornerRadius::same(7),
-                Color32::from_black_alpha(if t.is_dark { 60 } else { 26 }),
-            );
-            paint_hardcover_book_cover(&p, cover_rect, doc.cover, Some(&doc.title), t.border);
-        }
-        ShowcaseLayout::CompactWell => {
-            let p = ui.painter();
-            let well_fill = crate::motion::lerp_color(
-                t.toolbar_bg,
-                t.accent_soft.gamma_multiply(0.45),
-                hover_t,
-            );
-            p.rect_filled(well_rect, CornerRadius::same(8), well_fill);
-
-            let ideal_book_h = (well_rect.height() - 22.0).clamp(78.0, 108.0);
-            let pair_gap = (well_rect.width() * 0.065).clamp(8.0, 22.0).round();
-            let max_pair_w = (well_rect.width() - NOTEBOOK_SYNC_BADGE_SIZE * 2.0 - 20.0).max(72.0);
-            let max_book_w = ((max_pair_w - pair_gap) * 0.5).max(32.0);
-            let book_w = (ideal_book_h * 0.72).min(max_book_w).round();
-            let book_h = (book_w / 0.72).min(ideal_book_h).round();
-            let sheet_h = (book_h * 0.96).round();
-            let sheet_w = book_w;
-            let total_w = book_w + pair_gap + sheet_w;
-            let start_x = well_rect.center().x - total_w * 0.5;
-            let book_y = well_rect.center().y - book_h * 0.5;
-            let sheet_y = well_rect.center().y - sheet_h * 0.5;
-
-            let sheet_rect =
-                Rect::from_min_size(pos2(start_x, sheet_y), Vec2::new(sheet_w, sheet_h));
-            paint_showcase_page_sheet(ui, p, sheet_rect, doc, hover_t, &palette);
-
-            let cover_rect = Rect::from_min_size(
-                pos2(start_x + sheet_w + pair_gap, book_y),
-                Vec2::new(book_w, book_h),
-            );
-            paint_hardcover_book_cover(p, cover_rect, doc.cover, Some(&doc.title), t.border);
-        }
     }
 }
 
@@ -6409,9 +6332,6 @@ mod tests {
                 "expected New Notebook affordance on fresh web ({theme:?}, {view_mode:?})"
             );
             assert!(rendered_text.contains("1 notebook"));
-            if view_mode == LibraryViewMode::Grid {
-                assert!(rendered_text.contains("Sample Notebook"));
-            }
             assert!(rendered_text.contains("Notes"));
             assert!(rendered_text.contains("example"));
             for retired in [
@@ -8202,10 +8122,10 @@ mod tests {
             "notebook caption must render borderless directly on panel background"
         );
         assert!(
-            texts
+            !texts
                 .iter()
                 .any(|(t, r)| t == "Daily Notebook" && showcase_rect.contains(r.center())),
-            "expected notebook title rendered on the cover label plate"
+            "cover artwork must not stamp notebook title text over the cover"
         );
         assert!(
             texts
@@ -8788,5 +8708,384 @@ mod tests {
                 "pressing Enter should close search popup for {pos:?}"
             );
         }
+    }
+
+    #[test]
+    fn library_background_right_click_creates_folder_in_current_scope_without_stealing_tile_menu() {
+        fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Math" }))
+            .unwrap();
+        let viewport = Vec2::new(1280.0, 900.0);
+
+        // 1) Right-click empty area in Library (All) -> "New Folder..." at ""
+        let ctx_all = egui::Context::default();
+        let mut metrics = HomeMetrics {
+            header_rect: Rect::NOTHING,
+            sidebar_rect: None,
+            drawer_rect: None,
+            content_rect: Rect::NOTHING,
+            folder_tile_rects: Vec::new(),
+            card_rects: Vec::new(),
+            create_card_rect: None,
+            first_card_actions_rect: Rect::NOTHING,
+        };
+        for _ in 0..2 {
+            let out = ctx_all.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    metrics = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        let empty_pos = pos2(
+            metrics.content_rect.right() - 24.0,
+            metrics.content_rect.bottom() - 24.0,
+        );
+        let mut menu_texts = Vec::new();
+        for (pressed, time) in [(true, 0.05), (false, 0.10), (false, 0.15)] {
+            let mut events = vec![egui::Event::PointerMoved(empty_pos)];
+            if time < 0.12 {
+                events.push(egui::Event::PointerButton {
+                    pos: empty_pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx_all.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            menu_texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        let new_folder_pos = menu_texts
+            .iter()
+            .find(|(s, _)| s == "New Folder...")
+            .expect("expected 'New Folder...' on empty Library background right-click")
+            .1
+            .center();
+        for (pressed, time) in [(true, 0.20), (false, 0.25)] {
+            let out = ctx_all.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(new_folder_pos),
+                        egui::Event::PointerButton {
+                            pos: new_folder_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(app.view.active_modal, Some(ActiveModal::NewFolder));
+        assert_eq!(app.view.folder_dialog_parent, "");
+
+        // 2) Right-clicking the folder tile itself still opens the folder's own context menu.
+        app.view.active_modal = None;
+        let ctx_tile = egui::Context::default();
+        for _ in 0..2 {
+            let out = ctx_tile.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    metrics = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        let tile_pos = metrics.folder_tile_rects[0].center();
+        let mut tile_menu_texts = Vec::new();
+        for (pressed, time) in [(true, 0.05), (false, 0.10), (false, 0.15)] {
+            let mut events = vec![egui::Event::PointerMoved(tile_pos)];
+            if time < 0.12 {
+                events.push(egui::Event::PointerButton {
+                    pos: tile_pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx_tile.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            tile_menu_texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            tile_menu_texts.iter().any(|(s, _)| s == "Delete Folder..."),
+            "right-clicking folder tile must still open folder menu: {tile_menu_texts:?}"
+        );
+
+        // 3) Inside Folder("Math"), right-clicking empty background offers "New Subfolder..." at "Math".
+        crate::library_folders::set_scope(&mut app, LibraryScope::Folder("Math".to_string()));
+        let ctx_sub = egui::Context::default();
+        for _ in 0..2 {
+            let out = ctx_sub.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    metrics = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        let sub_empty_pos = pos2(
+            metrics.content_rect.right() - 24.0,
+            metrics.content_rect.bottom() - 24.0,
+        );
+        let mut sub_menu_texts = Vec::new();
+        for (pressed, time) in [(true, 0.05), (false, 0.10), (false, 0.15)] {
+            let mut events = vec![egui::Event::PointerMoved(sub_empty_pos)];
+            if time < 0.12 {
+                events.push(egui::Event::PointerButton {
+                    pos: sub_empty_pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx_sub.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            sub_menu_texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        let new_sub_pos = sub_menu_texts
+            .iter()
+            .find(|(s, _)| s == "New Subfolder...")
+            .expect("expected 'New Subfolder...' on empty folder background right-click")
+            .1
+            .center();
+        for (pressed, time) in [(true, 0.20), (false, 0.25)] {
+            let out = ctx_sub.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(new_sub_pos),
+                        egui::Event::PointerButton {
+                            pos: new_sub_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(app.view.active_modal, Some(ActiveModal::NewFolder));
+        assert_eq!(app.view.folder_dialog_parent, "Math");
+    }
+
+    #[test]
+    fn notebook_cards_adapt_cover_aspect_for_portrait_square_and_landscape() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({
+                    "title": "Portrait Book",
+                    "cover": "RisographArch",
+                    "width": 1200,
+                    "height": 1600,
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({
+                    "title": "Square Book",
+                    "cover": "SunburstWaves",
+                    "width": 1400,
+                    "height": 1400,
+                }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "notebook.create",
+                &json!({
+                    "title": "Landscape Book",
+                    "cover": "BlueprintGrid",
+                    "width": 1920,
+                    "height": 1080,
+                }),
+            )
+            .unwrap();
+
+        let metrics = run_home_frames(&mut app, Vec2::new(1280.0, 900.0), 3);
+        assert!(metrics.card_rects.len() >= 3);
+        let first_w = metrics.card_rects[0].width();
+        for rect in &metrics.card_rects {
+            assert!((rect.width() - first_w).abs() <= 1.0);
+            assert!((rect.height() - CARD_HEIGHT).abs() <= 1.0);
+        }
+
+        let showcase = Rect::from_min_max(
+            metrics.card_rects[0].min,
+            pos2(
+                metrics.card_rects[0].right(),
+                metrics.card_rects[0].bottom() - NOTEBOOK_CAPTION_HEIGHT - 6.0,
+            ),
+        );
+        let p = crate::cover_art::adaptive_notebook_cover_rect(showcase, (1200, 1600), true, 0.0);
+        let s = crate::cover_art::adaptive_notebook_cover_rect(showcase, (1400, 1400), true, 0.0);
+        let l = crate::cover_art::adaptive_notebook_cover_rect(showcase, (1920, 1080), true, 0.0);
+        assert!(p.height() > p.width());
+        assert!((s.width() - s.height()).abs() <= 2.0);
+        assert!(l.width() > l.height());
+    }
+
+    #[test]
+    fn open_notebook_ensures_cover_page_on_legacy_single_page_and_renders_cover_annotations() {
+        let mut app = PaperCraftApp::default();
+        let mut legacy = papercraft_doc::Document::new(800, 1000);
+        legacy.title = "Legacy Notes".to_string();
+        let stroke_id = legacy.alloc_stroke_id();
+        legacy
+            .strokes
+            .push(std::sync::Arc::new(papercraft_doc::InkStroke::new(
+                stroke_id,
+                papercraft_doc::PenSettings::ball_pen(),
+                vec![papercraft_doc::StrokeSample::from_xy_pressure(
+                    40.0, 40.0, 0.6,
+                )],
+                vec![papercraft_doc::StrokeSample::from_xy_pressure(
+                    40.0, 40.0, 0.6,
+                )],
+            )));
+        legacy.sync_active_to_pages();
+        assert!(!legacy.has_cover_page());
+        let idx = 0;
+        let legacy_arc = std::sync::Arc::new(legacy);
+        app.session.notebooks[idx] = std::sync::Arc::clone(&legacy_arc);
+        app.session.doc = legacy_arc;
+        app.session.active_notebook = idx;
+
+        crate::open_notebook_in_editor(&mut app, idx);
+        assert!(app.session.doc.has_cover_page());
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(app.session.doc.pages[0].is_cover);
+        assert!(app.session.doc.pages[0].strokes.is_empty());
+        assert_eq!(app.session.doc.pages[1].strokes.len(), 1);
+
+        // Add a custom cover and an annotation directly on Page 1 (Cover), then render on Home.
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([180, 40, 60, 255]));
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+        let saved = app
+            .session
+            .execute(
+                "cover.saveFromImage",
+                &json!({ "name": "Ruby Cover", "bytes": png }),
+            )
+            .unwrap();
+        let cov_id = saved["id"].as_str().unwrap().to_string();
+        app.session
+            .execute("notebook.rename", &json!({ "custom_cover_id": cov_id }))
+            .unwrap();
+        app.session
+            .execute("page.select", &json!({ "index": 0 }))
+            .unwrap();
+        let mut annotated = (*app.session.doc).clone();
+        let cover_stroke_id = annotated.alloc_stroke_id();
+        annotated
+            .strokes
+            .push(std::sync::Arc::new(papercraft_doc::InkStroke::new(
+                cover_stroke_id,
+                papercraft_doc::PenSettings::ball_pen(),
+                vec![papercraft_doc::StrokeSample::from_xy_pressure(
+                    120.0, 140.0, 0.8,
+                )],
+                vec![papercraft_doc::StrokeSample::from_xy_pressure(
+                    240.0, 180.0, 0.8,
+                )],
+            )));
+        annotated.sync_active_to_pages();
+        let arc_doc = std::sync::Arc::new(annotated);
+        app.session.notebooks[idx] = std::sync::Arc::clone(&arc_doc);
+        app.session.doc = arc_doc;
+
+        app.view.screen = crate::AppScreen::Home;
+        let metrics = run_home_frames(&mut app, Vec2::new(1280.0, 900.0), 3);
+        assert!(!metrics.card_rects.is_empty());
     }
 }

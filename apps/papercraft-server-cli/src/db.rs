@@ -2147,6 +2147,7 @@ fn merge_client_metadata_onto_server(
     if let Some(ref client_doc) = prepared.doc {
         server_doc.title = client_doc.title.clone();
         server_doc.cover = client_doc.cover;
+        server_doc.custom_cover = client_doc.custom_cover.clone();
         server_doc.folder_path = client_doc.folder_path.clone();
         server_doc.favorite = client_doc.favorite;
         server_doc.tags = client_doc.tags.clone();
