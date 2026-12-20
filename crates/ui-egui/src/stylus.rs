@@ -220,6 +220,8 @@ pub struct StylusButtonInput {
     pub platform_secondary_barrel: bool,
     pub barrel_presses: u32,
     pub secondary_barrel_presses: u32,
+    pub barrel_tap_gestures: u32,
+    pub secondary_barrel_tap_gestures: u32,
     pub allow_shortcuts: bool,
     pub allow_instant_actions: bool,
     pub selection_drag_active: bool,
@@ -276,6 +278,31 @@ fn resolve_desired_hold_action(
         if active && action.is_hold_action() {
             return Some(action);
         }
+    }
+    None
+}
+
+fn hold_action_to_toggle_fallback(action: StylusButtonAction) -> Option<StylusButtonAction> {
+    match action {
+        StylusButtonAction::EraserHold => Some(StylusButtonAction::ToggleEraser),
+        StylusButtonAction::LassoSelectHold => Some(StylusButtonAction::ToggleSelect),
+        StylusButtonAction::HighlighterHold => Some(StylusButtonAction::ToggleHighlighter),
+        _ => None,
+    }
+}
+
+fn pick_discrete_tap_fallback_action(
+    cfg: StylusButtonConfig,
+    barrel_taps: u32,
+    secondary_taps: u32,
+) -> Option<StylusButtonAction> {
+    if barrel_taps > 0
+        && let Some(action) = hold_action_to_toggle_fallback(cfg.barrel_button)
+    {
+        return Some(action);
+    }
+    if secondary_taps > 0 {
+        return hold_action_to_toggle_fallback(cfg.secondary_barrel_button);
     }
     None
 }
@@ -857,19 +884,16 @@ impl Stylus {
         outcome.set_freeform_lasso = Some(saved.saved_freeform_lasso);
     }
 
-    fn apply_toggle_action(
+    fn apply_toggle_action_state(
         &mut self,
-        session: &Session,
+        active_tool: ToolKind,
+        last_pen_kind: PenKind,
         current_freeform_lasso: bool,
         spec: ToggleSpec,
         outcome: &mut StylusShortcutOutcome,
     ) {
-        if session.active_tool != spec.target_tool {
-            self.tool_before_toggle = Some((
-                session.active_tool,
-                session.last_pen_kind,
-                current_freeform_lasso,
-            ));
+        if active_tool != spec.target_tool {
+            self.tool_before_toggle = Some((active_tool, last_pen_kind, current_freeform_lasso));
             outcome.switch_tool = Some(spec.target_tool);
             outcome.cancel_modes = true;
             if spec.enable_lasso {
@@ -902,10 +926,10 @@ impl Stylus {
                 outcome.clear_selection = true;
             }
         } else {
-            let fallback_pen = if spec.target_tool == ToolKind::Pen(session.last_pen_kind) {
+            let fallback_pen = if spec.target_tool == ToolKind::Pen(last_pen_kind) {
                 spec.fallback_pen
             } else {
-                session.last_pen_kind
+                last_pen_kind
             };
             outcome.switch_tool = Some(ToolKind::Pen(fallback_pen));
             outcome.cancel_modes = true;
@@ -913,9 +937,10 @@ impl Stylus {
         }
     }
 
-    fn apply_instant_action(
+    fn apply_instant_action_state(
         &mut self,
-        session: &Session,
+        active_tool: ToolKind,
+        last_pen_kind: PenKind,
         current_freeform_lasso: bool,
         action: StylusButtonAction,
         outcome: &mut StylusShortcutOutcome,
@@ -923,28 +948,31 @@ impl Stylus {
         match action {
             StylusButtonAction::Undo => outcome.execute_command = Some("edit.undo"),
             StylusButtonAction::Redo => outcome.execute_command = Some("edit.redo"),
-            StylusButtonAction::ToggleEraser => self.apply_toggle_action(
-                session,
+            StylusButtonAction::ToggleEraser => self.apply_toggle_action_state(
+                active_tool,
+                last_pen_kind,
                 current_freeform_lasso,
                 ToggleSpec {
                     target_tool: ToolKind::Eraser,
-                    fallback_pen: session.last_pen_kind,
+                    fallback_pen: last_pen_kind,
                     enable_lasso: false,
                 },
                 outcome,
             ),
-            StylusButtonAction::ToggleSelect => self.apply_toggle_action(
-                session,
+            StylusButtonAction::ToggleSelect => self.apply_toggle_action_state(
+                active_tool,
+                last_pen_kind,
                 current_freeform_lasso,
                 ToggleSpec {
                     target_tool: ToolKind::Select,
-                    fallback_pen: session.last_pen_kind,
+                    fallback_pen: last_pen_kind,
                     enable_lasso: true,
                 },
                 outcome,
             ),
-            StylusButtonAction::ToggleHighlighter => self.apply_toggle_action(
-                session,
+            StylusButtonAction::ToggleHighlighter => self.apply_toggle_action_state(
+                active_tool,
+                last_pen_kind,
                 current_freeform_lasso,
                 ToggleSpec {
                     target_tool: ToolKind::Pen(PenKind::Highlighter),
@@ -985,6 +1013,8 @@ impl Stylus {
             || secondary_barrel_held
             || input.barrel_presses > 0
             || input.secondary_barrel_presses > 0
+            || input.barrel_tap_gestures > 0
+            || input.secondary_barrel_tap_gestures > 0
         {
             self.hardware_seen_in_session = true;
         }
@@ -1024,8 +1054,26 @@ impl Stylus {
             && !self.pan_override_active
             && input.allow_instant_actions
             && let Some(action) = pick_instant_action(cfg, barrel_triggered, secondary_triggered)
+                .or_else(|| {
+                    pick_discrete_tap_fallback_action(
+                        cfg,
+                        input.barrel_tap_gestures,
+                        input.secondary_barrel_tap_gestures,
+                    )
+                })
         {
-            self.apply_instant_action(session, current_freeform_lasso, action, &mut outcome);
+            let effective_tool = outcome.switch_tool.unwrap_or(session.active_tool);
+            let effective_last_pen = outcome
+                .restore_last_pen_kind
+                .unwrap_or(session.last_pen_kind);
+            let effective_lasso = outcome.set_freeform_lasso.unwrap_or(current_freeform_lasso);
+            self.apply_instant_action_state(
+                effective_tool,
+                effective_last_pen,
+                effective_lasso,
+                action,
+                &mut outcome,
+            );
         }
 
         outcome
@@ -3593,6 +3641,236 @@ mod tests {
         assert!(out_pan.pan_override_changed);
         assert!(stylus.pan_held());
         assert!(!stylus.suppress_middle_pan());
+    }
+
+    #[test]
+    fn discrete_tap_gesture_toggles_hold_tools_and_respects_instant_and_disabled_bindings() {
+        let mut session = Session::default();
+        session.active_tool = ToolKind::Pen(PenKind::FountainPen);
+        session.last_pen_kind = PenKind::FountainPen;
+        let mut lasso = false;
+        let mut stylus = Stylus::default();
+
+        // 1. Default EraserHold + same-frame discrete tap toggles Pen -> Eraser -> Pen.
+        session.prefs.stylus_buttons = StylusButtonConfig::default();
+        let out_on = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_on.switch_tool, Some(ToolKind::Eraser));
+        assert!(stylus.is_connected());
+        apply_outcome_to_session(&mut session, &mut lasso, out_on);
+
+        let out_off = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            out_off.switch_tool,
+            Some(ToolKind::Pen(PenKind::FountainPen))
+        );
+        apply_outcome_to_session(&mut session, &mut lasso, out_off);
+
+        // 2. Cross-frame brief hold (Frame N press -> Frame N+1 release with tap gesture) toggles cleanly.
+        let out_down = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                platform_barrel: true,
+                barrel_presses: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_down.switch_tool, Some(ToolKind::Eraser));
+        apply_outcome_to_session(&mut session, &mut lasso, out_down);
+
+        let out_up_tap = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                platform_barrel: false,
+                barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_up_tap.switch_tool, Some(ToolKind::Eraser));
+        apply_outcome_to_session(&mut session, &mut lasso, out_up_tap);
+
+        // Second cross-frame tap returns to FountainPen.
+        let out_down2 = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                platform_barrel: true,
+                barrel_presses: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        apply_outcome_to_session(&mut session, &mut lasso, out_down2);
+        let out_up_tap2 = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                platform_barrel: false,
+                barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            out_up_tap2.switch_tool,
+            Some(ToolKind::Pen(PenKind::FountainPen))
+        );
+        apply_outcome_to_session(&mut session, &mut lasso, out_up_tap2);
+
+        // 3. LassoSelectHold enables freeform lasso, HighlighterHold toggles Highlighter.
+        session.prefs.stylus_buttons.barrel_button = StylusButtonAction::LassoSelectHold;
+        let out_sel = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_sel.switch_tool, Some(ToolKind::Select));
+        assert_eq!(out_sel.set_freeform_lasso, Some(true));
+        apply_outcome_to_session(&mut session, &mut lasso, out_sel);
+        let out_sel_back = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            out_sel_back.switch_tool,
+            Some(ToolKind::Pen(PenKind::FountainPen))
+        );
+        assert_eq!(out_sel_back.set_freeform_lasso, Some(false));
+        apply_outcome_to_session(&mut session, &mut lasso, out_sel_back);
+
+        session.prefs.stylus_buttons.secondary_barrel_button = StylusButtonAction::HighlighterHold;
+        let out_hl = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                secondary_barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            out_hl.switch_tool,
+            Some(ToolKind::Pen(PenKind::Highlighter))
+        );
+        apply_outcome_to_session(&mut session, &mut lasso, out_hl);
+        let out_hl_back = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                secondary_barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            out_hl_back.switch_tool,
+            Some(ToolKind::Pen(PenKind::FountainPen))
+        );
+        apply_outcome_to_session(&mut session, &mut lasso, out_hl_back);
+
+        // 4. PanCanvasHold and None are no-ops for discrete tap gestures.
+        for action in [StylusButtonAction::PanCanvasHold, StylusButtonAction::None] {
+            session.prefs.stylus_buttons.barrel_button = action;
+            let out_noop = stylus.evaluate_button_shortcuts(
+                &session,
+                lasso,
+                StylusButtonInput {
+                    barrel_tap_gestures: 1,
+                    allow_shortcuts: true,
+                    allow_instant_actions: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(out_noop, StylusShortcutOutcome::default());
+        }
+
+        // 5. Instant bindings (ToggleEraser, Undo) fire once on Frame N and never double-fire on Frame N+1.
+        session.prefs.stylus_buttons.barrel_button = StylusButtonAction::ToggleEraser;
+        let out_toggle = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                barrel_presses: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_toggle.switch_tool, Some(ToolKind::Eraser));
+        apply_outcome_to_session(&mut session, &mut lasso, out_toggle);
+        let out_followup = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_followup.switch_tool, None);
+
+        session.prefs.stylus_buttons.barrel_button = StylusButtonAction::Undo;
+        let out_undo = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                barrel_presses: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_undo.execute_command, Some("edit.undo"));
+        let out_undo_followup = stylus.evaluate_button_shortcuts(
+            &session,
+            lasso,
+            StylusButtonInput {
+                barrel_tap_gestures: 1,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out_undo_followup.execute_command, None);
     }
 
     #[test]

@@ -1393,6 +1393,8 @@ pub struct PlatformHooks {
     pub secondary_barrel_down: Option<BarrelDownFn>,
     pub barrel_press_count: Option<ButtonPressCountFn>,
     pub secondary_barrel_press_count: Option<ButtonPressCountFn>,
+    pub barrel_tap_gesture_count: Option<ButtonPressCountFn>,
+    pub secondary_barrel_tap_gesture_count: Option<ButtonPressCountFn>,
     pub pen_contact_events: Option<PenContactEventsFn>,
     pub stylus_point_events: Option<StylusPointEventsFn>,
     pub connected_pen_devices: Option<ConnectedPenDevicesFn>,
@@ -5216,6 +5218,16 @@ impl PaperCraftApp {
             .secondary_barrel_press_count
             .as_mut()
             .map_or(0, |f| f());
+        let barrel_tap_gestures = self
+            .hooks
+            .barrel_tap_gesture_count
+            .as_mut()
+            .map_or(0, |f| f());
+        let secondary_barrel_tap_gestures = self
+            .hooks
+            .secondary_barrel_tap_gesture_count
+            .as_mut()
+            .map_or(0, |f| f());
 
         let allow_shortcuts = self.view.screen == AppScreen::Editor
             && self.view.active_modal.is_none()
@@ -5232,6 +5244,8 @@ impl PaperCraftApp {
                 platform_secondary_barrel,
                 barrel_presses,
                 secondary_barrel_presses,
+                barrel_tap_gestures,
+                secondary_barrel_tap_gestures,
                 allow_shortcuts,
                 allow_instant_actions,
                 selection_drag_active: self.view.selection_drag.is_some(),
@@ -7699,7 +7713,8 @@ fn reserve_safe_area_panels(
 }
 
 /// Standardized width for the left Library navigation sidebar across Home and Editor;
-/// the Pages sidebar and the right Settings drawer share the wider `DEFAULT_INSPECTOR_WIDTH`.
+/// the Pages sidebar (`pages_sidebar::DEFAULT_SIDEBAR_WIDTH`) sits between this and the
+/// Settings drawer's `DEFAULT_INSPECTOR_WIDTH`.
 pub(crate) const STANDARD_SIDEBAR_WIDTH: f32 = 280.0;
 
 /// Minimum viewport width at which interactive Editor drawer toggles keep both
@@ -8606,7 +8621,7 @@ mod tests {
         }
 
         // Narrow viewport narrower than combined default widths clamps both sidebars
-        // without panicking or leaving full 372px panels overflowing the screen.
+        // without panicking or leaving full-width panels overflowing the screen.
         let narrow_ctx = egui::Context::default();
         let (l_narrow, r_narrow, _) = run_editor_frame(
             &narrow_ctx,
@@ -8669,8 +8684,9 @@ mod tests {
         assert!((home_left.width() - STANDARD_SIDEBAR_WIDTH).abs() <= 0.5);
         assert!((home_right.width() - inspector::DEFAULT_INSPECTOR_WIDTH).abs() <= 0.5);
 
-        // 2. Opening a notebook in Editor matches the Pages sidebar to the Settings drawer
-        //    (372px), while the Home Library sidebar stays at the standard 280px.
+        // 2. Opening a notebook in Editor widens the Pages sidebar to 320px (slightly
+        //    narrower than the 372px Settings drawer); the Home Library sidebar stays
+        //    at the standard 280px.
         open_notebook_in_editor(&mut app, 0);
         app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
         app.view.pages_sidebar_open = true;
@@ -8699,7 +8715,7 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!((ed_left.width() - pages_sidebar::DEFAULT_SIDEBAR_WIDTH).abs() <= 0.5);
-        assert!((ed_left.width() - inspector::DEFAULT_INSPECTOR_WIDTH).abs() <= 0.5);
+        assert!(ed_left.width() < inspector::DEFAULT_INSPECTOR_WIDTH);
         assert!((ed_right.width() - home_right.width()).abs() <= 0.5);
 
         // 3. On a narrow 600px Editor viewport with both panels open, both shrink equally and keep >= 180px canvas.
@@ -10614,8 +10630,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut time = 0.0_f64;
 
-        // 1. Left toolbar: Pages (`P`) and Settings (`S`) share single Left drawer slot at
-        //    matched widths, so swapping drawers keeps the canvas edge in the same place.
+        // 1. Left toolbar: Pages (`P`) and Settings (`S`) share the single Left drawer slot;
+        //    Settings is wider, so swapping shifts the canvas edge right by the width delta.
         apply_toolbar_position(&mut app, papercraft_doc::ToolbarPosition::Left);
         press_editor_key(&ctx, &mut app, &mut time, egui::Key::P);
         assert!(app.view.pages_sidebar_open && !app.view.inspector_open);
@@ -10630,10 +10646,13 @@ mod tests {
         assert!(app.view.inspector_open && !app.view.pages_sidebar_open);
         let _ = step_full_ui_frames(&ctx, &mut app, &mut time, 14);
         let left_settings_canvas = app.view.last_canvas_rect.expect("left-settings canvas");
+        let drawer_width_delta =
+            inspector::DEFAULT_INSPECTOR_WIDTH - pages_sidebar::DEFAULT_SIDEBAR_WIDTH;
         assert!(
-            (left_settings_canvas.left() - left_pages_canvas.left()).abs() <= 1.0
+            (left_settings_canvas.left() - left_pages_canvas.left() - drawer_width_delta).abs()
+                <= 2.0
                 && left_settings_canvas.right() >= 1279.0,
-            "Settings drawer on Left toolbar must keep the matched Pages width on the Left edge only: settings {left_settings_canvas:?} vs pages {left_pages_canvas:?}"
+            "Settings drawer on Left toolbar must sit {drawer_width_delta}px right of Pages on the Left edge only: settings {left_settings_canvas:?} vs pages {left_pages_canvas:?}"
         );
 
         // 2. Right toolbar: Pages and Settings share single Right drawer slot, `?` button shifts bottom-left.
@@ -10655,8 +10674,12 @@ mod tests {
         let right_settings_canvas = app.view.last_canvas_rect.expect("right-settings canvas");
         assert!(
             right_settings_canvas.left() <= 1.0
-                && (right_settings_canvas.right() - right_pages_canvas.right()).abs() <= 1.0,
-            "Settings drawer on Right toolbar must keep the matched Pages width on the Right edge only: settings {right_settings_canvas:?} vs pages {right_pages_canvas:?}"
+                && (right_pages_canvas.right()
+                    - right_settings_canvas.right()
+                    - drawer_width_delta)
+                    .abs()
+                    <= 2.0,
+            "Settings drawer on Right toolbar must sit {drawer_width_delta}px left of Pages on the Right edge only: settings {right_settings_canvas:?} vs pages {right_pages_canvas:?}"
         );
         let help_rect = find_shortcuts_trigger_rect(
             &right_shapes,

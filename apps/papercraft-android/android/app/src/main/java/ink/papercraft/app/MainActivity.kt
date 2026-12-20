@@ -20,6 +20,7 @@ import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Display
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -53,6 +54,25 @@ class MainActivity : GameActivity() {
         private const val IME_SESSION_FLAG_MULTILINE = 2
         private const val KEY_PENDING_SAVE_PATH = "papercraft_pending_save_path"
         private const val PENDING_EXPORT_PREFIX = "pending_export_"
+        private const val KEYCODE_STYLUS_BUTTON_PRIMARY = 308
+        private const val KEYCODE_STYLUS_BUTTON_SECONDARY = 309
+        private const val KEYCODE_STYLUS_BUTTON_TERTIARY = 310
+        private const val KEYCODE_STYLUS_BUTTON_TAIL = 311
+        private const val KEYCODE_F18 = 331
+        private const val KEYCODE_F24 = 337
+        private const val KEYCODE_OEM_STYLUS_DOUBLE_TAP = 718
+        private const val SCAN_BTN_TOOL_RUBBER = 321
+        private const val SCAN_BTN_STYLUS3 = 329
+        private const val SCAN_BTN_STYLUS = 331
+        private const val SCAN_BTN_STYLUS2 = 332
+        private const val EXPLICIT_STYLUS_BUTTON_MASK =
+            MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY
+        private val STYLUS_BUTTON_KEY_CODES = intArrayOf(
+            KEYCODE_STYLUS_BUTTON_PRIMARY,
+            KEYCODE_STYLUS_BUTTON_SECONDARY,
+            KEYCODE_STYLUS_BUTTON_TERTIARY,
+            KEYCODE_STYLUS_BUTTON_TAIL,
+        )
 
         init {
             System.loadLibrary("papercraft_android")
@@ -118,10 +138,22 @@ class MainActivity : GameActivity() {
         action: Int,
         toolType: Int,
         buttonState: Int,
+        actionButton: Int,
         flags: Int,
         pointerCount: Int,
         eventTimeMs: Long,
     )
+
+    private external fun nativeOnStylusKeyEvent(
+        keyCode: Int,
+        scanCode: Int,
+        action: Int,
+        repeatCount: Int,
+        canceled: Boolean,
+        fromStylusSource: Boolean,
+        downTimeMs: Long,
+        eventTimeMs: Long,
+    ): Boolean
 
     private external fun nativeOnInputReset()
 
@@ -302,6 +334,13 @@ class MainActivity : GameActivity() {
         super.onStop()
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (rustBridgeReady && maybeForwardStylusKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         maybeRequestUnbufferedDispatch(ev)
         if (rustBridgeReady) {
@@ -312,8 +351,8 @@ class MainActivity : GameActivity() {
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         maybeRequestUnbufferedDispatch(ev)
-        if (rustBridgeReady) {
-            forwardMotionEvent(ev)
+        if (rustBridgeReady && forwardMotionEvent(ev)) {
+            return true
         }
         return super.dispatchGenericMotionEvent(ev)
     }
@@ -983,6 +1022,147 @@ class MainActivity : GameActivity() {
         return toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
     }
 
+    private fun isStylusMotionSource(ev: MotionEvent): Boolean {
+        return ev.isFromSource(InputDevice.SOURCE_STYLUS) ||
+            ev.isFromSource(InputDevice.SOURCE_BLUETOOTH_STYLUS)
+    }
+
+    private fun normalizeStylusToolType(
+        ev: MotionEvent,
+        rawToolType: Int,
+        actionMasked: Int,
+        buttonState: Int,
+        actionButton: Int,
+    ): Int {
+        if (rawToolType == MotionEvent.TOOL_TYPE_STYLUS ||
+            rawToolType == MotionEvent.TOOL_TYPE_ERASER ||
+            rawToolType == MotionEvent.TOOL_TYPE_FINGER ||
+            rawToolType == MotionEvent.TOOL_TYPE_PALM
+        ) {
+            return rawToolType
+        }
+        val hasExplicitStylusButton =
+            ((buttonState or actionButton) and EXPLICIT_STYLUS_BUTTON_MASK) != 0
+        val isButtonAction = actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
+            actionMasked == MotionEvent.ACTION_BUTTON_RELEASE
+        if (hasExplicitStylusButton ||
+            (rawToolType == MotionEvent.TOOL_TYPE_UNKNOWN && isStylusMotionSource(ev)) ||
+            (isButtonAction && isStylusMotionSource(ev))
+        ) {
+            return MotionEvent.TOOL_TYPE_STYLUS
+        }
+        return rawToolType
+    }
+
+    private fun isStylusScanCode(scanCode: Int): Boolean {
+        return scanCode == SCAN_BTN_STYLUS ||
+            scanCode == SCAN_BTN_STYLUS2 ||
+            scanCode == SCAN_BTN_STYLUS3 ||
+            scanCode == SCAN_BTN_TOOL_RUBBER
+    }
+
+    private fun isStylusDeviceName(name: String): Boolean {
+        val lower = name.lowercase(java.util.Locale.ROOT)
+        if (lower.contains("stylus") ||
+            lower.contains("pencil") ||
+            lower.contains("ts_pen") ||
+            lower.contains("spen") ||
+            lower.contains("s-pen") ||
+            lower.contains("mpen") ||
+            lower.contains("m-pen")
+        ) {
+            return true
+        }
+        var start = 0
+        val len = lower.length
+        while (start < len) {
+            while (start < len && !isAsciiAlnum(lower[start])) {
+                start++
+            }
+            var end = start
+            while (end < len && isAsciiAlnum(lower[end])) {
+                end++
+            }
+            if (end - start == 3 &&
+                lower[start] == 'p' &&
+                lower[start + 1] == 'e' &&
+                lower[start + 2] == 'n'
+            ) {
+                return true
+            }
+            start = end + 1
+        }
+        return false
+    }
+
+    private fun isAsciiAlnum(ch: Char): Boolean {
+        return (ch in 'a'..'z') || (ch in '0'..'9')
+    }
+
+    private fun hasStylusButtonKeys(dev: InputDevice): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return false
+        return try {
+            dev.hasKeys(*STYLUS_BUTTON_KEY_CODES).any { it }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isStylusKeySource(ev: KeyEvent): Boolean {
+        val evSource = ev.source
+        if ((evSource and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
+            (evSource and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS
+        ) {
+            return true
+        }
+        val dev = ev.device ?: return false
+        val devSources = dev.sources
+        if ((devSources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
+            (devSources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS ||
+            hasStylusButtonKeys(dev)
+        ) {
+            return true
+        }
+        return dev.keyboardType != InputDevice.KEYBOARD_TYPE_ALPHABETIC && isStylusDeviceName(dev.name)
+    }
+
+    private fun maybeForwardStylusKeyEvent(ev: KeyEvent): Boolean {
+        val action = ev.action
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
+            return false
+        }
+        val keyCode = ev.keyCode
+        val scanCode = ev.scanCode
+        val unconditional = keyCode in KEYCODE_STYLUS_BUTTON_PRIMARY..KEYCODE_STYLUS_BUTTON_TAIL ||
+            keyCode == KEYCODE_OEM_STYLUS_DOUBLE_TAP ||
+            (keyCode == KeyEvent.KEYCODE_UNKNOWN && isStylusScanCode(scanCode))
+        if (!unconditional) {
+            val isCandidate = keyCode == KeyEvent.KEYCODE_PAGE_UP ||
+                keyCode == KeyEvent.KEYCODE_PAGE_DOWN ||
+                keyCode == KeyEvent.KEYCODE_STEM_PRIMARY ||
+                keyCode == KeyEvent.KEYCODE_STEM_1 ||
+                keyCode == KeyEvent.KEYCODE_STEM_2 ||
+                keyCode == KeyEvent.KEYCODE_STEM_3 ||
+                keyCode in KEYCODE_F18..KEYCODE_F24 ||
+                isStylusScanCode(scanCode)
+            if (!isCandidate || !isStylusKeySource(ev)) {
+                return false
+            }
+        }
+        return safeNativeCallResult(false) {
+            nativeOnStylusKeyEvent(
+                keyCode,
+                scanCode,
+                action,
+                ev.repeatCount,
+                ev.isCanceled,
+                !unconditional,
+                ev.downTime,
+                ev.eventTime,
+            )
+        }
+    }
+
     private fun findPreferredPointerIndex(ev: MotionEvent): Int {
         val count = ev.pointerCount
         for (i in 0 until count) {
@@ -1048,7 +1228,7 @@ class MainActivity : GameActivity() {
             findPreferredPointerIndex(ev)
         }
         val validIndex = pointerIdx >= 0 && pointerIdx < ev.pointerCount
-        val isStylus = ev.isFromSource(InputDevice.SOURCE_STYLUS) ||
+        val isStylus = isStylusMotionSource(ev) ||
             (validIndex && isStylusToolType(ev.getToolType(pointerIdx)))
         if (!isStylus) return
         try {
@@ -1063,12 +1243,21 @@ class MainActivity : GameActivity() {
         actionMasked: Int,
         originX: Float,
         originY: Float,
-    ) {
-        if (pointerIdx < 0 || pointerIdx >= ev.pointerCount) return
+    ): Boolean {
+        if (pointerIdx < 0 || pointerIdx >= ev.pointerCount) return false
 
-        val toolType = ev.getToolType(pointerIdx)
-        val pointerId = ev.getPointerId(pointerIdx)
+        val isButtonAction = actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
+            actionMasked == MotionEvent.ACTION_BUTTON_RELEASE
         val buttonState = ev.buttonState
+        val actionButton = if (isButtonAction) ev.actionButton else 0
+        val toolType = normalizeStylusToolType(
+            ev,
+            ev.getToolType(pointerIdx),
+            actionMasked,
+            buttonState,
+            actionButton,
+        )
+        val pointerId = ev.getPointerId(pointerIdx)
         val flags = ev.flags
         val pointerCount = ev.pointerCount
         val isStylus = isStylusToolType(toolType)
@@ -1088,6 +1277,7 @@ class MainActivity : GameActivity() {
                         ACTION_HISTORICAL_MOVE,
                         toolType,
                         buttonState,
+                        0,
                         flags,
                         pointerCount,
                         ev.getHistoricalEventTime(h),
@@ -1108,14 +1298,16 @@ class MainActivity : GameActivity() {
                 actionMasked,
                 toolType,
                 buttonState,
+                actionButton,
                 flags,
                 pointerCount,
                 ev.eventTime,
             )
         }
+        return isStylus && isButtonAction
     }
 
-    private fun forwardMotionEvent(ev: MotionEvent) {
+    private fun forwardMotionEvent(ev: MotionEvent): Boolean {
         var originX = 0f
         var originY = 0f
         findViewById<View>(android.R.id.content)?.let { content ->
@@ -1129,7 +1321,7 @@ class MainActivity : GameActivity() {
             for (idx in 0 until ev.pointerCount) {
                 forwardPointerAtIndex(ev, idx, actionMasked, originX, originY)
             }
-            return
+            return false
         }
 
         val pointerIdx = when (actionMasked) {
@@ -1141,16 +1333,20 @@ class MainActivity : GameActivity() {
             MotionEvent.ACTION_POINTER_UP -> ev.actionIndex
             else -> findPreferredPointerIndex(ev)
         }
-        forwardPointerAtIndex(ev, pointerIdx, actionMasked, originX, originY)
+        return forwardPointerAtIndex(ev, pointerIdx, actionMasked, originX, originY)
     }
 
     private fun dispatchStylusDeviceInventory() {
         if (!rustBridgeReady) return
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
         val lines = StringBuilder()
+        val seenNames = HashSet<String>()
         for (id in im.inputDeviceIds) {
             val dev = im.getInputDevice(id) ?: continue
-            val hasStylus = (dev.sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS
+            val sources = dev.sources
+            val hasStylus = (sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
+                (sources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS ||
+                hasStylusButtonKeys(dev)
             if (!hasStylus) continue
             val kind = if (Build.VERSION.SDK_INT >= 29 && dev.isExternal) {
                 "external"
@@ -1158,7 +1354,7 @@ class MainActivity : GameActivity() {
                 "integrated"
             }
             val cleanName = dev.name.replace('\n', ' ').replace('|', ' ').trim()
-            if (cleanName.isNotEmpty()) {
+            if (cleanName.isNotEmpty() && seenNames.add(cleanName)) {
                 lines.append(cleanName).append('|').append(kind).append('\n')
             }
         }
@@ -1224,6 +1420,14 @@ class MainActivity : GameActivity() {
         try {
             block()
         } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    private inline fun <T> safeNativeCallResult(defaultValue: T, block: () -> T): T {
+        return try {
+            block()
+        } catch (_: UnsatisfiedLinkError) {
+            defaultValue
         }
     }
 }

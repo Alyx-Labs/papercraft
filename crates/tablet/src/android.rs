@@ -20,8 +20,9 @@ use crate::android_ime::{
 };
 use crate::android_motion::{
     AndroidFileEvent, AndroidInsets, AndroidMotionState, AndroidPointerKind,
-    AndroidStylusPointEvent, AndroidTouchTransition, RawAndroidSample, is_compact_phone_width_dp,
-    is_stylus_tool, parse_connected_devices_summary, sanitize_smallest_screen_width_dp,
+    AndroidStylusPointEvent, AndroidTouchTransition, RawAndroidKeyEvent, RawAndroidSample,
+    is_compact_phone_width_dp, is_stylus_sample, parse_connected_devices_summary,
+    sanitize_smallest_screen_width_dp,
 };
 
 const MAX_IMPORTED_FILE_BYTES: usize = 128 * 1024 * 1024;
@@ -96,31 +97,35 @@ extern "system" fn native_on_stylus_sample<'local>(
     action: jint,
     tool_type: jint,
     button_state: jint,
+    action_button: jint,
     flags: jint,
     pointer_count: jint,
     event_time_ms: jlong,
 ) {
     unowned_env
         .with_env(|_env| -> jni::errors::Result<()> {
+            let sample = RawAndroidSample {
+                x_px,
+                y_px,
+                pressure,
+                tilt_rad,
+                orientation_rad,
+                distance,
+                pointer_id,
+                action,
+                tool_type,
+                button_state,
+                action_button,
+                flags,
+                pointer_count,
+                event_time_ms,
+            };
+            let is_pen = is_stylus_sample(&sample);
             let needs_repaint = state_lock().lock().ok().is_some_and(|mut guard| {
-                if is_stylus_tool(tool_type) {
+                if is_pen {
                     guard.last_pen_wall_time = Some(std::time::Instant::now());
                 }
-                guard.motion.push_raw_sample(RawAndroidSample {
-                    x_px,
-                    y_px,
-                    pressure,
-                    tilt_rad,
-                    orientation_rad,
-                    distance,
-                    pointer_id,
-                    action,
-                    tool_type,
-                    button_state,
-                    flags,
-                    pointer_count,
-                    event_time_ms,
-                })
+                guard.motion.push_raw_sample(sample)
             });
             if needs_repaint {
                 request_repaint();
@@ -128,6 +133,45 @@ extern "system" fn native_on_stylus_sample<'local>(
             Ok(())
         })
         .resolve::<LogErrorAndDefault>();
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn native_on_stylus_key_event<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    key_code: jint,
+    scan_code: jint,
+    action: jint,
+    repeat_count: jint,
+    canceled: jboolean,
+    from_stylus_source: jboolean,
+    down_time_ms: jlong,
+    event_time_ms: jlong,
+) -> jboolean {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<jboolean> {
+            let dispatch = state_lock()
+                .lock()
+                .ok()
+                .map(|mut guard| {
+                    guard.motion.push_key_event(RawAndroidKeyEvent {
+                        key_code,
+                        scan_code,
+                        action,
+                        repeat_count,
+                        canceled,
+                        from_stylus_source,
+                        down_time_ms,
+                        event_time_ms,
+                    })
+                })
+                .unwrap_or_default();
+            if dispatch.needs_repaint {
+                request_repaint();
+            }
+            Ok(dispatch.handled)
+        })
+        .resolve::<LogErrorAndDefault>()
 }
 
 extern "system" fn native_on_input_reset<'local>(
@@ -435,12 +479,20 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
         let _ = ACTIVITY_REF.set(global_ref);
         let cls = env.get_object_class(activity_obj)?;
         let natives = [
-            // SAFETY: Method name, signature "(FFFFFFIIIIIIJ)V", and `native_on_stylus_sample` ABI match MainActivity.kt.
+            // SAFETY: Method name, signature "(FFFFFFIIIIIIIJ)V", and `native_on_stylus_sample` ABI match MainActivity.kt.
             unsafe {
                 NativeMethod::from_raw_parts(
                     jni_str!("nativeOnStylusSample"),
-                    jni_str!("(FFFFFFIIIIIIJ)V"),
+                    jni_str!("(FFFFFFIIIIIIIJ)V"),
                     native_on_stylus_sample as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(IIIIZZJJ)Z", and `native_on_stylus_key_event` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnStylusKeyEvent"),
+                    jni_str!("(IIIIZZJJ)Z"),
+                    native_on_stylus_key_event as *const () as *mut c_void,
                 )
             },
             // SAFETY: Method name, signature "()V", and `native_on_input_reset` ABI match MainActivity.kt.
@@ -658,6 +710,20 @@ pub fn take_secondary_barrel_press_count() -> u32 {
     state_lock()
         .lock()
         .map(|mut g| g.motion.take_secondary_barrel_press_count())
+        .unwrap_or(0)
+}
+
+pub fn take_barrel_tap_gesture_count() -> u32 {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.take_barrel_tap_gesture_count())
+        .unwrap_or(0)
+}
+
+pub fn take_secondary_barrel_tap_gesture_count() -> u32 {
+    state_lock()
+        .lock()
+        .map(|mut g| g.motion.take_secondary_barrel_tap_gesture_count())
         .unwrap_or(0)
 }
 

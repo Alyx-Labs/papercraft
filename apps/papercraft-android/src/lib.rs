@@ -339,6 +339,12 @@ mod android_entry {
             secondary_barrel_press_count: Some(Box::new(
                 papercraft_tablet::android::take_secondary_barrel_press_count,
             )),
+            barrel_tap_gesture_count: Some(Box::new(
+                papercraft_tablet::android::take_barrel_tap_gesture_count,
+            )),
+            secondary_barrel_tap_gesture_count: Some(Box::new(
+                papercraft_tablet::android::take_secondary_barrel_tap_gesture_count,
+            )),
             pen_devices_dirty: Some(Box::new(papercraft_tablet::android::take_pen_devices_dirty)),
             connected_pen_devices: Some(Box::new(|| {
                 papercraft_tablet::android::connected_pen_devices()
