@@ -65,6 +65,7 @@ class MainActivity : GameActivity() {
         private const val SCAN_BTN_STYLUS3 = 329
         private const val SCAN_BTN_STYLUS = 331
         private const val SCAN_BTN_STYLUS2 = 332
+        private const val TOOL_TYPE_PALM = 5
         private const val EXPLICIT_STYLUS_BUTTON_MASK =
             MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY
         private val STYLUS_BUTTON_KEY_CODES = intArrayOf(
@@ -1037,7 +1038,7 @@ class MainActivity : GameActivity() {
         if (rawToolType == MotionEvent.TOOL_TYPE_STYLUS ||
             rawToolType == MotionEvent.TOOL_TYPE_ERASER ||
             rawToolType == MotionEvent.TOOL_TYPE_FINGER ||
-            rawToolType == MotionEvent.TOOL_TYPE_PALM
+            rawToolType == TOOL_TYPE_PALM
         ) {
             return rawToolType
         }
