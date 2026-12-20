@@ -805,7 +805,7 @@ fn evaluate_tab_drag_or_hold(
     resp: &egui::Response,
     blocked_down: bool,
     snap: &DragInputSnapshot,
-) -> bool {
+) -> (bool, bool) {
     if !spec.require_hold_to_drag {
         maybe_begin_tab_drag(
             ui.ctx(),
@@ -816,7 +816,7 @@ fn evaluate_tab_drag_or_hold(
             blocked_down,
             snap,
         );
-        return false;
+        return (false, false);
     }
     let can_drag = spec.tab_count >= 2
         && !snap.escape_pressed
@@ -840,7 +840,7 @@ fn evaluate_tab_drag_or_hold(
         ui.ctx().data_mut(|d| d.insert_temp(drag_id, next));
         *drag_state = Some(next);
     }
-    drag_eval.suppress_click
+    (drag_eval.suppress_click, drag_eval.suppress_long_touch_menu)
 }
 
 struct TabDropTarget {
@@ -1061,6 +1061,7 @@ struct TabContextMenuSpec {
 fn attach_tab_context_menu(
     resp: &egui::Response,
     spec: TabContextMenuSpec,
+    suppress_long_touch: bool,
     t: &Tokens,
 ) -> (Option<TabAction>, bool) {
     let mut menu_action = None;
@@ -1069,68 +1070,78 @@ fn attach_tab_context_menu(
     } else {
         (Icon::MoveUp, "Move Up", Icon::MoveDown, "Move Down")
     };
-    let popup_resp = egui::Popup::context_menu(resp).width(176.0).show(|ui| {
-        if spec.include_rename {
+    let popup_resp = crate::touch_drag::context_menu(resp, suppress_long_touch)
+        .width(176.0)
+        .show(|ui| {
+            if spec.include_rename {
+                if crate::library_folders::menu_item(
+                    ui,
+                    Icon::Edit,
+                    "Rename",
+                    !spec.read_only,
+                    false,
+                    t,
+                )
+                .clicked()
+                {
+                    menu_action = Some(TabAction::Rename(spec.tab_index));
+                    ui.close();
+                }
+                ui.separator();
+            }
             if crate::library_folders::menu_item(
                 ui,
-                Icon::Edit,
-                "Rename",
-                !spec.read_only,
+                prev_icon,
+                prev_label,
+                spec.pos_idx > 0,
                 false,
                 t,
             )
             .clicked()
             {
-                menu_action = Some(TabAction::Rename(spec.tab_index));
+                menu_action = Some(TabAction::Move {
+                    from: spec.pos_idx,
+                    to: spec.pos_idx.saturating_sub(1),
+                });
+                ui.close();
+            }
+            if crate::library_folders::menu_item(
+                ui,
+                next_icon,
+                next_label,
+                spec.pos_idx + 1 < spec.tab_count,
+                false,
+                t,
+            )
+            .clicked()
+            {
+                menu_action = Some(TabAction::Move {
+                    from: spec.pos_idx,
+                    to: spec.pos_idx + 1,
+                });
                 ui.close();
             }
             ui.separator();
-        }
-        if crate::library_folders::menu_item(ui, prev_icon, prev_label, spec.pos_idx > 0, false, t)
+            if crate::library_folders::menu_item(ui, Icon::Close, "Close Tab", true, false, t)
+                .clicked()
+            {
+                menu_action = Some(TabAction::Close(spec.pos_idx));
+                ui.close();
+            }
+            if crate::library_folders::menu_item(
+                ui,
+                Icon::Close,
+                "Close Other Tabs",
+                spec.tab_count > 1,
+                false,
+                t,
+            )
             .clicked()
-        {
-            menu_action = Some(TabAction::Move {
-                from: spec.pos_idx,
-                to: spec.pos_idx.saturating_sub(1),
-            });
-            ui.close();
-        }
-        if crate::library_folders::menu_item(
-            ui,
-            next_icon,
-            next_label,
-            spec.pos_idx + 1 < spec.tab_count,
-            false,
-            t,
-        )
-        .clicked()
-        {
-            menu_action = Some(TabAction::Move {
-                from: spec.pos_idx,
-                to: spec.pos_idx + 1,
-            });
-            ui.close();
-        }
-        ui.separator();
-        if crate::library_folders::menu_item(ui, Icon::Close, "Close Tab", true, false, t).clicked()
-        {
-            menu_action = Some(TabAction::Close(spec.pos_idx));
-            ui.close();
-        }
-        if crate::library_folders::menu_item(
-            ui,
-            Icon::Close,
-            "Close Other Tabs",
-            spec.tab_count > 1,
-            false,
-            t,
-        )
-        .clicked()
-        {
-            menu_action = Some(TabAction::CloseOthers(spec.pos_idx));
-            ui.close();
-        }
-    });
+            {
+                menu_action = Some(TabAction::CloseOthers(spec.pos_idx));
+                ui.close();
+            }
+        });
     (menu_action, popup_resp.is_some())
 }
 
@@ -1356,23 +1367,25 @@ fn paint_tab_close_badge(
         return;
     };
     let close_hovered = close_resp.hovered();
-    if close_hovered {
+    let close_hov_t =
+        crate::motion::hover_factor(ui.ctx(), close_resp.id.with("close_hov"), close_hovered);
+    if close_hov_t > 0.01 {
         let hover_pill = if args.active {
-            t.header_fg.gamma_multiply(0.16)
+            t.header_fg.gamma_multiply(0.16 * close_hov_t)
         } else {
-            t.tab_strip_fg.gamma_multiply(0.16)
+            t.tab_strip_fg.gamma_multiply(0.16 * close_hov_t)
         };
         ui.painter()
             .rect_filled(args.close_rect, CornerRadius::same(6), hover_pill);
     }
     let close_fg = if args.active {
-        if close_hovered {
-            t.header_fg
-        } else {
-            t.header_fg_muted
-        }
+        crate::motion::lerp_color(t.header_fg_muted, t.header_fg, close_hov_t)
     } else {
-        inactive_tab_fg(args.hover_t, !close_hovered, t)
+        crate::motion::lerp_color(
+            inactive_tab_fg(args.hover_t, true, t),
+            inactive_tab_fg(args.hover_t, false, t),
+            close_hov_t,
+        )
     };
     paint_icon(
         ui.painter(),
@@ -1502,7 +1515,7 @@ fn draw_notebook_tab(
         || info_resp
             .as_ref()
             .is_some_and(egui::Response::is_pointer_button_down_on);
-    let hold_suppress_click =
+    let (hold_suppress_click, suppress_long_touch) =
         evaluate_tab_drag_or_hold(ui, drag_id, drag_state, &spec, &resp, blocked_down, snap);
     let (menu_action, menu_open) = attach_tab_context_menu(
         &resp,
@@ -1514,6 +1527,7 @@ fn draw_notebook_tab(
             include_rename: false,
             read_only: spec.meta.read_only,
         },
+        suppress_long_touch,
         t,
     );
     let (info_action, info_menu_open) = match &info_resp {
@@ -1559,14 +1573,15 @@ fn draw_notebook_tab(
 
     if let Some(r) = info_rect {
         let active_info = info_hovered || info_open_hint || info_menu_open;
-        if active_info {
-            content_painter.rect_filled(r, CornerRadius::same(6), t.header_fg.gamma_multiply(0.14));
+        let info_t = crate::motion::hover_factor(ui.ctx(), info_id.with("inf_t"), active_info);
+        if info_t > 0.01 {
+            content_painter.rect_filled(
+                r,
+                CornerRadius::same(6),
+                t.header_fg.gamma_multiply(0.14 * info_t),
+            );
         }
-        let info_fg = if active_info {
-            t.header_fg
-        } else {
-            t.header_fg_muted
-        };
+        let info_fg = crate::motion::lerp_color(t.header_fg_muted, t.header_fg, info_t);
         paint_icon(
             &content_painter,
             Rect::from_center_size(r.center(), Vec2::splat(TAB_INFO_ICON_DIM)),
@@ -1656,7 +1671,7 @@ fn draw_vertical_notebook_tab(
     let close_down = close_resp
         .as_ref()
         .is_some_and(egui::Response::is_pointer_button_down_on);
-    let hold_suppress_click =
+    let (hold_suppress_click, suppress_long_touch) =
         evaluate_tab_drag_or_hold(ui, drag_id, drag_state, &spec, &resp, close_down, snap);
     let (menu_action, menu_open) = attach_tab_context_menu(
         &resp,
@@ -1668,6 +1683,7 @@ fn draw_vertical_notebook_tab(
             include_rename: true,
             read_only: spec.meta.read_only,
         },
+        suppress_long_touch,
         t,
     );
     let close_hovered = close_resp

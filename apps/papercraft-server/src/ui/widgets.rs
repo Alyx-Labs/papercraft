@@ -536,24 +536,25 @@ pub fn danger_labeled_button(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let hovered = resp.hovered();
-        let fill = if selected {
-            t.danger_border.gamma_multiply(0.45)
-        } else if hovered {
-            t.danger_bg
-        } else {
-            t.danger_bg.gamma_multiply(0.7)
-        };
-        let border = if selected || hovered {
-            t.danger_fg
-        } else {
-            t.danger_border
-        };
+        let hov_t = crate::theme::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let sel_t = crate::theme::hover_factor(ui.ctx(), resp.id.with("sel"), selected);
+        let press_t = crate::theme::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            resp.is_pointer_button_down_on(),
+        );
+        let rest_fill = crate::theme::lerp_color(
+            t.danger_bg.gamma_multiply(0.7),
+            t.danger_bg,
+            (hov_t + press_t * 0.35).clamp(0.0, 1.0),
+        );
+        let fill = crate::theme::lerp_color(rest_fill, t.danger_border.gamma_multiply(0.45), sel_t);
+        let border = crate::theme::lerp_color(t.danger_border, t.danger_fg, sel_t.max(hov_t));
         p.rect_filled(rect, CornerRadius::same(7), fill);
         p.rect_stroke(
             rect,
             CornerRadius::same(7),
-            Stroke::new(if selected { 1.5 } else { 1.0 }, border),
+            Stroke::new(crate::theme::lerp_f32(1.0, 1.5, sel_t), border),
             egui::StrokeKind::Inside,
         );
         let ir = egui::Rect::from_center_size(
@@ -590,11 +591,18 @@ fn styled_action_button(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, INPUT_HEIGHT), sense);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let bg = if enabled && resp.hovered() {
-            style.hover_fill
-        } else {
-            style.fill
-        };
+        let hov_t =
+            crate::theme::hover_factor(ui.ctx(), resp.id.with("hov"), enabled && resp.hovered());
+        let press_t = crate::theme::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            enabled && resp.is_pointer_button_down_on(),
+        );
+        let bg = crate::theme::lerp_color(
+            style.fill,
+            style.hover_fill,
+            (hov_t + press_t * 0.35).clamp(0.0, 1.0),
+        );
         p.rect_filled(rect, CornerRadius::same(7), bg);
         p.rect_stroke(
             rect,

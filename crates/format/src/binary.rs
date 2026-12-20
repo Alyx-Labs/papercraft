@@ -69,6 +69,7 @@ fn write_cover(out: &mut Vec<u8>, v: NotebookCover) {
         NotebookCover::BotanicalFern => out.push(22),
         NotebookCover::TerrazzoStone => out.push(23),
         NotebookCover::WovenHerringbone => out.push(24),
+        NotebookCover::NoCover => out.push(25),
     }
 }
 
@@ -103,6 +104,7 @@ fn read_cover(r: &mut Reader<'_>) -> Result<NotebookCover, FormatError> {
         22 => Ok(NotebookCover::BotanicalFern),
         23 => Ok(NotebookCover::TerrazzoStone),
         24 => Ok(NotebookCover::WovenHerringbone),
+        25 => Ok(NotebookCover::NoCover),
         other => Err(FormatError::BinaryCorrupt(format!(
             "unknown cover tag {other}"
         ))),

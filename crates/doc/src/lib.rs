@@ -5734,6 +5734,7 @@ pub enum NotebookCover {
         g: u8,
         b: u8,
     },
+    NoCover,
 }
 
 impl NotebookCover {
@@ -5744,6 +5745,7 @@ impl NotebookCover {
         Self::SlateGraphite,
         Self::WarmSand,
         Self::PlumStudio,
+        Self::NoCover,
     ];
 
     pub const EDITORIAL: &[Self] = &[
@@ -5798,6 +5800,7 @@ impl NotebookCover {
         Self::BotanicalFern,
         Self::TerrazzoStone,
         Self::WovenHerringbone,
+        Self::NoCover,
     ];
 
     #[must_use]
@@ -5808,7 +5811,8 @@ impl NotebookCover {
             | Self::Terracotta
             | Self::SlateGraphite
             | Self::WarmSand
-            | Self::PlumStudio => Some(CoverCategory::Classic),
+            | Self::PlumStudio
+            | Self::NoCover => Some(CoverCategory::Classic),
             Self::RisographArch
             | Self::SoftDusk
             | Self::BrutalistMonolith
@@ -5894,6 +5898,7 @@ impl NotebookCover {
             Self::TerrazzoStone => "Terrazzo Stone",
             Self::WovenHerringbone => "Woven Herringbone",
             Self::Custom { .. } => "Custom",
+            Self::NoCover => "No Cover",
         }
     }
 
@@ -5974,6 +5979,7 @@ impl NotebookCover {
                 "Warm oatmeal diagonal herringbone weave paired with an espresso-brown spine."
             }
             Self::Custom { .. } => "Custom cover color chosen specifically for this notebook.",
+            Self::NoCover => "Open coverless outline with no solid hardcover binding.",
         }
     }
 
@@ -6004,6 +6010,7 @@ impl NotebookCover {
             Self::TerrazzoStone => Color::from_rgba8(0xF4, 0xEF, 0xE6, 0xFF),
             Self::WovenHerringbone => Color::from_rgba8(0xE6, 0xDF, 0xD3, 0xFF),
             Self::Custom { r, g, b } => Color::from_rgba8(r, g, b, 0xFF),
+            Self::NoCover => Color::from_rgba8(0xF8, 0xFA, 0xFC, 0xFF),
         }
     }
 
@@ -6034,6 +6041,7 @@ impl NotebookCover {
             Self::TerrazzoStone => Color::from_rgba8(0x37, 0x41, 0x51, 0xFF),
             Self::WovenHerringbone => Color::from_rgba8(0x4A, 0x3B, 0x31, 0xFF),
             Self::Custom { r, g, b } => derive_custom_spine_color(r, g, b),
+            Self::NoCover => Color::from_rgba8(0xCB, 0xD5, 0xE1, 0xFF),
         }
     }
 }
@@ -11160,12 +11168,21 @@ mod tests {
         // Every built-in cover belongs to a category, has a unique label, and round-trips JSON.
         let mut labels = std::collections::HashSet::new();
         for &category in CoverCategory::ALL {
-            assert_eq!(category.covers().len(), 6);
+            let expected_len = if category == CoverCategory::Classic {
+                7
+            } else {
+                6
+            };
+            assert_eq!(category.covers().len(), expected_len);
             for &cover in category.covers() {
                 assert_eq!(cover.category(), Some(category));
             }
         }
-        assert_eq!(NotebookCover::ALL.len(), 24);
+        assert_eq!(NotebookCover::ALL.len(), 25);
+        assert_eq!(
+            NotebookCover::NoCover.category(),
+            Some(CoverCategory::Classic)
+        );
         assert_eq!(parsed.category(), None);
         for &cover in NotebookCover::ALL {
             assert!(

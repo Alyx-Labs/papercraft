@@ -39,30 +39,23 @@ fn draw_stylus_button_row(
     spec: StylusButtonRowSpec<'_>,
     t: &Tokens,
 ) -> Option<StylusButtonAction> {
-    let fill = if spec.active {
-        t.accent_soft
-    } else {
-        t.panel_bg
-    };
-    let border = if spec.active { t.accent } else { t.border };
-    let stroke_w = if spec.active { 1.5 } else { 1.0 };
-    let title_color = if spec.active { t.accent } else { t.text };
+    let act_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id((spec.id_salt, "btn_act")),
+        spec.active,
+    );
+    let fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, act_t);
+    let border = crate::motion::lerp_color(t.border, t.accent, act_t);
+    let stroke_w = crate::motion::lerp_f32(1.0, 1.5, act_t);
+    let title_color = crate::motion::lerp_color(t.text, t.accent, act_t);
     let badge_label = if spec.active {
         spec.active_badge
     } else {
         spec.idle_badge
     };
-    let badge_bg = if spec.active {
-        t.accent.gamma_multiply(0.16)
-    } else {
-        t.field_bg
-    };
-    let badge_border = if spec.active {
-        t.accent.gamma_multiply(0.45)
-    } else {
-        t.border
-    };
-    let badge_fg = if spec.active { t.accent } else { t.text_muted };
+    let badge_bg = crate::motion::lerp_color(t.field_bg, t.accent.gamma_multiply(0.16), act_t);
+    let badge_border = crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.45), act_t);
+    let badge_fg = crate::motion::lerp_color(t.text_muted, t.accent, act_t);
 
     let mut chosen = None;
     crate::squircle::SquircleFrame::new()
@@ -549,9 +542,11 @@ fn draw_infinite_preset_card(
     let clean = preset.sanitized();
     let preview_tokens =
         Tokens::for_theme_with_infinite(clean.base_theme, clean.to_infinite_config());
-    let fill = if active { t.accent_soft } else { t.field_bg };
-    let border = if active { t.accent } else { t.border };
-    let stroke_w = if active { 2.0 } else { 1.0 };
+    let card_id = ui.make_persistent_id(("infinite_preset_card", clean.id.as_str()));
+    let sel_t = crate::motion::hover_factor(ui.ctx(), card_id.with("sel"), active);
+    let fill = crate::motion::lerp_color(t.field_bg, t.accent_soft, sel_t);
+    let border = crate::motion::lerp_color(t.border, t.accent, sel_t);
+    let stroke_w = crate::motion::lerp_f32(1.0, 2.0, sel_t);
 
     let card = crate::squircle::SquircleFrame::new()
         .fill(fill)

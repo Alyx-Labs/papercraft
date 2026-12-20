@@ -19,7 +19,22 @@ const STALE_SCALE_GRACE_PASSES: u64 = 2;
 const MAX_FLAT_COVER_ENTRIES: usize = 24;
 const MAX_FLAT_COVER_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FLAT_CUSTOM_ENTRIES: usize = 16;
+#[cfg(target_arch = "wasm32")]
+const MAX_FLAT_CUSTOM_TEX_DIM: u32 = 1280;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_FLAT_CUSTOM_TEX_DIM: u32 = 2048;
+
+const FLAT_COVER_ART_W: u32 = 1536;
+const FLAT_COVER_ART_H: u32 = 1960;
+#[cfg(target_arch = "wasm32")]
+const FLAT_COVER_THUMB_MAX_DIM: u32 = 160;
+#[cfg(not(target_arch = "wasm32"))]
+const FLAT_COVER_THUMB_MAX_DIM: u32 = 240;
+#[cfg(target_arch = "wasm32")]
+const FLAT_COVER_CANVAS_MAX_DIM: u32 = 960;
+#[cfg(not(target_arch = "wasm32"))]
+const FLAT_COVER_CANVAS_MAX_DIM: u32 = 1280;
+pub(crate) const FLAT_COVER_CANVAS_HINT: u32 = FLAT_COVER_CANVAS_MAX_DIM;
 
 fn rgb_hex(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
@@ -156,6 +171,101 @@ impl CoverShellGeom {
     }
 }
 
+fn compose_no_cover_svg(w_px: u32, h_px: u32, border: Color32) -> String {
+    let g = CoverShellGeom::new(w_px, h_px, border);
+    let [br, bg, bb, _] = border.to_srgba_unmultiplied();
+    let stroke_hex = rgb_hex([br, bg, bb]);
+    let spine_x = (g.cover_w * 0.14).max(2.0);
+    let dash = (g.w_px.min(g.h_px) as f32 * 0.06).clamp(3.0, 8.0);
+    let gap = (dash * 0.68).clamp(2.2, 6.0);
+    let rim_w = (g.stroke_w * 1.4).clamp(1.25, 2.2);
+    let stack_x = (g.w_px as f32 - g.stroke_w * 0.7).max(g.cover_w + 0.5);
+    let stack_r = (g.cover_w.min(g.h) * 0.085)
+        .clamp(1.5, 24.0)
+        .min((g.w_px as f32 - spine_x) * 0.45)
+        .min(g.h * 0.42);
+    let stack_top = g.stroke_w * 0.7;
+    let stack_bot = (g.h - g.stroke_w * 0.7).max(stack_top + 1.0);
+    let stack_path = format!(
+        "M {:.2},{stack_top:.2} A {stack_r:.2},{stack_r:.2} 0 0 1 {stack_x:.2},{:.2} L {stack_x:.2},{:.2} A {stack_r:.2},{stack_r:.2} 0 0 1 {:.2},{stack_bot:.2}",
+        stack_x - stack_r,
+        stack_top + stack_r,
+        stack_bot - stack_r,
+        stack_x - stack_r,
+    );
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\">\
+           <path d=\"{}\" fill=\"{stroke_hex}\" fill-opacity=\"0.05\"/>\
+           <path d=\"{stack_path}\" fill=\"none\" stroke=\"{stroke_hex}\" stroke-opacity=\"0.48\" stroke-width=\"{:.2}\"/>\
+           <path d=\"{}\" fill=\"none\" stroke=\"{stroke_hex}\" stroke-opacity=\"0.90\" stroke-width=\"{rim_w:.2}\" stroke-dasharray=\"{dash:.2} {gap:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\
+           <line x1=\"{spine_x:.2}\" y1=\"{:.2}\" x2=\"{spine_x:.2}\" y2=\"{:.2}\" stroke=\"{stroke_hex}\" stroke-opacity=\"0.50\" stroke-width=\"{:.2}\" stroke-dasharray=\"{:.2} {:.2}\"/>\
+         </svg>",
+        g.w_px,
+        g.h_px,
+        g.w_px,
+        g.h_px,
+        g.cover_clip_path,
+        g.stroke_w.max(1.0),
+        g.cover_rim_path,
+        stack_top + 2.0,
+        stack_bot - 2.0,
+        g.stroke_w.max(0.95),
+        dash * 0.72,
+        gap * 0.85,
+    )
+}
+
+fn compose_multicolor_picker_svg(w_px: u32, h_px: u32, border: Color32) -> String {
+    let g = CoverShellGeom::new(w_px, h_px, border);
+    let inner_artwork = "<defs>\
+           <linearGradient id=\"pcRainbowGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\
+             <stop offset=\"0%\" stop-color=\"#EC4899\"/>\
+             <stop offset=\"20%\" stop-color=\"#F97316\"/>\
+             <stop offset=\"40%\" stop-color=\"#FACC15\"/>\
+             <stop offset=\"62%\" stop-color=\"#22C55E\"/>\
+             <stop offset=\"80%\" stop-color=\"#06B6D4\"/>\
+             <stop offset=\"100%\" stop-color=\"#6366F1\"/>\
+           </linearGradient>\
+           <linearGradient id=\"pcRainbowSheen\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\
+             <stop offset=\"0%\" stop-color=\"#FFFFFF\" stop-opacity=\"0.18\"/>\
+             <stop offset=\"100%\" stop-color=\"#0F172A\" stop-opacity=\"0.14\"/>\
+           </linearGradient>\
+         </defs>\
+         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcRainbowGrad)\"/>\
+         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcRainbowSheen)\"/>\
+         <rect x=\"0\" y=\"0\" width=\"210\" height=\"1960\" fill=\"#0F172A\" fill-opacity=\"0.20\"/>\
+         <line x1=\"210\" y1=\"0\" x2=\"210\" y2=\"1960\" stroke=\"#0F172A\" stroke-opacity=\"0.35\" stroke-width=\"4\"/>\
+         <line x1=\"216\" y1=\"0\" x2=\"216\" y2=\"1960\" stroke=\"#FFFFFF\" stroke-opacity=\"0.42\" stroke-width=\"2\"/>";
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\">\
+           <defs>\
+             <clipPath id=\"pcCoverClip\">\
+               <path d=\"{}\"/>\
+             </clipPath>\
+           </defs>\
+           {}\
+           <g clip-path=\"url(#pcCoverClip)\">\
+             <svg x=\"0\" y=\"0\" width=\"{:.2}\" height=\"{:.2}\" viewBox=\"0 0 1536 1960\" preserveAspectRatio=\"xMinYMid slice\">\
+               {inner_artwork}\
+             </svg>\
+           </g>\
+           <path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-opacity=\"{:.2}\" stroke-width=\"{:.2}\"/>\
+         </svg>",
+        g.w_px,
+        g.h_px,
+        g.w_px,
+        g.h_px,
+        g.cover_clip_path,
+        g.page_stack_svg,
+        g.cover_w,
+        g.h,
+        g.cover_rim_path,
+        g.border_hex,
+        g.border_op,
+        g.stroke_w,
+    )
+}
+
 /// Composes a complete adaptive SVG for `cover` at physical pixel size `[w_px, h_px]`
 /// with sharp left corners, rounded right corners, and a clean right-side page stack.
 pub(crate) fn compose_notebook_cover_svg(
@@ -164,6 +274,9 @@ pub(crate) fn compose_notebook_cover_svg(
     h_px: u32,
     border: Color32,
 ) -> String {
+    if cover == NotebookCover::NoCover {
+        return compose_no_cover_svg(w_px, h_px, border);
+    }
     let g = CoverShellGeom::new(w_px, h_px, border);
     let inner_artwork = papercraft_engine::cover_artwork_inner_svg(cover);
     format!(
@@ -313,8 +426,20 @@ fn rasterize_custom_cover_image(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CoverCacheVariant {
+    Cover(NotebookCover),
+    MulticolorPicker,
+}
+
+impl CoverCacheVariant {
+    const fn is_custom_cover(self) -> bool {
+        matches!(self, Self::Cover(c) if c.is_custom())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct CoverCacheKey {
-    cover: NotebookCover,
+    variant: CoverCacheVariant,
     custom_sig: Option<(u64, usize)>,
     size_px: [u32; 2],
     border_rgba: [u8; 4],
@@ -376,7 +501,7 @@ impl CoverTextureCache {
         let mut custom_keys: Vec<(u64, CoverCacheKey)> = self
             .entries
             .iter()
-            .filter(|(k, _)| k.cover.is_custom() || k.custom_sig.is_some())
+            .filter(|(k, _)| k.variant.is_custom_cover() || k.custom_sig.is_some())
             .map(|(k, entry)| (entry.last_used_seq, *k))
             .collect();
         if custom_keys.len() <= CUSTOM_COVER_CACHE_CAPACITY {
@@ -439,7 +564,7 @@ impl CoverTextureCache {
         }
         self.total_bytes = self.total_bytes.saturating_add(byte_size);
 
-        if key.cover.is_custom() || key.custom_sig.is_some() {
+        if key.variant.is_custom_cover() || key.custom_sig.is_some() {
             self.evict_excess_custom(key);
         }
         self.enforce_budget(key, current_pass);
@@ -488,6 +613,29 @@ fn rasterize_cover_svg(
     }
 }
 
+fn rasterize_multicolor_picker_svg(
+    size_px: [u32; 2],
+    border: Color32,
+) -> Option<(egui::ColorImage, String)> {
+    let w = size_px[0].clamp(1, MAX_COVER_RASTER_PX);
+    let h = size_px[1].clamp(1, MAX_COVER_RASTER_PX);
+    let svg = compose_multicolor_picker_svg(w, h, border);
+    let [br, bg, bb, ba] = border.to_srgba_unmultiplied();
+    let name =
+        format!("papercraft-cover-multicolor-picker-{w}x{h}-{br:02x}{bg:02x}{bb:02x}{ba:02x}");
+    egui_extras::image::load_svg_bytes_with_size(
+        svg.as_bytes(),
+        egui::SizeHint::Size {
+            width: w,
+            height: h,
+            maintain_aspect_ratio: false,
+        },
+        &Default::default(),
+    )
+    .ok()
+    .map(|image| (image, name))
+}
+
 fn cover_texture(
     ctx: &egui::Context,
     cover: NotebookCover,
@@ -501,7 +649,7 @@ fn cover_texture(
         .as_ref()
         .map(|cov| bytes_signature(&cov.png_bytes));
     let key = CoverCacheKey {
-        cover,
+        variant: CoverCacheVariant::Cover(cover),
         custom_sig,
         size_px,
         border_rgba: border.to_srgba_unmultiplied(),
@@ -546,6 +694,81 @@ fn cover_texture(
     Some(texture)
 }
 
+fn multicolor_picker_texture(
+    ctx: &egui::Context,
+    size_px: [u32; 2],
+    border: Color32,
+    ppp: f32,
+) -> Option<egui::TextureHandle> {
+    let key = CoverCacheKey {
+        variant: CoverCacheVariant::MulticolorPicker,
+        custom_sig: None,
+        size_px,
+        border_rgba: border.to_srgba_unmultiplied(),
+    };
+    let current_pass = ctx.cumulative_pass_nr();
+    let current_ppp_milli = ppp_to_milli(ppp);
+    let cached = ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<CoverTextureCache>(cover_cache_id());
+        if cache.active_ppp_milli != current_ppp_milli {
+            cache.evict_stale_scales(current_pass, current_ppp_milli);
+        }
+        if cache.touch(key, current_pass, current_ppp_milli) {
+            cache.entries.get(&key).map(|e| e.texture.clone())
+        } else {
+            None
+        }
+    });
+    if cached.is_some() {
+        return cached;
+    }
+    let (image, tex_name) = rasterize_multicolor_picker_svg(size_px, border)?;
+    let byte_size = image.size[0]
+        .saturating_mul(image.size[1])
+        .saturating_mul(4);
+    let texture = ctx.load_texture(tex_name, image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<CoverTextureCache>(cover_cache_id());
+        cache.insert(
+            key,
+            texture.clone(),
+            byte_size,
+            current_pass,
+            current_ppp_milli,
+        );
+    });
+    Some(texture)
+}
+
+/// Paints the multicolor gradient notebook book card representing Custom Color in the Cover gallery.
+pub(crate) fn paint_custom_color_cover_card(p: &egui::Painter, rect: Rect, border: Color32) {
+    if !rect.is_positive() {
+        return;
+    }
+    let ppp = p.pixels_per_point();
+    let Some(mut placement) = crate::icons::snap_icon_rect_to_pixels(rect, ppp) else {
+        return;
+    };
+    let max_px = placement.raster_px[0].max(placement.raster_px[1]);
+    if max_px > MAX_COVER_RASTER_PX {
+        let scale = MAX_COVER_RASTER_PX as f32 / max_px as f32;
+        placement.raster_px = [
+            ((placement.raster_px[0] as f32 * scale).round() as u32).clamp(1, MAX_COVER_RASTER_PX),
+            ((placement.raster_px[1] as f32 * scale).round() as u32).clamp(1, MAX_COVER_RASTER_PX),
+        ];
+    }
+    if let Some(texture) = multicolor_picker_texture(p.ctx(), placement.raster_px, border, ppp) {
+        p.image(
+            texture.id(),
+            placement.paint_rect,
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        paint_notebook_cover_fallback(p, rect, NotebookCover::custom_rgb(0xEC, 0x48, 0x99), border);
+    }
+}
+
 fn paint_notebook_cover_fallback(
     p: &egui::Painter,
     rect: Rect,
@@ -580,6 +803,16 @@ fn paint_notebook_cover_fallback(
         );
     }
     let cover_rect = Rect::from_min_size(rect.min, Vec2::new(cover_w, rect.height()));
+    if cover == NotebookCover::NoCover {
+        p.rect_filled(cover_rect, radius, border.gamma_multiply(0.05));
+        p.rect_stroke(
+            cover_rect,
+            radius,
+            Stroke::new(1.25, border.gamma_multiply(0.85)),
+            StrokeKind::Inside,
+        );
+        return;
+    }
     let primary = crate::theme::to_color32(cover.primary_color());
     let spine = crate::theme::to_color32(cover.spine_color());
     p.rect_filled(cover_rect, radius, primary);
@@ -849,8 +1082,41 @@ fn slice_uv_rect(tex_size: [usize; 2], target_rect: Rect) -> Rect {
     }
 }
 
+fn canonical_flat_cover_size(max_dim: u32) -> [u32; 2] {
+    let cap = if max_dim <= 320 {
+        FLAT_COVER_THUMB_MAX_DIM
+    } else {
+        FLAT_COVER_CANVAS_MAX_DIM
+    };
+    let w_px = ((cap as f32 * FLAT_COVER_ART_W as f32) / FLAT_COVER_ART_H as f32)
+        .round()
+        .clamp(16.0, cap as f32) as u32;
+    [w_px, cap]
+}
+
+fn slice_uv_rect_left_aligned(tex_size: [usize; 2], target_rect: Rect) -> Rect {
+    let tw = tex_size[0].max(1) as f32;
+    let th = tex_size[1].max(1) as f32;
+    let rw = target_rect.width().max(1.0);
+    let rh = target_rect.height().max(1.0);
+    let tex_aspect = tw / th;
+    let dst_aspect = rw / rh;
+    if !tex_aspect.is_finite() || !dst_aspect.is_finite() || tex_aspect <= 0.0 || dst_aspect <= 0.0
+    {
+        return Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    }
+    if tex_aspect > dst_aspect {
+        let frac = (dst_aspect / tex_aspect).clamp(0.01, 1.0);
+        Rect::from_min_max(Pos2::ZERO, pos2(frac, 1.0))
+    } else {
+        let frac = (tex_aspect / dst_aspect).clamp(0.01, 1.0);
+        let pad = (1.0 - frac) * 0.5;
+        Rect::from_min_max(pos2(0.0, pad), pos2(1.0, 1.0 - pad))
+    }
+}
+
 /// Paints a flat full-bleed notebook Cover Page onto `rect` (used by the Editor canvas and
-/// Pages sidebar thumbnails) with GPU-cached aspect-preserving slicing.
+/// Pages sidebar thumbnails) using a canonical zoom-invariant GPU texture sliced on the GPU.
 pub(crate) fn paint_flat_cover_page(
     ctx: &egui::Context,
     p: &egui::Painter,
@@ -862,31 +1128,28 @@ pub(crate) fn paint_flat_cover_page(
     if !rect.is_positive() {
         return;
     }
-    p.rect_filled(
-        rect,
-        CornerRadius::same(2),
-        crate::theme::to_color32(cover.primary_color()),
-    );
+    let clip = p.clip_rect().intersect(rect);
+    if !clip.is_positive() {
+        return;
+    }
     if let Some(cov) = custom_cover.and_then(EmbeddedCoverImage::sanitized)
         && let Some(tex) = FlatCustomCoverCache::get_or_insert(ctx, &cov)
     {
         let uv = slice_uv_rect(tex.size(), rect);
-        p.with_clip_rect(rect)
+        p.with_clip_rect(clip)
             .image(tex.id(), rect, uv, Color32::WHITE);
         return;
     }
-    let cap = max_dim.clamp(64, 2048);
-    let rw = rect.width().max(1.0);
-    let rh = rect.height().max(1.0);
-    let scale = cap as f32 / rw.max(rh);
-    let w_px = (rw * scale).round().clamp(16.0, cap as f32) as u32;
-    let h_px = (rh * scale).round().clamp(16.0, cap as f32) as u32;
-    if let Some(tex) = FlatCoverCache::get_or_insert(ctx, cover, [w_px, h_px]) {
-        p.with_clip_rect(rect).image(
-            tex.id(),
+    let size_px = canonical_flat_cover_size(max_dim);
+    if let Some(tex) = FlatCoverCache::get_or_insert(ctx, cover, size_px) {
+        let uv = slice_uv_rect_left_aligned(tex.size(), rect);
+        p.with_clip_rect(clip)
+            .image(tex.id(), rect, uv, Color32::WHITE);
+    } else {
+        p.with_clip_rect(clip).rect_filled(
             rect,
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
+            CornerRadius::same(2),
+            crate::theme::to_color32(cover.primary_color()),
         );
     }
 }
@@ -952,16 +1215,31 @@ mod tests {
                     .unwrap_or_else(|| panic!("cover {cover:?} failed to rasterize at {w}x{h}"));
                 assert_eq!(img.size, [w as usize, h as usize]);
 
-                let top_left = img[(1, 1)];
-                assert!(
-                    top_left.a() > 220,
-                    "cover {cover:?} at {w}x{h} must have sharp opaque top-left corner, got {top_left:?}"
-                );
-
                 let outer_top_right = img[(w as usize - 1, 0)];
                 assert!(
                     outer_top_right.a() < 64,
                     "cover {cover:?} at {w}x{h} must have rounded top-right corner, got {outer_top_right:?}"
+                );
+
+                if cover == NotebookCover::NoCover {
+                    let center = img[(w as usize / 2, h as usize / 2)];
+                    assert!(
+                        center.a() < 64,
+                        "NoCover at {w}x{h} must stay hollow/transparent inside, got {center:?}"
+                    );
+                    let has_outline_px = (0..w as usize).any(|x| img[(x, 1)].a() > 80)
+                        || (0..h as usize).any(|y| img[(1, y)].a() > 80);
+                    assert!(
+                        has_outline_px,
+                        "NoCover at {w}x{h} must paint a visible dashed outline"
+                    );
+                    continue;
+                }
+
+                let top_left = img[(1, 1)];
+                assert!(
+                    top_left.a() > 220,
+                    "cover {cover:?} at {w}x{h} must have sharp opaque top-left corner, got {top_left:?}"
                 );
 
                 let page_edge = img[(w as usize - 3, h as usize / 2)];
@@ -973,6 +1251,19 @@ mod tests {
                     "cover {cover:?} at {w}x{h} must show white stacked page edge on right, got {page_edge:?}"
                 );
             }
+        }
+
+        // Multicolor Custom Color picker card uses the same book silhouette with a gradient fill.
+        for [w, h] in sizes {
+            let (img, _) = rasterize_multicolor_picker_svg([w, h], border)
+                .expect("multicolor picker card rasterizes");
+            assert_eq!(img.size, [w as usize, h as usize]);
+            assert!(img[(1, 1)].a() > 220);
+            assert!(img[(w as usize - 1, 0)].a() < 64);
+            assert_ne!(
+                img[(w as usize / 4, h as usize / 4)],
+                img[(w as usize * 3 / 5, h as usize * 3 / 4)]
+            );
         }
     }
 
@@ -1034,10 +1325,93 @@ mod tests {
                 .map_or(0, |c| {
                     c.entries
                         .keys()
-                        .filter(|k| k.cover.is_custom() || k.custom_sig.is_some())
+                        .filter(|k| k.variant.is_custom_cover() || k.custom_sig.is_some())
                         .count()
                 })
         });
         assert_eq!(custom_count, CUSTOM_COVER_CACHE_CAPACITY);
+    }
+
+    #[test]
+    fn flat_cover_cache_reuses_single_canonical_texture_across_zoom_levels() {
+        let ctx = egui::Context::default();
+        let zoom_levels = [0.25_f32, 0.5, 1.0, 1.37, 2.5, 4.0];
+        for zoom in zoom_levels {
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0 * zoom, 1600.0 * zoom));
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    paint_flat_cover_page(
+                        ui.ctx(),
+                        ui.painter(),
+                        rect,
+                        NotebookCover::TerrazzoStone,
+                        None,
+                        FLAT_COVER_CANVAS_HINT,
+                    );
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        let cache_id = egui::Id::unique("papercraft-flat-cover-cache");
+        let (entry_count, total_bytes) = ctx.data(|d| {
+            d.get_temp::<FlatCoverCache>(cache_id)
+                .map_or((0, 0), |c| (c.entries.len(), c.total_bytes))
+        });
+        assert_eq!(
+            entry_count, 1,
+            "zooming across 0.25x..=4.0x must reuse a single canonical flat cover texture"
+        );
+        let expected_size = canonical_flat_cover_size(FLAT_COVER_CANVAS_HINT);
+        assert_eq!(
+            total_bytes,
+            expected_size[0] as usize * expected_size[1] as usize * 4
+        );
+
+        // Rendering the Pages sidebar thumbnail keeps a small separate entry without evicting Canvas.
+        let thumb_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                paint_flat_cover_page(
+                    ui.ctx(),
+                    ui.painter(),
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 160.0)),
+                    NotebookCover::TerrazzoStone,
+                    None,
+                    240,
+                );
+            },
+        );
+        thumb_out.drop_without_applying_deltas();
+        let entry_count = ctx.data(|d| {
+            d.get_temp::<FlatCoverCache>(cache_id)
+                .map_or(0, |c| c.entries.len())
+        });
+        assert_eq!(entry_count, 2);
+
+        // Verify left-aligned UV slicing preserves spine edge in portrait and centers landscape.
+        let portrait_uv = slice_uv_rect_left_aligned(
+            [1003, 1280],
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 1600.0)),
+        );
+        assert_eq!(portrait_uv.left(), 0.0);
+        assert!(portrait_uv.right() < 1.0 && portrait_uv.right() > 0.9);
+        assert_eq!(portrait_uv.top(), 0.0);
+        assert_eq!(portrait_uv.bottom(), 1.0);
+
+        let landscape_uv = slice_uv_rect_left_aligned(
+            [1003, 1280],
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(1684.0, 1190.0)),
+        );
+        assert_eq!(landscape_uv.left(), 0.0);
+        assert_eq!(landscape_uv.right(), 1.0);
+        assert!((landscape_uv.top() - (1.0 - landscape_uv.bottom())).abs() <= 0.001);
+        assert!(landscape_uv.top() > 0.15);
     }
 }

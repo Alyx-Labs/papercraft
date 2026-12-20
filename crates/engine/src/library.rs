@@ -9,9 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use papercraft_color::Color;
 use papercraft_doc::{
-    Document, NotebookCover, NotebookPreset, UserStudioConfig, sanitize_library_folder_colors,
-    sanitize_library_folders, sanitize_library_tag_colors, sanitize_notebook_tags,
-    sanitize_notebook_title,
+    Document, NotebookCover, NotebookPreset, UserStudioConfig, sanitize_library_folders,
+    sanitize_library_tag_colors, sanitize_notebook_tags, sanitize_notebook_title,
 };
 use papercraft_format::{
     FormatError, load_document_bytes, save_document_bytes, save_document_bytes_fast,
@@ -535,7 +534,8 @@ struct StarterNotebookSpec {
 }
 
 /// Demo folder seeded exclusively in the WebAssembly browser demo (`Session::open_web_cache`).
-const STARTER_FOLDERS: &[(&str, &str)] = &[("Notes", "#2563EB")];
+/// Uses no custom color override so it renders with the active theme's default folder color.
+const STARTER_FOLDERS: &[&str] = &["Notes"];
 
 /// Demo tag seeded exclusively in the WebAssembly browser demo (`Session::open_web_cache`).
 const STARTER_TAG_COLORS: &[(&str, &str)] = &[("example", "#0D9488")];
@@ -587,20 +587,10 @@ pub(crate) fn starter_documents() -> Vec<Document> {
 /// Seeds the demo folder and tag color used exclusively in the WebAssembly browser demo.
 pub(crate) fn seed_starter_library_prefs(prefs: &mut UserStudioConfig) {
     let mut folders = prefs.library_folders.clone();
-    for (folder_path, _) in STARTER_FOLDERS {
+    for folder_path in STARTER_FOLDERS {
         folders.push((*folder_path).to_string());
     }
     prefs.library_folders = sanitize_library_folders(&folders);
-
-    let mut folder_colors = prefs.library_folder_colors.clone();
-    for (folder_path, hex) in STARTER_FOLDERS {
-        if let Some(color) = Color::from_hex(hex) {
-            folder_colors
-                .entry((*folder_path).to_ascii_lowercase())
-                .or_insert(color);
-        }
-    }
-    prefs.library_folder_colors = sanitize_library_folder_colors(&folder_colors);
 
     let mut tag_colors = prefs.library_tag_colors.clone();
     for (tag, hex) in STARTER_TAG_COLORS {
@@ -3484,16 +3474,16 @@ mod tests {
     fn assert_starter_prefs_seeded(session: &Session) {
         assert_eq!(session.notebooks.len(), 1);
         assert_eq!(session.prefs.library_folders.len(), 1);
-        assert_eq!(session.prefs.library_folder_colors.len(), 1);
+        assert!(session.prefs.library_folder_colors.is_empty());
         assert_eq!(session.prefs.library_tag_colors.len(), 1);
-        for (folder, _) in STARTER_FOLDERS {
+        for folder in STARTER_FOLDERS {
             assert!(
                 session.prefs.library_folders.iter().any(|f| f == folder),
                 "missing starter folder {folder}"
             );
             assert!(
-                session.prefs.folder_color(folder).is_some(),
-                "missing starter folder color for {folder}"
+                session.prefs.folder_color(folder).is_none(),
+                "starter folder {folder} should use the default theme color"
             );
         }
         for (tag, _) in STARTER_TAG_COLORS {

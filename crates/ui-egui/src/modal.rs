@@ -152,8 +152,8 @@ impl ActiveModal {
             },
             Self::RenameFolder => DialogSpec {
                 icon: Icon::FolderPen,
-                title: "Rename or Move Folder",
-                subtitle: "Change this folder's name or move it to another location.",
+                title: "Edit Folder",
+                subtitle: "Change this folder's name, color, or emoji.",
                 width: 440.0,
                 min_body_height: 0.0,
             },
@@ -1083,7 +1083,7 @@ fn show_dialog(
         .interactable(motion.interactive)
         .show(&ctx, |ui| {
             let (_rect, resp) = ui.allocate_exact_size(full_viewport.size(), egui::Sense::click());
-            let backdrop_alpha = if t.is_dark { 145 } else { 92 };
+            let backdrop_alpha = crate::motion::backdrop_max_alpha(t.is_dark);
             ui.painter().rect_filled(
                 full_viewport,
                 0.0,
@@ -1491,15 +1491,11 @@ fn show_adaptive_body(
             .min(max_body_height)
             .round_ui();
         let next_h = match prev_anim_h {
-            Some(prev) if motion.interactive && (target_h - prev).abs() > 0.5 => {
+            Some(prev) if !motion.interactive => prev,
+            Some(prev) if (target_h - prev).abs() > 0.5 => {
                 let dt = crate::motion::sanitize_dt(motion.dt);
                 ui.ctx().request_repaint();
-                if dt > 0.0 {
-                    let alpha = 1.0 - (-dt / 0.11).exp();
-                    prev + (target_h - prev) * alpha
-                } else {
-                    prev
-                }
+                crate::motion::smooth_damp_f32(prev, target_h, 1.0 / 0.11, dt)
             }
             _ => target_h,
         };
@@ -1613,19 +1609,6 @@ fn draw_dialog_header(
     (close_clicked, close_rect)
 }
 
-fn add_modal_action_button(
-    ui: &mut egui::Ui,
-    btn: egui::Button<'_>,
-    enabled: bool,
-) -> egui::Response {
-    let resp = ui.add_enabled(enabled, btn);
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
-}
-
 /// Renders a prominent blue primary dialog CTA button.
 pub(crate) fn primary_action_button(
     ui: &mut egui::Ui,
@@ -1633,29 +1616,30 @@ pub(crate) fn primary_action_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let fill = if enabled { t.primary_btn_bg } else { t.border };
-    let text_color = if enabled {
-        t.primary_btn_fg
-    } else {
-        t.text_muted
-    };
-    let btn = egui::Button::new(
-        egui::RichText::new(label)
-            .size(12.0)
-            .strong()
-            .color(text_color),
+    modal_pill_action_button(
+        ui,
+        ModalPillSpec {
+            label,
+            variant: ModalPillVariant::Primary,
+            enabled,
+            allow_reject_click: false,
+            explicit_id: None,
+        },
+        t,
     )
-    .fill(fill)
-    .stroke(egui::Stroke::NONE)
-    .corner_radius(7.0)
-    .min_size(egui::vec2(0.0, 30.0));
-    add_modal_action_button(ui, btn, enabled)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalPillVariant {
+    Primary,
+    Secondary,
+    Danger,
 }
 
 #[derive(Clone, Copy)]
 struct ModalPillSpec<'a> {
     label: &'a str,
-    primary: bool,
+    variant: ModalPillVariant,
     enabled: bool,
     allow_reject_click: bool,
     explicit_id: Option<egui::Id>,
@@ -1666,15 +1650,16 @@ fn modal_pill_action_button(
     spec: ModalPillSpec<'_>,
     t: &Tokens,
 ) -> egui::Response {
-    let text_color = if !spec.enabled {
-        t.text_muted
-    } else if spec.primary {
-        t.primary_btn_fg
-    } else {
-        t.text
+    let is_primary = spec.variant == ModalPillVariant::Primary;
+    let is_danger = spec.variant == ModalPillVariant::Danger;
+    let rest_fg = match spec.variant {
+        ModalPillVariant::Primary => t.primary_btn_fg,
+        ModalPillVariant::Secondary => t.text,
+        ModalPillVariant::Danger => t.danger_fg,
     };
+    let text_color = if !spec.enabled { t.text_muted } else { rest_fg };
     let mut rich = egui::RichText::new(spec.label).size(12.0).color(text_color);
-    if spec.primary {
+    if is_primary {
         rich = rich.strong();
     }
     let galley = egui::WidgetText::from(rich).into_galley(
@@ -1705,29 +1690,56 @@ fn modal_pill_action_button(
         )
     });
     let hovered = spec.enabled && resp.hovered();
-    let base_fill = if !spec.enabled {
-        if spec.primary { t.border } else { t.toolbar_bg }
-    } else if hovered {
-        if spec.primary {
-            t.primary_btn_hover
+    let pressed = spec.enabled && resp.is_pointer_button_down_on();
+    let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), hovered);
+    let press_t = crate::motion::press_factor(ui.ctx(), resp.id.with("prs"), pressed);
+    let enabled_t = crate::motion::enabled_factor(ui.ctx(), resp.id.with("en"), spec.enabled);
+    let (off_fill, on_fill, hov_fill, off_border, on_border, hov_border) = match spec.variant {
+        ModalPillVariant::Primary => (
+            t.border,
+            t.primary_btn_bg,
+            t.primary_btn_hover,
+            egui::Color32::TRANSPARENT,
+            egui::Color32::TRANSPARENT,
+            egui::Color32::TRANSPARENT,
+        ),
+        ModalPillVariant::Secondary => (
+            t.toolbar_bg,
+            t.toolbar_bg,
+            t.field_bg,
+            t.border,
+            t.border,
+            crate::motion::lerp_color(t.border, t.text_muted, 0.45),
+        ),
+        ModalPillVariant::Danger => (
+            t.toolbar_bg,
+            t.danger_bg,
+            crate::motion::lerp_color(t.danger_bg, t.danger_fg, 0.14),
+            t.border,
+            t.danger_border,
+            t.danger_fg,
+        ),
+    };
+    let on_hover_fill = crate::motion::lerp_color(on_fill, hov_fill, hover_t);
+    let mut base_fill = crate::motion::lerp_color(off_fill, on_hover_fill, enabled_t);
+    if press_t > 0.001 {
+        let press_tint = if is_primary {
+            egui::Color32::from_black_alpha(44)
+        } else if is_danger {
+            t.danger_fg.gamma_multiply(0.18)
         } else {
-            t.field_bg
-        }
-    } else if spec.primary {
-        t.primary_btn_bg
-    } else {
-        t.toolbar_bg
-    };
-    let base_border = if spec.primary {
-        egui::Color32::TRANSPARENT
-    } else {
-        t.border
-    };
+            t.text.gamma_multiply(0.10)
+        };
+        base_fill = crate::motion::lerp_color(base_fill, press_tint, press_t * 0.45);
+    }
+    let on_hover_border = crate::motion::lerp_color(on_border, hov_border, hover_t);
+    let base_border = crate::motion::lerp_color(off_border, on_hover_border, enabled_t);
+    let base_fg = crate::motion::lerp_color(t.text_muted, rest_fg, enabled_t);
     let (shake_x, reject_t) =
         crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
     let (final_fill, final_border, final_fg) =
-        crate::motion::lerp_reject_colors(base_fill, base_border, text_color, t, reject_t);
-    let final_stroke = if spec.primary && reject_t <= 0.001 {
+        crate::motion::lerp_reject_colors(base_fill, base_border, base_fg, t, reject_t);
+    let final_stroke = if is_primary && reject_t <= 0.001 {
         egui::Stroke::NONE
     } else {
         egui::Stroke::new(1.0, final_border)
@@ -1766,7 +1778,7 @@ pub(crate) fn primary_action_button_rejectable(
         ui,
         ModalPillSpec {
             label,
-            primary: true,
+            variant: ModalPillVariant::Primary,
             enabled,
             allow_reject_click,
             explicit_id,
@@ -1788,7 +1800,7 @@ pub(crate) fn secondary_action_button_rejectable(
         ui,
         ModalPillSpec {
             label,
-            primary: false,
+            variant: ModalPillVariant::Secondary,
             enabled,
             allow_reject_click,
             explicit_id,
@@ -1804,13 +1816,17 @@ pub(crate) fn secondary_action_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let text_color = if enabled { t.text } else { t.text_muted };
-    let btn = egui::Button::new(egui::RichText::new(label).size(12.0).color(text_color))
-        .fill(t.toolbar_bg)
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(7.0)
-        .min_size(egui::vec2(0.0, 30.0));
-    add_modal_action_button(ui, btn, enabled)
+    modal_pill_action_button(
+        ui,
+        ModalPillSpec {
+            label,
+            variant: ModalPillVariant::Secondary,
+            enabled,
+            allow_reject_click: false,
+            explicit_id: None,
+        },
+        t,
+    )
 }
 
 /// Renders a subtle danger-accented secondary action button (e.g., closing a notebook).
@@ -1820,15 +1836,17 @@ pub(crate) fn danger_action_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let text_color = if enabled { t.danger_fg } else { t.text_muted };
-    let stroke_color = if enabled { t.danger_border } else { t.border };
-    let fill = if enabled { t.danger_bg } else { t.toolbar_bg };
-    let btn = egui::Button::new(egui::RichText::new(label).size(12.0).color(text_color))
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, stroke_color))
-        .corner_radius(7.0)
-        .min_size(egui::vec2(0.0, 30.0));
-    add_modal_action_button(ui, btn, enabled)
+    modal_pill_action_button(
+        ui,
+        ModalPillSpec {
+            label,
+            variant: ModalPillVariant::Danger,
+            enabled,
+            allow_reject_click: false,
+            explicit_id: None,
+        },
+        t,
+    )
 }
 
 /// Renders an outlined or primary dialog action button with a small Lucide icon + text label.
@@ -1880,18 +1898,6 @@ pub(crate) fn step_action_button_rejectable(
     } else {
         t.text
     };
-    let fill = if !spec.enabled {
-        if spec.primary { t.border } else { t.toolbar_bg }
-    } else if spec.primary {
-        t.primary_btn_bg
-    } else {
-        t.toolbar_bg
-    };
-    let base_border = if spec.primary {
-        egui::Color32::TRANSPARENT
-    } else {
-        t.border
-    };
     let narrow_footer = ui.available_width() < 340.0;
     let pad_x = if narrow_footer { 9.0_f32 } else { 12.0_f32 };
     let min_btn_w = if narrow_footer { 58.0_f32 } else { 76.0_f32 };
@@ -1925,19 +1931,49 @@ pub(crate) fn step_action_button_rejectable(
         )
     });
     let hovered = spec.enabled && resp.hovered();
-    let base_fill = if hovered {
-        if spec.primary {
-            t.primary_btn_hover
-        } else {
-            t.field_bg
-        }
+    let pressed = spec.enabled && resp.is_pointer_button_down_on();
+    let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), hovered);
+    let press_t = crate::motion::press_factor(ui.ctx(), resp.id.with("prs"), pressed);
+    let enabled_t = crate::motion::enabled_factor(ui.ctx(), resp.id.with("en"), spec.enabled);
+    let (off_fill, on_fill, hov_fill, off_border, on_border, hov_border, rest_fg) = if spec.primary
+    {
+        (
+            t.border,
+            t.primary_btn_bg,
+            t.primary_btn_hover,
+            egui::Color32::TRANSPARENT,
+            egui::Color32::TRANSPARENT,
+            egui::Color32::TRANSPARENT,
+            t.primary_btn_fg,
+        )
     } else {
-        fill
+        (
+            t.toolbar_bg,
+            t.toolbar_bg,
+            t.field_bg,
+            t.border,
+            t.border,
+            crate::motion::lerp_color(t.border, t.text_muted, 0.45),
+            t.text,
+        )
     };
+    let on_hover_fill = crate::motion::lerp_color(on_fill, hov_fill, hover_t);
+    let mut base_fill = crate::motion::lerp_color(off_fill, on_hover_fill, enabled_t);
+    if press_t > 0.001 {
+        let press_tint = if spec.primary {
+            egui::Color32::from_black_alpha(44)
+        } else {
+            t.text.gamma_multiply(0.10)
+        };
+        base_fill = crate::motion::lerp_color(base_fill, press_tint, press_t * 0.45);
+    }
+    let on_hover_border = crate::motion::lerp_color(on_border, hov_border, hover_t);
+    let base_border = crate::motion::lerp_color(off_border, on_hover_border, enabled_t);
+    let base_fg = crate::motion::lerp_color(t.text_muted, rest_fg, enabled_t);
     let (shake_x, reject_t) =
         crate::motion::step_reject_shake(ui.ctx(), resp.id).unwrap_or((0.0, 0.0));
     let (final_fill, final_border, final_fg) =
-        crate::motion::lerp_reject_colors(base_fill, base_border, text_color, t, reject_t);
+        crate::motion::lerp_reject_colors(base_fill, base_border, base_fg, t, reject_t);
     let stroke = if spec.primary && reject_t <= 0.001 {
         egui::Stroke::NONE
     } else {
@@ -2502,7 +2538,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_location_list_expands_unclipped_instead_of_shrinking() {
+    fn edit_folder_modal_omits_location_list_and_fits_compact_viewport() {
         let mut app = PaperCraftApp::default();
         app.session
             .execute(
@@ -2525,7 +2561,7 @@ mod tests {
 
         folder_modals::open_rename_folder(&mut app, "Moving");
         let ctx = egui::Context::default();
-        let mut small_metrics = ModalMetrics {
+        let mut metrics = ModalMetrics {
             modal_rect: egui::Rect::NOTHING,
             close_btn_rect: egui::Rect::NOTHING,
             body_rect: egui::Rect::NOTHING,
@@ -2543,62 +2579,25 @@ mod tests {
             };
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_light_visuals(ui.ctx());
-                small_metrics = show_inner(&mut app, ui, ActiveModal::RenameFolder);
+                metrics = show_inner(&mut app, ui, ActiveModal::RenameFolder);
             });
             last_shapes = out.shapes.clone();
             out.drop_without_applying_deltas();
         }
 
-        // All 3 rows ("Library (top level)", "Keep", "Sub") must fit without vertical clipping.
-        for label in ["Library (top level)", "Keep", "Sub"] {
-            let rects = find_unclipped_text_rects(&last_shapes, label);
+        // Edit Folder matches New Folder's controls without the embedded Location tree.
+        for expected in ["Edit Folder", "Name", "Color", "Emoji"] {
             assert!(
-                !rects.is_empty(),
-                "expected location row '{label}' to be rendered"
+                !find_unclipped_text_rects(&last_shapes, expected).is_empty(),
+                "expected Edit Folder modal to render '{expected}'"
             );
-            for (text_rect, clip_rect) in rects {
-                assert!(
-                    text_rect.top() >= clip_rect.top() - 0.5
-                        && text_rect.bottom() <= clip_rect.bottom() + 0.5,
-                    "location row '{label}' text {text_rect:?} was clipped by {clip_rect:?}"
-                );
-            }
         }
-
-        // Adding many more folders expands the Location list up to 200px even on the same Context
-        // (whose AreaState cached the smaller height).
-        for idx in 1..=10 {
-            app.session
-                .execute(
-                    "library.folder.create",
-                    &serde_json::json!({ "path": format!("Extra{idx:02}") }),
-                )
-                .unwrap();
+        for removed in ["Location", "Library (top level)"] {
+            assert!(
+                find_unclipped_text_rects(&last_shapes, removed).is_empty(),
+                "Edit Folder modal must not embed '{removed}'"
+            );
         }
-        close(&mut app);
-        folder_modals::open_rename_folder(&mut app, "Moving");
-
-        let mut large_metrics = small_metrics;
-        for _ in 0..3 {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 1000.0),
-                )),
-                ..Default::default()
-            };
-            let out = ctx.run_ui(raw, |ui| {
-                crate::theme::apply_light_visuals(ui.ctx());
-                large_metrics = show_inner(&mut app, ui, ActiveModal::RenameFolder);
-            });
-            out.drop_without_applying_deltas();
-        }
-        assert!(
-            large_metrics.body_rect.height() >= small_metrics.body_rect.height() + 90.0,
-            "location list stayed shrunk ({} -> {}) instead of expanding toward 200px max_height",
-            small_metrics.body_rect.height(),
-            large_metrics.body_rect.height()
-        );
 
         // Compact viewport activates outer modal scroll cleanly without height oscillation.
         let mut compact_heights = Vec::new();
@@ -2610,7 +2609,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let mut m = large_metrics;
+            let mut m = metrics;
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_light_visuals(ui.ctx());
                 m = show_inner(&mut app, ui, ActiveModal::RenameFolder);

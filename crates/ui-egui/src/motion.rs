@@ -46,14 +46,51 @@ pub const PAGE_FADE_DURATION_S: f32 = 0.14;
 /// Smooth, lightweight reveal duration when a text block closes and renders LaTeX/`mhchem`.
 pub const MATH_RENDER_REVEAL_DURATION_S: f32 = 0.28;
 
+/// Crisp tactile press/release feedback duration (buttons, tiles, segments, toggles).
+pub const PRESS_DURATION_S: f32 = 0.08;
+
 /// Subtle vertical travel (in logical points) as a modal fades in or out.
 pub const MODAL_SETTLE_OFFSET_Y: f32 = 10.0;
 
-/// Peak alpha of the modal backdrop dim overlay.
+/// Subtle vertical travel (in logical points) as a floating popover fades in or out.
+pub const POPOVER_SETTLE_OFFSET_Y: f32 = 6.0;
+
+/// Subtle vertical travel (in logical points) as a status banner or toast fades in or out.
+pub const BANNER_SETTLE_OFFSET_Y: f32 = -6.0;
+
+/// Peak alpha of the modal backdrop dim overlay (Light theme).
 pub const MODAL_BACKDROP_MAX_ALPHA: f32 = 92.0;
+
+/// Peak alpha of the modal backdrop dim overlay (Dark theme).
+pub const MODAL_BACKDROP_MAX_ALPHA_DARK: f32 = 145.0;
+
+/// Calm delay before tooltips appear on hover.
+pub const TOOLTIP_DELAY_S: f32 = 0.40;
+
+/// Grace window keeping tooltips responsive while moving across adjacent controls.
+pub const TOOLTIP_GRACE_S: f32 = 0.16;
+
+/// Fade-out duration for erased-stroke ghost trails on the canvas.
+pub const ERASE_GHOST_DURATION_S: f32 = 0.15;
+
+/// Lifetime of fading laser pointer ribbon trails on the canvas.
+pub const LASER_TRAIL_LIFETIME_S: f32 = 2.2;
+
+/// One-shot settle duration for shape-snap recognition feedback on the canvas.
+pub const SNAP_FEEDBACK_DURATION_S: f32 = 0.22;
 
 /// Upper bound on a single frame's delta-time so hitches or wakeups never snap transitions.
 pub const MAX_FRAME_DT_S: f32 = 0.10;
+
+/// Returns the shared modal backdrop peak alpha for the active Light or Dark theme.
+#[inline]
+pub const fn backdrop_max_alpha(is_dark: bool) -> u8 {
+    if is_dark {
+        MODAL_BACKDROP_MAX_ALPHA_DARK as u8
+    } else {
+        MODAL_BACKDROP_MAX_ALPHA as u8
+    }
+}
 
 /// Clamps `x` to `[0.0, 1.0]`, replacing `NaN` or `Infinity` with `0.0`.
 #[inline]
@@ -250,12 +287,410 @@ pub fn lerp_reject_colors(
 pub fn apply_motion_style(style: &mut Style) {
     style.animation_time = STANDARD_DURATION_S;
     style.scroll_animation = ScrollAnimation::new(1100.0, Rangef::new(0.10, 0.24));
+    style.interaction.tooltip_delay = TOOLTIP_DELAY_S;
+    style.interaction.tooltip_grace_time = TOOLTIP_GRACE_S;
 }
 
 /// Returns a smooth `[0.0, 1.0]` factor for hover, focus, and pill selection states.
 #[inline]
 pub fn hover_factor(ctx: &Context, id: Id, active: bool) -> f32 {
     ctx.animate_bool_with_time_and_easing(id, active, MICRO_DURATION_S, ease_out_cubic)
+}
+
+/// Returns a crisp `[0.0, 1.0]` factor for tactile pointer-down press feedback.
+#[inline]
+pub fn press_factor(ctx: &Context, id: Id, pressed: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, pressed, PRESS_DURATION_S, ease_out_cubic)
+}
+
+/// Returns a smooth `[0.0, 1.0]` factor for enabled/disabled visual transitions.
+#[inline]
+pub fn enabled_factor(ctx: &Context, id: Id, enabled: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, enabled, MICRO_DURATION_S, ease_out_cubic)
+}
+
+/// Returns the previous frame's hover flag for `id`, records `hovered_now`, and schedules
+/// a repaint whenever hover state flips so 1-frame-lagged hover callers never go stale.
+pub fn update_hover_flag(ctx: &Context, id: Id, hovered_now: bool) -> bool {
+    let stored = ctx.data(|d| d.get_temp::<bool>(id));
+    let prev = stored.unwrap_or(hovered_now);
+    if stored != Some(hovered_now) {
+        ctx.data_mut(|d| d.insert_temp(id, hovered_now));
+        if stored.is_some() {
+            ctx.request_repaint();
+        }
+    }
+    prev
+}
+
+/// Returns a frame-rate-independent exponential smoothing step toward `target`.
+pub fn smooth_damp_f32(current: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    if !target.is_finite() {
+        return if current.is_finite() { current } else { 0.0 };
+    }
+    if !current.is_finite() || !rate.is_finite() || rate <= 0.0 {
+        return target;
+    }
+    let dt = sanitize_dt(dt);
+    if dt <= 0.0 {
+        return current;
+    }
+    let k = 1.0 - (-rate * dt).exp();
+    current + (target - current) * clamp01(k)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EasedScalarState {
+    start: f32,
+    current: f32,
+    target: f32,
+    progress: f32,
+    last_pass_nr: u64,
+}
+
+/// Smoothly interpolates a scalar value toward `target` over `duration_s` using
+/// [`ease_out_cubic`], deduplicating steps within a single `egui` pass.
+///
+/// Initializes immediately to `target` on first observation so controls never fly in from `0.0`.
+pub fn eased_value(ctx: &Context, id: Id, target: f32, duration_s: f32) -> f32 {
+    if !target.is_finite() {
+        return 0.0;
+    }
+    if !duration_s.is_finite() || duration_s <= 0.0 {
+        reset_eased_value(ctx, id, target);
+        return target;
+    }
+    let pass = ctx.cumulative_pass_nr();
+    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
+    let next = match ctx.data(|d| d.get_temp::<EasedScalarState>(id)) {
+        None => EasedScalarState {
+            start: target,
+            current: target,
+            target,
+            progress: 1.0,
+            last_pass_nr: pass,
+        },
+        Some(mut st) => {
+            if !st.current.is_finite() || !st.target.is_finite() {
+                st = EasedScalarState {
+                    start: target,
+                    current: target,
+                    target,
+                    progress: 1.0,
+                    last_pass_nr: pass,
+                };
+            } else if (st.target - target).abs() > 1e-4 {
+                if (st.current - target).abs() <= 1e-4 {
+                    st.start = target;
+                    st.current = target;
+                    st.target = target;
+                    st.progress = 1.0;
+                    st.last_pass_nr = pass;
+                } else {
+                    st.start = st.current;
+                    st.target = target;
+                    st.progress = 0.0;
+                    st.last_pass_nr = pass;
+                }
+            } else if st.progress < 1.0 && st.last_pass_nr != pass {
+                st.progress = step_towards(st.progress, 1.0, dt, duration_s);
+                let eased = ease_out_cubic(st.progress);
+                st.current = if st.progress >= 1.0 {
+                    st.target
+                } else {
+                    lerp_f32(st.start, st.target, eased)
+                };
+                st.last_pass_nr = pass;
+            }
+            st
+        }
+    };
+    ctx.data_mut(|d| d.insert_temp(id, next));
+    if next.progress < 1.0 {
+        ctx.request_repaint();
+    }
+    next.current
+}
+
+/// Immediately sets the stored state for [`eased_value`] without animating from stale history.
+pub fn reset_eased_value(ctx: &Context, id: Id, value: f32) {
+    let v = if value.is_finite() { value } else { 0.0 };
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            EasedScalarState {
+                start: v,
+                current: v,
+                target: v,
+                progress: 1.0,
+                last_pass_nr: pass,
+            },
+        );
+    });
+}
+
+/// Computes a smooth border `Stroke` for single-line text inputs on hover and focus.
+pub fn focus_stroke(
+    ctx: &Context,
+    id: Id,
+    hovered: bool,
+    focused: bool,
+    t: &crate::theme::Tokens,
+) -> egui::Stroke {
+    let hover_t = hover_factor(ctx, id.with("hov"), hovered && !focused);
+    let focus_t = hover_factor(ctx, id.with("foc"), focused);
+    let hover_border = lerp_color(t.border, t.text_muted.gamma_multiply(0.65), 0.7);
+    let rest_c = lerp_color(t.border, hover_border, hover_t);
+    let color = lerp_color(rest_c, t.accent, focus_t);
+    egui::Stroke::new(lerp_f32(1.0, 1.5, focus_t), color)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PopoverAnimState {
+    reveal: f32,
+    sizing_pending: bool,
+    was_open: bool,
+    last_pass_nr: u64,
+}
+
+/// Frame parameters emitted by [`step_popover_transition`] for floating `egui::Area` popovers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PopoverFrame {
+    /// True while the popover should still be drawn (open, sizing, or fading out).
+    pub visible: bool,
+    /// True only while logically open (blocks stray clicks while fading shut).
+    pub interactive: bool,
+    /// True on the very first open frame so callers can measure natural height at zero opacity.
+    pub sizing_pass: bool,
+    /// Eased `[0.0, 1.0]` opacity factor.
+    pub opacity: f32,
+    /// Normalized `[0.0, 1.0]` progress toward open (`0.0` closed, `1.0` settled open).
+    pub progress: f32,
+}
+
+impl PopoverFrame {
+    /// Returns a subtle anchor-relative settle offset in logical points.
+    ///
+    /// Pass `direction = 1.0` when the popover sits below its anchor (slides up into place),
+    /// or `-1.0` when above its anchor (slides down into place).
+    #[inline]
+    pub fn settle_offset_y(self, direction: f32) -> f32 {
+        let dir = if direction.is_finite() {
+            direction.signum()
+        } else {
+            1.0
+        };
+        dir * POPOVER_SETTLE_OFFSET_Y * (1.0 - self.opacity)
+    }
+}
+
+/// Drives smooth enter/exit fade, subtle settle, and frame-1 sizing stability for any popover.
+///
+/// Always pair with `.fade_in(false)` on the popover's `egui::Area`.
+pub fn step_popover_transition(ctx: &Context, id: Id, open: bool) -> PopoverFrame {
+    let key = id.with("papercraft_popover_anim");
+    let pass = ctx.cumulative_pass_nr();
+    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
+    let mut st = ctx
+        .data(|d| d.get_temp::<PopoverAnimState>(key))
+        .unwrap_or(PopoverAnimState {
+            reveal: 0.0,
+            sizing_pending: false,
+            was_open: false,
+            last_pass_nr: pass,
+        });
+
+    let same_pass = st.last_pass_nr == pass;
+    let mut sizing_pass = false;
+
+    if open {
+        if !st.was_open && st.reveal <= 0.001 {
+            st.sizing_pending = true;
+            st.reveal = 0.0;
+            sizing_pass = true;
+        } else if st.sizing_pending {
+            if same_pass {
+                sizing_pass = true;
+            } else {
+                st.sizing_pending = false;
+                st.reveal = step_towards(st.reveal, 1.0, dt, MICRO_DURATION_S);
+            }
+        } else if !same_pass {
+            st.reveal = step_towards(st.reveal, 1.0, dt, MICRO_DURATION_S);
+        }
+        st.was_open = true;
+    } else {
+        st.sizing_pending = false;
+        st.was_open = false;
+        if !same_pass && st.reveal > 0.0 {
+            st.reveal = step_towards(st.reveal, 0.0, dt, MICRO_DURATION_S);
+        }
+    }
+    st.last_pass_nr = pass;
+
+    if !open && st.reveal <= 0.001 {
+        ctx.data_mut(|d| d.remove::<PopoverAnimState>(key));
+        return PopoverFrame {
+            visible: false,
+            interactive: false,
+            sizing_pass: false,
+            opacity: 0.0,
+            progress: 0.0,
+        };
+    }
+
+    ctx.data_mut(|d| d.insert_temp(key, st));
+    if st.sizing_pending || (open && st.reveal < 1.0) || (!open && st.reveal > 0.0) {
+        ctx.request_repaint();
+    }
+    let opacity = if sizing_pass {
+        0.0
+    } else {
+        ease_out_cubic(st.reveal)
+    };
+    PopoverFrame {
+        visible: true,
+        interactive: open && !sizing_pass,
+        sizing_pass,
+        opacity,
+        progress: clamp01(st.reveal),
+    }
+}
+
+/// Immediately clears any cached popover exit animation for `id`.
+pub fn clear_popover_transition(ctx: &Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<PopoverAnimState>(id.with("papercraft_popover_anim")));
+}
+
+#[derive(Clone, Debug)]
+struct BannerSlotState<T> {
+    rendered: Option<T>,
+    progress: f32,
+    last_pass_nr: u64,
+}
+
+/// Frame payload emitted by [`step_banner_slot`] for smooth enter/exit status banners.
+#[derive(Clone, Debug)]
+pub struct BannerFrame<T> {
+    pub value: T,
+    pub interactive: bool,
+    pub opacity: f32,
+    pub offset_y: f32,
+    pub progress: f32,
+}
+
+/// Smoothly fades a transient banner payload in and out, retaining the last `T` value
+/// during exit so dismissing an alert or finishing an import never vanishes in 1 frame.
+pub fn step_banner_slot<T: Clone + PartialEq + Send + Sync + 'static>(
+    ctx: &Context,
+    id: Id,
+    target: Option<T>,
+) -> Option<BannerFrame<T>> {
+    let key = id.with("papercraft_banner_slot");
+    let pass = ctx.cumulative_pass_nr();
+    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
+    let had_state = ctx
+        .data(|d| d.get_temp::<BannerSlotState<T>>(key))
+        .is_some();
+    let mut st = ctx
+        .data(|d| d.get_temp::<BannerSlotState<T>>(key))
+        .unwrap_or(BannerSlotState {
+            rendered: None,
+            progress: 0.0,
+            last_pass_nr: pass,
+        });
+    let same_pass = had_state && st.last_pass_nr == pass;
+    let interactive = target.is_some();
+
+    match target {
+        Some(next) => {
+            if st.rendered.as_ref() != Some(&next) {
+                st.rendered = Some(next);
+            }
+            if !same_pass {
+                st.progress = step_towards(st.progress, 1.0, dt, MICRO_DURATION_S);
+            }
+        }
+        None => {
+            if st.rendered.is_some() && !same_pass {
+                st.progress = step_towards(st.progress, 0.0, dt, MODAL_EXIT_DURATION_S);
+                if st.progress <= 0.0 {
+                    st.rendered = None;
+                }
+            }
+        }
+    }
+    st.last_pass_nr = pass;
+
+    if st.rendered.is_none() || (!interactive && st.progress <= 0.001) {
+        ctx.data_mut(|d| d.remove::<BannerSlotState<T>>(key));
+        return None;
+    }
+
+    let still_animating = (interactive && st.progress < 1.0) || (!interactive && st.progress > 0.0);
+    if still_animating {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(key, st.clone()));
+    let value = st.rendered?;
+    let eased = if interactive {
+        ease_out_cubic(st.progress)
+    } else {
+        smoothstep(st.progress)
+    };
+    Some(BannerFrame {
+        value,
+        interactive,
+        opacity: eased,
+        offset_y: BANNER_SETTLE_OFFSET_Y * (1.0 - eased),
+        progress: clamp01(st.progress),
+    })
+}
+
+#[derive(Clone, Debug)]
+struct RevealKeyState<K> {
+    last_key: K,
+    progress: f32,
+    last_pass_nr: u64,
+}
+
+/// Lightweight `ctx`-backed opacity reveal (`0.86 -> 1.0`) whenever `key` changes after
+/// initial observation, avoiding extra fields on `ViewState`.
+pub fn step_reveal_key<K: Clone + PartialEq + Send + Sync + 'static>(
+    ctx: &Context,
+    id: Id,
+    key: K,
+    duration_s: f32,
+) -> f32 {
+    let storage_id = id.with("papercraft_reveal_key");
+    let pass = ctx.cumulative_pass_nr();
+    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
+    let next = match ctx.data(|d| d.get_temp::<RevealKeyState<K>>(storage_id)) {
+        None => RevealKeyState {
+            last_key: key,
+            progress: 1.0,
+            last_pass_nr: pass,
+        },
+        Some(mut st) => {
+            if st.last_key != key {
+                st.last_key = key;
+                st.progress = 0.0;
+                st.last_pass_nr = pass;
+            } else if st.progress < 1.0 && st.last_pass_nr != pass {
+                st.progress = step_towards(st.progress, 1.0, dt, duration_s);
+                st.last_pass_nr = pass;
+            }
+            st
+        }
+    };
+    let animating = next.progress < 1.0;
+    let p = next.progress;
+    ctx.data_mut(|d| d.insert_temp(storage_id, next));
+    if animating {
+        ctx.request_repaint();
+    }
+    reveal_opacity(p)
 }
 
 /// Returns a smooth `[0.0, 1.0]` factor synchronized with collapsible sidebars.
@@ -271,15 +706,42 @@ pub fn panel_content_opacity(reveal: f32) -> f32 {
 }
 
 /// Paints a soft full-viewport studio-surface dissolve veil during screen switches.
-pub fn paint_screen_veil(ui: &Ui, veil_alpha: f32, color: Color32) {
+///
+/// Renders on a foreground layer when no modal is open so floating Editor chrome
+/// (`context_tray`, `bottom_hud`, `color_dock`, `selection_popup`) dissolves uniformly
+/// with the workspace instead of popping harshly above the veil.
+pub fn paint_screen_veil_with_modal_guard(
+    ui: &Ui,
+    veil_alpha: f32,
+    color: Color32,
+    modal_visible: bool,
+) {
     let alpha = clamp01(veil_alpha);
     if alpha <= 0.001 {
         return;
     }
-    let viewport = crate::context_safe_viewport(ui.ctx());
-    ui.painter()
-        .with_clip_rect(viewport)
-        .rect_filled(viewport, 0.0, color.gamma_multiply(alpha));
+    let ctx = ui.ctx();
+    let viewport = crate::context_safe_viewport(ctx);
+    let painter = if modal_visible {
+        ui.painter().with_clip_rect(viewport)
+    } else {
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            Id::unique("papercraft_screen_veil"),
+        ))
+        .with_clip_rect(ctx.content_rect())
+    };
+    let rect = if modal_visible {
+        viewport
+    } else {
+        ctx.content_rect()
+    };
+    painter.rect_filled(rect, 0.0, color.gamma_multiply(alpha));
+}
+
+/// Paints a soft full-viewport studio-surface dissolve veil during screen switches.
+pub fn paint_screen_veil(ui: &Ui, veil_alpha: f32, color: Color32) {
+    paint_screen_veil_with_modal_guard(ui, veil_alpha, color, false);
 }
 
 /// Current stage of a top-level `Home` <-> `Editor` transition.
@@ -2072,5 +2534,186 @@ mod tests {
         assert_eq!(fill, t.danger_bg);
         assert_eq!(border, t.danger_border);
         assert_eq!(fg, t.danger_fg);
+    }
+
+    #[test]
+    fn eased_value_and_smooth_damp_handle_first_sighting_and_hostile_inputs() {
+        assert_eq!(backdrop_max_alpha(false), 92);
+        assert_eq!(backdrop_max_alpha(true), 145);
+        assert_eq!(smooth_damp_f32(10.0, f32::NAN, 18.0, 0.016), 10.0);
+        assert_eq!(smooth_damp_f32(f32::NAN, 5.0, 18.0, 0.016), 5.0);
+        let d = smooth_damp_f32(0.0, 100.0, 18.0, 0.05);
+        assert!(d > 0.0 && d < 100.0);
+
+        let ctx = Context::default();
+        let id = Id::unique("eased_value_test");
+        let run_step = |time: f64, target: f32| -> f32 {
+            let mut val = 0.0;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                },
+                |_| {
+                    val = eased_value(&ctx, id, target, MICRO_DURATION_S);
+                },
+            );
+            out.drop_without_applying_deltas();
+            val
+        };
+
+        // First observation initializes immediately to target (no fly-in from 0).
+        assert_eq!(run_step(0.0, 40.0), 40.0);
+        // Changing target begins easing smoothly toward new target.
+        let v_start = run_step(0.05, 140.0);
+        assert!((v_start - 40.0).abs() < 1e-3);
+        let v_mid = run_step(0.10, 140.0);
+        assert!(v_mid > 40.0 && v_mid < 140.0, "v_mid={v_mid}");
+        let mut v_end = v_mid;
+        for i in 0..6 {
+            v_end = run_step(0.15 + f64::from(i) * 0.05, 140.0);
+        }
+        assert!((v_end - 140.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn popover_transition_holds_frame_one_for_sizing_and_fades_out_cleanly() {
+        let ctx = Context::default();
+        let id = Id::unique("popover_transition_test");
+        let run = |time: f64, open: bool| -> PopoverFrame {
+            let mut frame = PopoverFrame {
+                visible: false,
+                interactive: false,
+                sizing_pass: false,
+                opacity: 0.0,
+                progress: 0.0,
+            };
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                },
+                |_| {
+                    frame = step_popover_transition(&ctx, id, open);
+                },
+            );
+            out.drop_without_applying_deltas();
+            frame
+        };
+
+        assert!(!run(0.0, false).visible);
+
+        // First open frame measures at zero opacity without interaction.
+        let f1 = run(0.05, true);
+        assert!(f1.visible && f1.sizing_pass && !f1.interactive && f1.opacity == 0.0);
+
+        // Subsequent frames become interactive and begin fading in.
+        let f2 = run(0.10, true);
+        assert!(f2.visible && !f2.sizing_pass && f2.interactive);
+        assert!(f2.opacity > 0.0 && f2.opacity < 1.0);
+        let f3 = run(0.15, true);
+        assert!(f3.visible && f3.opacity > f2.opacity);
+
+        // Closing keeps popover visible while non-interactive until settled.
+        let fc1 = run(0.20, false);
+        assert!(fc1.visible && !fc1.interactive && fc1.opacity > 0.0);
+        let mut final_f = fc1;
+        for i in 0..8 {
+            final_f = run(0.25 + f64::from(i) * 0.05, false);
+        }
+        assert!(!final_f.visible && final_f.opacity == 0.0);
+    }
+
+    #[test]
+    fn banner_slot_retains_payload_while_fading_out() {
+        let ctx = Context::default();
+        let id = Id::unique("banner_slot_test");
+        let run = |time: f64, target: Option<&str>| -> Option<BannerFrame<String>> {
+            let mut res = None;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                },
+                |_| {
+                    res = step_banner_slot(&ctx, id, target.map(str::to_string));
+                },
+            );
+            out.drop_without_applying_deltas();
+            res
+        };
+
+        assert!(run(0.0, None).is_none());
+        let b1 = run(0.05, Some("Saved")).expect("banner active");
+        assert!(b1.interactive && b1.value == "Saved" && b1.opacity > 0.0);
+        for i in 0..4 {
+            let _ = run(0.10 + f64::from(i) * 0.05, Some("Saved"));
+        }
+        let closing = run(0.35, None).expect("banner retained during fade-out");
+        assert!(!closing.interactive && closing.value == "Saved" && closing.opacity > 0.0);
+        let mut after = Some(closing);
+        for i in 0..8 {
+            after = run(0.40 + f64::from(i) * 0.05, None);
+        }
+        assert!(after.is_none());
+    }
+
+    #[test]
+    fn reveal_key_stays_steady_on_first_frame_and_fades_on_change() {
+        let ctx = Context::default();
+        let id = Id::unique("reveal_key_test");
+        let run = |time: f64, key: u8| -> f32 {
+            let mut op = 0.0;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                },
+                |_| {
+                    op = step_reveal_key(&ctx, id, key, MICRO_DURATION_S);
+                },
+            );
+            out.drop_without_applying_deltas();
+            op
+        };
+
+        assert!((run(0.0, 0) - 1.0).abs() < 1e-4);
+        let changed = run(0.05, 1);
+        assert!((0.85..1.0).contains(&changed), "changed={changed}");
+        let mid = run(0.10, 1);
+        assert!(mid > changed && mid < 1.0, "mid={mid}");
+        let mut settled = mid;
+        for i in 0..6 {
+            settled = run(0.15 + f64::from(i) * 0.05, 1);
+        }
+        assert!((settled - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn update_hover_flag_returns_previous_and_tracks_transitions() {
+        let ctx = Context::default();
+        let id = Id::unique("hover_flag_test");
+        let mut first = false;
+        let out = ctx.run_ui(egui::RawInput::default(), |_| {
+            first = update_hover_flag(&ctx, id, false);
+        });
+        out.drop_without_applying_deltas();
+        assert!(!first);
+        let mut second = true;
+        let out = ctx.run_ui(egui::RawInput::default(), |_| {
+            second = update_hover_flag(&ctx, id, true);
+        });
+        out.drop_without_applying_deltas();
+        assert!(!second);
+        let mut third = false;
+        let out = ctx.run_ui(egui::RawInput::default(), |_| {
+            third = update_hover_flag(&ctx, id, true);
+        });
+        out.drop_without_applying_deltas();
+        assert!(third);
     }
 }

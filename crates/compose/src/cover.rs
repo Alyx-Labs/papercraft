@@ -40,7 +40,8 @@ fn cover_artwork_svg(cover: NotebookCover) -> Option<&'static str> {
         | NotebookCover::SlateGraphite
         | NotebookCover::WarmSand
         | NotebookCover::PlumStudio
-        | NotebookCover::Custom { .. } => None,
+        | NotebookCover::Custom { .. }
+        | NotebookCover::NoCover => None,
     }
 }
 
@@ -124,9 +125,18 @@ fn build_plain_satin_artwork(cover: NotebookCover) -> String {
     )
 }
 
+fn build_no_cover_artwork() -> &'static str {
+    "<rect width=\"1536\" height=\"1960\" fill=\"#F8FAFC\"/>\
+     <rect x=\"48\" y=\"48\" width=\"1440\" height=\"1864\" rx=\"32\" fill=\"none\" stroke=\"#CBD5E1\" stroke-width=\"10\" stroke-dasharray=\"34 26\"/>\
+     <line x1=\"196\" y1=\"64\" x2=\"196\" y2=\"1896\" stroke=\"#CBD5E1\" stroke-width=\"8\" stroke-dasharray=\"22 22\" opacity=\"0.65\"/>"
+}
+
 /// Returns inner SVG elements (`viewBox="0 0 1536 1960"` coordinates) for `cover`.
 #[must_use]
 pub fn cover_artwork_inner_svg(cover: NotebookCover) -> String {
+    if cover == NotebookCover::NoCover {
+        return build_no_cover_artwork().to_string();
+    }
     match cover_artwork_svg(cover) {
         Some(raw) => extract_svg_inner(raw).to_string(),
         None => build_plain_satin_artwork(cover),

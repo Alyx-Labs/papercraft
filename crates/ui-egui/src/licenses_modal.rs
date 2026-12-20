@@ -257,40 +257,46 @@ pub(crate) fn render_body(_app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Token
             )
             .wrap(),
         );
-        if show_full {
-            ui.add_space(8.0);
-            draw_notice_block(ui, "NOTICE (Bundled Third-Party Notices)", REPO_NOTICE, t);
-            ui.add_space(8.0);
-            draw_notice_block(
-                ui,
-                "SIL Open Font License 1.1 (KaTeX Fonts & Bricolage Grotesque)",
-                OFL_1_1_TEXT,
-                t,
-            );
-            ui.add_space(8.0);
-            draw_notice_block(
-                ui,
-                "SIL Open Font License 1.1 (NotoEmoji-Regular)",
-                NOTO_EMOJI_OFL_TEXT,
-                t,
-            );
-            ui.add_space(8.0);
-            draw_notice_block(
-                ui,
-                "SIL Open Font License 1.1 (Noto Color Emoji)",
-                NOTO_COLOR_EMOJI_OFL_TEXT,
-                t,
-            );
-            ui.add_space(8.0);
-            draw_notice_block(
-                ui,
-                "emoji-icon-font MIT License",
-                EMOJI_ICON_LICENSE_TEXT,
-                t,
-            );
-            ui.add_space(8.0);
-            draw_notice_block(ui, "Lucide & Feather Icon Licenses", LUCIDE_LICENSE_TEXT, t);
-        }
+        crate::motion::animated_collapse(
+            ui,
+            ui.make_persistent_id("papercraft_licenses_full_notices_collapse"),
+            show_full,
+            420.0,
+            |ui| {
+                ui.add_space(8.0);
+                draw_notice_block(ui, "NOTICE (Bundled Third-Party Notices)", REPO_NOTICE, t);
+                ui.add_space(8.0);
+                draw_notice_block(
+                    ui,
+                    "SIL Open Font License 1.1 (KaTeX Fonts & Bricolage Grotesque)",
+                    OFL_1_1_TEXT,
+                    t,
+                );
+                ui.add_space(8.0);
+                draw_notice_block(
+                    ui,
+                    "SIL Open Font License 1.1 (NotoEmoji-Regular)",
+                    NOTO_EMOJI_OFL_TEXT,
+                    t,
+                );
+                ui.add_space(8.0);
+                draw_notice_block(
+                    ui,
+                    "SIL Open Font License 1.1 (Noto Color Emoji)",
+                    NOTO_COLOR_EMOJI_OFL_TEXT,
+                    t,
+                );
+                ui.add_space(8.0);
+                draw_notice_block(
+                    ui,
+                    "emoji-icon-font MIT License",
+                    EMOJI_ICON_LICENSE_TEXT,
+                    t,
+                );
+                ui.add_space(8.0);
+                draw_notice_block(ui, "Lucide & Feather Icon Licenses", LUCIDE_LICENSE_TEXT, t);
+            },
+        );
     });
 
     false

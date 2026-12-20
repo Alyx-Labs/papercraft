@@ -347,32 +347,33 @@ impl ColorPickerState {
 
 /// Renders the custom color picker popover when open.
 pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
-    if !app.view.color_picker.open {
-        return;
-    }
-    let active_tool = app.session.active_tool;
-    let stale = if app.view.color_picker.is_laser_wildcard_mode() {
-        active_tool != ToolKind::LaserPointer
-    } else {
-        app.session.is_read_only()
-            || (matches!(active_tool, ToolKind::Eraser | ToolKind::LaserPointer)
-                && !app.view.text_insert_mode
-                && !app.view.shape_insert_mode
-                && !app.view.text_editing)
-    };
-    if stale {
-        flush_pending_color_persist(app);
-        app.view.color_picker.close();
-        return;
-    }
-
     let ctx = ui.ctx().clone();
-    let t = Tokens::for_prefs(&app.session.prefs);
-    let viewport = crate::safe_viewport_rect(app, &ctx);
-    let just_opened = app.view.color_picker.opened_this_frame;
-    app.view.color_picker.opened_this_frame = false;
+    let area_id = ui.make_persistent_id("papercraft_color_picker_popover");
+    let mut open = app.view.color_picker.open;
+    if open {
+        let active_tool = app.session.active_tool;
+        let stale = if app.view.color_picker.is_laser_wildcard_mode() {
+            active_tool != ToolKind::LaserPointer
+        } else {
+            app.session.is_read_only()
+                || (matches!(active_tool, ToolKind::Eraser | ToolKind::LaserPointer)
+                    && !app.view.text_insert_mode
+                    && !app.view.shape_insert_mode
+                    && !app.view.text_editing)
+        };
+        if stale {
+            flush_pending_color_persist(app);
+            app.view.color_picker.close();
+            open = false;
+        }
+    }
 
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    let just_opened = open && app.view.color_picker.opened_this_frame;
+    if open {
+        app.view.color_picker.opened_this_frame = false;
+    }
+
+    if open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         if let ColorPopoverMode::PaletteEditor {
             confirm_delete: ref mut confirm,
             ..
@@ -384,9 +385,16 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             flush_pending_color_persist(app);
             commit_palette_name_draft(app);
             app.view.color_picker.close();
-            return;
+            open = false;
         }
     }
+
+    let pop_frame = crate::motion::step_popover_transition(&ctx, area_id, open);
+    if !pop_frame.visible {
+        return;
+    }
+    let t = Tokens::for_prefs(&app.session.prefs);
+    let viewport = crate::safe_viewport_rect(app, &ctx);
 
     let est_height: f32 = match &app.view.color_picker.mode {
         ColorPopoverMode::Wildcard => 298.0,
@@ -444,8 +452,23 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         viewport.top() + 8.0,
         (viewport.bottom() - clamped_est_h - 16.0).max(viewport.top() + 8.0),
     );
+    let settle_dir = if from_color_dock { 0.0 } else { 1.0 };
+    let render_y = clamped_y + pop_frame.settle_offset_y(settle_dir);
 
-    let area_id = ui.make_persistent_id("papercraft_color_picker_popover");
+    let mode_key: u8 = match &app.view.color_picker.mode {
+        ColorPopoverMode::Wildcard => 0,
+        ColorPopoverMode::LaserWildcard => 1,
+        ColorPopoverMode::EditSwatch { .. } => 2,
+        ColorPopoverMode::Palettes => 3,
+        ColorPopoverMode::PaletteEditor { .. } => 4,
+    };
+    let mode_opacity = crate::motion::step_reveal_key(
+        &ctx,
+        area_id.with("mode_fade"),
+        mode_key,
+        crate::motion::MICRO_DURATION_S,
+    );
+
     let shadow = ctx.style_of(ctx.theme()).visuals.window_shadow;
     let frame = SquircleFrame::new()
         .fill(t.field_bg)
@@ -456,11 +479,18 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
 
     let area_resp = egui::Area::new(area_id)
         .order(Order::Foreground)
-        .fixed_pos(pos2(clamped_x, clamped_y))
+        .fixed_pos(pos2(clamped_x, render_y))
         .constrain_to(viewport.shrink(6.0))
+        .interactable(pop_frame.interactive)
+        .fade_in(false)
         .show(&ctx, |ui| {
+            ui.multiply_opacity(pop_frame.opacity);
+            if !pop_frame.interactive {
+                ui.disable();
+            }
             frame.show(ui, |ui| {
                 ui.set_width(pop_w);
+                ui.multiply_opacity(mode_opacity);
                 let body_scope_id = ui.make_persistent_id("papercraft_color_picker_body_scope");
                 if viewport.height() < 460.0 || est_height > max_inner_h {
                     ui.style_mut().spacing.scroll.floating = true;
@@ -484,7 +514,8 @@ pub fn show_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             });
         });
 
-    let clicked_outside = !just_opened
+    let clicked_outside = pop_frame.interactive
+        && !just_opened
         && ctx.input(|i| {
             i.pointer.primary_pressed()
                 && i.pointer.interact_pos().is_some_and(|p| {
@@ -1050,32 +1081,32 @@ fn draw_palette_row(
             sel_id.with("hov"),
             sel_resp.hovered() && !is_active,
         );
-        let fill = if is_active {
-            t.accent_soft
-        } else {
-            crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hov_t)
-        };
-        let border = if is_active {
-            t.accent
-        } else {
-            crate::motion::lerp_color(t.border, t.text_muted, hov_t * 0.5)
-        };
+        let sel_t = crate::motion::hover_factor(ui.ctx(), sel_id.with("sel"), is_active);
+        let rest_fill = crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hov_t);
+        let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, sel_t);
         let p = ui.painter();
+        let rest_border = crate::motion::lerp_color(t.border, t.text_muted, hov_t * 0.5);
+        let border = crate::motion::lerp_color(rest_border, t.accent, sel_t);
         crate::squircle::paint_squircle(
             p,
             row_rect,
             10.0,
             fill,
-            Stroke::new(if is_active { 1.3 } else { 1.0 }, border),
+            Stroke::new(crate::motion::lerp_f32(1.0, 1.3, sel_t), border),
         );
 
-        let text_left = if is_active {
+        let text_left = if sel_t > 0.02 {
             let check_rect = Rect::from_center_size(
                 pos2(select_rect.left() + 14.0, select_rect.center().y),
                 Vec2::splat(13.0),
             );
-            paint_icon(p, check_rect, Icon::Check, t.accent_icon_fg());
-            select_rect.left() + 25.0
+            paint_icon(
+                p,
+                check_rect,
+                Icon::Check,
+                t.accent_icon_fg().gamma_multiply(sel_t),
+            );
+            crate::motion::lerp_f32(select_rect.left() + 10.0, select_rect.left() + 25.0, sel_t)
         } else {
             select_rect.left() + 10.0
         };
@@ -1087,7 +1118,7 @@ fn draw_palette_row(
             0.0
         };
         let max_text_w = (select_rect.right() - text_left - dots_w - 6.0).max(24.0);
-        let text_color = if is_active { t.accent } else { t.text };
+        let text_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
         let mut job = egui::text::LayoutJob::single_section(
             preset.name.clone(),
             egui::TextFormat {
@@ -1458,7 +1489,14 @@ fn render_palette_editor_mode(
     ui.add_space(6.0);
 
     let mut deleted = false;
+    let confirm_opacity = crate::motion::step_reveal_key(
+        ui.ctx(),
+        ui.make_persistent_id(("palette_delete_confirm_fade", preset_id.as_str())),
+        next_confirm,
+        crate::motion::MICRO_DURATION_S,
+    );
     ui.horizontal(|ui| {
+        ui.multiply_opacity(confirm_opacity);
         if !next_confirm {
             if draw_danger_button(ui, Some(Icon::Trash), "Delete Palette", false, true, t)
                 .on_hover_text("Delete this custom palette")
@@ -2003,6 +2041,9 @@ fn draw_preview_and_hex_row(ui: &mut egui::Ui, state: &mut ColorPickerState, t: 
             changed = true;
         }
         if hex_resp.lost_focus() {
+            if Color::from_hex(state.hex_draft.trim()).is_none() {
+                crate::motion::trigger_reject_shake(ui.ctx(), hex_resp.id);
+            }
             state.hex_draft = format_hex_draft(state.current_color());
         }
 
@@ -2030,17 +2071,19 @@ fn paint_editor_swatch(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let center = rect.center();
-        let hov_t =
-            crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
-        if selected {
-            crate::toolbar::paint_aa_ring(p, center, 9.5, 1.75, t.accent);
-        } else if hov_t > 0.01 {
+        let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let sel_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), selected);
+        let ring_t = sel_t.max(hov_t * 0.5);
+        if ring_t > 0.01 {
+            let ring_color =
+                crate::motion::lerp_color(t.text_muted.gamma_multiply(0.5), t.accent, sel_t)
+                    .gamma_multiply(ring_t);
             crate::toolbar::paint_aa_ring(
                 p,
                 center,
-                8.8,
-                1.2,
-                t.text_muted.gamma_multiply(0.5 * hov_t),
+                crate::motion::lerp_f32(8.8, 9.5, sel_t),
+                crate::motion::lerp_f32(1.2, 1.75, sel_t),
+                ring_color,
             );
         }
         let clean = color.sanitized();
@@ -2055,7 +2098,7 @@ fn paint_editor_swatch(
         };
         crate::toolbar::paint_aa_ring(p, center, 7.2, 1.0, rim);
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn paint_add_swatch_cell(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {

@@ -1093,7 +1093,11 @@ pub fn apply_visuals_with_infinite(
         || active_style.visuals.widgets.active.fg_stroke.color != t.on_accent
         || active_style.visuals.widgets.noninteractive.bg_stroke.color != t.border
         || active_style.interaction.selectable_labels
-        || (active_style.animation_time - crate::motion::STANDARD_DURATION_S).abs() > 1e-4;
+        || (active_style.animation_time - crate::motion::STANDARD_DURATION_S).abs() > 1e-4
+        || (active_style.interaction.tooltip_delay - crate::motion::TOOLTIP_DELAY_S).abs() > 1e-4
+        || (active_style.interaction.tooltip_grace_time - crate::motion::TOOLTIP_GRACE_S).abs()
+            > 1e-4
+        || (active_style.scroll_animation.points_per_second - 1100.0).abs() > 1e-2;
     if !needs_apply {
         return;
     }

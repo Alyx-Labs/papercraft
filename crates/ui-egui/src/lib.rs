@@ -600,6 +600,8 @@ pub struct ViewState {
     pub library_tag_filter: Option<String>,
     /// Lower-cased folder paths whose subfolders are hidden in the Library sidebar tree.
     pub library_collapsed_folders: Vec<String>,
+    /// Whether the slide-out Library sidebar drawer is open on mobile / narrow viewports.
+    pub library_sidebar_drawer_open: bool,
     /// Existing folder path targeted by the Rename / Delete Folder dialogs.
     pub folder_dialog_target: String,
     /// Single-segment folder name typed into the New / Rename Folder dialogs.
@@ -862,6 +864,7 @@ impl Default for ViewState {
             library_favorites_only: false,
             library_tag_filter: None,
             library_collapsed_folders: Vec::new(),
+            library_sidebar_drawer_open: false,
             folder_dialog_target: String::new(),
             folder_dialog_name: String::new(),
             folder_dialog_parent: String::new(),
@@ -4573,6 +4576,9 @@ impl PaperCraftApp {
                 self.view.fullscreen_fallback = actual;
             }
             self.view.fullscreen_pending = None;
+        } else {
+            let remaining_s = (0.75 - (now_s - set_at)).clamp(0.016, 0.25);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining_s));
         }
     }
 
@@ -5215,16 +5221,24 @@ impl PaperCraftApp {
                     let _ = ui.allocate_exact_size(viewport.size(), egui::Sense::click_and_drag());
                 });
         }
-        motion::paint_screen_veil(ui, self.view.motion.screen.veil_alpha(), tokens.panel_bg);
+        motion::paint_screen_veil_with_modal_guard(
+            ui,
+            self.view.motion.screen.veil_alpha(),
+            tokens.panel_bg,
+            self.view.motion.modal.rendered.is_some(),
+        );
         modal::show(self, ui);
         self.print_job_stepped_in_show_ui = false;
         if self.view.motion.modal.rendered.is_none() {
             infinite_theme_modal::maybe_open_release_notice(self);
         }
         let banner_bounds = active_banner_bounds(self, &ctx, editor_tray_rect);
-        if let Some(name) = self.view.pdf_import_in_flight.as_deref() {
-            render_importing_pdf_banner(&ctx, banner_bounds, name, &tokens);
-        }
+        render_importing_pdf_banner(
+            &ctx,
+            banner_bounds,
+            self.view.pdf_import_in_flight.as_deref(),
+            &tokens,
+        );
         render_storage_banner(self, &ctx, banner_bounds, &tokens);
         render_auto_hide_toast(self, &ctx, banner_bounds, dt, &tokens);
         if ctx.output(|o| o.cursor_icon != egui::CursorIcon::None && o.cursor_image.is_some()) {
@@ -5955,23 +5969,39 @@ fn render_storage_banner(
     rect: egui::Rect,
     t: &theme::Tokens,
 ) {
-    let Some(banner) = resolve_storage_banner(app) else {
+    let slot_id = egui::Id::unique("papercraft_storage_banner");
+    let Some(frame) = motion::step_banner_slot(ctx, slot_id, resolve_storage_banner(app)) else {
         return;
     };
+    let banner = frame.value;
 
-    let top_offset = if app.view.pdf_import_in_flight.is_some() {
+    let target_top_offset = if app.view.pdf_import_in_flight.is_some() {
         56.0
     } else {
         14.0
     };
+    let top_offset = motion::eased_value(
+        ctx,
+        slot_id.with("top_offset"),
+        target_top_offset,
+        motion::MICRO_DURATION_S,
+    );
     let max_w = (rect.width() - 32.0).clamp(240.0, 620.0);
 
-    egui::Area::new(egui::Id::unique("papercraft_storage_banner"))
+    egui::Area::new(slot_id)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(egui::pos2(rect.center().x, rect.top() + top_offset))
+        .fixed_pos(egui::pos2(
+            rect.center().x,
+            rect.top() + top_offset + frame.offset_y,
+        ))
+        .interactable(frame.interactive)
         .fade_in(false)
         .show(ctx, |ui| {
+            ui.multiply_opacity(frame.opacity);
+            if !frame.interactive {
+                ui.disable();
+            }
             ui.set_max_width(max_w);
             let (fill, border_color, icon_color) = match &banner {
                 StorageBannerKind::Error { .. } => (t.danger_bg, t.danger_border, t.danger_fg),
@@ -6083,17 +6113,27 @@ fn render_storage_banner(
 fn render_importing_pdf_banner(
     ctx: &egui::Context,
     rect: egui::Rect,
-    name: &str,
+    name: Option<&str>,
     t: &theme::Tokens,
 ) {
+    let slot_id = egui::Id::unique("papercraft_pdf_importing_banner");
+    let Some(frame) = motion::step_banner_slot(ctx, slot_id, name.map(str::to_string)) else {
+        return;
+    };
+    let name = frame.value;
     let max_w = (rect.width() - 24.0).clamp(160.0, 420.0);
-    egui::Area::new(egui::Id::unique("papercraft_pdf_importing_banner"))
+    egui::Area::new(slot_id)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(egui::pos2(rect.center().x, rect.top() + 14.0))
+        .fixed_pos(egui::pos2(
+            rect.center().x,
+            rect.top() + 14.0 + frame.offset_y,
+        ))
         .constrain_to(rect.shrink(6.0))
+        .fade_in(false)
         .interactable(false)
         .show(ctx, |ui| {
+            ui.multiply_opacity(frame.opacity);
             ui.set_max_width(max_w);
             squircle::SquircleFrame::new()
                 .fill(t.panel_bg)
@@ -6138,30 +6178,40 @@ fn render_auto_hide_toast(
     let enabled = toast.enabled;
     let label = toast.label();
     let fading = toast.is_fading();
+    let fade_out_start =
+        (motion::AUTO_HIDE_TOAST_DURATION_S - motion::AUTO_HIDE_TOAST_FADE_OUT_S).max(0.0);
+    let elapsed_s = toast.elapsed_s;
     if fading {
         ctx.request_repaint();
     } else {
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        let wait_s = (fade_out_start - elapsed_s).clamp(0.001, 0.05);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(wait_s));
     }
     if alpha <= 0.01 {
         return;
     }
 
-    let mut top_y = rect.top() + 14.0;
+    let mut target_top_y = rect.top() + 14.0;
     if app.view.pdf_import_in_flight.is_some() {
-        top_y += 42.0;
+        target_top_y += 42.0;
     }
     if resolve_storage_banner(app).is_some() {
-        top_y += 44.0;
+        target_top_y += 44.0;
     }
     if chrome_auto_hide
         && app.session.prefs.toolbar_position == papercraft_doc::ToolbarPosition::Top
     {
         let handle = app.view.motion.toolbar_auto_hide.last_handle_rect;
         if handle.is_finite() && handle.is_positive() {
-            top_y = top_y.max(handle.bottom() + 4.0);
+            target_top_y = target_top_y.max(handle.bottom() + 4.0);
         }
     }
+    let top_y = motion::eased_value(
+        ctx,
+        egui::Id::unique("papercraft_auto_hide_toast_y"),
+        target_top_y,
+        motion::MICRO_DURATION_S,
+    );
 
     let (fill, border, icon, icon_color, text_color) = if enabled {
         let fg = theme::ensure_contrast_against(t.accent, &[t.accent_soft], 4.5, None);
@@ -7326,6 +7376,7 @@ pub(crate) fn prepare_profile_drawer(app: &mut PaperCraftApp) {
 
 pub(crate) fn open_profile_drawer(app: &mut PaperCraftApp) {
     prepare_profile_drawer(app);
+    app.view.library_sidebar_drawer_open = false;
     app.view.inspector_open = true;
 }
 
@@ -8013,14 +8064,15 @@ fn animate_side_drawer_width(
     let morph_id = panel_id.with("morph_w");
     let animated_w = if !prev_open && panel_open {
         app.view.motion.side_drawer_fade.sync(display_kind);
-        ctx.animate_value_with_time(morph_id, target_w, 0.0)
+        motion::reset_eased_value(ctx, morph_id, target_w);
+        target_w
     } else if prev_open && panel_open {
         if app.view.motion.side_drawer_fade.advance(display_kind, dt) {
             ctx.request_repaint();
         }
-        ctx.animate_value_with_time(morph_id, target_w, motion::STANDARD_DURATION_S)
+        motion::eased_value(ctx, morph_id, target_w, motion::STANDARD_DURATION_S)
     } else {
-        ctx.animate_value_with_time(morph_id, target_w, motion::STANDARD_DURATION_S)
+        motion::eased_value(ctx, morph_id, target_w, motion::STANDARD_DURATION_S)
     };
     if (animated_w - target_w).abs() > 0.25 {
         ctx.request_repaint();

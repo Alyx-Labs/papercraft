@@ -7337,7 +7337,7 @@ pub(crate) fn render_auth_banners(app: &mut PaperCraftApp, ui: &mut egui::Ui, t:
     } else {
         String::new()
     };
-    let dt = ui.input(|i| i.unstable_dt).min(0.1);
+    let dt = crate::motion::sanitize_dt(ui.input(|i| i.stable_dt));
     if app.view.motion.account_banner.advance(active_key, dt) {
         ui.ctx().request_repaint();
     }

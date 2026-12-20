@@ -139,21 +139,30 @@ fn render_window_with_update_status(
                                 ui.set_width(content_w);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 render_global_banners(ctrl, ui, t);
-                                match ctrl.active_tab {
-                                    ControlTab::Overview => {
-                                        overview::render_overview_page(ctrl, ui, t)
+                                let tab_opacity = crate::theme::step_reveal_key(
+                                    ui.ctx(),
+                                    ui.make_persistent_id("papercraft_srv_active_tab_fade"),
+                                    ctrl.active_tab,
+                                    crate::theme::MICRO_DURATION_S,
+                                );
+                                ui.scope(|ui| {
+                                    ui.multiply_opacity(tab_opacity);
+                                    match ctrl.active_tab {
+                                        ControlTab::Overview => {
+                                            overview::render_overview_page(ctrl, ui, t)
+                                        }
+                                        ControlTab::Users => users::render_users_page(ctrl, ui, t),
+                                        ControlTab::Trash => users::render_trash_page(ctrl, ui, t),
+                                        ControlTab::Settings => settings::render_settings_page(
+                                            ctrl,
+                                            &ctx,
+                                            update_status,
+                                            ui,
+                                            t,
+                                            &mut actions,
+                                        ),
                                     }
-                                    ControlTab::Users => users::render_users_page(ctrl, ui, t),
-                                    ControlTab::Trash => users::render_trash_page(ctrl, ui, t),
-                                    ControlTab::Settings => settings::render_settings_page(
-                                        ctrl,
-                                        &ctx,
-                                        update_status,
-                                        ui,
-                                        t,
-                                        &mut actions,
-                                    ),
-                                }
+                                });
                             },
                         );
                     });
@@ -372,26 +381,34 @@ fn draw_sidebar_nav_item(
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let hovered = resp.hovered() && !active;
-        let fill = if active {
-            t.accent_soft
-        } else if hovered {
-            t.toolbar_bg
-        } else {
-            Color32::TRANSPARENT
-        };
-        p.rect_filled(rect, CornerRadius::same(8), fill);
-
-        if active {
-            let bar = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 3.0, rect.top() + 7.0),
-                egui::pos2(rect.left() + 6.0, rect.bottom() - 7.0),
-            );
-            p.rect_filled(bar, CornerRadius::same(2), t.accent);
+        let hov_t = crate::theme::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let sel_t = crate::theme::hover_factor(ui.ctx(), resp.id.with("sel"), active);
+        let press_t = crate::theme::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            resp.is_pointer_button_down_on(),
+        );
+        let rest_fill = crate::theme::lerp_color(
+            Color32::TRANSPARENT,
+            t.toolbar_bg,
+            (hov_t + press_t * 0.35).clamp(0.0, 1.0),
+        );
+        let fill = crate::theme::lerp_color(rest_fill, t.accent_soft, sel_t);
+        if fill.a() > 0 {
+            p.rect_filled(rect, CornerRadius::same(8), fill);
         }
 
-        let fg = if active { t.accent } else { t.text };
-        let icon_fg = if active { t.accent } else { t.text_muted };
+        if sel_t > 0.01 {
+            let half_h = (rect.height() * 0.5 - 7.0).max(4.0) * sel_t;
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 3.0, rect.center().y - half_h),
+                egui::pos2(rect.left() + 6.0, rect.center().y + half_h),
+            );
+            p.rect_filled(bar, CornerRadius::same(2), t.accent.gamma_multiply(sel_t));
+        }
+
+        let fg = crate::theme::lerp_color(t.text, t.accent, sel_t);
+        let icon_fg = crate::theme::lerp_color(t.text_muted, t.accent, sel_t);
         let icon_rect = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 18.0, rect.center().y),
             Vec2::splat(16.0),
@@ -958,11 +975,19 @@ mod tests {
 
         // 3. Reset confirmation, generated recovery code card, and delete confirmation
         ctrl.request_reset_password("12345678-abcd-efgh-ijkl-999999999999");
-        let out_reset = ctx.run_ui(raw_wide.clone(), |ui| {
-            render_window(&mut ctrl, ui, &dark_tokens);
-        });
-        let text_reset = collect_text(&out_reset.shapes);
-        out_reset.drop_without_applying_deltas();
+        let mut t_s = 0.0_f64;
+        let mut text_reset = String::new();
+        for _ in 0..5 {
+            t_s += 0.06;
+            let mut raw = raw_wide.clone();
+            raw.time = Some(t_s);
+            raw.predicted_dt = 0.06;
+            let out_reset = ctx.run_ui(raw, |ui| {
+                render_window(&mut ctrl, ui, &dark_tokens);
+            });
+            text_reset = collect_text(&out_reset.shapes);
+            out_reset.drop_without_applying_deltas();
+        }
         assert!(text_reset.contains("Generate Reset Code"));
 
         ctrl.cancel_user_action();
@@ -975,11 +1000,18 @@ mod tests {
         });
         ctrl.users_snapshot[0].must_change_password = true;
         ctrl.request_delete_user("12345678-abcd-efgh-ijkl-999999999999");
-        let out_delete = ctx.run_ui(raw_wide, |ui| {
-            render_window(&mut ctrl, ui, &dark_tokens);
-        });
-        let text_delete = collect_text(&out_delete.shapes);
-        out_delete.drop_without_applying_deltas();
+        let mut text_delete = String::new();
+        for _ in 0..5 {
+            t_s += 0.06;
+            let mut raw = raw_wide.clone();
+            raw.time = Some(t_s);
+            raw.predicted_dt = 0.06;
+            let out_delete = ctx.run_ui(raw, |ui| {
+                render_window(&mut ctrl, ui, &dark_tokens);
+            });
+            text_delete = collect_text(&out_delete.shapes);
+            out_delete.drop_without_applying_deltas();
+        }
         assert!(text_delete.contains("ABCD-EFGH-JKLM"));
         assert!(text_delete.contains("Copy Code"));
         assert!(text_delete.contains("Reset pending"));

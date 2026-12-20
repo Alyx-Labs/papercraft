@@ -530,8 +530,19 @@ impl FolderCardPalette {
     }
 }
 
-/// Automatically picks the highest-contrast monochrome foreground (dark `#181A1F` or white)
-/// for a symbol painted on top of a folder card with `tint`.
+/// Automatically picks a contrasting monochrome foreground in the same perceptual OKLCH hue
+/// family as `bg` (darker for light surfaces such as light yellow, lighter for dark surfaces).
+pub(crate) fn same_hue_contrast_fg(bg: Color32) -> Color32 {
+    let opaque = Color32::from_rgb(bg.r(), bg.g(), bg.b());
+    let prefer_lighter = Some(
+        crate::theme::wcag_contrast(Color32::WHITE, opaque)
+            > crate::theme::wcag_contrast(Color32::BLACK, opaque),
+    );
+    crate::theme::ensure_contrast_against(opaque, &[opaque], 3.5, prefer_lighter)
+}
+
+/// Automatically picks a contrasting same-hue monochrome foreground for a symbol painted on top
+/// of a folder card with `tint` (e.g., darker yellow on light yellow, lighter blue on dark blue).
 pub(crate) fn folder_card_icon_fg(tint: Option<Color32>) -> Color32 {
     let pal = match tint {
         Some(c) => {
@@ -540,13 +551,7 @@ pub(crate) fn folder_card_icon_fg(tint: Option<Color32>) -> Color32 {
         }
         None => FolderCardPalette::default_svg(),
     };
-    let bg = pal.center_composite();
-    let dark_fg = Color32::from_rgb(0x18, 0x1A, 0x1F);
-    if crate::theme::wcag_contrast(Color32::WHITE, bg) >= crate::theme::wcag_contrast(dark_fg, bg) {
-        Color32::WHITE
-    } else {
-        dark_fg
-    }
+    same_hue_contrast_fg(pal.center_composite())
 }
 
 fn apply_folder_card_color(raw_svg: &str, rgb: [u8; 3]) -> String {
@@ -1813,13 +1818,13 @@ fn draw_styled_icon_button_with_opts(
         let paint_rect = rect.translate(Vec2::new(shake_x, 0.0));
         let painter = ui.painter();
         let hovered = enabled && response.hovered();
-        let hover_t =
-            crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), hovered && !selected);
-        let select_t = if enabled {
-            crate::motion::hover_factor(ui.ctx(), response.id.with("sel"), selected)
-        } else {
-            0.0
-        };
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let hover_t = crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), hovered);
+        let press_t = crate::motion::press_factor(ui.ctx(), response.id.with("prs"), pressed);
+        let select_t =
+            crate::motion::hover_factor(ui.ctx(), response.id.with("sel"), enabled && selected);
+        let enabled_t = crate::motion::enabled_factor(ui.ctx(), response.id.with("en"), enabled);
+        let enabled_alpha = crate::motion::lerp_f32(0.55, 1.0, enabled_t);
         let (hover_fill, active_fill, rest_stroke_base, hover_stroke, active_stroke, active_fg) =
             if style.accent_filled {
                 (
@@ -1855,45 +1860,61 @@ fn draw_styled_icon_button_with_opts(
                 )
             };
         let rest_fill = if style.accent_filled {
-            if enabled {
-                t.primary_btn_bg
-            } else {
-                t.primary_btn_bg.gamma_multiply(0.5)
-            }
+            t.primary_btn_bg.gamma_multiply(enabled_alpha)
         } else {
             crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t)
         };
-        let base_fill = crate::motion::lerp_color(rest_fill, active_fill, select_t);
+        let mut base_fill = crate::motion::lerp_color(rest_fill, active_fill, select_t);
+        if enabled && selected && hover_t > 0.001 && style.on_header && !style.accent_filled {
+            let sel_hov_tint =
+                crate::motion::lerp_color(t.header_active_bg, t.header_control_hover, 0.45);
+            base_fill = crate::motion::lerp_color(base_fill, sel_hov_tint, hover_t * 0.45);
+        }
+        if press_t > 0.001 {
+            let press_tint = if style.accent_filled {
+                Color32::from_black_alpha(38)
+            } else if style.on_header {
+                crate::motion::lerp_color(base_fill, Color32::BLACK, 0.14)
+            } else {
+                crate::motion::lerp_color(base_fill, t.text, 0.08)
+            };
+            base_fill = crate::motion::lerp_color(base_fill, press_tint, press_t * 0.40);
+        }
         let rest_stroke = crate::motion::lerp_color(rest_stroke_base, hover_stroke, hover_t);
-        let base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
-        let (base_foreground, base_icon_foreground) = if !enabled {
-            (
-                base_color,
-                if style.on_header {
-                    t.header_fg_muted.gamma_multiply(0.55)
-                } else {
-                    t.icon_fg_muted.gamma_multiply(0.55)
-                },
-            )
+        let mut base_stroke_color = crate::motion::lerp_color(rest_stroke, active_stroke, select_t);
+        if enabled && selected && hover_t > 0.001 && !style.on_header && !style.accent_filled {
+            base_stroke_color =
+                crate::motion::lerp_color(base_stroke_color, t.accent, hover_t * 0.35);
+        }
+        let (base_foreground, base_icon_foreground) = if style.accent_filled {
+            let fg = t.primary_btn_fg.gamma_multiply(enabled_alpha);
+            (fg, fg)
         } else if style.on_header && !t.is_dark && text_rest == Color32::WHITE {
             let quiet = text_rest.gamma_multiply(0.92);
             let hovered_fg = crate::motion::lerp_color(quiet, text_rest, hover_t);
-            let c = crate::motion::lerp_color(hovered_fg, active_fg, select_t);
+            let on_fg = crate::motion::lerp_color(hovered_fg, active_fg, select_t);
+            let off_fg = text_muted_base.gamma_multiply(0.55);
+            let c = crate::motion::lerp_color(off_fg, on_fg, enabled_t);
             (c, c)
         } else if style.on_header {
-            let c = crate::motion::lerp_color(text_rest, active_fg, select_t);
+            let on_fg = crate::motion::lerp_color(text_rest, active_fg, select_t);
+            let off_fg = t.header_fg_muted.gamma_multiply(0.55);
+            let c = crate::motion::lerp_color(off_fg, on_fg, enabled_t);
             (c, c)
-        } else if style.accent_filled {
-            (t.primary_btn_fg, t.primary_btn_fg)
         } else {
-            let text_c = crate::motion::lerp_color(text_rest, active_fg, select_t);
+            let on_text_c = crate::motion::lerp_color(text_rest, active_fg, select_t);
             let icon_active = if t.has_custom_icon_color {
                 t.icon_fg
             } else {
                 active_fg
             };
-            let icon_c = crate::motion::lerp_color(t.icon_fg, icon_active, select_t);
-            (text_c, icon_c)
+            let on_icon_c = crate::motion::lerp_color(t.icon_fg, icon_active, select_t);
+            let off_text_c = text_muted_base.gamma_multiply(0.55);
+            let off_icon_c = t.icon_fg_muted.gamma_multiply(0.55);
+            (
+                crate::motion::lerp_color(off_text_c, on_text_c, enabled_t),
+                crate::motion::lerp_color(off_icon_c, on_icon_c, enabled_t),
+            )
         };
         let (fill, stroke_color, foreground) = crate::motion::lerp_reject_colors(
             base_fill,
@@ -2177,11 +2198,13 @@ fn paint_sidebar_edge_chrome(
 }
 
 struct SidebarEdgeContentDraw<'a> {
+    id: egui::Id,
     rect: Rect,
     spec: &'a SidebarEdgeButtonSpec<'a>,
     galley: Option<&'a std::sync::Arc<egui::Galley>>,
     hover_t: f32,
     open_t: f32,
+    enabled_t: f32,
     on_header: bool,
     m: EdgeMetrics,
 }
@@ -2209,37 +2232,43 @@ fn paint_sidebar_edge_contents(
     } else {
         (t.text, t.text_muted, t.accent, t.accent)
     };
-    let foreground = if !spec.enabled {
-        muted_fg.gamma_multiply(0.55)
-    } else {
-        crate::motion::lerp_color(rest_fg, open_fg, draw.open_t)
-    };
+    let on_fg = crate::motion::lerp_color(rest_fg, open_fg, draw.open_t);
+    let foreground =
+        crate::motion::lerp_color(muted_fg.gamma_multiply(0.55), on_fg, draw.enabled_t);
     let icon_foreground = if draw.on_header || !t.has_custom_icon_color {
         foreground
-    } else if !spec.enabled {
-        t.icon_fg_muted.gamma_multiply(0.55)
     } else {
-        t.icon_fg
+        crate::motion::lerp_color(
+            t.icon_fg_muted.gamma_multiply(0.55),
+            t.icon_fg,
+            draw.enabled_t,
+        )
     };
-    let chevron_color = if !spec.enabled {
-        if draw.on_header || !t.has_custom_icon_color {
-            muted_fg.gamma_multiply(0.45)
-        } else {
-            t.icon_fg_muted.gamma_multiply(0.45)
-        }
-    } else if !draw.on_header && t.has_custom_icon_color {
+    let chevron_off = if draw.on_header || !t.has_custom_icon_color {
+        muted_fg.gamma_multiply(0.45)
+    } else {
+        t.icon_fg_muted.gamma_multiply(0.45)
+    };
+    let chevron_on = if !draw.on_header && t.has_custom_icon_color {
         crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, draw.hover_t.max(draw.open_t))
     } else {
         let rest_chev = crate::motion::lerp_color(muted_fg, chev_hover_fg, draw.hover_t);
         crate::motion::lerp_color(rest_chev, open_fg, draw.open_t)
     };
+    let chevron_color = crate::motion::lerp_color(chevron_off, chevron_on, draw.enabled_t);
 
-    let (chevron_icon, nudge_x) = match (spec.edge, spec.open) {
+    let (chevron_icon, target_nudge_x) = match (spec.edge, spec.open) {
         (SidebarEdge::Left, false) => (Icon::NextPage, 1.5 * draw.hover_t),
         (SidebarEdge::Left, true) => (Icon::PrevPage, -1.5 * draw.hover_t),
         (SidebarEdge::Right, false) => (Icon::PrevPage, -1.5 * draw.hover_t),
         (SidebarEdge::Right, true) => (Icon::NextPage, 1.5 * draw.hover_t),
     };
+    let nudge_x = crate::motion::eased_value(
+        painter.ctx(),
+        draw.id.with("chev_nudge"),
+        target_nudge_x,
+        crate::motion::MICRO_DURATION_S,
+    );
 
     let (icon_rect, chevron_rect, text_clip_max_x) = match spec.edge {
         SidebarEdge::Left => {
@@ -2323,19 +2352,23 @@ pub fn sidebar_edge_button_sized(
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, m.height), sense);
     if ui.is_rect_visible(rect) {
         let hovered = spec.enabled && response.hovered();
+        let pressed = spec.enabled && response.is_pointer_button_down_on();
         let hover_t = crate::motion::hover_factor(ui.ctx(), response.id.with("hov"), hovered);
-        let open_t = if spec.enabled {
-            crate::motion::hover_factor(ui.ctx(), response.id.with("open"), spec.open)
-        } else {
-            0.0
-        };
+        let press_t = crate::motion::press_factor(ui.ctx(), response.id.with("prs"), pressed);
+        let open_t = crate::motion::hover_factor(
+            ui.ctx(),
+            response.id.with("open"),
+            spec.enabled && spec.open,
+        );
+        let enabled_t =
+            crate::motion::enabled_factor(ui.ctx(), response.id.with("en"), spec.enabled);
         let painter = ui.painter();
         paint_sidebar_edge_chrome(
             painter,
             &SidebarEdgeChromeDraw {
                 rect,
                 edge: spec.edge,
-                hover_t,
+                hover_t: (hover_t + press_t * 0.35).clamp(0.0, 1.0),
                 open_t,
                 on_header,
                 m: &m,
@@ -2345,11 +2378,13 @@ pub fn sidebar_edge_button_sized(
         paint_sidebar_edge_contents(
             painter,
             &SidebarEdgeContentDraw {
+                id: response.id,
                 rect,
                 spec: &spec,
                 galley: galley.as_ref(),
                 hover_t,
                 open_t,
+                enabled_t,
                 on_header,
                 m,
             },
@@ -2734,14 +2769,34 @@ fn animate_active_pill(
     track_rect: Rect,
     target_r: Rect,
     animate_y: bool,
+    snap_to_target: bool,
     immediate_target: bool,
 ) -> Rect {
     let rel_x0 = target_r.left() - track_rect.left();
     let rel_x1 = target_r.right() - track_rect.left();
-    let anim_x0 = track_rect.left()
-        + animate_active_pill_value(ctx, track_id.with("pill_x0"), rel_x0, immediate_target);
-    let anim_x1 = track_rect.left()
-        + animate_active_pill_value(ctx, track_id.with("pill_x1"), rel_x1, immediate_target);
+    let x0_id = track_id.with("pill_x0");
+    let x1_id = track_id.with("pill_x1");
+    let y0_id = track_id.with("pill_y0");
+    let y1_id = track_id.with("pill_y1");
+    if snap_to_target {
+        crate::motion::reset_eased_value(ctx, x0_id, rel_x0);
+        crate::motion::reset_eased_value(ctx, x1_id, rel_x1);
+        if animate_y {
+            crate::motion::reset_eased_value(ctx, y0_id, target_r.top() - track_rect.top());
+            crate::motion::reset_eased_value(ctx, y1_id, target_r.bottom() - track_rect.top());
+        }
+    }
+    let step_pill = |id: egui::Id, target: f32| {
+        let value = crate::motion::eased_value(ctx, id, target, crate::motion::MICRO_DURATION_S);
+        if !immediate_target || (value - target).abs() <= f32::EPSILON {
+            return value;
+        }
+        let predicted_half_frame = ctx.input(|i| i.predicted_dt.max(0.0) * 0.5);
+        let advance = (predicted_half_frame / crate::motion::MICRO_DURATION_S).clamp(0.0, 1.0);
+        crate::motion::lerp_f32(value, target, advance)
+    };
+    let anim_x0 = track_rect.left() + step_pill(x0_id, rel_x0);
+    let anim_x1 = track_rect.left() + step_pill(x1_id, rel_x1);
     if !animate_y {
         return Rect::from_min_max(
             pos2(anim_x0, target_r.top()),
@@ -2750,26 +2805,9 @@ fn animate_active_pill(
     }
     let rel_y0 = target_r.top() - track_rect.top();
     let rel_y1 = target_r.bottom() - track_rect.top();
-    let anim_y0 = track_rect.top()
-        + animate_active_pill_value(ctx, track_id.with("pill_y0"), rel_y0, immediate_target);
-    let anim_y1 = track_rect.top()
-        + animate_active_pill_value(ctx, track_id.with("pill_y1"), rel_y1, immediate_target);
+    let anim_y0 = track_rect.top() + step_pill(y0_id, rel_y0);
+    let anim_y1 = track_rect.top() + step_pill(y1_id, rel_y1);
     Rect::from_min_max(pos2(anim_x0, anim_y0), pos2(anim_x1, anim_y1))
-}
-
-fn animate_active_pill_value(
-    ctx: &egui::Context,
-    id: egui::Id,
-    target: f32,
-    immediate_target: bool,
-) -> f32 {
-    let value = ctx.animate_value_with_time(id, target, crate::motion::MICRO_DURATION_S);
-    if !immediate_target || (value - target).abs() <= f32::EPSILON {
-        return value;
-    }
-    let predicted_half_frame = ctx.input(|i| i.predicted_dt.max(0.0) * 0.5);
-    let advance = (predicted_half_frame / crate::motion::MICRO_DURATION_S).clamp(0.0, 1.0);
-    crate::motion::lerp_f32(value, target, advance)
 }
 
 fn paint_switch_track_and_segments(
@@ -2820,9 +2858,9 @@ fn paint_switch_track_and_segments(
         let hover_t = crate::motion::hover_factor(
             ui.ctx(),
             paint.track_id.with(("hov", idx)),
-            paint.hovered_flags[idx] && !is_active,
+            paint.hovered_flags[idx],
         );
-        if opt.enabled && hover_t > 0.02 {
+        if opt.enabled && !is_active && hover_t > 0.02 {
             let hov_fill = if pal.on_header {
                 t.header_control_hover.gamma_multiply(hover_t)
             } else {
@@ -2837,60 +2875,86 @@ fn paint_switch_track_and_segments(
         }
     }
 
-    if let Some(active_idx) = paint.active.filter(|&i| i < paint.options.len()) {
+    let valid_active = paint.active.filter(|&i| i < paint.options.len());
+    let has_active_id = paint.track_id.with("has_active");
+    let prev_has_active_id = paint.track_id.with("prev_has_active");
+    let last_pill_idx_id = paint.track_id.with("last_pill_idx");
+    let prev_has_active = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(prev_has_active_id))
+        .unwrap_or(valid_active.is_some());
+    let snap_from_none = valid_active.is_some() && !prev_has_active;
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(prev_has_active_id, valid_active.is_some()));
+    let pill_alpha = crate::motion::hover_factor(ui.ctx(), has_active_id, valid_active.is_some());
+    if let Some(active_idx) = valid_active {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(last_pill_idx_id, active_idx));
+    }
+    let pill_idx = valid_active.or_else(|| {
+        (pill_alpha > 0.01)
+            .then(|| {
+                ui.ctx()
+                    .data(|d| d.get_temp::<usize>(last_pill_idx_id))
+                    .filter(|&i| i < paint.seg_rects.len())
+            })
+            .flatten()
+    });
+    if let Some(active_idx) = pill_idx {
         let pill_rect = animate_active_pill(
             ui.ctx(),
             paint.track_id,
             paint.track_rect,
             paint.seg_rects[active_idx],
             animate_y,
+            snap_from_none,
             paint.immediate_active,
         );
+        let fill = pal.active_fill.gamma_multiply(pill_alpha);
         if pal.on_header {
             crate::squircle::paint_squircle_filled(
                 p,
                 pill_rect,
                 f32::from(paint.metrics.pill_radius),
-                pal.active_fill,
+                fill,
             );
         } else {
+            let border = pal.active_border.gamma_multiply(pill_alpha);
             crate::squircle::paint_squircle(
                 p,
                 pill_rect,
                 f32::from(paint.metrics.pill_radius),
-                pal.active_fill,
-                Stroke::new(1.2, pal.active_border),
+                fill,
+                Stroke::new(1.2, border),
             );
         }
     }
 
     for (idx, opt) in paint.options.iter().enumerate() {
         let is_active = paint.active == Some(idx);
-        let fg = if !opt.enabled {
-            pal.fg_muted.gamma_multiply(0.55)
+        let enabled_t =
+            crate::motion::enabled_factor(ui.ctx(), paint.track_id.with(("en", idx)), opt.enabled);
+        let select_t = crate::motion::hover_factor(
+            ui.ctx(),
+            paint.track_id.with(("sel", idx)),
+            opt.enabled && is_active,
+        );
+        let hover_t = crate::motion::hover_factor(
+            ui.ctx(),
+            paint.track_id.with(("hov", idx)),
+            paint.hovered_flags[idx],
+        );
+        let rest_fg = if pal.on_header && !t.is_dark {
+            pal.fg_rest.gamma_multiply(0.90)
         } else {
-            let select_t =
-                crate::motion::hover_factor(ui.ctx(), paint.track_id.with(("sel", idx)), is_active);
-            let hover_t = crate::motion::hover_factor(
-                ui.ctx(),
-                paint.track_id.with(("hov", idx)),
-                paint.hovered_flags[idx] && !is_active,
-            );
-            let rest_fg = if pal.on_header && !t.is_dark {
-                pal.fg_rest.gamma_multiply(0.90)
-            } else {
-                let mix = if pal.on_header { 0.7 } else { 0.35 };
-                crate::motion::lerp_color(pal.fg_muted, pal.fg_rest, mix)
-            };
-            let hovered_fg = crate::motion::lerp_color(rest_fg, pal.fg_rest, hover_t);
-            crate::motion::lerp_color(hovered_fg, pal.active_fg, select_t)
+            let mix = if pal.on_header { 0.7 } else { 0.35 };
+            crate::motion::lerp_color(pal.fg_muted, pal.fg_rest, mix)
         };
+        let hovered_fg = crate::motion::lerp_color(rest_fg, pal.fg_rest, hover_t);
+        let on_fg = crate::motion::lerp_color(hovered_fg, pal.active_fg, select_t);
+        let fg = crate::motion::lerp_color(pal.fg_muted.gamma_multiply(0.55), on_fg, enabled_t);
         let icon_fg = if !pal.on_header && t.has_custom_icon_color {
-            if !opt.enabled {
-                t.icon_fg_muted.gamma_multiply(0.55)
-            } else {
-                t.icon_fg
-            }
+            crate::motion::lerp_color(t.icon_fg_muted.gamma_multiply(0.55), t.icon_fg, enabled_t)
         } else {
             fg
         };
@@ -3107,11 +3171,18 @@ pub fn segmented_switch_grid(
 pub fn chip_close_button(ui: &mut egui::Ui, tooltip: &str, color: Color32, t: &Tokens) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
     if ui.is_rect_visible(rect) {
-        if resp.hovered() {
+        let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let press = crate::motion::press_factor(
+            ui.ctx(),
+            resp.id.with("prs"),
+            resp.is_pointer_button_down_on(),
+        );
+        let fill_a = (0.45 * hov + 0.20 * press).clamp(0.0, 0.70);
+        if fill_a > 0.01 {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(4), t.border.gamma_multiply(0.45));
+                .rect_filled(rect, CornerRadius::same(4), t.border.gamma_multiply(fill_a));
         }
-        let fg = if resp.hovered() { t.icon_fg } else { color };
+        let fg = crate::motion::lerp_color(color, t.icon_fg, hov.max(press));
         paint_icon(ui.painter(), rect.shrink(2.5), Icon::Close, fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3141,23 +3212,46 @@ pub fn toggle_switch(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, interactive, *on, ""));
 
     if ui.is_rect_visible(rect) {
-        let anim_t = ui.ctx().animate_value_with_time(
-            ui.make_persistent_id(id_salt),
-            if *on { 1.0 } else { 0.0 },
-            crate::motion::MICRO_DURATION_S,
+        let base_id = ui.make_persistent_id(id_salt);
+        let anim_t = crate::motion::hover_factor(ui.ctx(), base_id, *on);
+        let hover_t = crate::motion::hover_factor(
+            ui.ctx(),
+            base_id.with("hov"),
+            interactive && resp.hovered(),
+        );
+        let press_t = crate::motion::press_factor(
+            ui.ctx(),
+            base_id.with("prs"),
+            interactive && resp.is_pointer_button_down_on(),
         );
         // When `!ui.is_enabled()`, an outer `add_enabled_ui(false, ...)` already fades painter opacity.
-        let alpha = if !ui.is_enabled() || enabled {
+        let alpha = if !ui.is_enabled() {
             1.0
         } else {
-            0.55
+            let enabled_t = crate::motion::enabled_factor(ui.ctx(), base_id.with("en"), enabled);
+            crate::motion::lerp_f32(0.55, 1.0, enabled_t)
         };
-        let track_fill =
-            crate::motion::lerp_color(t.field_bg, t.accent, anim_t).gamma_multiply(alpha);
-        let track_stroke =
-            crate::motion::lerp_color(t.border, t.accent, anim_t).gamma_multiply(alpha);
+        let rest_track_fill = crate::motion::lerp_color(t.field_bg, t.primary_btn_bg, anim_t);
+        let track_fill = if hover_t > 0.01 {
+            let hov_target = crate::motion::lerp_color(
+                t.border.gamma_multiply(0.35),
+                t.primary_btn_hover,
+                anim_t,
+            );
+            crate::motion::lerp_color(rest_track_fill, hov_target, hover_t * 0.45)
+        } else {
+            rest_track_fill
+        }
+        .gamma_multiply(alpha);
+        let rest_stroke = crate::motion::lerp_color(t.border, t.primary_btn_bg, anim_t);
+        let hover_stroke =
+            crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, hover_t * 0.45);
+        let track_stroke = crate::motion::lerp_color(rest_stroke, hover_stroke, hover_t * 0.45)
+            .gamma_multiply(alpha);
+        let knob_base = crate::motion::lerp_color(t.text_muted, t.primary_btn_fg, anim_t);
         let knob_fill =
-            crate::motion::lerp_color(t.text_muted, t.on_accent, anim_t).gamma_multiply(alpha);
+            crate::motion::lerp_color(knob_base, t.text, (1.0 - anim_t) * hover_t * 0.35)
+                .gamma_multiply(alpha);
 
         let p = ui.painter();
         p.rect(
@@ -3168,7 +3262,13 @@ pub fn toggle_switch(
             StrokeKind::Inside,
         );
         let knob_x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), anim_t);
-        p.circle_filled(pos2(knob_x, rect.center().y), 7.0, knob_fill);
+        let knob_w = 14.0 + press_t * 3.0;
+        let knob_shift = if *on { -press_t * 1.5 } else { press_t * 1.5 };
+        let knob_rect = Rect::from_center_size(
+            pos2(knob_x + knob_shift, rect.center().y),
+            Vec2::new(knob_w, 14.0),
+        );
+        p.rect_filled(knob_rect, CornerRadius::same(7), knob_fill);
     }
 
     if interactive {
@@ -5037,29 +5137,153 @@ mod tests {
     }
 
     #[test]
-    fn folder_card_icon_fg_picks_highest_contrast_dark_or_light() {
-        let dark = Color32::from_rgb(0x18, 0x1A, 0x1F);
-        // Default sky-blue folder card has light mid-tone -> dark icon gives stronger contrast.
-        assert_eq!(super::folder_card_icon_fg(None), dark);
-        // Bright yellow/white folders pick dark ink.
-        assert_eq!(
-            super::folder_card_icon_fg(Some(Color32::from_rgb(0xFA, 0xCC, 0x15))),
-            dark
+    fn folder_card_icon_fg_picks_contrasting_same_hue_shade() {
+        let hue_deg = |c: Color32| -> f32 {
+            let [h, _, _] = papercraft_color::Color::from_rgba8(c.r(), c.g(), c.b(), 255).to_hsv();
+            h * 360.0
+        };
+        let hue_diff = |a: Color32, b: Color32| -> f32 {
+            let d = (hue_deg(a) - hue_deg(b)).abs();
+            d.min(360.0 - d)
+        };
+        let rel_lum = |c: Color32| -> f32 {
+            papercraft_color::relative_luminance(papercraft_color::Color::from_rgba8(
+                c.r(),
+                c.g(),
+                c.b(),
+                255,
+            ))
+        };
+
+        // Light yellow folder -> visibly darker yellow in the same hue spectrum.
+        let light_yellow = Color32::from_rgb(0xFE, 0xF0, 0x8A);
+        let light_yellow_bg =
+            super::FolderCardPalette::from_rgb([0xFE, 0xF0, 0x8A]).center_composite();
+        let light_yellow_fg = super::folder_card_icon_fg(Some(light_yellow));
+        assert!(crate::theme::wcag_contrast(light_yellow_fg, light_yellow_bg) >= 3.5);
+        assert!(rel_lum(light_yellow_fg) < rel_lum(light_yellow_bg));
+        assert!(
+            hue_diff(light_yellow_fg, light_yellow_bg) < 20.0,
+            "expected darker yellow in same hue as {light_yellow_bg:?}, got {light_yellow_fg:?}"
         );
-        assert_eq!(super::folder_card_icon_fg(Some(Color32::WHITE)), dark);
-        // Deep navy, black, purple, red, and dark blue folders pick white ink.
-        for rgb in [
-            [0x00, 0x00, 0x00],
-            [0x1E, 0x29, 0x3B],
-            [0x25, 0x63, 0xEB],
-            [0xDC, 0x26, 0x26],
-            [0x7C, 0x3A, 0xED],
+        let [_, ly_s, _] = papercraft_color::Color::from_rgba8(
+            light_yellow_fg.r(),
+            light_yellow_fg.g(),
+            light_yellow_fg.b(),
+            255,
+        )
+        .to_hsv();
+        assert!(
+            ly_s > 0.25,
+            "yellow emoji fg should stay chromatic, got s={ly_s}"
+        );
+
+        // Default sky-blue and saturated presets keep high contrast and matching hue family.
+        for tint in [
+            None,
+            Some(Color32::from_rgb(0xFA, 0xCC, 0x15)),
+            Some(Color32::from_rgb(0x25, 0x63, 0xEB)),
+            Some(Color32::from_rgb(0x0D, 0x94, 0x88)),
+            Some(Color32::from_rgb(0x16, 0xA3, 0x4A)),
+            Some(Color32::from_rgb(0xEA, 0x58, 0x0C)),
+            Some(Color32::from_rgb(0xDC, 0x26, 0x26)),
+            Some(Color32::from_rgb(0xDB, 0x27, 0x77)),
+            Some(Color32::from_rgb(0x7C, 0x3A, 0xED)),
+            Some(Color32::from_rgb(0x1E, 0x29, 0x3B)),
         ] {
-            assert_eq!(
-                super::folder_card_icon_fg(Some(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))),
-                Color32::WHITE,
-                "expected white icon on {rgb:?}"
+            let pal = match tint {
+                Some(c) => {
+                    let [r, g, b, _] = c.to_srgba_unmultiplied();
+                    super::FolderCardPalette::from_rgb([r, g, b])
+                }
+                None => super::FolderCardPalette::default_svg(),
+            };
+            let bg = pal.center_composite();
+            let fg = super::folder_card_icon_fg(tint);
+            let cr = crate::theme::wcag_contrast(fg, bg);
+            assert!(
+                cr >= 3.5,
+                "expected >=3.5 contrast for {tint:?} (bg={bg:?}, fg={fg:?}, cr={cr:.2})"
+            );
+            assert!(
+                hue_diff(fg, bg) < 28.0,
+                "expected same-hue fg for {tint:?} (bg={bg:?}, fg={fg:?}, dh={:.1})",
+                hue_diff(fg, bg)
             );
         }
+
+        // Neutral white goes darker; neutral black goes lighter.
+        let white_fg = super::same_hue_contrast_fg(Color32::WHITE);
+        let black_fg = super::same_hue_contrast_fg(Color32::BLACK);
+        assert!(crate::theme::wcag_contrast(white_fg, Color32::WHITE) >= 3.5);
+        assert!(crate::theme::wcag_contrast(black_fg, Color32::BLACK) >= 3.5);
+        assert!(rel_lum(white_fg) < rel_lum(Color32::WHITE));
+        assert!(rel_lum(black_fg) > rel_lum(Color32::BLACK));
+    }
+
+    #[test]
+    fn toggle_switch_uses_primary_button_colors_when_on() {
+        let mut t = crate::theme::Tokens::light();
+        t.accent = Color32::from_rgb(0x0D, 0x94, 0x88);
+        t.on_accent = Color32::WHITE;
+        t.primary_btn_bg = Color32::from_rgb(0xFA, 0xCC, 0x15);
+        t.primary_btn_hover = Color32::from_rgb(0xEA, 0xB3, 0x08);
+        t.primary_btn_fg = Color32::from_rgb(0x18, 0x1A, 0x1F);
+
+        let ctx = egui::Context::default();
+        let mut on = true;
+        let mut shapes = Vec::new();
+        for step in 0..4 {
+            let out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 80.0))),
+                    time: Some(0.05 + f64::from(step) * 0.1),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = toggle_switch(ui, "custom_btn_switch", &mut on, true, &t);
+                },
+            );
+            shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+        }
+
+        fn find_fills(shape: &egui::Shape, out: &mut Vec<(Color32, Color32, u8)>) {
+            match shape {
+                egui::Shape::Rect(rect) => {
+                    out.push((rect.fill, rect.stroke.color, rect.corner_radius.nw));
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        find_fills(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        for clipped in &shapes {
+            find_fills(&clipped.shape, &mut rects);
+        }
+
+        assert!(
+            rects.iter().any(|&(fill, stroke, r)| r == 10
+                && fill == t.primary_btn_bg
+                && stroke == t.primary_btn_bg),
+            "expected ON switch track to use primary_btn_bg {:?}, got {rects:?}",
+            t.primary_btn_bg
+        );
+        assert!(
+            rects
+                .iter()
+                .any(|&(fill, _, r)| r == 7 && fill == t.primary_btn_fg),
+            "expected ON switch knob to use primary_btn_fg {:?}, got {rects:?}",
+            t.primary_btn_fg
+        );
+        assert!(
+            !rects.iter().any(|&(fill, _, _)| fill == t.accent),
+            "ON switch must not fall back to accent {:?} when primary_btn_bg is customized",
+            t.accent
+        );
     }
 }

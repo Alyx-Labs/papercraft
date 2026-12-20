@@ -1468,52 +1468,32 @@ struct TileVisualQuery {
 fn compute_tile_visual_style(ui: &egui::Ui, q: TileVisualQuery, t: &Tokens) -> TileVisualStyle {
     let anim_base_id = ui.make_persistent_id(("papercraft_page_tile_anim", q.page_idx));
     let select_t = crate::motion::hover_factor(ui.ctx(), anim_base_id.with("sel"), q.selected);
-    let hover_t = crate::motion::hover_factor(
-        ui.ctx(),
-        anim_base_id.with("hov"),
-        q.prev_hovered && !q.selected,
-    );
+    let batch_t =
+        crate::motion::hover_factor(ui.ctx(), anim_base_id.with("batch"), q.batch_selected);
+    let hover_t = crate::motion::hover_factor(ui.ctx(), anim_base_id.with("hov"), q.prev_hovered);
 
     let is_drag_source = !q.modal_open && q.drag_source == Some(q.page_idx);
     let is_drop_target = !q.modal_open
         && !q.is_cover
         && q.drag_source.is_some_and(|src| src != q.page_idx)
         && q.prev_hovered;
+    let src_t = crate::motion::hover_factor(ui.ctx(), anim_base_id.with("src"), is_drag_source);
+    let drop_t = crate::motion::hover_factor(ui.ctx(), anim_base_id.with("drop"), is_drop_target);
 
     let rest_fill = crate::motion::lerp_color(t.field_bg, t.border.gamma_multiply(0.32), hover_t);
-    let base_fill = crate::motion::lerp_color(
-        rest_fill,
-        t.accent_soft,
-        if q.batch_selected { 1.0 } else { select_t },
-    );
-    let fill = if is_drop_target {
-        crate::motion::lerp_color(t.field_bg, t.accent_soft, 0.80)
-    } else if is_drag_source {
-        t.toolbar_bg
-    } else {
-        base_fill
-    };
+    let base_fill = crate::motion::lerp_color(rest_fill, t.accent_soft, select_t.max(batch_t));
+    let src_fill = crate::motion::lerp_color(base_fill, t.toolbar_bg, src_t);
+    let drop_fill = crate::motion::lerp_color(t.field_bg, t.accent_soft, 0.80);
+    let fill = crate::motion::lerp_color(src_fill, drop_fill, drop_t);
 
     let rest_border =
         crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.6), hover_t);
-    let border_color = if is_drop_target {
-        t.accent
-    } else if is_drag_source {
-        t.accent.gamma_multiply(0.45)
-    } else if q.batch_selected {
-        t.accent
-    } else {
-        crate::motion::lerp_color(rest_border, t.accent, select_t)
-    };
-    let stroke_w = if is_drop_target {
-        2.0
-    } else if is_drag_source {
-        1.5
-    } else if q.batch_selected {
-        2.0
-    } else {
-        crate::motion::lerp_f32(1.0, 1.5, select_t)
-    };
+    let base_border = crate::motion::lerp_color(rest_border, t.accent, select_t.max(batch_t));
+    let src_border = crate::motion::lerp_color(base_border, t.accent.gamma_multiply(0.45), src_t);
+    let border_color = crate::motion::lerp_color(src_border, t.accent, drop_t);
+    let base_stroke_w = crate::motion::lerp_f32(1.0, 1.5, select_t);
+    let batch_stroke_w = crate::motion::lerp_f32(base_stroke_w, 2.0, batch_t);
+    let stroke_w = crate::motion::lerp_f32(batch_stroke_w, 2.0, drop_t);
     let label_color = crate::motion::lerp_color(t.text, t.accent, select_t);
 
     TileVisualStyle {
@@ -1931,30 +1911,41 @@ fn draw_page_tile_footer(
             };
             let (bm_rect, bm_resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), bm_sense);
             bookmark_rect = bm_rect;
-            if page.bookmarked {
-                let pill_fill = crate::motion::lerp_color(t.danger_bg, t.danger_border, 0.35);
+            let bm_hov = crate::motion::hover_factor(
+                ui.ctx(),
+                bm_resp.id.with("hov"),
+                !read_only && bm_resp.hovered(),
+            );
+            let bm_on =
+                crate::motion::hover_factor(ui.ctx(), bm_resp.id.with("on"), page.bookmarked);
+            let rest_bm_fill = crate::motion::lerp_color(
+                Color32::TRANSPARENT,
+                t.border.gamma_multiply(0.35),
+                bm_hov,
+            );
+            let on_bm_fill = crate::motion::lerp_color(t.danger_bg, t.danger_border, 0.35);
+            let bm_fill = crate::motion::lerp_color(rest_bm_fill, on_bm_fill, bm_on);
+            if bm_fill.a() > 0 || bm_on > 0.01 {
+                let bm_stroke = if bm_on > 0.01 {
+                    egui::Stroke::new(1.0, t.danger_border.gamma_multiply(bm_on))
+                } else {
+                    egui::Stroke::NONE
+                };
                 ui.painter().rect(
                     bm_rect,
                     egui::CornerRadius::same(4),
-                    pill_fill,
-                    egui::Stroke::new(1.0, t.danger_border),
+                    bm_fill,
+                    bm_stroke,
                     egui::StrokeKind::Inside,
                 );
-            } else if !read_only && bm_resp.hovered() {
-                ui.painter().rect_filled(
-                    bm_rect,
-                    egui::CornerRadius::same(4),
-                    t.border.gamma_multiply(0.35),
-                );
             }
-            let bm_color = if page.bookmarked {
-                t.danger_fg
-            } else if !read_only && bm_resp.hovered() {
-                t.text
-            } else {
+            let off_bm_fg = crate::motion::lerp_color(
                 t.text_muted
-                    .gamma_multiply(if read_only { 0.45 } else { 0.75 })
-            };
+                    .gamma_multiply(if read_only { 0.45 } else { 0.75 }),
+                t.text,
+                bm_hov,
+            );
+            let bm_color = crate::motion::lerp_color(off_bm_fg, t.danger_fg, bm_on);
             paint_icon(ui.painter(), bm_rect.shrink(2.0), Icon::Bookmark, bm_color);
             let bm_resp = if read_only {
                 bm_resp
@@ -4926,15 +4917,16 @@ mod tests {
         assert_eq!(app.session.doc.bookmarked_page_indices(), vec![0]);
         assert!(app.session.doc.bookmarked);
 
-        // Bookmarked icon renders with reddish danger tokens instead of selection blue.
+        // Bookmarked icon renders with reddish danger tokens instead of selection blue once settled.
         let tokens = crate::theme::Tokens::for_theme(app.session.prefs.theme);
-        let out = ctx.run_ui(
+        let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(1280.0, 800.0),
                 )),
-                time: Some(0.9),
+                time: Some(0.90),
+                predicted_dt: 0.05,
                 ..Default::default()
             },
             |ui| {
@@ -4942,6 +4934,24 @@ mod tests {
                 let _ = show_inner(&mut app, ui);
             },
         );
+        for step in 1..=5 {
+            out.drop_without_applying_deltas();
+            out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(0.90 + f64::from(step) * 0.05),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), app.session.prefs.theme);
+                    let _ = show_inner(&mut app, ui);
+                },
+            );
+        }
         fn has_stroke_color(shape: &egui::Shape, target: Color32) -> bool {
             match shape {
                 egui::Shape::Rect(r) => r.stroke.color == target,
@@ -4961,8 +4971,8 @@ mod tests {
         // Clicking the thumbnail sheet itself still selects Page 1 when Page 2 is active.
         let _ = app.session.execute("page.select", &json!({ "index": 1 }));
         assert_eq!(app.session.doc.active_page_index(), 1);
-        let m_jump = run_timed_sidebar_frames(&ctx, &mut app, 1.0, 4, 0.025, |_| Vec::new());
-        click_sidebar_pos(&ctx, &mut app, m_jump.first_tile_rect.center(), 1.2);
+        let m_jump = run_timed_sidebar_frames(&ctx, &mut app, 1.2, 4, 0.025, |_| Vec::new());
+        click_sidebar_pos(&ctx, &mut app, m_jump.first_tile_rect.center(), 1.4);
         assert_eq!(app.session.doc.active_page_index(), 0);
     }
 

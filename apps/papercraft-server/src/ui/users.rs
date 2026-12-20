@@ -660,13 +660,23 @@ fn render_active_users_rows(
             render_active_compact_row(&user, copied, confirm_reset, confirm_delete, ui, t)
         };
 
-        let drawer_click = if confirm_reset {
-            render_reset_confirmation_drawer(ui, t)
-        } else if confirm_delete {
-            render_delete_confirmation_drawer(&user, &mut confirm_draft, ui, t)
-        } else {
-            RowClick::None
-        };
+        let mut drawer_click = RowClick::None;
+        let reset_collapse_id =
+            ui.make_persistent_id(("srv_user_reset_drawer", user.user_id.as_str()));
+        crate::theme::animated_collapse(ui, reset_collapse_id, confirm_reset, 96.0, |ui| {
+            let c = render_reset_confirmation_drawer(ui, t);
+            if confirm_reset {
+                drawer_click = c;
+            }
+        });
+        let delete_collapse_id =
+            ui.make_persistent_id(("srv_user_delete_drawer", user.user_id.as_str()));
+        crate::theme::animated_collapse(ui, delete_collapse_id, confirm_delete, 150.0, |ui| {
+            let c = render_delete_confirmation_drawer(&user, &mut confirm_draft, ui, t);
+            if confirm_delete {
+                drawer_click = c;
+            }
+        });
 
         let effective = match click {
             RowClick::None => drawer_click,

@@ -70,9 +70,7 @@ const CANVAS_STARTER_COLORS: &[(&str, &str)] = &[
 const WHITE_ICON_COLOR: Color = Color::WHITE;
 const DARK_ICON_COLOR: Color = Color::new(27.0 / 255.0, 32.0 / 255.0, 40.0 / 255.0, 1.0);
 const PRESET_TAB_CONTENT_HEIGHT: f32 = 224.0;
-const COLOR_PICKER_HEIGHT: f32 = 128.0;
-const BUTTON_PICKER_HEIGHT: f32 = 110.0;
-const CANVAS_PICKER_HEIGHT: f32 = 110.0;
+const COLOR_PICKER_HEIGHT: f32 = 110.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PresetEditorTab {
@@ -653,20 +651,32 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             |ui| {
                 ui.set_width(tab_content_w);
                 ui.set_min_height(PRESET_TAB_CONTENT_HEIGHT);
-                let tab_changed = match app.view.infinite_preset_editor.active_tab {
-                    PresetEditorTab::Ui => {
-                        render_ui_color_tab(ui, &mut app.view.infinite_preset_editor, t)
-                    }
-                    PresetEditorTab::Icon => {
-                        render_icon_color_tab(ui, &mut app.view.infinite_preset_editor, t)
-                    }
-                    PresetEditorTab::Buttons => {
-                        render_button_color_tab(ui, &mut app.view.infinite_preset_editor, t)
-                    }
-                    PresetEditorTab::Canvas => {
-                        render_canvas_color_tab(ui, &mut app.view.infinite_preset_editor, t)
-                    }
-                };
+                let tab_key = app.view.infinite_preset_editor.active_tab as u8;
+                let tab_order = tab_key as isize;
+                let mut tab_changed = false;
+                crate::modal::apply_subflow_motion(
+                    app,
+                    ui,
+                    crate::modal::ActiveModal::InfinitePresetEditor,
+                    tab_key,
+                    tab_order,
+                    |app, ui| {
+                        tab_changed = match app.view.infinite_preset_editor.active_tab {
+                            PresetEditorTab::Ui => {
+                                render_ui_color_tab(ui, &mut app.view.infinite_preset_editor, t)
+                            }
+                            PresetEditorTab::Icon => {
+                                render_icon_color_tab(ui, &mut app.view.infinite_preset_editor, t)
+                            }
+                            PresetEditorTab::Buttons => {
+                                render_button_color_tab(ui, &mut app.view.infinite_preset_editor, t)
+                            }
+                            PresetEditorTab::Canvas => {
+                                render_canvas_color_tab(ui, &mut app.view.infinite_preset_editor, t)
+                            }
+                        };
+                    },
+                );
                 if tab_changed {
                     draft_changed = true;
                 }
@@ -709,6 +719,11 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     false
 }
 
+fn draw_tab_description(ui: &mut egui::Ui, text: &str, t: &Tokens) {
+    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(t.text_muted)).wrap());
+    ui.add_space(8.0);
+}
+
 fn render_ui_color_tab(
     ui: &mut egui::Ui,
     draft: &mut InfinitePresetEditorDraft,
@@ -716,6 +731,11 @@ fn render_ui_color_tab(
 ) -> bool {
     let mut changed = false;
     let ui_hex_id = ui.make_persistent_id("infinite_preset_modal_ui_hex");
+    draw_tab_description(
+        ui,
+        "Sets the main studio color used for toolbars, sidebars, active highlights, and accents.",
+        t,
+    );
     let active_ui_col = draft.current_ui_color();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
@@ -761,6 +781,11 @@ fn render_icon_color_tab(
 ) -> bool {
     let mut changed = false;
     let icon_hex_id = ui.make_persistent_id("infinite_preset_modal_icon_hex");
+    draw_tab_description(
+        ui,
+        "Sets the color used for toolbar, sidebar, and control icons across the studio.",
+        t,
+    );
     let active_icon_col = draft.current_icon_color();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
@@ -804,17 +829,11 @@ fn render_button_color_tab(
     let mut changed = false;
     let button_hex_id = ui.make_persistent_id("infinite_preset_modal_button_hex");
 
-    ui.add(
-        egui::Label::new(
-            RichText::new(
-                "Sets the fill color of primary buttons such as New, Add Page, Save, Sync, and Switch.",
-            )
-            .size(11.0)
-            .color(t.text_muted),
-        )
-        .wrap(),
+    draw_tab_description(
+        ui,
+        "Sets the fill color of primary buttons such as New, Add Page, Save, Sync, and Switch.",
+        t,
     );
-    ui.add_space(8.0);
 
     let active_button_col = draft.current_button_color();
     ui.horizontal_wrapped(|ui| {
@@ -837,7 +856,7 @@ fn render_button_color_tab(
     if draw_sv_hue_hex_picker(
         ui,
         button_hex_id,
-        BUTTON_PICKER_HEIGHT,
+        COLOR_PICKER_HEIGHT,
         &mut draft.button_hsv,
         &mut draft.button_hex_draft,
         &mut draft.button_synced_rgb,
@@ -860,17 +879,11 @@ fn render_canvas_color_tab(
     let mut changed = false;
     let canvas_hex_id = ui.make_persistent_id("infinite_preset_modal_canvas_hex");
 
-    ui.add(
-        egui::Label::new(
-            RichText::new(
-                "Sets the background area outside the page sheet (paper and ink stay unchanged).",
-            )
-            .size(11.0)
-            .color(t.text_muted),
-        )
-        .wrap(),
+    draw_tab_description(
+        ui,
+        "Sets the background area outside the page sheet (paper and ink stay unchanged).",
+        t,
     );
-    ui.add_space(8.0);
 
     let active_canvas_col = draft.current_canvas_color();
     ui.horizontal_wrapped(|ui| {
@@ -893,7 +906,7 @@ fn render_canvas_color_tab(
     if draw_sv_hue_hex_picker(
         ui,
         canvas_hex_id,
-        CANVAS_PICKER_HEIGHT,
+        COLOR_PICKER_HEIGHT,
         &mut draft.canvas_hsv,
         &mut draft.canvas_hex_draft,
         &mut draft.canvas_synced_rgb,
@@ -1326,18 +1339,15 @@ fn checkbox_row(
         let (box_rect, box_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
         let hover_t =
             crate::motion::hover_factor(ui.ctx(), box_resp.id.with("hov"), box_resp.hovered());
+        let check_t = crate::motion::hover_factor(ui.ctx(), box_resp.id.with("chk"), checked);
         if ui.is_rect_visible(box_rect) {
             let p = ui.painter();
-            let fill = if checked {
-                crate::motion::lerp_color(t.accent, t.accent_hover, hover_t)
-            } else {
-                crate::motion::lerp_color(t.field_bg, t.toolbar_bg, hover_t)
-            };
-            let border = if checked {
-                t.accent
-            } else {
-                crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), hover_t)
-            };
+            let off_fill = crate::motion::lerp_color(t.field_bg, t.toolbar_bg, hover_t);
+            let on_fill = crate::motion::lerp_color(t.accent, t.accent_hover, hover_t);
+            let fill = crate::motion::lerp_color(off_fill, on_fill, check_t);
+            let off_border =
+                crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), hover_t);
+            let border = crate::motion::lerp_color(off_border, t.accent, check_t);
             p.rect(
                 box_rect,
                 CornerRadius::same(4),

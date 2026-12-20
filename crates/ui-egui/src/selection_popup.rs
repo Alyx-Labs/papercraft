@@ -503,13 +503,14 @@ pub(crate) fn show(
         || app.view.active_modal.is_some()
         || app.view.text_editing
         || app.session.is_read_only()
-        || app.view.screen != AppScreen::Editor
-        || app.view.pan_dragging
-        || app.view.finger_pan_engaged
-        || app.view.last_selection_anchor.is_none();
+        || app.view.screen != AppScreen::Editor;
     if !should_show && immediate_hide {
         app.view.selection_popup.reveal = 0.0;
         clear_ephemeral(&mut app.view.selection_popup);
+        crate::motion::clear_popover_transition(
+            ui.ctx(),
+            egui::Id::unique("papercraft_selection_popup_overflow"),
+        );
         return;
     }
 
@@ -537,11 +538,19 @@ pub(crate) fn show(
         return;
     }
 
-    let Some(anchor) = app.view.last_selection_anchor else {
+    let cache_anchor_id = egui::Id::unique("papercraft_selection_popup_last_anchor");
+    let Some(anchor) = app.view.last_selection_anchor.or_else(|| {
+        (!should_show)
+            .then(|| ctx.data(|d| d.get_temp::<SelectionAnchorGeometry>(cache_anchor_id)))
+            .flatten()
+    }) else {
         app.view.selection_popup.reveal = 0.0;
         clear_ephemeral(&mut app.view.selection_popup);
         return;
     };
+    if should_show {
+        ctx.data_mut(|d| d.insert_temp(cache_anchor_id, anchor));
+    }
     let Some(sel_ctx) = SelectionContext::from_app(app) else {
         app.view.selection_popup.reveal = 0.0;
         clear_ephemeral(&mut app.view.selection_popup);
@@ -620,6 +629,12 @@ pub(crate) fn show(
         (POPUP_INNER_PAD_Y as i8 - stroke_w).max(0),
     );
 
+    let content_opacity = crate::motion::step_reveal_key(
+        &ctx,
+        egui::Id::unique("papercraft_selection_popup_sig_fade"),
+        sig,
+        crate::motion::MICRO_DURATION_S,
+    );
     let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_selection_popup"))
         .order(egui::Order::Middle)
         .fixed_pos(render_pos)
@@ -628,7 +643,7 @@ pub(crate) fn show(
         .interactable(should_show)
         .fade_in(false)
         .show(&ctx, |ui| {
-            ui.multiply_opacity(eased);
+            ui.multiply_opacity(eased * content_opacity);
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
@@ -676,6 +691,8 @@ pub(crate) fn show(
     let popup_rect = area_resp.response.rect;
     app.view.selection_popup.last_rect = Some(popup_rect);
 
+    let just_opened_overflow =
+        toggle_overflow && should_show && !app.view.selection_popup.overflow_open;
     if toggle_overflow && should_show {
         app.view.selection_popup.overflow_open = !app.view.selection_popup.overflow_open;
     }
@@ -683,21 +700,32 @@ pub(crate) fn show(
         app.view.selection_popup.overflow_open = false;
     }
 
-    if app.view.selection_popup.overflow_open && should_show && !spec.overflow_items.is_empty() {
+    let overflow_id = egui::Id::unique("papercraft_selection_popup_overflow");
+    let overflow_want_open =
+        app.view.selection_popup.overflow_open && should_show && !spec.overflow_items.is_empty();
+    let overflow_frame =
+        crate::motion::step_popover_transition(&ctx, overflow_id, overflow_want_open);
+    if overflow_frame.visible && !spec.overflow_items.is_empty() {
         let menu_resp = show_overflow_menu(
             &ctx,
-            more_btn_rect,
-            popup_rect,
-            viewport,
+            OverflowMenuPlacement {
+                anchor_btn_rect: more_btn_rect,
+                popup_rect,
+                viewport,
+            },
             &spec.overflow_items,
+            overflow_frame,
             &t,
             &mut triggered_action,
         );
-        app.view.selection_popup.last_overflow_rect = Some(menu_resp);
+        app.view.selection_popup.last_overflow_rect =
+            overflow_frame.interactive.then_some(menu_resp);
 
         if triggered_action.is_some() {
             app.view.selection_popup.overflow_open = false;
-        } else if ctx.input(|i| i.pointer.any_pressed())
+        } else if overflow_frame.interactive
+            && !just_opened_overflow
+            && ctx.input(|i| i.pointer.any_pressed())
             && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
             && !popup_rect.contains(pos)
             && !menu_resp.contains(pos)
@@ -767,12 +795,18 @@ fn draw_popup_icon_button(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(item.tooltip);
     let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let press = crate::motion::press_factor(
+        ui.ctx(),
+        resp.id.with("prs"),
+        resp.is_pointer_button_down_on(),
+    );
     if ui.is_rect_visible(rect) {
         let (hover_bg, fg_rest, fg_hover) = match item.tone {
             ActionTone::Normal => (t.accent_soft, t.icon_fg, t.accent_icon_fg()),
             ActionTone::Danger => (t.danger_bg, t.danger_fg, t.danger_fg),
         };
-        let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hov);
+        let fill_t = (hov + press * 0.35).clamp(0.0, 1.0);
+        let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, fill_t);
         if fill.a() > 0 {
             paint_squircle_filled(
                 ui.painter(),
@@ -781,7 +815,7 @@ fn draw_popup_icon_button(
                 fill,
             );
         }
-        let icon_color = crate::motion::lerp_color(fg_rest, fg_hover, hov);
+        let icon_color = crate::motion::lerp_color(fg_rest, fg_hover, hov.max(press));
         let icon_dim = (btn_size * 0.5).round();
         paint_icon(
             ui.painter(),
@@ -804,13 +838,15 @@ fn draw_overflow_trigger_button(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("More selection actions");
     let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let act = crate::motion::hover_factor(ui.ctx(), resp.id.with("act"), active);
+    let press = crate::motion::press_factor(
+        ui.ctx(),
+        resp.id.with("prs"),
+        resp.is_pointer_button_down_on(),
+    );
     if ui.is_rect_visible(rect) {
-        let base_fill = if active {
-            t.accent_soft
-        } else {
-            Color32::TRANSPARENT
-        };
-        let fill = crate::motion::lerp_color(base_fill, t.accent_soft, hov);
+        let fill_t = act.max(hov).max(press);
+        let fill = crate::motion::lerp_color(Color32::TRANSPARENT, t.accent_soft, fill_t);
         if fill.a() > 0 {
             paint_squircle_filled(
                 ui.painter(),
@@ -819,11 +855,11 @@ fn draw_overflow_trigger_button(
                 fill,
             );
         }
-        let stroke_c = if active {
-            t.accent.gamma_multiply(0.55)
-        } else {
-            t.border.gamma_multiply(0.65)
-        };
+        let stroke_c = crate::motion::lerp_color(
+            t.border.gamma_multiply(0.65),
+            t.accent.gamma_multiply(0.55),
+            act.max(hov * 0.4),
+        );
         let ring_rect = rect.shrink(3.5);
         paint_squircle_stroke(
             ui.painter(),
@@ -831,11 +867,7 @@ fn draw_overflow_trigger_button(
             f32::from(POPUP_INNER_CORNER_RADIUS),
             Stroke::new(1.0, stroke_c),
         );
-        let fg = if active || hov > 0.3 {
-            t.accent
-        } else {
-            t.text
-        };
+        let fg = crate::motion::lerp_color(t.text, t.accent, act.max(hov));
         let icon_dim = ((btn_size * 0.5).round() - 1.0).max(12.0);
         paint_icon(
             ui.painter(),
@@ -847,15 +879,25 @@ fn draw_overflow_trigger_button(
     resp
 }
 
-fn show_overflow_menu(
-    ctx: &egui::Context,
+struct OverflowMenuPlacement {
     anchor_btn_rect: Rect,
     popup_rect: Rect,
     viewport: Rect,
+}
+
+fn show_overflow_menu(
+    ctx: &egui::Context,
+    placement: OverflowMenuPlacement,
     items: &[SelectionPopupItem],
+    anim: crate::motion::PopoverFrame,
     t: &Tokens,
     triggered_action: &mut Option<SelectionPopupAction>,
 ) -> Rect {
+    let OverflowMenuPlacement {
+        anchor_btn_rect,
+        popup_rect,
+        viewport,
+    } = placement;
     let menu_w = 192.0_f32;
     let row_h = 34.0_f32;
     let menu_h = items.len() as f32 * row_h + 10.0;
@@ -870,20 +912,28 @@ fn show_overflow_menu(
 
     let below_y = popup_rect.bottom() + 6.0;
     let above_y = popup_rect.top() - menu_h - 6.0;
-    let y = if below_y + menu_h <= viewport.bottom() - 8.0 {
+    let place_below = below_y + menu_h <= viewport.bottom() - 8.0;
+    let y = if place_below {
         below_y
     } else {
         above_y.max(viewport.top() + 8.0)
     }
     .round_ui();
+    let dir = if place_below { 1.0 } else { -1.0 };
+    let render_y = (y + anim.settle_offset_y(dir)).round_ui();
 
     let area_resp = egui::Area::new(egui::Id::unique("papercraft_selection_popup_overflow"))
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(x, y))
+        .fixed_pos(pos2(x, render_y))
         .default_size(Vec2::new(menu_w, menu_h))
         .constrain_to(viewport.shrink(6.0))
+        .interactable(anim.interactive)
         .fade_in(false)
         .show(ctx, |ui| {
+            ui.multiply_opacity(anim.opacity);
+            if !anim.interactive {
+                ui.disable();
+            }
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
@@ -920,12 +970,18 @@ fn draw_overflow_menu_row(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(item.tooltip);
     let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let press = crate::motion::press_factor(
+        ui.ctx(),
+        resp.id.with("prs"),
+        resp.is_pointer_button_down_on(),
+    );
     if ui.is_rect_visible(rect) {
         let (hover_bg, fg_rest, fg_hover) = match item.tone {
             ActionTone::Normal => (t.accent_soft, t.icon_fg, t.accent_icon_fg()),
             ActionTone::Danger => (t.danger_bg, t.danger_fg, t.danger_fg),
         };
-        let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hov);
+        let fill_t = (hov + press * 0.35).clamp(0.0, 1.0);
+        let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, fill_t);
         if fill.a() > 0 {
             paint_squircle_filled(
                 ui.painter(),

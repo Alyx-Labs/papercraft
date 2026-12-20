@@ -123,7 +123,7 @@ fn render_open_source_panel(ctx: &egui::Context, ui: &mut egui::Ui, t: &Tokens) 
             expanded = !expanded;
             ctx.data_mut(|d| d.insert_temp(toggle_id, expanded));
         }
-        if expanded {
+        crate::theme::animated_collapse(ui, toggle_id.with("collapse"), expanded, 220.0, |ui| {
             ui.add_space(8.0);
             draw_soft_strip(
                 ui,
@@ -142,7 +142,7 @@ fn render_open_source_panel(ctx: &egui::Context, ui: &mut egui::Ui, t: &Tokens) 
                     );
                 },
             );
-        }
+        });
     });
 }
 
@@ -841,14 +841,13 @@ pub fn draw_update_progress_bar(
 
     if total_bytes > 0 {
         let target_frac = (downloaded_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0);
-        let anim_frac = ui
-            .ctx()
-            .animate_value_with_time(
-                ui.make_persistent_id("papercraft_srv_update_progress"),
-                target_frac,
-                0.08,
-            )
-            .clamp(0.0, 1.0);
+        let anim_frac = crate::theme::eased_value(
+            ui.ctx(),
+            ui.make_persistent_id("papercraft_srv_update_progress"),
+            target_frac,
+            0.12,
+        )
+        .clamp(0.0, 1.0);
         let fill_w = bar_rect.width() * anim_frac;
         if fill_w > 0.5 {
             let fill_rect =
@@ -860,7 +859,7 @@ pub fn draw_update_progress_bar(
         let time_s = ui.ctx().input(|i| i.time);
         let seg_w = (bar_rect.width() * 0.30).max(24.0).min(bar_rect.width());
         let travel = bar_rect.width() + seg_w;
-        let phase = ((time_s * 0.85) % 1.0) as f32;
+        let phase = crate::theme::smoothstep(((time_s * 0.85) % 1.0) as f32);
         let left = bar_rect.left() - seg_w + travel * phase;
         let seg_rect =
             egui::Rect::from_min_size(egui::pos2(left, bar_rect.top()), Vec2::new(seg_w, track_h));

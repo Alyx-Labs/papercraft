@@ -270,6 +270,7 @@ fn pill_surface_style(hover_t: f32, active_t: f32, t: &Tokens) -> (Color32, Colo
 
 fn paint_slot_highlight(
     ui: &egui::Ui,
+    id: egui::Id,
     rect: Rect,
     radius: u8,
     hover_t: f32,
@@ -277,7 +278,7 @@ fn paint_slot_highlight(
     t: &Tokens,
 ) {
     let hover_bg = t.border.gamma_multiply(if t.is_dark { 0.45 } else { 0.42 });
-    let press_t = if pressed { 0.38 } else { 0.0 };
+    let press_t = crate::motion::press_factor(ui.ctx(), id.with("prs"), pressed) * 0.38;
     let bg = crate::motion::lerp_color(
         crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hover_t),
         t.accent_soft,
@@ -336,29 +337,25 @@ fn draw_pill_icon_button(
         resp.id.with("hov"),
         spec.enabled && resp.hovered(),
     );
+    let enabled_t = crate::motion::enabled_factor(ui.ctx(), resp.id.with("en"), spec.enabled);
     if ui.is_rect_visible(rect) {
-        let rest_fg = if spec.enabled {
-            crate::motion::lerp_color(
-                t.icon_fg_muted,
-                t.icon_fg,
-                if t.has_custom_icon_color { 1.0 } else { 0.16 },
-            )
-        } else {
-            t.icon_fg_muted.gamma_multiply(0.35)
-        };
+        let on_rest_fg = crate::motion::lerp_color(
+            t.icon_fg_muted,
+            t.icon_fg,
+            if t.has_custom_icon_color { 1.0 } else { 0.16 },
+        );
+        let off_fg = t.icon_fg_muted.gamma_multiply(0.35);
         paint_slot_highlight(
             ui,
+            resp.id,
             rect,
             m.btn_radius,
             hover_t,
             spec.enabled && resp.is_pointer_button_down_on(),
             t,
         );
-        let fg = if spec.enabled {
-            crate::motion::lerp_color(rest_fg, t.icon_fg, hover_t)
-        } else {
-            rest_fg
-        };
+        let on_fg = crate::motion::lerp_color(on_rest_fg, t.icon_fg, hover_t);
+        let fg = crate::motion::lerp_color(off_fg, on_fg, enabled_t);
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(spec.icon_dim));
         paint_icon(ui.painter(), icon_rect, spec.icon, fg);
     }
@@ -544,6 +541,7 @@ fn draw_zoom_percent_slot(
     if ui.is_rect_visible(rect) {
         paint_slot_highlight(
             ui,
+            resp.id,
             rect,
             m.btn_radius,
             hover_t,
@@ -657,22 +655,24 @@ fn zoom_menu_item(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
     if ui.is_rect_visible(rect) {
         let hovered = enabled && resp.hovered();
-        let fg = if !enabled {
-            t.text_muted.gamma_multiply(0.55)
-        } else if selected {
-            t.accent
-        } else {
-            t.text
-        };
-        let icon_fg = if !enabled {
-            t.icon_fg_muted.gamma_multiply(0.55)
-        } else if selected {
-            t.accent_icon_fg()
-        } else {
-            t.icon_fg
-        };
-        if hovered {
-            paint_squircle_filled(ui.painter(), rect, 8.0, t.border.gamma_multiply(0.45));
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), hovered);
+        let press_t = crate::motion::press_factor(ui.ctx(), resp.id.with("prs"), pressed);
+        let sel_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), enabled && selected);
+        let enabled_t = crate::motion::enabled_factor(ui.ctx(), resp.id.with("en"), enabled);
+        let on_fg = crate::motion::lerp_color(t.text, t.accent, sel_t);
+        let fg = crate::motion::lerp_color(t.text_muted.gamma_multiply(0.55), on_fg, enabled_t);
+        let on_icon_fg = crate::motion::lerp_color(t.icon_fg, t.accent_icon_fg(), sel_t);
+        let icon_fg =
+            crate::motion::lerp_color(t.icon_fg_muted.gamma_multiply(0.55), on_icon_fg, enabled_t);
+        let fill_t = (hov_t + press_t * 0.35).clamp(0.0, 1.0);
+        if fill_t > 0.01 {
+            paint_squircle_filled(
+                ui.painter(),
+                rect,
+                8.0,
+                t.border.gamma_multiply(0.45 * fill_t),
+            );
         }
         let gutter_icon = if selected {
             Some(Icon::Check)

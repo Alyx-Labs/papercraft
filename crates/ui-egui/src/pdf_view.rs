@@ -1388,12 +1388,17 @@ pub(crate) fn render_floating_error_banner(
 ) -> bool {
     let mut dismiss = false;
     let max_w = (avail.width() - 32.0).clamp(140.0, 520.0);
-    egui::Area::new(egui::Id::unique(id_salt))
+    let area_id = egui::Id::unique(id_salt);
+    let enter_t = crate::motion::hover_factor(ctx, area_id.with("enter"), true);
+    let settle_y = crate::motion::BANNER_SETTLE_OFFSET_Y * (1.0 - enter_t);
+    egui::Area::new(area_id)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(pos2(avail.center().x, avail.top() + 12.0))
+        .fixed_pos(pos2(avail.center().x, avail.top() + 12.0 + settle_y))
         .constrain_to(avail.shrink(4.0))
+        .fade_in(false)
         .show(ctx, |ui| {
+            ui.multiply_opacity(enter_t);
             crate::squircle::SquircleFrame::new()
                 .fill(t.danger_bg)
                 .stroke(Stroke::new(1.0, t.danger_border))
@@ -1414,11 +1419,22 @@ pub(crate) fn render_floating_error_banner(
                         );
                         let (close_rect, close_resp) =
                             ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                        if close_resp.hovered() {
+                        let close_hov = crate::motion::hover_factor(
+                            ui.ctx(),
+                            close_resp.id.with("hov"),
+                            close_resp.hovered(),
+                        );
+                        let close_press = crate::motion::press_factor(
+                            ui.ctx(),
+                            close_resp.id.with("prs"),
+                            close_resp.is_pointer_button_down_on(),
+                        );
+                        let fill_t = (close_hov + close_press * 0.35).clamp(0.0, 1.0);
+                        if fill_t > 0.01 {
                             ui.painter().rect_filled(
                                 close_rect,
                                 CornerRadius::same(4),
-                                t.danger_border.gamma_multiply(0.35),
+                                t.danger_border.gamma_multiply(0.35 * fill_t),
                             );
                         }
                         paint_icon(
@@ -1427,7 +1443,11 @@ pub(crate) fn render_floating_error_banner(
                             Icon::Close,
                             t.danger_fg,
                         );
-                        if close_resp.on_hover_text("Dismiss error").clicked() {
+                        if close_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Dismiss error")
+                            .clicked()
+                        {
                             dismiss = true;
                         }
                     });

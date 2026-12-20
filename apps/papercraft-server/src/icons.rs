@@ -727,13 +727,15 @@ fn paint_switch_pill_and_labels(ui: &egui::Ui, args: SwitchPaintArgs<'_>) {
         let rel_x0 = target_r.left() - args.track_rect.left();
         let rel_x1 = target_r.right() - args.track_rect.left();
         let anim_x0 = args.track_rect.left()
-            + ui.ctx().animate_value_with_time(
+            + crate::theme::eased_value(
+                ui.ctx(),
                 args.track_id.with("pill_x0"),
                 rel_x0,
                 MICRO_DURATION_S,
             );
         let anim_x1 = args.track_rect.left()
-            + ui.ctx().animate_value_with_time(
+            + crate::theme::eased_value(
+                ui.ctx(),
                 args.track_id.with("pill_x1"),
                 rel_x1,
                 MICRO_DURATION_S,
@@ -815,20 +817,41 @@ pub fn toggle_switch(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, interactive, *on, ""));
 
     if ui.is_rect_visible(rect) {
-        let anim_t = ui.ctx().animate_value_with_time(
-            ui.make_persistent_id(id_salt),
-            if *on { 1.0 } else { 0.0 },
-            MICRO_DURATION_S,
+        let base_id = ui.make_persistent_id(id_salt);
+        let anim_t = hover_factor(ui.ctx(), base_id, *on);
+        let hov_t = hover_factor(ui.ctx(), base_id.with("hov"), interactive && resp.hovered());
+        let press_t = crate::theme::press_factor(
+            ui.ctx(),
+            base_id.with("prs"),
+            interactive && resp.is_pointer_button_down_on(),
         );
         // When `!ui.is_enabled()`, an outer `add_enabled_ui(false, ...)` already fades painter opacity.
-        let alpha = if !ui.is_enabled() || enabled {
+        let alpha = if !ui.is_enabled() {
             1.0
         } else {
-            0.55
+            let enabled_t = crate::theme::enabled_factor(ui.ctx(), base_id.with("en"), enabled);
+            lerp_f32(0.55, 1.0, enabled_t)
         };
-        let track_fill = lerp_color(t.field_bg, t.accent, anim_t).gamma_multiply(alpha);
-        let track_stroke = lerp_color(t.border, t.accent, anim_t).gamma_multiply(alpha);
-        let knob_fill = lerp_color(t.text_muted, t.on_accent, anim_t).gamma_multiply(alpha);
+        let rest_track_fill = lerp_color(t.field_bg, t.accent, anim_t);
+        let track_fill = if hov_t > 0.01 {
+            let hov_target = lerp_color(t.border.gamma_multiply(0.35), t.accent_hover, anim_t);
+            lerp_color(rest_track_fill, hov_target, hov_t * 0.45)
+        } else {
+            rest_track_fill
+        }
+        .gamma_multiply(alpha);
+        let track_stroke = lerp_color(
+            lerp_color(t.border, t.accent, anim_t),
+            t.accent,
+            hov_t * 0.45,
+        )
+        .gamma_multiply(alpha);
+        let knob_fill = lerp_color(
+            lerp_color(t.text_muted, t.on_accent, anim_t),
+            t.text,
+            (1.0 - anim_t) * hov_t * 0.35,
+        )
+        .gamma_multiply(alpha);
 
         let p = ui.painter();
         p.rect(
@@ -839,7 +862,13 @@ pub fn toggle_switch(
             StrokeKind::Inside,
         );
         let knob_x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), anim_t);
-        p.circle_filled(pos2(knob_x, rect.center().y), 7.0, knob_fill);
+        let knob_w = 14.0 + press_t * 3.0;
+        let knob_shift = if *on { -press_t * 1.5 } else { press_t * 1.5 };
+        let knob_rect = Rect::from_center_size(
+            pos2(knob_x + knob_shift, rect.center().y),
+            Vec2::new(knob_w, 14.0),
+        );
+        p.rect_filled(knob_rect, CornerRadius::same(7), knob_fill);
     }
 
     if interactive {

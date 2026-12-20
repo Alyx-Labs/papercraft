@@ -381,14 +381,13 @@ fn paint_progress_track(ui: &mut egui::Ui, downloaded_bytes: u64, total_bytes: u
 
     if total_bytes > 0 {
         let target_frac = (downloaded_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0);
-        let anim_frac = ui
-            .ctx()
-            .animate_value_with_time(
-                ui.make_persistent_id("papercraft_update_progress"),
-                target_frac,
-                0.08,
-            )
-            .clamp(0.0, 1.0);
+        let anim_frac = crate::motion::eased_value(
+            ui.ctx(),
+            ui.make_persistent_id("papercraft_update_progress"),
+            target_frac,
+            0.12,
+        )
+        .clamp(0.0, 1.0);
         let fill_w = bar_rect.width() * anim_frac;
         if fill_w > 0.5 {
             let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
@@ -399,7 +398,7 @@ fn paint_progress_track(ui: &mut egui::Ui, downloaded_bytes: u64, total_bytes: u
         let time_s = ui.ctx().input(|i| i.time);
         let seg_w = (bar_rect.width() * 0.30).max(24.0).min(bar_rect.width());
         let travel = bar_rect.width() + seg_w;
-        let phase = ((time_s * 0.85) % 1.0) as f32;
+        let phase = crate::motion::smoothstep(((time_s * 0.85) % 1.0) as f32);
         let left = bar_rect.left() - seg_w + travel * phase;
         let seg_rect = Rect::from_min_size(pos2(left, bar_rect.top()), Vec2::new(seg_w, track_h));
         p.with_clip_rect(bar_rect)

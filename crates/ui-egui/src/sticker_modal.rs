@@ -428,22 +428,29 @@ fn draw_new_collection_tile(ui: &mut egui::Ui, tile_w: f32, box_h: f32, t: &Toke
         |ui| {
             let (card_rect, resp) =
                 ui.allocate_exact_size(Vec2::new(tile_w, box_h), egui::Sense::click());
-            let hovered = resp.hovered();
-            let fill = if hovered {
-                crate::motion::lerp_color(t.accent_soft, t.accent, 0.14)
-            } else {
-                t.accent_soft
-            };
-            let stroke_color = if hovered {
-                t.accent
-            } else {
-                crate::motion::lerp_color(t.accent, t.border, 0.45)
-            };
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+            let press_t = crate::motion::press_factor(
+                ui.ctx(),
+                resp.id.with("prs"),
+                resp.is_pointer_button_down_on(),
+            );
+            let tint_t = (hov_t + press_t * 0.35).clamp(0.0, 1.0);
+            let fill = crate::motion::lerp_color(
+                t.accent_soft,
+                crate::motion::lerp_color(t.accent_soft, t.accent, 0.14),
+                tint_t,
+            );
+            let stroke_color = crate::motion::lerp_color(
+                crate::motion::lerp_color(t.accent, t.border, 0.45),
+                t.accent,
+                tint_t,
+            );
             ui.painter().rect(
                 card_rect,
                 CornerRadius::same(10),
                 fill,
-                Stroke::new(1.25, stroke_color),
+                Stroke::new(crate::motion::lerp_f32(1.25, 1.6, hov_t), stroke_color),
                 egui::StrokeKind::Inside,
             );
             let circle_r = 18.0_f32;
@@ -494,18 +501,33 @@ fn draw_collection_tile(
         |ui| {
             let (card_rect, resp) =
                 ui.allocate_exact_size(Vec2::new(tile_w, box_h), egui::Sense::click());
-            let hovered = resp.hovered() && enabled;
-            let fill = if hovered {
-                crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.35)
+            let resp = if enabled {
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
             } else {
-                t.panel_bg
+                resp
             };
-            let border = if hovered { t.accent } else { t.border };
+            let hov_t = crate::motion::hover_factor(
+                ui.ctx(),
+                resp.id.with("hov"),
+                enabled && resp.hovered(),
+            );
+            let press_t = crate::motion::press_factor(
+                ui.ctx(),
+                resp.id.with("prs"),
+                enabled && resp.is_pointer_button_down_on(),
+            );
+            let tint_t = (hov_t + press_t * 0.35).clamp(0.0, 1.0);
+            let fill = crate::motion::lerp_color(
+                t.panel_bg,
+                crate::motion::lerp_color(t.panel_bg, t.accent_soft, 0.35),
+                tint_t,
+            );
+            let border = crate::motion::lerp_color(t.border, t.accent, tint_t);
             ui.painter().rect(
                 card_rect,
                 CornerRadius::same(10),
                 fill,
-                Stroke::new(if hovered { 1.5 } else { 1.0 }, border),
+                Stroke::new(crate::motion::lerp_f32(1.0, 1.5, hov_t), border),
                 egui::StrokeKind::Inside,
             );
 

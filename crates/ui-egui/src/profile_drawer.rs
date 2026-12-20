@@ -437,16 +437,16 @@ fn draw_active_account_summary_card(
         app.view.account.pending_forget_server_key.as_ref() == Some(&key)
     });
     let (active_fill, active_border) = crate::account_modal::account_card_surface(true, t);
-    let hero_fill = if is_confirming_forget {
-        t.danger_bg
-    } else {
-        active_fill
-    };
-    let hero_stroke = if is_confirming_forget {
-        Stroke::new(1.25, t.danger_border)
-    } else {
-        Stroke::new(1.25, active_border)
-    };
+    let danger_t = crate::motion::hover_factor(
+        ui.ctx(),
+        ui.make_persistent_id("profile_active_hero_forget_tint"),
+        is_confirming_forget,
+    );
+    let hero_fill = crate::motion::lerp_color(active_fill, t.danger_bg, danger_t);
+    let hero_stroke = Stroke::new(
+        1.25,
+        crate::motion::lerp_color(active_border, t.danger_border, danger_t),
+    );
 
     egui::Frame::new()
         .fill(hero_fill)
@@ -848,7 +848,13 @@ fn draw_storage_overview_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &To
                     && quota > 0
                 {
                     ui.add_space(4.0);
-                    let frac = (used as f32 / quota as f32).clamp(0.02, 1.0);
+                    let target_frac = (used as f32 / quota as f32).clamp(0.02, 1.0);
+                    let frac = crate::motion::eased_value(
+                        ui.ctx(),
+                        ui.make_persistent_id("profile_storage_quota_frac"),
+                        target_frac,
+                        crate::motion::STANDARD_DURATION_S,
+                    );
                     ui.add(
                         egui::ProgressBar::new(frac)
                             .desired_width(ui.available_width())
@@ -925,11 +931,16 @@ fn draw_server_download_note(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Open GitHub to download PaperCraft Server or Desktop");
-            if link_resp.hovered() {
+            let link_hov = crate::motion::hover_factor(
+                ui.ctx(),
+                link_resp.id.with("hov"),
+                link_resp.hovered(),
+            );
+            if link_hov > 0.01 {
                 ui.painter().hline(
                     link_resp.rect.x_range(),
                     link_resp.rect.bottom() - 1.0,
-                    Stroke::new(1.0, t.accent),
+                    Stroke::new(1.0, t.accent.gamma_multiply(link_hov)),
                 );
             }
             if link_resp.clicked() {

@@ -367,12 +367,19 @@ fn paint_size_tile_bg(
     t: &Tokens,
     selected: bool,
 ) -> f32 {
-    let hover_t =
-        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
+    let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let press_t = crate::motion::press_factor(
+        ui.ctx(),
+        resp.id.with("prs"),
+        resp.is_pointer_button_down_on(),
+    );
     let select_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), selected);
     let rest_fill =
         crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.4), hover_t);
-    let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, select_t);
+    let mut fill = crate::motion::lerp_color(rest_fill, t.accent_soft, select_t);
+    if press_t > 0.001 {
+        fill = crate::motion::lerp_color(fill, t.text.gamma_multiply(0.10), press_t * 0.45);
+    }
     let p = ui.painter();
     if fill != Color32::TRANSPARENT || select_t > 0.01 {
         let stroke = if select_t > 0.01 {
@@ -6152,38 +6159,41 @@ fn draw_settings_edge_button_sized(
         t,
     )
     .on_hover_text(settings_tip);
-    if has_update && ui.is_rect_visible(settings_resp.rect) {
-        let dot_c = egui::pos2(
-            settings_resp.rect.right() - 7.0,
-            settings_resp.rect.top() + 6.5,
-        );
-        let badge_dot = if t.is_dark && !t.has_custom_icon_color {
-            t.accent
-        } else if app.view.inspector_open {
-            t.header_active_fg
-        } else {
-            t.header_fg
-        };
-        let ring_bg = if app.view.inspector_open {
-            t.header_active_bg
-        } else if settings_resp.hovered() {
-            t.header_control_hover
-        } else {
-            t.header_bg
-        };
-        ui.painter().circle_filled(dot_c, 4.2, ring_bg);
-        ui.painter().circle_filled(dot_c, 3.0, badge_dot);
-    }
     if ui.is_rect_visible(settings_resp.rect) {
+        let hov_t = crate::motion::hover_factor(
+            ui.ctx(),
+            settings_resp.id.with("dot_hov"),
+            settings_resp.hovered(),
+        );
+        let open_t = crate::motion::hover_factor(
+            ui.ctx(),
+            settings_resp.id.with("dot_open"),
+            app.view.inspector_open,
+        );
+        let update_t =
+            crate::motion::hover_factor(ui.ctx(), settings_resp.id.with("dot_update"), has_update);
+        let rest_ring = crate::motion::lerp_color(t.header_bg, t.header_control_hover, hov_t);
+        let ring_bg = crate::motion::lerp_color(rest_ring, t.header_active_bg, open_t);
+        if update_t > 0.01 {
+            let dot_c = egui::pos2(
+                settings_resp.rect.right() - 7.0,
+                settings_resp.rect.top() + 6.5,
+            );
+            let badge_dot = if t.is_dark && !t.has_custom_icon_color {
+                t.accent
+            } else {
+                crate::motion::lerp_color(t.header_fg, t.header_active_fg, open_t)
+            };
+            ui.painter()
+                .circle_filled(dot_c, 4.2, ring_bg.gamma_multiply(update_t));
+            ui.painter()
+                .circle_filled(dot_c, 3.0, badge_dot.gamma_multiply(update_t));
+        }
         let summary = app.session.sync_status_summary();
         let status_dot = if summary.viewing_cloud {
             crate::account_modal::header_status_dot_color(summary.connection, t)
         } else if !t.is_dark {
-            if app.view.inspector_open {
-                t.header_active_fg
-            } else {
-                t.header_fg
-            }
+            crate::motion::lerp_color(t.header_fg, t.header_active_fg, open_t)
         } else {
             t.accent
         };
@@ -6192,13 +6202,6 @@ fn draw_settings_edge_button_sized(
             SidebarEdge::Left => settings_resp.rect.left() + 23.5,
         };
         let dot_c = egui::pos2(dot_x, settings_resp.rect.bottom() - 7.5);
-        let ring_bg = if app.view.inspector_open {
-            t.header_active_bg
-        } else if settings_resp.hovered() {
-            t.header_control_hover
-        } else {
-            t.header_bg
-        };
         ui.painter().circle_filled(dot_c, 4.2, ring_bg);
         ui.painter().circle_filled(dot_c, 3.0, status_dot);
     }
@@ -6919,6 +6922,13 @@ fn show_top_context_tray_in_rect(
         }
     };
 
+    let mode_tag = std::mem::discriminant(&display_mode);
+    let mode_opacity = crate::motion::step_reveal_key(
+        ui.ctx(),
+        area_id.with("mode_fade"),
+        mode_tag,
+        crate::motion::MICRO_DURATION_S,
+    );
     let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(x_offset, y_offset))
@@ -6937,6 +6947,7 @@ fn show_top_context_tray_in_rect(
                     CONTEXT_TRAY_INNER_MARGIN_Y as i8,
                 ))
                 .show(ui, |ui| {
+                    ui.multiply_opacity(mode_opacity);
                     ui.add_enabled_ui(tray_open, |ui| {
                         let style = DockRowStyle {
                             container_width: dock_content_w,
@@ -10789,17 +10800,16 @@ fn draw_inline_folder_rename_row(
 }
 
 pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let area_id = ui.make_persistent_id("papercraft_elements_popover");
+    let mut open = app.view.elements_popover_open;
     if app.session.is_read_only() {
         app.view.elements_popover_open = false;
         app.view.clear_sticker_renames();
-        return;
+        open = false;
     }
-    if !app.view.elements_popover_open {
-        return;
-    }
-    let ctx = ui.ctx().clone();
-    let popup_open_before = egui::Popup::is_any_open(&ctx);
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    let popup_open_before = open && egui::Popup::is_any_open(&ctx);
+    if open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         if app.view.sticker_rename_id.is_some() || app.view.sticker_folder_rename_target.is_some() {
             app.view.clear_sticker_renames();
             app.view.sticker_import_error = None;
@@ -10811,8 +10821,13 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         } else if !popup_open_before {
             app.view.elements_popover_open = false;
             app.view.clear_sticker_renames();
-            return;
+            open = false;
         }
+    }
+
+    let pop_frame = crate::motion::step_popover_transition(&ctx, area_id, open);
+    if !pop_frame.visible {
+        return;
     }
 
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -10891,16 +10906,32 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
     let min_y = viewport.top() + 8.0;
     let pop_x = raw_x.clamp(min_x, (viewport.right() - pop_w - 8.0).max(min_x));
     let pop_y = raw_y.clamp(min_y, (viewport.bottom() - pop_h - 8.0).max(min_y));
-    let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_elements_popover"))
+    let settle_dir = match toolbar_pos {
+        ToolbarPosition::Bottom => -1.0,
+        _ => 1.0,
+    };
+    let render_y = pop_y + pop_frame.settle_offset_y(settle_dir);
+    let tab_opacity = crate::motion::step_reveal_key(
+        &ctx,
+        area_id.with("tab_fade"),
+        app.view.stickers_tab,
+        crate::motion::MICRO_DURATION_S,
+    );
+    let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Foreground)
-        .fixed_pos(egui::pos2(pop_x, pop_y))
+        .fixed_pos(egui::pos2(pop_x, render_y))
         .default_size(Vec2::new(
             pop_w,
             460.0_f32.min((viewport.height() - 24.0).max(96.0)),
         ))
         .constrain_to(viewport.shrink(6.0))
+        .interactable(pop_frame.interactive)
         .fade_in(false)
         .show(&ctx, |ui| {
+            ui.multiply_opacity(pop_frame.opacity);
+            if !pop_frame.interactive {
+                ui.disable();
+            }
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
@@ -10913,6 +10944,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                 })
                 .inner_margin(egui::Margin::same(16))
                 .show(ui, |ui| {
+                    ui.multiply_opacity(tab_opacity);
                     ui.set_width(inner_w);
                     show_popover_body(
                         ui,
@@ -11350,14 +11382,16 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
         ctx.request_repaint();
     }
 
-    apply_sticker_popover_actions(
-        app,
-        actions,
-        &ctx,
-        area_resp.response.rect,
-        anchor,
-        popup_open_before,
-    );
+    if pop_frame.interactive {
+        apply_sticker_popover_actions(
+            app,
+            actions,
+            &ctx,
+            area_resp.response.rect,
+            anchor,
+            popup_open_before,
+        );
+    }
 }
 
 fn draw_sticker_empty_search_card(
@@ -11921,26 +11955,36 @@ fn draw_smoothing_strength_slider(
 }
 
 pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let area_id = ui.make_persistent_id("papercraft_smoothing_popover");
+    let mut open = app.view.smoothing_popover_open;
     if app.session.is_read_only() {
         app.view.smoothing_popover_open = false;
-        return;
+        open = false;
     }
-    if !app.view.smoothing_popover_open {
-        return;
-    }
-    let ToolKind::Pen(kind) = app.session.active_tool else {
-        app.view.smoothing_popover_open = false;
-        return;
+    let active_pen = match app.session.active_tool {
+        ToolKind::Pen(kind) => Some(kind),
+        _ => None,
     };
-    if app.view.shape_insert_mode || app.view.text_insert_mode || app.view.text_editing {
+    if open
+        && (active_pen.is_none()
+            || app.view.shape_insert_mode
+            || app.view.text_insert_mode
+            || app.view.text_editing)
+    {
         app.view.smoothing_popover_open = false;
+        open = false;
+    }
+    if open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.view.smoothing_popover_open = false;
+        open = false;
+    }
+
+    let pop_frame = crate::motion::step_popover_transition(&ctx, area_id, open);
+    if !pop_frame.visible {
         return;
     }
-    let ctx = ui.ctx().clone();
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.view.smoothing_popover_open = false;
-        return;
-    }
+    let kind = active_pen.unwrap_or(PenKind::BallPen);
 
     let t = Tokens::for_prefs(&app.session.prefs);
     let sm = app.session.pen(kind).smoothing.clone();
@@ -11964,16 +12008,27 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
         Vec2::new(pop_w, pop_h.min(max_inner_h + 24.0)),
         app.session.prefs.toolbar_position,
     );
+    let settle_dir = match app.session.prefs.toolbar_position {
+        ToolbarPosition::Bottom => -1.0,
+        _ => 1.0,
+    };
+    let render_pos = egui::pos2(pop_pos.x, pop_pos.y + pop_frame.settle_offset_y(settle_dir));
+    let badge_t = crate::motion::hover_factor(&ctx, area_id.with("badge_on"), !is_off);
 
     let mut next_strength: Option<(f32, bool)> = None;
 
-    let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_smoothing_popover"))
+    let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Foreground)
-        .fixed_pos(pop_pos)
+        .fixed_pos(render_pos)
         .default_size(Vec2::new(pop_w, 134.0))
         .constrain_to(viewport.shrink(6.0))
+        .interactable(pop_frame.interactive)
         .fade_in(false)
         .show(&ctx, |ui| {
+            ui.multiply_opacity(pop_frame.opacity);
+            if !pop_frame.interactive {
+                ui.disable();
+            }
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
@@ -12007,10 +12062,16 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         SquircleFrame::new()
-                                            .fill(if is_off { t.field_bg } else { t.accent_soft })
+                                            .fill(crate::motion::lerp_color(
+                                                t.field_bg,
+                                                t.accent_soft,
+                                                badge_t,
+                                            ))
                                             .stroke(Stroke::new(
                                                 1.0,
-                                                if is_off { t.border } else { t.accent },
+                                                crate::motion::lerp_color(
+                                                    t.border, t.accent, badge_t,
+                                                ),
                                             ))
                                             .corner_radius(7)
                                             .inner_margin(egui::Margin::symmetric(7, 2))
@@ -12020,11 +12081,11 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                                                         .size(11.0)
                                                         .strong()
                                                         .monospace()
-                                                        .color(if is_off {
-                                                            t.text_muted
-                                                        } else {
-                                                            t.accent
-                                                        }),
+                                                        .color(crate::motion::lerp_color(
+                                                            t.text_muted,
+                                                            t.accent,
+                                                            badge_t,
+                                                        )),
                                                 );
                                             });
                                     },
@@ -12079,36 +12140,42 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
         ctx.request_repaint();
     }
 
-    if let Some((val, persist)) = next_strength {
-        apply_smoothing_strength(app, kind, val, persist);
-        ctx.request_repaint();
-    }
+    if pop_frame.interactive {
+        if let Some((val, persist)) = next_strength {
+            apply_smoothing_strength(app, kind, val, persist);
+            ctx.request_repaint();
+        }
 
-    if pressed_outside_popover(&ctx, area_resp.response.rect, anchor) {
-        app.view.smoothing_popover_open = false;
+        if pressed_outside_popover(&ctx, area_resp.response.rect, anchor) {
+            app.view.smoothing_popover_open = false;
+        }
     }
 }
 
 /// Renders the floating Snap & Alignment popover anchored to the context tray's `Snap` button.
 pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let area_id = ui.make_persistent_id("papercraft_snap_popover");
+    let mut open = app.view.snap_popover_open;
     if app.session.is_read_only() {
         app.view.snap_popover_open = false;
-        return;
-    }
-    if !app.view.snap_popover_open {
-        return;
+        open = false;
     }
     let in_snap_context = app.view.shape_insert_mode
         || (app.session.active_tool == ToolKind::Select
             && !app.view.text_insert_mode
             && !app.view.text_editing);
-    if !in_snap_context {
+    if open && !in_snap_context {
         app.view.snap_popover_open = false;
-        return;
+        open = false;
     }
-    let ctx = ui.ctx().clone();
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.view.snap_popover_open = false;
+        open = false;
+    }
+
+    let pop_frame = crate::motion::step_popover_transition(&ctx, area_id, open);
+    if !pop_frame.visible {
         return;
     }
 
@@ -12117,6 +12184,7 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     let snap_align = app.session.prefs.snap_to_alignment_guides;
     let any_enabled = snap_grid || snap_align;
     let status_label = snap_status_label(snap_grid, snap_align);
+    let badge_t = crate::motion::hover_factor(&ctx, area_id.with("badge_on"), any_enabled);
 
     let viewport = crate::safe_viewport_rect(app, &ctx);
     let pop_w = 272.0_f32.min((viewport.width() - 16.0).max(200.0));
@@ -12134,18 +12202,28 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         Vec2::new(pop_w, pop_h.min(max_inner_h + 24.0)),
         app.session.prefs.toolbar_position,
     );
+    let settle_dir = match app.session.prefs.toolbar_position {
+        ToolbarPosition::Bottom => -1.0,
+        _ => 1.0,
+    };
+    let render_pos = egui::pos2(pop_pos.x, pop_pos.y + pop_frame.settle_offset_y(settle_dir));
 
     let mut next_grid = snap_grid;
     let mut next_align = snap_align;
     let mut changed = false;
 
-    let area_resp = egui::Area::new(ui.make_persistent_id("papercraft_snap_popover"))
+    let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Foreground)
-        .fixed_pos(pop_pos)
+        .fixed_pos(render_pos)
         .default_size(Vec2::new(pop_w, 168.0))
         .constrain_to(viewport.shrink(6.0))
+        .interactable(pop_frame.interactive)
         .fade_in(false)
         .show(&ctx, |ui| {
+            ui.multiply_opacity(pop_frame.opacity);
+            if !pop_frame.interactive {
+                ui.disable();
+            }
             SquircleFrame::new()
                 .fill(t.panel_bg)
                 .stroke(Stroke::new(1.0, t.border))
@@ -12173,14 +12251,18 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         SquircleFrame::new()
-                                            .fill(if any_enabled {
-                                                t.accent_soft
-                                            } else {
-                                                t.field_bg
-                                            })
+                                            .fill(crate::motion::lerp_color(
+                                                t.field_bg,
+                                                t.accent_soft,
+                                                badge_t,
+                                            ))
                                             .stroke(Stroke::new(
                                                 1.0,
-                                                if any_enabled { t.accent } else { t.border },
+                                                crate::motion::lerp_color(
+                                                    t.border,
+                                                    t.accent,
+                                                    badge_t,
+                                                ),
                                             ))
                                             .corner_radius(7)
                                             .inner_margin(egui::Margin::symmetric(7, 2))
@@ -12189,11 +12271,11 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                                                     egui::RichText::new(status_label)
                                                         .size(11.0)
                                                         .strong()
-                                                        .color(if any_enabled {
-                                                            t.accent
-                                                        } else {
-                                                            t.text_muted
-                                                        }),
+                                                        .color(crate::motion::lerp_color(
+                                                            t.text_muted,
+                                                            t.accent,
+                                                            badge_t,
+                                                        )),
                                                 );
                                             });
                                         ui.with_layout(
@@ -12262,18 +12344,20 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
         ctx.request_repaint();
     }
 
-    if changed {
-        let _ = app.session.execute(
-            "canvas.setSnapSettings",
-            &json!({
-                "snap_to_grid": next_grid,
-                "snap_to_alignment_guides": next_align,
-            }),
-        );
-    }
+    if pop_frame.interactive {
+        if changed {
+            let _ = app.session.execute(
+                "canvas.setSnapSettings",
+                &json!({
+                    "snap_to_grid": next_grid,
+                    "snap_to_alignment_guides": next_align,
+                }),
+            );
+        }
 
-    if pressed_outside_popover(&ctx, area_resp.response.rect, anchor) {
-        app.view.snap_popover_open = false;
+        if pressed_outside_popover(&ctx, area_resp.response.rect, anchor) {
+            app.view.snap_popover_open = false;
+        }
     }
 }
 
@@ -12452,11 +12536,23 @@ fn draw_sticker_inline_rename_bar(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Save sticker name (Enter)");
     if child.is_rect_visible(save_rect.0) {
+        let hov =
+            crate::motion::hover_factor(child.ctx(), save_resp.id.with("hov"), save_resp.hovered());
+        let press = crate::motion::press_factor(
+            child.ctx(),
+            save_resp.id.with("prs"),
+            save_resp.is_pointer_button_down_on(),
+        );
+        let fill = crate::motion::lerp_color(
+            t.accent_soft,
+            t.accent.gamma_multiply(0.28),
+            (hov + press * 0.4).clamp(0.0, 1.0),
+        );
         let p = child.painter();
         p.rect(
             save_rect.0,
             CornerRadius::same(5),
-            t.accent_soft,
+            fill,
             Stroke::new(1.0, t.accent),
             StrokeKind::Inside,
         );
@@ -12477,19 +12573,38 @@ fn draw_sticker_inline_rename_bar(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Cancel renaming (Esc)");
         if child.is_rect_visible(cancel_rect.0) {
+            let hov = crate::motion::hover_factor(
+                child.ctx(),
+                cancel_resp.id.with("hov"),
+                cancel_resp.hovered(),
+            );
+            let press = crate::motion::press_factor(
+                child.ctx(),
+                cancel_resp.id.with("prs"),
+                cancel_resp.is_pointer_button_down_on(),
+            );
+            let fill = crate::motion::lerp_color(
+                t.panel_bg,
+                t.border.gamma_multiply(0.55),
+                (hov + press * 0.4).clamp(0.0, 1.0),
+            );
+            let fg = crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hov.max(press));
             let p = child.painter();
             p.rect(
                 cancel_rect.0,
                 CornerRadius::same(5),
-                t.panel_bg,
-                Stroke::new(1.0, t.border),
+                fill,
+                Stroke::new(
+                    1.0,
+                    crate::motion::lerp_color(t.border, t.text_muted, hov * 0.4),
+                ),
                 StrokeKind::Inside,
             );
             paint_icon(
                 p,
                 egui::Rect::from_center_size(cancel_rect.0.center(), Vec2::splat(11.0)),
                 Icon::Close,
-                t.icon_fg_muted,
+                fg,
             );
         }
         if cancel_resp.clicked() {
@@ -12643,9 +12758,13 @@ fn draw_element_section(
                             || move_resp.hovered()
                             || edit_resp.hovered()
                             || egui::Popup::is_any_open(ui.ctx()));
-                    if show_actions && ui.is_rect_visible(del_rect) {
+                    let actions_t = crate::motion::hover_factor(
+                        ui.ctx(),
+                        card_resp.id.with("acts_alpha"),
+                        show_actions,
+                    );
+                    if actions_t > 0.01 && ui.is_rect_visible(del_rect) {
                         let p = ui.painter();
-                        let btn_bg = t.panel_bg.gamma_multiply(0.94);
                         for (btn_rect, btn_resp, icon, hover_col) in [
                             (del_rect, &del_resp, Icon::Trash, t.danger_fg),
                             (
@@ -12656,22 +12775,36 @@ fn draw_element_section(
                             ),
                             (edit_rect, &edit_resp, Icon::Edit, t.accent_icon_fg()),
                         ] {
+                            let bhov = crate::motion::hover_factor(
+                                ui.ctx(),
+                                btn_resp.id.with("hov"),
+                                btn_resp.hovered(),
+                            );
+                            let btn_bg = crate::motion::lerp_color(
+                                t.panel_bg.gamma_multiply(0.94),
+                                hover_col.gamma_multiply(0.14),
+                                bhov,
+                            )
+                            .gamma_multiply(actions_t);
+                            let btn_border = crate::motion::lerp_color(
+                                t.border,
+                                hover_col.gamma_multiply(0.55),
+                                bhov,
+                            )
+                            .gamma_multiply(actions_t);
                             p.rect(
                                 btn_rect,
                                 CornerRadius::same(6),
                                 btn_bg,
-                                Stroke::new(1.0, t.border),
+                                Stroke::new(1.0, btn_border),
                                 StrokeKind::Inside,
                             );
                             paint_icon(
                                 p,
                                 egui::Rect::from_center_size(btn_rect.center(), Vec2::splat(12.0)),
                                 icon,
-                                if btn_resp.hovered() {
-                                    hover_col
-                                } else {
-                                    t.icon_fg_muted
-                                },
+                                crate::motion::lerp_color(t.icon_fg_muted, hover_col, bhov)
+                                    .gamma_multiply(actions_t),
                             );
                         }
                     }
@@ -22879,7 +23012,7 @@ mod tests {
 
         // Tap Sticker -> opens Elements popover ABOVE bottom dock.
         let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, sticker_pos, false);
-        for _ in 0..3 {
+        for _ in 0..6 {
             time += 0.04;
             shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
         }
@@ -22941,7 +23074,7 @@ mod tests {
         assert!(top_icons.len() >= 5);
         let top_sticker_pos = top_icons[top_icons.len() - 1];
         let _ = tap_mobile_point(&ctx, &mut app, viewport, &mut time, top_sticker_pos, false);
-        for _ in 0..3 {
+        for _ in 0..6 {
             time += 0.04;
             shapes = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
         }

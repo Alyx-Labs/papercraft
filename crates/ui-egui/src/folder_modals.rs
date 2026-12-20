@@ -1,20 +1,20 @@
-//! New Folder, Rename Folder, Folder Color, and Delete Folder dialogs for the Notebooks Library.
+//! New Folder, Edit Folder, Folder Color, and Delete Folder dialogs for the Notebooks Library.
 //!
 //! All four use the shared centered modal architecture in [`crate::modal`]:
-//! focused inputs, a visual location list, and a preset + custom color picker.
+//! focused inputs, a live folder preview, and a preset + custom color/emoji picker.
 
-use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
+use egui::{CornerRadius, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
 use papercraft_color::Color;
-use papercraft_doc::{FOLDER_COLOR_PRESETS, UserStudioConfig};
+use papercraft_doc::FOLDER_COLOR_PRESETS;
 use serde_json::json;
 
 use crate::PaperCraftApp;
 use crate::color_picker::{paint_hue_bar_picker, paint_sv_square_picker};
 use crate::icons::{Icon, compact_icon_button, paint_icon};
 use crate::library_folders::{
-    LibraryScope, current_scope, display_folder_path, folder_depth, folder_leaf, folder_parent,
-    folder_tree, folder_visual_colors, known_library_folders, move_notebook_to_folder, path_within,
-    plural, set_scope, validate_folder_name,
+    LibraryScope, current_scope, display_folder_path, folder_leaf, folder_parent, folder_tree,
+    folder_visual_colors, known_library_folders, move_notebook_to_folder, path_within, plural,
+    remap_folder_view_state, set_scope, validate_folder_name, validate_folder_relocation,
 };
 use crate::modal::{
     self, ActiveModal, danger_action_button, primary_action_button, secondary_action_button,
@@ -201,129 +201,6 @@ fn draw_name_field(ui: &mut egui::Ui, name: &mut String, focus_pending: &mut boo
     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
-fn location_row(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    icon_color: Option<Color32>,
-    label: &str,
-    depth: usize,
-    selected: bool,
-    t: &Tokens,
-) -> egui::Response {
-    let width = ui.available_width().max(120.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        if selected {
-            p.rect_filled(rect, CornerRadius::same(6), t.accent_soft);
-        } else if resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(6), t.border.gamma_multiply(0.45));
-        }
-        let fg = if selected { t.accent } else { t.text };
-        let icon_fg = icon_color.unwrap_or(if selected {
-            t.accent_icon_fg()
-        } else {
-            t.icon_fg
-        });
-        let step = if rect.width() < 260.0 { 11.0 } else { 16.0 };
-        let max_indent = (rect.width() - 64.0).max(0.0);
-        let x = rect.left() + 8.0 + (depth as f32 * step).min(max_indent);
-        let icon_rect = Rect::from_center_size(pos2(x + 7.5, rect.center().y), Vec2::splat(15.0));
-        paint_icon(p, icon_rect, icon, icon_fg);
-        let text_x = x + 22.0;
-        let check_reserve = if selected { 26.0 } else { 10.0 };
-        let max_text_w = (rect.right() - check_reserve - text_x).max(24.0);
-        let galley = crate::library_folders::truncated_galley(ui, label, 12.5, fg, max_text_w);
-        let p = ui.painter();
-        p.galley(
-            pos2(text_x, rect.center().y - galley.size().y * 0.5),
-            galley,
-            fg,
-        );
-        if selected {
-            let check = Rect::from_center_size(
-                pos2(rect.right() - 16.0, rect.center().y),
-                Vec2::splat(14.0),
-            );
-            paint_icon(p, check, Icon::Check, t.accent_icon_fg());
-        }
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Visual list of every place a folder can live. Folders inside `exclude`
-/// (the folder being moved) are hidden so a folder can't move into itself.
-fn draw_location_list(
-    ui: &mut egui::Ui,
-    folders: &[String],
-    prefs: &UserStudioConfig,
-    parent: &mut String,
-    exclude: Option<&str>,
-    t: &Tokens,
-) {
-    egui::Frame::NONE
-        .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(4))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().scroll.floating = false;
-            let list_max_h = if crate::context_safe_viewport(ui.ctx()).height() < 450.0 {
-                110.0
-            } else {
-                200.0
-            };
-            egui::ScrollArea::vertical()
-                .id_salt(("papercraft_folder_location_list", exclude.is_some()))
-                .max_height(list_max_h)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    if location_row(
-                        ui,
-                        Icon::Library,
-                        None,
-                        "Library (top level)",
-                        0,
-                        parent.is_empty(),
-                        t,
-                    )
-                    .clicked()
-                    {
-                        parent.clear();
-                    }
-                    for folder in folders {
-                        if exclude.is_some_and(|moving| path_within(folder, moving)) {
-                            continue;
-                        }
-                        let selected = parent.eq_ignore_ascii_case(folder);
-                        let icon = if selected {
-                            Icon::FolderOpen
-                        } else {
-                            Icon::Folder
-                        };
-                        let icon_color =
-                            Some(folder_visual_colors(prefs.folder_color(folder), t).icon);
-                        if location_row(
-                            ui,
-                            icon,
-                            icon_color,
-                            folder_leaf(folder),
-                            folder_depth(folder),
-                            selected,
-                            t,
-                        )
-                        .on_hover_text(display_folder_path(folder))
-                        .clicked()
-                        {
-                            *parent = folder.clone();
-                        }
-                    }
-                });
-        });
-}
-
 fn draw_folder_color_section(
     ui: &mut egui::Ui,
     selected: &mut Option<Color>,
@@ -390,30 +267,44 @@ fn draw_customize_mode_switch(ui: &mut egui::Ui, tab: &mut FolderCustomizeTab, t
                         let hover_t = crate::motion::hover_factor(
                             ui.ctx(),
                             resp.id.with("hov"),
-                            resp.hovered() && !active,
+                            resp.hovered(),
                         );
+                        let select_t =
+                            crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), active);
                         if ui.is_rect_visible(rect) {
                             let p = ui.painter();
-                            let fill = if active {
-                                t.accent_soft
-                            } else {
-                                t.border.gamma_multiply(0.35 * hover_t)
-                            };
-                            p.rect_filled(rect, CornerRadius::same(6), fill);
-                            if active {
+                            let rest_fill = crate::motion::lerp_color(
+                                egui::Color32::TRANSPARENT,
+                                t.border.gamma_multiply(0.35),
+                                hover_t,
+                            );
+                            let fill =
+                                crate::motion::lerp_color(rest_fill, t.accent_soft, select_t);
+                            if fill.a() > 0 {
+                                p.rect_filled(rect, CornerRadius::same(6), fill);
+                            }
+                            if select_t > 0.01 {
                                 p.rect_stroke(
                                     rect,
                                     CornerRadius::same(6),
-                                    Stroke::new(1.0, t.accent),
+                                    Stroke::new(1.0, t.accent.gamma_multiply(select_t)),
                                     StrokeKind::Inside,
                                 );
                             }
-                            let text_fg = if active { t.accent } else { t.text_muted };
-                            let icon_fg = if active {
-                                t.accent_icon_fg()
-                            } else {
-                                t.icon_fg_muted
-                            };
+                            let text_fg = crate::motion::lerp_color(
+                                crate::motion::lerp_color(t.text_muted, t.text, hover_t * 0.5),
+                                t.accent,
+                                select_t,
+                            );
+                            let icon_fg = crate::motion::lerp_color(
+                                crate::motion::lerp_color(
+                                    t.icon_fg_muted,
+                                    t.icon_fg,
+                                    hover_t * 0.5,
+                                ),
+                                t.accent_icon_fg(),
+                                select_t,
+                            );
                             let galley = p.layout_no_wrap(
                                 label.to_string(),
                                 egui::FontId::proportional(12.5),
@@ -506,24 +397,19 @@ fn draw_folder_emoji_picker(ui: &mut egui::Ui, selected: &mut Option<String>, t:
             let (rect, resp) = ui.allocate_exact_size(tile_size, Sense::click());
             if ui.is_rect_visible(rect) {
                 let p = ui.painter();
-                let hover_t = crate::motion::hover_factor(
-                    ui.ctx(),
-                    resp.id.with("hov"),
-                    resp.hovered() && !active,
+                let hover_t =
+                    crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                let select_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), active);
+                let rest_fill =
+                    crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hover_t);
+                let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, select_t);
+                let stroke = Stroke::new(
+                    crate::motion::lerp_f32(1.0, 1.5, select_t),
+                    crate::motion::lerp_color(t.border, t.accent, select_t),
                 );
-                let fill = if active {
-                    t.accent_soft
-                } else {
-                    crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hover_t)
-                };
-                let stroke = if active {
-                    Stroke::new(1.5, t.accent)
-                } else {
-                    Stroke::new(1.0, t.border)
-                };
                 p.rect_filled(rect, CornerRadius::same(7), fill);
                 p.rect_stroke(rect, CornerRadius::same(7), stroke, StrokeKind::Inside);
-                let fg = if active { t.accent } else { t.text };
+                let fg = crate::motion::lerp_color(t.text, t.accent, select_t);
                 crate::library_folders::paint_folder_emoji(ui, rect.center(), 17.5, emoji, fg);
             }
             if resp
@@ -549,21 +435,30 @@ fn draw_folder_appearance_customizer(
     ui.add_space(10.0);
     draw_customize_mode_switch(ui, tab, t);
     ui.add_space(10.0);
-    match *tab {
-        FolderCustomizeTab::Color => {
-            draw_color_controls_body(
-                ui,
-                "folder",
-                "folder_color_studio_collapse",
-                selected_color,
-                draft,
-                t,
-            );
+    let body_opacity = crate::motion::step_reveal_key(
+        ui.ctx(),
+        ui.make_persistent_id("folder_customize_tab_fade"),
+        *tab,
+        crate::motion::MICRO_DURATION_S,
+    );
+    ui.scope(|ui| {
+        ui.multiply_opacity(body_opacity);
+        match *tab {
+            FolderCustomizeTab::Color => {
+                draw_color_controls_body(
+                    ui,
+                    "folder",
+                    "folder_color_studio_collapse",
+                    selected_color,
+                    draft,
+                    t,
+                );
+            }
+            FolderCustomizeTab::Emoji => {
+                draw_folder_emoji_picker(ui, selected_icon, t);
+            }
         }
-        FolderCustomizeTab::Emoji => {
-            draw_folder_emoji_picker(ui, selected_icon, t);
-        }
-    }
+    });
 }
 
 fn draw_color_section(
@@ -986,50 +881,22 @@ fn submit_new_folder(app: &mut PaperCraftApp) -> bool {
 // ---------------------------------------------------------------------------
 
 fn rename_validation(app: &PaperCraftApp) -> Result<String, String> {
-    let target = &app.view.folder_dialog_target;
-    if target.is_empty() {
-        return Err("This folder no longer exists.".to_string());
-    }
-    if path_within(&app.view.folder_dialog_parent, target) {
-        return Err("A folder can't be moved inside itself.".to_string());
-    }
-    let known = known_library_folders(app);
-    let new_path = validate_folder_name(
+    validate_folder_relocation(
+        &app.view.folder_dialog_target,
         &app.view.folder_dialog_name,
         &app.view.folder_dialog_parent,
-        &known,
-        Some(target),
-    )?;
-    for folder in &known {
-        if path_within(folder, target)
-            && !folder.eq_ignore_ascii_case(target)
-            && let Some(remapped) = remap_path(folder, target, &new_path)
-        {
-            if folder_depth(&remapped) > papercraft_doc::MAX_FOLDER_DEPTH {
-                return Err(format!(
-                    "Moving this folder would push a subfolder past the maximum depth of {} subfolders.",
-                    papercraft_doc::MAX_FOLDER_DEPTH
-                ));
-            }
-            if remapped.chars().count() > papercraft_doc::MAX_FOLDER_PATH_CHARS {
-                return Err(format!(
-                    "Renaming would push a subfolder past the {}-character path limit.",
-                    papercraft_doc::MAX_FOLDER_PATH_CHARS
-                ));
-            }
-        }
-    }
-    Ok(new_path)
+        &known_library_folders(app),
+    )
 }
 
-/// Renders the Rename Folder dialog body. Returns `true` when the modal should close.
+/// Renders the Edit Folder dialog body (matching New Folder's controls without location picking).
+/// Returns `true` when the modal should close.
 pub(crate) fn render_rename_folder_body(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     t: &Tokens,
 ) -> bool {
     app.install_rich_fonts_if_needed(ui.ctx());
-    let folders = known_library_folders(app);
     let target = app.view.folder_dialog_target.clone();
     let summary = folder_tree(app)
         .into_iter()
@@ -1049,25 +916,15 @@ pub(crate) fn render_rename_folder_body(
         &mut app.view.folder_dialog_focus_pending,
     );
     let result = rename_validation(app);
-    draw_validation(ui, &app.view.folder_dialog_name, &result, "New location", t);
-
-    ui.add_space(10.0);
-    section_title(
+    draw_validation(
         ui,
-        "Location",
-        "Move the folder, with everything inside it, to another place.",
-        t,
-    );
-    draw_location_list(
-        ui,
-        &folders,
-        &app.session.prefs,
-        &mut app.view.folder_dialog_parent,
-        Some(&target),
+        &app.view.folder_dialog_name,
+        &result,
+        "Will be saved at",
         t,
     );
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     draw_folder_appearance_customizer(
         ui,
         &mut app.view.folder_dialog_customize_tab,
@@ -1262,14 +1119,6 @@ pub(crate) fn render_rename_notebook_footer(
     close
 }
 
-fn remap_path(path: &str, old_root: &str, new_root: &str) -> Option<String> {
-    if !path_within(path, old_root) {
-        return None;
-    }
-    let suffix = path.get(old_root.len()..).unwrap_or("");
-    Some(format!("{new_root}{suffix}"))
-}
-
 fn submit_rename_folder(app: &mut PaperCraftApp) -> bool {
     let Ok(new_path) = rename_validation(app) else {
         return false;
@@ -1311,16 +1160,7 @@ fn submit_rename_folder(app: &mut PaperCraftApp) -> bool {
     {
         return false;
     }
-    if let LibraryScope::Folder(open) = current_scope(app)
-        && let Some(moved) = remap_path(&open, &old_path, &new_path)
-    {
-        set_scope(app, LibraryScope::Folder(moved));
-    }
-    for collapsed in &mut app.view.library_collapsed_folders {
-        if let Some(moved) = remap_path(collapsed, &old_path, &new_path) {
-            *collapsed = moved;
-        }
-    }
+    remap_folder_view_state(app, &old_path, &new_path);
     true
 }
 

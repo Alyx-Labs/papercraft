@@ -1304,8 +1304,10 @@ pub(crate) fn draw_custom_template_chip(
     active: bool,
     t: &Tokens,
 ) -> (bool, bool) {
-    let pill_fill = if active { t.accent_soft } else { t.panel_bg };
-    let pill_border = if active { t.accent } else { t.border };
+    let chip_id = ui.make_persistent_id(("custom_template_chip", name));
+    let sel_t = crate::motion::hover_factor(ui.ctx(), chip_id.with("sel"), active);
+    let pill_fill = crate::motion::lerp_color(t.panel_bg, t.accent_soft, sel_t);
+    let pill_border = crate::motion::lerp_color(t.border, t.accent, sel_t);
     let mut select_clicked = false;
     let mut delete_clicked = false;
     egui::Frame::NONE
@@ -1316,7 +1318,7 @@ pub(crate) fn draw_custom_template_chip(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                let name_color = if active { t.accent } else { t.text };
+                let name_color = crate::motion::lerp_color(t.text, t.accent, sel_t);
                 let max_name_w = (ui.available_width() - 24.0).max(48.0);
                 let label_clicked = ui
                     .scope(|ui| {
@@ -1935,32 +1937,50 @@ mod tests {
         assert!(app.view.cover_color_draft.open);
         assert_eq!(app.view.cover_color_draft.hex_draft, "#2B7A78");
 
-        // Cover gallery renders all cover categories, Studio Palette, and Custom Color without Paper clutter.
+        let assert_contains_all = |haystack: &str, expected: &[&str]| {
+            for item in expected {
+                assert!(haystack.contains(item), "missing {item:?}");
+            }
+        };
+        let assert_omits_all = |haystack: &str, absent: &[&str]| {
+            for item in absent {
+                assert!(!haystack.contains(item), "unexpected {item:?}");
+            }
+        };
+
+        // Cover gallery renders Classic Hardcovers (including No Cover & Custom Color)
+        // with the inline color studio open, and omits the removed Studio Palette group.
         let mut joined = String::new();
         for _ in 0..3 {
             joined = run_step_texts(&ctx, &mut app, &mut time_s, true, false, Vec::new());
         }
-        assert!(joined.contains("New Notebook"));
-        assert!(joined.contains("Classic Hardcovers"));
-        assert!(joined.contains("Artistic & Editorial"));
-        assert!(!joined.contains("Essentials"));
+        assert_contains_all(
+            &joined,
+            &[
+                "New Notebook",
+                "Classic Hardcovers",
+                "No Cover",
+                "Custom Color",
+                "Quick cover colors",
+            ],
+        );
+        assert_omits_all(&joined, &["Studio Palette", "Essentials"]);
 
         let scrolled_joined = scroll_gallery_texts(&ctx, &mut app, &mut time_s, true, false);
-        for expected in [
-            "Technical & Precision",
-            "Textured & Pattern",
-            "Studio Palette",
-            "Custom Color",
-            "Quick cover colors",
-        ] {
-            assert!(scrolled_joined.contains(expected), "missing {expected:?}");
-        }
+        assert_contains_all(
+            &scrolled_joined,
+            &[
+                "Artistic & Editorial",
+                "Technical & Precision",
+                "Textured & Pattern",
+            ],
+        );
+        assert_omits_all(&scrolled_joined, &["Studio Palette"]);
 
         // Switching to Paper mode renders categorized paper templates cleanly.
         app.view.new_notebook_step = 1;
         let paper_joined = run_step_texts(&ctx, &mut app, &mut time_s, true, false, Vec::new());
-        assert!(paper_joined.contains("Essentials"), "got: {paper_joined}");
-        assert!(paper_joined.contains("Planners"), "got: {paper_joined}");
+        assert_contains_all(&paper_joined, &["Essentials", "Planners"]);
 
         // Switching back to a preset collapses the inline custom studio cleanly.
         let mut preset_draft = CoverColorDraftState::default();
@@ -1992,20 +2012,13 @@ mod tests {
             }
             assert!(joined_settings.contains("Notebook Settings"));
             if step == 0 {
-                assert!(joined_settings.contains("Classic Hardcovers"));
-                let scrolled_settings_joined =
-                    scroll_gallery_texts(&ctx, &mut app, &mut time_s, false, true);
-                assert!(scrolled_settings_joined.contains("Custom Color"));
-                assert!(scrolled_settings_joined.contains("Quick cover colors"));
+                assert_contains_all(
+                    &joined_settings,
+                    &["Classic Hardcovers", "Custom Color", "Quick cover colors"],
+                );
+                assert_omits_all(&joined_settings, &["Studio Palette"]);
             } else {
-                assert!(
-                    joined_settings.contains("Essentials"),
-                    "got: {joined_settings}"
-                );
-                assert!(
-                    joined_settings.contains("Planners"),
-                    "got: {joined_settings}"
-                );
+                assert_contains_all(&joined_settings, &["Essentials", "Planners"]);
             }
         }
     }

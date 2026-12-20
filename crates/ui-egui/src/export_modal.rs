@@ -391,10 +391,13 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
 
         ui.add_space(16.0);
         let scope_enabled = is_document_section_option(active_option);
+        let scope_t = crate::motion::enabled_factor(
+            ui.ctx(),
+            ui.make_persistent_id("export_page_scope_enabled"),
+            scope_enabled,
+        );
         ui.add_enabled_ui(scope_enabled, |ui| {
-            if !scope_enabled {
-                ui.multiply_opacity(0.45);
-            }
+            ui.multiply_opacity(crate::motion::lerp_f32(0.45, 1.0, scope_t));
             draw_page_scope_options(app, ui, page_count, sidebar_target.as_deref(), t);
         });
     });
@@ -1655,9 +1658,18 @@ fn paint_format_card_base(
     selected: bool,
     t: &Tokens,
 ) {
-    let hover_t = hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
+    let hover_t = hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
     let selected_t = hover_factor(ui.ctx(), resp.id.with("sel"), selected);
-    let idle_fill = lerp_color(t.panel_bg, t.toolbar_bg, hover_t * 0.7);
+    let press_t = crate::motion::press_factor(
+        ui.ctx(),
+        resp.id.with("prs"),
+        resp.is_pointer_button_down_on(),
+    );
+    let idle_fill = lerp_color(
+        t.panel_bg,
+        t.toolbar_bg,
+        (hover_t * 0.7 + press_t * 0.3).clamp(0.0, 1.0),
+    );
     let fill = lerp_color(idle_fill, t.toolbar_bg, selected_t);
     let border = lerp_color(t.border, t.accent, selected_t);
     ui.painter().rect(

@@ -32,7 +32,9 @@ pub use compatibility::ServerCompatibilityStatus;
 /// `Document::custom_cover`, `UserStudioConfig::custom_covers`, and binary v2
 /// `EXT_TAG_COVER_PAGE_AND_CUSTOM_COVER` (tag `13`) so older v3 servers cannot silently
 /// drop folder emoji icons, cover pages, or uploaded covers, or reject new covers on push.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// v5 adds `NotebookCover::NoCover` (binary v2 cover tag `25` and JSON variant `"NoCover"`)
+/// which older v4 servers would reject on decode.
+pub const PROTOCOL_VERSION: u32 = 5;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.

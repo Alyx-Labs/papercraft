@@ -10879,10 +10879,19 @@ fn render_inline_text_editor(
     let border_h = galley_size.y.max(min_h);
     app.view.text_editor_page_size = Some([border_w / safe_zoom, border_h / safe_zoom]);
     let border_rect = Rect::from_min_size(output.galley_pos, Vec2::new(border_w, border_h));
+    let focus_t = crate::motion::hover_factor(
+        &ctx,
+        egui::Id::unique("papercraft_inline_text_focus_ring"),
+        true,
+    );
     p.rect_stroke(
         border_rect.expand(3.0),
         CornerRadius::same(3),
-        Stroke::new(1.2, t.accent),
+        Stroke::new(
+            crate::motion::lerp_f32(1.0, 1.25, focus_t),
+            t.accent
+                .gamma_multiply(crate::motion::lerp_f32(0.35, 1.0, focus_t)),
+        ),
         StrokeKind::Outside,
     );
     if app.view.pan_dragging || app.view.finger_pan_engaged {
@@ -14594,7 +14603,7 @@ fn paint_laser_pointer(
     xf: Affine2,
 ) {
     let now_s = ctx.input(|i| i.time);
-    const TRAIL_LIFETIME_S: f64 = 2.2;
+    const TRAIL_LIFETIME_S: f64 = crate::motion::LASER_TRAIL_LIFETIME_S as f64;
     app.view.laser_points.retain(|pt| {
         pt.x.is_finite()
             && pt.y.is_finite()
@@ -14692,7 +14701,7 @@ fn paint_scribble_erase_ghosts(
         app.session.active_notebook,
         app.session.doc.active_page_index(),
     );
-    const GHOST_LIFETIME_S: f64 = 0.15;
+    const GHOST_LIFETIME_S: f64 = crate::motion::ERASE_GHOST_DURATION_S as f64;
 
     app.view.scribble_erase_ghosts.retain_mut(|ghost| {
         if ghost.page_key != current_page_key {
@@ -14833,14 +14842,13 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                     page_rect,
                     to_color32(app.session.doc.cover.primary_color()),
                 );
-                let tier_dim = crate::pdf_view::canvas_pdf_tier_dim(ui.ctx(), page_rect);
                 crate::cover_art::paint_flat_cover_page(
                     ui.ctx(),
                     &p,
                     page_rect,
                     app.session.doc.cover,
                     app.session.doc.custom_cover.as_ref(),
-                    tier_dim,
+                    crate::cover_art::FLAT_COVER_CANVAS_HINT,
                 );
             } else if app.session.doc.pdf_backdrop.is_some()
                 || app.session.doc.custom_image_backdrop.is_some()

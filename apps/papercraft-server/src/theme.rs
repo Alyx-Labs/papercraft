@@ -5,6 +5,10 @@ use papercraft_doc::UiTheme;
 
 pub const MICRO_DURATION_S: f32 = 0.14;
 pub const STANDARD_DURATION_S: f32 = 0.20;
+pub const PRESS_DURATION_S: f32 = 0.08;
+pub const TOOLTIP_DELAY_S: f32 = 0.40;
+pub const TOOLTIP_GRACE_S: f32 = 0.16;
+pub const MAX_FRAME_DT_S: f32 = 0.10;
 
 /// Color tokens for the PaperCraft Server control window.
 #[derive(Clone, Copy, Debug)]
@@ -181,36 +185,232 @@ pub fn apply_visuals(ctx: &egui::Context, theme: UiTheme) {
     ctx.set_visuals(visuals);
     ctx.all_styles_mut(|style| {
         style.animation_time = STANDARD_DURATION_S;
+        style.scroll_animation =
+            egui::style::ScrollAnimation::new(1100.0, egui::Rangef::new(0.10, 0.24));
+        style.interaction.tooltip_delay = TOOLTIP_DELAY_S;
+        style.interaction.tooltip_grace_time = TOOLTIP_GRACE_S;
         style.interaction.selectable_labels = false;
     });
 }
 
 #[inline]
+pub fn clamp01(x: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+pub fn sanitize_dt(dt: f32) -> f32 {
+    if dt.is_finite() && dt > 0.0 {
+        dt.min(MAX_FRAME_DT_S)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let t = clamp01(t);
+    let inv = 1.0 - t;
+    1.0 - inv * inv * inv
+}
+
+#[inline]
+pub fn smoothstep(t: f32) -> f32 {
+    let t = clamp01(t);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
 pub fn hover_factor(ctx: &egui::Context, id: egui::Id, active: bool) -> f32 {
-    ctx.animate_bool_with_time(id, active, MICRO_DURATION_S)
+    ctx.animate_bool_with_time_and_easing(id, active, MICRO_DURATION_S, ease_out_cubic)
+}
+
+#[inline]
+pub fn press_factor(ctx: &egui::Context, id: egui::Id, pressed: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, pressed, PRESS_DURATION_S, ease_out_cubic)
+}
+
+#[inline]
+pub fn enabled_factor(ctx: &egui::Context, id: egui::Id, enabled: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, enabled, MICRO_DURATION_S, ease_out_cubic)
 }
 
 #[inline]
 pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
-    let u = if t.is_finite() {
-        t.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let u = clamp01(t);
     a + (b - a) * u
 }
 
 #[inline]
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let u = if t.is_finite() {
-        t.clamp(0.0, 1.0)
-    } else {
-        0.0
+    a.lerp_to_gamma(b, clamp01(t))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EasedScalarState {
+    start: f32,
+    current: f32,
+    target: f32,
+    progress: f32,
+    last_pass_nr: u64,
+}
+
+pub fn eased_value(ctx: &egui::Context, id: egui::Id, target: f32, duration_s: f32) -> f32 {
+    if !target.is_finite() {
+        return 0.0;
+    }
+    if !duration_s.is_finite() || duration_s <= 0.0 {
+        return target;
+    }
+    let pass = ctx.cumulative_pass_nr();
+    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
+    let next = match ctx.data(|d| d.get_temp::<EasedScalarState>(id)) {
+        None => EasedScalarState {
+            start: target,
+            current: target,
+            target,
+            progress: 1.0,
+            last_pass_nr: pass,
+        },
+        Some(mut st) => {
+            if !st.current.is_finite() || !st.target.is_finite() {
+                st = EasedScalarState {
+                    start: target,
+                    current: target,
+                    target,
+                    progress: 1.0,
+                    last_pass_nr: pass,
+                };
+            } else if (st.target - target).abs() > 1e-4 {
+                st.start = st.current;
+                st.target = target;
+                st.progress = 0.0;
+                st.last_pass_nr = pass;
+            } else if st.progress < 1.0 && st.last_pass_nr != pass {
+                st.progress = (st.progress + dt / duration_s).min(1.0);
+                st.current = if st.progress >= 1.0 {
+                    st.target
+                } else {
+                    lerp_f32(st.start, st.target, ease_out_cubic(st.progress))
+                };
+                st.last_pass_nr = pass;
+            }
+            st
+        }
     };
-    Color32::from_rgba_unmultiplied(
-        (f32::from(a.r()) + (f32::from(b.r()) - f32::from(a.r())) * u).round() as u8,
-        (f32::from(a.g()) + (f32::from(b.g()) - f32::from(a.g())) * u).round() as u8,
-        (f32::from(a.b()) + (f32::from(b.b()) - f32::from(a.b())) * u).round() as u8,
-        (f32::from(a.a()) + (f32::from(b.a()) - f32::from(a.a())) * u).round() as u8,
-    )
+    ctx.data_mut(|d| d.insert_temp(id, next));
+    if next.progress < 1.0 {
+        ctx.request_repaint();
+    }
+    next.current
+}
+
+#[derive(Clone, Debug)]
+struct RevealKeyState<K> {
+    last_key: K,
+    progress: f32,
+    last_pass_nr: u64,
+}
+
+pub fn step_reveal_key<K: Clone + PartialEq + Send + Sync + 'static>(
+    ctx: &egui::Context,
+    id: egui::Id,
+    key: K,
+    duration_s: f32,
+) -> f32 {
+    let storage_id = id.with("papercraft_srv_reveal_key");
+    let pass = ctx.cumulative_pass_nr();
+    let dt = sanitize_dt(ctx.input(|i| i.stable_dt));
+    let next = match ctx.data(|d| d.get_temp::<RevealKeyState<K>>(storage_id)) {
+        None => RevealKeyState {
+            last_key: key,
+            progress: 1.0,
+            last_pass_nr: pass,
+        },
+        Some(mut st) => {
+            if st.last_key != key {
+                st.last_key = key;
+                st.progress = 0.0;
+                st.last_pass_nr = pass;
+            } else if st.progress < 1.0 && st.last_pass_nr != pass {
+                st.progress = (st.progress + dt / duration_s.max(0.001)).min(1.0);
+                st.last_pass_nr = pass;
+            }
+            st
+        }
+    };
+    let animating = next.progress < 1.0;
+    let p = next.progress;
+    ctx.data_mut(|d| d.insert_temp(storage_id, next));
+    if animating {
+        ctx.request_repaint();
+    }
+    lerp_f32(0.86, 1.0, ease_out_cubic(p))
+}
+
+pub fn animated_collapse(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    open: bool,
+    fallback_h: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let reveal =
+        ui.ctx()
+            .animate_bool_with_time_and_easing(id, open, MICRO_DURATION_S, ease_out_cubic);
+    if !open && reveal <= 0.001 {
+        return;
+    }
+    let height_id = id.with("collapse_h");
+    let cached_h = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(height_id))
+        .filter(|h| h.is_finite() && *h > 1.0);
+    let content_scope_id = id.with("collapse_content");
+
+    if open && reveal >= 0.999 {
+        let resp = ui.scope_builder(egui::UiBuilder::new().scope_id(content_scope_id), |ui| {
+            add_contents(ui);
+        });
+        let natural_h = resp.response.rect.height();
+        if natural_h.is_finite() && natural_h > 1.0 {
+            ui.ctx().data_mut(|d| d.insert_temp(height_id, natural_h));
+        }
+        return;
+    }
+
+    let avail_w = ui.available_width().max(1.0);
+    let known_h = cached_h.unwrap_or_else(|| fallback_h.max(1.0));
+    let target_h = (known_h * smoothstep(reveal)).max(0.0);
+    if target_h <= 0.5 {
+        return;
+    }
+    let (slot_rect, _) =
+        ui.allocate_exact_size(egui::vec2(avail_w, target_h), egui::Sense::hover());
+    let clip_rect = ui.clip_rect().intersect(slot_rect);
+    let child_max = egui::Rect::from_min_size(
+        slot_rect.min,
+        egui::vec2(avail_w, (known_h.max(fallback_h) + 64.0).max(200.0)),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .scope_id(content_scope_id)
+            .max_rect(child_max)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(clip_rect);
+    child.set_width(avail_w);
+    child.multiply_opacity(lerp_f32(0.08, 1.0, ease_out_cubic(reveal)));
+    if !open {
+        child.disable();
+    }
+    add_contents(&mut child);
+    let measured_h = child.min_rect().height();
+    if measured_h.is_finite() && measured_h > 1.0 {
+        ui.ctx().data_mut(|d| d.insert_temp(height_id, measured_h));
+    }
 }

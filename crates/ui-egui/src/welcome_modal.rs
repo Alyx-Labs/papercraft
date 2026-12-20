@@ -214,7 +214,7 @@ pub(crate) fn show_illustrated_modal(
         .interactable(interactive)
         .show(&ctx, |ui| {
             let (_rect, resp) = ui.allocate_exact_size(full_viewport.size(), Sense::click());
-            let backdrop_alpha = if is_dark_theme { 155 } else { 96 };
+            let backdrop_alpha = crate::motion::backdrop_max_alpha(is_dark_theme);
             ui.painter().rect_filled(
                 full_viewport,
                 0.0,
@@ -396,11 +396,13 @@ fn draw_top_header(
                 );
                 let (btn_rect, resp) = ui.allocate_exact_size(Vec2::splat(close_w), Sense::click());
                 close_rect = btn_rect;
-                if resp.hovered() {
+                let hov_t =
+                    crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                if hov_t > 0.01 {
                     ui.painter().circle_filled(
                         btn_rect.center(),
                         close_w * 0.5,
-                        theme.top_close_hover,
+                        theme.top_close_hover.gamma_multiply(hov_t),
                     );
                 }
                 paint_icon(
@@ -748,11 +750,16 @@ fn draw_cta_button(
 ) -> (bool, Rect) {
     let height = 44.0_f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let fill = if resp.hovered() {
-        theme.cta_hover
-    } else {
-        theme.cta_bg
-    };
+    let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let press_t = crate::motion::press_factor(
+        ui.ctx(),
+        resp.id.with("prs"),
+        resp.is_pointer_button_down_on(),
+    );
+    let mut fill = crate::motion::lerp_color(theme.cta_bg, theme.cta_hover, hov_t);
+    if press_t > 0.001 {
+        fill = crate::motion::lerp_color(fill, Color32::from_black_alpha(40), press_t * 0.45);
+    }
     ui.painter().rect_filled(rect, CornerRadius::same(22), fill);
     if resp.has_focus() {
         ui.painter().rect_stroke(
