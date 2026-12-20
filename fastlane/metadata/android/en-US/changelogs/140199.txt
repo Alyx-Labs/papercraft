@@ -1,0 +1,5 @@
+- Added No Cover option with a dashed coverless outline and bumped sync protocol to v5
+- Added right-click Move to menu for folders while preserving colors, icons, and active scope
+- Simplified Edit Folder modal and aligned starter folder tint with the active theme
+- Refined UI motion with smooth hover, press, popover, banner, and tab transitions
+- Compacted mobile Home header into a single row with sidebar drawer toggle
