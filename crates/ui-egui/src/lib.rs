@@ -45,6 +45,7 @@ pub mod stylus;
 pub mod sync_worker;
 pub mod tab_strip;
 pub mod theme;
+pub(crate) mod time_format;
 pub mod toolbar;
 pub(crate) mod touch_drag;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -5360,14 +5361,27 @@ impl PaperCraftApp {
         &mut self,
         ctx: &egui::Context,
     ) -> Result<(), String> {
+        self.cancel_active_pdf_export_silently();
         canvas::commit_pending_text(self);
         self.session.cancel_live_stroke();
         self.session.cancel_live_eraser();
         self.flush_pending_autosaves();
+        self.sync_worker.bump_session_generation();
         self.sync_worker.shutdown();
-        self.updater
-            .apply_ready_update_and_relaunch_with_shortcut(true)?;
+        let mut handoff = None;
+        let res = self
+            .updater
+            .apply_ready_update_and_relaunch_with_hooks(true, || {
+                handoff = Some(self.session.release_workspace_lock_for_handoff());
+            });
+        if let Err(err) = res {
+            if let Some(h) = handoff {
+                self.session.restore_workspace_lock_after_handoff(h);
+            }
+            return Err(err);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.request_repaint();
         Ok(())
     }
 
@@ -5612,14 +5626,19 @@ impl eframe::App for PaperCraftApp {
 
     fn on_exit(&mut self) {
         self.cancel_active_pdf_export_silently();
-        canvas::commit_pending_text(self);
-        canvas::finish_active_stroke(self);
+        let handed_off = self.session.is_lock_released_for_handoff();
+        if !handed_off {
+            canvas::commit_pending_text(self);
+            canvas::finish_active_stroke(self);
+        }
         self.sync_worker.shutdown();
         if let Some(mut worker) = self.autosave.take() {
             worker.shutdown(&mut self.session);
         }
-        self.session.flush_for_exit();
-        self.flush_web_storage(true);
+        if !handed_off {
+            self.session.flush_for_exit();
+            self.flush_web_storage(true);
+        }
     }
 }
 
@@ -6018,11 +6037,13 @@ fn render_auto_hide_toast(
 
     let (fill, border, icon, icon_color, text_color) = if enabled {
         let fg = theme::ensure_contrast_against(t.accent, &[t.accent_soft], 4.5, None);
+        let icon_fg =
+            theme::ensure_contrast_against(t.accent_icon_fg(), &[t.accent_soft], 4.5, None);
         (
             t.accent_soft.gamma_multiply(alpha),
             t.accent.gamma_multiply(0.55 * alpha),
             icons::Icon::CheckCircle,
-            fg.gamma_multiply(alpha),
+            icon_fg.gamma_multiply(alpha),
             fg.gamma_multiply(alpha),
         )
     } else {
@@ -6030,7 +6051,7 @@ fn render_auto_hide_toast(
             t.panel_bg.gamma_multiply(alpha),
             t.border.gamma_multiply(alpha),
             icons::Icon::Eye,
-            t.text_muted.gamma_multiply(alpha),
+            t.icon_fg_muted.gamma_multiply(alpha),
             t.text.gamma_multiply(alpha),
         )
     };
@@ -10577,48 +10598,6 @@ mod tests {
         out.drop_without_applying_deltas();
     }
 
-    fn find_shortcuts_trigger_rect(
-        shapes: &[egui::epaint::ClippedShape],
-        canvas: egui::Rect,
-        color_dock_rect: egui::Rect,
-    ) -> Option<egui::Rect> {
-        fn visit(
-            shape: &egui::Shape,
-            canvas: egui::Rect,
-            color_dock_rect: egui::Rect,
-        ) -> Option<egui::Rect> {
-            match shape {
-                egui::Shape::Rect(rs)
-                    if (rs.rect.width() - 28.0).abs() <= 1.0
-                        && (rs.rect.height() - 28.0).abs() <= 1.0
-                        && rs.corner_radius == egui::CornerRadius::same(14)
-                        && canvas.contains(rs.rect.center())
-                        && (!color_dock_rect.is_positive()
-                            || !color_dock_rect.contains(rs.rect.center())) =>
-                {
-                    Some(rs.rect)
-                }
-                egui::Shape::Path(path) if path.closed => {
-                    let rect = path.visual_bounding_rect();
-                    ((rect.width() - bottom_hud::CAPSULE_HEIGHT_DESKTOP).abs() <= 1.5
-                        && (rect.height() - bottom_hud::CAPSULE_HEIGHT_DESKTOP).abs() <= 1.5
-                        && rect.bottom() >= canvas.bottom() - 80.0
-                        && canvas.contains(rect.center())
-                        && (!color_dock_rect.is_positive()
-                            || !color_dock_rect.contains(rect.center())))
-                    .then_some(rect)
-                }
-                egui::Shape::Vec(items) => {
-                    items.iter().find_map(|s| visit(s, canvas, color_dock_rect))
-                }
-                _ => None,
-            }
-        }
-        shapes
-            .iter()
-            .find_map(|c| visit(&c.shape, canvas, color_dock_rect))
-    }
-
     #[test]
     fn unified_side_drawer_follows_left_and_right_toolbars_and_bottom_keeps_dual_edges() {
         let mut app = PaperCraftApp::default();
@@ -10655,7 +10634,7 @@ mod tests {
             "Settings drawer on Left toolbar must sit {drawer_width_delta}px right of Pages on the Left edge only: settings {left_settings_canvas:?} vs pages {left_pages_canvas:?}"
         );
 
-        // 2. Right toolbar: Pages and Settings share single Right drawer slot, `?` button shifts bottom-left.
+        // 2. Right toolbar: Pages and Settings share single Right drawer slot, HUD shifts bottom-left.
         apply_toolbar_position(&mut app, papercraft_doc::ToolbarPosition::Right);
         app.view.inspector_open = false;
         press_editor_key(&ctx, &mut app, &mut time, egui::Key::P);
@@ -10670,7 +10649,7 @@ mod tests {
 
         press_editor_key(&ctx, &mut app, &mut time, egui::Key::S);
         assert!(app.view.inspector_open && !app.view.pages_sidebar_open);
-        let right_shapes = step_full_ui_frames(&ctx, &mut app, &mut time, 14);
+        let _right_shapes = step_full_ui_frames(&ctx, &mut app, &mut time, 14);
         let right_settings_canvas = app.view.last_canvas_rect.expect("right-settings canvas");
         assert!(
             right_settings_canvas.left() <= 1.0
@@ -10681,42 +10660,30 @@ mod tests {
                     <= 2.0,
             "Settings drawer on Right toolbar must sit {drawer_width_delta}px left of Pages on the Right edge only: settings {right_settings_canvas:?} vs pages {right_pages_canvas:?}"
         );
-        let help_rect = find_shortcuts_trigger_rect(
-            &right_shapes,
-            right_settings_canvas,
-            app.view.color_dock.last_rect,
-        )
-        .expect("shortcuts `?` trigger rect in Right mode");
+        let hud_rect = app
+            .view
+            .last_bottom_hud_rect
+            .expect("bottom HUD rect in Right mode");
         assert!(
-            help_rect.center().x < right_settings_canvas.center().x
-                && help_rect.center().y > right_settings_canvas.center().y,
-            "`?` button must move to bottom-left in Right toolbar mode: {help_rect:?} vs {right_settings_canvas:?}"
+            hud_rect.center().x < right_settings_canvas.center().x
+                && hud_rect.center().y > right_settings_canvas.center().y,
+            "bottom HUD must move to bottom-left in Right toolbar mode: {hud_rect:?} vs {right_settings_canvas:?}"
         );
-        for pressed in [true, false] {
-            time += 0.04;
-            let out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280.0, 800.0),
-                    )),
-                    time: Some(time),
-                    predicted_dt: 0.04,
-                    events: vec![
-                        egui::Event::PointerMoved(help_rect.center()),
-                        egui::Event::PointerButton {
-                            pos: help_rect.center(),
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ui| app.show_ui(ui),
-            );
-            out.drop_without_applying_deltas();
-        }
+        time += 0.04;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(time),
+                predicted_dt: 0.04,
+                events: vec![egui::Event::Text("?".to_string())],
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        out.drop_without_applying_deltas();
         assert_eq!(
             app.view.active_modal,
             Some(modal::ActiveModal::KeyboardShortcuts)
@@ -13623,5 +13590,40 @@ mod tests {
         ));
         warned_app.local_storage_decode_warning_dismissed = true;
         assert!(resolve_storage_banner(&warned_app).is_none());
+    }
+
+    #[test]
+    fn storage_banner_stays_hidden_during_lock_handoff_and_shows_if_restore_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "papercraft_handoff_banner_tests_{}_{}",
+            std::process::id(),
+            papercraft_sync_protocol::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(dir.clone());
+
+        let primary = Session::open_desktop_library(dir.clone());
+        let mut app = PaperCraftApp::new(primary, PlatformHooks::default());
+        assert!(resolve_storage_banner(&app).is_none());
+
+        let handoff = app.session.release_workspace_lock_for_handoff();
+        assert!(resolve_storage_banner(&app).is_none());
+
+        let peer = Session::open_desktop_library(dir);
+        assert!(!peer.is_local_storage_locked());
+        assert!(!app.session.restore_workspace_lock_after_handoff(handoff));
+        assert!(matches!(
+            resolve_storage_banner(&app),
+            Some(StorageBannerKind::Error {
+                retry: StorageRetryTarget::None,
+                ..
+            })
+        ));
     }
 }

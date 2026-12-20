@@ -112,6 +112,15 @@ fn color_to_u8(v: PaperColor) -> u8 {
         PaperColor::WarmCream => 0,
         PaperColor::PureWhite => 1,
         PaperColor::DarkSlate => 2,
+        PaperColor::Sepia => 3,
+        PaperColor::LightGray => 4,
+        PaperColor::YellowPaper => 5,
+        PaperColor::SageGreen => 6,
+        PaperColor::MistBlue => 7,
+        PaperColor::SoftRose => 8,
+        PaperColor::WarmNight => 9,
+        PaperColor::DeepNavy => 10,
+        PaperColor::OledBlack => 11,
     }
 }
 
@@ -120,6 +129,15 @@ fn u8_to_color(b: u8) -> Result<PaperColor, FormatError> {
         0 => Ok(PaperColor::WarmCream),
         1 => Ok(PaperColor::PureWhite),
         2 => Ok(PaperColor::DarkSlate),
+        3 => Ok(PaperColor::Sepia),
+        4 => Ok(PaperColor::LightGray),
+        5 => Ok(PaperColor::YellowPaper),
+        6 => Ok(PaperColor::SageGreen),
+        7 => Ok(PaperColor::MistBlue),
+        8 => Ok(PaperColor::SoftRose),
+        9 => Ok(PaperColor::WarmNight),
+        10 => Ok(PaperColor::DeepNavy),
+        11 => Ok(PaperColor::OledBlack),
         other => Err(FormatError::BinaryCorrupt(format!(
             "unknown paper color tag {other}"
         ))),

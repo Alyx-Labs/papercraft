@@ -35,6 +35,7 @@ pub use papercraft_compose::{
     strip_math_delimiters, text_has_mixed_math_delimiters, with_pdf_renderer,
 };
 pub use papercraft_format::{looks_like_package_bytes, looks_like_sticker_pack_bytes};
+pub use sync_state::WorkspaceLockHandoff;
 
 use std::collections::HashSet;
 use std::sync::Arc;

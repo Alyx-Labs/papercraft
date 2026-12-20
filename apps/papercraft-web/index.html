@@ -61,6 +61,8 @@
     <link data-trunk rel="copy-file" href="../papercraft/assets/branding/papercraft-256.png" />
     <link data-trunk rel="copy-file" href="privacy/index.html" data-target-path="privacy" />
     <link data-trunk rel="copy-file" href="../../crates/ui-egui/assets/fonts/BricolageGrotesque-Bold.ttf" />
+    <link rel="preload" href="./papercraft-256.png" as="image" type="image/png" fetchpriority="high" />
+    <link rel="preload" href="./BricolageGrotesque-Bold.ttf" as="font" type="font/ttf" crossorigin />
     <link data-trunk rel="rust" data-bin="papercraft_app" />
 
     <style>
@@ -214,20 +216,38 @@
             object-fit: contain;
         }
 
+        .splash-logo.is-loading img {
+            opacity: 0;
+        }
+
+        .splash-logo.is-fallback img {
+            display: none;
+        }
+
         .splash-logo-fallback {
+            position: absolute;
+            inset: 0;
             display: none;
             inline-size: 100%;
             block-size: 100%;
             place-items: center;
+            border-radius: 22%;
             background: #82CAF2;
             font-family: "Bricolage Grotesque", -apple-system, BlinkMacSystemFont, sans-serif;
+            font-size-adjust: from-font;
             font-weight: 700;
             font-size: clamp(1.45rem, 1rem + 2vw, 2rem);
             letter-spacing: -0.02em;
             color: #092434;
         }
 
+        .splash-logo.is-loading .splash-logo-fallback,
+        .splash-logo.is-fallback .splash-logo-fallback {
+            display: grid;
+        }
+
         .splash-title-group {
+            flex: 1 1 auto;
             min-inline-size: 0;
             display: flex;
             flex-direction: column;
@@ -236,6 +256,7 @@
 
         .splash-wordmark {
             font-family: "Bricolage Grotesque", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            font-size-adjust: from-font;
             font-weight: 700;
             font-size: clamp(1.75rem, 1.15rem + 4vw, 2.85rem);
             line-height: 1.06;
@@ -249,13 +270,31 @@
             color: var(--accent-brand);
         }
 
+        .splash-subtitle-row {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 0.15rem 0.75rem;
+            min-inline-size: 0;
+        }
+
         .splash-subtitle {
             margin: 0;
             font-size: clamp(0.95rem, 0.8rem + 0.8vw, 1.2rem);
             line-height: 1.35;
             font-weight: 500;
             color: var(--text-muted);
-            text-wrap: balance;
+        }
+
+        .splash-version {
+            margin-inline-start: auto;
+            font-size: clamp(0.75rem, 0.68rem + 0.35vw, 0.875rem);
+            line-height: 1.35;
+            font-weight: 500;
+            font-variant-numeric: tabular-nums;
+            color: var(--text-muted);
+            white-space: nowrap;
         }
 
         .splash-progress {
@@ -375,6 +414,10 @@
                 font-size: clamp(0.95rem, 0.8rem + 0.9cqi, 1.2rem);
             }
 
+            .splash-version {
+                font-size: clamp(0.75rem, 0.68rem + 0.35cqi, 0.875rem);
+            }
+
             .splash-progress {
                 gap: clamp(0.625rem, 0.45rem + 0.8cqi, 0.875rem);
             }
@@ -488,19 +531,24 @@
     <div id="loading" role="status" aria-live="polite" aria-label="Loading Paper Craft">
         <div class="splash-shell">
             <div class="splash-brand">
-                <div class="splash-logo" aria-hidden="true">
+                <div class="splash-logo" id="splash-logo" aria-hidden="true">
                     <img
+                        id="splash-logo-img"
                         src="./papercraft-256.png"
                         alt=""
                         width="88"
                         height="88"
-                        onerror="this.style.display='none';this.nextElementSibling.style.display='grid';"
+                        fetchpriority="high"
+                        decoding="sync"
                     />
                     <span class="splash-logo-fallback">PC</span>
                 </div>
                 <div class="splash-title-group">
                     <h1 class="splash-wordmark">Paper <span class="craft">Craft</span></h1>
-                    <p class="splash-subtitle">Handwriting &amp; Notes Studio</p>
+                    <div class="splash-subtitle-row">
+                        <p class="splash-subtitle">Handwriting &amp; Notes Studio</p>
+                        <span class="splash-version" id="splash-version">v0.13.4-beta</span>
+                    </div>
                 </div>
             </div>
 
@@ -523,5 +571,35 @@
     </div>
 
     <canvas id="the_canvas_id"></canvas>
+
+    <script>
+        (function () {
+            var logo = document.getElementById("splash-logo");
+            var img = document.getElementById("splash-logo-img");
+            if (!logo || !img) return;
+
+            function markLoaded() {
+                logo.classList.remove("is-loading", "is-fallback");
+            }
+
+            function markFallback() {
+                logo.classList.remove("is-loading");
+                logo.classList.add("is-fallback");
+            }
+
+            if (img.complete) {
+                if (img.naturalWidth > 0) {
+                    markLoaded();
+                } else {
+                    markFallback();
+                }
+                return;
+            }
+
+            logo.classList.add("is-loading");
+            img.addEventListener("load", markLoaded, { once: true });
+            img.addEventListener("error", markFallback, { once: true });
+        })();
+    </script>
 </body>
 </html>

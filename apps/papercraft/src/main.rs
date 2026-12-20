@@ -24,6 +24,29 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const DIAGNOSTIC_LOG_FILE: &str = "papercraft.log";
 const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 256 * 1024;
 const MAX_LOG_LINE_CHARS: usize = 2048;
+const STARTUP_LOCK_WAIT_DEFAULT: std::time::Duration = std::time::Duration::from_millis(2000);
+const STARTUP_LOCK_WAIT_AFTER_UPDATE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn is_update_relaunch_launch<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg.as_ref() == papercraft_updater::UPDATE_RELAUNCH_ARG)
+}
+
+fn startup_workspace_lock_wait(
+    is_update_relaunch: bool,
+    previous_binary_still_running: bool,
+) -> std::time::Duration {
+    if is_update_relaunch || previous_binary_still_running {
+        STARTUP_LOCK_WAIT_AFTER_UPDATE
+    } else {
+        STARTUP_LOCK_WAIT_DEFAULT
+    }
+}
 
 fn sanitize_log_line(raw: &str) -> String {
     let mut out = String::new();
@@ -426,7 +449,11 @@ fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
 }
 
 fn main() -> eframe::Result {
-    papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraft);
+    let cleanup =
+        papercraft_updater::cleanup_stale_files_with_report(papercraft_updater::AppId::PaperCraft);
+    let is_update_relaunch = is_update_relaunch_launch(std::env::args());
+    let lock_wait =
+        startup_workspace_lock_wait(is_update_relaunch, cleanup.previous_binary_still_running);
     let library_dir = papercraft_engine::default_library_dir();
     install_panic_logger(library_dir.clone());
 
@@ -447,9 +474,12 @@ fn main() -> eframe::Result {
     };
 
     let session = match library_dir.clone() {
-        Some(dir) => Session::open_desktop_library(dir),
+        Some(dir) => Session::open_desktop_library_with_lock_wait(dir, lock_wait),
         None => Session::default(),
     };
+    if is_update_relaunch || cleanup.previous_binary_still_running {
+        papercraft_updater::cleanup_stale_files(papercraft_updater::AppId::PaperCraft);
+    }
 
     let result = eframe::run_native(
         "PaperCraft",
@@ -503,5 +533,38 @@ mod tests {
         let reset_content = std::fs::read_to_string(&log_path).expect("rotated log should read");
         assert!(reset_content.len() < 512);
         assert!(reset_content.contains("[panic] rotated entry"));
+    }
+
+    #[test]
+    fn update_relaunch_arg_detection_checks_cli_flags_only() {
+        assert!(!is_update_relaunch_launch(["papercraft.exe"]));
+        assert!(!is_update_relaunch_launch([
+            papercraft_updater::UPDATE_RELAUNCH_ARG
+        ]));
+        assert!(is_update_relaunch_launch([
+            "papercraft.exe",
+            papercraft_updater::UPDATE_RELAUNCH_ARG
+        ]));
+        assert!(!is_update_relaunch_launch(["papercraft.exe", "--other"]));
+    }
+
+    #[test]
+    fn startup_workspace_lock_wait_extends_after_update() {
+        assert_eq!(
+            startup_workspace_lock_wait(false, false),
+            STARTUP_LOCK_WAIT_DEFAULT
+        );
+        assert_eq!(
+            startup_workspace_lock_wait(true, false),
+            STARTUP_LOCK_WAIT_AFTER_UPDATE
+        );
+        assert_eq!(
+            startup_workspace_lock_wait(false, true),
+            STARTUP_LOCK_WAIT_AFTER_UPDATE
+        );
+        assert_eq!(
+            startup_workspace_lock_wait(true, true),
+            STARTUP_LOCK_WAIT_AFTER_UPDATE
+        );
     }
 }

@@ -163,10 +163,26 @@ fn check_dir_writable(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// CLI argument passed to the updated binary when relaunched automatically after an in-app update.
+pub const UPDATE_RELAUNCH_ARG: &str = "--update-relaunch";
+
+/// Summary of startup cleanup for stale updater backup and staging artifacts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CleanupReport {
+    /// True when a `.old` backup of the previous executable still exists after removal
+    /// attempts (e.g. on Windows while the pre-update process is still shutting down).
+    pub previous_binary_still_running: bool,
+}
+
 /// Best-effort startup cleanup for backup `.old` and interrupted `.update.part` / `.update.stage` files.
 pub fn cleanup_stale_files(app: AppId) {
+    let _ = cleanup_stale_files_with_report(app);
+}
+
+/// Best-effort startup cleanup returning whether a previous `.old` executable remained locked.
+pub fn cleanup_stale_files_with_report(app: AppId) -> CleanupReport {
     let Ok(exe) = std::env::current_exe() else {
-        return;
+        return CleanupReport::default();
     };
     let appimage_env = std::env::var_os("APPIMAGE").map(PathBuf::from);
     let target = if let Some(img) = appimage_env.filter(|p| !p.as_os_str().is_empty()) {
@@ -176,26 +192,39 @@ pub fn cleanup_stale_files(app: AppId) {
     } else {
         exe
     };
-    cleanup_stale_files_near_target(&target, app);
+    cleanup_stale_files_near_target_with_report(&target, app)
 }
 
 /// Removes stale `.old`, `.update.part`, and `.update.stage` artifacts next to `target_path`.
 pub fn cleanup_stale_files_near_target(target_path: &Path, app: AppId) {
+    let _ = cleanup_stale_files_near_target_with_report(target_path, app);
+}
+
+/// Removes stale artifacts next to `target_path` and reports whether a `.old` backup still exists.
+pub fn cleanup_stale_files_near_target_with_report(
+    target_path: &Path,
+    app: AppId,
+) -> CleanupReport {
+    let mut report = CleanupReport::default();
     let Some(dir) = target_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return;
+        return report;
     };
     if let Some(target_name) = target_path.file_name().and_then(|n| n.to_str()) {
         let old_primary = dir.join(format!("{target_name}.old"));
-        remove_path_best_effort(&old_primary);
+        if remove_backup_and_check_remaining(&old_primary) {
+            report.previous_binary_still_running = true;
+        }
         for idx in 1..=5 {
             let indexed = dir.join(format!("{target_name}.old.{idx}"));
-            remove_path_best_effort(&indexed);
+            if remove_backup_and_check_remaining(&indexed) {
+                report.previous_binary_still_running = true;
+            }
         }
     }
 
     let prefix = app.manifest_key();
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return report;
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -210,6 +239,15 @@ pub fn cleanup_stale_files_near_target(target_path: &Path, app: AppId) {
             remove_path_best_effort(&path);
         }
     }
+    report
+}
+
+fn remove_backup_and_check_remaining(path: &Path) -> bool {
+    if fs::symlink_metadata(path).is_err() {
+        return false;
+    }
+    remove_path_best_effort(path);
+    fs::symlink_metadata(path).is_ok()
 }
 
 fn remove_path_best_effort(path: &Path) {
@@ -453,6 +491,8 @@ pub fn spawn_relaunched_app(launch_path: &Path, format: AssetFormat) -> Result<(
             Command::new("open")
                 .arg("-n")
                 .arg(launch_path)
+                .arg("--args")
+                .arg(UPDATE_RELAUNCH_ARG)
                 .spawn()
                 .map_err(|err| UpdateError::RelaunchFailed(err.to_string()))?;
             return Ok(());
@@ -472,6 +512,7 @@ pub fn spawn_relaunched_app(launch_path: &Path, format: AssetFormat) -> Result<(
     #[cfg(not(target_os = "linux"))]
     let _ = format;
 
+    cmd.arg(UPDATE_RELAUNCH_ARG);
     cmd.spawn()
         .map_err(|err| UpdateError::RelaunchFailed(err.to_string()))?;
     Ok(())
@@ -487,6 +528,19 @@ pub fn apply_staged_update_and_relaunch_with_shortcut(
     staged: &StagedUpdate,
     sync_desktop_shortcut: bool,
 ) -> Result<(), UpdateError> {
+    apply_staged_update_and_relaunch_with_hooks(staged, sync_desktop_shortcut, || {})
+}
+
+/// Installs `staged` in place, optionally refreshes the OS Desktop shortcut, invokes
+/// `before_relaunch` once the replacement succeeds, and then relaunches the updated binary.
+pub fn apply_staged_update_and_relaunch_with_hooks<F>(
+    staged: &StagedUpdate,
+    sync_desktop_shortcut: bool,
+    before_relaunch: F,
+) -> Result<(), UpdateError>
+where
+    F: FnOnce(),
+{
     let launch_path = replace_binary_on_disk(
         &staged.staged_path,
         &staged.target_path,
@@ -499,6 +553,7 @@ pub fn apply_staged_update_and_relaunch_with_shortcut(
     {
         log::warn!("Update succeeded, but refreshing the Desktop shortcut failed: {err}");
     }
+    before_relaunch();
     spawn_relaunched_app(&launch_path, staged.format)
 }
 
@@ -613,5 +668,38 @@ mod tests {
         assert!(!backup.exists());
         assert!(!partial.exists());
         assert_eq!(fs::read(&target).unwrap(), b"new-binary-v2");
+    }
+
+    #[test]
+    fn cleanup_stale_files_near_target_with_report_clears_old_backup() {
+        let tmp = temp_dir("cleanup_report");
+        let target = tmp.0.join("papercraft.exe");
+        let backup = tmp.0.join("papercraft.exe.old");
+        fs::write(&target, b"new-binary").unwrap();
+        fs::write(&backup, b"old-binary").unwrap();
+
+        let report = cleanup_stale_files_near_target_with_report(&target, AppId::PaperCraft);
+        assert!(!report.previous_binary_still_running);
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn apply_staged_update_skips_before_relaunch_hook_when_replace_fails() {
+        let tmp = temp_dir("hook_skip");
+        let staged = StagedUpdate {
+            app: AppId::PaperCraft,
+            version: SemVer::parse("0.14.0").unwrap(),
+            staged_path: tmp.0.join("missing.update.stage"),
+            target_path: tmp.0.join("papercraft.exe"),
+            format: AssetFormat::Exe,
+            sha256: String::new(),
+        };
+
+        let mut hook_called = false;
+        let res = apply_staged_update_and_relaunch_with_hooks(&staged, false, || {
+            hook_called = true;
+        });
+        assert!(res.is_err());
+        assert!(!hook_called);
     }
 }

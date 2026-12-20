@@ -238,7 +238,7 @@ fn draw_release_header_card(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_icon(ui.painter(), icon_rect, Icon::MoveDown, t.accent);
+                paint_icon(ui.painter(), icon_rect, Icon::MoveDown, t.accent_icon_fg());
                 ui.label(
                     RichText::new(format!("{current_ver} -> {new_ver}"))
                         .size(14.0)

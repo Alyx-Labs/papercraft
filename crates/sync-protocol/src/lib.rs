@@ -25,7 +25,9 @@ pub use compatibility::ServerCompatibilityStatus;
 ///
 /// v2 adds `PageImage::math` (JSON `math` field and binary v2 `EXT_TAG_IMAGE_MATH`) so older v1
 /// servers cannot silently strip LaTeX equation metadata during document re-serialization.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// v3 adds expanded `PaperColor` presets (binary v2 color tags `3..=11` and JSON variant names)
+/// which older v2 servers would reject on decode.
+pub const PROTOCOL_VERSION: u32 = 3;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
@@ -1186,6 +1188,25 @@ pub fn now_unix_ms() -> i64 {
     } else {
         0
     }
+}
+
+/// Converts a UNIX timestamp in milliseconds to local civil `(year, month, day, hour, minute)` on WebAssembly.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn local_civil_datetime_wasm(unix_ms: i64) -> Option<(i32, u8, u8, u8, u8)> {
+    let d = js_sys::Date::new_0();
+    let t = d.set_time(unix_ms as f64);
+    if !t.is_finite() {
+        return None;
+    }
+    let year = i32::try_from(d.get_full_year()).ok()?;
+    let month = u8::try_from(d.get_month().saturating_add(1))
+        .ok()?
+        .clamp(1, 12);
+    let day = u8::try_from(d.get_date()).ok()?.clamp(1, 31);
+    let hour = u8::try_from(d.get_hours()).ok()?.min(23);
+    let minute = u8::try_from(d.get_minutes()).ok()?.min(59);
+    Some((year, month, day, hour, minute))
 }
 
 #[cfg(test)]

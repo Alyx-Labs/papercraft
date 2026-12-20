@@ -79,6 +79,7 @@ pub enum Icon {
     FolderOpen,
     FolderSidebar,
     FolderSidebarOpen,
+    FolderCard,
     FolderPlus,
     FolderPen,
     MoveToFolder,
@@ -244,6 +245,7 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::FolderOpen => include_str!("../assets/icons/lucide/folder-open.svg"),
         Icon::FolderSidebar => include_str!("../assets/icons/navigation/folder-closed.svg"),
         Icon::FolderSidebarOpen => include_str!("../assets/icons/navigation/folder-open.svg"),
+        Icon::FolderCard => include_str!("../assets/icons/navigation/folder-card.svg"),
         Icon::FolderPlus => include_str!("../assets/icons/lucide/folder-plus.svg"),
         Icon::FolderPen => include_str!("../assets/icons/lucide/folder-pen.svg"),
         Icon::MoveToFolder => include_str!("../assets/icons/lucide/folder-input.svg"),
@@ -459,6 +461,85 @@ fn apply_dynamic_tool_color(icon: Icon, raw_svg: &str, rgb: [u8; 3]) -> String {
         .replace("__PC_CARD__", &rgb_hex(pal.text_card_bg))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FolderCardPalette {
+    shadow_outer: [u8; 3],
+    shadow_inner: [u8; 3],
+    back_top: [u8; 3],
+    back_bottom: [u8; 3],
+    front_top: [u8; 3],
+    front_mid: [u8; 3],
+    front_bottom: [u8; 3],
+    back_stroke: [u8; 3],
+    front_stroke: [u8; 3],
+}
+
+impl FolderCardPalette {
+    fn from_rgb(rgb: [u8; 3]) -> Self {
+        let luma = rgb_luma(rgb);
+        if luma < 32.0 {
+            Self {
+                shadow_outer: rgb,
+                shadow_inner: [0, 0, 0],
+                back_top: mix_rgb(rgb, [148, 163, 184], 0.28),
+                back_bottom: mix_rgb(rgb, [15, 23, 42], 0.35),
+                front_top: mix_rgb(rgb, [203, 213, 225], 0.42),
+                front_mid: mix_rgb(rgb, [148, 163, 184], 0.22),
+                front_bottom: mix_rgb(rgb, [15, 23, 42], 0.20),
+                back_stroke: mix_rgb(rgb, [226, 232, 240], 0.48),
+                front_stroke: mix_rgb(rgb, [241, 245, 249], 0.62),
+            }
+        } else if luma > 228.0 {
+            Self {
+                shadow_outer: mix_rgb(rgb, [100, 116, 139], 0.38),
+                shadow_inner: mix_rgb(rgb, [30, 41, 59], 0.58),
+                back_top: mix_rgb(rgb, [148, 163, 184], 0.16),
+                back_bottom: mix_rgb(rgb, [100, 116, 139], 0.32),
+                front_top: mix_rgb(rgb, [255, 255, 255], 0.40),
+                front_mid: mix_rgb(rgb, [148, 163, 184], 0.14),
+                front_bottom: mix_rgb(rgb, [71, 85, 105], 0.28),
+                back_stroke: mix_rgb(rgb, [100, 116, 139], 0.36),
+                front_stroke: mix_rgb(rgb, [148, 163, 184], 0.26),
+            }
+        } else {
+            Self {
+                shadow_outer: mix_rgb(rgb, [0, 0, 0], 0.06),
+                shadow_inner: mix_rgb(rgb, [0, 0, 0], 0.56),
+                back_top: mix_rgb(rgb, [255, 255, 255], 0.14),
+                back_bottom: mix_rgb(rgb, [0, 0, 0], 0.14),
+                front_top: mix_rgb(rgb, [255, 255, 255], 0.46),
+                front_mid: mix_rgb(rgb, [255, 255, 255], 0.16),
+                front_bottom: mix_rgb(rgb, [0, 0, 0], 0.18),
+                back_stroke: mix_rgb(rgb, [255, 255, 255], 0.48),
+                front_stroke: mix_rgb(rgb, [255, 255, 255], 0.68),
+            }
+        }
+    }
+}
+
+fn apply_folder_card_color(raw_svg: &str, rgb: [u8; 3]) -> String {
+    let pal = FolderCardPalette::from_rgb(rgb);
+    raw_svg
+        .replace("#2589e6", "__PC_FC_SHADOW_OUTER__")
+        .replace("#0d477a", "__PC_FC_SHADOW_INNER__")
+        .replace("#3fa3f5", "__PC_FC_BACK_TOP__")
+        .replace("#2580d4", "__PC_FC_BACK_BOTTOM__")
+        .replace("#7fd0ff", "__PC_FC_FRONT_TOP__")
+        .replace("#42a5f5", "__PC_FC_FRONT_MID__")
+        .replace("#217bd1", "__PC_FC_FRONT_BOTTOM__")
+        .replace("#8cd1ff", "__PC_FC_BACK_STROKE__")
+        .replace("#b8e7ff", "__PC_FC_FRONT_STROKE__")
+        .replace("__PC_FC_SHADOW_OUTER__", &rgb_hex(pal.shadow_outer))
+        .replace("__PC_FC_SHADOW_INNER__", &rgb_hex(pal.shadow_inner))
+        .replace("__PC_FC_BACK_TOP__", &rgb_hex(pal.back_top))
+        .replace("__PC_FC_BACK_BOTTOM__", &rgb_hex(pal.back_bottom))
+        .replace("__PC_FC_FRONT_TOP__", &rgb_hex(pal.front_top))
+        .replace("__PC_FC_FRONT_MID__", &rgb_hex(pal.front_mid))
+        .replace("__PC_FC_FRONT_BOTTOM__", &rgb_hex(pal.front_bottom))
+        .replace("__PC_FC_BACK_STROKE__", &rgb_hex(pal.back_stroke))
+        .replace("__PC_FC_FRONT_STROKE__", &rgb_hex(pal.front_stroke))
+}
+
 fn apply_thin_lucide_stroke(svg: &str) -> String {
     if svg.contains("stroke-width=\"1.35\"") {
         svg.replace("stroke-width=\"1.35\"", "stroke-width=\"1.15\"")
@@ -477,12 +558,20 @@ enum IconAssetVariant {
         outline: MulticolorOutline,
         rgb: [u8; 3],
     },
+    FolderCardDynamic {
+        rgb: [u8; 3],
+    },
 }
 
+/// Natural width-to-height aspect ratio of `assets/icons/navigation/folder-card.svg`.
+pub(crate) const FOLDER_CARD_SVG_ASPECT: f32 = 360.0 / 310.0;
+
 const DYNAMIC_ICON_CACHE_CAPACITY: usize = 8;
+const FOLDER_CARD_CACHE_CAPACITY: usize = 24;
+const MAX_FOLDER_CARD_RASTER_PX: u32 = 384;
 const MAX_ICON_RASTER_PX: u32 = 512;
 const MAX_ICON_CACHE_ENTRIES: usize = 256;
-const MAX_ICON_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ICON_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const STALE_SCALE_GRACE_PASSES: u64 = 2;
 const MAX_HOT_SIZES_PER_ICON: usize = 2;
 
@@ -701,6 +790,33 @@ impl IconTextureCache {
         }
     }
 
+    fn evict_excess_folder_card_colors(&mut self, keep_key: IconCacheKey) {
+        let mut matching: Vec<(u64, IconCacheKey)> = self
+            .entries
+            .iter()
+            .filter(|(k, _)| {
+                k.icon == keep_key.icon
+                    && matches!(k.variant, IconAssetVariant::FolderCardDynamic { .. })
+            })
+            .map(|(k, e)| (e.last_used_seq, *k))
+            .collect();
+        if matching.len() <= FOLDER_CARD_CACHE_CAPACITY {
+            return;
+        }
+        matching.sort_unstable_by_key(|(seq, _)| *seq);
+        let mut excess = matching.len() - FOLDER_CARD_CACHE_CAPACITY;
+        for (_, key) in matching {
+            if excess == 0 {
+                break;
+            }
+            if key == keep_key {
+                continue;
+            }
+            self.remove_key(&key);
+            excess -= 1;
+        }
+    }
+
     fn enforce_budget(&mut self, keep_key: IconCacheKey, current_pass: u64) {
         while self.entries.len() > MAX_ICON_CACHE_ENTRIES || self.total_bytes > MAX_ICON_CACHE_BYTES
         {
@@ -745,6 +861,8 @@ impl IconTextureCache {
 
         if let IconAssetVariant::ToolColorDynamic { outline, .. } = key.variant {
             self.evict_excess_dynamic_colors(key, outline);
+        } else if matches!(key.variant, IconAssetVariant::FolderCardDynamic { .. }) {
+            self.evict_excess_folder_card_colors(key);
         }
         self.enforce_budget(key, current_pass);
     }
@@ -763,6 +881,14 @@ fn prepare_icon_svg_and_name(
             let svg = recolored.replace("currentColor", outline.hex());
             let name = format!(
                 "papercraft-tool-{icon:?}-{outline:?}-{:02x}{:02x}{:02x}-{w}x{h}",
+                rgb[0], rgb[1], rgb[2]
+            );
+            (svg, name)
+        }
+        IconAssetVariant::FolderCardDynamic { rgb } => {
+            let svg = apply_folder_card_color(icon_svg(icon), rgb);
+            let name = format!(
+                "papercraft-folder-card-{:02x}{:02x}{:02x}-{w}x{h}",
                 rgb[0], rgb[1], rgb[2]
             );
             (svg, name)
@@ -953,6 +1079,52 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
 /// Paints a Lucide SVG icon centered inside `rect` using PaperCraft's fine toolbar stroke weight.
 pub(crate) fn paint_thin_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     paint_icon_styled_ex(painter, rect, icon, color, false, None, true);
+}
+
+/// Paints the translucent Library grid folder card SVG (`navigation/folder-card.svg`)
+/// snapped to physical pixels and dynamically recolored when `color` is `Some`.
+pub(crate) fn paint_folder_card_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    color: Option<Color32>,
+    alpha: f32,
+) {
+    let ppp = painter.pixels_per_point();
+    let Some(mut placement) = snap_icon_rect_to_pixels(rect, ppp) else {
+        return;
+    };
+    let max_px = placement.raster_px[0].max(placement.raster_px[1]);
+    if max_px > MAX_FOLDER_CARD_RASTER_PX {
+        let scale = MAX_FOLDER_CARD_RASTER_PX as f32 / max_px as f32;
+        placement.raster_px = [
+            ((placement.raster_px[0] as f32 * scale).round() as u32)
+                .clamp(1, MAX_FOLDER_CARD_RASTER_PX),
+            ((placement.raster_px[1] as f32 * scale).round() as u32)
+                .clamp(1, MAX_FOLDER_CARD_RASTER_PX),
+        ];
+    }
+    let variant = match color {
+        Some(c) => {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            IconAssetVariant::FolderCardDynamic { rgb: [r, g, b] }
+        }
+        None => IconAssetVariant::Lucide,
+    };
+    let tint = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
+    if let Some(texture) = icon_texture(
+        painter.ctx(),
+        Icon::FolderCard,
+        variant,
+        placement.raster_px,
+        ppp,
+    ) {
+        painter.image(
+            texture.id(),
+            placement.paint_rect,
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            tint,
+        );
+    }
 }
 
 struct ButtonStyle {
@@ -1623,12 +1795,12 @@ fn draw_styled_icon_button_with_opts(
         let (hover_fill, active_fill, rest_stroke_base, hover_stroke, active_stroke, active_fg) =
             if style.accent_filled {
                 (
-                    t.accent_hover,
-                    t.accent_hover,
+                    t.primary_btn_hover,
+                    t.primary_btn_hover,
                     Color32::TRANSPARENT,
                     Color32::TRANSPARENT,
                     Color32::TRANSPARENT,
-                    t.on_accent,
+                    t.primary_btn_fg,
                 )
             } else if style.on_header {
                 (
@@ -1656,9 +1828,9 @@ fn draw_styled_icon_button_with_opts(
             };
         let rest_fill = if style.accent_filled {
             if enabled {
-                t.accent
+                t.primary_btn_bg
             } else {
-                t.accent.gamma_multiply(0.5)
+                t.primary_btn_bg.gamma_multiply(0.5)
             }
         } else {
             crate::motion::lerp_color(Color32::TRANSPARENT, hover_fill, hover_t)
@@ -1684,7 +1856,7 @@ fn draw_styled_icon_button_with_opts(
             let c = crate::motion::lerp_color(text_rest, active_fg, select_t);
             (c, c)
         } else if style.accent_filled {
-            (t.on_accent, t.on_accent)
+            (t.primary_btn_fg, t.primary_btn_fg)
         } else {
             let text_c = crate::motion::lerp_color(text_rest, active_fg, select_t);
             let icon_active = if t.has_custom_icon_color {
@@ -2911,7 +3083,7 @@ pub fn chip_close_button(ui: &mut egui::Ui, tooltip: &str, color: Color32, t: &T
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(4), t.border.gamma_multiply(0.45));
         }
-        let fg = if resp.hovered() { t.text } else { color };
+        let fg = if resp.hovered() { t.icon_fg } else { color };
         paint_icon(ui.painter(), rect.shrink(2.5), Icon::Close, fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3056,12 +3228,7 @@ pub fn toggle_switch_row(
 pub fn section_card_header(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle: &str, t: &Tokens) {
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-        let icon_color = if t.has_custom_icon_color {
-            t.icon_fg
-        } else {
-            t.accent
-        };
-        paint_icon(ui.painter(), icon_rect, icon, icon_color);
+        paint_icon(ui.painter(), icon_rect, icon, t.accent_icon_fg());
         ui.add(
             egui::Label::new(egui::RichText::new(title).size(15.0).strong().color(t.text)).wrap(),
         );
@@ -3150,6 +3317,7 @@ mod tests {
             (Icon::FolderOpen, "FolderOpen"),
             (Icon::FolderSidebar, "FolderSidebar"),
             (Icon::FolderSidebarOpen, "FolderSidebarOpen"),
+            (Icon::FolderCard, "FolderCard"),
             (Icon::FolderPlus, "FolderPlus"),
             (Icon::FolderPen, "FolderPen"),
             (Icon::MoveToFolder, "MoveToFolder"),
@@ -4754,5 +4922,89 @@ mod tests {
             x0_after > x0_before + 1.0,
             "pill animation must advance toward clicked segment on click frame (before={x0_before}, after={x0_after})"
         );
+    }
+
+    #[test]
+    fn folder_card_svg_recolors_dynamically_and_rasterizes_without_sentinel_leaks() {
+        let raw = super::icon_svg(Icon::FolderCard);
+        assert!(raw.contains("viewBox=\"0 0 360 310\""));
+        assert!(!Icon::FolderCard.is_multicolor());
+        assert!(!Icon::FolderCard.supports_dynamic_color());
+
+        let mut samples = vec![
+            [0x00, 0x00, 0x00],
+            [0xFF, 0xFF, 0xFF],
+            [0x25, 0x89, 0xE6],
+            [0x3F, 0xA3, 0xF5],
+        ];
+        for &(_, hex) in papercraft_doc::FOLDER_COLOR_PRESETS {
+            let c = papercraft_color::Color::from_hex(hex).expect("valid preset hex");
+            let rgba = c.to_rgba8();
+            samples.push([rgba[0], rgba[1], rgba[2]]);
+        }
+        for rgb in samples {
+            let recolored = super::apply_folder_card_color(raw, rgb);
+            assert!(
+                !recolored.contains("__PC_FC_"),
+                "unresolved sentinel for {rgb:?}: {recolored}"
+            );
+            assert!(recolored.contains("viewBox=\"0 0 360 310\""));
+        }
+
+        // Verify actual SVG rasterization produces expected orange and green interior pixels.
+        let (orange_img, _) = super::rasterize_icon_svg(
+            Icon::FolderCard,
+            IconAssetVariant::FolderCardDynamic {
+                rgb: [0xEA, 0x58, 0x0C],
+            },
+            [180, 155],
+        )
+        .expect("orange folder card raster");
+        let orange_center = orange_img[(90, 90)];
+        assert!(
+            orange_center.a() > 160 && orange_center.r() > orange_center.b().saturating_add(60),
+            "expected opaque orange pixel at folder interior, got {orange_center:?}"
+        );
+
+        let (green_img, _) = super::rasterize_icon_svg(
+            Icon::FolderCard,
+            IconAssetVariant::FolderCardDynamic {
+                rgb: [0x16, 0xA3, 0x4A],
+            },
+            [180, 155],
+        )
+        .expect("green folder card raster");
+        let green_center = green_img[(90, 90)];
+        assert!(
+            green_center.a() > 160 && green_center.g() > green_center.r().saturating_add(40),
+            "expected opaque green pixel at folder interior, got {green_center:?}"
+        );
+
+        // Sweeping more than FOLDER_CARD_CACHE_CAPACITY colors evicts older entries cleanly.
+        let ctx = egui::Context::default();
+        for i in 0_u8..30 {
+            let _ = icon_texture(
+                &ctx,
+                Icon::FolderCard,
+                IconAssetVariant::FolderCardDynamic {
+                    rgb: [20 + i.saturating_mul(7), 90, 220 - i.saturating_mul(6)],
+                },
+                [90, 78],
+                1.0,
+            );
+        }
+        let cached_count = ctx.data(|d| {
+            d.get_temp::<super::IconTextureCache>(super::icon_cache_id())
+                .map_or(0, |c| {
+                    c.entries
+                        .keys()
+                        .filter(|k| {
+                            k.icon == Icon::FolderCard
+                                && matches!(k.variant, IconAssetVariant::FolderCardDynamic { .. })
+                        })
+                        .count()
+                })
+        });
+        assert_eq!(cached_count, super::FOLDER_CARD_CACHE_CAPACITY);
     }
 }

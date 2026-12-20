@@ -36,7 +36,8 @@ pub use store::{
     load_manifest_checked, profile_library_dir, rename_with_retry, resolve_account_library_dir,
     sanitize_account_dir_segment, sanitize_cached_sessions, sanitize_client_id,
     sanitize_profile_nickname, sanitize_remembered_accounts, save_global_state, save_manifest,
-    try_acquire_workspace_lock, write_bytes_atomic, write_bytes_atomic_private,
+    try_acquire_workspace_lock, try_acquire_workspace_lock_with_wait, unlock_workspace_lock_file,
+    write_bytes_atomic, write_bytes_atomic_private,
 };
 pub use types::{
     ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspaceTarget, EntitySyncStatus,
@@ -451,6 +452,38 @@ mod tests {
             crate::try_acquire_workspace_lock(&dir.0),
             crate::WorkspaceLockOutcome::Acquired(_)
         ));
+    }
+
+    #[test]
+    fn workspace_lock_with_wait_acquires_once_holder_drops() {
+        let dir = temp_dir("workspace_lock_wait_ok");
+        let lock1 = match crate::try_acquire_workspace_lock(&dir.0) {
+            crate::WorkspaceLockOutcome::Acquired(f) => f,
+            other => panic!("expected initial lock acquisition, got {other:?}"),
+        };
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            crate::unlock_workspace_lock_file(&lock1);
+            drop(lock1);
+        });
+        let acquired =
+            crate::try_acquire_workspace_lock_with_wait(&dir.0, std::time::Duration::from_secs(2));
+        handle.join().unwrap();
+        assert!(matches!(acquired, crate::WorkspaceLockOutcome::Acquired(_)));
+    }
+
+    #[test]
+    fn workspace_lock_with_wait_times_out_when_busy() {
+        let dir = temp_dir("workspace_lock_wait_busy");
+        let _lock1 = match crate::try_acquire_workspace_lock(&dir.0) {
+            crate::WorkspaceLockOutcome::Acquired(f) => f,
+            other => panic!("expected initial lock acquisition, got {other:?}"),
+        };
+        let outcome = crate::try_acquire_workspace_lock_with_wait(
+            &dir.0,
+            std::time::Duration::from_millis(80),
+        );
+        assert!(matches!(outcome, crate::WorkspaceLockOutcome::Busy));
     }
 
     #[test]

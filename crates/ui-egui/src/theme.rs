@@ -66,6 +66,9 @@ pub struct Tokens {
     pub accent_hover: Color32,
     pub accent_soft: Color32,
     pub on_accent: Color32,
+    pub primary_btn_bg: Color32,
+    pub primary_btn_hover: Color32,
+    pub primary_btn_fg: Color32,
     pub field_bg: Color32,
     pub tab_strip_bg: Color32,
     pub tab_strip_fg: Color32,
@@ -167,6 +170,19 @@ impl Tokens {
         Self::for_theme_with_infinite(prefs.theme, prefs.infinite_theme)
     }
 
+    /// Foreground color for chrome icons that normally highlight with `accent`
+    /// (section headers, modal badges, selection checks) while honoring a manual
+    /// Infinite `icon_color` override when set.
+    #[inline]
+    #[must_use]
+    pub const fn accent_icon_fg(&self) -> Color32 {
+        if self.has_custom_icon_color {
+            self.icon_fg
+        } else {
+            self.accent
+        }
+    }
+
     /// Subtle recessed surface for preview wells and thumbnail trays inside chrome cards and modals.
     /// Derived exclusively from UI chrome tokens so manual `InfiniteThemeConfig::canvas_color`
     /// overrides never bleed into dialogs, popovers, or preview tiles.
@@ -209,6 +225,9 @@ impl Tokens {
 
             let text = shift(self.text);
             let text_muted = shift(self.text_muted);
+            let accent = shift(self.accent);
+            let accent_hover = shift(self.accent_hover);
+            let on_accent = shift(self.on_accent);
             let mut base = Self {
                 is_dark: self.is_dark,
                 toolbar_bg: shift(self.toolbar_bg),
@@ -220,10 +239,13 @@ impl Tokens {
                 icon_fg: text,
                 icon_fg_muted: text_muted,
                 has_custom_icon_color: false,
-                accent: shift(self.accent),
-                accent_hover: shift(self.accent_hover),
+                accent,
+                accent_hover,
                 accent_soft: shift(self.accent_soft),
-                on_accent: shift(self.on_accent),
+                on_accent,
+                primary_btn_bg: accent,
+                primary_btn_hover: accent_hover,
+                primary_btn_fg: on_accent,
                 field_bg: shift(self.field_bg),
                 tab_strip_bg: shift(self.tab_strip_bg),
                 tab_strip_fg: shift(self.tab_strip_fg),
@@ -253,6 +275,9 @@ impl Tokens {
         if let Some(icon_color) = clean.icon_color {
             out.apply_manual_icon_color(icon_color, clean.auto_contrast);
         }
+        if let Some(button_color) = clean.button_color {
+            out.apply_manual_button_color(button_color, clean.auto_contrast);
+        }
         if let Some(canvas_color) = clean.canvas_color {
             out.canvas_bg = to_color32(InfiniteThemeConfig::sanitize_custom_color(canvas_color));
         }
@@ -266,7 +291,12 @@ impl Tokens {
             self.header_track_bg,
             self.header_control_hover,
         ];
-        let body_bgs = [self.panel_bg, self.toolbar_bg, self.field_bg];
+        let body_bgs = [
+            self.panel_bg,
+            self.toolbar_bg,
+            self.field_bg,
+            self.accent_soft,
+        ];
 
         let header_fg = if auto_contrast {
             ensure_contrast_against(raw, &header_bgs, 4.5, None)
@@ -328,6 +358,39 @@ impl Tokens {
         self.icon_fg = icon_fg;
         self.icon_fg_muted = icon_fg_muted;
         self.has_custom_icon_color = true;
+    }
+
+    fn apply_manual_button_color(&mut self, button_color: Color, auto_contrast: bool) {
+        let raw = to_color32(InfiniteThemeConfig::sanitize_custom_color(button_color));
+        let body_bgs = [self.panel_bg, self.toolbar_bg, self.field_bg];
+        let bg = if auto_contrast {
+            // Preserve vivid picked button hues while lifting pure white-on-white or
+            // black-on-black buttons off surrounding chrome surfaces.
+            ensure_contrast_against(raw, &body_bgs, 1.30, Some(self.is_dark))
+        } else {
+            raw
+        };
+        let bg_ok_l = oklch_lightness(to_doc_color(bg));
+        let hover_target_l = if bg_ok_l < 0.35 {
+            (bg_ok_l + 0.08).min(0.95)
+        } else {
+            (bg_ok_l - 0.06).max(0.18)
+        };
+        let hover = with_oklch_l(bg, hover_target_l);
+        let dark_fg = Color32::from_rgb(0x14, 0x18, 0x20);
+        let pick_fg = if wcag_contrast(Color32::WHITE, bg) >= wcag_contrast(dark_fg, bg) {
+            Color32::WHITE
+        } else {
+            dark_fg
+        };
+        let fg = if auto_contrast {
+            ensure_contrast_against(pick_fg, &[bg, hover], 4.5, None)
+        } else {
+            pick_fg
+        };
+        self.primary_btn_bg = bg;
+        self.primary_btn_hover = hover;
+        self.primary_btn_fg = fg;
     }
 
     fn with_infinite_custom_color(
@@ -579,6 +642,9 @@ impl Tokens {
                 accent_hover,
                 accent_soft,
                 on_accent,
+                primary_btn_bg: accent,
+                primary_btn_hover: accent_hover,
+                primary_btn_fg: on_accent,
                 field_bg,
                 tab_strip_bg,
                 tab_strip_fg,
@@ -696,6 +762,9 @@ impl Tokens {
             accent_hover,
             accent_soft,
             on_accent,
+            primary_btn_bg: accent,
+            primary_btn_hover: accent_hover,
+            primary_btn_fg: on_accent,
             field_bg,
             tab_strip_bg,
             tab_strip_fg,
@@ -844,6 +913,9 @@ impl Tokens {
         self.accent_hover =
             ensure_contrast_against(self.accent_hover, &body_bgs, 4.5, Some(body_fg_is_light));
         self.on_accent = ensure_contrast_against(self.on_accent, &[self.accent], 4.5, None);
+        self.primary_btn_bg = self.accent;
+        self.primary_btn_hover = self.accent_hover;
+        self.primary_btn_fg = self.on_accent;
         self.border = ensure_contrast_against(
             self.border,
             &[self.panel_bg, self.field_bg],
@@ -890,6 +962,9 @@ impl Tokens {
                 Some(false),
             )
         };
+        self.primary_btn_bg = self.accent;
+        self.primary_btn_hover = self.accent_hover;
+        self.primary_btn_fg = self.on_accent;
         self.border = ensure_contrast_against(
             self.border,
             &[self.panel_bg, self.field_bg],
@@ -915,6 +990,9 @@ impl Tokens {
             accent_hover: Color32::from_rgb(0x2A, 0x58, 0x77),
             accent_soft: Color32::from_rgb(0xE8, 0xF1, 0xF6),
             on_accent: Color32::WHITE,
+            primary_btn_bg: Color32::from_rgb(0x35, 0x6B, 0x8F),
+            primary_btn_hover: Color32::from_rgb(0x2A, 0x58, 0x77),
+            primary_btn_fg: Color32::WHITE,
             field_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             tab_strip_bg: Color32::from_rgb(0x32, 0x7A, 0x9F),
             tab_strip_fg: Color32::WHITE,
@@ -955,6 +1033,9 @@ impl Tokens {
             accent_hover: Color32::from_rgb(0x9F, 0xD7, 0xF7),
             accent_soft: Color32::from_rgb(0x1F, 0x3A, 0x4A),
             on_accent: Color32::from_rgb(0x09, 0x24, 0x34),
+            primary_btn_bg: Color32::from_rgb(0x82, 0xCA, 0xF2),
+            primary_btn_hover: Color32::from_rgb(0x9F, 0xD7, 0xF7),
+            primary_btn_fg: Color32::from_rgb(0x09, 0x24, 0x34),
             field_bg: Color32::from_rgb(0x2F, 0x34, 0x3D),
             tab_strip_bg: Color32::from_rgb(0x19, 0x1B, 0x20),
             tab_strip_fg: Color32::from_rgb(0xEF, 0xF2, 0xF7),
@@ -1914,5 +1995,96 @@ mod tests {
                 base_tokens.slider_track_bg()
             );
         }
+    }
+
+    #[test]
+    fn manual_button_color_overrides_primary_buttons_without_altering_chrome() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let ui_white = Color::WHITE;
+        let crimson = Color::from_hex("#CD0909").unwrap();
+        let yellow = Color::from_hex("#FACC15").unwrap();
+        let pure_white = Color::WHITE;
+        let pure_black = Color::BLACK;
+
+        for (theme, btn_col) in [
+            (UiTheme::Light, crimson),
+            (UiTheme::Dark, crimson),
+            (UiTheme::Light, yellow),
+            (UiTheme::Dark, yellow),
+            (UiTheme::Light, pure_white),
+            (UiTheme::Dark, pure_black),
+        ] {
+            let base_cfg = InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(ui_white),
+                tint_intensity: 0.0,
+                ..InfiniteThemeConfig::default()
+            };
+            let base = Tokens::for_theme_with_infinite(theme, base_cfg);
+            let custom = Tokens::for_theme_with_infinite(
+                theme,
+                InfiniteThemeConfig {
+                    button_color: Some(btn_col),
+                    ..base_cfg
+                },
+            );
+
+            assert_eq!(custom.header_bg, base.header_bg);
+            assert_eq!(custom.panel_bg, base.panel_bg);
+            assert_eq!(custom.toolbar_bg, base.toolbar_bg);
+            assert_eq!(custom.accent, base.accent);
+            assert_eq!(custom.canvas_bg, base.canvas_bg);
+            assert_ne!(custom.primary_btn_bg, base.primary_btn_bg);
+            assert_ne!(custom.primary_btn_hover, custom.primary_btn_bg);
+            assert!(
+                contrast_ratio(custom.primary_btn_fg, custom.primary_btn_bg) >= 4.45,
+                "{theme:?} button {:?}: low fg contrast",
+                btn_col.to_hex()
+            );
+            assert!(
+                contrast_ratio(custom.primary_btn_bg, custom.panel_bg) >= 1.28,
+                "{theme:?} button {:?}: blends into panel_bg",
+                btn_col.to_hex()
+            );
+        }
+
+        // With auto_contrast off, picked primary button color is preserved verbatim.
+        let raw_cfg = InfiniteThemeConfig {
+            enabled: true,
+            custom_color: Some(ui_white),
+            tint_intensity: 0.0,
+            auto_contrast: false,
+            button_color: Some(crimson),
+            ..InfiniteThemeConfig::default()
+        };
+        let raw_tokens = Tokens::for_theme_with_infinite(UiTheme::Light, raw_cfg);
+        assert_eq!(raw_tokens.primary_btn_bg, super::to_color32(crimson));
+        assert_eq!(raw_tokens.primary_btn_fg, Color32::WHITE);
+    }
+
+    #[test]
+    fn accent_icon_fg_honors_custom_icon_color_and_accent_soft_contrast() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let default_dark = Tokens::dark();
+        assert_eq!(default_dark.accent_icon_fg(), default_dark.accent);
+
+        let asuka = Tokens::for_theme_with_infinite(
+            UiTheme::Light,
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::WHITE),
+                tint_intensity: 0.0,
+                auto_contrast: true,
+                icon_color: Some(Color::from_hex("#CD0909").unwrap()),
+                ..InfiniteThemeConfig::default()
+            },
+        );
+        assert_eq!(asuka.accent_icon_fg(), asuka.icon_fg);
+        assert_ne!(asuka.accent_icon_fg(), asuka.accent);
+        assert!(contrast_ratio(asuka.accent_icon_fg(), asuka.accent_soft) >= 3.45);
     }
 }

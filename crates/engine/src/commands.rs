@@ -1128,6 +1128,12 @@ struct SetThemeParams {
     #[serde(default)]
     clear_infinite_icon_color: Option<bool>,
     #[serde(default)]
+    infinite_button_color: Option<Color>,
+    #[serde(default)]
+    infinite_button_color_hex: Option<String>,
+    #[serde(default)]
+    clear_infinite_button_color: Option<bool>,
+    #[serde(default)]
     infinite_canvas_color: Option<Color>,
     #[serde(default)]
     infinite_canvas_color_hex: Option<String>,
@@ -1167,6 +1173,12 @@ struct SaveInfiniteThemePresetParams {
     icon_color_hex: Option<String>,
     #[serde(default)]
     clear_icon_color: Option<bool>,
+    #[serde(default)]
+    button_color: Option<Color>,
+    #[serde(default)]
+    button_color_hex: Option<String>,
+    #[serde(default)]
+    clear_button_color: Option<bool>,
     #[serde(default)]
     canvas_color: Option<Color>,
     #[serde(default)]
@@ -7217,6 +7229,9 @@ impl SetThemeParams {
             || self.infinite_icon_color.is_some()
             || self.infinite_icon_color_hex.is_some()
             || self.clear_infinite_icon_color.is_some()
+            || self.infinite_button_color.is_some()
+            || self.infinite_button_color_hex.is_some()
+            || self.clear_infinite_button_color.is_some()
             || self.infinite_canvas_color.is_some()
             || self.infinite_canvas_color_hex.is_some()
             || self.clear_infinite_canvas_color.is_some()
@@ -7280,6 +7295,7 @@ fn apply_infinite_theme_updates(
     p: &SetThemeParams,
     next_ui_color: Option<Color>,
     next_icon_color: Option<Color>,
+    next_button_color: Option<Color>,
     next_canvas_color: Option<Color>,
 ) {
     if let Some(enabled) = p.infinite_enabled {
@@ -7322,6 +7338,14 @@ fn apply_infinite_theme_updates(
             c,
         ));
     }
+    if p.clear_infinite_button_color == Some(true) {
+        infinite.button_color = None;
+    }
+    if let Some(c) = next_button_color {
+        infinite.button_color = Some(papercraft_doc::InfiniteThemeConfig::sanitize_custom_color(
+            c,
+        ));
+    }
     if p.clear_infinite_canvas_color == Some(true) {
         infinite.canvas_color = None;
     }
@@ -7354,7 +7378,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if !p.has_any_update() {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, or `dock_presets_pinned`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, `infinite_enabled`, `infinite_hue`, `infinite_saturation`, `infinite_color`, `infinite_color_hex`, `clear_infinite_color`, `infinite_tint_intensity`, `infinite_auto_contrast`, `infinite_icon_color`, `infinite_icon_color_hex`, `clear_infinite_icon_color`, `infinite_button_color`, `infinite_button_color_hex`, `clear_infinite_button_color`, `infinite_canvas_color`, `infinite_canvas_color_hex`, `clear_infinite_canvas_color`, `reset_infinite`, `toolbar_position`, `toolbar_auto_hide`, or `dock_presets_pinned`",
         ));
     }
     for (field, val) in [
@@ -7383,6 +7407,13 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         p.infinite_icon_color,
         p.infinite_icon_color_hex.as_deref(),
     )?;
+    let next_button_color = validate_optional_theme_color(
+        id,
+        "infinite_button_color",
+        "infinite_button_color_hex",
+        p.infinite_button_color,
+        p.infinite_button_color_hex.as_deref(),
+    )?;
     let next_canvas_color = validate_optional_theme_color(
         id,
         "infinite_canvas_color",
@@ -7405,6 +7436,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         &p,
         next_ui_color,
         next_icon_color,
+        next_button_color,
         next_canvas_color,
     );
     if let Some(toolbar_position) = p.toolbar_position {
@@ -7482,6 +7514,12 @@ fn cmd_theme_save_infinite_preset(
         p.icon_color,
         p.icon_color_hex.as_deref(),
     )?;
+    let requested_button_color = parse_optional_clearable_color(
+        id,
+        p.clear_button_color,
+        p.button_color,
+        p.button_color_hex.as_deref(),
+    )?;
     let requested_canvas_color = parse_optional_clearable_color(
         id,
         p.clear_canvas_color,
@@ -7512,6 +7550,9 @@ fn cmd_theme_save_infinite_preset(
         }
         if let Some(icon_col) = requested_icon_color {
             existing.icon_color = icon_col;
+        }
+        if let Some(button_col) = requested_button_color {
+            existing.button_color = button_col;
         }
         if let Some(canvas_col) = requested_canvas_color {
             existing.canvas_color = canvas_col;
@@ -7547,6 +7588,7 @@ fn cmd_theme_save_infinite_preset(
             ),
             auto_contrast: p.auto_contrast.unwrap_or(cur_inf.auto_contrast),
             icon_color: requested_icon_color.unwrap_or(cur_inf.icon_color),
+            button_color: requested_button_color.unwrap_or(cur_inf.button_color),
             canvas_color: requested_canvas_color.unwrap_or(cur_inf.canvas_color),
         };
         session.prefs.infinite_theme_presets.push(preset.clone());

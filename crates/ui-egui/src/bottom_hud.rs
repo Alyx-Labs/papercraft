@@ -3,7 +3,7 @@
 //! Renders subtle frosted capsule pills anchored to the bottom-right corner of the workspace
 //! (mirrored to the bottom-left when the main toolbar is docked on the right):
 //! - Home screen: the minimalist `?` Keyboard Shortcuts pill.
-//! - Editor screen: Undo / Redo (`[↶ ↷]`), Zoom (`[− 100% +]`), and `?` Shortcuts pills.
+//! - Editor screen: Undo / Redo (`[↶ ↷]`) and Zoom (`[− 100% +]`) pills.
 
 use egui::{Color32, FontId, Margin, Pos2, Rect, Sense, Stroke, Vec2, pos2};
 use papercraft_doc::ToolbarPosition;
@@ -27,7 +27,6 @@ pub(crate) const HELP_PILL_SIZE_DESKTOP: f32 = CAPSULE_HEIGHT_DESKTOP;
 const MIN_WORKSPACE_HEIGHT: f32 = 96.0;
 const MIN_HOME_WORKSPACE_WIDTH: f32 = 260.0;
 const MIN_EDITOR_WORKSPACE_WIDTH: f32 = 200.0;
-const MIN_HELP_VISIBLE_WIDTH: f32 = 260.0;
 
 const MIN_CANVAS_ZOOM: f64 = 0.15;
 const MAX_CANVAS_ZOOM: f64 = 6.0;
@@ -167,7 +166,7 @@ pub(crate) fn show_home(
     }
 }
 
-/// Renders the quiet bottom-corner HUD (`Undo / Redo`, `Zoom`, and `?`) over the Editor canvas.
+/// Renders the quiet bottom-corner HUD (`Undo / Redo` and `Zoom`) over the Editor canvas.
 pub(crate) fn show_editor(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -176,7 +175,6 @@ pub(crate) fn show_editor(
     t: &Tokens,
 ) {
     app.view.last_bottom_hud_rect = None;
-    let safe_w = crate::safe_viewport_rect(app, ui.ctx()).width();
     let m = HudMetrics::for_touch(app.view.touch_ergonomics_active);
     let show_history = !app.session.is_read_only();
     let history_w = if show_history {
@@ -184,27 +182,15 @@ pub(crate) fn show_editor(
     } else {
         0.0
     };
-    let min_no_help_w = history_w + m.zoom_pill_width();
-    let min_with_help_w = min_no_help_w + m.group_gap + m.help_pill_width();
+    let cluster_w = history_w + m.zoom_pill_width();
     if !workspace_rect.is_positive()
-        || workspace_rect.width()
-            < (min_no_help_w + HUD_MARGIN_X * 2.0).max(MIN_EDITOR_WORKSPACE_WIDTH)
+        || workspace_rect.width() < (cluster_w + HUD_MARGIN_X * 2.0).max(MIN_EDITOR_WORKSPACE_WIDTH)
         || workspace_rect.height() < MIN_WORKSPACE_HEIGHT
         || app.view.safe_insets.ime_bottom > 0.5
     {
         return;
     }
 
-    let show_help = workspace_rect.width()
-        >= (min_with_help_w + HUD_MARGIN_X * 2.0).max(MIN_HELP_VISIBLE_WIDTH)
-        && !(app.view.touch_ergonomics_active && safe_w < 600.0);
-    let cluster_w = history_w
-        + m.zoom_pill_width()
-        + if show_help {
-            m.group_gap + m.help_pill_width()
-        } else {
-            0.0
-        };
     let cluster_size = Vec2::new(cluster_w, m.pill_h);
     let toolbar_pos = app.session.prefs.toolbar_position;
     let mirrored_left = toolbar_pos == ToolbarPosition::Right;
@@ -228,7 +214,6 @@ pub(crate) fn show_editor(
 
     let interactive = app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
     let area_id = ui.make_persistent_id("papercraft_bottom_hud");
-    let mut help_clicked = false;
 
     let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Middle)
@@ -244,9 +229,6 @@ pub(crate) fn show_editor(
                 |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(m.group_gap, 0.0);
                     if mirrored_left {
-                        if show_help {
-                            help_clicked = draw_help_pill(app, ui, m, interactive, t);
-                        }
                         draw_zoom_pill(app, ui, m, interactive, t);
                         if show_history {
                             draw_history_pill(app, ui, m, interactive, t);
@@ -256,9 +238,6 @@ pub(crate) fn show_editor(
                             draw_history_pill(app, ui, m, interactive, t);
                         }
                         draw_zoom_pill(app, ui, m, interactive, t);
-                        if show_help {
-                            help_clicked = draw_help_pill(app, ui, m, interactive, t);
-                        }
                     }
                 },
             );
@@ -266,10 +245,6 @@ pub(crate) fn show_editor(
 
     if area_resp.response.rect.is_positive() {
         app.view.last_bottom_hud_rect = Some(area_resp.response.rect);
-    }
-
-    if help_clicked && interactive {
-        crate::modal::open(app, ActiveModal::KeyboardShortcuts);
     }
 }
 
@@ -689,6 +664,13 @@ fn zoom_menu_item(
         } else {
             t.text
         };
+        let icon_fg = if !enabled {
+            t.icon_fg_muted.gamma_multiply(0.55)
+        } else if selected {
+            t.accent_icon_fg()
+        } else {
+            t.icon_fg
+        };
         if hovered {
             paint_squircle_filled(ui.painter(), rect, 8.0, t.border.gamma_multiply(0.45));
         }
@@ -702,7 +684,7 @@ fn zoom_menu_item(
                 pos2(rect.left() + 14.0, rect.center().y),
                 Vec2::splat(14.0),
             );
-            paint_icon(ui.painter(), icon_rect, icon, fg);
+            paint_icon(ui.painter(), icon_rect, icon, icon_fg);
         }
         let galley = ui
             .painter()
@@ -1080,7 +1062,7 @@ mod tests {
         app
     }
 
-    fn desktop_hud_centers(hud_rect: Rect) -> (Pos2, Pos2, Pos2, Pos2, Pos2, Pos2) {
+    fn desktop_hud_centers(hud_rect: Rect) -> (Pos2, Pos2, Pos2, Pos2, Pos2) {
         let m = HudMetrics::for_touch(false);
         let cy = hud_rect.center().y;
         let undo_x = hud_rect.left() + m.pad_x + m.btn_size * 0.5;
@@ -1089,14 +1071,12 @@ mod tests {
         let zoom_out_x = zoom_left + m.pad_x + m.btn_size * 0.5;
         let zoom_pct_x = zoom_out_x + m.btn_size * 0.5 + m.zoom_inner_gap + m.pct_w * 0.5;
         let zoom_in_x = zoom_pct_x + m.pct_w * 0.5 + m.zoom_inner_gap + m.btn_size * 0.5;
-        let help_x = hud_rect.right() - m.help_pill_width() * 0.5;
         (
             pos2(undo_x, cy),
             pos2(redo_x, cy),
             pos2(zoom_out_x, cy),
             pos2(zoom_pct_x, cy),
             pos2(zoom_in_x, cy),
-            pos2(help_x, cy),
         )
     }
 
@@ -1162,7 +1142,7 @@ mod tests {
         let mut time = 0.0_f64;
         let _ = settle_frames(&ctx, &mut app, viewport, &mut time, 4);
         let hud = app.view.last_bottom_hud_rect.expect("bottom hud rect");
-        let (undo_pos, redo_pos, _, _, _, _) = desktop_hud_centers(hud);
+        let (undo_pos, redo_pos, _, _, _) = desktop_hud_centers(hud);
 
         click_pos(&ctx, &mut app, viewport, &mut time, undo_pos);
         assert_eq!(
@@ -1186,10 +1166,10 @@ mod tests {
         let _ = settle_frames(&ctx, &mut app, viewport, &mut time, 2);
         let read_only_hud = app.view.last_bottom_hud_rect.expect("read-only bottom hud");
         let m = HudMetrics::for_touch(false);
-        let expected_read_only_w = m.zoom_pill_width() + m.group_gap + m.help_pill_width();
+        let expected_read_only_w = m.zoom_pill_width();
         assert!(
             (read_only_hud.width() - expected_read_only_w).abs() <= 2.0,
-            "Read-Only HUD must contain only Zoom and Help (expected ~{expected_read_only_w}, got {read_only_hud:?})"
+            "Read-Only Editor HUD must contain only Zoom (expected ~{expected_read_only_w}, got {read_only_hud:?})"
         );
         assert!(read_only_hud.width() < hud.width() - m.undo_pill_width());
         click_pos(&ctx, &mut app, viewport, &mut time, undo_pos);
@@ -1209,7 +1189,7 @@ mod tests {
         assert!((app.view.zoom - fit_zoom).abs() < 0.02);
 
         let hud = app.view.last_bottom_hud_rect.expect("bottom hud rect");
-        let (_, _, zoom_out_pos, zoom_pct_pos, zoom_in_pos, _) = desktop_hud_centers(hud);
+        let (_, _, zoom_out_pos, zoom_pct_pos, zoom_in_pos) = desktop_hud_centers(hud);
         let strokes_before = app.session.doc.strokes.len();
 
         // Clicking `%` while already at fit (where fit != 100%) glides cleanly to 100%.
@@ -1334,7 +1314,7 @@ mod tests {
             "bottom HUD {bot_hud:?} must never overlap bottom context tray {bot_tray:?}"
         );
 
-        // 3. Touch ergonomics enlarges pills cleanly and hides '?' on compact phone widths.
+        // 3. Touch ergonomics enlarges pills cleanly and Editor omits '?' on both desktop and phone.
         app.view.shape_insert_mode = false;
         crate::apply_toolbar_position(&mut app, ToolbarPosition::Top);
         app.view.touch_ergonomics_active = true;
@@ -1344,6 +1324,14 @@ mod tests {
             (touch_hud.height() - CAPSULE_HEIGHT_TOUCH).abs() <= 0.5,
             "expected {CAPSULE_HEIGHT_TOUCH}px touch HUD height, got {touch_hud:?}"
         );
+        let m_touch = HudMetrics::for_touch(true);
+        let expected_no_help_w =
+            m_touch.undo_pill_width() + m_touch.group_gap + m_touch.zoom_pill_width();
+        assert!(
+            (touch_hud.width() - expected_no_help_w).abs() <= 2.0,
+            "expected desktop touch Editor HUD width without '?' (~{expected_no_help_w}), got {}",
+            touch_hud.width()
+        );
 
         let _ = settle_frames(&ctx, &mut app, Vec2::new(360.0, 640.0), &mut time, 4);
         let phone_hud = app.view.last_bottom_hud_rect.expect("phone hud");
@@ -1352,9 +1340,6 @@ mod tests {
             phone_hud.left() >= phone_canvas.left() && phone_hud.right() <= phone_canvas.right(),
             "phone HUD {phone_hud:?} must fit inside compact canvas {phone_canvas:?}"
         );
-        let m_touch = HudMetrics::for_touch(true);
-        let expected_no_help_w =
-            m_touch.undo_pill_width() + m_touch.group_gap + m_touch.zoom_pill_width();
         assert!(
             (phone_hud.width() - expected_no_help_w).abs() <= 2.0,
             "expected phone HUD width without '?' (~{expected_no_help_w}), got {}",

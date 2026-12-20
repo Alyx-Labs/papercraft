@@ -769,7 +769,7 @@ fn draw_popup_icon_button(
     let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
     if ui.is_rect_visible(rect) {
         let (hover_bg, fg_rest, fg_hover) = match item.tone {
-            ActionTone::Normal => (t.accent_soft, t.text, t.accent),
+            ActionTone::Normal => (t.accent_soft, t.icon_fg, t.accent_icon_fg()),
             ActionTone::Danger => (t.danger_bg, t.danger_fg, t.danger_fg),
         };
         let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hov);
@@ -922,7 +922,7 @@ fn draw_overflow_menu_row(
     let hov = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
     if ui.is_rect_visible(rect) {
         let (hover_bg, fg_rest, fg_hover) = match item.tone {
-            ActionTone::Normal => (t.accent_soft, t.text, t.accent),
+            ActionTone::Normal => (t.accent_soft, t.icon_fg, t.accent_icon_fg()),
             ActionTone::Danger => (t.danger_bg, t.danger_fg, t.danger_fg),
         };
         let fill = crate::motion::lerp_color(Color32::TRANSPARENT, hover_bg, hov);

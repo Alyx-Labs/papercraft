@@ -1299,6 +1299,9 @@ fn maybe_arm_remote_watch(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_m
 }
 
 pub(crate) fn poll_and_tick(app: &mut PaperCraftApp, ctx: &egui::Context, now_ui_ms: f64) {
+    if app.session.is_lock_released_for_handoff() {
+        return;
+    }
     drain_worker_events(app, ctx);
     let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
     if focused && !app.last_viewport_focused {
@@ -4184,9 +4187,7 @@ mod tests {
                     .abs()
                     < 1e-4
             );
-            assert!(
-                (app.session.pen(papercraft_doc::PenKind::BrushPen).size - 8.0).abs() < 1e-4
-            );
+            assert!((app.session.pen(papercraft_doc::PenKind::BrushPen).size - 8.0).abs() < 1e-4);
         }
         assert_eq!(sync_dispatches.load(Ordering::Relaxed), syncs_after_push);
     }

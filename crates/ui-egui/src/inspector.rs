@@ -798,7 +798,7 @@ fn draw_appearance_controls(
                     ui.add(
                         egui::Label::new(
                             RichText::new(
-                                "No custom presets yet. Click New Preset to pick your own UI color, icon color, and canvas backdrop.",
+                                "No custom presets yet. Click New Preset to pick your own UI color, icon color, button color, and canvas backdrop.",
                             )
                             .size(11.0)
                             .color(t.text_muted),
@@ -1882,7 +1882,7 @@ fn draw_settings_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) 
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Settings, t.accent);
+        paint_icon(ui.painter(), ir, Icon::Settings, t.accent_icon_fg());
         ui.label(RichText::new("Settings").size(17.0).strong().color(t.text));
         if show_close {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2638,6 +2638,7 @@ mod auto_contrast_ui_tests {
         assert!(find_text_rect_in_shapes(&shapes_modal, "New Theme Preset").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "UI Color").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Icon Color").is_some());
+        assert!(find_text_rect_in_shapes(&shapes_modal, "Buttons").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Canvas").is_some());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Surface tint").is_none());
         assert!(find_text_rect_in_shapes(&shapes_modal, "Auto-contrast").is_some());
@@ -2686,7 +2687,38 @@ mod auto_contrast_ui_tests {
             "switching UI Color -> Icon Color moved Auto-contrast from {ui_auto_contrast_y} to {icon_auto_contrast_y}"
         );
 
-        let canvas_tab_r = find_text_rect_in_shapes(&shapes_icon_tab, "Canvas")
+        let buttons_tab_r = find_text_rect_in_shapes(&shapes_icon_tab, "Buttons")
+            .expect("Buttons tab in centered modal");
+        let shapes_buttons_tab = click_at(ctx, app, buttons_tab_r.center(), time_s);
+        assert!(find_text_rect_in_shapes(&shapes_buttons_tab, "Hex").is_some());
+        let buttons_auto_contrast_y =
+            find_exact_text_rect_in_shapes(&shapes_buttons_tab, "Auto-contrast")
+                .expect("Auto-contrast on Buttons tab")
+                .center()
+                .y;
+        assert!(
+            (buttons_auto_contrast_y - ui_auto_contrast_y).abs() <= 0.5,
+            "switching UI Color -> Buttons moved Auto-contrast from {ui_auto_contrast_y} to {buttons_auto_contrast_y}"
+        );
+        let crimson_btn = egui::Color32::from_rgb(0xCD, 0x09, 0x09);
+        let crimson_swatch_r = find_modal_swatch_rect(&shapes_buttons_tab, crimson_btn)
+            .expect("Crimson Red button starter swatch");
+        let shapes_buttons_picked = click_at(ctx, app, crimson_swatch_r.center(), time_s);
+        assert!(app.view.infinite_preset_editor.button_color_custom);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .button_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).primary_btn_bg,
+            crimson_btn
+        );
+
+        let canvas_tab_r = find_text_rect_in_shapes(&shapes_buttons_picked, "Canvas")
             .expect("Canvas tab in centered modal");
         let shapes_canvas_tab = click_at(ctx, app, canvas_tab_r.center(), time_s);
         assert!(find_text_rect_in_shapes(&shapes_canvas_tab, "Hex").is_some());
@@ -2756,8 +2788,16 @@ mod auto_contrast_ui_tests {
         assert!(!saved.auto_contrast);
         assert!(saved.icon_color.is_some());
         assert_eq!(
+            saved.button_color.map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
+        assert_eq!(
             saved.canvas_color.map(papercraft_color::Color::to_hex),
             Some("#14221C".to_string())
+        );
+        assert_eq!(
+            Tokens::for_prefs(&app.session.prefs).primary_btn_bg,
+            egui::Color32::from_rgb(0xCD, 0x09, 0x09)
         );
         assert_eq!(
             Tokens::for_prefs(&app.session.prefs).canvas_bg,

@@ -46,8 +46,10 @@ pub use client::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use install::{
-    InstallCapability, StagedUpdate, apply_staged_update_and_relaunch,
-    apply_staged_update_and_relaunch_with_shortcut, cleanup_stale_files, probe_install_capability,
+    CleanupReport, InstallCapability, StagedUpdate, UPDATE_RELAUNCH_ARG,
+    apply_staged_update_and_relaunch, apply_staged_update_and_relaunch_with_hooks,
+    apply_staged_update_and_relaunch_with_shortcut, cleanup_stale_files,
+    cleanup_stale_files_with_report, probe_install_capability,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use shortcut::{

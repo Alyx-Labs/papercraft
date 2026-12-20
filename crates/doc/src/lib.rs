@@ -3009,16 +3009,59 @@ pub enum PaperColor {
     #[default]
     PureWhite,
     DarkSlate,
+    Sepia,
+    LightGray,
+    YellowPaper,
+    SageGreen,
+    MistBlue,
+    SoftRose,
+    WarmNight,
+    DeepNavy,
+    OledBlack,
 }
 
 impl PaperColor {
-    pub const ALL: &[Self] = &[Self::WarmCream, Self::PureWhite, Self::DarkSlate];
+    pub const ALL: &[Self] = &[
+        // Light & classic e-reader surfaces
+        Self::PureWhite,
+        Self::WarmCream,
+        Self::Sepia,
+        Self::LightGray,
+        // Subtle muted stationery tints
+        Self::YellowPaper,
+        Self::SageGreen,
+        Self::MistBlue,
+        Self::SoftRose,
+        // Dark & night-reading surfaces
+        Self::DarkSlate,
+        Self::WarmNight,
+        Self::DeepNavy,
+        Self::OledBlack,
+    ];
+
+    /// Returns `true` for dark and night-reading paper surfaces.
+    #[must_use]
+    pub const fn is_dark(self) -> bool {
+        matches!(
+            self,
+            Self::DarkSlate | Self::WarmNight | Self::DeepNavy | Self::OledBlack
+        )
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::WarmCream => "Warm Cream",
             Self::PureWhite => "Pure White",
             Self::DarkSlate => "Dark Slate",
+            Self::Sepia => "Sepia",
+            Self::LightGray => "Light Gray",
+            Self::YellowPaper => "Yellow Paper",
+            Self::SageGreen => "Sage Green",
+            Self::MistBlue => "Mist Blue",
+            Self::SoftRose => "Soft Rose",
+            Self::WarmNight => "Warm Night",
+            Self::DeepNavy => "Deep Navy",
+            Self::OledBlack => "OLED Black",
         }
     }
 
@@ -3031,6 +3074,33 @@ impl PaperColor {
                 "High-contrast bright white sheet for crisp ink and vibrant highlighter colors."
             }
             Self::DarkSlate => "Dark mode charcoal sheet engineered for low-light environments.",
+            Self::Sepia => {
+                "Classic warm book-page tone that softens glare for extended reading and note-taking."
+            }
+            Self::LightGray => {
+                "Neutral light gray sheet inspired by matte e-paper for reduced screen brightness."
+            }
+            Self::YellowPaper => {
+                "Soft muted yellow pad tint for clear contrast without harsh white glare."
+            }
+            Self::SageGreen => {
+                "Gentle muted green surface that stays easy on the eyes during long study sessions."
+            }
+            Self::MistBlue => {
+                "Calm cool blue tint suited for clean structured notes, diagrams, and math."
+            }
+            Self::SoftRose => {
+                "Understated dusty blush stationery tint with a soft, warm feel for daily writing."
+            }
+            Self::WarmNight => {
+                "Warm dark sepia surface crafted for relaxed evening reading and low-light writing."
+            }
+            Self::DeepNavy => {
+                "Subdued midnight blue dark sheet for high-contrast light ink and diagrams."
+            }
+            Self::OledBlack => {
+                "Near-black low-glare surface designed for dim rooms and crisp light ink."
+            }
         }
     }
 
@@ -3039,6 +3109,15 @@ impl PaperColor {
             Self::WarmCream => Color::from_rgba8(0xFC, 0xF9, 0xF0, 0xFF),
             Self::PureWhite => Color::from_rgba8(0xFF, 0xFF, 0xFF, 0xFF),
             Self::DarkSlate => Color::from_rgba8(0x22, 0x25, 0x2A, 0xFF),
+            Self::Sepia => Color::from_rgba8(0xF2, 0xE8, 0xD2, 0xFF),
+            Self::LightGray => Color::from_rgba8(0xEC, 0xED, 0xF0, 0xFF),
+            Self::YellowPaper => Color::from_rgba8(0xFB, 0xF1, 0xC7, 0xFF),
+            Self::SageGreen => Color::from_rgba8(0xE5, 0xEF, 0xE7, 0xFF),
+            Self::MistBlue => Color::from_rgba8(0xE6, 0xEE, 0xF6, 0xFF),
+            Self::SoftRose => Color::from_rgba8(0xF5, 0xEB, 0xED, 0xFF),
+            Self::WarmNight => Color::from_rgba8(0x26, 0x21, 0x1C, 0xFF),
+            Self::DeepNavy => Color::from_rgba8(0x1B, 0x24, 0x33, 0xFF),
+            Self::OledBlack => Color::from_rgba8(0x10, 0x11, 0x14, 0xFF),
         }
     }
 
@@ -3047,13 +3126,31 @@ impl PaperColor {
             Self::WarmCream => Color::from_rgba8(0xDD, 0xD6, 0xC7, 0xFF),
             Self::PureWhite => Color::from_rgba8(0xDC, 0xE1, 0xE8, 0xFF),
             Self::DarkSlate => Color::from_rgba8(0x36, 0x3B, 0x43, 0xFF),
+            Self::Sepia => Color::from_rgba8(0xD5, 0xC8, 0xAE, 0xFF),
+            Self::LightGray => Color::from_rgba8(0xCF, 0xD3, 0xDA, 0xFF),
+            Self::YellowPaper => Color::from_rgba8(0xDC, 0xD0, 0x9F, 0xFF),
+            Self::SageGreen => Color::from_rgba8(0xC2, 0xD4, 0xC6, 0xFF),
+            Self::MistBlue => Color::from_rgba8(0xC2, 0xD1, 0xE0, 0xFF),
+            Self::SoftRose => Color::from_rgba8(0xDA, 0xC7, 0xCB, 0xFF),
+            Self::WarmNight => Color::from_rgba8(0x3D, 0x35, 0x2E, 0xFF),
+            Self::DeepNavy => Color::from_rgba8(0x2E, 0x3B, 0x50, 0xFF),
+            Self::OledBlack => Color::from_rgba8(0x26, 0x29, 0x30, 0xFF),
         }
     }
 
     pub fn margin_color(self) -> Color {
         match self {
             Self::WarmCream | Self::PureWhite => Color::from_rgba8(0xE0, 0x8B, 0x8B, 0xD8),
+            Self::Sepia => Color::from_rgba8(0xCE, 0x84, 0x7C, 0xD8),
+            Self::LightGray => Color::from_rgba8(0xCC, 0x86, 0x86, 0xD8),
+            Self::YellowPaper => Color::from_rgba8(0xD9, 0x7F, 0x7F, 0xD8),
+            Self::SageGreen => Color::from_rgba8(0xBC, 0x83, 0x83, 0xD8),
+            Self::MistBlue => Color::from_rgba8(0xC2, 0x83, 0x8A, 0xD8),
+            Self::SoftRose => Color::from_rgba8(0xC9, 0x7E, 0x88, 0xD8),
             Self::DarkSlate => Color::from_rgba8(0x9E, 0x52, 0x52, 0xD8),
+            Self::WarmNight => Color::from_rgba8(0x95, 0x54, 0x4B, 0xD8),
+            Self::DeepNavy => Color::from_rgba8(0x96, 0x54, 0x5D, 0xD8),
+            Self::OledBlack => Color::from_rgba8(0x85, 0x48, 0x48, 0xD8),
         }
     }
 }
@@ -7871,9 +7968,9 @@ fn default_infinite_auto_contrast() -> bool {
 
 /// Studio UI appearance modifier layered atop [`UiTheme::Light`] or [`UiTheme::Dark`]
 /// (never affecting document paper, ink, or exports). Supports exact custom UI color
-/// theming (`custom_color` + `tint_intensity`), manual `icon_color`, custom `canvas_color`
-/// for the workspace backdrop outside the page, `auto_contrast` toggle, and legacy
-/// hue/saturation adjustments.
+/// theming (`custom_color` + `tint_intensity`), manual `icon_color`, manual `button_color`
+/// for primary action buttons, custom `canvas_color` for the workspace backdrop outside
+/// the page, `auto_contrast` toggle, and legacy hue/saturation adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfiniteThemeConfig {
@@ -7896,6 +7993,9 @@ pub struct InfiniteThemeConfig {
     /// Optional manual icon & chrome foreground color chosen by the user in Infinite mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_color: Option<Color>,
+    /// Optional manual fill color for primary action buttons (e.g. New, Add Page, Save, Sync, Switch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button_color: Option<Color>,
     /// Optional custom canvas workspace background color (area outside the paper sheet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas_color: Option<Color>,
@@ -7911,6 +8011,7 @@ impl Default for InfiniteThemeConfig {
             tint_intensity: Self::DEFAULT_TINT_INTENSITY,
             auto_contrast: true,
             icon_color: None,
+            button_color: None,
             canvas_color: None,
         }
     }
@@ -7979,6 +8080,7 @@ impl InfiniteThemeConfig {
             tint_intensity: Self::sanitize_tint_intensity(self.tint_intensity),
             auto_contrast: self.auto_contrast,
             icon_color: self.icon_color.map(Self::sanitize_custom_color),
+            button_color: self.button_color.map(Self::sanitize_custom_color),
             canvas_color: self.canvas_color.map(Self::sanitize_custom_color),
         }
     }
@@ -7992,6 +8094,7 @@ impl InfiniteThemeConfig {
         let clean = self.sanitized();
         if clean.custom_color.is_some()
             || clean.icon_color.is_some()
+            || clean.button_color.is_some()
             || clean.canvas_color.is_some()
             || !clean.auto_contrast
         {
@@ -8004,12 +8107,13 @@ impl InfiniteThemeConfig {
         hue_is_zero && sat_is_default
     }
 
-    /// True when custom color, icon color, canvas backdrop color, auto-contrast toggle, intensity, or hue/saturation differs from baseline defaults.
+    /// True when custom color, icon color, button color, canvas backdrop color, auto-contrast toggle, intensity, or hue/saturation differs from baseline defaults.
     #[must_use]
     pub fn is_customized(self) -> bool {
         let clean = self.sanitized();
         clean.custom_color.is_some()
             || clean.icon_color.is_some()
+            || clean.button_color.is_some()
             || clean.canvas_color.is_some()
             || !clean.auto_contrast
             || (clean.hue_degrees - Self::DEFAULT_HUE_DEGREES).abs() >= 0.5
@@ -8030,7 +8134,7 @@ pub fn sanitize_infinite_preset_name(raw: &str) -> String {
     sanitize_trimmed_text(raw, MAX_INFINITE_PRESET_NAME_LEN, "Custom Color")
 }
 
-/// Named user-saved Infinite theme preset storing UI color, base mode, surface tint, icon color, canvas backdrop color, and contrast mode.
+/// Named user-saved Infinite theme preset storing UI color, base mode, surface tint, icon color, primary button color, canvas backdrop color, and contrast mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfiniteThemePreset {
@@ -8046,6 +8150,8 @@ pub struct InfiniteThemePreset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_color: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button_color: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas_color: Option<Color>,
 }
 
@@ -8059,6 +8165,7 @@ impl Default for InfiniteThemePreset {
             tint_intensity: InfiniteThemeConfig::DEFAULT_TINT_INTENSITY,
             auto_contrast: true,
             icon_color: None,
+            button_color: None,
             canvas_color: None,
         }
     }
@@ -8078,6 +8185,9 @@ impl InfiniteThemePreset {
             icon_color: self
                 .icon_color
                 .map(InfiniteThemeConfig::sanitize_custom_color),
+            button_color: self
+                .button_color
+                .map(InfiniteThemeConfig::sanitize_custom_color),
             canvas_color: self
                 .canvas_color
                 .map(InfiniteThemeConfig::sanitize_custom_color),
@@ -8096,6 +8206,7 @@ impl InfiniteThemePreset {
             tint_intensity: clean.tint_intensity,
             auto_contrast: clean.auto_contrast,
             icon_color: clean.icon_color,
+            button_color: clean.button_color,
             canvas_color: clean.canvas_color,
         }
     }
@@ -8120,6 +8231,11 @@ impl InfiniteThemePreset {
             (Some(a), Some(b)) => same_rgb(a, b),
             _ => false,
         };
+        let button_matches = match (clean_inf.button_color, clean.button_color) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same_rgb(a, b),
+            _ => false,
+        };
         let canvas_matches = match (clean_inf.canvas_color, clean.canvas_color) {
             (None, None) => true,
             (Some(a), Some(b)) => same_rgb(a, b),
@@ -8129,6 +8245,7 @@ impl InfiniteThemePreset {
             && tint_matches
             && clean_inf.auto_contrast == clean.auto_contrast
             && icon_matches
+            && button_matches
             && canvas_matches
     }
 }
@@ -8175,6 +8292,7 @@ fn starter_preset(
         tint_intensity: 0.0,
         auto_contrast: true,
         icon_color: Some(Color::from_rgba8(ir, ig, ib, 0xFF)),
+        button_color: None,
         canvas_color: Some(Color::from_rgba8(cr, cg, cb, 0xFF)),
     }
 }
@@ -8335,9 +8453,54 @@ impl PaperColor {
                 line: Color::from_rgba8(0x2B, 0x2F, 0x3A, 255),
                 margin: Color::from_rgba8(0x8E, 0x4A, 0x4A, 216),
             },
+            (Self::Sepia, UiTheme::Dark) => ResolvedPaperColors {
+                background: Color::from_rgba8(0x22, 0x1D, 0x16, 255),
+                line: Color::from_rgba8(0x39, 0x30, 0x26, 255),
+                margin: Color::from_rgba8(0x94, 0x52, 0x49, 216),
+            },
+            (Self::LightGray, UiTheme::Dark) => ResolvedPaperColors {
+                background: Color::from_rgba8(0x1D, 0x1F, 0x24, 255),
+                line: Color::from_rgba8(0x31, 0x35, 0x3D, 255),
+                margin: Color::from_rgba8(0x8E, 0x4D, 0x4D, 216),
+            },
+            (Self::YellowPaper, UiTheme::Dark) => ResolvedPaperColors {
+                background: Color::from_rgba8(0x23, 0x20, 0x16, 255),
+                line: Color::from_rgba8(0x3A, 0x35, 0x25, 255),
+                margin: Color::from_rgba8(0x95, 0x51, 0x4C, 216),
+            },
+            (Self::SageGreen, UiTheme::Dark) => ResolvedPaperColors {
+                background: Color::from_rgba8(0x18, 0x20, 0x1B, 255),
+                line: Color::from_rgba8(0x2A, 0x37, 0x2F, 255),
+                margin: Color::from_rgba8(0x89, 0x4D, 0x4D, 216),
+            },
+            (Self::MistBlue, UiTheme::Dark) => ResolvedPaperColors {
+                background: Color::from_rgba8(0x18, 0x1F, 0x28, 255),
+                line: Color::from_rgba8(0x2A, 0x35, 0x44, 255),
+                margin: Color::from_rgba8(0x8E, 0x4D, 0x54, 216),
+            },
+            (Self::SoftRose, UiTheme::Dark) => ResolvedPaperColors {
+                background: Color::from_rgba8(0x22, 0x1B, 0x1E, 255),
+                line: Color::from_rgba8(0x38, 0x2C, 0x31, 255),
+                margin: Color::from_rgba8(0x92, 0x4D, 0x55, 216),
+            },
             (Self::DarkSlate, UiTheme::Light) => ResolvedPaperColors {
                 background: Color::from_rgba8(0xF4, 0xF6, 0xFA, 255),
                 line: Color::from_rgba8(0xD5, 0xDC, 0xE6, 255),
+                margin: Color::from_rgba8(0xE0, 0x8B, 0x8B, 216),
+            },
+            (Self::WarmNight, UiTheme::Light) => ResolvedPaperColors {
+                background: Color::from_rgba8(0xF7, 0xF1, 0xE8, 255),
+                line: Color::from_rgba8(0xDB, 0xD1, 0xC3, 255),
+                margin: Color::from_rgba8(0xD4, 0x89, 0x7D, 216),
+            },
+            (Self::DeepNavy, UiTheme::Light) => ResolvedPaperColors {
+                background: Color::from_rgba8(0xEF, 0xF3, 0xFA, 255),
+                line: Color::from_rgba8(0xCF, 0xD8, 0xE6, 255),
+                margin: Color::from_rgba8(0xD4, 0x87, 0x90, 216),
+            },
+            (Self::OledBlack, UiTheme::Light) => ResolvedPaperColors {
+                background: Color::from_rgba8(0xF7, 0xF8, 0xFA, 255),
+                line: Color::from_rgba8(0xD8, 0xDC, 0xE3, 255),
                 margin: Color::from_rgba8(0xE0, 0x8B, 0x8B, 216),
             },
             _ => ResolvedPaperColors {
@@ -8396,6 +8559,38 @@ mod theme_contrast_tests {
 
         let light_from_dark = PaperColor::DarkSlate.resolved_colors(UiTheme::Light, true);
         assert!(papercraft_color::relative_luminance(light_from_dark.background) > 0.85);
+    }
+
+    #[test]
+    fn all_paper_colors_match_polarity_and_adapt_under_auto_contrast() {
+        for &paper in PaperColor::ALL {
+            let native_lum = papercraft_color::relative_luminance(paper.background_color());
+            if paper.is_dark() {
+                assert!(
+                    native_lum < 0.05,
+                    "dark paper {:?} should have low luminance, got {native_lum}",
+                    paper
+                );
+                let light = paper.resolved_colors(UiTheme::Light, true);
+                assert!(
+                    papercraft_color::relative_luminance(light.background) > 0.80,
+                    "dark paper {:?} should adapt to light theme",
+                    paper
+                );
+            } else {
+                assert!(
+                    native_lum > 0.70,
+                    "light paper {:?} should have high luminance, got {native_lum}",
+                    paper
+                );
+                let dark = paper.resolved_colors(UiTheme::Dark, true);
+                assert!(
+                    papercraft_color::relative_luminance(dark.background) < 0.05,
+                    "light paper {:?} should adapt to dark theme",
+                    paper
+                );
+            }
+        }
     }
 
     #[test]
@@ -11168,6 +11363,7 @@ mod tests {
         assert!((def.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
         assert!(def.infinite_theme.auto_contrast);
         assert!(def.infinite_theme.icon_color.is_none());
+        assert!(def.infinite_theme.button_color.is_none());
         assert!(def.infinite_theme.canvas_color.is_none());
         assert!(def.infinite_theme.is_identity());
         assert!(!def.infinite_theme.is_customized());
@@ -11176,6 +11372,7 @@ mod tests {
         assert_eq!(legacy.infinite_theme, InfiniteThemeConfig::default());
         assert!(legacy.infinite_theme.auto_contrast);
         assert!(legacy.infinite_theme.icon_color.is_none());
+        assert!(legacy.infinite_theme.button_color.is_none());
         assert!(legacy.infinite_theme.canvas_color.is_none());
     }
 
@@ -11188,6 +11385,7 @@ mod tests {
             tint_intensity: f32::NAN,
             auto_contrast: false,
             icon_color: Some(Color::new(-1.0, 2.0, f32::INFINITY, 0.1)),
+            button_color: Some(Color::new(0.9, -0.4, f32::INFINITY, 0.2)),
             canvas_color: Some(Color::new(0.25, f32::NAN, 1.8, 0.4)),
         };
         let cleaned = hostile.sanitized();
@@ -11198,6 +11396,7 @@ mod tests {
         assert_eq!(cleaned.custom_color, Some(Color::new(1.0, 0.0, 0.0, 1.0)));
         assert!(!cleaned.auto_contrast);
         assert_eq!(cleaned.icon_color, Some(Color::new(0.0, 1.0, 0.0, 1.0)));
+        assert_eq!(cleaned.button_color, Some(Color::new(0.9, 0.0, 0.0, 1.0)));
         assert_eq!(cleaned.canvas_color, Some(Color::new(0.25, 0.0, 1.0, 1.0)));
         assert!(!cleaned.is_identity());
         assert!(cleaned.is_customized());
@@ -11210,6 +11409,7 @@ mod tests {
             tint_intensity: 240.0,
             auto_contrast: true,
             icon_color: None,
+            button_color: None,
             canvas_color: None,
         }
         .sanitized();
@@ -11217,6 +11417,14 @@ mod tests {
         assert!((clamped.saturation_percent - 0.0).abs() < 1e-6);
         assert!((clamped.tint_intensity - 100.0).abs() < 1e-6);
         assert!(clamped.is_customized());
+
+        let button_only = InfiniteThemeConfig {
+            enabled: true,
+            button_color: Some(Color::from_hex("#CD0909").expect("crimson button hex")),
+            ..InfiniteThemeConfig::default()
+        };
+        assert!(!button_only.is_identity());
+        assert!(button_only.is_customized());
 
         let canvas_only = InfiniteThemeConfig {
             enabled: true,
@@ -11230,6 +11438,7 @@ mod tests {
     fn assert_infinite_theme_roundtrip_and_presets() {
         let rose = Color::from_hex("#E11D48").expect("rose hex");
         let icon_indigo = Color::from_hex("#312E81").expect("indigo hex");
+        let button_crimson = Color::from_hex("#CD0909").expect("crimson hex");
         let canvas_slate = Color::from_hex("#1E293B").expect("slate hex");
         let custom = UserStudioConfig {
             theme: UiTheme::Light,
@@ -11241,6 +11450,7 @@ mod tests {
                 tint_intensity: 75.0,
                 auto_contrast: false,
                 icon_color: Some(icon_indigo),
+                button_color: Some(button_crimson),
                 canvas_color: Some(canvas_slate),
             },
             infinite_theme_presets: vec![InfiniteThemePreset {
@@ -11251,6 +11461,7 @@ mod tests {
                 tint_intensity: 145.0,
                 auto_contrast: false,
                 icon_color: Some(Color::new(-0.2, 0.5, 1.5, 0.2)),
+                button_color: Some(Color::new(0.8, 1.6, -0.2, 0.4)),
                 canvas_color: Some(Color::new(1.5, -0.3, 0.4, 0.1)),
             }],
             ..UserStudioConfig::default()
@@ -11274,11 +11485,18 @@ mod tests {
             Some(Color::new(0.0, 0.5, 1.0, 1.0))
         );
         assert_eq!(
+            clean_presets[0].button_color,
+            Some(Color::new(0.8, 1.0, 0.0, 1.0))
+        );
+        assert_eq!(
             clean_presets[0].canvas_color,
             Some(Color::new(1.0, 0.0, 0.4, 1.0))
         );
         let active_cfg = clean_presets[0].to_infinite_config();
         assert!(clean_presets[0].matches_active(UiTheme::Light, active_cfg));
+        let mut mismatched_button = active_cfg;
+        mismatched_button.button_color = None;
+        assert!(!clean_presets[0].matches_active(UiTheme::Light, mismatched_button));
         let mut mismatched_canvas = active_cfg;
         mismatched_canvas.canvas_color = None;
         assert!(!clean_presets[0].matches_active(UiTheme::Light, mismatched_canvas));

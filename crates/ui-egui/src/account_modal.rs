@@ -2259,7 +2259,7 @@ pub(crate) fn render_convert_local_account_body(
     draw_section_card(ui, t, |ui| {
         ui.horizontal(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            paint_icon(ui.painter(), ir, Icon::Sync, t.accent);
+            paint_icon(ui.painter(), ir, Icon::Sync, t.accent_icon_fg());
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(format!("Convert '{nick}' to Server Account?"))
@@ -2691,7 +2691,7 @@ fn render_password_reset_flow_card(
     let mut submit_on_enter = false;
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Reset, t.accent);
+        paint_icon(ui.painter(), ir, Icon::Reset, t.accent_icon_fg());
         ui.label(
             egui::RichText::new("Complete Password Reset")
                 .size(13.5)
@@ -3211,7 +3211,7 @@ pub(crate) fn render_server_probe_section(
         ServerProbeState::Failed { message, .. } => failed_probe_input_style(message, t),
         ServerProbeState::Checking { .. } => (
             None,
-            InputTrailing::Icon(Icon::Sync, t.accent, "Checking connection..."),
+            InputTrailing::Icon(Icon::Sync, t.accent_icon_fg(), "Checking connection..."),
         ),
         ServerProbeState::Untested => (None, InputTrailing::None),
     };
@@ -3304,7 +3304,7 @@ fn draw_server_download_link_row(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Link, t.text_muted);
+        paint_icon(ui.painter(), ir, Icon::Link, t.icon_fg_muted);
         ui.label(
             egui::RichText::new("Need the server?")
                 .size(11.0)
@@ -3748,7 +3748,7 @@ pub(crate) fn render_signed_in_account_card(
             ui.painter(),
             avatar_rect.shrink(7.0),
             Icon::Account,
-            t.accent,
+            t.accent_icon_fg(),
         );
 
         ui.add_space(6.0);
@@ -4117,7 +4117,7 @@ pub(crate) fn render_profile_identity_card(app: &mut PaperCraftApp, ui: &mut egu
     };
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Account, t.accent);
+        paint_icon(ui.painter(), ir, Icon::Account, t.accent_icon_fg());
         ui.label(
             egui::RichText::new("Profile Details")
                 .size(13.5)
@@ -4238,7 +4238,7 @@ pub(crate) fn render_account_email_card(
 ) {
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Link, t.accent);
+        paint_icon(ui.painter(), ir, Icon::Link, t.accent_icon_fg());
         ui.label(
             egui::RichText::new("Email Address")
                 .size(13.5)
@@ -4262,7 +4262,7 @@ pub(crate) fn render_account_email_card(
 pub(crate) fn render_change_password_card(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_icon(ui.painter(), ir, Icon::Reset, t.accent);
+        paint_icon(ui.painter(), ir, Icon::Reset, t.accent_icon_fg());
         ui.label(
             egui::RichText::new("Change Password")
                 .size(13.5)
@@ -5996,7 +5996,7 @@ pub(crate) fn render_signed_in_server_card(
         ServerProbeState::Failed { message, .. } => failed_probe_input_style(message, t),
         ServerProbeState::Checking { .. } => (
             None,
-            InputTrailing::Icon(Icon::Sync, t.accent, "Checking connection..."),
+            InputTrailing::Icon(Icon::Sync, t.accent_icon_fg(), "Checking connection..."),
         ),
         ServerProbeState::Untested if synced_active => (
             Some(t.success_border),
@@ -7023,7 +7023,7 @@ fn draw_password_input(
         let hover_t =
             crate::motion::hover_factor(child.ctx(), btn_resp.id.with("hov"), btn_resp.hovered());
         let bg = crate::motion::lerp_color(Color32::TRANSPARENT, t.toolbar_bg, hover_t);
-        let fg = crate::motion::lerp_color(t.text_muted, t.text, hover_t);
+        let fg = crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hover_t);
         child
             .painter()
             .rect_filled(btn_rect, CornerRadius::same(5), bg);
@@ -7398,7 +7398,9 @@ pub(crate) fn draw_status_banner(ui: &mut egui::Ui, tone: BannerTone, text: &str
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 match tone {
                     BannerTone::Success => paint_green_check_badge(ui.painter(), icon_rect, t),
-                    BannerTone::Info => paint_icon(ui.painter(), icon_rect, Icon::Info, t.accent),
+                    BannerTone::Info => {
+                        paint_icon(ui.painter(), icon_rect, Icon::Info, t.accent_icon_fg())
+                    }
                     BannerTone::Warning => {
                         paint_icon(ui.painter(), icon_rect, Icon::AlertCircle, t.warning_fg);
                     }

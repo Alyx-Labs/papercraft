@@ -474,7 +474,11 @@ fn draw_shortcut_row(
         pos2(row_rect.left() + icon_dim * 0.5, row_rect.center().y),
         Vec2::splat(icon_dim),
     );
-    let icon_color = if highlighted { t.accent } else { t.text_muted };
+    let icon_color = if highlighted {
+        t.accent_icon_fg()
+    } else {
+        t.icon_fg_muted
+    };
     paint_icon(ui.painter(), icon_rect, entry.icon, icon_color);
 
     let label_left = icon_rect.right() + 7.5;
@@ -580,15 +584,15 @@ mod tests {
     }
 
     #[test]
-    fn bottom_right_button_opens_single_page_shortcuts_modal_on_home_and_editor() {
-        for screen in [AppScreen::Home, AppScreen::Editor] {
+    fn bottom_right_button_only_visible_on_home_while_shortcut_works_everywhere() {
+        // On Home, clicking the minimalist bottom-right '?' button opens the shortcuts modal.
+        {
             let ctx = egui::Context::default();
             let mut app = PaperCraftApp::default();
-            app.view.screen = screen;
-            app.view.motion.screen = motion::ScreenTransition::new(screen);
+            app.view.screen = AppScreen::Home;
+            app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Home);
             let viewport = egui::vec2(1280.0, 800.0);
 
-            // Two warmup frames register the floating Area's layout & hit-test rect in egui.
             for frame in 0..2 {
                 let out = run_app_step(
                     &ctx,
@@ -599,15 +603,9 @@ mod tests {
                 );
                 out.drop_without_applying_deltas();
             }
-            let ws_rect = match screen {
-                AppScreen::Home => app.view.last_home_rect,
-                AppScreen::Editor => app.view.last_canvas_rect,
-            }
-            .expect("workspace rect");
+            let ws_rect = app.view.last_home_rect.expect("home rect");
             let btn_pos = trigger_button_center(ws_rect);
-            let strokes_before = app.session.doc.strokes.len();
 
-            // Click the minimalist bottom-right '?' button.
             let out_down = run_app_step(
                 &ctx,
                 &mut app,
@@ -642,12 +640,7 @@ mod tests {
             assert_eq!(
                 app.view.active_modal,
                 Some(ActiveModal::KeyboardShortcuts),
-                "expected clicking bottom-right button on {screen:?} to open shortcuts modal"
-            );
-            assert_eq!(
-                app.session.doc.strokes.len(),
-                strokes_before,
-                "clicking shortcuts button must not draw ink on canvas"
+                "expected clicking bottom-right button on Home to open shortcuts modal"
             );
 
             // Settle modal reveal and check single-page sections and keycaps without tabs.
@@ -683,7 +676,6 @@ mod tests {
             assert!(!last_texts.iter().any(|t| t == "Essential"));
             assert!(!last_texts.iter().any(|t| t == "Details & Cover"));
 
-            // Pressing Escape closes the modal cleanly.
             let out_esc = run_app_step(
                 &ctx,
                 &mut app,
@@ -698,6 +690,83 @@ mod tests {
                 }],
             );
             out_esc.drop_without_applying_deltas();
+            assert_eq!(app.view.active_modal, None);
+        }
+
+        // On Editor, the '?' button is hidden, while pressing '?' still toggles the modal.
+        {
+            let ctx = egui::Context::default();
+            let mut app = PaperCraftApp::default();
+            app.view.screen = AppScreen::Editor;
+            app.view.motion.screen = motion::ScreenTransition::new(AppScreen::Editor);
+            let viewport = egui::vec2(1280.0, 800.0);
+
+            for frame in 0..2 {
+                let out = run_app_step(
+                    &ctx,
+                    &mut app,
+                    viewport,
+                    0.02 + frame as f64 * 0.016,
+                    Vec::new(),
+                );
+                out.drop_without_applying_deltas();
+            }
+            let canvas = app.view.last_canvas_rect.expect("editor canvas rect");
+            let hud = app.view.last_bottom_hud_rect.expect("editor bottom hud");
+            let btn_pos = trigger_button_center(canvas);
+            let out_down = run_app_step(
+                &ctx,
+                &mut app,
+                viewport,
+                0.06,
+                vec![
+                    egui::Event::PointerMoved(btn_pos),
+                    egui::Event::PointerButton {
+                        pos: btn_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            out_down.drop_without_applying_deltas();
+            let out_up = run_app_step(
+                &ctx,
+                &mut app,
+                viewport,
+                0.08,
+                vec![egui::Event::PointerButton {
+                    pos: btn_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            out_up.drop_without_applying_deltas();
+            assert_eq!(
+                app.view.active_modal, None,
+                "Editor bottom-right HUD ({hud:?}) must not include the '?' button"
+            );
+
+            // Pressing '?' still opens and closes the modal on Editor.
+            let out_open = run_app_step(
+                &ctx,
+                &mut app,
+                viewport,
+                0.10,
+                vec![egui::Event::Text("?".to_string())],
+            );
+            out_open.drop_without_applying_deltas();
+            assert_eq!(app.view.active_modal, Some(ActiveModal::KeyboardShortcuts));
+
+            let out_close = run_app_step(
+                &ctx,
+                &mut app,
+                viewport,
+                0.12,
+                vec![egui::Event::Text("?".to_string())],
+            );
+            out_close.drop_without_applying_deltas();
             assert_eq!(app.view.active_modal, None);
         }
     }

@@ -527,7 +527,7 @@ fn draw_settings_header_button(
                 crate::motion::lerp_color(t.field_bg, t.border.gamma_multiply(0.35), hover_t),
                 crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.6), hover_t),
                 1.0,
-                t.accent,
+                t.accent_icon_fg(),
             )
         };
         let p = ui.painter();
@@ -554,7 +554,7 @@ fn draw_pages_header_top_row(
         ui.spacing_mut().item_spacing.x = 6.0;
         let (icon_rect, _) =
             ui.allocate_exact_size(egui::vec2(17.0, 17.0), egui::Sense::hover());
-        paint_icon(ui.painter(), icon_rect, Icon::Notebook, t.accent);
+        paint_icon(ui.painter(), icon_rect, Icon::Notebook, t.accent_icon_fg());
         ui.label(
             egui::RichText::new("Pages")
                 .size(14.5)
@@ -1242,7 +1242,7 @@ fn draw_drag_ghost_caption(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::empty());
-        paint_icon(ui.painter(), icon_rect, Icon::Paper, t.accent);
+        paint_icon(ui.painter(), icon_rect, Icon::Paper, t.accent_icon_fg());
         ui.add(
             egui::Label::new(
                 egui::RichText::new(format!("Page {}", src_idx + 1))
@@ -1793,9 +1793,9 @@ fn mini_icon_button(
         rect.shrink(shrink),
         icon,
         if resp.hovered() {
-            t.accent
+            t.accent_icon_fg()
         } else {
-            t.text_muted
+            t.icon_fg_muted
         },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3566,7 +3566,7 @@ fn draw_quick_template_row(
                     egui::vec2(12.0, 12.0),
                 ),
                 Icon::Check,
-                t.accent,
+                t.accent_icon_fg(),
             );
         }
     }
@@ -3590,7 +3590,11 @@ fn draw_quick_custom_template_row(
             paint_squircle_filled(p, rect, 8.5, t.accent_soft.gamma_multiply(0.55));
         }
         let fg = if selected { t.accent } else { t.text };
-        let icon_c = if selected { t.accent } else { t.text_muted };
+        let icon_c = if selected {
+            t.accent_icon_fg()
+        } else {
+            t.icon_fg_muted
+        };
         paint_icon(
             p,
             egui::Rect::from_center_size(
@@ -3627,7 +3631,7 @@ fn draw_quick_custom_template_row(
                     egui::vec2(12.0, 12.0),
                 ),
                 Icon::Check,
-                t.accent,
+                t.accent_icon_fg(),
             );
         }
     }
@@ -3759,18 +3763,18 @@ fn paint_split_add_button_visuals(
             menu_resp.id.with("hov"),
             menu_resp.hovered() && !menu_open,
         );
-        let base_main = crate::motion::lerp_color(t.accent, t.accent_hover, main_hov);
+        let base_main = crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, main_hov);
         let (main_fill, _, main_fg) = crate::motion::lerp_reject_colors(
             base_main,
             Color32::TRANSPARENT,
-            t.on_accent,
+            t.primary_btn_fg,
             t,
             reject_t,
         );
         let menu_fill = if menu_open {
-            t.accent_hover
+            t.primary_btn_hover
         } else {
-            crate::motion::lerp_color(t.accent, t.accent_hover, menu_hov)
+            crate::motion::lerp_color(t.primary_btn_bg, t.primary_btn_hover, menu_hov)
         };
         paint_squircle_filled(p, union_rect, 11.0, main_fill);
         if menu_fill != main_fill {
@@ -3782,7 +3786,7 @@ fn paint_split_add_button_visuals(
                 egui::pos2(paint_main.right(), paint_main.top() + 7.0),
                 egui::pos2(paint_main.right(), paint_main.bottom() - 7.0),
             ],
-            egui::Stroke::new(1.0, t.on_accent.gamma_multiply(0.28)),
+            egui::Stroke::new(1.0, t.primary_btn_fg.gamma_multiply(0.28)),
         );
         paint_icon(p, add_rect, Icon::AddPage, main_fg);
         paint_icon(
@@ -3793,12 +3797,12 @@ fn paint_split_add_button_visuals(
             } else {
                 Icon::ChevronDown
             },
-            t.on_accent,
+            t.primary_btn_fg,
         );
     } else {
         let fill = t.toolbar_bg.gamma_multiply(0.75);
         let stroke = egui::Stroke::new(1.0, t.border.gamma_multiply(0.6));
-        let fg = t.text_muted.gamma_multiply(0.55);
+        let fg = t.icon_fg_muted.gamma_multiply(0.55);
         paint_squircle(p, union_rect, 11.0, fill, stroke);
         p.line_segment(
             [

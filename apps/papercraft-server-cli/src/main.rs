@@ -2821,7 +2821,12 @@ mod tests {
 
         // wait_changes with the pre-push version reports the exact new prefs_version matching local.
         let wait_stale = client
-            .wait_changes(&auth1_sync, dev1.last_server_cursor(), pre_push_prefs_ver, 1_000)
+            .wait_changes(
+                &auth1_sync,
+                dev1.last_server_cursor(),
+                pre_push_prefs_ver,
+                1_000,
+            )
             .unwrap();
         assert!(wait_stale.changed);
         assert_eq!(wait_stale.prefs_version, post_push_prefs_ver);

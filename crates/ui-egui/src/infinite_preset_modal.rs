@@ -1,9 +1,9 @@
 //! Centered modal dialog for creating and editing custom Infinite theme presets.
 //!
-//! Keeps the Appearance sidebar uncluttered while giving users a focused, three-tab workspace
-//! (`UI Color`, `Icon Color`, and `Canvas`) to configure a preset's name, Light/Dark base mode,
-//! UI color, direct icon color, canvas backdrop color outside the page sheet, and Auto-contrast
-//! toggle with instant live preview and clean cancel rollback.
+//! Keeps the Appearance sidebar uncluttered while giving users a focused, four-tab workspace
+//! (`UI Color`, `Icon Color`, `Buttons`, and `Canvas`) to configure a preset's name, Light/Dark
+//! base mode, UI color, direct icon color, primary button color, canvas backdrop color outside
+//! the page sheet, and Auto-contrast toggle with instant live preview and clean cancel rollback.
 
 use egui::{
     Color32, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
@@ -45,6 +45,17 @@ const ICON_STARTER_COLORS: &[(&str, &str)] = &[
     ("Violet", "#A78BFA"),
 ];
 
+const BUTTON_STARTER_COLORS: &[(&str, &str)] = &[
+    ("Ocean Teal", "#245F7C"),
+    ("Cobalt Blue", "#2563EB"),
+    ("Crimson Red", "#CD0909"),
+    ("Indigo", "#6366F1"),
+    ("Orchid Plum", "#9333EA"),
+    ("Terracotta", "#D97706"),
+    ("Emerald", "#059669"),
+    ("Slate Graphite", "#475569"),
+];
+
 const CANVAS_STARTER_COLORS: &[(&str, &str)] = &[
     ("Light Desk", "#ECEFF3"),
     ("Warm Stone", "#E8E4DC"),
@@ -60,6 +71,7 @@ const WHITE_ICON_COLOR: Color = Color::WHITE;
 const DARK_ICON_COLOR: Color = Color::new(27.0 / 255.0, 32.0 / 255.0, 40.0 / 255.0, 1.0);
 const PRESET_TAB_CONTENT_HEIGHT: f32 = 224.0;
 const COLOR_PICKER_HEIGHT: f32 = 128.0;
+const BUTTON_PICKER_HEIGHT: f32 = 110.0;
 const CANVAS_PICKER_HEIGHT: f32 = 110.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +79,7 @@ pub(crate) enum PresetEditorTab {
     #[default]
     Ui,
     Icon,
+    Buttons,
     Canvas,
 }
 
@@ -86,6 +99,10 @@ pub struct InfinitePresetEditorDraft {
     pub(crate) icon_hsv: [f32; 3],
     pub(crate) icon_hex_draft: String,
     pub(crate) icon_synced_rgb: [u8; 3],
+    pub(crate) button_color_custom: bool,
+    pub(crate) button_hsv: [f32; 3],
+    pub(crate) button_hex_draft: String,
+    pub(crate) button_synced_rgb: [u8; 3],
     pub(crate) canvas_color_custom: bool,
     pub(crate) canvas_hsv: [f32; 3],
     pub(crate) canvas_hex_draft: String,
@@ -100,6 +117,8 @@ impl Default for InfinitePresetEditorDraft {
         let [r, g, b, _] = seed.to_rgba8();
         let icon_seed = WHITE_ICON_COLOR;
         let [ir, ig, ib, _] = icon_seed.to_rgba8();
+        let button_seed = seed;
+        let [br, bg, bb, _] = button_seed.to_rgba8();
         let canvas_seed = Color::from_rgba8(0x19, 0x1B, 0x20, 0xFF);
         let [cr, cg, cb, _] = canvas_seed.to_rgba8();
         Self {
@@ -117,6 +136,10 @@ impl Default for InfinitePresetEditorDraft {
             icon_hsv: icon_seed.to_hsv(),
             icon_hex_draft: icon_seed.to_hex(),
             icon_synced_rgb: [ir, ig, ib],
+            button_color_custom: false,
+            button_hsv: button_seed.to_hsv(),
+            button_hex_draft: button_seed.to_hex(),
+            button_synced_rgb: [br, bg, bb],
             canvas_color_custom: false,
             canvas_hsv: canvas_seed.to_hsv(),
             canvas_hex_draft: canvas_seed.to_hex(),
@@ -144,6 +167,17 @@ impl InfinitePresetEditorDraft {
             .with_alpha(1.0)
     }
 
+    pub(crate) fn current_button_color(&self) -> Color {
+        Color::from_hsv(
+            self.button_hsv[0],
+            self.button_hsv[1],
+            self.button_hsv[2],
+            1.0,
+        )
+        .sanitized()
+        .with_alpha(1.0)
+    }
+
     pub(crate) fn current_canvas_color(&self) -> Color {
         Color::from_hsv(
             self.canvas_hsv[0],
@@ -164,10 +198,22 @@ impl InfinitePresetEditorDraft {
             tint_intensity: InfiniteThemeConfig::sanitize_tint_intensity(self.tint_intensity),
             auto_contrast: self.auto_contrast,
             icon_color: Some(self.current_icon_color()),
+            button_color: self
+                .button_color_custom
+                .then(|| self.current_button_color()),
             canvas_color: self
                 .canvas_color_custom
                 .then(|| self.current_canvas_color()),
         }
+    }
+
+    fn derived_button_color(&self) -> Color {
+        let cfg = InfiniteThemeConfig {
+            button_color: None,
+            ..self.to_infinite_config()
+        };
+        let derived = Tokens::for_theme_with_infinite(self.base_theme, cfg).primary_btn_bg;
+        Color::from_rgba8(derived.r(), derived.g(), derived.b(), 0xFF)
     }
 
     fn derived_canvas_color(&self) -> Color {
@@ -195,12 +241,27 @@ impl InfinitePresetEditorDraft {
         self.icon_synced_rgb = [r, g, b];
     }
 
+    fn sync_button_picker(&mut self, color: Color) {
+        let clean = InfiniteThemeConfig::sanitize_custom_color(color);
+        let [r, g, b, _] = clean.to_rgba8();
+        self.button_hsv = clean.to_hsv();
+        self.button_hex_draft = clean.to_hex();
+        self.button_synced_rgb = [r, g, b];
+    }
+
     fn sync_canvas_picker(&mut self, color: Color) {
         let clean = InfiniteThemeConfig::sanitize_custom_color(color);
         let [r, g, b, _] = clean.to_rgba8();
         self.canvas_hsv = clean.to_hsv();
         self.canvas_hex_draft = clean.to_hex();
         self.canvas_synced_rgb = [r, g, b];
+    }
+
+    fn sync_derived_button_if_auto(&mut self) {
+        if !self.button_color_custom {
+            let derived = self.derived_button_color();
+            self.sync_button_picker(derived);
+        }
     }
 
     fn sync_derived_canvas_if_auto(&mut self) {
@@ -248,12 +309,17 @@ fn seed_new_draft(app: &mut PaperCraftApp) {
         tint_intensity: prev_inf.tint_intensity,
         auto_contrast: prev_inf.auto_contrast,
         icon_color_touched: prev_inf.icon_color.is_some(),
+        button_color_custom: prev_inf.button_color.is_some(),
         canvas_color_custom: prev_inf.canvas_color.is_some(),
         restore_snapshot: Some((prev_theme, prev_inf)),
         ..InfinitePresetEditorDraft::default()
     };
     draft.set_ui_color(seed_color);
     draft.sync_icon_picker(seed_icon);
+    let seed_button = prev_inf
+        .button_color
+        .unwrap_or_else(|| draft.derived_button_color());
+    draft.sync_button_picker(seed_button);
     let seed_canvas = prev_inf
         .canvas_color
         .unwrap_or_else(|| draft.derived_canvas_color());
@@ -290,12 +356,17 @@ pub(crate) fn open_edit(app: &mut PaperCraftApp, preset: &InfiniteThemePreset) {
         tint_intensity: clean.tint_intensity,
         auto_contrast: clean.auto_contrast,
         icon_color_touched: clean.icon_color.is_some(),
+        button_color_custom: clean.button_color.is_some(),
         canvas_color_custom: clean.canvas_color.is_some(),
         restore_snapshot: Some((prev_theme, prev_inf)),
         ..InfinitePresetEditorDraft::default()
     };
     draft.set_ui_color(clean.color);
     draft.sync_icon_picker(seed_icon);
+    let seed_button = clean
+        .button_color
+        .unwrap_or_else(|| draft.derived_button_color());
+    draft.sync_button_picker(seed_button);
     let seed_canvas = clean
         .canvas_color
         .unwrap_or_else(|| draft.derived_canvas_color());
@@ -328,6 +399,10 @@ pub(crate) fn restore_snapshot_if_pending(app: &mut PaperCraftApp) {
         Some(c) => payload["infinite_icon_color"] = json!(c),
         None => payload["clear_infinite_icon_color"] = json!(true),
     }
+    match prev_inf.button_color {
+        Some(c) => payload["infinite_button_color"] = json!(c),
+        None => payload["clear_infinite_button_color"] = json!(true),
+    }
     match prev_inf.canvas_color {
         Some(c) => payload["infinite_canvas_color"] = json!(c),
         None => payload["clear_infinite_canvas_color"] = json!(true),
@@ -353,6 +428,12 @@ fn apply_live_preview(app: &mut PaperCraftApp) {
         "infinite_icon_color": icon_color,
         "persist": false,
     });
+    if app.view.infinite_preset_editor.button_color_custom {
+        payload["infinite_button_color"] =
+            json!(app.view.infinite_preset_editor.current_button_color());
+    } else {
+        payload["clear_infinite_button_color"] = json!(true);
+    }
     if app.view.infinite_preset_editor.canvas_color_custom {
         payload["infinite_canvas_color"] =
             json!(app.view.infinite_preset_editor.current_canvas_color());
@@ -382,6 +463,14 @@ fn commit_preset(app: &mut PaperCraftApp) -> bool {
     );
     payload.insert("auto_contrast".to_string(), json!(draft.auto_contrast));
     payload.insert("icon_color".to_string(), json!(icon_color));
+    if draft.button_color_custom {
+        payload.insert(
+            "button_color".to_string(),
+            json!(draft.current_button_color()),
+        );
+    } else {
+        payload.insert("clear_button_color".to_string(), json!(true));
+    }
     if draft.canvas_color_custom {
         payload.insert(
             "canvas_color".to_string(),
@@ -496,13 +585,16 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         }
         app.view
             .infinite_preset_editor
+            .sync_derived_button_if_auto();
+        app.view
+            .infinite_preset_editor
             .sync_derived_canvas_if_auto();
         draft_changed = true;
     }
 
     ui.add_space(12.0);
 
-    // Clean 3-tab switch: UI Color | Icon Color | Canvas
+    // Clean 4-tab switch: UI Color | Icon Color | Buttons | Canvas
     let tab_options = [
         SwitchOption::new(
             Some(Icon::Palette),
@@ -517,6 +609,12 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
             true,
         ),
         SwitchOption::new(
+            Some(Icon::CheckSquare),
+            Some("Buttons"),
+            "Pick the fill color for primary action buttons like New, Add Page, Save, and Sync",
+            true,
+        ),
+        SwitchOption::new(
             Some(Icon::FillBucket),
             Some("Canvas"),
             "Pick the background color of the workspace area outside the page",
@@ -526,7 +624,8 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     let active_tab_idx = Some(match app.view.infinite_preset_editor.active_tab {
         PresetEditorTab::Ui => 0,
         PresetEditorTab::Icon => 1,
-        PresetEditorTab::Canvas => 2,
+        PresetEditorTab::Buttons => 2,
+        PresetEditorTab::Canvas => 3,
     });
     let (clicked_tab, _) = segmented_switch(
         ui,
@@ -539,7 +638,8 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
     match clicked_tab {
         Some(0) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Ui,
         Some(1) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Icon,
-        Some(2) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Canvas,
+        Some(2) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Buttons,
+        Some(3) => app.view.infinite_preset_editor.active_tab = PresetEditorTab::Canvas,
         _ => {}
     }
 
@@ -560,6 +660,9 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
                     PresetEditorTab::Icon => {
                         render_icon_color_tab(ui, &mut app.view.infinite_preset_editor, t)
                     }
+                    PresetEditorTab::Buttons => {
+                        render_button_color_tab(ui, &mut app.view.infinite_preset_editor, t)
+                    }
                     PresetEditorTab::Canvas => {
                         render_canvas_color_tab(ui, &mut app.view.infinite_preset_editor, t)
                     }
@@ -576,13 +679,16 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         ui,
         app.view.infinite_preset_editor.auto_contrast,
         "Auto-contrast",
-        "Automatically keep icon, border, and accent contrast readable against the theme color.",
+        "Automatically keep icon, border, button, and accent contrast readable against the theme color.",
         t,
     )
     .clicked()
     {
         app.view.infinite_preset_editor.auto_contrast =
             !app.view.infinite_preset_editor.auto_contrast;
+        app.view
+            .infinite_preset_editor
+            .sync_derived_button_if_auto();
         app.view
             .infinite_preset_editor
             .sync_derived_canvas_if_auto();
@@ -642,6 +748,7 @@ fn render_ui_color_tab(
     }
 
     if changed {
+        draft.sync_derived_button_if_auto();
         draft.sync_derived_canvas_if_auto();
     }
     changed
@@ -686,6 +793,62 @@ fn render_icon_color_tab(
         draft.icon_color_touched = true;
         changed = true;
     }
+    changed
+}
+
+fn render_button_color_tab(
+    ui: &mut egui::Ui,
+    draft: &mut InfinitePresetEditorDraft,
+    t: &Tokens,
+) -> bool {
+    let mut changed = false;
+    let button_hex_id = ui.make_persistent_id("infinite_preset_modal_button_hex");
+
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "Sets the fill color of primary buttons such as New, Add Page, Save, Sync, and Switch.",
+            )
+            .size(11.0)
+            .color(t.text_muted),
+        )
+        .wrap(),
+    );
+    ui.add_space(8.0);
+
+    let active_button_col = draft.current_button_color();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        for &(label, hex) in BUTTON_STARTER_COLORS {
+            let Some(col) = Color::from_hex(hex) else {
+                continue;
+            };
+            let selected = draft.button_color_custom && same_rgb(active_button_col, col);
+            let tip = format!("{label} ({hex})");
+            if swatch_square(ui, Vec2::splat(26.0), col, selected, &tip, t).clicked() {
+                draft.sync_button_picker(col);
+                draft.button_color_custom = true;
+                changed = true;
+            }
+        }
+    });
+
+    ui.add_space(10.0);
+    if draw_sv_hue_hex_picker(
+        ui,
+        button_hex_id,
+        BUTTON_PICKER_HEIGHT,
+        &mut draft.button_hsv,
+        &mut draft.button_hex_draft,
+        &mut draft.button_synced_rgb,
+        t,
+    )
+    .is_some()
+    {
+        draft.button_color_custom = true;
+        changed = true;
+    }
+
     changed
 }
 
@@ -945,9 +1108,33 @@ fn draw_mini_studio_preview(ui: &mut egui::Ui, preset_label: &str, preview: &Tok
         pos2(side_rect.left() + 56.0, icon_y - 9.0),
         Vec2::new((sidebar_w - 66.0).max(20.0), 18.0),
     );
-    p.rect_filled(cta_rect, CornerRadius::same(4), preview.accent);
-    let check_r = Rect::from_center_size(cta_rect.center(), Vec2::splat(10.0));
-    paint_icon(p, check_r, Icon::Check, preview.on_accent);
+    p.rect_filled(cta_rect, CornerRadius::same(4), preview.primary_btn_bg);
+    if cta_rect.width() >= 48.0 {
+        let new_g = p.layout_no_wrap(
+            "New".to_string(),
+            FontId::proportional(9.5),
+            preview.primary_btn_fg,
+        );
+        let icon_d = 9.0;
+        let gap = 3.0;
+        let start_x = cta_rect.center().x - (icon_d + gap + new_g.size().x) * 0.5;
+        let plus_r = Rect::from_center_size(
+            pos2(start_x + icon_d * 0.5, cta_rect.center().y),
+            Vec2::splat(icon_d),
+        );
+        paint_icon(p, plus_r, Icon::Plus, preview.primary_btn_fg);
+        p.galley(
+            pos2(
+                plus_r.right() + gap,
+                cta_rect.center().y - new_g.size().y * 0.5,
+            ),
+            new_g,
+            preview.primary_btn_fg,
+        );
+    } else {
+        let check_r = Rect::from_center_size(cta_rect.center(), Vec2::splat(10.0));
+        paint_icon(p, check_r, Icon::Check, preview.primary_btn_fg);
+    }
 
     // Right mini untouched paper card
     let paper_area = Rect::from_min_max(

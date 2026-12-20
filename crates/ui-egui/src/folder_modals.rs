@@ -207,7 +207,11 @@ fn location_row(
             p.rect_filled(rect, CornerRadius::same(6), t.border.gamma_multiply(0.45));
         }
         let fg = if selected { t.accent } else { t.text };
-        let icon_fg = icon_color.unwrap_or(fg);
+        let icon_fg = icon_color.unwrap_or(if selected {
+            t.accent_icon_fg()
+        } else {
+            t.icon_fg
+        });
         let step = if rect.width() < 260.0 { 11.0 } else { 16.0 };
         let max_indent = (rect.width() - 64.0).max(0.0);
         let x = rect.left() + 8.0 + (depth as f32 * step).min(max_indent);
@@ -228,7 +232,7 @@ fn location_row(
                 pos2(rect.right() - 16.0, rect.center().y),
                 Vec2::splat(14.0),
             );
-            paint_icon(p, check, Icon::Check, t.accent);
+            paint_icon(p, check, Icon::Check, t.accent_icon_fg());
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1379,7 +1383,7 @@ fn bullet(ui: &mut egui::Ui, icon: Icon, text: &str, t: &Tokens) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-        paint_icon(ui.painter(), rect, icon, t.text_muted);
+        paint_icon(ui.painter(), rect, icon, t.icon_fg_muted);
         ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.text)).wrap());
     });
 }

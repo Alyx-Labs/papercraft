@@ -51,6 +51,13 @@ const PREFERRED_HEIGHT: f32 = 716.0;
 const EDGE_PAD: f32 = 13.0;
 const TOP_BAR_H: f32 = 54.0;
 const FOOTER_H: f32 = 56.0;
+const GALLERY_CARD_GAP: f32 = 10.0;
+const GALLERY_HEADER_GAP: f32 = 10.0;
+const GALLERY_SECTION_GAP: f32 = 18.0;
+const GALLERY_CARD_PAD_X: i8 = 8;
+const GALLERY_CARD_PAD_Y: i8 = 12;
+const GALLERY_THUMB_HEIGHT: f32 = 84.0;
+const GALLERY_THUMB_LABEL_GAP: f32 = 10.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NotebookModalMode {
@@ -559,7 +566,7 @@ fn draw_compact_layout(
         header_ui.painter(),
         badge_rect.shrink(5.0),
         Icon::Notebook,
-        t.accent,
+        t.accent_icon_fg(),
     );
     header_ui.add_space(8.0);
     header_ui.label(
@@ -725,7 +732,7 @@ fn draw_sidebar_header_and_cards(
             ui.painter(),
             badge_rect.shrink(4.5),
             Icon::Notebook,
-            t.accent,
+            t.accent_icon_fg(),
         );
         ui.label(
             RichText::new(mode.title())
@@ -889,7 +896,11 @@ fn draw_title_input_block(
                     ui.painter(),
                     icon_rect,
                     Icon::Edit,
-                    if has_focus { t.accent } else { t.text_muted },
+                    if has_focus {
+                        t.accent_icon_fg()
+                    } else {
+                        t.icon_fg_muted
+                    },
                 );
                 let input_w = (ui.available_width() - 2.0).max(60.0);
                 let title_buf = title_mut(app, mode);
@@ -1069,7 +1080,7 @@ fn draw_sidebar_paper_card(
                             ui.painter(),
                             Rect::from_center_size(sheet_rect.center(), vec2(18.0, 18.0)),
                             Icon::Image,
-                            t.accent,
+                            t.accent_icon_fg(),
                         );
                     }
                 }
@@ -1734,22 +1745,42 @@ fn draw_paper_color_combo(
     t: &Tokens,
 ) {
     let current = paper_color(app, mode);
-    studio_combo_box(
-        ui,
-        (mode.id_salt(), "paper_color_combo"),
-        RichText::new(current.label()).size(12.0).color(t.text),
-        width,
-        |ui| {
-            for &color in PaperColor::ALL {
-                let active = color == current;
-                if draw_paper_color_combo_row(ui, color, active, t).clicked() {
-                    *paper_color_mut(app, mode) = color;
+    ui.scope(|ui| {
+        let spacing = ui.spacing_mut();
+        spacing.interact_size.y = 28.0;
+        spacing.button_padding = egui::vec2(10.0, 4.0);
+        egui::ComboBox::from_id_salt((mode.id_salt(), "paper_color_combo"))
+            .selected_text(RichText::new(current.label()).size(12.0).color(t.text))
+            .width(width)
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                for (idx, &color) in PaperColor::ALL.iter().enumerate() {
+                    if idx == 4 || idx == 8 {
+                        let (sep_rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width().max(180.0), 7.0),
+                            Sense::hover(),
+                        );
+                        if ui.is_rect_visible(sep_rect) {
+                            let y = sep_rect.center().y;
+                            ui.painter().line_segment(
+                                [
+                                    pos2(sep_rect.left() + 8.0, y),
+                                    pos2(sep_rect.right() - 8.0, y),
+                                ],
+                                Stroke::new(1.0, t.border.gamma_multiply(0.65)),
+                            );
+                        }
+                    }
+                    let active = color == current;
+                    if draw_paper_color_combo_row(ui, color, active, t).clicked() {
+                        *paper_color_mut(app, mode) = color;
+                    }
                 }
-            }
-        },
-    )
-    .response
-    .on_hover_text("Choose paper sheet tint");
+            })
+            .response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Choose paper sheet tint")
+    });
 }
 
 fn draw_combo_option_with_meta(
@@ -1795,7 +1826,7 @@ fn draw_combo_option_with_meta(
                 pos2(rect.right() - 13.0, rect.center().y),
                 vec2(12.0, 12.0),
             );
-            paint_icon(p, check, Icon::Check, t.accent);
+            paint_icon(p, check, Icon::Check, t.accent_icon_fg());
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1839,7 +1870,7 @@ fn draw_paper_color_combo_row(
                 pos2(rect.right() - 13.0, rect.center().y),
                 vec2(12.0, 12.0),
             );
-            paint_icon(p, check, Icon::Check, t.accent);
+            paint_icon(p, check, Icon::Check, t.accent_icon_fg());
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2086,7 +2117,7 @@ fn draw_settings_custom_backdrop_banner(app: &mut PaperCraftApp, ui: &mut egui::
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                 let (ic_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                paint_icon(ui.painter(), ic_rect, Icon::Image, t.accent);
+                paint_icon(ui.painter(), ic_rect, Icon::Image, t.accent_icon_fg());
                 ui.label(
                     RichText::new(kind_label)
                         .size(11.5)
@@ -2211,7 +2242,7 @@ fn draw_cover_gallery(
         },
     );
 
-    ui.add_space(16.0);
+    ui.add_space(GALLERY_SECTION_GAP);
 
     draw_collapsible_category(
         ui,
@@ -2260,7 +2291,7 @@ fn draw_cover_gallery(
         },
     );
 
-    ui.add_space(16.0);
+    ui.add_space(GALLERY_SECTION_GAP);
 
     let prev_draft_id = custom_state_id.with("prev_draft");
     if ui.ctx().data(|d| d.get_temp::<bool>(prev_draft_id)) != Some(true)
@@ -2320,7 +2351,7 @@ fn draw_paper_gallery(
 
     for (cat_idx, &(cat_title, templates)) in PAPER_CATEGORIES.iter().enumerate() {
         if cat_idx > 0 {
-            ui.add_space(16.0);
+            ui.add_space(GALLERY_SECTION_GAP);
         }
         draw_collapsible_category(ui, (mode.id_salt(), cat_title), cat_title, true, t, |ui| {
             draw_card_grid(ui, templates, cols, |col_ui, &template| {
@@ -2365,7 +2396,7 @@ fn draw_paper_gallery(
         });
     }
 
-    ui.add_space(16.0);
+    ui.add_space(GALLERY_SECTION_GAP);
 
     draw_collapsible_category(
         ui,
@@ -2433,7 +2464,7 @@ fn draw_collapsible_category_with_toggle(
             p,
             Rect::from_center_size(pos2(cx, cy), vec2(12.0, 12.0)),
             icon,
-            t.text_muted,
+            t.icon_fg_muted,
         );
 
         let galley = p.layout_no_wrap(title.to_string(), FontId::proportional(13.0), t.text);
@@ -2445,7 +2476,7 @@ fn draw_collapsible_category_with_toggle(
     }
 
     if is_open {
-        ui.add_space(8.0);
+        ui.add_space(GALLERY_HEADER_GAP);
         add_body(ui);
     }
     (is_open, clicked)
@@ -2472,16 +2503,19 @@ fn draw_card_grid<T>(
     let cols = cols.max(1);
     let rows: Vec<&[T]> = items.chunks(cols).collect();
     let total_rows = rows.len();
-    for (row_idx, row) in rows.into_iter().enumerate() {
-        ui.columns(cols, |col_uis| {
-            for (col_idx, item) in row.iter().enumerate() {
-                draw_tile(&mut col_uis[col_idx], item);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = vec2(GALLERY_CARD_GAP, 0.0);
+        for (row_idx, row) in rows.into_iter().enumerate() {
+            ui.columns(cols, |col_uis| {
+                for (col_idx, item) in row.iter().enumerate() {
+                    draw_tile(&mut col_uis[col_idx], item);
+                }
+            });
+            if row_idx + 1 < total_rows {
+                ui.add_space(GALLERY_CARD_GAP);
             }
-        });
-        if row_idx + 1 < total_rows {
-            ui.add_space(8.0);
         }
-    }
+    });
 }
 
 fn draw_gallery_card(
@@ -2508,15 +2542,16 @@ fn draw_gallery_card(
     let frame_resp = egui::Frame::NONE
         .fill(card_fill)
         .corner_radius(10.0)
-        .inner_margin(Margin::symmetric(6, 9))
+        .inner_margin(Margin::symmetric(GALLERY_CARD_PAD_X, GALLERY_CARD_PAD_Y))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(110.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.vertical_centered(|ui| {
                 let thumb_w = ui.available_width().clamp(56.0, 88.0);
-                let (thumb_rect, _) = ui.allocate_exact_size(vec2(thumb_w, 88.0), Sense::hover());
+                let (thumb_rect, _) =
+                    ui.allocate_exact_size(vec2(thumb_w, GALLERY_THUMB_HEIGHT), Sense::hover());
                 paint_thumb(ui, thumb_rect, style.border_color);
-                ui.add_space(7.0);
+                ui.add_space(GALLERY_THUMB_LABEL_GAP);
                 ui.add(
                     egui::Label::new(
                         RichText::new(label)
@@ -3376,5 +3411,80 @@ mod tests {
                 paper_short.y
             );
         }
+    }
+
+    #[test]
+    fn card_grid_enforces_uniform_horizontal_and_vertical_gaps_even_under_zero_parent_spacing() {
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+        let mut rects = Vec::new();
+        let mut thumb_rects = Vec::new();
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(660.0);
+                // Mirror right_ui in the split-pane modal, which zeroes item_spacing.
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                rects.clear();
+                thumb_rects.clear();
+                draw_card_grid(ui, NotebookCover::ALL, 5, |col_ui, &cand| {
+                    let id = col_ui.make_persistent_id(("grid_gap_test", cand.label()));
+                    let resp = draw_gallery_card(
+                        col_ui,
+                        id,
+                        cand.label(),
+                        cand.description(),
+                        false,
+                        &t,
+                        |ui, thumb_rect, border_col| {
+                            let book = fit_proportional_rect(thumb_rect, 3, 4);
+                            thumb_rects.push(book);
+                            paint_hardcover_book_cover(ui.painter(), book, cand, None, border_col);
+                        },
+                    );
+                    rects.push(resp.rect);
+                });
+            },
+        );
+        out.textures_delta.clear();
+
+        assert_eq!(rects.len(), NotebookCover::ALL.len());
+        assert!(rects.len() >= 6, "expected 2 rows at 5 cols");
+
+        // Horizontal gaps between cards in row 1 match GALLERY_CARD_GAP.
+        for i in 0..4 {
+            let gap_x = rects[i + 1].left() - rects[i].right();
+            assert!(
+                (gap_x - GALLERY_CARD_GAP).abs() <= 1.0,
+                "expected horizontal gap ~{GALLERY_CARD_GAP}, got {gap_x} between col {i} and {}",
+                i + 1
+            );
+            assert!(
+                (rects[i].height() - rects[i + 1].height()).abs() <= 0.5,
+                "expected equal card heights in row 1"
+            );
+            assert!(
+                (rects[i].width() - rects[i + 1].width()).abs() <= 1.0,
+                "expected equal card widths in row 1"
+            );
+        }
+
+        // Vertical gap between row 1 and row 2 matches GALLERY_CARD_GAP.
+        let gap_y = rects[5].top() - rects[0].bottom();
+        assert!(
+            (gap_y - GALLERY_CARD_GAP).abs() <= 1.0,
+            "expected vertical gap ~{GALLERY_CARD_GAP}, got {gap_y}"
+        );
+
+        // Book top margin inside card equals GALLERY_CARD_PAD_Y.
+        let top_pad = thumb_rects[0].top() - rects[0].top();
+        assert!(
+            (top_pad - f32::from(GALLERY_CARD_PAD_Y)).abs() <= 0.5,
+            "expected book top pad {GALLERY_CARD_PAD_Y}, got {top_pad}"
+        );
     }
 }

@@ -421,7 +421,7 @@ fn draw_output_summary(ui: &mut egui::Ui, width: f32, icon: Icon, summary: &str,
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(120.0), 30.0), Sense::hover());
     let icon_rect =
         egui::Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), Vec2::splat(15.0));
-    paint_icon(ui.painter(), icon_rect, icon, t.accent);
+    paint_icon(ui.painter(), icon_rect, icon, t.accent_icon_fg());
 
     let mut job = egui::text::LayoutJob::single_section(
         summary.to_string(),
@@ -450,7 +450,11 @@ fn export_primary_action_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let text_color = if enabled { t.on_accent } else { t.text_muted };
+    let text_color = if enabled {
+        t.primary_btn_fg
+    } else {
+        t.text_muted
+    };
     let galley = egui::WidgetText::from(RichText::new(label).size(12.0).strong().color(text_color))
         .into_galley(
             ui,
@@ -469,7 +473,7 @@ fn export_primary_action_button(
 
     let hover_t = hover_factor(ui.ctx(), resp.id.with("hover"), enabled && resp.hovered());
     let fill = if enabled {
-        lerp_color(t.accent, t.accent_hover, hover_t)
+        lerp_color(t.primary_btn_bg, t.primary_btn_hover, hover_t)
     } else {
         t.border
     };

@@ -451,7 +451,7 @@ fn draw_new_collection_tile(ui: &mut egui::Ui, tile_w: f32, box_h: f32, t: &Toke
             ui.painter()
                 .circle_stroke(circle_center, circle_r, Stroke::new(1.5, t.accent));
             let plus_rect = Rect::from_center_size(circle_center, Vec2::splat(16.0));
-            crate::icons::paint_icon(ui.painter(), plus_rect, Icon::Plus, t.accent);
+            crate::icons::paint_icon(ui.painter(), plus_rect, Icon::Plus, t.accent_icon_fg());
 
             ui.add_space(5.0);
             ui.add(

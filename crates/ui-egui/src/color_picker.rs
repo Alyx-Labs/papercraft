@@ -1074,7 +1074,7 @@ fn draw_palette_row(
                 pos2(select_rect.left() + 14.0, select_rect.center().y),
                 Vec2::splat(13.0),
             );
-            paint_icon(p, check_rect, Icon::Check, t.accent);
+            paint_icon(p, check_rect, Icon::Check, t.accent_icon_fg());
             select_rect.left() + 25.0
         } else {
             select_rect.left() + 10.0
@@ -1143,9 +1143,9 @@ fn draw_palette_row(
             Color32::TRANSPARENT
         };
         let base_icon = if !act_enabled {
-            t.text_muted.gamma_multiply(0.45)
+            t.icon_fg_muted.gamma_multiply(0.45)
         } else {
-            crate::motion::lerp_color(t.text_muted, t.text, act_hov)
+            crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, act_hov)
         };
         let (act_fill, act_border, icon_color) = crate::motion::lerp_reject_colors(
             base_fill,
@@ -2068,7 +2068,7 @@ fn paint_add_swatch_cell(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
         let hov_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
         let base_fill = crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.45), hov_t);
         let base_stroke = crate::motion::lerp_color(t.border, t.text_muted, hov_t);
-        let base_icon = crate::motion::lerp_color(t.text_muted, t.text, hov_t);
+        let base_icon = crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hov_t);
         let (fill, stroke_c, icon_c) =
             crate::motion::lerp_reject_colors(base_fill, base_stroke, base_icon, t, reject_t);
         crate::toolbar::paint_aa_disc(p, center, 8.5, fill);

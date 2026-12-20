@@ -39,6 +39,9 @@ const TAB_COVER_SIZE: Vec2 = Vec2::new(13.0, 18.0);
 const TAB_COVER_GAP: f32 = 8.0;
 const TAB_CLOSE_SIZE: f32 = 20.0;
 const TAB_CLOSE_ICON_DIM: f32 = 14.0;
+const TAB_INFO_SIZE: f32 = 20.0;
+const TAB_INFO_ICON_DIM: f32 = 13.0;
+const TAB_INFO_MIN_WIDTH: f32 = 96.0;
 const TAB_FONT_SIZE: f32 = 13.5;
 const TAB_ICON_DIM: f32 = 19.0;
 const NEW_TAB_SIZE: f32 = 32.0;
@@ -58,10 +61,27 @@ pub struct OpenTab {
 enum TabAction {
     Home,
     Activate(usize),
+    Rename(usize),
     Close(usize),
     CloseOthers(usize),
     Move { from: usize, to: usize },
     NewNotebook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabOfflineState {
+    Ready,
+    Saving,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TabMetaInfo {
+    updated_at_ms: i64,
+    created_at_ms: i64,
+    sync_status: papercraft_sync::EntitySyncStatus,
+    offline_state: TabOfflineState,
+    read_only: bool,
 }
 
 /// Rendered strip geometry, used to merge the active tab into the panel adjacent to it.
@@ -217,6 +237,11 @@ fn apply_action(app: &mut PaperCraftApp, action: TabAction) {
         TabAction::Activate(index) => {
             if app.view.screen != AppScreen::Editor || app.session.active_notebook != index {
                 crate::open_notebook_in_editor(app, index);
+            }
+        }
+        TabAction::Rename(index) => {
+            if !app.session.is_notebook_read_only(index) {
+                crate::folder_modals::open_rename_notebook(app, index);
             }
         }
         TabAction::Close(pos) => close_tab(app, pos),
@@ -655,6 +680,7 @@ struct NotebookTabDraw<'a> {
     suppress_click: bool,
     title: &'a str,
     cover: papercraft_doc::NotebookCover,
+    meta: TabMetaInfo,
     toolbar_pos: ToolbarPosition,
 }
 
@@ -738,14 +764,15 @@ fn maybe_begin_tab_drag(
     drag_state: &mut Option<TabDragState>,
     spec: &NotebookTabDraw<'_>,
     resp: &egui::Response,
-    close_resp: Option<&egui::Response>,
+    blocked_down: bool,
     snap: &DragInputSnapshot,
 ) {
-    if spec.tab_count < 2 || drag_state.is_some() || snap.escape_pressed || !snap.primary_down {
-        return;
-    }
-    let close_down = close_resp.is_some_and(egui::Response::is_pointer_button_down_on);
-    if close_down {
+    if spec.tab_count < 2
+        || drag_state.is_some()
+        || snap.escape_pressed
+        || !snap.primary_down
+        || blocked_down
+    {
         return;
     }
     if !(resp.drag_started() || resp.is_pointer_button_down_on()) {
@@ -775,17 +802,24 @@ fn evaluate_tab_drag_or_hold(
     drag_state: &mut Option<TabDragState>,
     spec: &NotebookTabDraw<'_>,
     resp: &egui::Response,
-    close_resp: Option<&egui::Response>,
+    blocked_down: bool,
     snap: &DragInputSnapshot,
 ) -> bool {
     if !spec.require_hold_to_drag {
-        maybe_begin_tab_drag(ui.ctx(), drag_id, drag_state, spec, resp, close_resp, snap);
+        maybe_begin_tab_drag(
+            ui.ctx(),
+            drag_id,
+            drag_state,
+            spec,
+            resp,
+            blocked_down,
+            snap,
+        );
         return false;
     }
-    let close_down = close_resp.is_some_and(egui::Response::is_pointer_button_down_on);
     let can_drag = spec.tab_count >= 2
         && !snap.escape_pressed
-        && !close_down
+        && !blocked_down
         && !drag_state.is_some_and(|ds| ds.cancelled);
     let external_drag_active = drag_state.is_some_and(|ds| ds.active && !ds.cancelled);
     let drag_eval =
@@ -1014,28 +1048,49 @@ fn paint_tab_drag_feedback(
     }
 }
 
-fn attach_tab_context_menu(
-    ui: &mut egui::Ui,
-    resp: &egui::Response,
+struct TabContextMenuSpec {
     pos_idx: usize,
+    tab_index: usize,
     tab_count: usize,
     horizontal: bool,
+    include_rename: bool,
+    read_only: bool,
+}
+
+fn attach_tab_context_menu(
+    resp: &egui::Response,
+    spec: TabContextMenuSpec,
     t: &Tokens,
 ) -> (Option<TabAction>, bool) {
     let mut menu_action = None;
-    let (prev_icon, prev_label, next_icon, next_label) = if horizontal {
+    let (prev_icon, prev_label, next_icon, next_label) = if spec.horizontal {
         (Icon::PrevPage, "Move Left", Icon::NextPage, "Move Right")
     } else {
         (Icon::MoveUp, "Move Up", Icon::MoveDown, "Move Down")
     };
-    let _ = ui;
     let popup_resp = egui::Popup::context_menu(resp).width(176.0).show(|ui| {
-        if crate::library_folders::menu_item(ui, prev_icon, prev_label, pos_idx > 0, false, t)
+        if spec.include_rename {
+            if crate::library_folders::menu_item(
+                ui,
+                Icon::Edit,
+                "Rename",
+                !spec.read_only,
+                false,
+                t,
+            )
+            .clicked()
+            {
+                menu_action = Some(TabAction::Rename(spec.tab_index));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if crate::library_folders::menu_item(ui, prev_icon, prev_label, spec.pos_idx > 0, false, t)
             .clicked()
         {
             menu_action = Some(TabAction::Move {
-                from: pos_idx,
-                to: pos_idx.saturating_sub(1),
+                from: spec.pos_idx,
+                to: spec.pos_idx.saturating_sub(1),
             });
             ui.close();
         }
@@ -1043,39 +1098,184 @@ fn attach_tab_context_menu(
             ui,
             next_icon,
             next_label,
-            pos_idx + 1 < tab_count,
+            spec.pos_idx + 1 < spec.tab_count,
             false,
             t,
         )
         .clicked()
         {
             menu_action = Some(TabAction::Move {
-                from: pos_idx,
-                to: pos_idx + 1,
+                from: spec.pos_idx,
+                to: spec.pos_idx + 1,
             });
             ui.close();
         }
         ui.separator();
         if crate::library_folders::menu_item(ui, Icon::Close, "Close Tab", true, false, t).clicked()
         {
-            menu_action = Some(TabAction::Close(pos_idx));
+            menu_action = Some(TabAction::Close(spec.pos_idx));
             ui.close();
         }
         if crate::library_folders::menu_item(
             ui,
             Icon::Close,
             "Close Other Tabs",
-            tab_count > 1,
+            spec.tab_count > 1,
             false,
             t,
         )
         .clicked()
         {
-            menu_action = Some(TabAction::CloseOthers(pos_idx));
+            menu_action = Some(TabAction::CloseOthers(spec.pos_idx));
             ui.close();
         }
     });
     (menu_action, popup_resp.is_some())
+}
+
+fn concise_sync_status_label(status: papercraft_sync::EntitySyncStatus) -> &'static str {
+    match status {
+        papercraft_sync::EntitySyncStatus::LocalOnly => "On device",
+        papercraft_sync::EntitySyncStatus::PendingPush => "Pending sync",
+        papercraft_sync::EntitySyncStatus::Synced => "Synced",
+        papercraft_sync::EntitySyncStatus::SyncError => "Sync issue",
+    }
+}
+
+struct TabInfoRow<'a> {
+    label: &'a str,
+    value: &'a str,
+    value_color: Color32,
+    bold_value: bool,
+    tooltip: Option<&'a str>,
+}
+
+fn draw_tab_info_row(ui: &mut egui::Ui, row: &TabInfoRow<'_>, t: &Tokens) {
+    let (row_rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+    if ui.is_rect_visible(row_rect) {
+        let p = ui.painter();
+        let left_g = p.layout_no_wrap(row.label.to_string(), FontId::proportional(13.0), t.text);
+        let right_font = if row.bold_value {
+            FontId::new(12.5, egui::FontFamily::Name("RichSansBold".into()))
+        } else {
+            FontId::proportional(12.5)
+        };
+        let right_g = p.layout_no_wrap(row.value.to_string(), right_font, row.value_color);
+        p.galley(
+            pos2(
+                row_rect.left() + 8.0,
+                row_rect.center().y - left_g.size().y * 0.5,
+            ),
+            left_g,
+            t.text,
+        );
+        p.galley(
+            pos2(
+                row_rect.right() - 8.0 - right_g.size().x,
+                row_rect.center().y - right_g.size().y * 0.5,
+            ),
+            right_g,
+            row.value_color,
+        );
+    }
+    if let Some(tip) = row.tooltip {
+        let _ = resp.on_hover_text(tip);
+    }
+}
+
+fn draw_tab_info_popover(
+    info_resp: &egui::Response,
+    spec: &NotebookTabDraw<'_>,
+    t: &Tokens,
+) -> (Option<TabAction>, bool) {
+    let align = if spec.toolbar_pos == ToolbarPosition::Bottom {
+        egui::RectAlign::TOP_START
+    } else {
+        egui::RectAlign::BOTTOM_START
+    };
+    let mut info_action = None;
+    let now_ms = papercraft_sync_protocol::now_unix_ms();
+    let rel_edit = crate::time_format::format_relative_last_edit(
+        spec.meta.updated_at_ms,
+        spec.meta.created_at_ms,
+        now_ms,
+    );
+    let abs_edit = crate::time_format::format_edited_date_time(
+        spec.meta.updated_at_ms,
+        spec.meta.created_at_ms,
+    );
+    let (_, sync_fg, _, _) =
+        crate::account_modal::notebook_status_badge_style(spec.meta.sync_status, t);
+    let sync_label = concise_sync_status_label(spec.meta.sync_status);
+    let (offline_label, offline_color) = match spec.meta.offline_state {
+        TabOfflineState::Ready => ("Ready", t.text_muted),
+        TabOfflineState::Saving => ("Saving...", t.text_muted),
+        TabOfflineState::Unavailable => ("Read-only", t.danger_fg),
+    };
+    let popup_resp = egui::Popup::menu(info_resp)
+        .align(align)
+        .gap(6.0)
+        .width(232.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            draw_tab_info_row(
+                ui,
+                &TabInfoRow {
+                    label: "Last edit",
+                    value: &rel_edit,
+                    value_color: t.text_muted,
+                    bold_value: false,
+                    tooltip: abs_edit.as_deref(),
+                },
+                t,
+            );
+            draw_tab_info_row(
+                ui,
+                &TabInfoRow {
+                    label: "Sync status",
+                    value: sync_label,
+                    value_color: sync_fg,
+                    bold_value: spec.bold_title,
+                    tooltip: None,
+                },
+                t,
+            );
+            draw_tab_info_row(
+                ui,
+                &TabInfoRow {
+                    label: "Saved for offline",
+                    value: offline_label,
+                    value_color: offline_color,
+                    bold_value: false,
+                    tooltip: None,
+                },
+                t,
+            );
+            ui.add_space(3.0);
+            let (sep_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().hline(
+                sep_rect.x_range(),
+                sep_rect.center().y,
+                Stroke::new(1.0, t.border.gamma_multiply(0.75)),
+            );
+            ui.add_space(3.0);
+            if crate::library_folders::menu_item(
+                ui,
+                Icon::Edit,
+                "Rename",
+                !spec.meta.read_only,
+                false,
+                t,
+            )
+            .clicked()
+            {
+                info_action = Some(TabAction::Rename(spec.tab.index));
+                ui.close();
+            }
+        });
+    (info_action, popup_resp.is_some())
 }
 
 fn tab_display_info(
@@ -1091,6 +1291,42 @@ fn tab_display_info(
             .notebooks
             .get(tab_index)
             .map(|doc| (doc.title.as_str(), doc.cover))
+    }
+}
+
+fn tab_offline_state(app: &PaperCraftApp, tab_index: usize) -> TabOfflineState {
+    let storage_locked = app.session.is_local_storage_locked()
+        || app.session.local_storage_status().has_unsaved_write_error
+        || app
+            .web_storage_status
+            .as_ref()
+            .is_some_and(|s| s.storage_locked);
+    if storage_locked {
+        TabOfflineState::Unavailable
+    } else if app.session.is_notebook_dirty(tab_index) {
+        TabOfflineState::Saving
+    } else {
+        TabOfflineState::Ready
+    }
+}
+
+fn tab_meta_info(app: &PaperCraftApp, tab_index: usize) -> TabMetaInfo {
+    let (updated_at_ms, created_at_ms) = if tab_index == app.session.active_notebook
+        && app.session.active_notebook < app.session.notebooks.len()
+    {
+        (app.session.doc.updated_at_ms, app.session.doc.created_at_ms)
+    } else {
+        app.session
+            .notebooks
+            .get(tab_index)
+            .map_or((0, 0), |doc| (doc.updated_at_ms, doc.created_at_ms))
+    };
+    TabMetaInfo {
+        updated_at_ms,
+        created_at_ms,
+        sync_status: app.session.notebook_sync_status(tab_index),
+        offline_state: tab_offline_state(app, tab_index),
+        read_only: app.session.is_notebook_read_only(tab_index),
     }
 }
 
@@ -1189,29 +1425,102 @@ fn draw_notebook_tab(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Close tab")
     });
-    let hold_suppress_click = evaluate_tab_drag_or_hold(
-        ui,
-        drag_id,
-        drag_state,
-        &spec,
-        &resp,
-        close_resp.as_ref(),
-        snap,
+    let cover_left = if rect.width() < TAB_CLOSE_MIN_WIDTH && !active {
+        rect.center().x - TAB_COVER_SIZE.x * 0.5
+    } else {
+        rect.left() + TAB_PAD_X
+    };
+    let cover_rect = Rect::from_min_size(
+        pos2(cover_left, rect.center().y - TAB_COVER_SIZE.y * 0.5),
+        TAB_COVER_SIZE,
     );
-    let (menu_action, menu_open) = attach_tab_context_menu(
-        ui,
-        &resp,
-        spec.pos_idx,
-        spec.tab_count,
-        spec.toolbar_pos.is_horizontal(),
-        t,
-    );
-    let close_hovered = close_resp
+    let text_left = cover_rect.right() + TAB_COVER_GAP;
+    let text_right = if allow_close {
+        close_rect.left() - 4.0
+    } else {
+        rect.right() - TAB_PAD_X
+    };
+    let allow_info = active && rect.width() >= TAB_INFO_MIN_WIDTH && text_right - text_left >= 36.0;
+    let title_max_w = if allow_info {
+        (text_right - text_left - TAB_INFO_SIZE - 4.0).max(16.0)
+    } else {
+        text_right - text_left
+    };
+    let close_hovered_pre = close_resp
         .as_ref()
         .is_some_and(egui::Response::contains_pointer);
-    let hovered = resp.contains_pointer() || close_hovered;
+    let pre_hover_t = crate::motion::hover_factor(
+        ui.ctx(),
+        tab_id.with("hov"),
+        (resp.contains_pointer() || close_hovered_pre) && !active,
+    );
+    let mut text_color = if active && !spec.is_drag_source {
+        t.header_fg
+    } else {
+        inactive_tab_fg(pre_hover_t, true, t)
+    };
+    if spec.is_drag_source {
+        text_color = text_color.gamma_multiply(0.55);
+    }
+    let title_galley = (title_max_w >= 16.0)
+        .then(|| tab_title_galley(ui, spec.title, title_max_w, text_color, spec.bold_title));
+    let info_rect = if allow_info && let Some(ref g) = title_galley {
+        let max_cx = close_rect.left() - 2.0 - TAB_INFO_SIZE * 0.5;
+        let ideal_cx = text_left + g.size().x + 4.0 + TAB_INFO_SIZE * 0.5;
+        Some(Rect::from_center_size(
+            pos2(ideal_cx.min(max_cx), rect.center().y),
+            Vec2::splat(TAB_INFO_SIZE),
+        ))
+    } else {
+        None
+    };
+    let info_id = tab_id.with("info");
+    let info_open_hint = egui::Popup::is_id_open(ui.ctx(), info_id.with("popup"));
+    let info_resp = info_rect.map(|r| {
+        let hit = if spec.touch_ergonomics {
+            r.expand(4.0).intersect(rect)
+        } else {
+            r
+        };
+        ui.interact(hit, info_id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Notebook details and rename")
+    });
 
-    let hover_t = crate::motion::hover_factor(ui.ctx(), tab_id.with("hov"), hovered && !active);
+    let blocked_down = close_resp
+        .as_ref()
+        .is_some_and(egui::Response::is_pointer_button_down_on)
+        || info_resp
+            .as_ref()
+            .is_some_and(egui::Response::is_pointer_button_down_on);
+    let hold_suppress_click =
+        evaluate_tab_drag_or_hold(ui, drag_id, drag_state, &spec, &resp, blocked_down, snap);
+    let (menu_action, menu_open) = attach_tab_context_menu(
+        &resp,
+        TabContextMenuSpec {
+            pos_idx: spec.pos_idx,
+            tab_index: spec.tab.index,
+            tab_count: spec.tab_count,
+            horizontal: spec.toolbar_pos.is_horizontal(),
+            include_rename: false,
+            read_only: spec.meta.read_only,
+        },
+        t,
+    );
+    let (info_action, info_menu_open) = match &info_resp {
+        Some(ir) => draw_tab_info_popover(ir, &spec, t),
+        None => (None, false),
+    };
+    let info_hovered = info_resp
+        .as_ref()
+        .is_some_and(egui::Response::contains_pointer);
+    let hovered = resp.contains_pointer() || close_hovered_pre || info_hovered || info_menu_open;
+
+    let hover_t = if info_hovered || info_menu_open {
+        crate::motion::hover_factor(ui.ctx(), tab_id.with("hov"), hovered && !active)
+    } else {
+        pre_hover_t
+    };
     let painter = ui.painter();
     paint_tab_chrome(
         painter,
@@ -1226,15 +1535,6 @@ fn draw_notebook_tab(
     );
 
     let content_painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    let cover_left = if rect.width() < TAB_CLOSE_MIN_WIDTH && !active {
-        rect.center().x - TAB_COVER_SIZE.x * 0.5
-    } else {
-        rect.left() + TAB_PAD_X
-    };
-    let cover_rect = Rect::from_min_size(
-        pos2(cover_left, rect.center().y - TAB_COVER_SIZE.y * 0.5),
-        TAB_COVER_SIZE,
-    );
     crate::customization_modals::paint_hardcover_book_cover(
         &content_painter,
         cover_rect,
@@ -1243,30 +1543,27 @@ fn draw_notebook_tab(
         crate::theme::header_hairline(t),
     );
 
-    let text_left = cover_rect.right() + TAB_COVER_GAP;
-    let text_right = if allow_close {
-        close_rect.left() - 4.0
-    } else {
-        rect.right() - TAB_PAD_X
-    };
-    if text_right - text_left >= 16.0 {
-        let mut text_color = if active && !spec.is_drag_source {
-            t.header_fg
-        } else {
-            inactive_tab_fg(hover_t, true, t)
-        };
-        if spec.is_drag_source {
-            text_color = text_color.gamma_multiply(0.55);
-        }
-        let galley = tab_title_galley(
-            ui,
-            spec.title,
-            text_right - text_left,
-            text_color,
-            spec.bold_title,
-        );
+    if let Some(galley) = title_galley {
         let text_pos = pos2(text_left, rect.center().y - galley.size().y * 0.5);
         content_painter.galley_with_override_text_color(text_pos, galley, text_color);
+    }
+
+    if let Some(r) = info_rect {
+        let active_info = info_hovered || info_open_hint || info_menu_open;
+        if active_info {
+            content_painter.rect_filled(r, CornerRadius::same(6), t.header_fg.gamma_multiply(0.14));
+        }
+        let info_fg = if active_info {
+            t.header_fg
+        } else {
+            t.header_fg_muted
+        };
+        paint_icon(
+            &content_painter,
+            Rect::from_center_size(r.center(), Vec2::splat(TAB_INFO_ICON_DIM)),
+            Icon::ChevronDown,
+            info_fg,
+        );
     }
 
     paint_tab_close_badge(
@@ -1281,12 +1578,19 @@ fn draw_notebook_tab(
         t,
     );
 
-    let close_clicked = close_resp.as_ref().is_some_and(|r| r.clicked());
-    let action = if menu_action.is_some() {
+    let close_clicked = close_resp.as_ref().is_some_and(egui::Response::clicked);
+    let info_clicked = info_resp.as_ref().is_some_and(egui::Response::clicked);
+    let action = if info_action.is_some() {
+        info_action
+    } else if menu_action.is_some() {
         menu_action
     } else if close_clicked || resp.middle_clicked() {
         Some(TabAction::Close(spec.pos_idx))
-    } else if resp.clicked() && !active && !(spec.suppress_click || hold_suppress_click) {
+    } else if resp.clicked()
+        && !active
+        && !info_clicked
+        && !(spec.suppress_click || hold_suppress_click)
+    {
         Some(TabAction::Activate(spec.tab.index))
     } else {
         None
@@ -1297,7 +1601,7 @@ fn draw_notebook_tab(
         active: active && !spec.is_drag_source,
         hovered,
     };
-    (slot, action, menu_open)
+    (slot, action, menu_open || info_menu_open)
 }
 
 fn draw_vertical_notebook_tab(
@@ -1340,21 +1644,21 @@ fn draw_vertical_notebook_tab(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Close tab")
     });
-    let hold_suppress_click = evaluate_tab_drag_or_hold(
-        ui,
-        drag_id,
-        drag_state,
-        &spec,
-        &resp,
-        close_resp.as_ref(),
-        snap,
-    );
+    let close_down = close_resp
+        .as_ref()
+        .is_some_and(egui::Response::is_pointer_button_down_on);
+    let hold_suppress_click =
+        evaluate_tab_drag_or_hold(ui, drag_id, drag_state, &spec, &resp, close_down, snap);
     let (menu_action, menu_open) = attach_tab_context_menu(
-        ui,
         &resp,
-        spec.pos_idx,
-        spec.tab_count,
-        spec.toolbar_pos.is_horizontal(),
+        TabContextMenuSpec {
+            pos_idx: spec.pos_idx,
+            tab_index: spec.tab.index,
+            tab_count: spec.tab_count,
+            horizontal: spec.toolbar_pos.is_horizontal(),
+            include_rename: true,
+            read_only: spec.meta.read_only,
+        },
         t,
     );
     let close_hovered = close_resp
@@ -1694,6 +1998,7 @@ fn draw_strip(
             let Some((title, cover)) = tab_display_info(app, tab.index) else {
                 continue;
             };
+            let meta = tab_meta_info(app, tab.index);
             let is_drag_source = active_drag_pos == Some(pos_idx);
             let suppress_click = drag_state.is_some_and(|ds| ds.active || ds.cancelled);
 
@@ -1716,6 +2021,7 @@ fn draw_strip(
                     suppress_click,
                     title,
                     cover,
+                    meta,
                     toolbar_pos,
                 },
                 t,
@@ -1876,6 +2182,7 @@ fn draw_vertical_strip(
             let Some((title, cover)) = tab_display_info(app, tab.index) else {
                 continue;
             };
+            let meta = tab_meta_info(app, tab.index);
             let is_drag_source = active_drag_pos == Some(pos_idx);
             let suppress_click = drag_state.is_some_and(|ds| ds.active || ds.cancelled);
 
@@ -1898,6 +2205,7 @@ fn draw_vertical_strip(
                     suppress_click,
                     title,
                     cover,
+                    meta,
                     toolbar_pos,
                 },
                 t,
@@ -2640,5 +2948,209 @@ mod tests {
         );
         drag_pointer(&mut app, &ctx, vtab0_center, vtab1_lower, 0.6);
         assert_eq!(order(&app), vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn active_tab_chevron_opens_info_popover_and_rename_modal() {
+        fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::Shape::Text(txt) => {
+                        out.push((txt.galley.text().to_string(), txt.visual_bounding_rect()));
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("notebook.rename", &json!({ "title": "test" }))
+            .unwrap();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(AppScreen::Editor);
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let mut title_rect = Rect::NOTHING;
+        let mut strip_out = TabStripOutput::default();
+        for time in [0.0, 0.05] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                    strip_out = show(&mut app, ui);
+                },
+            );
+            let texts = collect_texts(&out.shapes);
+            title_rect = texts
+                .iter()
+                .find(|(t, _)| t == "test")
+                .expect("expected active tab title 'test'")
+                .1;
+            out.drop_without_applying_deltas();
+        }
+        assert!(!strip_out.interactive_hold);
+
+        // Click the chevron immediately to the right of the title.
+        let chevron_pos = pos2(
+            title_rect.right() + 4.0 + TAB_INFO_SIZE * 0.5,
+            title_rect.center().y,
+        );
+        let mut pop_texts = Vec::new();
+        for (pressed, time) in [(true, 0.10), (false, 0.15), (false, 0.20)] {
+            let mut events = vec![egui::Event::PointerMoved(chevron_pos)];
+            if time < 0.18 {
+                events.push(egui::Event::PointerButton {
+                    pos: chevron_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                    strip_out = show(&mut app, ui);
+                },
+            );
+            pop_texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            strip_out.interactive_hold,
+            "open tab info popover must hold tab strip visible"
+        );
+        for expected in [
+            "Last edit",
+            "Sync status",
+            "On device",
+            "Saved for offline",
+            "Ready",
+            "Rename",
+        ] {
+            assert!(
+                pop_texts.iter().any(|(t, _)| t == expected),
+                "expected tab info popover to display '{expected}', got {pop_texts:?}"
+            );
+        }
+
+        // Clicking Rename opens ActiveModal::RenameNotebook and closes the popover.
+        let rename_pos = pop_texts
+            .iter()
+            .find(|(t, _)| t == "Rename")
+            .expect("Rename item rect")
+            .1
+            .center();
+        for (pressed, time) in [(true, 0.25), (false, 0.30)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(rename_pos),
+                        egui::Event::PointerButton {
+                            pos: rename_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                    let _ = show(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            app.view.active_modal,
+            Some(crate::modal::ActiveModal::RenameNotebook)
+        );
+        assert!(!egui::Popup::is_any_open(&ctx));
+
+        // When the notebook is read-only, clicking Rename in the popover must stay disabled.
+        app.view.active_modal = None;
+        app.session.set_read_only(true);
+        for (pressed, time) in [(true, 0.40), (false, 0.45), (false, 0.50)] {
+            let mut events = vec![egui::Event::PointerMoved(chevron_pos)];
+            if time < 0.48 {
+                events.push(egui::Event::PointerButton {
+                    pos: chevron_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                    let _ = show(&mut app, ui);
+                },
+            );
+            pop_texts = collect_texts(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        let rename_pos_ro = pop_texts
+            .iter()
+            .find(|(t, _)| t == "Rename")
+            .expect("Rename item rect (read-only)")
+            .1
+            .center();
+        for (pressed, time) in [(true, 0.55), (false, 0.60)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(rename_pos_ro),
+                        egui::Event::PointerButton {
+                            pos: rename_pos_ro,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                    let _ = show(&mut app, ui);
+                },
+            );
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            app.view.active_modal, None,
+            "Rename must be disabled when notebook is read-only"
+        );
     }
 }

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="310" viewBox="0 0 360 310" role="img" aria-label="Translucent Blue Documents Folder SVG (No Text)">
+  <defs>
+    <!-- Soft outer drop shadow -->
+    <filter id="folderShadow" x="0" y="0" width="360" height="310" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#2589e6" flood-opacity="0.28"/>
+    </filter>
+    <!-- Front pocket shadow -->
+    <filter id="frontShadow" x="0" y="0" width="360" height="310" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="-3" stdDeviation="5" flood-color="#0d477a" flood-opacity="0.16"/>
+    </filter>
+
+    <!-- Back flap gradient -->
+    <linearGradient id="backFlapGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3fa3f5"/>
+      <stop offset="100%" stop-color="#2580d4"/>
+    </linearGradient>
+
+    <!-- Clean translucent front flap gradient -->
+    <linearGradient id="frontGlassGrad" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#7fd0ff" stop-opacity="0.56"/>
+      <stop offset="50%" stop-color="#42a5f5" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#217bd1" stop-opacity="0.72"/>
+    </linearGradient>
+
+    <!-- Back flap path -->
+    <path id="backFlapPath" d="
+      M 40 64
+      Q 40 40 64 40
+      L 110 40
+      C 126 40, 134 46, 144 54
+      C 152 60, 160 62, 174 62
+      L 296 62
+      Q 320 62 320 86
+      L 320 222
+      Q 320 246 296 246
+      L 64 246
+      Q 40 246 40 222
+      Z
+    "/>
+
+    <!-- Front flap path -->
+    <path id="frontFlapPath" d="
+      M 40 146
+      Q 40 124 62 124
+      L 156 124
+      C 174 124, 182 116, 194 102
+      C 204 90, 212 84, 228 84
+      L 296 84
+      Q 320 84 320 108
+      L 320 228
+      Q 320 252 296 252
+      L 64 252
+      Q 40 252 40 228
+      Z
+    "/>
+  </defs>
+
+  <g filter="url(#folderShadow)">
+    <!-- Back Flap -->
+    <use href="#backFlapPath" fill="url(#backFlapGrad)"/>
+    <use href="#backFlapPath" fill="none" stroke="#8cd1ff" stroke-opacity="0.55" stroke-width="1.3"/>
+
+    <!-- Clean Translucent Front Flap -->
+    <g filter="url(#frontShadow)">
+      <use href="#frontFlapPath" fill="url(#frontGlassGrad)"/>
+      <use href="#frontFlapPath" fill="none" stroke="#b8e7ff" stroke-opacity="0.75" stroke-width="1.5"/>
+    </g>
+  </g>
+</svg>

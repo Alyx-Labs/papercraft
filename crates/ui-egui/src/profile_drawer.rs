@@ -908,7 +908,7 @@ fn draw_server_download_note(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tok
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
             let (link_icon_rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-            paint_icon(ui.painter(), link_icon_rect, Icon::Link, t.text_muted);
+            paint_icon(ui.painter(), link_icon_rect, Icon::Link, t.icon_fg_muted);
             ui.label(
                 egui::RichText::new("Self-hosted server:")
                     .size(11.0)

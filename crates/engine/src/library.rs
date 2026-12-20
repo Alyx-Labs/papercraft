@@ -1186,6 +1186,12 @@ impl Session {
         self.library.dir.is_some() && self.library.has_dirty()
     }
 
+    /// Returns `true` if the notebook slot at `index` has unsaved local edits pending flush.
+    #[must_use]
+    pub fn is_notebook_dirty(&self, index: usize) -> bool {
+        self.library.dir.is_some() && self.library.slot_dirty.get(index).copied().unwrap_or(false)
+    }
+
     /// Returns the shared per-path I/O coordinator for serializing writes and deletions.
     #[must_use]
     pub fn path_io_coordinator(&self) -> Arc<PathIoCoordinator> {
@@ -1201,7 +1207,9 @@ impl Session {
     /// Returns `true` when local filesystem writes are paused in read-only recovery mode.
     #[must_use]
     pub fn is_local_storage_locked(&self) -> bool {
-        self.library.storage_status.storage_locked || self.sync.root_storage_locked
+        self.library.storage_status.storage_locked
+            || self.sync.root_storage_locked
+            || self.sync.lock_released_for_handoff
     }
 
     /// Promotes any view-only dirty slots (such as last viewed page) for the next autosave pass.
@@ -1247,7 +1255,7 @@ impl Session {
 
     /// Saves custom palettes and user pen presets to `studio_prefs.json` when persistence is enabled.
     pub fn save_prefs(&self) -> Result<(), String> {
-        if self.library.storage_status.storage_locked || self.sync.root_storage_locked {
+        if self.is_local_storage_locked() {
             return Err("Local storage is in read-only recovery mode.".to_string());
         }
         if self.library.storage_status.prefs_locked {
@@ -2048,6 +2056,7 @@ mod tests {
                     "infinite_tint_intensity": 64.0,
                     "infinite_auto_contrast": false,
                     "infinite_icon_color_hex": "#FACC15",
+                    "infinite_button_color_hex": "#CD0909",
                     "infinite_canvas_color_hex": "#14221C"
                 }),
             )
@@ -2074,6 +2083,14 @@ mod tests {
             reopened
                 .prefs
                 .infinite_theme
+                .button_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
+        assert_eq!(
+            reopened
+                .prefs
+                .infinite_theme
                 .canvas_color
                 .map(papercraft_color::Color::to_hex),
             Some("#14221C".to_string())
@@ -2093,6 +2110,14 @@ mod tests {
             reopened
                 .prefs
                 .infinite_theme
+                .button_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
+        assert_eq!(
+            reopened
+                .prefs
+                .infinite_theme
                 .canvas_color
                 .map(papercraft_color::Color::to_hex),
             Some("#14221C".to_string())
@@ -2102,6 +2127,18 @@ mod tests {
             .unwrap();
         assert!(reopened.prefs.infinite_theme.icon_color.is_none());
         assert!(!reopened.prefs.infinite_theme.auto_contrast);
+        assert_eq!(
+            reopened
+                .prefs
+                .infinite_theme
+                .button_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
+        reopened
+            .execute("theme.set", &json!({ "clear_infinite_button_color": true }))
+            .unwrap();
+        assert!(reopened.prefs.infinite_theme.button_color.is_none());
         assert_eq!(
             reopened
                 .prefs
@@ -2132,6 +2169,7 @@ mod tests {
         assert!((reopened.prefs.infinite_theme.tint_intensity - 100.0).abs() < 1e-6);
         assert!(reopened.prefs.infinite_theme.auto_contrast);
         assert!(reopened.prefs.infinite_theme.icon_color.is_none());
+        assert!(reopened.prefs.infinite_theme.button_color.is_none());
         assert!(reopened.prefs.infinite_theme.canvas_color.is_none());
     }
 
@@ -2197,6 +2235,14 @@ mod tests {
             reopened
                 .execute(
                     "theme.set",
+                    &json!({ "infinite_button_color_hex": "bad-hex" })
+                )
+                .is_err()
+        );
+        assert!(
+            reopened
+                .execute(
+                    "theme.set",
                     &json!({ "infinite_canvas_color_hex": "bad-hex" })
                 )
                 .is_err()
@@ -2217,6 +2263,7 @@ mod tests {
                     "tint_intensity": 80.0,
                     "auto_contrast": false,
                     "icon_color_hex": "#FFFFFF",
+                    "button_color_hex": "#CD0909",
                     "canvas_color_hex": "#1E293B"
                 }),
             )
@@ -2247,6 +2294,14 @@ mod tests {
             session
                 .prefs
                 .infinite_theme
+                .button_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
+        assert_eq!(
+            session
+                .prefs
+                .infinite_theme
                 .canvas_color
                 .map(papercraft_color::Color::to_hex),
             Some("#1E293B".to_string())
@@ -2267,6 +2322,7 @@ mod tests {
                     "tint_intensity": 65.0,
                     "auto_contrast": true,
                     "clear_icon_color": true,
+                    "clear_button_color": true,
                     "clear_canvas_color": true,
                     "apply": false
                 }),
@@ -2308,6 +2364,7 @@ mod tests {
         assert!((session.prefs.infinite_theme.tint_intensity - 65.0).abs() < 0.5);
         assert!(session.prefs.infinite_theme.auto_contrast);
         assert!(session.prefs.infinite_theme.icon_color.is_none());
+        assert!(session.prefs.infinite_theme.button_color.is_none());
         assert!(session.prefs.infinite_theme.canvas_color.is_none());
 
         // Switching back to preset A via theme.applyInfinitePreset restores every field atomically.
@@ -2337,6 +2394,14 @@ mod tests {
             session
                 .prefs
                 .infinite_theme
+                .button_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#CD0909".to_string())
+        );
+        assert_eq!(
+            session
+                .prefs
+                .infinite_theme
                 .canvas_color
                 .map(papercraft_color::Color::to_hex),
             Some("#1E293B".to_string())
@@ -2355,6 +2420,14 @@ mod tests {
                 .execute(
                     "theme.saveInfinitePreset",
                     &json!({ "color_hex": "bad-hex" })
+                )
+                .is_err()
+        );
+        assert!(
+            session
+                .execute(
+                    "theme.saveInfinitePreset",
+                    &json!({ "color_hex": "#2563EB", "button_color_hex": "bad-hex" })
                 )
                 .is_err()
         );

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use papercraft_color::Color;
 use papercraft_doc::{
@@ -23,6 +24,7 @@ use papercraft_sync::{
     sanitize_cached_sessions, sanitize_client_id, sanitize_profile_nickname,
     sanitize_release_version, sanitize_remembered_accounts, save_global_state, save_manifest,
     server_urls_equivalent, strip_conflict_copy_suffix, try_acquire_workspace_lock,
+    try_acquire_workspace_lock_with_wait, unlock_workspace_lock_file,
 };
 use papercraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
@@ -50,6 +52,13 @@ const LEGACY_WEB_CACHE_VERSION_1: u32 = 1;
 const LEGACY_WEB_CACHE_VERSION_2: u32 = 2;
 const LEGACY_WEB_CACHE_VERSION_3: u32 = 3;
 const TRASH_SUBDIR: &str = "trash";
+const WORKSPACE_BUSY_LOCK_REASON: &str = "Another PaperCraft window is currently using this library folder. Opened in read-only mode to protect existing data.";
+
+/// Tracks desktop workspace lock ownership released just before handing off to a relaunched process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceLockHandoff {
+    had_lock: bool,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct CachedTrashEntry {
@@ -117,6 +126,7 @@ impl ReleaseNoticeKind {
 pub(crate) struct SessionSyncState {
     pub(crate) desktop_root: Option<PathBuf>,
     pub(crate) desktop_lock: Option<Arc<fs::File>>,
+    pub(crate) lock_released_for_handoff: bool,
     pub(crate) root_storage_locked: bool,
     pub(crate) root_lock_reason: Option<String>,
     pub(crate) track_manifest: bool,
@@ -151,6 +161,7 @@ impl Default for SessionSyncState {
         Self {
             desktop_root: None,
             desktop_lock: None,
+            lock_released_for_handoff: false,
             root_storage_locked: false,
             root_lock_reason: None,
             track_manifest: false,
@@ -481,17 +492,18 @@ impl Session {
     /// Opens the desktop library root, restoring either an Offline-First cached server account
     /// (if previously active) or the active local profile.
     pub fn open_desktop_library(root_dir: PathBuf) -> Self {
+        Self::open_desktop_library_with_lock_wait(root_dir, Duration::ZERO)
+    }
+
+    /// Opens the desktop library root, polling up to `lock_wait` when another exiting process
+    /// still holds the workspace lock (such as during an in-app update restart).
+    pub fn open_desktop_library_with_lock_wait(root_dir: PathBuf, lock_wait: Duration) -> Self {
         let (desktop_lock, mut root_locked, mut root_reason) =
-            match try_acquire_workspace_lock(&root_dir) {
+            match try_acquire_workspace_lock_with_wait(&root_dir, lock_wait) {
                 WorkspaceLockOutcome::Acquired(file) => (Some(Arc::new(file)), false, None),
-                WorkspaceLockOutcome::Busy => (
-                    None,
-                    true,
-                    Some(
-                        "Another PaperCraft window is currently using this library folder. Opened in read-only mode to protect existing data."
-                            .to_string(),
-                    ),
-                ),
+                WorkspaceLockOutcome::Busy => {
+                    (None, true, Some(WORKSPACE_BUSY_LOCK_REASON.to_string()))
+                }
                 WorkspaceLockOutcome::Unavailable(err) => (
                     None,
                     true,
@@ -625,6 +637,71 @@ impl Session {
             session.sync_persist_global_state();
         }
         session
+    }
+
+    /// Returns `true` after this session released its workspace lock to hand off to a relaunched process.
+    #[must_use]
+    pub fn is_lock_released_for_handoff(&self) -> bool {
+        self.sync.lock_released_for_handoff
+    }
+
+    /// Releases the desktop workspace lock before spawning an updated binary and freezes writes
+    /// without marking `local_storage_status().storage_locked` so the closing UI avoids a false banner.
+    pub fn release_workspace_lock_for_handoff(&mut self) -> WorkspaceLockHandoff {
+        let lock = self.sync.desktop_lock.take();
+        let had_lock = lock.is_some();
+        if let Some(file) = lock {
+            unlock_workspace_lock_file(&file);
+            drop(file);
+        }
+        self.sync.lock_released_for_handoff = true;
+        WorkspaceLockHandoff { had_lock }
+    }
+
+    /// Re-acquires the desktop workspace lock if a relaunch fails after handoff, degrading to
+    /// read-only recovery mode if another process acquired the folder in the meantime.
+    pub fn restore_workspace_lock_after_handoff(&mut self, handoff: WorkspaceLockHandoff) -> bool {
+        self.sync.lock_released_for_handoff = false;
+        if !handoff.had_lock || self.sync.desktop_lock.is_some() {
+            return true;
+        }
+        let Some(ref root_dir) = self.sync.desktop_root else {
+            return true;
+        };
+        match try_acquire_workspace_lock(root_dir) {
+            WorkspaceLockOutcome::Acquired(file) => {
+                self.sync.desktop_lock = Some(Arc::new(file));
+                true
+            }
+            WorkspaceLockOutcome::Busy => {
+                self.sync.root_storage_locked = true;
+                self.sync
+                    .root_lock_reason
+                    .get_or_insert_with(|| WORKSPACE_BUSY_LOCK_REASON.to_string());
+                self.library.storage_status.storage_locked = true;
+                self.library
+                    .storage_status
+                    .lock_reason
+                    .get_or_insert_with(|| WORKSPACE_BUSY_LOCK_REASON.to_string());
+                false
+            }
+            WorkspaceLockOutcome::Unavailable(err) => {
+                let reason = format!(
+                    "Library folder `{}` is not writable ({err}).",
+                    root_dir.display()
+                );
+                self.sync.root_storage_locked = true;
+                self.sync
+                    .root_lock_reason
+                    .get_or_insert_with(|| reason.clone());
+                self.library.storage_status.storage_locked = true;
+                self.library
+                    .storage_status
+                    .lock_reason
+                    .get_or_insert(reason);
+                false
+            }
+        }
     }
 
     pub fn is_signed_in(&self) -> bool {
@@ -2185,6 +2262,7 @@ impl Session {
     fn init_cloud_session_from_storage(&self, auth: &ActiveAccountSession) -> Self {
         let keep_root = self.sync.desktop_root.clone();
         let keep_lock = self.sync.desktop_lock.clone();
+        let keep_handoff = self.sync.lock_released_for_handoff;
         let keep_root_locked = self.sync.root_storage_locked;
         let keep_root_reason = self.sync.root_lock_reason.clone();
         let keep_web_enabled = self.sync.web_cache_enabled;
@@ -2205,6 +2283,7 @@ impl Session {
             );
             next.sync.desktop_root = Some(root.clone());
             next.sync.desktop_lock = keep_lock;
+            next.sync.lock_released_for_handoff = keep_handoff;
             next.sync.root_storage_locked = keep_root_locked;
             next.sync.root_lock_reason = keep_root_reason;
             next.sync.web_cache_enabled = keep_web_enabled;
@@ -2302,6 +2381,7 @@ impl Session {
 
         let keep_root = self.sync.desktop_root.clone();
         let keep_lock = self.sync.desktop_lock.clone();
+        let keep_handoff = self.sync.lock_released_for_handoff;
         let keep_root_locked = self.sync.root_storage_locked;
         let keep_root_reason = self.sync.root_lock_reason.clone();
         let keep_web_enabled = self.sync.web_cache_enabled;
@@ -2328,6 +2408,7 @@ impl Session {
         next.doc = Arc::new(blank);
         next.sync.desktop_root = keep_root;
         next.sync.desktop_lock = keep_lock;
+        next.sync.lock_released_for_handoff = keep_handoff;
         next.sync.root_storage_locked = keep_root_locked;
         next.sync.root_lock_reason = keep_root_reason;
         next.sync.web_cache_enabled = keep_web_enabled;
@@ -2641,6 +2722,7 @@ impl Session {
         let owner = OwnerId::LocalProfile(profile_id.to_string());
         if let Some(root) = self.sync.desktop_root.clone() {
             let keep_lock = self.sync.desktop_lock.clone();
+            let keep_handoff = self.sync.lock_released_for_handoff;
             let keep_root_locked = self.sync.root_storage_locked;
             let keep_root_reason = self.sync.root_lock_reason.clone();
             let keep_global = self.sync.global.clone();
@@ -2658,6 +2740,7 @@ impl Session {
             *self = next_session;
             self.sync.desktop_root = Some(root);
             self.sync.desktop_lock = keep_lock;
+            self.sync.lock_released_for_handoff = keep_handoff;
             self.sync.root_storage_locked = keep_root_locked;
             self.sync.root_lock_reason = keep_root_reason;
             self.sync.web_cache_enabled = keep_web_enabled;
@@ -5064,6 +5147,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Duration;
 
     struct TempDirGuard(PathBuf);
     impl Drop for TempDirGuard {
@@ -8319,6 +8403,91 @@ mod tests {
     }
 
     #[test]
+    fn workspace_lock_handoff_allows_new_instance_and_freezes_old_writes() {
+        let dir = temp_dir("lock_handoff_allow_new");
+        let mut first = Session::open_desktop_library(dir.0.clone());
+        assert!(!first.is_local_storage_locked());
+        first
+            .execute("notebook.create", &json!({ "title": "Before Handoff" }))
+            .unwrap();
+        first.save_library().unwrap();
+
+        let _handoff = first.release_workspace_lock_for_handoff();
+        assert!(first.is_lock_released_for_handoff());
+        assert!(first.is_local_storage_locked());
+        assert!(!first.local_storage_status().storage_locked);
+        assert!(first.save_library().is_err());
+        assert!(first.save_prefs().is_err());
+
+        let second = Session::open_desktop_library(dir.0.clone());
+        assert!(!second.is_local_storage_locked());
+        assert!(second.notebooks.iter().any(|d| d.title == "Before Handoff"));
+    }
+
+    #[test]
+    fn workspace_lock_handoff_restore_recovers_or_degrades_to_read_only() {
+        let dir = temp_dir("lock_handoff_restore");
+        let mut primary = Session::open_desktop_library(dir.0.clone());
+        assert!(!primary.is_local_storage_locked());
+
+        // Restore succeeds when no peer claimed the lock.
+        let handoff_free = primary.release_workspace_lock_for_handoff();
+        assert!(primary.restore_workspace_lock_after_handoff(handoff_free));
+        assert!(!primary.is_lock_released_for_handoff());
+        assert!(!primary.is_local_storage_locked());
+
+        // Restore degrades to read-only if another instance grabbed the lock meanwhile.
+        let handoff_taken = primary.release_workspace_lock_for_handoff();
+        let peer = Session::open_desktop_library(dir.0.clone());
+        assert!(!peer.is_local_storage_locked());
+        assert!(!primary.restore_workspace_lock_after_handoff(handoff_taken));
+        assert!(!primary.is_lock_released_for_handoff());
+        assert!(primary.is_local_storage_locked());
+        assert!(primary.local_storage_status().storage_locked);
+        assert!(
+            primary
+                .local_storage_status()
+                .lock_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("Another PaperCraft window"))
+        );
+
+        // A session that was already read-only stays read-only after restore.
+        let mut readonly = Session::open_desktop_library(dir.0.clone());
+        assert!(readonly.is_local_storage_locked());
+        let ro_handoff = readonly.release_workspace_lock_for_handoff();
+        assert!(readonly.restore_workspace_lock_after_handoff(ro_handoff));
+        assert!(readonly.is_local_storage_locked());
+        assert!(readonly.local_storage_status().storage_locked);
+    }
+
+    #[test]
+    fn open_desktop_library_with_lock_wait_waits_for_exiting_holder() {
+        let dir = temp_dir("lock_wait_open");
+        let mut first = Session::open_desktop_library(dir.0.clone());
+        assert!(!first.is_local_storage_locked());
+        first
+            .execute("notebook.create", &json!({ "title": "Exiting Owner" }))
+            .unwrap();
+        first.save_library().unwrap();
+
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            drop(first);
+        });
+        let reopened =
+            Session::open_desktop_library_with_lock_wait(dir.0.clone(), Duration::from_secs(2));
+        handle.join().unwrap();
+        assert!(!reopened.is_local_storage_locked());
+        assert!(
+            reopened
+                .notebooks
+                .iter()
+                .any(|d| d.title == "Exiting Owner")
+        );
+    }
+
+    #[test]
     fn multi_server_same_user_id_isolates_caches_and_forgetting_one_preserves_other() {
         let dir = temp_dir("multi_server_iso");
         let mut session = Session::open_desktop_library(dir.0.clone());
@@ -8546,7 +8715,8 @@ mod tests {
     }
 
     #[test]
-    fn apply_sync_outcome_ignores_stale_and_unchanged_prefs_preserving_live_pen_drag_and_switches() {
+    fn apply_sync_outcome_ignores_stale_and_unchanged_prefs_preserving_live_pen_drag_and_switches()
+    {
         let acct = fake_account("u-stale-prefs", "staleprefs@example.com", "staleprefs");
         let mut session = Session::open_web_cache(None);
 

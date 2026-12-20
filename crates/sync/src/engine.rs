@@ -1919,11 +1919,7 @@ mod tests {
             content_hash: v7_hash,
             prefs: v7_prefs,
         };
-        let picked = select_pulled_prefs(
-            Some(v7_record.clone()),
-            None,
-            Some(&(6, v6_hash)),
-        );
+        let picked = select_pulled_prefs(Some(v7_record.clone()), None, Some(&(6, v6_hash)));
         assert_eq!(picked, Some(v7_record));
     }
 

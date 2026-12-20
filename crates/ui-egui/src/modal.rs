@@ -244,8 +244,8 @@ impl ActiveModal {
             Self::InfinitePresetEditor => DialogSpec {
                 icon: Icon::Palette,
                 title: "New Theme Preset",
-                subtitle: "Customize studio UI colors, icons, and canvas backdrop.",
-                width: 560.0,
+                subtitle: "Customize studio UI colors, icons, primary buttons, and canvas backdrop.",
+                width: 620.0,
                 min_body_height: 0.0,
             },
             Self::SaveSticker => DialogSpec {
@@ -952,7 +952,8 @@ fn resolved_dialog_spec(app: &PaperCraftApp, active: ActiveModal) -> DialogSpec 
     }
     if active == ActiveModal::InfinitePresetEditor && app.view.infinite_preset_editor.is_editing() {
         spec.title = "Edit Theme Preset";
-        spec.subtitle = "Update this preset's name, UI colors, or canvas backdrop.";
+        spec.subtitle =
+            "Update this preset's name, UI colors, primary buttons, or canvas backdrop.";
     }
     spec
 }
@@ -1522,7 +1523,7 @@ fn draw_dialog_header(
                 ui.painter(),
                 badge_rect.shrink(if compact_height { 4.5 } else { 6.0 }),
                 spec.icon,
-                t.accent,
+                t.accent_icon_fg(),
             );
             ui.add_space(gap);
 
@@ -1591,8 +1592,12 @@ pub(crate) fn primary_action_button(
     enabled: bool,
     t: &Tokens,
 ) -> egui::Response {
-    let fill = if enabled { t.accent } else { t.border };
-    let text_color = if enabled { t.on_accent } else { t.text_muted };
+    let fill = if enabled { t.primary_btn_bg } else { t.border };
+    let text_color = if enabled {
+        t.primary_btn_fg
+    } else {
+        t.text_muted
+    };
     let btn = egui::Button::new(
         egui::RichText::new(label)
             .size(12.0)
@@ -1623,7 +1628,7 @@ fn modal_pill_action_button(
     let text_color = if !spec.enabled {
         t.text_muted
     } else if spec.primary {
-        t.on_accent
+        t.primary_btn_fg
     } else {
         t.text
     };
@@ -1663,12 +1668,12 @@ fn modal_pill_action_button(
         if spec.primary { t.border } else { t.toolbar_bg }
     } else if hovered {
         if spec.primary {
-            t.accent_hover
+            t.primary_btn_hover
         } else {
             t.field_bg
         }
     } else if spec.primary {
-        t.accent
+        t.primary_btn_bg
     } else {
         t.toolbar_bg
     };
@@ -1830,14 +1835,14 @@ pub(crate) fn step_action_button_rejectable(
     let text_color = if !spec.enabled {
         t.text_muted
     } else if spec.primary {
-        t.on_accent
+        t.primary_btn_fg
     } else {
         t.text
     };
     let fill = if !spec.enabled {
         if spec.primary { t.border } else { t.toolbar_bg }
     } else if spec.primary {
-        t.accent
+        t.primary_btn_bg
     } else {
         t.toolbar_bg
     };
@@ -1881,7 +1886,7 @@ pub(crate) fn step_action_button_rejectable(
     let hovered = spec.enabled && resp.hovered();
     let base_fill = if hovered {
         if spec.primary {
-            t.accent_hover
+            t.primary_btn_hover
         } else {
             t.field_bg
         }

@@ -33,8 +33,9 @@ const UNIFIED_RIGHT_CONTROLS_W: f32 = 264.0;
 const BRAND_BADGE_SIZE: f32 = HEADER_ROW_HEIGHT;
 const VERTICAL_HOME_HEADER_WIDTH: f32 = 52.0;
 const MIN_CARD_WIDTH: f32 = 232.0;
-const CARD_HEIGHT: f32 = 234.0;
+const CARD_HEIGHT: f32 = 236.0;
 const TRASH_CARD_HEIGHT: f32 = 272.0;
+const NOTEBOOK_CAPTION_HEIGHT: f32 = 70.0;
 const CARD_MARGIN: i8 = 12;
 const CARD_GAP: f32 = 16.0;
 const ROW_GAP: f32 = 16.0;
@@ -850,13 +851,15 @@ fn home_rail_hairline_divider(ui: &mut egui::Ui, t: &Tokens) {
     }
 }
 
-fn draw_home_vertical_search_button(
+fn draw_home_search_button(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
-    edge: SidebarEdge,
+    align: egui::RectAlign,
+    subtract_vertical_rail: bool,
     t: &Tokens,
 ) {
-    let popup_id = ui.make_persistent_id("papercraft_home_search_popup");
+    let popup_id = egui::Id::unique("papercraft_home_search_popup");
+    let focus_pending_id = popup_id.with("focus_pending");
     let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let searching = !app.view.library_search.trim().is_empty();
     let tip = if searching {
@@ -871,18 +874,16 @@ fn draw_home_vertical_search_button(
     };
     let search_resp = toolbar_icon_button(ui, Icon::Search, None, was_open || searching, true, t)
         .on_hover_text(tip);
-    let just_opened = !was_open && search_resp.clicked();
-    let align = if edge == SidebarEdge::Left {
-        egui::RectAlign::RIGHT_START
-    } else {
-        egui::RectAlign::LEFT_START
-    };
+    if !was_open && search_resp.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(focus_pending_id, true));
+    }
     let popup_frame = egui::Frame::popup(ui.style())
         .fill(t.header_bg)
         .stroke(Stroke::new(1.0, t.header_border))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(8));
-    let popup_w = clamped_home_popup_width(app, ui.ctx(), SEARCH_INPUT_WIDTH, true);
+    let popup_w =
+        clamped_home_popup_width(app, ui.ctx(), SEARCH_INPUT_WIDTH, subtract_vertical_rail);
     egui::Popup::from_toggle_button_response(&search_resp)
         .id(popup_id)
         .align(align)
@@ -891,7 +892,11 @@ fn draw_home_vertical_search_button(
         .frame(popup_frame)
         .width(popup_w)
         .show(|ui| {
-            draw_search_input_inner(app, ui, t, just_opened, true);
+            let focus_now = ui
+                .ctx()
+                .data_mut(|d| d.remove_temp::<bool>(focus_pending_id))
+                .unwrap_or(false);
+            draw_search_input_inner(app, ui, t, focus_now, true);
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 egui::Popup::close_id(ui.ctx(), popup_id);
             }
@@ -900,8 +905,14 @@ fn draw_home_vertical_search_button(
 
 fn draw_home_header_horizontal(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     crate::toolbar::attach_toolbar_position_menu(app, ui, t);
+    let is_bottom = app.session.prefs.toolbar_position == papercraft_doc::ToolbarPosition::Bottom;
     let avail_w = ui.available_width();
-    if avail_w >= 760.0 {
+    if avail_w >= 460.0 {
+        let search_align = if is_bottom {
+            egui::RectAlign::TOP_END
+        } else {
+            egui::RectAlign::BOTTOM_END
+        };
         ui.horizontal(|ui| {
             ui.set_height(HEADER_ROW_HEIGHT);
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
@@ -914,10 +925,15 @@ fn draw_home_header_horizontal(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
                 draw_home_profile_button(app, ui, t);
                 draw_home_package_button(app, ui, t);
                 draw_home_open_pcraft_button(app, ui, t);
-                draw_search_input(app, ui, t);
+                draw_home_search_button(app, ui, search_align, false, t);
             });
         });
     } else {
+        let search_align = if is_bottom {
+            egui::RectAlign::TOP_START
+        } else {
+            egui::RectAlign::BOTTOM_START
+        };
         ui.horizontal(|ui| {
             ui.set_height(HEADER_ROW_HEIGHT);
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
@@ -937,34 +953,16 @@ fn draw_home_header_horizontal(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &T
                 bottom: 0,
             })
             .show(ui, |ui| {
-                let row2_w = ui.available_width();
-                if row2_w >= 120.0 + HEADER_ROW_HEIGHT * 2.0 + 12.0 {
-                    ui.horizontal(|ui| {
-                        ui.set_height(HEADER_ROW_HEIGHT);
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let search_w = (row2_w - HEADER_ROW_HEIGHT * 2.0 - 12.0).max(120.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(search_w, HEADER_ROW_HEIGHT),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                draw_search_input_inner(app, ui, t, false, true);
-                            },
-                        );
+                crate::theme::studio_wrapped_row(
+                    ui,
+                    Vec2::new(6.0, 6.0),
+                    HEADER_ROW_HEIGHT,
+                    |ui| {
+                        draw_home_search_button(app, ui, search_align, false, t);
                         draw_home_open_pcraft_button(app, ui, t);
                         draw_home_package_button(app, ui, t);
-                    });
-                } else {
-                    crate::theme::studio_wrapped_row(
-                        ui,
-                        Vec2::new(6.0, 6.0),
-                        HEADER_ROW_HEIGHT,
-                        |ui| {
-                            draw_search_input_inner(app, ui, t, false, true);
-                            draw_home_open_pcraft_button(app, ui, t);
-                            draw_home_package_button(app, ui, t);
-                        },
-                    );
-                }
+                    },
+                );
             });
     }
 }
@@ -1021,7 +1019,12 @@ fn draw_home_header_vertical(
         ui.vertical_centered(|ui| {
             ui.set_width(content_w);
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
-            draw_home_vertical_search_button(app, ui, edge, t);
+            let search_align = if edge == SidebarEdge::Left {
+                egui::RectAlign::RIGHT_START
+            } else {
+                egui::RectAlign::LEFT_START
+            };
+            draw_home_search_button(app, ui, search_align, true, t);
             draw_home_open_pcraft_button(app, ui, t);
             let menu_align = if edge == SidebarEdge::Left {
                 egui::RectAlign::RIGHT_START
@@ -1142,10 +1145,6 @@ fn draw_home_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> R
     }
 }
 
-fn draw_search_input(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    draw_search_input_inner(app, ui, t, false, false);
-}
-
 fn draw_search_input_inner(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -1167,10 +1166,7 @@ fn draw_search_input_inner(
         ui.allocate_exact_size(Vec2::new(search_w, HEADER_ROW_HEIGHT), Sense::hover());
 
     let edit_id = egui::Id::unique("papercraft_home_search_input");
-    if focus_now {
-        ui.ctx().memory_mut(|m| m.request_focus(edit_id));
-    }
-    let has_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
+    let has_focus = focus_now || ui.ctx().memory(|m| m.has_focus(edit_id));
     let focus_t = crate::motion::hover_factor(ui.ctx(), edit_id.with("focus_t"), has_focus);
     let hover_t = crate::motion::hover_factor(
         ui.ctx(),
@@ -1202,7 +1198,7 @@ fn draw_search_input_inner(
 
     let search_icon_dim = 17.0_f32;
     let (icon_rect, _) = child.allocate_exact_size(Vec2::splat(search_icon_dim), Sense::hover());
-    paint_icon(child.painter(), icon_rect, Icon::Search, t.text_muted);
+    paint_icon(child.painter(), icon_rect, Icon::Search, t.icon_fg_muted);
 
     let clear_slot_w = 18.0_f32;
     let text_w = (inner_rect.width() - search_icon_dim - clear_slot_w - 14.0).max(60.0);
@@ -1219,6 +1215,9 @@ fn draw_search_input_inner(
                 "Search notebooks..."
             }),
     );
+    if focus_now {
+        search_resp.request_focus();
+    }
     crate::record_text_edit_snapshot(
         child.ctx(),
         &search_resp,
@@ -2155,6 +2154,7 @@ fn update_rect_hover(ui: &egui::Ui, id: egui::Id, rect: Rect, was_hovered: bool)
 struct NotebookDragVisual {
     fill: Color32,
     border: Stroke,
+    hold_t: f32,
     is_drag_source: bool,
 }
 
@@ -2181,6 +2181,7 @@ fn notebook_drag_visual(
             crate::motion::lerp_f32(1.0, target_stroke_w, active_t),
             crate::motion::lerp_color(t.border, t.accent, active_t),
         ),
+        hold_t,
         is_drag_source,
     }
 }
@@ -2477,7 +2478,7 @@ fn draw_create_notebook_list_row(
         );
         let ir =
             Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(16.0));
-        paint_icon(p, ir, Icon::Plus, t.accent);
+        paint_icon(p, ir, Icon::Plus, t.accent_icon_fg());
         let g = p.layout_no_wrap(
             "Create New Notebook...".to_string(),
             egui::FontId::proportional(13.0),
@@ -2515,7 +2516,12 @@ fn draw_empty_state_card(
             ui.vertical_centered(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
                 ui.painter().rect_filled(icon_rect, 10.0, t.accent_soft);
-                paint_icon(ui.painter(), icon_rect.shrink(8.0), icon, t.accent);
+                paint_icon(
+                    ui.painter(),
+                    icon_rect.shrink(8.0),
+                    icon,
+                    t.accent_icon_fg(),
+                );
                 ui.add_space(10.0);
                 ui.label(RichText::new(title).size(15.0).strong().color(t.text));
                 ui.add_space(4.0);
@@ -2716,7 +2722,192 @@ fn trash_expiration_label(deleted_at_ms: i64) -> String {
     }
 }
 
-const NOTEBOOK_INFO_BAR_HEIGHT: f32 = 68.0;
+pub(crate) struct GridCaptionSpec<'a> {
+    pub(crate) caption_rect: Rect,
+    pub(crate) title: &'a str,
+    pub(crate) title_color: Color32,
+    pub(crate) subtitle: Option<&'a str>,
+    pub(crate) sync_status: EntitySyncStatus,
+    pub(crate) badge_id: egui::Id,
+    pub(crate) chevron_id: egui::Id,
+    pub(crate) chevron_tooltip: &'a str,
+    pub(crate) touch_ergonomics: bool,
+    pub(crate) opacity: f32,
+}
+
+pub(crate) struct GridCaptionResponse {
+    pub(crate) chevron_resp: egui::Response,
+    pub(crate) chevron_rect: Rect,
+}
+
+fn layout_caption_title(
+    ui: &egui::Ui,
+    text: &str,
+    color: Color32,
+    max_width: f32,
+) -> (Arc<egui::Galley>, bool) {
+    let make_job = |halign: egui::Align| {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_string(),
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(14.0),
+                color,
+                ..Default::default()
+            },
+        );
+        job.halign = halign;
+        job.wrap.max_width = max_width.max(8.0);
+        job.wrap.max_rows = 2;
+        job.wrap.break_anywhere = false;
+        job.wrap.overflow_character = Some('…');
+        job
+    };
+    let galley = ui.painter().layout_job(make_job(egui::Align::LEFT));
+    if galley.rows.len() > 1 {
+        (ui.painter().layout_job(make_job(egui::Align::Center)), true)
+    } else {
+        (galley, false)
+    }
+}
+
+fn paint_caption_subtitle(
+    painter: &egui::Painter,
+    caption_rect: Rect,
+    sub: &str,
+    top_y: f32,
+    t: &Tokens,
+) {
+    let mut sub_job = egui::text::LayoutJob::single_section(
+        sub.to_string(),
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(11.5),
+            color: t.text_muted,
+            ..Default::default()
+        },
+    );
+    sub_job.halign = egui::Align::Center;
+    sub_job.wrap.max_width = caption_rect.width().max(8.0);
+    sub_job.wrap.max_rows = 1;
+    sub_job.wrap.break_anywhere = true;
+    sub_job.wrap.overflow_character = Some('…');
+    let sub_galley = painter.layout_job(sub_job);
+    painter.galley(
+        pos2(caption_rect.center().x, top_y),
+        sub_galley,
+        t.text_muted,
+    );
+}
+
+/// Paints a borderless centered Library grid item caption:
+/// `[sync badge] Title [⌄]` with an optional muted centered subtitle line below.
+pub(crate) fn draw_grid_item_caption(
+    ui: &mut egui::Ui,
+    spec: &GridCaptionSpec<'_>,
+    t: &Tokens,
+) -> GridCaptionResponse {
+    let (status_label, _, _, _) =
+        crate::account_modal::notebook_status_badge_style(spec.sync_status, t);
+    let badge_size = INLINE_NOTEBOOK_SYNC_BADGE_SIZE;
+    let badge_gap = 6.0_f32;
+    let chevron_side = 22.0_f32;
+    let chevron_gap = 3.0_f32;
+    let max_title_w =
+        (spec.caption_rect.width() - badge_size - badge_gap - chevron_side - chevron_gap).max(32.0);
+    let (title_galley, centered_multiline) =
+        layout_caption_title(ui, spec.title, spec.title_color, max_title_w);
+    let title_w = title_galley.size().x.min(max_title_w);
+    let group_w = badge_size + badge_gap + title_w + chevron_gap + chevron_side;
+    let group_left = (spec.caption_rect.center().x - group_w * 0.5).max(spec.caption_rect.left());
+    let title_left = group_left + badge_size + badge_gap;
+    let block_h = title_galley.size().y.max(badge_size).max(chevron_side);
+    let row_top = spec.caption_rect.top();
+    let title_top = row_top + (block_h - title_galley.size().y) * 0.5;
+    let side_center_y = if centered_multiline {
+        row_top + block_h * 0.5
+    } else {
+        inline_title_optical_center_y(&title_galley, title_top)
+    };
+
+    let badge_rect = Rect::from_center_size(
+        pos2(group_left + badge_size * 0.5, side_center_y),
+        Vec2::splat(badge_size),
+    );
+    let chevron_rect = Rect::from_center_size(
+        pos2(
+            title_left + title_w + chevron_gap + chevron_side * 0.5,
+            side_center_y,
+        ),
+        Vec2::splat(chevron_side),
+    );
+    let chevron_hit = if spec.touch_ergonomics {
+        chevron_rect.expand(4.0).intersect(spec.caption_rect)
+    } else {
+        chevron_rect
+    };
+
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), spec.chevron_id.with("popup"));
+    let chevron_resp = ui
+        .interact(chevron_hit, spec.chevron_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(spec.chevron_tooltip);
+    ui.interact(badge_rect, spec.badge_id, Sense::hover())
+        .on_hover_text(format!("Sync status: {status_label}"));
+
+    if ui.is_rect_visible(spec.caption_rect) {
+        let mut paint_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(spec.caption_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let alpha = spec.opacity.clamp(0.0, 1.0);
+        if alpha < 0.999 {
+            paint_ui.multiply_opacity(alpha);
+        }
+        let p = paint_ui.painter();
+        paint_notebook_sync_icon_badge(p, badge_rect, spec.sync_status, t);
+
+        let title_pos = if centered_multiline {
+            pos2(title_left + title_w * 0.5, title_top)
+        } else {
+            pos2(title_left, title_top)
+        };
+        p.galley(title_pos, title_galley, spec.title_color);
+
+        let chev_hover_t = crate::motion::hover_factor(
+            ui.ctx(),
+            spec.chevron_id.with("hov"),
+            chevron_resp.hovered() || menu_open,
+        );
+        if chev_hover_t > 0.02 {
+            let pill_fill = if menu_open {
+                t.accent_soft
+            } else {
+                t.border.gamma_multiply(0.45 * chev_hover_t)
+            };
+            p.rect_filled(chevron_rect, CornerRadius::same(6), pill_fill);
+        }
+        let chev_fg = if menu_open {
+            t.accent_icon_fg()
+        } else {
+            crate::motion::lerp_color(t.icon_fg_muted, t.text, chev_hover_t)
+        };
+        paint_icon(
+            p,
+            Rect::from_center_size(chevron_rect.center(), Vec2::splat(13.5)),
+            Icon::ChevronDown,
+            chev_fg,
+        );
+
+        if let Some(sub) = spec.subtitle {
+            paint_caption_subtitle(p, spec.caption_rect, sub, row_top + block_h + 4.0, t);
+        }
+    }
+
+    GridCaptionResponse {
+        chevron_resp,
+        chevron_rect,
+    }
+}
 
 fn notebook_paper_kind_label(doc: &Document) -> &'static str {
     doc.with_resolved_page(0, |first_page| {
@@ -2727,39 +2918,6 @@ fn notebook_paper_kind_label(doc: &Document) -> &'static str {
         }
     })
     .unwrap_or_else(|| doc.paper_template.label())
-}
-
-fn draw_notebook_card_more_button(
-    ui: &mut egui::Ui,
-    more_rect: Rect,
-    more_id: egui::Id,
-    t: &Tokens,
-) -> egui::Response {
-    let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
-    let resp = ui
-        .interact(more_rect, more_id, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Notebook actions: settings, export, favorite, move, or delete");
-    if ui.is_rect_visible(more_rect) {
-        let hover_t =
-            crate::motion::hover_factor(ui.ctx(), more_id.with("hov"), resp.hovered() || menu_open);
-        let rest_fill = if t.is_dark {
-            crate::motion::lerp_color(t.border, t.text_muted, 0.12)
-        } else {
-            t.toolbar_bg
-        };
-        let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, hover_t);
-        let rest_icon = if t.is_dark {
-            crate::motion::lerp_color(t.text_muted, t.text, 0.35)
-        } else {
-            t.text_muted
-        };
-        let icon_color = crate::motion::lerp_color(rest_icon, t.accent, hover_t);
-        ui.painter()
-            .circle_filled(more_rect.center(), more_rect.width() * 0.5, fill);
-        paint_icon(ui.painter(), more_rect.shrink(8.0), Icon::More, icon_color);
-    }
-    resp
 }
 
 fn draw_notebook_card(
@@ -2777,25 +2935,38 @@ fn draw_notebook_card(
     let (status_label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
     let hover_id = ui.make_persistent_id(("papercraft_home_card_hover", idx));
     let open_id = ui.make_persistent_id(("papercraft_home_card_open", idx));
-    let more_id = ui.make_persistent_id(("papercraft_home_card_more", idx));
+    let chevron_id = ui.make_persistent_id(("papercraft_home_card_chevron", idx));
+    let badge_id = ui.make_persistent_id(("papercraft_home_card_sync_badge", idx));
     let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
     let drag_vis = notebook_drag_visual(ui.ctx(), open_id, idx, hover_t, 1.5, t);
     let mut interaction = CardInteraction::default();
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
-    let info_bar_rect = Rect::from_min_max(
-        pos2(rect.left(), rect.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
+    let caption_rect = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - NOTEBOOK_CAPTION_HEIGHT),
         rect.max,
     );
-    let showcase_rect = Rect::from_min_max(rect.min, pos2(rect.right(), info_bar_rect.top()));
-    let actions_rect = info_bar_rect.shrink2(Vec2::new(14.0, f32::from(CARD_MARGIN)));
-    let more_d = 32.0_f32;
-    let more_rect = Rect::from_center_size(
-        pos2(actions_rect.right() - more_d * 0.5, actions_rect.center().y),
-        Vec2::splat(more_d),
-    );
+    let showcase_rect = Rect::from_min_max(rect.min, pos2(rect.right(), caption_rect.top() - 6.0));
 
-    // Paint floating notebook showcase above the bottom info bar (no outer card frame).
+    if drag_vis.hold_t > 0.0 && ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(
+            rect,
+            CornerRadius::same(14),
+            drag_vis.fill.gamma_multiply(drag_vis.hold_t * 0.45),
+        );
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(14),
+            Stroke::new(
+                1.5 * drag_vis.hold_t,
+                t.accent.gamma_multiply(drag_vis.hold_t),
+            ),
+            StrokeKind::Inside,
+        );
+    }
+
+    let opacity = if drag_vis.is_drag_source { 0.45 } else { 1.0 };
     {
         let mut showcase_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -2803,7 +2974,7 @@ fn draw_notebook_card(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         if drag_vis.is_drag_source {
-            showcase_ui.multiply_opacity(0.45);
+            showcase_ui.multiply_opacity(opacity);
         }
         paint_notebook_card_showcase(
             &showcase_ui,
@@ -2822,104 +2993,13 @@ fn draw_notebook_card(
                 pos2(showcase_rect.left() + 12.0, showcase_rect.top() + 11.0),
                 Vec2::splat(13.0),
             );
-            paint_icon(showcase_ui.painter(), star_rect, Icon::Star, t.accent);
+            paint_icon(
+                showcase_ui.painter(),
+                star_rect,
+                Icon::Star,
+                t.accent_icon_fg(),
+            );
         }
-    }
-
-    // Paint elevated bottom info bar with inline sync dot, title, summary, and circular `...` menu.
-    if ui.is_rect_visible(info_bar_rect) {
-        let p = ui.painter();
-        let bar_fill = if drag_vis.is_drag_source {
-            drag_vis.fill.gamma_multiply(0.55)
-        } else {
-            drag_vis.fill
-        };
-        let bar_radius = CornerRadius::same(14);
-        p.rect_filled(info_bar_rect, bar_radius, bar_fill);
-        p.rect_stroke(
-            info_bar_rect,
-            bar_radius,
-            drag_vis.border,
-            StrokeKind::Inside,
-        );
-    }
-
-    let text_left = actions_rect.left();
-    let text_w = (more_rect.left() - 10.0 - text_left).max(32.0);
-    let text_rect = Rect::from_min_max(
-        actions_rect.left_top(),
-        pos2(text_left + text_w, actions_rect.bottom()),
-    );
-    {
-        let mut info_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(text_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        if drag_vis.is_drag_source {
-            info_ui.multiply_opacity(0.45);
-        }
-
-        let badge_size = INLINE_NOTEBOOK_SYNC_BADGE_SIZE;
-        let badge_slot = badge_size + 6.0;
-        let title_w = (text_w - badge_slot).max(20.0);
-        let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
-        let page_count = doc.page_count();
-        let page_noun = if page_count == 1 { "page" } else { "pages" };
-        let paper_kind = notebook_paper_kind_label(&doc);
-
-        let title_galley = egui::WidgetText::from(
-            RichText::new(&doc.title)
-                .size(14.0)
-                .strong()
-                .color(title_color),
-        )
-        .into_galley(
-            &info_ui,
-            Some(egui::TextWrapMode::Truncate),
-            title_w,
-            egui::TextStyle::Body,
-        );
-        let sub_galley = egui::WidgetText::from(
-            RichText::new(format!("{page_count} {page_noun} · {paper_kind}"))
-                .size(11.5)
-                .color(t.text_muted),
-        )
-        .into_galley(
-            &info_ui,
-            Some(egui::TextWrapMode::Truncate),
-            text_w,
-            egui::TextStyle::Body,
-        );
-
-        let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
-        let text_top = actions_rect.top() + ((actions_rect.height() - stack_h) * 0.5).max(0.0);
-        let badge_rect = Rect::from_center_size(
-            pos2(
-                text_left + badge_size * 0.5,
-                inline_title_optical_center_y(&title_galley, text_top),
-            ),
-            Vec2::splat(badge_size),
-        );
-        if info_ui.is_rect_visible(badge_rect) {
-            paint_notebook_sync_icon_badge(info_ui.painter(), badge_rect, status, t);
-        }
-        let badge_id = info_ui.make_persistent_id(("papercraft_home_card_sync_badge", idx));
-        info_ui
-            .interact(badge_rect, badge_id, Sense::hover())
-            .on_hover_text(format!("Sync status: {status_label}"));
-
-        let p = info_ui.painter();
-        p.galley(
-            pos2(text_left + badge_slot, text_top),
-            title_galley.clone(),
-            title_color,
-        );
-        p.galley(
-            pos2(text_left, text_top + title_galley.size().y + 3.0),
-            sub_galley,
-            t.text_muted,
-        );
     }
 
     let require_hold = crate::touch_drag::use_touch_hold_to_drag(ui, app);
@@ -2928,11 +3008,37 @@ fn draw_notebook_card(
         open_id,
         crate::touch_drag::item_sense(require_hold, true),
     );
-    let more_resp = draw_notebook_card_more_button(ui, more_rect, more_id, t);
-    let more_clicked = more_resp.clicked();
+    let subtitle =
+        crate::time_format::format_edited_date_time(doc.updated_at_ms, doc.created_at_ms)
+            .unwrap_or_else(|| {
+                let page_count = doc.page_count();
+                let page_noun = if page_count == 1 { "page" } else { "pages" };
+                format!(
+                    "{page_count} {page_noun} · {}",
+                    notebook_paper_kind_label(&doc)
+                )
+            });
+    let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
+    let caption = draw_grid_item_caption(
+        ui,
+        &GridCaptionSpec {
+            caption_rect,
+            title: &doc.title,
+            title_color,
+            subtitle: Some(&subtitle),
+            sync_status: status,
+            badge_id,
+            chevron_id,
+            chevron_tooltip: "Notebook actions: settings, export, favorite, move, or delete",
+            touch_ergonomics: app.view.touch_ergonomics_active,
+            opacity,
+        },
+        t,
+    );
+    let chevron_clicked = caption.chevron_resp.clicked();
     let read_only = app.session.is_notebook_read_only(idx);
     let card_menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
-    egui::Popup::menu(&more_resp)
+    egui::Popup::menu(&caption.chevron_resp)
         .width(card_menu_w)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
@@ -2977,14 +3083,14 @@ fn draw_notebook_card(
         },
         &mut interaction,
     );
-    if more_clicked {
+    if chevron_clicked {
         interaction.open = false;
     }
 
     update_rect_hover(ui, hover_id, rect, was_hovered);
     apply_notebook_card_interaction(app, idx, &doc, interaction);
 
-    (rect, actions_rect)
+    (rect, caption.chevron_rect)
 }
 
 fn draw_card_title_and_meta(
@@ -3089,8 +3195,8 @@ fn draw_card_title_and_meta(
 }
 
 fn draw_card_open_pill(ui: &mut egui::Ui, hover_t: f32, t: &Tokens) -> egui::Response {
-    let fill = crate::motion::lerp_color(t.accent_soft, t.accent, hover_t);
-    let text_color = crate::motion::lerp_color(t.accent, t.on_accent, hover_t);
+    let fill = crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, hover_t);
+    let text_color = crate::motion::lerp_color(t.accent, t.primary_btn_fg, hover_t);
     let btn = egui::Button::new(RichText::new("Open").size(11.5).strong().color(text_color))
         .fill(fill)
         .stroke(Stroke::NONE)
@@ -3149,7 +3255,7 @@ fn rounded_rect_asym_outline_points(
 }
 
 fn floating_showcase_rects(well_rect: Rect, hover_t: f32) -> (Rect, Rect) {
-    let avail_h = well_rect.height().clamp(112.0, 166.0);
+    let avail_h = (well_rect.height() - 10.0).clamp(108.0, 152.0);
     let max_book_w = ((well_rect.width() - 24.0) / 1.54).max(52.0);
     let book_w = (avail_h * 0.72).min(max_book_w).round();
     let book_h = (book_w / 0.72).min(avail_h).round();
@@ -3159,10 +3265,10 @@ fn floating_showcase_rects(well_rect: Rect, hover_t: f32) -> (Rect, Rect) {
     let group_w = sheet_peek + book_w;
     let group_left = well_rect.center().x - group_w * 0.5;
     let lift = hover_t * 3.0;
-    let bottom_y = well_rect.bottom() + 4.0 - lift;
+    let bottom_y = well_rect.bottom() - 4.0 - lift;
 
     let sheet_rect = Rect::from_min_size(
-        pos2(group_left, bottom_y - sheet_h + 2.0),
+        pos2(group_left, bottom_y - sheet_h),
         Vec2::new(sheet_w, sheet_h),
     );
     let cover_rect = Rect::from_min_size(
@@ -3181,8 +3287,7 @@ fn paint_create_notebook_silhouette(
     t: &Tokens,
 ) {
     let p = ui.painter().with_clip_rect(showcase_rect);
-    let (sheet_rect, cover_rect) = floating_showcase_rects(showcase_rect, 0.0);
-    let tucked_bottom = showcase_rect.bottom() + 6.0;
+    let (sheet_rect, cover_rect) = floating_showcase_rects(showcase_rect, hover_t);
 
     // Peeking page silhouette strictly clipped to the left of `cover_rect.left()`
     // so it NEVER shows through the cover at rest or on hover.
@@ -3204,36 +3309,23 @@ fn paint_create_notebook_silhouette(
     let sheet_hover = crate::motion::lerp_color(sheet_rest, t.accent_soft, 0.35);
     let sheet_fill = crate::motion::lerp_color(sheet_rest, sheet_hover, hover_t);
     let sheet_r = 4.0_f32;
-    let sheet_draw_rect =
-        Rect::from_min_max(sheet_rect.min, pos2(sheet_rect.right(), tucked_bottom));
-    sheet_painter.rect_filled(
-        sheet_draw_rect,
-        CornerRadius::same(sheet_r as u8),
-        sheet_fill,
-    );
-    let sheet_pts =
-        rounded_rect_asym_outline_points(sheet_draw_rect.shrink(0.75), sheet_r, sheet_r);
+    sheet_painter.rect_filled(sheet_rect, CornerRadius::same(sheet_r as u8), sheet_fill);
+    let sheet_pts = rounded_rect_asym_outline_points(sheet_rect.shrink(0.75), sheet_r, sheet_r);
     sheet_painter.add(egui::Shape::dashed_line(&sheet_pts, dash_stroke, 5.5, 4.0));
 
-    // Hardcover book silhouette in front, matching real notebook proportions and tucked
-    // cleanly into the bottom bar so no bottom dashed seam doubles up on hover.
-    let cover_draw_rect =
-        Rect::from_min_max(cover_rect.min, pos2(cover_rect.right(), tucked_bottom));
-    let r_spine = (cover_draw_rect.width() * 0.045).clamp(2.0, 4.0).round();
-    let r_outer = (cover_draw_rect.width() * 0.085).clamp(3.0, 6.0).round();
+    // Hardcover book silhouette in front, matching floating notebook proportions cleanly.
+    let r_spine = (cover_rect.width() * 0.045).clamp(2.0, 4.0).round();
+    let r_outer = (cover_rect.width() * 0.085).clamp(3.0, 6.0).round();
     let cover_radius = CornerRadius {
         nw: r_spine as u8,
         sw: r_spine as u8,
         ne: r_outer as u8,
         se: r_outer as u8,
     };
-    p.rect_filled(cover_draw_rect, cover_radius, fill);
+    p.rect_filled(cover_rect, cover_radius, fill);
 
-    let spine_w = (cover_draw_rect.width() * 0.21).clamp(5.0, 16.0);
-    let spine_rect = Rect::from_min_size(
-        cover_draw_rect.min,
-        Vec2::new(spine_w, cover_draw_rect.height()),
-    );
+    let spine_w = (cover_rect.width() * 0.21).clamp(5.0, 16.0);
+    let spine_rect = Rect::from_min_size(cover_rect.min, Vec2::new(spine_w, cover_rect.height()));
     let spine_fill = crate::motion::lerp_color(
         fill,
         if t.is_dark { t.field_bg } else { t.border },
@@ -3259,24 +3351,23 @@ fn paint_create_notebook_silhouette(
     );
     p.add(egui::Shape::dashed_line(
         &[
-            pos2(spine_rect.right(), cover_draw_rect.top() + 3.0),
-            pos2(spine_rect.right(), showcase_rect.bottom() - 1.0),
+            pos2(spine_rect.right(), cover_rect.top() + 3.0),
+            pos2(spine_rect.right(), cover_rect.bottom() - 3.0),
         ],
         seam_stroke,
         4.0,
         3.5,
     ));
 
-    let cover_pts =
-        rounded_rect_asym_outline_points(cover_draw_rect.shrink(0.75), r_spine, r_outer);
+    let cover_pts = rounded_rect_asym_outline_points(cover_rect.shrink(0.75), r_spine, r_outer);
     p.add(egui::Shape::dashed_line(&cover_pts, dash_stroke, 5.5, 4.0));
 
     // Centered circular '+' badge on the front cover face (matching New Folder's badge).
-    let face_w = (cover_draw_rect.right() - spine_rect.right()).max(24.0);
+    let face_w = (cover_rect.right() - spine_rect.right()).max(24.0);
     let badge_d = (face_w * 0.52).clamp(26.0, 38.0).round();
     let badge_center = pos2(
-        ((spine_rect.right() + cover_draw_rect.right()) * 0.5).round(),
-        ((cover_draw_rect.top() + showcase_rect.bottom()) * 0.5).round(),
+        ((spine_rect.right() + cover_rect.right()) * 0.5).round(),
+        cover_rect.center().y.round(),
     );
     let badge_fill = crate::motion::lerp_color(
         if t.is_dark { t.field_bg } else { t.toolbar_bg },
@@ -3312,53 +3403,44 @@ fn draw_create_notebook_card(
     let fill = crate::motion::lerp_color(base_fill, hover_fill, hover_t);
     let dash_stroke = Stroke::new(1.25, crate::motion::lerp_color(t.border, t.accent, hover_t));
 
-    let info_bar_rect = Rect::from_min_max(
-        pos2(rect.left(), rect.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
+    let caption_rect = Rect::from_min_max(
+        pos2(rect.left(), rect.bottom() - NOTEBOOK_CAPTION_HEIGHT),
         rect.max,
     );
-    let showcase_rect = Rect::from_min_max(rect.min, pos2(rect.right(), info_bar_rect.top()));
+    let showcase_rect = Rect::from_min_max(rect.min, pos2(rect.right(), caption_rect.top() - 6.0));
 
     if ui.is_rect_visible(rect) {
         paint_create_notebook_silhouette(ui, showcase_rect, hover_t, fill, dash_stroke, t);
 
         let p = ui.painter();
-        let bar_r = 14.0_f32;
-        p.rect_filled(info_bar_rect, CornerRadius::same(bar_r as u8), fill);
-        let bar_pts = rounded_rect_asym_outline_points(info_bar_rect.shrink(0.75), bar_r, bar_r);
-        p.add(egui::Shape::dashed_line(&bar_pts, dash_stroke, 5.5, 4.0));
-
-        let inner_bar = info_bar_rect.shrink2(Vec2::new(14.0, f32::from(CARD_MARGIN)));
         let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
-        let title_galley = egui::WidgetText::from(
-            RichText::new("New Notebook")
-                .size(14.0)
-                .strong()
-                .color(title_color),
-        )
-        .into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            inner_bar.width(),
-            egui::TextStyle::Body,
+        let mut title_job = egui::text::LayoutJob::single_section(
+            "New Notebook".to_string(),
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(14.0),
+                color: title_color,
+                ..Default::default()
+            },
         );
-        let sub_galley = egui::WidgetText::from(
-            RichText::new("Pick a cover, paper ruling, and sheet tint")
-                .size(11.5)
-                .color(t.text_muted),
-        )
-        .into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            inner_bar.width(),
-            egui::TextStyle::Body,
+        title_job.halign = egui::Align::Center;
+        title_job.wrap.max_width = caption_rect.width().max(8.0);
+        title_job.wrap.max_rows = 1;
+        title_job.wrap.overflow_character = Some('…');
+        let title_galley = p.layout_job(title_job);
+        let top_y = caption_rect.top() + 2.0;
+        let sub_y = top_y + title_galley.size().y + 4.0;
+        p.galley(
+            pos2(caption_rect.center().x, top_y),
+            title_galley,
+            title_color,
         );
-        let stack_h = title_galley.size().y + 3.0 + sub_galley.size().y;
-        let top_y = (inner_bar.top() + ((inner_bar.height() - stack_h) * 0.5).max(0.0)).round();
-        let title_x = (inner_bar.center().x - title_galley.size().x * 0.5).round();
-        let sub_x = (inner_bar.center().x - sub_galley.size().x * 0.5).round();
-        let sub_y = (top_y + title_galley.size().y + 3.0).round();
-        p.galley(pos2(title_x, top_y), title_galley, title_color);
-        p.galley(pos2(sub_x, sub_y), sub_galley, t.text_muted);
+        paint_caption_subtitle(
+            p,
+            caption_rect,
+            "Pick a cover, paper ruling, and sheet tint",
+            sub_y,
+            t,
+        );
     }
 
     if resp
@@ -4495,10 +4577,13 @@ mod tests {
 
         let m = run_home_frames(&mut app, Vec2::new(1280.0, 800.0), 2);
         let card = m.card_rects[0];
-        let bottom_pad = card.bottom() - m.first_card_actions_rect.bottom();
+        let caption_top = card.bottom() - NOTEBOOK_CAPTION_HEIGHT;
         assert!(
-            (bottom_pad - f32::from(CARD_MARGIN)).abs() <= 0.5,
-            "expected card bottom action row anchored at {CARD_MARGIN}px margin, got {bottom_pad}"
+            m.first_card_actions_rect.top() >= caption_top - 1.0
+                && m.first_card_actions_rect.bottom() <= card.bottom() + 1.0,
+            "expected card chevron {:?} inside caption band ({caption_top}..={})",
+            m.first_card_actions_rect,
+            card.bottom()
         );
     }
 
@@ -8081,8 +8166,9 @@ mod tests {
             first_card_actions_rect: Rect::NOTHING,
         };
         let mut texts = Vec::new();
+        let mut last_shapes = Vec::new();
         for _ in 0..3 {
-            let out = ctx.run_ui(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
                     ..Default::default()
@@ -8093,19 +8179,38 @@ mod tests {
                 },
             );
             texts = collect_texts(&out.shapes);
+            last_shapes = std::mem::take(&mut out.shapes);
             out.drop_without_applying_deltas();
         }
 
         let card = m.card_rects[0];
-        let showcase_rect = Rect::from_min_max(
-            card.min,
-            pos2(card.right(), card.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
-        );
-        let info_bar_rect = Rect::from_min_max(
-            pos2(card.left(), card.bottom() - NOTEBOOK_INFO_BAR_HEIGHT),
+        let caption_rect = Rect::from_min_max(
+            pos2(card.left(), card.bottom() - NOTEBOOK_CAPTION_HEIGHT),
             card.max,
         );
+        let showcase_rect = Rect::from_min_max(card.min, pos2(card.right(), caption_rect.top()));
 
+        fn has_caption_box(shape: &egui::Shape, caption: Rect) -> bool {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.rect.width() >= caption.width() - 4.0
+                        && r.rect.height() >= 40.0
+                        && r.rect.height() <= caption.height() + 4.0
+                        && (r.rect.top() - caption.top()).abs() <= 4.0
+                        && r.fill.a() > 0 =>
+                {
+                    true
+                }
+                egui::Shape::Vec(items) => items.iter().any(|item| has_caption_box(item, caption)),
+                _ => false,
+            }
+        }
+        assert!(
+            !last_shapes
+                .iter()
+                .any(|c| has_caption_box(&c.shape, caption_rect)),
+            "notebook caption must render borderless directly on panel background"
+        );
         assert!(
             texts
                 .iter()
@@ -8115,27 +8220,24 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|(t, r)| t == "Daily Notebook" && info_bar_rect.contains(r.center())),
-            "expected notebook title inside bottom info bar"
+                .any(|(t, r)| t == "Daily Notebook" && caption_rect.contains(r.center())),
+            "expected notebook title inside borderless caption area"
         );
         assert!(
-            texts
-                .iter()
-                .any(|(t, r)| t == "2 pages · Grid" && info_bar_rect.contains(r.center())),
-            "expected page count and template subtitle inside bottom info bar"
+            texts.iter().any(|(t, r)| caption_rect.contains(r.center())
+                && t.contains(" at ")
+                && (t.ends_with(" AM") || t.ends_with(" PM"))),
+            "expected local last-edited date/time subtitle inside notebook caption, got {texts:?}"
         );
 
-        // Clicking the circular '...' button opens the context menu without opening the notebook.
-        let more_pos = pos2(
-            m.first_card_actions_rect.right() - 16.0,
-            m.first_card_actions_rect.center().y,
-        );
+        // Clicking the chevron button opens the exact same context menu without opening the notebook.
+        let chevron_pos = m.first_card_actions_rect.center();
         let mut menu_texts = Vec::new();
         for (pressed, time) in [(true, 0.1), (false, 0.15), (false, 0.20)] {
-            let mut events = vec![egui::Event::PointerMoved(more_pos)];
+            let mut events = vec![egui::Event::PointerMoved(chevron_pos)];
             if time < 0.18 {
                 events.push(egui::Event::PointerButton {
-                    pos: more_pos,
+                    pos: chevron_pos,
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
@@ -8157,10 +8259,18 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert_eq!(app.view.screen, crate::AppScreen::Home);
-        assert!(
-            menu_texts.iter().any(|(t, _)| t == "Open Notebook"),
-            "expected circular '...' button to open notebook menu"
-        );
+        for item in [
+            "Open Notebook",
+            "Rename...",
+            "Notebook Settings...",
+            "Export Notebook...",
+            "Move to Trash...",
+        ] {
+            assert!(
+                menu_texts.iter().any(|(t, _)| t == item),
+                "expected chevron menu to include '{item}', got {menu_texts:?}"
+            );
+        }
     }
 
     #[test]
@@ -8517,5 +8627,176 @@ mod tests {
             );
         }
         assert_eq!(seen_tex_ids.len(), 3);
+    }
+
+    #[test]
+    fn home_header_search_collapses_to_icon_and_opens_popup_on_click() {
+        for pos in [
+            papercraft_doc::ToolbarPosition::Top,
+            papercraft_doc::ToolbarPosition::Bottom,
+        ] {
+            let mut app = PaperCraftApp::default();
+            app.session.prefs.toolbar_position = pos;
+            let ctx = egui::Context::default();
+            let viewport = Vec2::new(1280.0, 800.0);
+            let popup_id = egui::Id::unique("papercraft_home_search_popup");
+            let edit_id = egui::Id::unique("papercraft_home_search_input");
+
+            let collect_texts = |shapes: &[egui::epaint::ClippedShape]| -> Vec<(String, Rect)> {
+                let mut out = Vec::new();
+                fn visit(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                    match shape {
+                        egui::Shape::Text(t) => {
+                            out.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                        }
+                        egui::Shape::Vec(items) => {
+                            for item in items {
+                                visit(item, out);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for clipped in shapes {
+                    visit(&clipped.shape, &mut out);
+                }
+                out
+            };
+
+            let collect_icon_rects = |shapes: &[egui::epaint::ClippedShape], header: Rect| {
+                let mut rects = Vec::new();
+                fn visit(shape: &egui::Shape, header: Rect, out: &mut Vec<Rect>) {
+                    match shape {
+                        egui::Shape::Rect(rs)
+                            if header.contains(rs.rect.center())
+                                && (rs.rect.width() - crate::icons::TOOLBAR_ICON_DIM).abs()
+                                    <= 1.0
+                                && (rs.rect.height() - crate::icons::TOOLBAR_ICON_DIM).abs()
+                                    <= 1.0 =>
+                        {
+                            out.push(rs.rect);
+                        }
+                        egui::Shape::Mesh(m) => {
+                            let r = m.calc_bounds();
+                            if header.contains(r.center())
+                                && (r.width() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 1.0
+                                && (r.height() - crate::icons::TOOLBAR_ICON_DIM).abs() <= 1.0
+                            {
+                                out.push(r);
+                            }
+                        }
+                        egui::Shape::Vec(items) => {
+                            for item in items {
+                                visit(item, header, out);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for clipped in shapes {
+                    visit(&clipped.shape, header, &mut rects);
+                }
+                rects.sort_by(|a, b| a.center().x.total_cmp(&b.center().x));
+                rects
+            };
+
+            let mut header_rect = Rect::NOTHING;
+            let mut icon_rects = Vec::new();
+            let mut texts = Vec::new();
+            for step in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(0.05 * (step + 1) as f64),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    header_rect = show_inner(&mut app, ui).header_rect;
+                });
+                texts = collect_texts(&out.shapes);
+                icon_rects = collect_icon_rects(&out.shapes, header_rect);
+                out.drop_without_applying_deltas();
+            }
+
+            assert!(
+                !texts.iter().any(|(s, _)| s.contains("Search notebooks")),
+                "search input box should stay hidden before clicking icon for {pos:?}"
+            );
+            assert!(
+                !egui::Popup::is_id_open(&ctx, popup_id),
+                "search popup should start closed for {pos:?}"
+            );
+
+            // Search button is the leftmost of the three toolbar icon buttons (Search, Open, Package).
+            let search_center = icon_rects
+                .first()
+                .expect("expected Search toolbar icon in home header")
+                .center();
+            click_home_at(&ctx, &mut app, viewport, search_center, 0.2);
+
+            let mut open_texts = Vec::new();
+            let mut popup_open = false;
+            for step in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(0.25 + 0.05 * step as f64),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    header_rect = show_inner(&mut app, ui).header_rect;
+                });
+                open_texts = collect_texts(&out.shapes);
+                popup_open = egui::Popup::is_id_open(&ctx, popup_id);
+                out.drop_without_applying_deltas();
+            }
+
+            assert!(
+                popup_open,
+                "clicking search icon should open search popup for {pos:?}"
+            );
+            let (_, hint_rect) = open_texts
+                .iter()
+                .find(|(s, _)| s == "Search notebooks...")
+                .expect("expected search input hint inside open popup");
+            if pos == papercraft_doc::ToolbarPosition::Top {
+                assert!(
+                    hint_rect.top() > header_rect.bottom(),
+                    "top header search popup should open below header: hint={hint_rect:?}, header={header_rect:?}"
+                );
+            } else {
+                assert!(
+                    hint_rect.bottom() < header_rect.top(),
+                    "bottom header search popup should open above header: hint={hint_rect:?}, header={header_rect:?}"
+                );
+            }
+            assert!(
+                ctx.memory(|m| m.has_focus(edit_id)),
+                "search input should receive focus when popup opens for {pos:?}"
+            );
+
+            // Pressing Enter closes the popup.
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                time: Some(0.35),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                let _ = show_inner(&mut app, ui);
+            });
+            out.drop_without_applying_deltas();
+            assert!(
+                !egui::Popup::is_id_open(&ctx, popup_id),
+                "pressing Enter should close search popup for {pos:?}"
+            );
+        }
     }
 }

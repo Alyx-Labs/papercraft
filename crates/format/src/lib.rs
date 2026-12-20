@@ -831,4 +831,21 @@ mod tests {
             std_doc.pages[1].strokes.len()
         );
     }
+
+    #[test]
+    fn all_paper_colors_round_trip_json_and_binary_v2() {
+        for &color in PaperColor::ALL {
+            let mut doc = Document::new(800, 1000);
+            doc.paper_color = color;
+            doc.sync_active_to_pages();
+
+            let json = save_document(&doc).unwrap();
+            let loaded_json = load_document(&json).unwrap();
+            assert_eq!(loaded_json.paper_color, color);
+
+            let bytes = save_document_bytes(&doc).unwrap();
+            let loaded_bin = load_document_bytes(&bytes).unwrap();
+            assert_eq!(loaded_bin.paper_color, color);
+        }
+    }
 }

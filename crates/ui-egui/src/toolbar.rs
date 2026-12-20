@@ -3485,8 +3485,8 @@ fn draw_color_dock_grip(
         act_t,
     );
     let icon_color = crate::motion::lerp_color(
-        crate::motion::lerp_color(t.text_muted, t.text, hov_t),
-        t.accent,
+        crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, hov_t),
+        t.accent_icon_fg(),
         act_t,
     );
     if ui.is_rect_visible(grip_rect) {
@@ -8219,7 +8219,7 @@ fn attach_toolbar_position_menu_with_salt(
                     egui::pos2(resp.rect.right() - 14.0, resp.rect.center().y),
                     Vec2::splat(14.0),
                 );
-                paint_icon(ui.painter(), check_rect, Icon::Check, t.accent);
+                paint_icon(ui.painter(), check_rect, Icon::Check, t.accent_icon_fg());
             }
             if resp.clicked() {
                 if !selected {
@@ -10074,8 +10074,8 @@ fn draw_auto_hide_reveal_handle(
                 .gamma_multiply(handle_alpha);
             let border = crate::motion::lerp_color(t.border, t.accent, hov * 0.65)
                 .gamma_multiply(handle_alpha);
-            let icon_color =
-                crate::motion::lerp_color(t.text_muted, t.accent, hov).gamma_multiply(handle_alpha);
+            let icon_color = crate::motion::lerp_color(t.icon_fg_muted, t.accent_icon_fg(), hov)
+                .gamma_multiply(handle_alpha);
             let p = ui.painter();
             crate::squircle::paint_squircle_corners(
                 p,
@@ -10381,7 +10381,7 @@ fn draw_sticker_search_input(
     child.spacing_mut().item_spacing.x = 6.0;
     let icon_dim = 14.0_f32;
     let (icon_rect, _) = child.allocate_exact_size(Vec2::splat(icon_dim), Sense::hover());
-    paint_icon(child.painter(), icon_rect, Icon::Search, t.text_muted);
+    paint_icon(child.painter(), icon_rect, Icon::Search, t.icon_fg_muted);
 
     let clear_reserve = if query.is_empty() { 0.0 } else { 18.0 };
     let text_w = (inner_rect.width() - icon_dim - clear_reserve - 8.0).max(36.0);
@@ -10406,7 +10406,7 @@ fn draw_sticker_search_input(
             child.painter(),
             clear_rect,
             Icon::Close,
-            crate::motion::lerp_color(t.text_muted, t.text, clear_hov),
+            crate::motion::lerp_color(t.icon_fg_muted, t.icon_fg, clear_hov),
         );
         if clear_resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -10476,12 +10476,12 @@ fn draw_sticker_folder_pill_dropdown(
             egui::pos2(rect.left() + pad_l + icon_dim * 0.5, rect.center().y),
             Vec2::splat(icon_dim),
         );
-        paint_icon(p, folder_rect, Icon::Folder, t.text_muted);
+        paint_icon(p, folder_rect, Icon::Folder, t.icon_fg_muted);
         let chev_rect = egui::Rect::from_center_size(
             egui::pos2(rect.right() - pad_r - chevron_dim * 0.5, rect.center().y),
             Vec2::splat(chevron_dim),
         );
-        paint_icon(p, chev_rect, Icon::ChevronDown, t.text_muted);
+        paint_icon(p, chev_rect, Icon::ChevronDown, t.icon_fg_muted);
         let text_pos = egui::pos2(
             folder_rect.right() + gap,
             rect.center().y - galley.size().y * 0.5,
@@ -10941,7 +10941,7 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                                         Vec2::splat(18.0),
                                     ),
                                     Icon::Preset,
-                                    t.accent,
+                                    t.accent_icon_fg(),
                                 );
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
@@ -11996,7 +11996,7 @@ pub(crate) fn show_smoothing_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui)
                             ui.horizontal(|ui| {
                                 let (ir, _) =
                                     ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                paint_icon(ui.painter(), ir, Icon::Stabilizer, t.accent);
+                                paint_icon(ui.painter(), ir, Icon::Stabilizer, t.accent_icon_fg());
                                 ui.label(
                                     egui::RichText::new("Stroke Smoothing")
                                         .size(13.0)
@@ -12168,7 +12168,7 @@ pub(crate) fn show_snap_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                             ui.horizontal(|ui| {
                                 let (ir, _) =
                                     ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                paint_icon(ui.painter(), ir, Icon::GridView, t.accent);
+                                paint_icon(ui.painter(), ir, Icon::GridView, t.accent_icon_fg());
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -12356,11 +12356,11 @@ fn draw_sticker_group_divider(
             );
         }
         let icon_color = if edit_resp.hovered() {
-            t.accent
+            t.accent_icon_fg()
         } else if row_resp.hovered() || label_resp.hovered() {
-            t.text_muted
+            t.icon_fg_muted
         } else {
-            t.text_muted.gamma_multiply(0.65)
+            t.icon_fg_muted.gamma_multiply(0.65)
         };
         paint_icon(
             p,
@@ -12464,7 +12464,7 @@ fn draw_sticker_inline_rename_bar(
             p,
             egui::Rect::from_center_size(save_rect.0.center(), Vec2::splat(11.0)),
             Icon::Check,
-            t.accent,
+            t.accent_icon_fg(),
         );
     }
     if save_resp.clicked() || pressed_enter {
@@ -12489,7 +12489,7 @@ fn draw_sticker_inline_rename_bar(
                 p,
                 egui::Rect::from_center_size(cancel_rect.0.center(), Vec2::splat(11.0)),
                 Icon::Close,
-                t.text_muted,
+                t.icon_fg_muted,
             );
         }
         if cancel_resp.clicked() {
@@ -12648,8 +12648,13 @@ fn draw_element_section(
                         let btn_bg = t.panel_bg.gamma_multiply(0.94);
                         for (btn_rect, btn_resp, icon, hover_col) in [
                             (del_rect, &del_resp, Icon::Trash, t.danger_fg),
-                            (move_rect, &move_resp, Icon::MoveToFolder, t.accent),
-                            (edit_rect, &edit_resp, Icon::Edit, t.accent),
+                            (
+                                move_rect,
+                                &move_resp,
+                                Icon::MoveToFolder,
+                                t.accent_icon_fg(),
+                            ),
+                            (edit_rect, &edit_resp, Icon::Edit, t.accent_icon_fg()),
                         ] {
                             p.rect(
                                 btn_rect,
@@ -12665,7 +12670,7 @@ fn draw_element_section(
                                 if btn_resp.hovered() {
                                     hover_col
                                 } else {
-                                    t.text_muted
+                                    t.icon_fg_muted
                                 },
                             );
                         }

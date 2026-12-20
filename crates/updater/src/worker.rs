@@ -8,7 +8,7 @@ use crate::UpdateError;
 use crate::client::{
     AvailableUpdate, CheckOutcome, UpdateConfig, check_for_update, download_and_verify_update,
 };
-use crate::install::{StagedUpdate, apply_staged_update_and_relaunch_with_shortcut};
+use crate::install::{StagedUpdate, apply_staged_update_and_relaunch_with_hooks};
 use crate::manifest::{AppId, DEFAULT_RELEASES_PAGE_URL};
 use crate::version::SemVer;
 
@@ -352,12 +352,25 @@ impl UpdateWorker {
         &mut self,
         sync_desktop_shortcut: bool,
     ) -> Result<(), String> {
+        self.apply_ready_update_and_relaunch_with_hooks(sync_desktop_shortcut, || {})
+    }
+
+    /// Replaces the running binary with the verified staged update, optionally refreshes the OS
+    /// Desktop shortcut, invokes `before_relaunch` after the binary swap succeeds, and relaunches.
+    pub fn apply_ready_update_and_relaunch_with_hooks<F>(
+        &mut self,
+        sync_desktop_shortcut: bool,
+        before_relaunch: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(),
+    {
         let staged = match &self.status {
             UpdateStatus::ReadyToInstall { staged, .. } => staged.clone(),
             _ => return Err("No verified update is currently staged to install.".to_string()),
         };
-        apply_staged_update_and_relaunch_with_shortcut(&staged, sync_desktop_shortcut).map_err(
-            |err| {
+        apply_staged_update_and_relaunch_with_hooks(&staged, sync_desktop_shortcut, before_relaunch)
+            .map_err(|err| {
                 let msg = err.to_string();
                 self.status = UpdateStatus::Error {
                     message: msg.clone(),
@@ -365,8 +378,7 @@ impl UpdateWorker {
                     was_silent: false,
                 };
                 msg
-            },
-        )
+            })
     }
 }
 

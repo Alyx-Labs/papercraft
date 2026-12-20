@@ -21,6 +21,8 @@ use crate::types::{
 pub const WORKSPACE_LOCK_FILE: &str = ".papercraft.lock";
 
 const RENAME_BACKOFF_MS: &[u64] = &[15, 25, 45, 75, 110, 150, 230];
+#[cfg(not(target_arch = "wasm32"))]
+const WORKSPACE_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreLoadOutcome<T> {
@@ -194,12 +196,9 @@ pub fn profile_library_dir(root_dir: &Path, local_profile_id: &str) -> PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn try_acquire_workspace_lock(root_dir: &Path) -> WorkspaceLockOutcome {
+fn open_workspace_lock_file(root_dir: &Path) -> Result<fs::File, String> {
     if let Err(err) = fs::create_dir_all(root_dir) {
-        return WorkspaceLockOutcome::Unavailable(format!(
-            "failed to prepare `{}`: {err}",
-            root_dir.display()
-        ));
+        return Err(format!("failed to prepare `{}`: {err}", root_dir.display()));
     }
     let lock_path = root_dir.join(WORKSPACE_LOCK_FILE);
     let mut opts = fs::OpenOptions::new();
@@ -209,28 +208,64 @@ pub fn try_acquire_workspace_lock(root_dir: &Path) -> WorkspaceLockOutcome {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let file = match opts.open(&lock_path) {
+    opts.open(&lock_path)
+        .map_err(|err| format!("failed to open `{}`: {err}", lock_path.display()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn try_acquire_workspace_lock_with_wait(
+    root_dir: &Path,
+    max_wait: Duration,
+) -> WorkspaceLockOutcome {
+    let file = match open_workspace_lock_file(root_dir) {
         Ok(f) => f,
-        Err(err) => {
-            return WorkspaceLockOutcome::Unavailable(format!(
-                "failed to open `{}`: {err}",
-                lock_path.display()
-            ));
-        }
+        Err(err) => return WorkspaceLockOutcome::Unavailable(err),
     };
-    match file.try_lock() {
-        Ok(()) => WorkspaceLockOutcome::Acquired(file),
-        Err(fs::TryLockError::WouldBlock) => WorkspaceLockOutcome::Busy,
-        Err(fs::TryLockError::Error(err)) => {
-            WorkspaceLockOutcome::Unavailable(format!("workspace lock failed: {err}"))
+    let start = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return WorkspaceLockOutcome::Acquired(file),
+            Err(fs::TryLockError::WouldBlock) => {
+                let elapsed = start.elapsed();
+                if elapsed >= max_wait {
+                    return WorkspaceLockOutcome::Busy;
+                }
+                std::thread::sleep(
+                    WORKSPACE_LOCK_POLL_INTERVAL.min(max_wait.saturating_sub(elapsed)),
+                );
+            }
+            Err(fs::TryLockError::Error(err)) => {
+                return WorkspaceLockOutcome::Unavailable(format!("workspace lock failed: {err}"));
+            }
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn try_acquire_workspace_lock(root_dir: &Path) -> WorkspaceLockOutcome {
+    try_acquire_workspace_lock_with_wait(root_dir, Duration::ZERO)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn unlock_workspace_lock_file(file: &fs::File) {
+    let _ = file.unlock();
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn try_acquire_workspace_lock_with_wait(
+    _root_dir: &Path,
+    _max_wait: Duration,
+) -> WorkspaceLockOutcome {
+    WorkspaceLockOutcome::Unavailable("workspace file lock unsupported on wasm32".to_string())
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn try_acquire_workspace_lock(_root_dir: &Path) -> WorkspaceLockOutcome {
     WorkspaceLockOutcome::Unavailable("workspace file lock unsupported on wasm32".to_string())
 }
+
+#[cfg(target_arch = "wasm32")]
+pub fn unlock_workspace_lock_file(_file: &fs::File) {}
 
 fn unique_temp_path(path: &Path) -> PathBuf {
     let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
