@@ -171,6 +171,17 @@ class PrepareReleaseTests(unittest.TestCase):
         self.assertIn("publish_github_release.py", workflow)
         self.assertNotIn("softprops/action-gh-release", workflow)
 
+    def test_wasm_release_build_preserves_target_features(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        cargo_toml = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn('[profile.release.package.papercraft-web]\nstrip = "none"', cargo_toml)
+
+        for workflow_name in ("release.yml", "ci.yml", "pages.yml"):
+            workflow = (repo_root / ".github" / "workflows" / workflow_name).read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("CARGO_PROFILE_RELEASE_STRIP: none", workflow)
+
     def test_workflows_configure_macos_arm64_and_x86_64_cross_compilation(self):
         repo_root = Path(__file__).resolve().parents[2]
         release_path = repo_root / ".github" / "workflows" / "release.yml"

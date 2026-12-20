@@ -29,6 +29,9 @@ jobs:
   build:
     name: Build WebAssembly Bundle
     runs-on: ubuntu-latest
+    env:
+      # Preserve target_features so wasm-bindgen can configure wasm-opt.
+      CARGO_PROFILE_RELEASE_STRIP: none
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
