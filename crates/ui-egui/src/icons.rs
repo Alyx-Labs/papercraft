@@ -133,6 +133,7 @@ pub enum Icon {
     Fullscreen,
     ExitFullscreen,
     Equation,
+    Blueprint,
     // Monochrome Lucide presets offered for folder icons. Kept in the semantic
     // registry so folder artwork uses the same rasterization and cache as UI icons.
     FolderBooks,
@@ -340,6 +341,7 @@ fn icon_svg(icon: Icon) -> &'static str {
         Icon::Fullscreen => include_str!("../assets/icons/lucide/maximize-2.svg"),
         Icon::ExitFullscreen => include_str!("../assets/icons/lucide/minimize-2.svg"),
         Icon::Equation => include_str!("../assets/icons/tools/equation.svg"),
+        Icon::Blueprint => include_str!("../assets/icons/lucide/blueprint.svg"),
         Icon::FolderBooks => include_str!("../assets/icons/lucide/library.svg"),
         Icon::FolderOpenBook => include_str!("../assets/icons/lucide/book-open.svg"),
         Icon::FolderMemo => include_str!("../assets/icons/lucide/notebook-pen.svg"),
@@ -3577,6 +3579,7 @@ mod tests {
             (Icon::Fullscreen, "Fullscreen"),
             (Icon::ExitFullscreen, "ExitFullscreen"),
             (Icon::Equation, "Equation"),
+            (Icon::Blueprint, "Blueprint"),
         ]
     }
 
@@ -4811,6 +4814,46 @@ mod tests {
             assert!(
                 max_alpha >= 96,
                 "broken horizontal stroke in Settings col {x}: max_alpha={max_alpha}"
+            );
+        }
+
+        // Blueprint drafting compass remains crisp, centered, and tintable at 15x15 and 16x16.
+        let bp_svg = super::icon_svg(Icon::Blueprint);
+        assert!(
+            bp_svg.contains("fill=\"currentColor\"") && !bp_svg.contains("#7DD3FC"),
+            "Blueprint SVG must use currentColor so paint_icon applies exact blueprint_blue tint"
+        );
+        for dim in [15, 16] {
+            let (bp_img, _) =
+                super::rasterize_icon_svg(Icon::Blueprint, IconAssetVariant::Lucide, [dim, dim])
+                    .expect("Blueprint raster");
+            assert_eq!(bp_img.size, [dim as usize, dim as usize]);
+            assert!(
+                bp_img.pixels.iter().any(|p| p.a() > 200),
+                "expected solid fill coverage for Blueprint at {dim}x{dim}"
+            );
+            let mid_x = bp_img.width() / 2;
+            let y_leg_start = (bp_img.height() * 55) / 100;
+            let y_leg_end = (bp_img.height() * 80) / 100;
+            for y in y_leg_start..=y_leg_end {
+                let left_alpha = (0..mid_x).map(|x| bp_img[(x, y)].a()).max().unwrap_or(0);
+                let right_alpha = (mid_x..bp_img.width())
+                    .map(|x| bp_img[(x, y)].a())
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    left_alpha >= 96 && right_alpha >= 96,
+                    "broken compass legs in Blueprint {dim}x{dim} row {y}: left={left_alpha} right={right_alpha}"
+                );
+            }
+            let bp_ref = &bp_img;
+            let head_alpha = (0..(bp_img.height() * 45) / 100)
+                .flat_map(|y| ((mid_x - 2)..=(mid_x + 2)).map(move |x| bp_ref[(x, y)].a()))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                head_alpha >= 160,
+                "missing compass crown/hinge in Blueprint {dim}x{dim}: head_alpha={head_alpha}"
             );
         }
     }

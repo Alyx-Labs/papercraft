@@ -14,29 +14,30 @@ use papercraft_compose::{
     svg::parse_svg_tree, with_pdf_renderer,
 };
 use papercraft_doc::{
-    BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
-    CustomNotebookCover, CustomPaperTemplate, CustomPenPreset, CustomTemplateKind,
-    DEFAULT_TEXT_LETTER_SPACING, DEFAULT_TEXT_LINE_SPACING, Document, EmbeddedPdf, EraserMode,
-    GeometricShape, HighlighterMode, InfiniteThemeConfig, InfiniteThemePreset, InkStroke,
-    LibrarySortBy, LibraryViewMode, MAX_CUSTOM_COVER_IMAGE_BYTES, MAX_CUSTOM_COVERS,
-    MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_CUSTOM_TEMPLATE_PDF_BYTES,
-    MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN, MAX_ELEMENT_SHAPES,
-    MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM, MAX_IMAGE_PNG_BYTES,
-    MAX_IMAGE_SVG_BYTES, MAX_INFINITE_THEME_PRESETS, MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS,
-    MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS,
-    MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS, MAX_PALETTE_PRESETS, MAX_POLYGON_VERTICES,
-    MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, MAX_TEXT_SIZE, MIN_TEXT_SIZE,
-    MathEquation, NotebookCover, NotebookPage, NotebookPreset, PageImage, PageOrientation,
-    PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor, PaperTemplate,
-    PdfPageBackdrop, PenKind, PenPreset, PenSettings, PressureCurve, PressureCurvePreset,
-    SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode,
-    StrokeId, StrokeSample, StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment,
-    TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme, UserStudioConfig,
-    base64_decode_bytes_unbounded, base64_decode_bytes_with_limit, folder_path_suffix,
-    normalize_sticker_folders_and_elements, sanitize_folder_path, sanitize_infinite_preset_name,
-    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
-    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
-    sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
+    BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, CanvasPageMode,
+    ColorPalettePreset, CustomNotebookCover, CustomPaperTemplate, CustomPenPreset,
+    CustomTemplateKind, DEFAULT_TEXT_LETTER_SPACING, DEFAULT_TEXT_LINE_SPACING, Document,
+    EmbeddedPdf, EraserMode, GeometricShape, HighlighterMode, InfiniteThemeConfig,
+    InfiniteThemePreset, InkStroke, LibrarySortBy, LibraryViewMode, MAX_CUSTOM_COVER_IMAGE_BYTES,
+    MAX_CUSTOM_COVERS, MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES,
+    MAX_CUSTOM_TEMPLATE_PDF_BYTES, MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN,
+    MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PIXEL_DIM,
+    MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_INFINITE_THEME_PRESETS, MAX_LIBRARY_FOLDERS,
+    MAX_LIBRARY_TAG_COLORS, MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES, MAX_PAGE_SHAPES,
+    MAX_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS, MAX_PALETTE_PRESETS,
+    MAX_POLYGON_VERTICES, MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES, MAX_TEXT_CHARS, MAX_TEXT_SIZE,
+    MIN_TEXT_SIZE, MathEquation, NotebookCover, NotebookPage, NotebookPreset, PageImage,
+    PageOrientation, PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor,
+    PaperTemplate, PdfPageBackdrop, PenKind, PenPreset, PenSettings, PressureCurve,
+    PressureCurvePreset, SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig,
+    StabilizationPreset, StabilizerMode, StrokeId, StrokeSample, StyleFavorite, StylusButtonAction,
+    StylusButtonConfig, TextAlignment, TextFont, TextItem, TextSpan, ToolbarPosition, UiTheme,
+    UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
+    folder_path_suffix, normalize_sticker_folders_and_elements, sanitize_folder_path,
+    sanitize_infinite_preset_name, sanitize_library_folders, sanitize_link_url,
+    sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name,
+    sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id, sanitize_preset_name,
+    sanitize_template_id,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -602,6 +603,11 @@ const COMMANDS: &[CommandSpec] = &[
         id: "canvas.setSnapSettings",
         label: "Set Canvas Snap Settings",
         description: "Enable or disable automatic snapping to the paper grid and smart alignment guides",
+    },
+    CommandSpec {
+        id: "canvas.setPageMode",
+        label: "Set Canvas Page Mode",
+        description: "Switch between Infinite Flow continuous stacked pages and Blueprint unbounded drafting mode",
     },
     CommandSpec {
         id: "selection.setLockProportions",
@@ -1685,6 +1691,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "pen.setDrawAndHold" => cmd_pen_set_draw_and_hold(session, id, params),
         "pen.setScribbleToErase" => cmd_pen_set_scribble_to_erase(session, id, params),
         "canvas.setSnapSettings" => cmd_canvas_set_snap_settings(session, id, params),
+        "canvas.setPageMode" => cmd_canvas_set_page_mode(session, id, params),
         "updates.setAutoCheck" => cmd_updates_set_auto_check(session, id, params),
         "updates.setDesktopShortcut" => cmd_updates_set_desktop_shortcut(session, id, params),
         "sync.status" => cmd_sync_status(session),
@@ -1743,6 +1750,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                 || id == "pen.setDrawAndHold"
                 || id == "pen.setScribbleToErase"
                 || id == "canvas.setSnapSettings"
+                || id == "canvas.setPageMode"
                 || id == "selection.setLockProportions"
                 || id == "updates.setAutoCheck"
                 || id == "updates.setDesktopShortcut"
@@ -1767,6 +1775,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "pen.setDrawAndHold"
                     | "pen.setScribbleToErase"
                     | "canvas.setSnapSettings"
+                    | "canvas.setPageMode"
                     | "selection.setLockProportions"
                     | "updates.setAutoCheck"
                     | "updates.setDesktopShortcut"
@@ -8302,6 +8311,41 @@ fn cmd_canvas_set_snap_settings(
 }
 
 #[derive(Deserialize)]
+struct SetCanvasPageModeParams {
+    mode: Option<CanvasPageMode>,
+    #[serde(default)]
+    toggle: bool,
+}
+
+fn cmd_canvas_set_page_mode(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SetCanvasPageModeParams = parse_params(id, params)?;
+    if !p.toggle && p.mode.is_none() {
+        return Err(invalid(
+            id,
+            "requires at least one of `mode` or `toggle: true`",
+        ));
+    }
+    let next_mode = if let Some(mode) = p.mode {
+        mode
+    } else {
+        match session.prefs.canvas_page_mode {
+            CanvasPageMode::InfiniteFlow => CanvasPageMode::Blueprint,
+            CanvasPageMode::Blueprint => CanvasPageMode::InfiniteFlow,
+        }
+    };
+    session.prefs.canvas_page_mode = next_mode;
+    session.persist_prefs_best_effort();
+    session.bump_revision();
+    Ok(json!({
+        "mode": session.prefs.canvas_page_mode,
+    }))
+}
+
+#[derive(Deserialize)]
 struct SetLockProportionsParams {
     locked: Option<bool>,
     #[serde(default)]
@@ -10905,5 +10949,33 @@ mod tests {
             .execute("notebook.ensureCoverPage", &json!({}))
             .expect("ensure cover idempotent");
         assert_eq!(ensured_again["changed"], false);
+    }
+
+    #[test]
+    fn canvas_set_page_mode_toggles_and_marks_prefs_dirty_without_dirtying_doc() {
+        let mut s = Session::default();
+        s.sync.track_manifest = true;
+        assert_eq!(s.prefs.canvas_page_mode, CanvasPageMode::InfiniteFlow);
+        assert!(s.execute("canvas.setPageMode", &json!({})).is_err());
+        assert!(
+            s.execute("canvas.setPageMode", &json!({ "mode": "InvalidMode" }))
+                .is_err()
+        );
+
+        let rev_before = s.revision;
+        let res = s
+            .execute("canvas.setPageMode", &json!({ "toggle": true }))
+            .expect("toggle to Blueprint");
+        assert_eq!(res["mode"], "Blueprint");
+        assert_eq!(s.prefs.canvas_page_mode, CanvasPageMode::Blueprint);
+        assert!(s.revision > rev_before);
+        assert!(!s.has_dirty_notebooks());
+        assert!(s.sync.prefs_dirty_pending);
+
+        let res2 = s
+            .execute("canvas.setPageMode", &json!({ "mode": "InfiniteFlow" }))
+            .expect("set explicit InfiniteFlow");
+        assert_eq!(res2["mode"], "InfiniteFlow");
+        assert_eq!(s.prefs.canvas_page_mode, CanvasPageMode::InfiniteFlow);
     }
 }

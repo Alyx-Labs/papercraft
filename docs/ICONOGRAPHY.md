@@ -14,7 +14,7 @@ Folder customization offers 39 Lucide presets (`FOLDER_ICON_PRESETS` in `crates/
 2. Add or update the semantic `Icon` variant, `Icon::is_multicolor`, `icon_svg`, and `icon_outline_svg` mappings in `crates/ui-egui/src/icons.rs`; UI code should use that registry instead of loading or drawing an icon itself.
 3. Update this document if an asset needs a local adjustment or if the pinned Lucide release changes. Keep the upstream ISC license with the Lucide SVG assets.
 
-All vendored Lucide `1.72.0` SVG files use a unified `1.35 px` stroke weight (preserving the original geometry, ISC license, and `24×24` viewBox) to match PaperCraft's linework weight. Local bespoke Lucide-matching chrome icons (`file-pdf.svg`, `page-lock.svg`, `page-lock-open.svg`) and custom tool SVG pairs (`crates/ui-egui/assets/icons/tools/*.svg` & `outline/*.svg`) are listed below.
+All vendored Lucide `1.72.0` SVG files use a unified `1.35 px` stroke weight (preserving the original geometry, ISC license, and `24×24` viewBox) to match PaperCraft's linework weight. Local chrome icons (`file-pdf.svg`, `page-lock.svg`, `page-lock-open.svg`, and the filled `currentColor` drafting-compass icon `blueprint.svg`) and custom tool SVG pairs (`crates/ui-egui/assets/icons/tools/*.svg` & `outline/*.svg`) are listed below.
 
 ## Rendering & Crispness
 
@@ -83,6 +83,7 @@ Additional Lucide `1.72.0` outline assets for secondary tool modes, shape stylin
 - `printer.svg` (`Icon::Print`) — direct print action in toolbar, menus, shortcuts, and Print Notebook modal
 - `minus.svg` (`Icon::Minus`) — clean zoom-out button icon in the bottom canvas HUD (shared with `Icon::LineShape`)
 - `maximize-2.svg` / `minimize-2.svg` (`Icon::Fullscreen` / `Icon::ExitFullscreen`) — enter and exit cross-platform fullscreen toggle in the editor toolbar
+- `blueprint.svg` (`Icon::Blueprint`) — drafting compass icon (filled `currentColor` artwork tinted with PaperCraft's signature blue) for toggling Blueprint drafting mode in the Pages sidebar header and indicating pages with annotations outside page boundaries
 
 ## Notebook Cover SVGs (`crates/compose/assets/covers/`)
 

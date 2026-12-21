@@ -37,7 +37,9 @@ pub use compatibility::ServerCompatibilityStatus;
 /// v6 raises `MAX_FOLDER_ICON_CHARS` (`16 -> 32`) and `MAX_FOLDER_ICON_BYTES` (`64 -> 96`)
 /// for `lucide:<name>` folder icon tokens (up to 21 chars), which older v5 servers would
 /// silently drop when sanitizing `UserStudioConfig` on push.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// v7 adds `UserStudioConfig::canvas_page_mode` (`InfiniteFlow` / `Blueprint`) so older v6
+/// servers cannot silently drop the user's canvas mode preference when re-serializing `studio_prefs`.
+pub const PROTOCOL_VERSION: u32 = 7;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.

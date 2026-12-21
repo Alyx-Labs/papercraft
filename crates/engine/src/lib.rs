@@ -863,6 +863,18 @@ impl Session {
         let had_recognized_shape = live.recognized_shape.is_some();
         if let Some(shape) = live.recognized_shape {
             let mut clean = shape.sanitized();
+            if self.prefs.canvas_page_mode == papercraft_doc::CanvasPageMode::InfiniteFlow {
+                let w = f64::from(self.doc.width.max(1));
+                let h = f64::from(self.doc.height.max(1));
+                clean.x1 = clean.x1.clamp(0.0, w);
+                clean.y1 = clean.y1.clamp(0.0, h);
+                clean.x2 = clean.x2.clamp(0.0, w);
+                clean.y2 = clean.y2.clamp(0.0, h);
+                for pt in &mut clean.points {
+                    pt.x = pt.x.clamp(0.0, w);
+                    pt.y = pt.y.clamp(0.0, h);
+                }
+            }
             if self.doc.shapes.len() < MAX_PAGE_SHAPES {
                 let before = Arc::clone(&self.doc);
                 let mut next = (*self.doc).clone();
@@ -928,10 +940,39 @@ impl Session {
             }
             finalize_smoothed_samples(&live.stabilized_points, &live.pen.smoothing)
         };
-        let smoothed = simplify_committed_spine(&densified, &live.pen);
+        let mut smoothed = simplify_committed_spine(&densified, &live.pen);
+        let mut raw_points = live.raw_points;
+        if self.prefs.canvas_page_mode == papercraft_doc::CanvasPageMode::InfiniteFlow {
+            let w = f64::from(self.doc.width.max(1));
+            let h = f64::from(self.doc.height.max(1));
+            for sample in &mut smoothed {
+                sample.x = if sample.x.is_finite() {
+                    sample.x.clamp(0.0, w)
+                } else {
+                    0.0
+                };
+                sample.y = if sample.y.is_finite() {
+                    sample.y.clamp(0.0, h)
+                } else {
+                    0.0
+                };
+            }
+            for sample in &mut raw_points {
+                sample.x = if sample.x.is_finite() {
+                    sample.x.clamp(0.0, w)
+                } else {
+                    0.0
+                };
+                sample.y = if sample.y.is_finite() {
+                    sample.y.clamp(0.0, h)
+                } else {
+                    0.0
+                };
+            }
+        }
         self.straight_line_angle_snap = false;
 
-        self.commit_stroke(live.pen, live.raw_points, smoothed)
+        self.commit_stroke(live.pen, raw_points, smoothed)
             .map(FinishedLiveDraw::Stroke)
     }
 

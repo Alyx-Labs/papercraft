@@ -13,6 +13,7 @@
 pub mod account_modal;
 mod bottom_hud;
 pub mod canvas;
+pub(crate) mod canvas_flow;
 mod clipboard_images;
 pub mod color_picker;
 pub(crate) mod cover_art;
@@ -719,6 +720,7 @@ pub struct ViewState {
     pub cover_color_draft: customization_modals::CoverColorDraftState,
     pub cached_page_key: (usize, usize),
     pub cached_color_key: Option<(papercraft_doc::UiTheme, bool, papercraft_doc::PaperColor)>,
+    pub(crate) infinite_flow_stroke_clipped_out: bool,
     pub motion: motion::MotionState,
     pub(crate) context_tray: toolbar::ContextTrayTransition,
     pub(crate) color_dock: toolbar::ColorDockState,
@@ -972,6 +974,7 @@ impl Default for ViewState {
             ),
             cached_page_key: (0, 0),
             cached_color_key: None,
+            infinite_flow_stroke_clipped_out: false,
             motion: motion::MotionState::default(),
             context_tray: toolbar::ContextTrayTransition::default(),
             color_dock: toolbar::ColorDockState::default(),
@@ -6481,6 +6484,13 @@ impl PaperCraftApp {
         ));
         if !pt.is_finite() {
             return fallback;
+        }
+        if self.session.prefs.canvas_page_mode == papercraft_doc::CanvasPageMode::InfiniteFlow {
+            return canvas_flow::clamp_point_to_page(
+                pt,
+                self.session.doc.width,
+                self.session.doc.height,
+            );
         }
         papercraft_geom::Point::new(pt.x.clamp(-1e6, 1e6), pt.y.clamp(-1e6, 1e6))
     }

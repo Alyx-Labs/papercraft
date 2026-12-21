@@ -1268,6 +1268,12 @@ impl PageFadeTransition {
     pub fn veil_alpha(&self) -> f32 {
         (1.0 - ease_out_cubic(self.progress)) * 0.45
     }
+
+    /// Synchronizes the tracked `(notebook, page)` key without triggering a fade veil.
+    pub fn sync_without_fade(&mut self, key: (usize, usize)) {
+        self.last_key = Some(key);
+        self.progress = 1.0;
+    }
 }
 
 /// Smooth log-zoom and straight-line anchor glide for discrete Fit and Zoom actions.

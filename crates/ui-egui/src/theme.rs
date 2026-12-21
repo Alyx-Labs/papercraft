@@ -183,6 +183,18 @@ impl Tokens {
         }
     }
 
+    /// Fixed signature PaperCraft blue for the Blueprint mode icon and out-of-bounds
+    /// page indicators, kept consistently blue across Light, Dark, and Infinite themes.
+    #[inline]
+    #[must_use]
+    pub const fn blueprint_blue(&self) -> Color32 {
+        if self.is_dark {
+            Color32::from_rgb(0x82, 0xCA, 0xF2)
+        } else {
+            Color32::from_rgb(0x35, 0x6B, 0x8F)
+        }
+    }
+
     /// Subtle recessed surface for preview wells and thumbnail trays inside chrome cards and modals.
     /// Derived exclusively from UI chrome tokens so manual `InfiniteThemeConfig::canvas_color`
     /// overrides never bleed into dialogs, popovers, or preview tiles.
@@ -2090,5 +2102,41 @@ mod tests {
         assert_eq!(asuka.accent_icon_fg(), asuka.icon_fg);
         assert_ne!(asuka.accent_icon_fg(), asuka.accent);
         assert!(contrast_ratio(asuka.accent_icon_fg(), asuka.accent_soft) >= 3.45);
+    }
+
+    #[test]
+    fn blueprint_blue_stays_signature_blue_across_light_dark_and_infinite_themes() {
+        use papercraft_color::Color;
+        use papercraft_doc::InfiniteThemeConfig;
+
+        let light = Tokens::light();
+        let dark = Tokens::dark();
+        assert_eq!(light.blueprint_blue(), light.accent);
+        assert_eq!(dark.blueprint_blue(), dark.accent);
+
+        let inf_light = Tokens::for_theme_with_infinite(
+            UiTheme::Light,
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#DC2626").unwrap()),
+                tint_intensity: 100.0,
+                auto_contrast: true,
+                icon_color: Some(Color::from_hex("#16A34A").unwrap()),
+                ..InfiniteThemeConfig::default()
+            },
+        );
+        let inf_dark = Tokens::for_theme_with_infinite(
+            UiTheme::Dark,
+            InfiniteThemeConfig {
+                enabled: true,
+                custom_color: Some(Color::from_hex("#DC2626").unwrap()),
+                tint_intensity: 100.0,
+                auto_contrast: true,
+                icon_color: Some(Color::from_hex("#FACC15").unwrap()),
+                ..InfiniteThemeConfig::default()
+            },
+        );
+        assert_eq!(inf_light.blueprint_blue(), light.accent);
+        assert_eq!(inf_dark.blueprint_blue(), dark.accent);
     }
 }

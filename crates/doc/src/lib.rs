@@ -5458,6 +5458,26 @@ impl LibraryViewMode {
     }
 }
 
+/// Canvas page layout and boundary interaction mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CanvasPageMode {
+    /// Continuous vertically stacked pages with drawing kept inside page boundaries.
+    #[default]
+    InfiniteFlow,
+    /// Single-page open drafting board allowing annotations beyond page boundaries.
+    Blueprint,
+}
+
+impl CanvasPageMode {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::InfiniteFlow => "Infinite Flow",
+            Self::Blueprint => "Blueprint",
+        }
+    }
+}
+
 /// Library sorting criterion.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -6484,6 +6504,121 @@ impl NotebookPage {
             || !self.shapes.is_empty()
             || !self.images.is_empty()
     }
+
+    /// Returns `true` when any stroke, shape, image, or text box extends beyond this page's bounds.
+    #[must_use]
+    pub fn has_out_of_bounds_annotations(&self) -> bool {
+        let w = f64::from(self.width.max(1));
+        let h = f64::from(self.height.max(1));
+        strokes_out_of_bounds(&self.strokes, w, h)
+            || shapes_out_of_bounds(&self.shapes, w, h)
+            || images_out_of_bounds(&self.images, w, h)
+            || texts_out_of_bounds(&self.texts, self.width.max(1), w, h)
+    }
+}
+
+const OUT_OF_BOUNDS_EPS: f64 = 1.0;
+
+#[inline]
+fn point_outside_page_bounds(x: f64, y: f64, width: f64, height: f64) -> bool {
+    x.is_finite()
+        && y.is_finite()
+        && (x < -OUT_OF_BOUNDS_EPS
+            || y < -OUT_OF_BOUNDS_EPS
+            || x > width + OUT_OF_BOUNDS_EPS
+            || y > height + OUT_OF_BOUNDS_EPS)
+}
+
+fn strokes_out_of_bounds(strokes: &[Arc<InkStroke>], w: f64, h: f64) -> bool {
+    for stroke in strokes {
+        // Fast-path: `stroke.bounds` is strictly inflated by stroke size padding, so a fully
+        // contained `bounds` guarantees every smoothed point sits strictly inside the page.
+        if stroke.bounds.x >= 0.0
+            && stroke.bounds.y >= 0.0
+            && stroke.bounds.right() <= w
+            && stroke.bounds.bottom() <= h
+        {
+            continue;
+        }
+        if stroke
+            .smoothed_points
+            .iter()
+            .any(|s| point_outside_page_bounds(s.x, s.y, w, h))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn shapes_out_of_bounds(shapes: &[Arc<GeometricShape>], w: f64, h: f64) -> bool {
+    for shape in shapes {
+        for (pts, _) in shape.sanitized().path_segments() {
+            if pts
+                .iter()
+                .any(|pt| point_outside_page_bounds(pt.x, pt.y, w, h))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn images_out_of_bounds(images: &[Arc<PageImage>], w: f64, h: f64) -> bool {
+    images.iter().any(|img| {
+        img.corners()
+            .into_iter()
+            .any(|pt| point_outside_page_bounds(pt.x, pt.y, w, h))
+    })
+}
+
+fn estimate_text_char_advance(item: &TextItem, ch: char) -> f32 {
+    let base = if item.font == TextFont::Monospace {
+        item.size * 0.62
+    } else if ch == ' ' {
+        item.size * 0.28
+    } else {
+        item.size * 0.54
+    };
+    (base + item.letter_spacing).max(1.0)
+}
+
+fn texts_out_of_bounds(texts: &[Arc<TextItem>], page_width_u32: u32, w: f64, h: f64) -> bool {
+    for text in texts {
+        let clean = text.sanitized();
+        if clean.text.trim().is_empty() {
+            continue;
+        }
+        if point_outside_page_bounds(clean.x, clean.y, w, h) {
+            return true;
+        }
+        let max_w = clean.effective_max_width(page_width_u32);
+        let lines = wrap_text_lines(&clean.text, max_w, |ch| {
+            estimate_text_char_advance(&clean, ch)
+        });
+        let measured_w = lines
+            .iter()
+            .map(|line| {
+                line.chars()
+                    .map(|ch| estimate_text_char_advance(&clean, ch))
+                    .sum::<f32>()
+            })
+            .fold(0.0_f32, f32::max)
+            .min(max_w);
+        let box_w = f64::from(measured_w.max(0.0));
+        let box_h =
+            (lines.len().max(1) as f64) * f64::from(clean.size) * f64::from(clean.line_spacing);
+        let (sin, cos) = clean.angle_degrees.to_radians().sin_cos();
+        for (lx, ly) in [(box_w, 0.0), (box_w, box_h), (0.0, box_h)] {
+            let px = clean.x + lx * cos - ly * sin;
+            let py = clean.y + lx * sin + ly * cos;
+            if point_outside_page_bounds(px, py, w, h) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Pure PaperCraft multi-page notebook document.
@@ -7765,6 +7900,13 @@ impl Document {
             .enumerate()
             .filter_map(|(idx, page)| page.has_annotations().then_some(idx))
             .collect()
+    }
+
+    /// Returns `true` when page `index` contains any annotation extending outside page boundaries.
+    #[must_use]
+    pub fn page_has_out_of_bounds_annotations(&self, index: usize) -> bool {
+        self.with_resolved_page(index, NotebookPage::has_out_of_bounds_annotations)
+            .unwrap_or(false)
     }
 
     /// Invokes `f` on resolved page `index` without cloning the full page list.
@@ -9787,6 +9929,8 @@ pub struct UserStudioConfig {
     #[serde(default)]
     pub library_view_mode: LibraryViewMode,
     #[serde(default)]
+    pub canvas_page_mode: CanvasPageMode,
+    #[serde(default)]
     pub library_sort_by: LibrarySortBy,
     #[serde(default)]
     pub library_sort_ascending: bool,
@@ -9853,6 +9997,7 @@ impl Default for UserStudioConfig {
             library_folder_icons: BTreeMap::new(),
             library_tag_colors: BTreeMap::new(),
             library_view_mode: LibraryViewMode::Grid,
+            canvas_page_mode: CanvasPageMode::default(),
             library_sort_by: LibrarySortBy::ModifiedDate,
             library_sort_ascending: false,
             custom_templates: Vec::new(),
@@ -10433,6 +10578,7 @@ impl UserStudioConfig {
             library_folder_icons,
             library_tag_colors,
             library_view_mode: self.library_view_mode,
+            canvas_page_mode: self.canvas_page_mode,
             library_sort_by: self.library_sort_by,
             library_sort_ascending: self.library_sort_ascending,
             custom_templates,
@@ -12912,5 +13058,147 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn canvas_page_mode_defaults_to_infinite_flow_and_roundtrips() {
+        assert_eq!(CanvasPageMode::default(), CanvasPageMode::InfiniteFlow);
+        assert_eq!(CanvasPageMode::InfiniteFlow.label(), "Infinite Flow");
+        assert_eq!(CanvasPageMode::Blueprint.label(), "Blueprint");
+
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy studio config");
+        assert_eq!(legacy.canvas_page_mode, CanvasPageMode::InfiniteFlow);
+
+        for mode in [CanvasPageMode::InfiniteFlow, CanvasPageMode::Blueprint] {
+            let cfg = UserStudioConfig {
+                canvas_page_mode: mode,
+                ..UserStudioConfig::default()
+            };
+            let encoded = serde_json::to_string(&cfg).expect("serialize canvas page mode");
+            let decoded: UserStudioConfig =
+                serde_json::from_str(&encoded).expect("deserialize canvas page mode");
+            assert_eq!(decoded.canvas_page_mode, mode);
+            assert_eq!(decoded.sanitized().canvas_page_mode, mode);
+        }
+    }
+
+    #[test]
+    fn out_of_bounds_detection_handles_strokes_shapes_images_and_text() {
+        let mut page = NotebookPage::new(800, 1000, PaperTemplate::Blank, PaperColor::PureWhite);
+        assert!(!page.has_out_of_bounds_annotations());
+
+        // Thick highlighter strictly inside near the edge must not false-positive despite inflated bounds.
+        let mut hl_pen = PenSettings::highlighter();
+        hl_pen.size = 40.0;
+        let inside_hl = InkStroke::new(
+            StrokeId(1),
+            hl_pen,
+            vec![
+                StrokeSample::from_xy_pressure(10.0, 10.0, 1.0),
+                StrokeSample::from_xy_pressure(100.0, 10.0, 1.0),
+            ],
+            vec![
+                StrokeSample::from_xy_pressure(10.0, 10.0, 1.0),
+                StrokeSample::from_xy_pressure(100.0, 10.0, 1.0),
+            ],
+        );
+        assert!(inside_hl.bounds.x < 0.0);
+        page.strokes.push(Arc::new(inside_hl));
+        assert!(!page.has_out_of_bounds_annotations());
+
+        // Exact edge (0.0, 1000.0) and tiny subpixel drift (<= 1.0 pt) stay in bounds.
+        let edge_stroke = InkStroke::new(
+            StrokeId(2),
+            PenSettings::ball_pen(),
+            vec![StrokeSample::from_xy_pressure(-0.5, 1000.5, 1.0)],
+            vec![StrokeSample::from_xy_pressure(-0.5, 1000.5, 1.0)],
+        );
+        page.strokes.push(Arc::new(edge_stroke));
+        assert!(!page.has_out_of_bounds_annotations());
+
+        // Stroke crossing each border flags out-of-bounds.
+        for (x, y) in [(-5.0, 50.0), (805.0, 50.0), (50.0, -5.0), (50.0, 1005.0)] {
+            let mut p = page.clone();
+            p.strokes.push(Arc::new(InkStroke::new(
+                StrokeId(3),
+                PenSettings::ball_pen(),
+                vec![
+                    StrokeSample::from_xy_pressure(100.0, 100.0, 1.0),
+                    StrokeSample::from_xy_pressure(x, y, 1.0),
+                ],
+                vec![
+                    StrokeSample::from_xy_pressure(100.0, 100.0, 1.0),
+                    StrokeSample::from_xy_pressure(x, y, 1.0),
+                ],
+            )));
+            assert!(
+                p.has_out_of_bounds_annotations(),
+                "expected OOB for ({x}, {y})"
+            );
+        }
+
+        // Rotated shape sticking outside flags out-of-bounds; unrotated inside does not.
+        let mut p_shape = NotebookPage::new(800, 1000, PaperTemplate::Blank, PaperColor::PureWhite);
+        p_shape.shapes.push(Arc::new(GeometricShape {
+            kind: ShapeKind::Rectangle,
+            x1: 5.0,
+            y1: 5.0,
+            x2: 120.0,
+            y2: 120.0,
+            angle_degrees: 0.0,
+            ..GeometricShape::default()
+        }));
+        assert!(!p_shape.has_out_of_bounds_annotations());
+        p_shape.shapes[0] = Arc::new(GeometricShape {
+            angle_degrees: 45.0,
+            ..(*p_shape.shapes[0]).clone()
+        });
+        assert!(p_shape.has_out_of_bounds_annotations());
+
+        // Rotated image sticking outside flags out-of-bounds; inside does not.
+        let mut p_img = NotebookPage::new(800, 1000, PaperTemplate::Blank, PaperColor::PureWhite);
+        let img = PageImage {
+            x: 5.0,
+            y: 5.0,
+            width: 100.0,
+            height: 100.0,
+            angle_degrees: 0.0,
+            png_bytes: Arc::new(vec![1, 2, 3]),
+            ..PageImage::default()
+        };
+        p_img.images.push(Arc::new(img.clone()));
+        assert!(!p_img.has_out_of_bounds_annotations());
+        p_img.images[0] = Arc::new(PageImage {
+            angle_degrees: 45.0,
+            ..img
+        });
+        assert!(p_img.has_out_of_bounds_annotations());
+
+        // Text inside vs outside origin vs overflowing bottom.
+        let mut p_text = NotebookPage::new(800, 1000, PaperTemplate::Blank, PaperColor::PureWhite);
+        p_text.texts.push(Arc::new(TextItem {
+            text: "Hello world".to_string(),
+            x: 40.0,
+            y: 40.0,
+            size: 24.0,
+            ..TextItem::default()
+        }));
+        assert!(!p_text.has_out_of_bounds_annotations());
+        p_text.texts.push(Arc::new(TextItem {
+            text: "   ".to_string(),
+            x: -50.0,
+            y: -50.0,
+            size: 24.0,
+            ..TextItem::default()
+        }));
+        assert!(!p_text.has_out_of_bounds_annotations());
+        p_text.texts.push(Arc::new(TextItem {
+            text: "Overflow".to_string(),
+            x: 40.0,
+            y: 990.0,
+            size: 24.0,
+            ..TextItem::default()
+        }));
+        assert!(p_text.has_out_of_bounds_annotations());
     }
 }

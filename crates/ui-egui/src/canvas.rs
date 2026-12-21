@@ -249,6 +249,59 @@ struct LiveRibbonCache {
     full_mesh: Option<Arc<Mesh>>,
 }
 
+#[cfg(target_arch = "wasm32")]
+const MAX_CACHED_SIBLING_PAGES: usize = 4;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_CACHED_SIBLING_PAGES: usize = 8;
+
+#[derive(Clone)]
+struct CachedSiblingPage {
+    last_used_frame: u64,
+    content_sig: u64,
+    color_key: (UiTheme, bool, PaperColor),
+    zoom_bits: u32,
+    rendered_pan: [f64; 2],
+    translate_steps: u16,
+    paper: PaperShapeCache,
+    scalable_strokes:
+        std::collections::HashMap<StrokeId, (Arc<InkStroke>, Arc<ScalableRibbonMesh>)>,
+    paint_steps: Vec<PagePaintStep>,
+    ink_runs: Vec<Vec<Arc<Mesh>>>,
+    hl_rect: Option<Rect>,
+    hl_clipped: bool,
+    hl_texture: Option<egui::TextureHandle>,
+    shape_items: Vec<Vec<Shape>>,
+    texts: CommittedTextCache,
+}
+
+impl Default for CachedSiblingPage {
+    fn default() -> Self {
+        Self {
+            last_used_frame: 0,
+            content_sig: 0,
+            color_key: (UiTheme::Light, false, PaperColor::PureWhite),
+            zoom_bits: 0,
+            rendered_pan: [0.0, 0.0],
+            translate_steps: 0,
+            paper: PaperShapeCache::default(),
+            scalable_strokes: std::collections::HashMap::new(),
+            paint_steps: Vec::new(),
+            ink_runs: Vec::new(),
+            hl_rect: None,
+            hl_clipped: false,
+            hl_texture: None,
+            shape_items: Vec::new(),
+            texts: CommittedTextCache::default(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct SiblingPageRenderCache {
+    notebook_idx: Option<usize>,
+    entries: std::collections::HashMap<usize, CachedSiblingPage>,
+}
+
 /// Cached screen-space geometry for paper ruling, committed ink strokes, shapes, and text.
 #[derive(Clone, Default)]
 pub(crate) struct CanvasRenderCache {
@@ -264,6 +317,7 @@ pub(crate) struct CanvasRenderCache {
     pub(crate) gpu_overlay_hl: Option<Arc<crate::gpu_ink::GpuOverlayHighlighters>>,
     pub(crate) gpu_overlay_ink: Option<Arc<crate::gpu_ink::GpuByteMesh>>,
     selection_bounds: Option<SelectionBoundsCache>,
+    sibling_pages: SiblingPageRenderCache,
 }
 
 fn append_dot_hex(mesh: &mut Mesh, center: Pos2, r: f32, color: Color32) {
@@ -374,21 +428,32 @@ fn build_paper_markings(
     colors: papercraft_doc::ResolvedPaperColors,
     xf: Affine2,
 ) -> Vec<Shape> {
+    build_paper_markings_for_dims(p, doc.width, doc.height, doc.paper_template, colors, xf)
+}
+
+fn build_paper_markings_for_dims(
+    p: &egui::Painter,
+    width: u32,
+    height: u32,
+    template: PaperTemplate,
+    colors: papercraft_doc::ResolvedPaperColors,
+    xf: Affine2,
+) -> Vec<Shape> {
     let line_c = to_color32(colors.line);
     let margin_c = to_color32(colors.margin);
     let to_s = |px: f64, py: f64| -> Pos2 {
         let sp = xf.to_screen(Point::new(px, py));
         pos2(sp.x as f32, sp.y as f32)
     };
-    let w = f64::from(doc.width);
-    let h = f64::from(doc.height);
+    let w = f64::from(width);
+    let h = f64::from(height);
     let lw = (1.0 * app_scale(xf)).clamp(0.6, 2.0);
     let mut shapes = Vec::new();
 
-    match doc.paper_template {
+    match template {
         PaperTemplate::Blank => {}
         PaperTemplate::RuledNarrow | PaperTemplate::RuledWide => {
-            let spacing = if doc.paper_template == PaperTemplate::RuledNarrow {
+            let spacing = if template == PaperTemplate::RuledNarrow {
                 24.0
             } else {
                 34.0
@@ -472,8 +537,7 @@ fn build_paper_markings(
         | PaperTemplate::WeeklyPlanner
         | PaperTemplate::MonthlyPlanner
         | PaperTemplate::Checklist => {
-            let geom =
-                papercraft_doc::paper_template_geometry(doc.width, doc.height, doc.paper_template);
+            let geom = papercraft_doc::paper_template_geometry(width, height, template);
             let scale = app_scale(xf);
             for line in &geom.lines {
                 let col = if line.accent { margin_c } else { line_c };
@@ -2736,6 +2800,67 @@ fn screen_pos_hits_ruler_body_or_handle(app: &PaperCraftApp, screen_pos: Pos2) -
             && ruler_edge_for_point(app, page_pos).is_none())
 }
 
+fn clamp_pan_if_infinite_flow(app: &mut PaperCraftApp, avail: Rect) {
+    if is_infinite_flow_mode(app) {
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        app.view.pan = layout.clamp_pan_to_stack(avail, app.view.zoom, app.view.pan);
+    }
+}
+
+/// Ensures `screen_pos` hits a page in Infinite Flow mode, switching the active page in place
+/// if the press lands on a visible sibling page. Always returns `true` in Blueprint mode.
+fn resolve_press_page_for_infinite_flow(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    screen_pos: Pos2,
+) -> bool {
+    if !is_infinite_flow_mode(app) {
+        return true;
+    }
+    let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+    let Some(target_idx) = layout.hit_page_at_screen_pos(screen_pos, app.view.zoom, app.view.pan)
+    else {
+        return false;
+    };
+    if target_idx != app.session.doc.active_page_index() {
+        commit_pending_text(app);
+        activate_page_in_place(app, ctx, &layout, target_idx);
+    }
+    true
+}
+
+fn screen_pos_hits_any_page_if_infinite_flow(app: &PaperCraftApp, screen_pos: Pos2) -> bool {
+    if !is_infinite_flow_mode(app) {
+        return true;
+    }
+    let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+    layout
+        .hit_page_at_screen_pos(screen_pos, app.view.zoom, app.view.pan)
+        .is_some()
+}
+
+fn active_page_screen_rect(app: &PaperCraftApp, xf: Affine2) -> Rect {
+    let tl = xf.to_screen(Point::ZERO);
+    let br = xf.to_screen(Point::new(
+        f64::from(app.session.doc.width.max(1)),
+        f64::from(app.session.doc.height.max(1)),
+    ));
+    Rect::from_min_max(
+        pos2(tl.x as f32, tl.y as f32),
+        pos2(br.x as f32, br.y as f32),
+    )
+}
+
+fn clamp_screen_pos_to_rect(pos: Pos2, rect: Rect) -> Pos2 {
+    if !rect.is_positive() {
+        return pos;
+    }
+    pos2(
+        pos.x.clamp(rect.left(), rect.right()),
+        pos.y.clamp(rect.top(), rect.bottom()),
+    )
+}
+
 fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Response) {
     let read_only_pan_mode =
         app.session.is_read_only() && app.session.active_tool != ToolKind::LaserPointer;
@@ -2805,6 +2930,7 @@ fn handle_finger_pan(app: &mut PaperCraftApp, ui: &mut egui::Ui, resp: &egui::Re
                                 cancel_camera_glide(app);
                                 app.view.pan[0] += f64::from(delta.x);
                                 app.view.pan[1] += f64::from(delta.y);
+                                clamp_pan_if_infinite_flow(app, resp.rect);
                             }
                         }
                         app.view.finger_pan_last = Some(pos);
@@ -2870,6 +2996,7 @@ fn handle_pan_and_zoom(
         let delta = ui.input(|i| i.pointer.delta());
         app.view.pan[0] += f64::from(delta.x);
         app.view.pan[1] += f64::from(delta.y);
+        clamp_pan_if_infinite_flow(app, resp.rect);
         app.view.pan_dragging = true;
     } else if !ui.input(|i| i.pointer.any_down()) {
         app.view.pan_dragging = false;
@@ -2903,6 +3030,7 @@ fn handle_pan_and_zoom(
                 if moved {
                     app.view.pan[0] += f64::from(mt.translation_delta.x);
                     app.view.pan[1] += f64::from(mt.translation_delta.y);
+                    clamp_pan_if_infinite_flow(app, resp.rect);
                     xf = page_affine(app);
                 }
                 if zoomed {
@@ -2941,6 +3069,7 @@ fn handle_pan_and_zoom(
             cancel_camera_glide(app);
             app.view.pan[0] += f64::from(scroll.x);
             app.view.pan[1] += f64::from(scroll.y);
+            clamp_pan_if_infinite_flow(app, resp.rect);
         }
     }
 }
@@ -3072,6 +3201,7 @@ pub(crate) fn finish_active_stroke(app: &mut PaperCraftApp) {
     }
     app.view.active_touch_id = None;
     app.view.active_pointer_stroke = false;
+    app.view.infinite_flow_stroke_clipped_out = false;
     app.view.straighten_reference_point = None;
     app.view.straighten_candidate_since_s = None;
     app.view.ruler_stroke_edge = None;
@@ -3089,6 +3219,7 @@ pub(crate) fn cancel_active_stroke(app: &mut PaperCraftApp) {
     }
     app.view.active_touch_id = None;
     app.view.active_pointer_stroke = false;
+    app.view.infinite_flow_stroke_clipped_out = false;
     app.view.straighten_reference_point = None;
     app.view.straighten_candidate_since_s = None;
     app.view.ruler_stroke_edge = None;
@@ -3470,6 +3601,62 @@ fn begin_stroke_sample(
     }
 }
 
+fn apply_infinite_flow_sample_guard(
+    app: &mut PaperCraftApp,
+    sample: &mut StrokeSample,
+    now_s: f64,
+) -> bool {
+    if !is_infinite_flow_mode(app) {
+        return true;
+    }
+    let w = app.session.doc.width;
+    let h = app.session.doc.height;
+    let pt = sample.point();
+    match app.session.active_tool {
+        ToolKind::Pen(kind) => {
+            if app.view.infinite_flow_stroke_clipped_out {
+                return false;
+            }
+            if crate::canvas_flow::point_inside_page(pt, w, h) {
+                return true;
+            }
+            let straight_mode = app
+                .session
+                .live_stroke
+                .as_ref()
+                .is_some_and(papercraft_engine::LiveStroke::is_single_straight_line)
+                || app.session.is_straight_line_active(kind);
+            if straight_mode {
+                let start_pt = app
+                    .session
+                    .live_stroke
+                    .as_ref()
+                    .and_then(|live| live.raw_points.first())
+                    .map(|s| s.point())
+                    .unwrap_or(pt);
+                let edge_pt = crate::canvas_flow::clip_segment_exit_to_page(start_pt, pt, w, h);
+                sample.x = edge_pt.x;
+                sample.y = edge_pt.y;
+                return true;
+            }
+            let prev_pt = active_last_page_pos(app)
+                .unwrap_or_else(|| crate::canvas_flow::clamp_point_to_page(pt, w, h));
+            let edge_pt = crate::canvas_flow::clip_segment_exit_to_page(prev_pt, pt, w, h);
+            if edge_pt.distance(prev_pt) >= 0.25 {
+                sample.x = edge_pt.x;
+                sample.y = edge_pt.y;
+                app.session.update_live_stroke_deferred(*sample);
+            }
+            let _ = now_s;
+            finish_active_stroke(app);
+            app.view.infinite_flow_stroke_clipped_out = true;
+            false
+        }
+        ToolKind::Eraser => crate::canvas_flow::point_inside_page(pt, w, h),
+        ToolKind::LaserPointer | ToolKind::Select => true,
+    }
+}
+
 fn update_stroke_sample(
     app: &mut PaperCraftApp,
     pos: Pos2,
@@ -3479,7 +3666,7 @@ fn update_stroke_sample(
     now_s: f64,
 ) {
     app.stylus.select(cursor.idx, cursor.total);
-    let sample = to_stroke_sample(
+    let mut sample = to_stroke_sample(
         app,
         pos,
         xf,
@@ -3489,6 +3676,9 @@ fn update_stroke_sample(
     );
     app.stylus.clear_selection();
     cursor.idx += 1;
+    if !apply_infinite_flow_sample_guard(app, &mut sample, now_s) {
+        return;
+    }
     let draw_and_hold_settled = app.session.live_stroke.as_ref().is_some_and(|live| {
         live.recognized_shape.is_some()
             || live.straight_line_locked
@@ -4018,6 +4208,13 @@ fn handle_touch_canvas_event(
                         finish_active_stroke(app);
                     }
                 }
+                app.view.infinite_flow_stroke_clipped_out = false;
+                if app.session.active_tool != ToolKind::LaserPointer
+                    && !resolve_press_page_for_infinite_flow(app, ctx.ui.ctx(), pos)
+                {
+                    return;
+                }
+                let start_xf = page_affine(app);
                 app.view.active_touch_id = Some(id);
                 app.view.active_pointer_stroke = false;
                 let is_pen = app.stylus.is_pen_touch(id, force);
@@ -4026,25 +4223,28 @@ fn handle_touch_canvas_event(
                 } else {
                     StrokeInputOrigin::Touch
                 };
-                begin_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s, origin);
+                begin_stroke_sample(app, pos, start_xf, force, cursor, ctx.now_s, origin);
                 note_touch_pressure_start(app, id, force, is_pen);
             }
         }
         egui::TouchPhase::Move => {
             if app.view.active_touch_id == Some(id) && has_active_live(app) {
                 note_touch_pressure_sample(app, id, force, false);
-                update_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s);
+                update_stroke_sample(app, pos, page_affine(app), force, cursor, ctx.now_s);
             }
         }
         egui::TouchPhase::End => {
             if app.view.active_touch_id == Some(id) {
                 note_touch_pressure_sample(app, id, force, true);
                 finalize_unverified_touch_constant_width(app);
-                if has_active_live(app) && last_live_distance_sq(app, pos, ctx.xf) >= 0.0625 {
-                    update_stroke_sample(app, pos, ctx.xf, force, cursor, ctx.now_s);
+                let end_xf = page_affine(app);
+                if has_active_live(app) && last_live_distance_sq(app, pos, end_xf) >= 0.0625 {
+                    update_stroke_sample(app, pos, end_xf, force, cursor, ctx.now_s);
                 }
                 evaluate_draw_and_hold(app, ctx.ui, ctx.now_s);
                 finish_active_stroke(app);
+            } else {
+                app.view.infinite_flow_stroke_clipped_out = false;
             }
         }
         egui::TouchPhase::Cancel => {
@@ -4055,6 +4255,8 @@ fn handle_touch_canvas_event(
             {
                 finalize_unverified_touch_constant_width(app);
                 finish_active_stroke(app);
+            } else {
+                app.view.infinite_flow_stroke_clipped_out = false;
             }
         }
     }
@@ -4101,6 +4303,13 @@ fn handle_pointer_canvas_event(
                 if has_active_live(app) {
                     finish_active_stroke(app);
                 }
+                app.view.infinite_flow_stroke_clipped_out = false;
+                if app.session.active_tool != ToolKind::LaserPointer
+                    && !resolve_press_page_for_infinite_flow(app, ctx.ui.ctx(), *pos)
+                {
+                    return;
+                }
+                let start_xf = page_affine(app);
                 app.view.active_pointer_stroke = true;
                 app.view.active_touch_id = None;
                 let is_pen = app.stylus.is_pen_in_proximity();
@@ -4111,7 +4320,7 @@ fn handle_pointer_canvas_event(
                 } else {
                     StrokeInputOrigin::Mouse
                 };
-                begin_stroke_sample(app, *pos, ctx.xf, None, cursor, ctx.now_s, origin);
+                begin_stroke_sample(app, *pos, start_xf, None, cursor, ctx.now_s, origin);
             }
         }
         egui::Event::PointerMoved(pos) => {
@@ -4119,7 +4328,7 @@ fn handle_pointer_canvas_event(
                 && app.view.active_pointer_stroke
                 && has_active_live(app)
             {
-                update_stroke_sample(app, *pos, ctx.xf, None, cursor, ctx.now_s);
+                update_stroke_sample(app, *pos, page_affine(app), None, cursor, ctx.now_s);
             }
         }
         egui::Event::PointerButton {
@@ -4127,12 +4336,17 @@ fn handle_pointer_canvas_event(
             button: egui::PointerButton::Primary,
             pressed: false,
             ..
-        } if app.view.active_touch_id.is_none() && app.view.active_pointer_stroke => {
-            if has_active_live(app) && last_live_distance_sq(app, *pos, ctx.xf) >= 0.0625 {
-                update_stroke_sample(app, *pos, ctx.xf, None, cursor, ctx.now_s);
+        } if app.view.active_touch_id.is_none() => {
+            if app.view.active_pointer_stroke {
+                let end_xf = page_affine(app);
+                if has_active_live(app) && last_live_distance_sq(app, *pos, end_xf) >= 0.0625 {
+                    update_stroke_sample(app, *pos, end_xf, None, cursor, ctx.now_s);
+                }
+                evaluate_draw_and_hold(app, ctx.ui, ctx.now_s);
+                finish_active_stroke(app);
+            } else {
+                app.view.infinite_flow_stroke_clipped_out = false;
             }
-            evaluate_draw_and_hold(app, ctx.ui, ctx.now_s);
-            finish_active_stroke(app);
         }
         _ => {}
     }
@@ -4432,6 +4646,10 @@ fn handle_text_canvas_press(
     if !app.view.text_insert_mode {
         return;
     }
+    if !resolve_press_page_for_infinite_flow(app, ui.ctx(), screen_pos) {
+        return;
+    }
+    let xf = page_affine(app);
     if let Some(index) =
         find_text_item_at_screen_pos(app, &ui.painter_at(resp.rect), screen_pos, xf)
         && let Some(item) = app.session.doc.texts.get(index).cloned()
@@ -4444,7 +4662,17 @@ fn handle_text_canvas_press(
             .execute("tool.select", &serde_json::json!({ "tool": "Select" }));
         return;
     }
-    let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+    let mut page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+    if is_infinite_flow_mode(app) && page_pos.is_finite() {
+        let max_x = (f64::from(app.session.doc.width)
+            - f64::from(papercraft_doc::MIN_TEXT_BOX_WIDTH))
+        .max(0.0);
+        let max_y = (f64::from(app.session.doc.height)
+            - f64::from(app.view.text_size_draft.max(papercraft_doc::MIN_TEXT_SIZE)))
+        .max(0.0);
+        page_pos.x = page_pos.x.clamp(0.0, max_x);
+        page_pos.y = page_pos.y.clamp(0.0, max_y);
+    }
     if page_pos.is_finite() {
         app.view.last_canvas_page_pos = Some([page_pos.x, page_pos.y]);
         app.view.text_insert_position = [page_pos.x, page_pos.y];
@@ -4770,9 +4998,20 @@ fn handle_shape_input(
         };
         if let Some((screen_pos, touch_id, is_pen)) = start
             && can_start_on_canvas(app, ui, resp, screen_pos)
+            && resolve_press_page_for_infinite_flow(app, ui.ctx(), screen_pos)
         {
             let xf = page_affine(app);
-            let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+            let raw_page_pos =
+                xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+            let page_pos = if is_infinite_flow_mode(app) {
+                crate::canvas_flow::clamp_point_to_page(
+                    raw_page_pos,
+                    app.session.doc.width,
+                    app.session.doc.height,
+                )
+            } else {
+                raw_page_pos
+            };
             if page_pos.is_finite() {
                 if has_active_live(app) {
                     finish_active_stroke(app);
@@ -4841,8 +5080,17 @@ fn handle_shape_input(
         })
     };
     if let Some(pos) = end_pos {
-        let page = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
-        if page.is_finite() {
+        let raw_page = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
+        if raw_page.is_finite() {
+            let page = if is_infinite_flow_mode(app) {
+                crate::canvas_flow::clamp_point_to_page(
+                    raw_page,
+                    app.session.doc.width,
+                    app.session.doc.height,
+                )
+            } else {
+                raw_page
+            };
             app.view.shape_drag_end = Some([page.x, page.y]);
         }
         ui.ctx().request_repaint();
@@ -4885,8 +5133,22 @@ fn handle_shape_input(
     if released {
         let raw_end = app.view.shape_drag_end.unwrap_or(start);
         let effective_modifiers = effective_shape_drag_modifiers(app, modifiers);
-        let (start, end, _) =
+        let (mut start, mut end, _) =
             resolve_shape_drag_with_snap(app, start, raw_end, effective_modifiers);
+        if is_infinite_flow_mode(app) {
+            let s = crate::canvas_flow::clamp_point_to_page(
+                Point::new(start[0], start[1]),
+                app.session.doc.width,
+                app.session.doc.height,
+            );
+            let e = crate::canvas_flow::clamp_point_to_page(
+                Point::new(end[0], end[1]),
+                app.session.doc.width,
+                app.session.doc.height,
+            );
+            start = [s.x, s.y];
+            end = [e.x, e.y];
+        }
         let border_color = crate::toolbar::effective_shape_insert_border(app)
             .unwrap_or(papercraft_color::Color::TRANSPARENT);
         let fill_color = crate::toolbar::effective_shape_insert_fill(app);
@@ -5180,9 +5442,20 @@ fn handle_ruler_input(
         };
         if let Some((screen_pos, touch_id, is_pen)) = start
             && can_start_on_canvas(app, ui, resp, screen_pos)
+            && resolve_press_page_for_infinite_flow(app, ui.ctx(), screen_pos)
         {
             let xf = page_affine(app);
-            let page_pos = xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+            let raw_page_pos =
+                xf.to_page(Point::new(f64::from(screen_pos.x), f64::from(screen_pos.y)));
+            let page_pos = if is_infinite_flow_mode(app) {
+                crate::canvas_flow::clamp_point_to_page(
+                    raw_page_pos,
+                    app.session.doc.width,
+                    app.session.doc.height,
+                )
+            } else {
+                raw_page_pos
+            };
             let handle = ruler_rotation_handle(app);
             let handle_screen = xf.to_screen(handle);
             let handle_dx = f64::from(screen_pos.x) - handle_screen.x;
@@ -5391,7 +5664,15 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
     } else if ruler_move_hover {
         egui::CursorIcon::Grab
     } else if app.view.shape_insert_mode {
-        egui::CursorIcon::Crosshair
+        if is_infinite_flow_mode(app)
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|pos| !screen_pos_hits_any_page_if_infinite_flow(app, pos))
+        {
+            egui::CursorIcon::Default
+        } else {
+            egui::CursorIcon::Crosshair
+        }
     } else if ui.input(|i| i.modifiers.command)
         && ui
             .input(|i| i.pointer.hover_pos())
@@ -5402,7 +5683,15 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
     {
         egui::CursorIcon::PointingHand
     } else if app.view.text_insert_mode {
-        egui::CursorIcon::Text
+        if is_infinite_flow_mode(app)
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|pos| !screen_pos_hits_any_page_if_infinite_flow(app, pos))
+        {
+            egui::CursorIcon::Default
+        } else {
+            egui::CursorIcon::Text
+        }
     } else if app.view.text_editing {
         let xf = page_affine(app);
         let inside_editor = ui
@@ -5420,6 +5709,13 @@ fn update_canvas_cursor_icon(app: &PaperCraftApp, ui: &egui::Ui, resp: &egui::Re
         } else {
             egui::CursorIcon::Default
         })
+    } else if app.session.active_tool != ToolKind::LaserPointer
+        && is_infinite_flow_mode(app)
+        && ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|pos| !screen_pos_hits_any_page_if_infinite_flow(app, pos))
+    {
+        egui::CursorIcon::Default
     } else {
         // Hide the OS arrow over the canvas so only the low-clutter nib/eraser reticle appears.
         egui::CursorIcon::None
@@ -7026,7 +7322,21 @@ fn handle_selection_press(
         return false;
     }
     let painter = ui.painter_at(resp.rect);
-    let xf = page_affine(app);
+    let mut xf = page_affine(app);
+    let hitting_active_handle = selection_handle_for_app(app, &painter, xf, pos).is_some();
+    if is_infinite_flow_mode(app) && !hitting_active_handle {
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let Some(target_idx) = layout.hit_page_at_screen_pos(pos, app.view.zoom, app.view.pan)
+        else {
+            app.view.clear_selection();
+            return false;
+        };
+        if target_idx != app.session.doc.active_page_index() {
+            app.view.clear_selection();
+            activate_page_in_place(app, ui.ctx(), &layout, target_idx);
+            xf = page_affine(app);
+        }
+    }
     let page_pt = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
     if page_pt.is_finite() {
         app.view.last_canvas_page_pos = Some([page_pt.x, page_pt.y]);
@@ -9031,6 +9341,8 @@ fn update_selection_drag(
             } else {
                 (raw_dx, raw_dy)
             };
+            let (target_tx, target_ty) =
+                clamp_move_delta_if_infinite_flow(app, *start_bounds_page, (target_tx, target_ty));
             let step_dx = target_tx - applied_translation[0];
             let step_dy = target_ty - applied_translation[1];
             if (step_dx.abs() > 1e-6 || step_dy.abs() > 1e-6)
@@ -9064,23 +9376,34 @@ fn update_selection_drag(
             record_history,
             ..
         } => {
-            *last_pointer = [pos.x, pos.y];
+            let eff_pos = if is_infinite_flow_mode(app) {
+                clamp_screen_pos_to_rect(pos, active_page_screen_rect(app, xf))
+            } else {
+                pos
+            };
+            *last_pointer = [eff_pos.x, eff_pos.y];
             *last_bypass_snap = bypass_snap;
             let constrained = *proportional || (*resize_x && *resize_y && constrain_held);
             *last_constrained = constrained;
             let pivot_screen = Point::new(f64::from(pivot[0]), f64::from(pivot[1]));
             let pivot_page = xf.to_page(pivot_screen);
             let target_scale = if constrained {
-                compute_proportional_resize(*pivot, *start_last, pos, min_ext, strict_axis_floor)
-                    .map(|(s, _, _)| [s, s])
+                compute_proportional_resize(
+                    *pivot,
+                    *start_last,
+                    eff_pos,
+                    min_ext,
+                    strict_axis_floor,
+                )
+                .map(|(s, _, _)| [s, s])
             } else {
                 let sx = if *resize_x {
-                    compute_axis_resize(pivot[0], start_last[0], pos.x, sign[0], min_ext).0
+                    compute_axis_resize(pivot[0], start_last[0], eff_pos.x, sign[0], min_ext).0
                 } else {
                     1.0
                 };
                 let sy = if *resize_y {
-                    compute_axis_resize(pivot[1], start_last[1], pos.y, sign[1], min_ext).0
+                    compute_axis_resize(pivot[1], start_last[1], eff_pos.y, sign[1], min_ext).0
                 } else {
                     1.0
                 };
@@ -9153,14 +9476,19 @@ fn update_selection_drag(
             last_bypass_snap,
             record_history,
         } => {
-            *last_pointer = [pos.x, pos.y];
+            let eff_pos = if is_infinite_flow_mode(app) {
+                clamp_screen_pos_to_rect(pos, active_page_screen_rect(app, xf))
+            } else {
+                pos
+            };
+            *last_pointer = [eff_pos.x, eff_pos.y];
             *last_bypass_snap = bypass_snap;
             let Some(current) = app.session.doc.texts.get(*index) else {
                 app.view.selection_drag = None;
                 return;
             };
             let current = current.as_ref().sanitized();
-            let pointer_page = xf.to_page(Point::new(f64::from(pos.x), f64::from(pos.y)));
+            let pointer_page = xf.to_page(Point::new(f64::from(eff_pos.x), f64::from(eff_pos.y)));
             let theta = angle_degrees.to_radians();
             let (sin, cos) = theta.sin_cos();
             let dx = pointer_page.x - start_pointer_page[0];
@@ -11572,6 +11900,17 @@ fn emit_committed_text_index(
     let Some(entry) = app.canvas_cache.texts.items.get_mut(index) else {
         return;
     };
+    emit_committed_text_entry(page_painter, visible_clip, xf, ctx, entry, item_reveal);
+}
+
+fn emit_committed_text_entry(
+    page_painter: &egui::Painter,
+    visible_clip: Rect,
+    xf: Affine2,
+    ctx: &TextEmitCtx,
+    entry: &mut CachedCommittedTextItem,
+    item_reveal: Option<crate::motion::MathRenderReveal>,
+) {
     let rough_screen = rough_page_rect_to_screen(entry.rough_page_rect, xf);
     if !rough_screen.intersects(visible_clip) {
         return;
@@ -14019,6 +14358,13 @@ fn draw_cursor_and_tether(
         return;
     }
 
+    if app.session.active_tool != ToolKind::LaserPointer
+        && !has_active_live(app)
+        && !screen_pos_hits_any_page_if_infinite_flow(app, hover)
+    {
+        return;
+    }
+
     if app.view.shape_insert_mode {
         p.text(
             hover + Vec2::new(7.0, 6.0),
@@ -14938,6 +15284,888 @@ fn paint_scribble_erase_ghosts(
     }
 }
 
+fn mix_hash_u64(hash: &mut u64, value: u64) {
+    *hash ^= value;
+    *hash = hash.wrapping_mul(0x0100_0000_01b3);
+}
+
+fn sibling_page_content_sig(
+    page: &papercraft_doc::NotebookPage,
+    color_key: (UiTheme, bool, PaperColor),
+) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    mix_hash_u64(&mut h, u64::from(page.width));
+    mix_hash_u64(&mut h, u64::from(page.height));
+    mix_hash_u64(&mut h, page.paper_template as u64);
+    mix_hash_u64(&mut h, u64::from(color_key.0 as u8));
+    mix_hash_u64(&mut h, u64::from(color_key.1));
+    mix_hash_u64(&mut h, color_key.2 as u64);
+    mix_hash_u64(&mut h, page.strokes.len() as u64);
+    for s in &page.strokes {
+        mix_hash_u64(&mut h, Arc::as_ptr(s) as usize as u64);
+    }
+    mix_hash_u64(&mut h, page.shapes.len() as u64);
+    for sh in &page.shapes {
+        mix_hash_u64(&mut h, Arc::as_ptr(sh) as usize as u64);
+    }
+    mix_hash_u64(&mut h, page.texts.len() as u64);
+    for tx in &page.texts {
+        mix_hash_u64(&mut h, Arc::as_ptr(tx) as usize as u64);
+    }
+    mix_hash_u64(&mut h, page.images.len() as u64);
+    for im in &page.images {
+        mix_hash_u64(&mut h, Arc::as_ptr(im) as usize as u64);
+    }
+    h
+}
+
+fn populate_text_cache_entries(
+    cache: &mut CommittedTextCache,
+    doc_width: u32,
+    texts: &[Arc<TextItem>],
+    color_key: (UiTheme, bool, PaperColor),
+    zoom: f32,
+    ppp_bits: u32,
+) {
+    let (theme, auto_contrast, eff_paper_color) = color_key;
+    cache.text_ptrs = texts.iter().map(|i| Arc::as_ptr(i) as usize).collect();
+    cache.items.clear();
+    cache.items.reserve(texts.len());
+    for item in texts {
+        let clean = item.as_ref().sanitized();
+        let color =
+            to_color32(eff_paper_color.resolve_ink_color(theme, auto_contrast, clean.color, false));
+        let angle = clean.angle_degrees.to_radians() as f32;
+        let rot = egui::emath::Rot2::from_angle(angle);
+        let mixed_layout = if papercraft_engine::text_has_mixed_math_delimiters(&clean.text) {
+            papercraft_engine::layout_mixed_text_item(doc_width, &clean, |raw| {
+                eff_paper_color.resolve_ink_color(theme, auto_contrast, raw, false)
+            })
+            .map(Arc::new)
+        } else {
+            None
+        };
+        let rough_page_rect = if let Some(ref ml) = mixed_layout {
+            mixed_layout_rough_page_rect(doc_width, &clean, ml)
+        } else {
+            text_item_rough_page_rect(doc_width, &clean)
+        };
+        cache.items.push(CachedCommittedTextItem {
+            clean,
+            color,
+            angle,
+            rot,
+            rough_page_rect,
+            mixed_layout,
+            mixed_galleys: Vec::new(),
+            mixed_galley_upscales: Vec::new(),
+            mixed_galleys_key: None,
+            baked_job: None,
+            baked_upscale: 1.0,
+            galley: None,
+            prefix_rects: Vec::new(),
+            emitted_key: None,
+            emitted_galley: None,
+        });
+    }
+    cache.baked_zoom = zoom;
+    cache.baked_ppp_bits = ppp_bits;
+    cache.last_zoom_bits = zoom.to_bits();
+    cache.pending_zoom_rebake = false;
+}
+
+fn translate_sibling_entry(entry: &mut CachedSiblingPage, dx: f32, dy: f32) {
+    let delta = egui::vec2(dx, dy);
+    for s in &mut entry.paper.shapes {
+        s.translate(delta);
+    }
+    for run in &mut entry.ink_runs {
+        for batch in run {
+            Arc::make_mut(batch).translate(delta);
+        }
+    }
+    if let Some(hl_rect) = &mut entry.hl_rect {
+        *hl_rect = hl_rect.translate(delta);
+    }
+    for item_shapes in &mut entry.shape_items {
+        for s in item_shapes {
+            s.translate(delta);
+        }
+    }
+}
+
+fn build_sibling_stroke_scalable(
+    stroke: &InkStroke,
+    color_key: (UiTheme, bool, PaperColor),
+) -> Arc<ScalableRibbonMesh> {
+    let (theme, auto_contrast, paper_color) = color_key;
+    let mut render_pen = stroke.pen.clone();
+    render_pen.color = paper_color.resolve_ink_color(
+        theme,
+        auto_contrast,
+        stroke.pen.color,
+        matches!(stroke.pen.kind, PenKind::Highlighter),
+    );
+    let nodes = evaluate_spine(&render_pen, &stroke.smoothed_points);
+    let mut mesh = papercraft_paint::build_stroke_ribbon_scalable(&render_pen, &nodes);
+    if render_pen.kind == PenKind::Pencil {
+        for v in &mut mesh.vertices {
+            let grain = 0.58 + 0.42 * papercraft_paint::graphite_grain_factor(v.pos[0], v.pos[1]);
+            v.rgba[3] *= grain;
+        }
+    }
+    Arc::new(mesh)
+}
+
+struct SiblingBuildArgs<'a> {
+    page: &'a papercraft_doc::NotebookPage,
+    page_idx: usize,
+    color_key: (UiTheme, bool, PaperColor),
+    zoom: f32,
+    page_xf: Affine2,
+    avail: Rect,
+    content_sig: u64,
+}
+
+struct SiblingPaintTarget {
+    page_idx: usize,
+    page_rect: Rect,
+    page_xf: Affine2,
+    avail: Rect,
+}
+
+fn sync_sibling_scalable_strokes(
+    entry: &mut CachedSiblingPage,
+    page: &papercraft_doc::NotebookPage,
+    color_key: (UiTheme, bool, PaperColor),
+) {
+    if entry.color_key != color_key {
+        entry.scalable_strokes.clear();
+    }
+    for stroke in &page.strokes {
+        let needs = match entry.scalable_strokes.get(&stroke.id) {
+            Some((src, _)) => !Arc::ptr_eq(src, stroke),
+            None => true,
+        };
+        if needs {
+            let mesh = build_sibling_stroke_scalable(stroke, color_key);
+            entry
+                .scalable_strokes
+                .insert(stroke.id, (Arc::clone(stroke), mesh));
+        }
+    }
+    if entry.scalable_strokes.len() > page.strokes.len().saturating_add(16) {
+        let ids: HashSet<StrokeId> = page.strokes.iter().map(|s| s.id).collect();
+        entry.scalable_strokes.retain(|id, _| ids.contains(id));
+    }
+}
+
+fn build_sibling_page_strokes(
+    entry: &mut CachedSiblingPage,
+    page: &papercraft_doc::NotebookPage,
+    paint_steps: &[PagePaintStep],
+    args: &SiblingBuildArgs<'_>,
+    feather: f32,
+) -> (Vec<Vec<Arc<Mesh>>>, Vec<Mesh>, Rect) {
+    let (theme, auto_contrast, eff_paper) = args.color_key;
+    let mut ink_runs = Vec::new();
+    let mut hl_meshes = Vec::new();
+    let mut hl_union = Rect::NOTHING;
+
+    for step in paint_steps {
+        match step {
+            PagePaintStep::Highlighters(indices) => {
+                for &idx in indices {
+                    if let Some(stroke) = page.strokes.get(idx)
+                        && let Some((_, scalable)) = entry.scalable_strokes.get(&stroke.id)
+                        && !scalable.indices.is_empty()
+                    {
+                        let m = scalable_mesh_to_egui_mesh(scalable, args.page_xf, feather);
+                        if let Some(b) = mesh_screen_bounds(&m) {
+                            hl_union = hl_union.union(b);
+                            hl_meshes.push(m);
+                        }
+                    }
+                }
+            }
+            PagePaintStep::InkRun(indices) => {
+                let mut batches = Vec::new();
+                let mut current = Mesh::default();
+                for &idx in indices {
+                    if let Some(stroke) = page.strokes.get(idx)
+                        && let Some((_, scalable)) = entry.scalable_strokes.get(&stroke.id)
+                        && !scalable.indices.is_empty()
+                    {
+                        let m = scalable_mesh_to_egui_mesh(scalable, args.page_xf, feather);
+                        if !current.vertices.is_empty()
+                            && current.vertices.len().saturating_add(m.vertices.len())
+                                > MAX_BATCH_VERTICES
+                        {
+                            batches.push(Arc::new(std::mem::take(&mut current)));
+                        }
+                        current.append_ref(&m);
+                    }
+                }
+                if !current.indices.is_empty() {
+                    batches.push(Arc::new(current));
+                }
+                ink_runs.push(batches);
+            }
+            PagePaintStep::HighlighterShape(idx) => {
+                if let Some(item) = page.shapes.get(*idx) {
+                    let shape = item.as_ref().sanitized();
+                    let stroke_c = if shape.color.a > 0.0 {
+                        eff_paper.resolve_ink_color(theme, auto_contrast, shape.color, true)
+                    } else {
+                        papercraft_color::Color::TRANSPARENT
+                    };
+                    let fill_c = shape
+                        .fill_color
+                        .filter(|fc| fc.a > 0.0)
+                        .map(|fc| eff_paper.resolve_ink_color(theme, auto_contrast, fc, true));
+                    let scalable = build_shape_scalable_mesh(&shape, stroke_c, fill_c);
+                    if !scalable.indices.is_empty() {
+                        let m = scalable_mesh_to_egui_mesh(&scalable, args.page_xf, feather);
+                        if let Some(b) = mesh_screen_bounds(&m) {
+                            hl_union = hl_union.union(b);
+                            hl_meshes.push(m);
+                        }
+                    }
+                }
+            }
+            PagePaintStep::Images(_) | PagePaintStep::Shape(_) | PagePaintStep::Text(_) => {}
+        }
+    }
+
+    (ink_runs, hl_meshes, hl_union)
+}
+
+fn build_sibling_page_shapes(
+    page: &papercraft_doc::NotebookPage,
+    args: &SiblingBuildArgs<'_>,
+    ppp: f32,
+) -> Vec<Vec<Shape>> {
+    let (theme, auto_contrast, eff_paper) = args.color_key;
+    let mut shape_items = Vec::with_capacity(page.shapes.len());
+    for item in &page.shapes {
+        if item.is_highlighter {
+            shape_items.push(Vec::new());
+            continue;
+        }
+        let shape = item.as_ref().sanitized();
+        let color = if shape.color.a > 0.0 {
+            eff_paper.resolve_ink_color(theme, auto_contrast, shape.color, false)
+        } else {
+            papercraft_color::Color::TRANSPARENT
+        };
+        let fill = shape
+            .fill_color
+            .map(|fc| to_color32(eff_paper.resolve_ink_color(theme, auto_contrast, fc, false)));
+        let mut raw = Vec::with_capacity(2);
+        emit_shape_outline(
+            &mut raw,
+            &shape,
+            args.page_xf,
+            args.zoom,
+            to_color32(color),
+            fill,
+        );
+        shape_items.push(pre_tessellate_shapes(raw, ppp));
+    }
+    shape_items
+}
+
+fn rebuild_sibling_page_entry(
+    entry: &mut CachedSiblingPage,
+    p: &egui::Painter,
+    args: &SiblingBuildArgs<'_>,
+) {
+    let page = args.page;
+    let feather = (0.9 / args.zoom.max(0.25)).clamp(0.3, 2.5);
+    let ppp = p.pixels_per_point();
+
+    sync_sibling_scalable_strokes(entry, page, args.color_key);
+    let paint_steps = page.paint_steps();
+    let (ink_runs, hl_meshes, hl_union) =
+        build_sibling_page_strokes(entry, page, &paint_steps, args, feather);
+
+    let (hl_rect, hl_clipped, hl_image) =
+        build_committed_highlighter_image(&hl_meshes, hl_union, args.avail, ppp);
+    entry.hl_rect = hl_rect;
+    entry.hl_clipped = hl_clipped;
+    match hl_image {
+        Some(image) => match &mut entry.hl_texture {
+            Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+            None => {
+                entry.hl_texture = Some(p.ctx().load_texture(
+                    format!("papercraft_sibling_hl_{}", args.page_idx),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        },
+        None => entry.hl_texture = None,
+    }
+
+    let shape_items = build_sibling_page_shapes(page, args, ppp);
+
+    if entry.content_sig != args.content_sig
+        || entry.texts.baked_ppp_bits != ppp.to_bits()
+        || (args.zoom / entry.texts.baked_zoom.max(0.05) - 1.0).abs() > 0.25
+    {
+        populate_text_cache_entries(
+            &mut entry.texts,
+            page.width,
+            &page.texts,
+            args.color_key,
+            args.zoom,
+            ppp.to_bits(),
+        );
+    }
+
+    entry.paint_steps = paint_steps;
+    entry.ink_runs = ink_runs;
+    entry.shape_items = shape_items;
+    entry.content_sig = args.content_sig;
+    entry.color_key = args.color_key;
+    entry.zoom_bits = args.zoom.to_bits();
+    entry.rendered_pan = [args.page_xf.offset_x, args.page_xf.offset_y];
+    entry.translate_steps = 0;
+}
+
+fn paint_sibling_images(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    page: &papercraft_doc::NotebookPage,
+    page_xf: Affine2,
+    indices: &[usize],
+) {
+    for &idx in indices {
+        let Some(image) = page.images.get(idx) else {
+            continue;
+        };
+        let Some(handle) = cached_page_image_texture(ctx, "papercraft_sibling_img", image) else {
+            continue;
+        };
+        let clean = image.sanitized();
+        let corners_page = clean.corners();
+        let to_pos = |pt: Point| {
+            let s = page_xf.to_screen(pt);
+            pos2(s.x as f32, s.y as f32)
+        };
+        paint_textured_image_quad(
+            painter,
+            handle.id(),
+            [
+                to_pos(corners_page[0]),
+                to_pos(corners_page[1]),
+                to_pos(corners_page[2]),
+                to_pos(corners_page[3]),
+            ],
+        );
+    }
+}
+
+fn paint_sibling_page_sheet(
+    doc: &Document,
+    page: &papercraft_doc::NotebookPage,
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    page_rect: Rect,
+    paper_colors: papercraft_doc::ResolvedPaperColors,
+    paper_shapes: &[Shape],
+) {
+    let has_backdrop = page.pdf_backdrop.is_some() || page.custom_image_backdrop.is_some();
+    if page.is_cover {
+        paint_page_sheet_base(p, page_rect, to_color32(doc.cover.primary_color()));
+        crate::cover_art::paint_flat_cover_page(
+            ctx,
+            p,
+            page_rect,
+            doc.cover,
+            doc.custom_cover.as_ref(),
+            crate::cover_art::FLAT_COVER_CANVAS_HINT,
+        );
+    } else if has_backdrop {
+        let base_bg = if page.pdf_backdrop.is_some() {
+            Color32::WHITE
+        } else {
+            to_color32(paper_colors.background)
+        };
+        paint_page_sheet_base(p, page_rect, base_bg);
+        let tier_dim = crate::pdf_view::canvas_pdf_tier_dim(ctx, page_rect);
+        crate::pdf_view::paint_page_pdf_backdrop_if_present(ctx, p, page_rect, doc, page, tier_dim);
+    } else {
+        paint_page_sheet_base(p, page_rect, to_color32(paper_colors.background));
+        for shape in paper_shapes {
+            p.add(shape.clone());
+        }
+        p.add(Shape::Rect(
+            egui::epaint::RectShape::stroke(
+                page_rect,
+                CornerRadius::same(2),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 28)),
+                StrokeKind::Outside,
+            )
+            .with_round_to_pixels(false),
+        ));
+    }
+}
+
+fn emit_sibling_page_scene(
+    entry: &mut CachedSiblingPage,
+    page: &papercraft_doc::NotebookPage,
+    ctx: &egui::Context,
+    p_clipped: &egui::Painter,
+    page_xf: Affine2,
+    text_ctx: &TextEmitCtx,
+) {
+    let visible_clip = p_clipped.clip_rect().expand(48.0);
+    let mut emitted_hl = false;
+    let mut ink_cursor = 0_usize;
+    let steps = entry.paint_steps.clone();
+    for step in &steps {
+        match step {
+            PagePaintStep::Images(indices) => {
+                paint_sibling_images(ctx, p_clipped, page, page_xf, indices);
+            }
+            PagePaintStep::Highlighters(_) | PagePaintStep::HighlighterShape(_) => {
+                if !emitted_hl {
+                    if let (Some(rect), Some(tex)) = (entry.hl_rect, &entry.hl_texture) {
+                        paint_textured_quad(p_clipped, rect, tex.id());
+                    }
+                    emitted_hl = true;
+                }
+            }
+            PagePaintStep::InkRun(_) => {
+                if !emitted_hl {
+                    if let (Some(rect), Some(tex)) = (entry.hl_rect, &entry.hl_texture) {
+                        paint_textured_quad(p_clipped, rect, tex.id());
+                    }
+                    emitted_hl = true;
+                }
+                if let Some(batches) = entry.ink_runs.get(ink_cursor) {
+                    for mesh in batches {
+                        p_clipped.add(Shape::mesh(Arc::clone(mesh)));
+                    }
+                }
+                ink_cursor += 1;
+            }
+            PagePaintStep::Shape(idx) => {
+                if let Some(shapes) = entry.shape_items.get(*idx) {
+                    for shape in shapes {
+                        p_clipped.add(shape.clone());
+                    }
+                }
+            }
+            PagePaintStep::Text(idx) => {
+                if let Some(text_entry) = entry.texts.items.get_mut(*idx) {
+                    emit_committed_text_entry(
+                        p_clipped,
+                        visible_clip,
+                        page_xf,
+                        text_ctx,
+                        text_entry,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    if !emitted_hl && let (Some(rect), Some(tex)) = (entry.hl_rect, &entry.hl_texture) {
+        paint_textured_quad(p_clipped, rect, tex.id());
+    }
+}
+
+fn paint_sibling_page(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    target: SiblingPaintTarget,
+    t: &Tokens,
+) {
+    let Some(page) = app
+        .session
+        .doc
+        .with_resolved_page(target.page_idx, Clone::clone)
+    else {
+        return;
+    };
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, eff_paper_color) =
+        crate::effective_page_ink_context(&page, &app.session.prefs);
+    let color_key = (theme, auto_contrast, eff_paper_color);
+    let paper_colors = eff_paper_color.resolved_colors(theme, auto_contrast);
+
+    let nb_idx = app.session.active_notebook;
+    if app.canvas_cache.sibling_pages.notebook_idx != Some(nb_idx) {
+        app.canvas_cache.sibling_pages.entries.clear();
+        app.canvas_cache.sibling_pages.notebook_idx = Some(nb_idx);
+    }
+    let content_sig = sibling_page_content_sig(&page, color_key);
+    let zoom = app.view.zoom;
+    let zoom_bits = zoom.to_bits();
+    let frame_nr = app.frame_counter;
+    let has_backdrop = page.pdf_backdrop.is_some() || page.custom_image_backdrop.is_some();
+
+    let entry = app
+        .canvas_cache
+        .sibling_pages
+        .entries
+        .entry(target.page_idx)
+        .or_default();
+    entry.last_used_frame = frame_nr;
+
+    let pan_now = [target.page_xf.offset_x, target.page_xf.offset_y];
+    let cache_valid = entry.content_sig == content_sig
+        && entry.color_key == color_key
+        && entry.zoom_bits == zoom_bits;
+    let needs_rebuild = if cache_valid {
+        if entry.rendered_pan != pan_now {
+            if !entry.hl_clipped && entry.translate_steps < MAX_CACHE_TRANSLATE_STEPS {
+                let dx = (pan_now[0] - entry.rendered_pan[0]) as f32;
+                let dy = (pan_now[1] - entry.rendered_pan[1]) as f32;
+                translate_sibling_entry(entry, dx, dy);
+                entry.rendered_pan = pan_now;
+                entry.translate_steps = entry.translate_steps.saturating_add(1);
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        }
+    } else {
+        true
+    };
+    if needs_rebuild {
+        let args = SiblingBuildArgs {
+            page: &page,
+            page_idx: target.page_idx,
+            color_key,
+            zoom,
+            page_xf: target.page_xf,
+            avail: target.avail,
+            content_sig,
+        };
+        rebuild_sibling_page_entry(entry, p, &args);
+        if !page.is_cover && !has_backdrop {
+            entry.paper.shapes = build_paper_markings_for_dims(
+                p,
+                page.width,
+                page.height,
+                page.paper_template,
+                paper_colors,
+                target.page_xf,
+            );
+        } else {
+            entry.paper.shapes.clear();
+        }
+    }
+
+    paint_sibling_page_sheet(
+        &app.session.doc,
+        &page,
+        ctx,
+        p,
+        target.page_rect,
+        paper_colors,
+        &entry.paper.shapes,
+    );
+
+    let page_clip = target.avail.intersect(target.page_rect);
+    if page_clip.is_positive() {
+        let p_clipped = p.with_clip_rect(page_clip);
+        let layout_zoom = entry.texts.baked_zoom.max(0.05);
+        let scale_ratio = (zoom / layout_zoom).clamp(0.25, 4.0);
+        let text_ctx = TextEmitCtx {
+            doc_width: page.width,
+            ink_ctx: Some(TextInkResolveCtx {
+                theme,
+                auto_contrast,
+                paper_color: eff_paper_color,
+            }),
+            text_editing: false,
+            text_edit_index: None,
+            accent: t.accent,
+            safe_ppp: p_clipped.pixels_per_point().max(0.1),
+            layout_zoom,
+            scale_ratio,
+            scaled_diff: (scale_ratio - 1.0).abs() > 1e-5,
+            zoom,
+            reveal: None,
+        };
+        emit_sibling_page_scene(entry, &page, ctx, &p_clipped, target.page_xf, &text_ctx);
+    }
+
+    let entries = &mut app.canvas_cache.sibling_pages.entries;
+    while entries.len() > MAX_CACHED_SIBLING_PAGES {
+        let Some(evict_key) = entries
+            .iter()
+            .filter(|&(&k, _)| k != target.page_idx)
+            .min_by_key(|(_, v)| v.last_used_frame)
+            .map(|(&k, _)| k)
+        else {
+            break;
+        };
+        entries.remove(&evict_key);
+    }
+}
+
+fn infinite_flow_last_cam_id() -> egui::Id {
+    egui::Id::unique("papercraft_infinite_flow_last_cam")
+}
+
+fn record_infinite_flow_cam(ctx: &egui::Context, app: &PaperCraftApp) {
+    let key = (
+        app.session.active_notebook,
+        app.view.zoom.to_bits(),
+        [app.view.pan[0].to_bits(), app.view.pan[1].to_bits()],
+    );
+    ctx.data_mut(|d| d.insert_temp(infinite_flow_last_cam_id(), key));
+}
+
+fn activate_page_in_place(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    layout: &crate::canvas_flow::StackedPageLayout,
+    target_idx: usize,
+) -> bool {
+    let old_idx = app.session.doc.active_page_index();
+    if target_idx == old_idx || target_idx >= app.session.doc.page_count() {
+        return false;
+    }
+    let next_pan = layout.pan_for_page_switch(old_idx, target_idx, app.view.zoom, app.view.pan);
+    if app
+        .session
+        .execute("page.select", &serde_json::json!({ "index": target_idx }))
+        .is_ok()
+    {
+        app.view.pan = next_pan;
+        app.view
+            .motion
+            .page_fade
+            .sync_without_fade((app.session.active_notebook, target_idx));
+        app.mesh_cache.clear();
+        app.canvas_cache.committed.key = None;
+        app.canvas_cache.last_ribbon_sync_key = None;
+        app.canvas_cache.gpu_scene.clear();
+        app.canvas_cache.selection_bounds = None;
+        app.view.cached_page_key = (app.session.active_notebook, target_idx);
+        record_infinite_flow_cam(ctx, app);
+        true
+    } else {
+        false
+    }
+}
+
+#[inline]
+fn clamp_move_delta_if_infinite_flow(
+    app: &PaperCraftApp,
+    start_bounds_page: Option<[f64; 4]>,
+    delta: (f64, f64),
+) -> (f64, f64) {
+    if is_infinite_flow_mode(app)
+        && let Some(sb) = start_bounds_page
+    {
+        let [cx, cy] = crate::canvas_flow::clamp_translation_to_page(
+            sb,
+            [delta.0, delta.1],
+            app.session.doc.width,
+            app.session.doc.height,
+        );
+        (cx, cy)
+    } else {
+        delta
+    }
+}
+
+#[inline]
+fn is_infinite_flow_mode(app: &PaperCraftApp) -> bool {
+    app.session.prefs.canvas_page_mode == papercraft_doc::CanvasPageMode::InfiniteFlow
+}
+
+fn maybe_auto_track_infinite_flow_page(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    avail: Rect,
+    page_before_input: usize,
+) {
+    let current_cam = (
+        app.session.active_notebook,
+        app.view.zoom.to_bits(),
+        [app.view.pan[0].to_bits(), app.view.pan[1].to_bits()],
+    );
+    let prev_flow_cam =
+        ctx.data(|d| d.get_temp::<(usize, u32, [u64; 2])>(infinite_flow_last_cam_id()));
+    let camera_moved = prev_flow_cam.is_some_and(|prev| prev != current_cam);
+    if camera_moved
+        && app.session.doc.active_page_index() == page_before_input
+        && !has_active_live(app)
+        && app.view.selection_drag.is_none()
+        && app.view.shape_drag_start.is_none()
+        && !app.view.text_editing
+        && app.view.ruler_drag_mode.is_none()
+        && !app.view.fit_requested
+        && app.view.motion.camera_glide.is_none()
+    {
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let dominant = layout.dominant_page_for_viewport(avail, app.view.zoom, app.view.pan);
+        if dominant != app.session.doc.active_page_index() {
+            activate_page_in_place(app, ctx, &layout, dominant);
+        }
+    }
+    record_infinite_flow_cam(ctx, app);
+}
+
+fn paint_infinite_flow_siblings(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    avail: Rect,
+    t: &Tokens,
+) {
+    let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+    let active_idx = app.session.doc.active_page_index();
+    let vis_range = layout.visible_page_range(avail, app.view.zoom, app.view.pan, 64.0);
+    for sib_idx in vis_range {
+        if sib_idx == active_idx {
+            continue;
+        }
+        let sib_rect = layout.page_screen_rect(sib_idx, app.view.zoom, app.view.pan);
+        let sib_xf = layout.page_affine(sib_idx, app.view.zoom, app.view.pan);
+        paint_sibling_page(
+            app,
+            ctx,
+            p,
+            SiblingPaintTarget {
+                page_idx: sib_idx,
+                page_rect: sib_rect,
+                page_xf: sib_xf,
+                avail,
+            },
+            t,
+        );
+    }
+}
+
+fn paint_active_page_backdrop(
+    app: &mut PaperCraftApp,
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    page_rect: Rect,
+    xf: Affine2,
+    paper_colors: papercraft_doc::ResolvedPaperColors,
+) {
+    if app.session.doc.is_cover {
+        paint_page_sheet_base(
+            p,
+            page_rect,
+            to_color32(app.session.doc.cover.primary_color()),
+        );
+        crate::cover_art::paint_flat_cover_page(
+            ctx,
+            p,
+            page_rect,
+            app.session.doc.cover,
+            app.session.doc.custom_cover.as_ref(),
+            crate::cover_art::FLAT_COVER_CANVAS_HINT,
+        );
+    } else if app.session.doc.pdf_backdrop.is_some()
+        || app.session.doc.custom_image_backdrop.is_some()
+    {
+        let base_bg = if app.session.doc.pdf_backdrop.is_some() {
+            Color32::WHITE
+        } else {
+            to_color32(paper_colors.background)
+        };
+        paint_page_sheet_base(p, page_rect, base_bg);
+        let tier_dim = crate::pdf_view::canvas_pdf_tier_dim(ctx, page_rect);
+        crate::pdf_view::paint_doc_pdf_backdrop_if_present(
+            ctx,
+            p,
+            page_rect,
+            &app.session.doc,
+            tier_dim,
+        );
+    } else {
+        draw_paper_template(app, p, paper_colors, page_rect, xf);
+    }
+}
+
+fn paint_active_live_stroke(
+    app: &mut PaperCraftApp,
+    p: &egui::Painter,
+    active_clip: Rect,
+    infinite_flow: bool,
+    xf: Affine2,
+    t: &Tokens,
+    ink_ctx: (papercraft_doc::UiTheme, bool, papercraft_doc::PaperColor),
+) {
+    let (theme, auto_contrast, eff_paper_color) = ink_ctx;
+    let Some(live) = &app.session.live_stroke else {
+        app.canvas_cache.live_ribbon = None;
+        return;
+    };
+    let p_live = if infinite_flow {
+        p.with_clip_rect(active_clip)
+    } else {
+        p.clone()
+    };
+    if let Some(shape) = &live.recognized_shape {
+        if active_clip.is_positive()
+            && !shape.is_highlighter
+            && live.pen.kind != PenKind::Highlighter
+        {
+            let display_c =
+                eff_paper_color.resolve_ink_color(theme, auto_contrast, shape.color, false);
+            let display_fill = shape.fill_color.map(|fc| {
+                to_color32(eff_paper_color.resolve_ink_color(theme, auto_contrast, fc, false))
+            });
+            paint_shape_outline(
+                &p_live,
+                shape,
+                xf,
+                app.view.zoom,
+                to_color32(display_c),
+                display_fill,
+            );
+        }
+        let top_mid = xf.to_screen(Point::new(
+            (shape.x1 + shape.x2) * 0.5,
+            shape.y1.min(shape.y2),
+        ));
+        let snap_label = if shape.kind == ShapeKind::Polygon && shape.open {
+            "Open Polygon"
+        } else {
+            shape.kind.label()
+        };
+        p.text(
+            pos2(top_mid.x as f32, (top_mid.y as f32) - 10.0),
+            egui::Align2::CENTER_BOTTOM,
+            format!("Snapped: {snap_label}"),
+            FontId::proportional(11.5),
+            t.accent,
+        );
+    } else if live.pen.kind != PenKind::Highlighter {
+        update_live_ribbon_cache(
+            &mut app.canvas_cache.live_ribbon,
+            live,
+            xf,
+            app.view.zoom,
+            app.view.pan,
+            ink_ctx,
+        );
+        if active_clip.is_positive()
+            && let Some(cached) = &app.canvas_cache.live_ribbon
+        {
+            paint_cached_live_ribbon(&p_live, cached);
+        }
+    } else {
+        app.canvas_cache.live_ribbon = None;
+    }
+}
+
 pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
     app.install_rich_fonts_if_needed(ui.ctx());
     let t = Tokens::for_prefs(&app.session.prefs);
@@ -14960,6 +16188,7 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             }
 
             let resp = ui.allocate_rect(avail, Sense::click_and_drag());
+            let page_before_input = app.session.doc.active_page_index();
             let input_active =
                 app.view.active_modal.is_none() && !app.view.motion.screen.is_exiting();
             if input_active {
@@ -15003,6 +16232,12 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                     finish_active_stroke(app);
                 }
             }
+
+            let infinite_flow = is_infinite_flow_mode(app);
+            if infinite_flow {
+                maybe_auto_track_infinite_flow_page(app, ui.ctx(), avail, page_before_input);
+            }
+
             if app.view.selection_drag.is_none() && app.view.shape_drag_start.is_none() {
                 app.view.active_snap_guides.clear();
                 app.view.shape_snap_targets = None;
@@ -15016,9 +16251,12 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 crate::pdf_view::note_canvas_camera_motion(ui.ctx());
             }
 
-            let xf = page_affine(app);
             let p = ui.painter_at(avail);
+            if infinite_flow {
+                paint_infinite_flow_siblings(app, ui.ctx(), &p, avail, &t);
+            }
 
+            let xf = page_affine(app);
             let top_left = xf.to_screen(Point::ZERO);
             let bot_right = xf.to_screen(Point::new(
                 f64::from(app.session.doc.width),
@@ -15032,41 +16270,29 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
             let theme = app.session.prefs.theme;
             let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
             let paper_colors = eff_paper_color.resolved_colors(theme, auto_contrast);
-            if app.session.doc.is_cover {
-                paint_page_sheet_base(
-                    &p,
-                    page_rect,
-                    to_color32(app.session.doc.cover.primary_color()),
-                );
-                crate::cover_art::paint_flat_cover_page(
-                    ui.ctx(),
-                    &p,
-                    page_rect,
-                    app.session.doc.cover,
-                    app.session.doc.custom_cover.as_ref(),
-                    crate::cover_art::FLAT_COVER_CANVAS_HINT,
-                );
-            } else if app.session.doc.pdf_backdrop.is_some()
-                || app.session.doc.custom_image_backdrop.is_some()
-            {
-                let base_bg = if app.session.doc.pdf_backdrop.is_some() {
-                    Color32::WHITE
-                } else {
-                    to_color32(paper_colors.background)
-                };
-                paint_page_sheet_base(&p, page_rect, base_bg);
-                let tier_dim = crate::pdf_view::canvas_pdf_tier_dim(ui.ctx(), page_rect);
-                crate::pdf_view::paint_doc_pdf_backdrop_if_present(
-                    ui.ctx(),
-                    &p,
-                    page_rect,
-                    &app.session.doc,
-                    tier_dim,
-                );
+            paint_active_page_backdrop(app, ui.ctx(), &p, page_rect, xf, paper_colors);
+
+            let active_clip = if infinite_flow {
+                avail.intersect(page_rect)
             } else {
-                draw_paper_template(app, &p, paper_colors, page_rect, xf);
+                avail
+            };
+            if active_clip.is_positive() {
+                let p_scene = if infinite_flow {
+                    p.with_clip_rect(active_clip)
+                } else {
+                    p.clone()
+                };
+                paint_committed_page_scene(
+                    app,
+                    ui.ctx(),
+                    &p_scene,
+                    avail,
+                    xf,
+                    &t,
+                    ui.input(|i| i.modifiers),
+                );
             }
-            paint_committed_page_scene(app, ui.ctx(), &p, avail, xf, &t, ui.input(|i| i.modifiers));
             let snap_preview = ruler_snap_preview(app, ui, &resp, xf);
             paint_ruler(app, &p, xf, &t, snap_preview);
 
@@ -15083,66 +16309,15 @@ pub fn show(app: &mut PaperCraftApp, ui: &mut egui::Ui) {
                 ));
             }
 
-            if let Some(live) = &app.session.live_stroke {
-                if let Some(shape) = &live.recognized_shape {
-                    if !shape.is_highlighter && live.pen.kind != PenKind::Highlighter {
-                        let display_c = eff_paper_color.resolve_ink_color(
-                            theme,
-                            auto_contrast,
-                            shape.color,
-                            false,
-                        );
-                        let display_fill = shape.fill_color.map(|fc| {
-                            to_color32(eff_paper_color.resolve_ink_color(
-                                theme,
-                                auto_contrast,
-                                fc,
-                                false,
-                            ))
-                        });
-                        paint_shape_outline(
-                            &p,
-                            shape,
-                            xf,
-                            app.view.zoom,
-                            to_color32(display_c),
-                            display_fill,
-                        );
-                    }
-                    let top_mid = xf.to_screen(Point::new(
-                        (shape.x1 + shape.x2) * 0.5,
-                        shape.y1.min(shape.y2),
-                    ));
-                    let snap_label = if shape.kind == ShapeKind::Polygon && shape.open {
-                        "Open Polygon"
-                    } else {
-                        shape.kind.label()
-                    };
-                    p.text(
-                        pos2(top_mid.x as f32, (top_mid.y as f32) - 10.0),
-                        egui::Align2::CENTER_BOTTOM,
-                        format!("Snapped: {snap_label}"),
-                        FontId::proportional(11.5),
-                        t.accent,
-                    );
-                } else if live.pen.kind != PenKind::Highlighter {
-                    update_live_ribbon_cache(
-                        &mut app.canvas_cache.live_ribbon,
-                        live,
-                        xf,
-                        app.view.zoom,
-                        app.view.pan,
-                        (theme, auto_contrast, eff_paper_color),
-                    );
-                    if let Some(cached) = &app.canvas_cache.live_ribbon {
-                        paint_cached_live_ribbon(&p, cached);
-                    }
-                } else {
-                    app.canvas_cache.live_ribbon = None;
-                }
-            } else {
-                app.canvas_cache.live_ribbon = None;
-            }
+            paint_active_live_stroke(
+                app,
+                &p,
+                active_clip,
+                infinite_flow,
+                xf,
+                &t,
+                (theme, auto_contrast, eff_paper_color),
+            );
             paint_laser_pointer(app, ui.ctx(), &p, xf);
             paint_scribble_erase_ghosts(app, ui.ctx(), &p, xf);
 
@@ -15240,12 +16415,12 @@ mod tests {
             0.016,
             vec![
                 egui::Event::PointerButton {
-                    pos: pos2(400.0, 300.0),
+                    pos: pos2(500.0, 300.0),
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
-                egui::Event::PointerMoved(pos2(440.0, 310.0)),
+                egui::Event::PointerMoved(pos2(540.0, 310.0)),
             ],
         );
         assert!(app.session.live_stroke.is_some());
@@ -15256,21 +16431,21 @@ mod tests {
             &mut app,
             0.032,
             vec![
-                egui::Event::PointerMoved(pos2(460.0, 315.0)),
+                egui::Event::PointerMoved(pos2(560.0, 315.0)),
                 egui::Event::PointerButton {
-                    pos: pos2(460.0, 315.0),
+                    pos: pos2(560.0, 315.0),
                     button: egui::PointerButton::Primary,
                     pressed: false,
                     modifiers: egui::Modifiers::NONE,
                 },
-                egui::Event::PointerMoved(pos2(500.0, 340.0)),
+                egui::Event::PointerMoved(pos2(580.0, 340.0)),
                 egui::Event::PointerButton {
-                    pos: pos2(520.0, 350.0),
+                    pos: pos2(600.0, 350.0),
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
-                egui::Event::PointerMoved(pos2(550.0, 360.0)),
+                egui::Event::PointerMoved(pos2(630.0, 360.0)),
             ],
         );
         assert_eq!(app.session.doc.strokes.len(), 1);
@@ -15286,9 +16461,9 @@ mod tests {
             &mut app,
             0.048,
             vec![
-                egui::Event::PointerMoved(pos2(590.0, 380.0)),
+                egui::Event::PointerMoved(pos2(670.0, 380.0)),
                 egui::Event::PointerButton {
-                    pos: pos2(590.0, 380.0),
+                    pos: pos2(670.0, 380.0),
                     button: egui::PointerButton::Primary,
                     pressed: false,
                     modifiers: egui::Modifiers::NONE,
@@ -22187,6 +23362,12 @@ mod tests {
         let mut app = setup_editor_app(&ctx);
         app.session
             .execute(
+                "canvas.setPageMode",
+                &serde_json::json!({ "mode": "Blueprint" }),
+            )
+            .unwrap();
+        app.session
+            .execute(
                 "canvas.setSnapSettings",
                 &serde_json::json!({
                     "snap_to_grid": false,
@@ -24079,21 +25260,21 @@ mod tests {
             &ctx,
             &mut app,
             t + 0.05,
-            vec![test_touch(40, egui::TouchPhase::Start, pos2(420.0, 320.0))],
+            vec![test_touch(40, egui::TouchPhase::Start, pos2(580.0, 320.0))],
         )
         .drop_without_applying_deltas();
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
             t + 0.15,
-            vec![test_touch(40, egui::TouchPhase::Move, pos2(465.0, 320.0))],
+            vec![test_touch(40, egui::TouchPhase::Move, pos2(625.0, 320.0))],
         )
         .drop_without_applying_deltas();
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
             t + 0.30,
-            vec![test_touch(41, egui::TouchPhase::Start, pos2(540.0, 320.0))],
+            vec![test_touch(41, egui::TouchPhase::Start, pos2(700.0, 320.0))],
         )
         .drop_without_applying_deltas();
         run_editor_frame_with_hooks(
@@ -24101,8 +25282,8 @@ mod tests {
             &mut app,
             t + 0.33,
             vec![
-                test_touch(40, egui::TouchPhase::End, pos2(465.0, 320.0)),
-                test_touch(41, egui::TouchPhase::End, pos2(540.0, 320.0)),
+                test_touch(40, egui::TouchPhase::End, pos2(625.0, 320.0)),
+                test_touch(41, egui::TouchPhase::End, pos2(700.0, 320.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -24117,8 +25298,8 @@ mod tests {
             &mut app,
             t,
             vec![
-                test_touch(50, egui::TouchPhase::Start, pos2(420.0, 320.0)),
-                test_touch(50, egui::TouchPhase::End, pos2(420.0, 320.0)),
+                test_touch(50, egui::TouchPhase::Start, pos2(580.0, 320.0)),
+                test_touch(50, egui::TouchPhase::End, pos2(580.0, 320.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -24127,8 +25308,8 @@ mod tests {
             &mut app,
             t + 0.05,
             vec![
-                test_touch(51, egui::TouchPhase::Start, pos2(420.0, 320.0)),
-                test_touch(51, egui::TouchPhase::End, pos2(420.0, 320.0)),
+                test_touch(51, egui::TouchPhase::Start, pos2(580.0, 320.0)),
+                test_touch(51, egui::TouchPhase::End, pos2(580.0, 320.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -24139,8 +25320,8 @@ mod tests {
             &mut app,
             t + 0.12,
             vec![
-                test_touch(52, egui::TouchPhase::Start, pos2(420.0, 320.0)),
-                test_touch(52, egui::TouchPhase::End, pos2(420.0, 320.0)),
+                test_touch(52, egui::TouchPhase::Start, pos2(580.0, 320.0)),
+                test_touch(52, egui::TouchPhase::End, pos2(580.0, 320.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -24149,8 +25330,8 @@ mod tests {
             &mut app,
             t + 0.17,
             vec![
-                test_touch(53, egui::TouchPhase::Start, pos2(420.0, 320.0)),
-                test_touch(53, egui::TouchPhase::End, pos2(420.0, 320.0)),
+                test_touch(53, egui::TouchPhase::Start, pos2(580.0, 320.0)),
+                test_touch(53, egui::TouchPhase::End, pos2(580.0, 320.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -25709,8 +26890,8 @@ mod tests {
             &mut app,
             t,
             vec![
-                egui::Event::PointerMoved(pos2(360.0, 310.0)),
-                test_touch(20, egui::TouchPhase::Start, pos2(360.0, 310.0)),
+                egui::Event::PointerMoved(pos2(560.0, 310.0)),
+                test_touch(20, egui::TouchPhase::Start, pos2(560.0, 310.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -25720,9 +26901,9 @@ mod tests {
             &mut app,
             t + 0.03,
             vec![
-                test_touch(20, egui::TouchPhase::Move, pos2(366.0, 313.0)),
-                test_touch(21, egui::TouchPhase::Start, pos2(440.0, 305.0)),
-                test_touch(22, egui::TouchPhase::Start, pos2(515.0, 345.0)),
+                test_touch(20, egui::TouchPhase::Move, pos2(566.0, 313.0)),
+                test_touch(21, egui::TouchPhase::Start, pos2(640.0, 305.0)),
+                test_touch(22, egui::TouchPhase::Start, pos2(715.0, 345.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -25733,9 +26914,9 @@ mod tests {
             &mut app,
             t + 0.06,
             vec![
-                test_touch(20, egui::TouchPhase::End, pos2(366.0, 313.0)),
-                test_touch(21, egui::TouchPhase::Move, pos2(454.0, 318.0)),
-                test_touch(22, egui::TouchPhase::Move, pos2(529.0, 358.0)),
+                test_touch(20, egui::TouchPhase::End, pos2(566.0, 313.0)),
+                test_touch(21, egui::TouchPhase::Move, pos2(654.0, 318.0)),
+                test_touch(22, egui::TouchPhase::Move, pos2(729.0, 358.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -25744,8 +26925,8 @@ mod tests {
             &mut app,
             t + 0.09,
             vec![
-                test_touch(21, egui::TouchPhase::End, pos2(454.0, 318.0)),
-                test_touch(22, egui::TouchPhase::End, pos2(529.0, 358.0)),
+                test_touch(21, egui::TouchPhase::End, pos2(654.0, 318.0)),
+                test_touch(22, egui::TouchPhase::End, pos2(729.0, 358.0)),
             ],
         )
         .drop_without_applying_deltas();
@@ -26641,8 +27822,8 @@ mod tests {
         // 1. Rectangle shape constrained to 1:1 square via 2nd finger hold.
         app.view.shape_insert_mode = true;
         app.view.selected_shape_kind = ShapeKind::Rectangle;
-        let r0 = pos2(300.0, 240.0);
-        let r1 = pos2(440.0, 310.0);
+        let r0 = pos2(500.0, 240.0);
+        let r1 = pos2(640.0, 310.0);
         run_editor_frame_with_hooks(
             &ctx,
             &mut app,
@@ -28678,8 +29859,8 @@ mod tests {
                         offset_y: 0.0,
                     };
                     let tokens = Tokens::light();
-                    let emit_ctx = prepare_committed_text_cache(app, p, &tokens)
-                        .expect("committed text ctx");
+                    let emit_ctx =
+                        prepare_committed_text_cache(app, p, &tokens).expect("committed text ctx");
                     let clip = Rect::EVERYTHING;
                     for i in 0..app.canvas_cache.texts.items.len() {
                         emit_committed_text_index(app, p, clip, xf, &emit_ctx, i);
@@ -28707,10 +29888,7 @@ mod tests {
                 bounds[0].size(),
                 Rect::EVERYTHING,
             );
-            (
-                bounds,
-                Rect::from_min_size(sel.origin, sel.box_size),
-            )
+            (bounds, Rect::from_min_size(sel.origin, sel.box_size))
         };
 
         let (base_bounds, _) = render_at(&mut app, 0.0, 1.0);
@@ -28758,5 +29936,225 @@ mod tests {
         // Atlas must stay safely unclipped even at 600% zoom.
         let atlas = ctx.fonts(|f| f.image());
         assert!(atlas.size[0] >= 1024);
+    }
+
+    #[test]
+    fn infinite_flow_stacks_pages_auto_tracks_scroll_and_blocks_outside_input() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        assert_eq!(
+            app.session.prefs.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
+        app.session
+            .execute("page.add", &serde_json::json!({}))
+            .unwrap();
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 0 }))
+            .unwrap();
+        app.view.fit_requested = false;
+        app.view.motion.camera_glide = None;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        let avail = app.view.last_canvas_rect.expect("canvas rect");
+        app.view.zoom = 0.4;
+        app.session.zoom = 0.4;
+        app.view.pan = [
+            f64::from(avail.center().x) - f64::from(app.session.doc.width) * 0.2,
+            f64::from(avail.top()) + 30.0,
+        ];
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.032, Vec::new())
+            .drop_without_applying_deltas();
+
+        // Press strictly outside page bounds (left of page 0) must not start a stroke.
+        let outside_pos = pos2(
+            (app.view.pan[0] as f32) - 40.0,
+            (app.view.pan[1] as f32) + 60.0,
+        );
+        assert!(avail.contains(outside_pos));
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.048,
+            vec![
+                egui::Event::PointerMoved(outside_pos),
+                egui::Event::PointerButton {
+                    pos: outside_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(outside_pos + egui::vec2(20.0, 20.0)),
+                egui::Event::PointerButton {
+                    pos: outside_pos + egui::vec2(20.0, 20.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert!(app.session.doc.pages[0].strokes.is_empty());
+
+        // Start inside page 0 and drag past the right border: clips cleanly at page boundary.
+        let xf0 = page_affine(&app);
+        let in_pt = xf0.to_screen(Point::new(f64::from(app.session.doc.width) - 80.0, 200.0));
+        let out_pt = xf0.to_screen(Point::new(f64::from(app.session.doc.width) + 200.0, 220.0));
+        let scr_in = pos2(in_pt.x as f32, in_pt.y as f32);
+        let scr_out = pos2(out_pt.x as f32, out_pt.y as f32);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.064,
+            vec![
+                egui::Event::PointerMoved(scr_in),
+                egui::Event::PointerButton {
+                    pos: scr_in,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(scr_out),
+                egui::Event::PointerButton {
+                    pos: scr_out,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.strokes.len(), 1);
+        assert!(!app.session.doc.page_has_out_of_bounds_annotations(0));
+        assert!(
+            app.session.doc.strokes[0]
+                .smoothed_points
+                .iter()
+                .all(|s| s.x <= f64::from(app.session.doc.width) + 1e-6)
+        );
+
+        // Scrolling down advances onto page 1 with zero fade veil.
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let scroll_delta = -(layout.slots[1].stack_y * 0.4) as f32;
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.080,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, scroll_delta),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        )
+        .drop_without_applying_deltas();
+        // Advance frames so smooth scroll settles if needed; also direct pan test for exactness.
+        app.view.pan[1] += f64::from(scroll_delta);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.096, Vec::new())
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.doc.active_page_index(), 1);
+        assert_eq!(app.view.motion.page_fade.veil_alpha(), 0.0);
+    }
+
+    #[test]
+    fn infinite_flow_drawing_on_sibling_page_activates_it_without_jumping() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute("page.add", &serde_json::json!({}))
+            .unwrap();
+        app.session
+            .execute("page.select", &serde_json::json!({ "index": 0 }))
+            .unwrap();
+        app.view.fit_requested = false;
+        app.view.motion.camera_glide = None;
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+        let avail = app.view.last_canvas_rect.expect("canvas rect");
+        app.view.zoom = 0.22;
+        app.session.zoom = 0.22;
+        app.view.pan = [
+            f64::from(avail.center().x) - f64::from(app.session.doc.width) * 0.11,
+            f64::from(avail.top()) + 20.0,
+        ];
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.032, Vec::new())
+            .drop_without_applying_deltas();
+
+        let layout = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let page1_rect_before = layout.page_screen_rect(1, app.view.zoom, app.view.pan);
+        assert!(avail.contains(page1_rect_before.center()));
+
+        let start = page1_rect_before.center() - egui::vec2(20.0, 0.0);
+        let end = page1_rect_before.center() + egui::vec2(20.0, 10.0);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.048,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(end),
+                egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+
+        assert_eq!(app.session.doc.active_page_index(), 1);
+        assert!(app.session.doc.pages[0].strokes.is_empty());
+        assert_eq!(app.session.doc.strokes.len(), 1);
+
+        let layout_after = crate::canvas_flow::StackedPageLayout::from_doc(&app.session.doc);
+        let page1_rect_after = layout_after.page_screen_rect(1, app.view.zoom, app.view.pan);
+        assert!(
+            (page1_rect_before.top() - page1_rect_after.top()).abs() < 1.0,
+            "page 1 jumped on sibling press: before={page1_rect_before:?} after={page1_rect_after:?}"
+        );
+    }
+
+    #[test]
+    fn blueprint_toggle_preserves_off_page_notes_and_flags_page_indicator() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        app.session
+            .execute(
+                "canvas.setPageMode",
+                &serde_json::json!({ "mode": "Blueprint" }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "stroke.draw",
+                &serde_json::json!({
+                    "kind": "BallPen",
+                    "points": [
+                        { "x": -60.0, "y": 100.0, "pressure": 0.7 },
+                        { "x": 80.0, "y": 120.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        assert!(app.session.doc.page_has_out_of_bounds_annotations(0));
+
+        // Toggling back to Infinite Flow preserves off-page annotations without deleting them.
+        app.session
+            .execute(
+                "canvas.setPageMode",
+                &serde_json::json!({ "mode": "InfiniteFlow" }),
+            )
+            .unwrap();
+        assert!(app.session.doc.page_has_out_of_bounds_annotations(0));
+        assert_eq!(app.session.doc.strokes.len(), 1);
     }
 }

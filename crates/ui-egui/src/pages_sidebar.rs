@@ -39,10 +39,12 @@ pub(crate) struct SidebarMetrics {
     all_tab_rect: egui::Rect,
     saved_tab_rect: egui::Rect,
     select_btn_rect: egui::Rect,
+    blueprint_btn_rect: egui::Rect,
     scroll_rect: egui::Rect,
     first_tile_rect: egui::Rect,
     active_tile_rect: egui::Rect,
     first_bookmark_rect: egui::Rect,
+    first_blueprint_badge_rect: egui::Rect,
     footer_rect: egui::Rect,
     insert_pdf_btn_rect: egui::Rect,
     duplicate_btn_rect: egui::Rect,
@@ -67,10 +69,12 @@ impl Default for SidebarMetrics {
             all_tab_rect: egui::Rect::NOTHING,
             saved_tab_rect: egui::Rect::NOTHING,
             select_btn_rect: egui::Rect::NOTHING,
+            blueprint_btn_rect: egui::Rect::NOTHING,
             scroll_rect: egui::Rect::NOTHING,
             first_tile_rect: egui::Rect::NOTHING,
             active_tile_rect: egui::Rect::NOTHING,
             first_bookmark_rect: egui::Rect::NOTHING,
+            first_blueprint_badge_rect: egui::Rect::NOTHING,
             footer_rect: egui::Rect::NOTHING,
             insert_pdf_btn_rect: egui::Rect::NOTHING,
             duplicate_btn_rect: egui::Rect::NOTHING,
@@ -95,6 +99,7 @@ struct HeaderLayout {
     all_tab_rect: egui::Rect,
     saved_tab_rect: egui::Rect,
     select_btn_rect: egui::Rect,
+    blueprint_btn_rect: egui::Rect,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -139,6 +144,7 @@ struct GridTiles {
     first_tile_rect: egui::Rect,
     active_tile_rect: egui::Rect,
     first_bookmark_rect: egui::Rect,
+    first_blueprint_badge_rect: egui::Rect,
     layout_settled: bool,
     drag_drop_target: Option<usize>,
 }
@@ -147,11 +153,13 @@ struct GridTiles {
 struct TileDrawResult {
     tile_rect: egui::Rect,
     bookmark_rect: egui::Rect,
+    blueprint_badge_rect: egui::Rect,
 }
 
 struct TileFooterResult {
     sub_action_taken: bool,
     bookmark_rect: egui::Rect,
+    blueprint_badge_rect: egui::Rect,
     label_resp: Option<egui::Response>,
 }
 
@@ -211,6 +219,7 @@ pub(crate) fn show_contents(
     metrics.all_tab_rect = header.all_tab_rect;
     metrics.saved_tab_rect = header.saved_tab_rect;
     metrics.select_btn_rect = header.select_btn_rect;
+    metrics.blueprint_btn_rect = header.blueprint_btn_rect;
     ui.add_space(6.0);
 
     let page_count = app.session.doc.page_count();
@@ -402,6 +411,7 @@ pub(crate) fn show_contents(
     metrics.first_tile_rect = grid_tiles.first_tile_rect;
     metrics.active_tile_rect = grid_tiles.active_tile_rect;
     metrics.first_bookmark_rect = grid_tiles.first_bookmark_rect;
+    metrics.first_blueprint_badge_rect = grid_tiles.first_blueprint_badge_rect;
     metrics.footer_rect = footer_layout.footer_rect;
     metrics.insert_pdf_btn_rect = footer_layout.insert_pdf_rect;
     metrics.duplicate_btn_rect = footer_layout.duplicate_rect;
@@ -589,19 +599,64 @@ fn draw_pages_header_top_row(
     settings_btn_rect
 }
 
+fn draw_blueprint_mode_button(
+    ui: &mut egui::Ui,
+    active: bool,
+    size: egui::Vec2,
+    t: &Tokens,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let active_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("act"), active);
+        let blue = t.blueprint_blue();
+        let off_fill =
+            crate::motion::lerp_color(t.field_bg, t.border.gamma_multiply(0.35), hover_t);
+        let on_tint = if t.is_dark { 0.14 } else { 0.10 };
+        let on_base = crate::motion::lerp_color(t.field_bg, blue, on_tint);
+        let on_fill =
+            crate::motion::lerp_color(on_base, blue, hover_t * if t.is_dark { 0.08 } else { 0.06 });
+        let fill = crate::motion::lerp_color(off_fill, on_fill, active_t);
+
+        let off_border =
+            crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.6), hover_t);
+        let border = crate::motion::lerp_color(off_border, blue, active_t);
+        let stroke_w = crate::motion::lerp_f32(1.0, 1.5, active_t);
+
+        paint_squircle(
+            ui.painter(),
+            rect,
+            11.0,
+            fill,
+            egui::Stroke::new(stroke_w, border),
+        );
+        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0));
+        paint_icon(ui.painter(), icon_rect, Icon::Blueprint, blue);
+    }
+    let tip = if active {
+        "Blueprint Mode (On) — Return to Infinite Flow mode with stacked pages and drawing kept inside page boundaries"
+    } else {
+        "Blueprint Mode (Off) — Switch from continuous stacked pages to Blueprint mode to write and draw outside page boundaries"
+    };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
 fn draw_pages_header_controls_row(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
     bookmark_count: usize,
     t: &Tokens,
-) -> (egui::Rect, egui::Rect, egui::Rect) {
+) -> (egui::Rect, egui::Rect, egui::Rect, egui::Rect) {
     let avail_w = ui.available_width();
     let select_w = 32.0_f32;
+    let blueprint_w = 32.0_f32;
     let gap = 6.0_f32;
-    let switch_w = (avail_w - select_w - gap).max(64.0);
+    let switch_w = (avail_w - select_w - blueprint_w - gap * 2.0).max(64.0);
     let mut all_tab_rect = egui::Rect::NOTHING;
     let mut saved_tab_rect = egui::Rect::NOTHING;
     let mut select_btn_rect = egui::Rect::NOTHING;
+    let mut blueprint_btn_rect = egui::Rect::NOTHING;
 
     ui.horizontal(|ui| {
         ui.set_height(32.0);
@@ -684,9 +739,26 @@ fn draw_pages_header_controls_row(
                 app.view.pages_drag_source = None;
             }
         }
+
+        let bp_active =
+            app.session.prefs.canvas_page_mode == papercraft_doc::CanvasPageMode::Blueprint;
+        let bp_resp = draw_blueprint_mode_button(ui, bp_active, egui::vec2(blueprint_w, 32.0), t);
+        blueprint_btn_rect = bp_resp.rect;
+        if bp_resp.clicked() {
+            crate::canvas::commit_pending_text(app);
+            let _ = app
+                .session
+                .execute("canvas.setPageMode", &json!({ "toggle": true }));
+            ui.ctx().request_repaint();
+        }
     });
 
-    (all_tab_rect, saved_tab_rect, select_btn_rect)
+    (
+        all_tab_rect,
+        saved_tab_rect,
+        select_btn_rect,
+        blueprint_btn_rect,
+    )
 }
 
 fn draw_pages_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> HeaderLayout {
@@ -696,14 +768,19 @@ fn draw_pages_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> 
     let mut all_tab_rect = egui::Rect::NOTHING;
     let mut saved_tab_rect = egui::Rect::NOTHING;
     let mut select_btn_rect = egui::Rect::NOTHING;
+    let mut blueprint_btn_rect = egui::Rect::NOTHING;
 
     let header_rect = ui
         .vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             settings_btn_rect = draw_pages_header_top_row(app, ui, page_count, t);
             ui.add_space(6.0);
-            (all_tab_rect, saved_tab_rect, select_btn_rect) =
-                draw_pages_header_controls_row(app, ui, bookmark_count, t);
+            (
+                all_tab_rect,
+                saved_tab_rect,
+                select_btn_rect,
+                blueprint_btn_rect,
+            ) = draw_pages_header_controls_row(app, ui, bookmark_count, t);
             ui.add_space(8.0);
             draw_card_hairline(ui, t);
         })
@@ -716,6 +793,7 @@ fn draw_pages_header(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) -> 
         all_tab_rect,
         saved_tab_rect,
         select_btn_rect,
+        blueprint_btn_rect,
     }
 }
 
@@ -838,6 +916,47 @@ struct CachedGridRowMetrics {
     metrics: std::sync::Arc<(Vec<f32>, Vec<f32>, f32)>,
 }
 
+#[derive(Clone)]
+struct CachedOobFlags {
+    key: (usize, u64, usize),
+    flags: std::sync::Arc<Vec<bool>>,
+}
+
+fn page_out_of_bounds_flags(
+    app: &PaperCraftApp,
+    ui: &egui::Ui,
+    total_pages: usize,
+) -> std::sync::Arc<Vec<bool>> {
+    let key = (
+        app.session.active_notebook,
+        app.session.revision,
+        total_pages,
+    );
+    let cache_id = ui.make_persistent_id("papercraft_pages_oob_flags");
+    if let Some(entry) = ui
+        .ctx()
+        .data(|d| d.get_temp::<CachedOobFlags>(cache_id))
+        .filter(|e| e.key == key)
+    {
+        return entry.flags;
+    }
+    let flags = std::sync::Arc::new(
+        (0..total_pages)
+            .map(|idx| app.session.doc.page_has_out_of_bounds_annotations(idx))
+            .collect::<Vec<_>>(),
+    );
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            CachedOobFlags {
+                key,
+                flags: std::sync::Arc::clone(&flags),
+            },
+        );
+    });
+    flags
+}
+
 fn draw_thumbnail_grid(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
@@ -851,6 +970,7 @@ fn draw_thumbnail_grid(
         first_tile_rect: egui::Rect::NOTHING,
         active_tile_rect: egui::Rect::NOTHING,
         first_bookmark_rect: egui::Rect::NOTHING,
+        first_blueprint_badge_rect: egui::Rect::NOTHING,
         layout_settled: true,
         drag_drop_target: None,
     };
@@ -961,6 +1081,7 @@ fn draw_thumbnail_grid(
         })
     });
     let mut measured_chrome_h: Option<f32> = None;
+    let oob_flags = page_out_of_bounds_flags(app, ui, total_pages);
 
     for row_idx in first_vis..=last_vis {
         if row_idx > first_vis {
@@ -976,6 +1097,7 @@ fn draw_thumbnail_grid(
                     else {
                         continue;
                     };
+                    let has_blueprint_notes = oob_flags.get(page_idx).copied().unwrap_or(false);
                     let tile = draw_page_tile(
                         app,
                         &mut cols[col_idx],
@@ -984,6 +1106,7 @@ fn draw_thumbnail_grid(
                             page_idx,
                             total_pages,
                             selected: page_idx == active_idx,
+                            has_blueprint_notes,
                         },
                         &mut interaction,
                         t,
@@ -996,6 +1119,7 @@ fn draw_thumbnail_grid(
                     if row_idx == 0 && col_idx == 0 {
                         tiles.first_tile_rect = tile_rect;
                         tiles.first_bookmark_rect = tile.bookmark_rect;
+                        tiles.first_blueprint_badge_rect = tile.blueprint_badge_rect;
                     }
                     if page_idx == active_idx {
                         tiles.active_tile_rect = tile_rect;
@@ -1063,6 +1187,7 @@ struct TileRenderArgs<'a> {
     page_idx: usize,
     total_pages: usize,
     selected: bool,
+    has_blueprint_notes: bool,
 }
 
 struct SheetPreviewOpts {
@@ -1665,6 +1790,7 @@ fn draw_page_tile(
     let mut footer = TileFooterResult {
         sub_action_taken: false,
         bookmark_rect: egui::Rect::NOTHING,
+        blueprint_badge_rect: egui::Rect::NOTHING,
         label_resp: None,
     };
 
@@ -1705,6 +1831,7 @@ fn draw_page_tile(
                 page_idx,
                 args.total_pages,
                 args.selected,
+                args.has_blueprint_notes,
                 sense,
                 style.label_color,
                 &mut interaction.pending_move,
@@ -1811,6 +1938,7 @@ fn draw_page_tile(
     TileDrawResult {
         tile_rect,
         bookmark_rect: footer.bookmark_rect,
+        blueprint_badge_rect: footer.blueprint_badge_rect,
     }
 }
 
@@ -1852,6 +1980,7 @@ fn draw_page_tile_footer(
     page_idx: usize,
     total_pages: usize,
     selected: bool,
+    has_blueprint_notes: bool,
     tile_sense: egui::Sense,
     label_color: Color32,
     pending_move: &mut Option<PendingPageMove>,
@@ -1859,6 +1988,7 @@ fn draw_page_tile_footer(
 ) -> TileFooterResult {
     let mut sub_action_taken = false;
     let mut bookmark_rect = egui::Rect::NOTHING;
+    let mut blueprint_badge_rect = egui::Rect::NOTHING;
     let mut label_resp = None;
     ui.horizontal(|ui| {
         ui.set_width(ui.available_width());
@@ -1873,11 +2003,12 @@ fn draw_page_tile_footer(
         let can_move_up = has_move_arrows && page_idx > min_move_idx;
         let can_move_down = has_move_arrows && page_idx + 1 < total_pages;
         let arrow_count = usize::from(can_move_up) + usize::from(can_move_down);
+        let blueprint_reserve = if has_blueprint_notes { 18.0 } else { 0.0 };
         let right_reserve = match arrow_count {
             2 => 54.0,
             1 => 37.0,
             _ => 20.0,
-        };
+        } + blueprint_reserve;
         let label_text = if page.is_cover {
             "Cover".to_string()
         } else {
@@ -1969,6 +2100,18 @@ fn draw_page_tile_footer(
                     .execute("page.setBookmark", &json!({ "index": page_idx }));
             }
 
+            if has_blueprint_notes {
+                let (bp_rect, bp_resp) =
+                    ui.allocate_exact_size(egui::vec2(16.0, 18.0), egui::Sense::hover());
+                blueprint_badge_rect = bp_rect;
+                let icon_rect =
+                    egui::Rect::from_center_size(bp_rect.center(), egui::vec2(14.0, 14.0));
+                paint_icon(ui.painter(), icon_rect, Icon::Blueprint, t.blueprint_blue());
+                bp_resp.on_hover_text(
+                    "Contains notes outside page boundaries — switch to Blueprint mode to view",
+                );
+            }
+
             if has_move_arrows {
                 if can_move_down
                     && mini_icon_button(
@@ -2010,6 +2153,7 @@ fn draw_page_tile_footer(
     TileFooterResult {
         sub_action_taken,
         bookmark_rect,
+        blueprint_badge_rect,
         label_resp,
     }
 }
@@ -6843,5 +6987,66 @@ mod tests {
         click_sidebar_point(&ctx, &mut app, batch_metrics.remove_btn_rect.center(), 0.60);
         assert_eq!(app.session.doc.page_count(), 3);
         assert!(app.session.doc.pages[0].is_cover);
+    }
+
+    #[test]
+    fn blueprint_toggle_button_sits_next_to_select_and_toggles_in_read_only_mode() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.session.set_read_only(true);
+        assert_eq!(
+            app.session.prefs.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
+
+        let (m, _) = run_sidebar_metrics(&ctx, &mut app, 0.05, vec![]);
+        assert!(m.blueprint_btn_rect.is_positive());
+        assert!(m.pages_header_rect.contains(m.blueprint_btn_rect.center()));
+        assert!((m.select_btn_rect.center().y - m.blueprint_btn_rect.center().y).abs() <= 1.5);
+        assert!(m.blueprint_btn_rect.left() >= m.select_btn_rect.right() + 4.0);
+
+        click_sidebar_point(&ctx, &mut app, m.blueprint_btn_rect.center(), 0.12);
+        assert_eq!(
+            app.session.prefs.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::Blueprint
+        );
+        click_sidebar_point(&ctx, &mut app, m.blueprint_btn_rect.center(), 0.25);
+        assert_eq!(
+            app.session.prefs.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
+    }
+
+    #[test]
+    fn blueprint_badge_appears_only_on_pages_with_out_of_bounds_annotations() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        let (m_clean, _) = run_sidebar_metrics(&ctx, &mut app, 0.05, vec![]);
+        assert_eq!(m_clean.first_blueprint_badge_rect, egui::Rect::NOTHING);
+
+        app.session
+            .execute(
+                "stroke.draw",
+                &json!({
+                    "kind": "BallPen",
+                    "points": [
+                        { "x": -30.0, "y": 50.0, "pressure": 0.7 },
+                        { "x": 40.0, "y": 60.0, "pressure": 0.7 }
+                    ]
+                }),
+            )
+            .unwrap();
+        let (m_oob, _) = run_sidebar_metrics(&ctx, &mut app, 0.15, vec![]);
+        assert!(m_oob.first_blueprint_badge_rect.is_positive());
+        assert!(
+            m_oob
+                .first_tile_rect
+                .contains(m_oob.first_blueprint_badge_rect.center())
+        );
+        assert!(m_oob.first_blueprint_badge_rect.right() <= m_oob.first_bookmark_rect.left() + 0.5);
+
+        app.session.execute("page.clear", &json!({})).unwrap();
+        let (m_cleared, _) = run_sidebar_metrics(&ctx, &mut app, 0.25, vec![]);
+        assert_eq!(m_cleared.first_blueprint_badge_rect, egui::Rect::NOTHING);
     }
 }

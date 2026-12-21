@@ -4611,6 +4611,7 @@ pub(crate) fn merge_studio_prefs(
         target.snap_to_alignment_guides = incoming.snap_to_alignment_guides;
         target.lock_proportions_on_resize = incoming.lock_proportions_on_resize;
         target.library_view_mode = incoming.library_view_mode;
+        target.canvas_page_mode = incoming.canvas_page_mode;
         target.library_sort_by = incoming.library_sort_by;
         target.library_sort_ascending = incoming.library_sort_ascending;
         target.auto_check_updates = incoming.auto_check_updates;
@@ -6352,7 +6353,17 @@ mod tests {
             target.toolbar_position,
             papercraft_doc::ToolbarPosition::Top
         );
+        incoming.canvas_page_mode = papercraft_doc::CanvasPageMode::Blueprint;
+        super::merge_studio_prefs(&mut target, incoming.clone(), false);
+        assert_eq!(
+            target.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
         super::merge_studio_prefs(&mut target, incoming, true);
+        assert_eq!(
+            target.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::Blueprint
+        );
         assert_eq!(
             target.pen_smoothings[papercraft_doc::PenKind::FountainPen.index()].preset(),
             papercraft_doc::StabilizationPreset::CurvedBezier
