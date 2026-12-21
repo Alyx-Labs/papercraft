@@ -42,7 +42,17 @@ const INDENT: f32 = 16.0;
 const FOLDER_CARD_HEIGHT: f32 = 188.0;
 const FOLDER_CAPTION_HEIGHT: f32 = 50.0;
 const SIDEBAR_FOOTER_HEIGHT: f32 = 28.0;
+const SIDEBAR_FOOTER_ICON_DIM: f32 = 12.5;
+const SIDEBAR_FOOTER_ICON_GAP: f32 = 5.0;
+const SIDEBAR_FOOTER_SOCIAL_GAP: f32 = 8.0;
 pub(crate) const FOLDER_NAV_ICON_ASPECT: f32 = 20.0 / 24.0;
+
+/// External link activated from the Home sidebar footer, if any.
+enum SidebarFooterLink {
+    None,
+    Website,
+    Community,
+}
 
 // ---------------------------------------------------------------------------
 // Folder paths
@@ -2014,8 +2024,14 @@ fn draw_library_nav_with_notice(
                 modal::open(app, ActiveModal::AppUpdate);
             }
         }
-        if draw_sidebar_footer(ui, t) {
-            crate::open_external_url(app, ui.ctx(), crate::WEBSITE_URL);
+        match draw_sidebar_footer(ui, t) {
+            SidebarFooterLink::Website => {
+                crate::open_external_url(app, ui.ctx(), crate::WEBSITE_URL);
+            }
+            SidebarFooterLink::Community => {
+                crate::open_external_url(app, ui.ctx(), crate::COMMUNITY_URL);
+            }
+            SidebarFooterLink::None => {}
         }
     }
     navigated
@@ -2141,7 +2157,7 @@ fn draw_sidebar_update_progress(
     }
 }
 
-fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> bool {
+fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> SidebarFooterLink {
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), SIDEBAR_FOOTER_HEIGHT),
         Sense::hover(),
@@ -2165,29 +2181,67 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> bool {
     )
     .on_hover_text(crate::display_version_tooltip());
 
-    let icon_dim = 12.5_f32;
-    let icon_gap = 5.0_f32;
+    let icon_dim = SIDEBAR_FOOTER_ICON_DIM;
+    let icon_gap = SIDEBAR_FOOTER_ICON_GAP;
+    let social_gap = SIDEBAR_FOOTER_SOCIAL_GAP;
     let label_galley = ui.painter().layout_no_wrap(
         "papercraft.ink".to_string(),
         FontId::proportional(11.0),
         t.text_muted,
     );
-    let max_link_right = (version_pos.x - 8.0).max(row_rect.left() + icon_dim);
-    let link_w = (icon_dim + icon_gap + label_galley.size().x)
-        .min((max_link_right - row_rect.left()).max(icon_dim));
-    let link_rect = Rect::from_min_size(row_rect.left_top(), Vec2::new(link_w, row_rect.height()));
-    let link_resp = ui
+    let full_website_w = icon_dim + icon_gap + label_galley.size().x;
+    let available_w = (version_pos.x - 8.0 - row_rect.left()).max(icon_dim);
+    // Keep the website link intact; only show the community icon when both fit
+    // comfortably before the version label.
+    let show_community = available_w >= full_website_w + social_gap + icon_dim;
+    let website_w = if show_community {
+        full_website_w
+    } else {
+        full_website_w.min(available_w)
+    };
+    let website_rect = Rect::from_min_size(
+        row_rect.left_top(),
+        Vec2::new(website_w, row_rect.height()),
+    );
+    let website_resp = ui
         .interact(
-            link_rect,
+            website_rect,
             ui.make_persistent_id("papercraft_home_sidebar_website_link"),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!("Open PaperCraft website\n{}", crate::WEBSITE_URL));
 
+    let community_rect = Rect::from_center_size(
+        pos2(
+            website_rect.right() + social_gap + icon_dim * 0.5,
+            row_rect.center().y,
+        ),
+        Vec2::splat(icon_dim),
+    );
+    let community_resp = if show_community {
+        Some(
+            ui.interact(
+                community_rect,
+                ui.make_persistent_id("papercraft_home_sidebar_community_link"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "Join the PaperCraft community\n{}",
+                crate::COMMUNITY_URL
+            )),
+        )
+    } else {
+        None
+    };
+
     if ui.is_rect_visible(rect) {
-        let hover_t =
-            crate::motion::hover_factor(ui.ctx(), link_resp.id.with("hov"), link_resp.hovered());
+        let hover_t = crate::motion::hover_factor(
+            ui.ctx(),
+            website_resp.id.with("hov"),
+            website_resp.hovered(),
+        );
         let fg = crate::motion::lerp_color(t.text_muted.gamma_multiply(0.82), t.text, hover_t);
         let p = ui.painter();
         p.hline(
@@ -2198,7 +2252,7 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> bool {
         p.galley(version_pos, version_galley, version_color);
 
         let icon_rect = Rect::from_center_size(
-            pos2(link_rect.left() + icon_dim * 0.5, row_rect.center().y),
+            pos2(website_rect.left() + icon_dim * 0.5, row_rect.center().y),
             Vec2::splat(icon_dim),
         );
         paint_icon(p, icon_rect, Icon::Globe, fg);
@@ -2206,7 +2260,7 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> bool {
         let text_y = row_rect.center().y - label_galley.size().y * 0.5;
         let label_w = label_galley.size().x;
         let label_h = label_galley.size().y;
-        if text_x + label_w <= link_rect.right() + 0.5 {
+        if text_x + label_w <= website_rect.right() + 0.5 {
             p.galley_with_override_text_color(pos2(text_x, text_y), label_galley, fg);
             if hover_t > 0.05 {
                 p.hline(
@@ -2216,9 +2270,23 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> bool {
                 );
             }
         }
+
+        if let Some(resp) = community_resp.as_ref() {
+            let community_hover =
+                crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+            let community_fg =
+                crate::motion::lerp_color(t.text_muted.gamma_multiply(0.82), t.text, community_hover);
+            paint_icon(p, community_rect, Icon::Community, community_fg);
+        }
     }
 
-    link_resp.clicked()
+    if website_resp.clicked() {
+        SidebarFooterLink::Website
+    } else if community_resp.as_ref().is_some_and(egui::Response::clicked) {
+        SidebarFooterLink::Community
+    } else {
+        SidebarFooterLink::None
+    }
 }
 
 struct PrimaryNavEntry<'a> {
@@ -4193,7 +4261,7 @@ mod tests {
     }
 
     #[test]
-    fn home_sidebar_footer_shows_website_link_and_version_only_in_sidebar_mode() {
+    fn home_sidebar_footer_shows_website_and_community_links_and_version_only_in_sidebar_mode() {
         let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let opened_hook = std::sync::Arc::clone(&opened);
         let hooks = crate::PlatformHooks {
@@ -4269,6 +4337,15 @@ mod tests {
         assert!((site_r.center().y - ver_r.center().y).abs() <= 2.0);
         assert!(sidebar_rect.bottom() - site_r.bottom() <= 24.0);
 
+        // The community icon sits between the website label and the version label.
+        let community_center = pos2(
+            site_r.right() + SIDEBAR_FOOTER_SOCIAL_GAP + SIDEBAR_FOOTER_ICON_DIM * 0.5,
+            site_r.center().y,
+        );
+        assert!(site_r.right() < community_center.x - SIDEBAR_FOOTER_ICON_DIM * 0.5);
+        assert!(community_center.x + SIDEBAR_FOOTER_ICON_DIM * 0.5 < ver_r.left());
+        assert!(sidebar_rect.contains(community_center));
+
         let click_pos = site_r.center();
         for (pressed, time) in [(true, 0.05), (false, 0.10)] {
             let raw = egui::RawInput {
@@ -4294,6 +4371,36 @@ mod tests {
         assert_eq!(
             *opened.lock().unwrap(),
             vec![crate::WEBSITE_URL.to_string()]
+        );
+
+        // Clicking the community icon opens the official invite without touching the website URL.
+        for (pressed, time) in [(true, 0.15), (false, 0.20)] {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                time: Some(time),
+                events: vec![
+                    egui::Event::PointerMoved(community_center),
+                    egui::Event::PointerButton {
+                        pos: community_center,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                crate::theme::apply_visuals(ui.ctx(), app.session.prefs.theme);
+                let _ = crate::home::show_inner(&mut app, ui);
+            });
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![
+                crate::WEBSITE_URL.to_string(),
+                crate::COMMUNITY_URL.to_string()
+            ]
         );
 
         // Popup mode (narrow Browse menu) and Editor screen must not show the Home sidebar footer.

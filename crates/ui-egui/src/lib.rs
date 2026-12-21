@@ -75,6 +75,8 @@ pub use pdf_view::{WebPdfRenderRequest, WebPdfRenderResult, WebPdfWorkerHooks};
 
 /// Official PaperCraft website URL displayed in the Home sidebar footer.
 pub(crate) const WEBSITE_URL: &str = "https://papercraft.ink/";
+/// PaperCraft community invite URL opened by the community link in the Home sidebar footer.
+pub(crate) const COMMUNITY_URL: &str = "https://discord.com/invite/ChmSuyG5tB";
 /// Public source repository URL displayed in Profile download links.
 pub(crate) const GITHUB_REPO_URL: &str = "https://github.com/Alyx-Labs/papercraft";
 /// Plain-English explanation shown when hovering over the version label.
