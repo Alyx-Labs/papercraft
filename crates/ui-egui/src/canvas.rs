@@ -6036,7 +6036,7 @@ fn text_may_contain_color_glyph(text: &str) -> bool {
     })
 }
 
-fn text_layout_safe_scale(text: &str, max_font_size_px: f32, ppp: f32) -> f32 {
+pub(crate) fn text_layout_safe_scale(text: &str, max_font_size_px: f32, ppp: f32) -> f32 {
     if !max_font_size_px.is_finite() || max_font_size_px <= 0.0 {
         return 1.0;
     }
@@ -11618,7 +11618,7 @@ fn scale_galley_inner(
 /// Scales a laid-out [`egui::Galley`] uniformly in point space and folds the subpixel
 /// residual into row positions so `Tessellator`'s `round_text_to_pixels` never snaps
 /// canvas text by ±1px during zoom or pan.
-fn transform_galley_for_subpixel_zoom(
+pub(crate) fn transform_galley_for_subpixel_zoom(
     base: &Arc<egui::Galley>,
     scale: f32,
     local_offset: Vec2,

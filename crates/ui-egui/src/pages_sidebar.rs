@@ -2491,6 +2491,16 @@ struct ThumbCacheKey {
 }
 
 #[derive(Clone)]
+struct ThumbTextItem {
+    line: String,
+    family: egui::FontFamily,
+    font_size: f32,
+    color: Color32,
+    rel_pos: egui::Vec2,
+    angle: f32,
+}
+
+#[derive(Clone)]
 struct ThumbForegroundCache {
     key: ThumbCacheKey,
     stroke_sources: Vec<Arc<InkStroke>>,
@@ -2498,8 +2508,7 @@ struct ThumbForegroundCache {
     shape_sources: Vec<Arc<papercraft_doc::GeometricShape>>,
     stroke_image: Option<egui::ColorImage>,
     stroke_texture: Option<egui::TextureHandle>,
-    cached_origin: egui::Pos2,
-    shapes: std::sync::Arc<Vec<egui::Shape>>,
+    texts: std::sync::Arc<Vec<ThumbTextItem>>,
 }
 
 fn arcs_match<T>(cached: &[Arc<T>], current: &[Arc<T>]) -> bool {
@@ -2915,13 +2924,11 @@ fn try_append_thumb_stroke(
 }
 
 fn build_thumbnail_foreground_assets(
-    p: &egui::Painter,
-    sheet_rect: egui::Rect,
+    sheet_size: egui::Vec2,
     page: &NotebookPage,
     theme: papercraft_doc::UiTheme,
     auto_contrast: bool,
-) -> (Option<egui::ColorImage>, Vec<egui::Shape>) {
-    let sheet_size = sheet_rect.size();
+) -> (Option<egui::ColorImage>, Vec<ThumbTextItem>) {
     let tex_w = ((sheet_size.x * 2.0).round() as usize).clamp(16, 512);
     let tex_h = ((sheet_size.y * 2.0).round() as usize).clamp(16, 512);
     let mut image =
@@ -2935,7 +2942,7 @@ fn build_thumbnail_foreground_assets(
         (auto_contrast, page.paper_color)
     };
     let mut stroke_scratch = Vec::new();
-    let mut heading_shapes = Vec::new();
+    let mut text_items = Vec::new();
     let mut shaped_lines_emitted = 0_usize;
 
     for step in page.paint_steps() {
@@ -2966,10 +2973,9 @@ fn build_thumbnail_foreground_assets(
                 if let Some(item) = page.texts.get(idx) {
                     append_thumbnail_single_text_asset(
                         &mut image,
-                        &mut heading_shapes,
+                        &mut text_items,
                         &mut shaped_lines_emitted,
-                        p,
-                        sheet_rect,
+                        sheet_size,
                         page,
                         item,
                         theme,
@@ -2993,7 +2999,7 @@ fn build_thumbnail_foreground_assets(
     }
 
     let has_pixels = !page.strokes.is_empty() || !page.shapes.is_empty() || !page.texts.is_empty();
-    (has_pixels.then_some(image), heading_shapes)
+    (has_pixels.then_some(image), text_items)
 }
 
 fn paint_thumbnail_foreground_cached(
@@ -3075,9 +3081,8 @@ fn paint_thumbnail_foreground_cached(
             if !appended && !within_budget {
                 ui.ctx().request_repaint();
             } else if !appended {
-                let (maybe_img, built_shapes) = build_thumbnail_foreground_assets(
-                    ui.painter(),
-                    sheet_rect,
+                let (maybe_img, built_texts) = build_thumbnail_foreground_assets(
+                    sheet_rect.size(),
                     page,
                     target.theme,
                     target.auto_contrast,
@@ -3102,8 +3107,7 @@ fn paint_thumbnail_foreground_cached(
                     shape_sources: page.shapes.clone(),
                     stroke_image,
                     stroke_texture,
-                    cached_origin: sheet_rect.min,
-                    shapes: std::sync::Arc::new(built_shapes),
+                    texts: std::sync::Arc::new(built_texts),
                 });
             }
             if let Some(updated) = &entry {
@@ -3120,15 +3124,32 @@ fn paint_thumbnail_foreground_cached(
     if let Some(tex) = &entry.stroke_texture {
         paint_thumb_texture_quad(&clipped, sheet_rect, tex.id());
     }
-    if !entry.shapes.is_empty() {
-        let delta = sheet_rect.min - entry.cached_origin;
-        let needs_translate = delta.length_sq() > 1e-6;
-        for shape in entry.shapes.iter() {
-            let mut s = shape.clone();
-            if needs_translate {
-                s.translate(delta);
-            }
-            clipped.add(s);
+    if !entry.texts.is_empty() {
+        let ppp = clipped.pixels_per_point();
+        for txt in entry.texts.iter() {
+            // Re-resolve galleys via egui's cache on paint so font-atlas clears or DPI
+            // changes can never leave stale UV coordinates inside thumbnail previews.
+            let layout_scale =
+                crate::canvas::text_layout_safe_scale(&txt.line, txt.font_size, ppp);
+            let safe_font_size = (txt.font_size * layout_scale).max(1.0);
+            let galley = clipped.layout_no_wrap(
+                txt.line.clone(),
+                egui::FontId::new(safe_font_size, txt.family.clone()),
+                txt.color,
+            );
+            let galley = if layout_scale < 1.0 - 1e-5 {
+                crate::canvas::transform_galley_for_subpixel_zoom(
+                    &galley,
+                    1.0 / layout_scale,
+                    egui::Vec2::ZERO,
+                )
+            } else {
+                galley
+            };
+            let pos = sheet_rect.min + txt.rel_pos;
+            clipped.add(egui::Shape::Text(
+                egui::epaint::TextShape::new(pos, galley, txt.color).with_angle(txt.angle),
+            ));
         }
     }
 }
@@ -3265,18 +3286,17 @@ fn rasterize_thumb_micro_line(
 #[allow(clippy::too_many_arguments)]
 fn append_thumbnail_single_text_asset(
     image: &mut egui::ColorImage,
-    out: &mut Vec<egui::Shape>,
+    out: &mut Vec<ThumbTextItem>,
     shaped_lines_emitted: &mut usize,
-    p: &egui::Painter,
-    sheet_rect: egui::Rect,
+    sheet_size: egui::Vec2,
     page: &NotebookPage,
     item: &papercraft_doc::TextItem,
     theme: papercraft_doc::UiTheme,
     auto_contrast: bool,
 ) {
     let [tex_w, tex_h] = image.size;
-    let sx = sheet_rect.width() / page.width.max(1) as f32;
-    let sy = sheet_rect.height() / page.height.max(1) as f32;
+    let sx = sheet_size.x / page.width.max(1) as f32;
+    let sy = sheet_size.y / page.height.max(1) as f32;
     let scale = sx.min(sy);
     let sx_img = (tex_w as f32) / page.width.max(1) as f32;
     let sy_img = (tex_h as f32) / page.height.max(1) as f32;
@@ -3287,7 +3307,11 @@ fn append_thumbnail_single_text_asset(
     };
     let item = item.sanitized();
     let color = to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, item.color, false));
-    let raw_font_size = (item.size * scale).clamp(1.0, 7.0);
+    let max_thumb_font = sheet_size
+        .x
+        .max(sheet_size.y)
+        .clamp(7.0, papercraft_doc::MAX_TEXT_SIZE);
+    let raw_font_size = (item.size * scale).clamp(1.0, max_thumb_font);
     let max_w = item.effective_max_width(page.width);
     let lines = papercraft_doc::wrap_text_lines(&item.text, max_w, |ch| {
         let base = if item.font == papercraft_doc::TextFont::Monospace {
@@ -3322,25 +3346,27 @@ fn append_thumbnail_single_text_asset(
         }
         return;
     }
-    let font_size = raw_font_size.round().clamp(3.0, 7.0);
-    let pos = egui::pos2(
-        sheet_rect.left() + item.x as f32 * sx,
-        sheet_rect.top() + item.y as f32 * sy,
-    );
+    let font_size = raw_font_size.clamp(3.0, max_thumb_font);
+    let rel_pos = egui::vec2(item.x as f32 * sx, item.y as f32 * sy);
     let family = match item.font {
         papercraft_doc::TextFont::Sans => egui::FontFamily::Proportional,
         papercraft_doc::TextFont::Monospace => egui::FontFamily::Monospace,
     };
-    let font_id = egui::FontId::new(font_size, family);
+    let angle = item.angle_degrees.to_radians() as f32;
+    let rot = egui::emath::Rot2::from_angle(angle);
     for (line_idx, line) in lines.into_iter().enumerate() {
         if *shaped_lines_emitted >= 24 {
             break;
         }
-        let line_pos = pos + egui::vec2(0.0, font_size * item.line_spacing * line_idx as f32);
-        let galley = p.layout_no_wrap(line, font_id.clone(), color);
-        out.push(egui::Shape::Text(egui::epaint::TextShape::new(
-            line_pos, galley, color,
-        )));
+        let line_offset = rot * egui::vec2(0.0, font_size * item.line_spacing * line_idx as f32);
+        out.push(ThumbTextItem {
+            line,
+            family: family.clone(),
+            font_size,
+            color,
+            rel_pos: rel_pos + line_offset,
+            angle,
+        });
         *shaped_lines_emitted += 1;
     }
 }
@@ -6312,12 +6338,11 @@ mod tests {
         let mut img_opt = None;
         let mut overlay_count = 0usize;
         let raw = egui::RawInput::default();
-        let out = ctx.run_ui(raw, |ui| {
+        let out = ctx.run_ui(raw, |_ui| {
             let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 140.0));
             doc.with_resolved_page(0, |page| {
                 let (img, shapes) = build_thumbnail_foreground_assets(
-                    ui.painter(),
-                    rect,
+                    rect.size(),
                     page,
                     papercraft_doc::UiTheme::Light,
                     true,
@@ -6335,6 +6360,88 @@ mod tests {
         if let Some(img) = img_opt {
             assert!(img.pixels.iter().any(|p| p.a() > 0));
         }
+    }
+
+    #[test]
+    fn thumbnail_preview_renders_large_emoji_proportionally_in_color() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "text.insert",
+                &json!({
+                    "x": 60.0,
+                    "y": 140.0,
+                    "text": "😃",
+                    "size": 686.51,
+                    "font": "Sans",
+                }),
+            )
+            .unwrap();
+        let sheet_rect =
+            egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 140.0));
+        let expected_scale = (sheet_rect.width() / app.session.doc.width.max(1) as f32)
+            .min(sheet_rect.height() / app.session.doc.height.max(1) as f32);
+        let expected_font_size = 686.51 * expected_scale;
+
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        })
+        .drop_without_applying_deltas();
+
+        let mut emitted = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.session.doc.with_resolved_page(0, |page| {
+                    paint_thumbnail_foreground_cached(
+                        ui,
+                        sheet_rect,
+                        ThumbForegroundTarget {
+                            page,
+                            notebook_idx: 0,
+                            page_idx: 0,
+                            scope: "test_emoji_thumb",
+                            theme: papercraft_doc::UiTheme::Light,
+                            auto_contrast: false,
+                            defer_rebuild: false,
+                            frame_counter: 1,
+                        },
+                    );
+                });
+            },
+        );
+        for c in std::mem::take(&mut out.shapes) {
+            if let egui::Shape::Text(ts) = c.shape {
+                emitted.push(ts);
+            }
+        }
+        out.drop_without_applying_deltas();
+
+        let emoji_ts = emitted
+            .iter()
+            .find(|ts| ts.galley.text() == "😃")
+            .expect("expected emoji TextShape in page thumbnail preview");
+        assert!(
+            emoji_ts
+                .galley
+                .rows
+                .iter()
+                .flat_map(|r| &r.row.glyphs)
+                .any(|g| g.is_color),
+            "thumbnail emoji must retain color glyph presentation"
+        );
+        assert!(
+            emoji_ts.galley.size().y >= expected_font_size * 0.7,
+            "thumbnail emoji must scale proportionally (expected ~{expected_font_size:.1} pt), got {:?}",
+            emoji_ts.galley.size()
+        );
     }
 
     #[test]
@@ -6692,11 +6799,10 @@ mod tests {
             let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 125.0));
             let fg_ctx = egui::Context::default();
             let mut has_fg = false;
-            let out2 = fg_ctx.run_ui(egui::RawInput::default(), |ui| {
+            let out2 = fg_ctx.run_ui(egui::RawInput::default(), |_ui| {
                 doc.with_resolved_page(0, |page| {
                     let (img, _) = build_thumbnail_foreground_assets(
-                        ui.painter(),
-                        rect,
+                        rect.size(),
                         page,
                         papercraft_doc::UiTheme::Light,
                         true,
