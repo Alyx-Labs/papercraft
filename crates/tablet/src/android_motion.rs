@@ -417,7 +417,8 @@ pub fn is_stylus_device_name(name: &str) -> bool {
 fn is_within_tap_debounce(last_ms: Option<i64>, event_time_ms: i64) -> bool {
     event_time_ms >= 0
         && last_ms.is_some_and(|prev| {
-            event_time_ms >= prev && event_time_ms.saturating_sub(prev) <= OEM_DOUBLE_TAP_DEBOUNCE_MS
+            event_time_ms >= prev
+                && event_time_ms.saturating_sub(prev) <= OEM_DOUBLE_TAP_DEBOUNCE_MS
         })
 }
 
@@ -2776,13 +2777,17 @@ mod tests {
         // Broadcast emits 1 press + 1 tap gesture and debounces duplicate broadcast and 718 key.
         assert!(state.push_tap_gesture(true, 1000));
         assert!(!state.push_tap_gesture(true, 1050));
-        assert!(!state.push_key_event(RawAndroidKeyEvent {
-            key_code: KEYCODE_OEM_STYLUS_DOUBLE_TAP,
-            action: KEY_ACTION_DOWN,
-            down_time_ms: 1080,
-            event_time_ms: 1080,
-            ..RawAndroidKeyEvent::default()
-        }).needs_repaint);
+        assert!(
+            !state
+                .push_key_event(RawAndroidKeyEvent {
+                    key_code: KEYCODE_OEM_STYLUS_DOUBLE_TAP,
+                    action: KEY_ACTION_DOWN,
+                    down_time_ms: 1080,
+                    event_time_ms: 1080,
+                    ..RawAndroidKeyEvent::default()
+                })
+                .needs_repaint
+        );
 
         // Dual broadcast -> synthetic KeyEvent pulse within debounce suppresses both press & tap.
         state.push_key_event(RawAndroidKeyEvent {
@@ -3075,7 +3080,11 @@ mod tests {
 
         // Extended keys map only when from_stylus_source == true.
         for (key, scan, expected) in [
-            (KEYCODE_TV_SATELLITE_SERVICE, 0, AndroidStylusKeyTarget::Primary),
+            (
+                KEYCODE_TV_SATELLITE_SERVICE,
+                0,
+                AndroidStylusKeyTarget::Primary,
+            ),
             (KEYCODE_BUTTON_1, 0, AndroidStylusKeyTarget::Primary),
             (KEYCODE_BUTTON_2, 0, AndroidStylusKeyTarget::Secondary),
             (KEYCODE_F13, 0, AndroidStylusKeyTarget::Primary),
@@ -3084,8 +3093,16 @@ mod tests {
             (KEYCODE_F16, 0, AndroidStylusKeyTarget::Secondary),
             (KEYCODE_F17, 0, AndroidStylusKeyTarget::Primary),
             (KEYCODE_F24 + 10, 0, AndroidStylusKeyTarget::Primary),
-            (KEYCODE_UNKNOWN, SCAN_BTN_SIDE, AndroidStylusKeyTarget::Primary),
-            (KEYCODE_UNKNOWN, SCAN_BTN_EXTRA, AndroidStylusKeyTarget::Secondary),
+            (
+                KEYCODE_UNKNOWN,
+                SCAN_BTN_SIDE,
+                AndroidStylusKeyTarget::Primary,
+            ),
+            (
+                KEYCODE_UNKNOWN,
+                SCAN_BTN_EXTRA,
+                AndroidStylusKeyTarget::Secondary,
+            ),
             (KEYCODE_UNKNOWN, 599, AndroidStylusKeyTarget::Primary),
         ] {
             assert_eq!(classify_stylus_key_event(key, scan, true), Some(expected));
@@ -3094,7 +3111,10 @@ mod tests {
 
         // Non-button Linux evdev digitizer tool scan codes never trigger buttons.
         for tool_scan in [0x140, 0x145, 0x14a, 0x14d] {
-            assert_eq!(classify_stylus_key_event(KEYCODE_UNKNOWN, tool_scan, true), None);
+            assert_eq!(
+                classify_stylus_key_event(KEYCODE_UNKNOWN, tool_scan, true),
+                None
+            );
         }
     }
 }

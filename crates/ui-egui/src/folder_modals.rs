@@ -332,9 +332,7 @@ fn draw_customize_mode_switch(ui: &mut egui::Ui, tab: &mut FolderCustomizeTab, t
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(match candidate {
                                 FolderCustomizeTab::Color => "Choose a color for this folder",
-                                FolderCustomizeTab::Icon => {
-                                    "Choose an icon for this folder"
-                                }
+                                FolderCustomizeTab::Icon => "Choose an icon for this folder",
                             })
                             .clicked()
                         {
@@ -393,7 +391,8 @@ fn draw_folder_icon_picker(ui: &mut egui::Ui, selected: &mut Option<String>, t: 
         }
 
         for &(label, token, _) in crate::library_folders::FOLDER_ICON_PRESETS {
-            let active = crate::library_folders::folder_icon_value_matches(selected.as_deref(), token);
+            let active =
+                crate::library_folders::folder_icon_value_matches(selected.as_deref(), token);
             let (rect, resp) = ui.allocate_exact_size(tile_size, Sense::click());
             if ui.is_rect_visible(rect) {
                 let p = ui.painter();
@@ -2068,7 +2067,10 @@ mod tests {
         // through the draft and into persisted preferences.
         app.view.folder_dialog_icon = Some("lucide:trophy".to_string());
         let _ = render(&ctx, &mut app, Vec::new(), 0.18);
-        assert_eq!(app.view.folder_dialog_icon.as_deref(), Some("lucide:trophy"));
+        assert_eq!(
+            app.view.folder_dialog_icon.as_deref(),
+            Some("lucide:trophy")
+        );
 
         let teal = Color::from_hex("#0D9488").unwrap();
         app.view.folder_dialog_color = Some(teal);
@@ -2082,7 +2084,10 @@ mod tests {
 
         // RenameFolder preserves, updates, and clears folder icon presets.
         open_rename_folder(&mut app, "Math/Algebra");
-        assert_eq!(app.view.folder_dialog_icon.as_deref(), Some("lucide:trophy"));
+        assert_eq!(
+            app.view.folder_dialog_icon.as_deref(),
+            Some("lucide:trophy")
+        );
         app.view.folder_dialog_icon = Some("lucide:brain".to_string());
         assert!(submit_rename_folder(&mut app));
         assert_eq!(

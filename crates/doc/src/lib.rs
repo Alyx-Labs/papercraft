@@ -11738,7 +11738,8 @@ mod tests {
 
     #[test]
     fn library_folder_icons_roundtrip_lucide_tokens_and_legacy_emoji() {
-        let mixed_json = r#"{"library_folder_icons":{"school":"lucide:trophy","old":"📚","bad":"a/b"}}"#;
+        let mixed_json =
+            r#"{"library_folder_icons":{"school":"lucide:trophy","old":"📚","bad":"a/b"}}"#;
         let mixed = serde_json::from_str::<UserStudioConfig>(mixed_json)
             .expect("mixed folder icon json")
             .sanitized();

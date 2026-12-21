@@ -2528,8 +2528,11 @@ fn draw_notebook_list_row(
             let pill_fill = crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, hover_t);
             let pill_fg = crate::motion::lerp_color(t.accent, t.primary_btn_fg, hover_t);
             p.rect_filled(open_rect, CornerRadius::same(7), pill_fill);
-            let open_g =
-                p.layout_no_wrap("Open".to_string(), egui::FontId::proportional(11.5), pill_fg);
+            let open_g = p.layout_no_wrap(
+                "Open".to_string(),
+                egui::FontId::proportional(11.5),
+                pill_fg,
+            );
             p.galley(
                 pos2(
                     open_rect.center().x - open_g.size().x * 0.5,
@@ -2552,12 +2555,18 @@ fn draw_notebook_list_row(
     let text_left = cover_slot.right() + 10.0;
     let info_w = (text_right - text_left).max(40.0);
     let show_chips = !compact_list && info_w >= 140.0;
-    let info_rect = Rect::from_min_max(pos2(text_left, inner.top()), pos2(text_right, inner.bottom()));
+    let info_rect = Rect::from_min_max(
+        pos2(text_left, inner.top()),
+        pos2(text_right, inner.bottom()),
+    );
 
     if ui.is_rect_visible(rect) {
         let mut content_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(inner.min, pos2(text_right, inner.bottom())))
+                .max_rect(Rect::from_min_max(
+                    inner.min,
+                    pos2(text_right, inner.bottom()),
+                ))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         if drag_vis.is_drag_source {
@@ -2565,7 +2574,8 @@ fn draw_notebook_list_row(
         }
         let cp = content_ui.painter();
         let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
-        let cover_rect = crate::cover_art::adaptive_notebook_cover_rect(cover_slot, dims, false, 0.0);
+        let cover_rect =
+            crate::cover_art::adaptive_notebook_cover_rect(cover_slot, dims, false, 0.0);
         crate::cover_art::paint_notebook_cover_with_custom(
             cp,
             cover_rect,
@@ -2614,7 +2624,11 @@ fn draw_notebook_list_row(
         let title_w = title_galley.size().x;
         let title_h = title_galley.size().y;
         cp.galley(pos2(title_x, text_top), title_galley, title_color);
-        cp.galley(pos2(text_left, text_top + title_h + 2.0), sub_galley, t.text_muted);
+        cp.galley(
+            pos2(text_left, text_top + title_h + 2.0),
+            sub_galley,
+            t.text_muted,
+        );
 
         if has_chips {
             let mut chip_x = title_x + title_w + 6.0;
@@ -4551,8 +4565,7 @@ mod tests {
             );
 
             assert!(
-                m.card_rects.len() >= 3
-                    && m.card_rects.len() == notebook_count,
+                m.card_rects.len() >= 3 && m.card_rects.len() == notebook_count,
                 "notebooks at {size:?}: expected {notebook_count}, got {}",
                 m.card_rects.len()
             );
@@ -5939,9 +5952,7 @@ mod tests {
             },
         );
         assert!(
-            !out.shapes
-                .iter()
-                .any(|c| has_folder_emoji_glyph(&c.shape)),
+            !out.shapes.iter().any(|c| has_folder_emoji_glyph(&c.shape)),
             "folder scope header must render the sidebar folder icon instead of replacing it with the custom emoji"
         );
         let has_soft_badge = out.shapes.iter().any(|c| match &c.shape {
@@ -6035,9 +6046,18 @@ mod tests {
             collect_texts(&c.shape, &mut wide_texts);
         }
         out_wide.drop_without_applying_deltas();
-        assert_eq!(wide_badges, 0, "notebook list row must not draw a bordered sync badge");
-        assert_eq!(wide_dots, 1, "notebook list row must draw one inline sync dot");
-        assert!(wide_texts.iter().any(|s| s == "Open"), "expected Open pill on wide list row");
+        assert_eq!(
+            wide_badges, 0,
+            "notebook list row must not draw a bordered sync badge"
+        );
+        assert_eq!(
+            wide_dots, 1,
+            "notebook list row must draw one inline sync dot"
+        );
+        assert!(
+            wide_texts.iter().any(|s| s == "Open"),
+            "expected Open pill on wide list row"
+        );
 
         // Clicking the three-dot button opens the full notebook actions menu.
         let more_pos = pos2(row_rect.right() - 12.0 - 13.0, row_rect.center().y);
@@ -6121,7 +6141,10 @@ mod tests {
             collect_texts(&c.shape, &mut compact_texts);
         }
         out_compact.drop_without_applying_deltas();
-        assert_eq!(compact_dots, 1, "compact notebook list row must draw one inline sync dot");
+        assert_eq!(
+            compact_dots, 1,
+            "compact notebook list row must draw one inline sync dot"
+        );
         assert!(
             !compact_texts.iter().any(|s| s == "Open"),
             "compact notebook list row should omit Open pill like folder rows"

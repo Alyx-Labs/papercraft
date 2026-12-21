@@ -5961,8 +5961,11 @@ fn build_text_layout_job_for_item_scaled(
         hide_list_prefix: true,
         highlight_math: None,
     };
-    let layout_scale =
-        text_layout_safe_scale(&item.text, spec_max_font_size_px(&spec), p.pixels_per_point());
+    let layout_scale = text_layout_safe_scale(
+        &item.text,
+        spec_max_font_size_px(&spec),
+        p.pixels_per_point(),
+    );
     if item.max_width.is_none() && item.alignment != TextAlignment::Left {
         let mut measure_spec = spec.clone();
         measure_spec.alignment = TextAlignment::Left;
@@ -11604,7 +11607,8 @@ fn emit_committed_text_index(
     let total_scaled_diff = (total_scale - 1.0).abs() > 1e-5;
     let screen = xf.to_screen(Point::new(entry.clean.x, entry.clean.y));
     let top_left = pos2(screen.x as f32, screen.y as f32);
-    let galley_origin = top_left + entry.rot * Vec2::new(-base_galley.rect.left() * total_scale, 0.0);
+    let galley_origin =
+        top_left + entry.rot * Vec2::new(-base_galley.rect.left() * total_scale, 0.0);
     let snapped_pos = egui::emath::GuiRounding::round_to_pixels(galley_origin, ctx.safe_ppp);
     let world_residual = galley_origin - snapped_pos;
     let local_residual = if entry.angle.abs() <= f32::EPSILON {
@@ -28315,7 +28319,8 @@ mod tests {
     fn large_emoji_safe_scale_guards_epaint_color_canvas_limit() {
         assert!(3.0 * MAX_SAFE_COLOR_GLYPH_PHYSICAL_PX <= epaint::text::MAX_GLYPH_SIZE as f32);
 
-        for sample in ["😃", "❤️", "1️⃣", "🇧🇷", "©", "⭐", "👨‍👩‍👧‍👦"] {
+        for sample in ["😃", "❤️", "1️⃣", "🇧🇷", "©", "⭐", "👨‍👩‍👧‍👦"]
+        {
             assert!(text_may_contain_color_glyph(sample), "{sample:?}");
         }
         for sample in ["", "Hello", "Hello, world!", "Olá, ação, café — 100%"] {
@@ -28559,8 +28564,8 @@ mod tests {
                     offset_y: 0.0,
                 };
                 let tokens = Tokens::light();
-                let emit_ctx = prepare_committed_text_cache(&mut app, p, &tokens)
-                    .expect("committed text ctx");
+                let emit_ctx =
+                    prepare_committed_text_cache(&mut app, p, &tokens).expect("committed text ctx");
                 let clip = Rect::EVERYTHING;
                 for i in 0..app.canvas_cache.texts.items.len() {
                     emit_committed_text_index(&mut app, p, clip, xf, &emit_ctx, i);
@@ -28599,7 +28604,8 @@ mod tests {
                 ts.galley.mesh_bounds,
                 ts.galley.text()
             );
-            let (w, h, br_fill) = glyph_atlas_alpha_stats(&atlas, glyph.uv_rect.min, glyph.uv_rect.max);
+            let (w, h, br_fill) =
+                glyph_atlas_alpha_stats(&atlas, glyph.uv_rect.min, glyph.uv_rect.max);
             let aspect = w as f32 / h as f32;
             assert!(
                 w <= 512 && h <= 512,

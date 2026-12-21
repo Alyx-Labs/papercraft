@@ -183,9 +183,10 @@ extern "system" fn native_on_stylus_tap_gesture<'local>(
     unowned_env
         .with_env(|_env| -> jni::errors::Result<()> {
             let is_primary = button_index == 0;
-            let needs_repaint = state_lock().lock().ok().is_some_and(|mut guard| {
-                guard.motion.push_tap_gesture(is_primary, event_time_ms)
-            });
+            let needs_repaint = state_lock()
+                .lock()
+                .ok()
+                .is_some_and(|mut guard| guard.motion.push_tap_gesture(is_primary, event_time_ms));
             if needs_repaint {
                 request_repaint();
             }

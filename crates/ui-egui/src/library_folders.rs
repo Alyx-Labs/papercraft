@@ -2973,7 +2973,11 @@ pub(crate) const FOLDER_ICON_PRESETS: &[(&str, &str, Icon)] = &[
     ("Light Bulb", "lucide:lightbulb", Icon::FolderLightBulb),
     ("Globe", "lucide:globe", Icon::FolderGlobe),
     ("Compass", "lucide:compass", Icon::FolderCompass),
-    ("Graduation", "lucide:graduation-cap", Icon::FolderGraduation),
+    (
+        "Graduation",
+        "lucide:graduation-cap",
+        Icon::FolderGraduation,
+    ),
     ("Briefcase", "lucide:briefcase", Icon::FolderBriefcase),
     ("Laptop", "lucide:laptop", Icon::FolderLaptop),
     ("Gear", "lucide:settings-2", Icon::FolderGear),
@@ -4928,9 +4932,7 @@ mod tests {
                 }
                 fn count_sync_dots(shape: &egui::Shape, fg: Color32) -> usize {
                     match shape {
-                        egui::Shape::Circle(c)
-                            if c.fill == fg && (c.radius - 3.5).abs() <= 0.5 =>
-                        {
+                        egui::Shape::Circle(c) if c.fill == fg && (c.radius - 3.5).abs() <= 0.5 => {
                             1
                         }
                         egui::Shape::Vec(items) => {

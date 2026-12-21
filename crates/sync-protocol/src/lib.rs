@@ -34,7 +34,10 @@ pub use compatibility::ServerCompatibilityStatus;
 /// drop folder emoji icons, cover pages, or uploaded covers, or reject new covers on push.
 /// v5 adds `NotebookCover::NoCover` (binary v2 cover tag `25` and JSON variant `"NoCover"`)
 /// which older v4 servers would reject on decode.
-pub const PROTOCOL_VERSION: u32 = 5;
+/// v6 raises `MAX_FOLDER_ICON_CHARS` (`16 -> 32`) and `MAX_FOLDER_ICON_BYTES` (`64 -> 96`)
+/// for `lucide:<name>` folder icon tokens (up to 21 chars), which older v5 servers would
+/// silently drop when sanitizing `UserStudioConfig` on push.
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.
