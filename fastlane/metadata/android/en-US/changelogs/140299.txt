@@ -1,0 +1,5 @@
+- Replaced folder emoji presets with 39 Lucide icons (legacy emojis map automatically) and bumped sync protocol to v6
+- Fixed clipping of oversized emojis and mixed math in canvas text and the inline editor
+- Improved Android stylus double-tap broadcasts, short hover pulses, and button deduplication
+- Matched notebook list rows to folder rows with inline sync dots, Open pills, and more menus
+- Switched phone-width Home library grids to a 2-column layout
