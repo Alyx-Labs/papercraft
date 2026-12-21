@@ -1,0 +1,11 @@
+Features:
+- Added Infinite Flow continuous scroll and Blueprint drafting mode with out-of-bounds page badges.
+- Improved Android stylus barrel button and eraser-end support.
+
+Improvements:
+- Memorized zoom and pan per notebook and kept camera position across page changes.
+- Jumped the Pages sidebar straight to the active page when opening or switching notebooks.
+
+Bug Fixes:
+- Fixed scaled emoji clipping, zoom resizing, and page thumbnail previews.
+- Aligned folder modal color swatches.
