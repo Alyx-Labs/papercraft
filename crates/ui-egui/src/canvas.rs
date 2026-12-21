@@ -5545,11 +5545,22 @@ fn draft_link_byte_spans(text: &str, link_draft: Option<&str>) -> Vec<(usize, us
     Vec::new()
 }
 
+/// Maximum font size in logical screen pixels when zooming canvas text.
+/// Actual rasterization is kept safely bounded by `text_layout_safe_scale`.
+const MAX_SCALED_TEXT_SIZE_PX: f32 = MAX_TEXT_SIZE * 8.0;
+
 fn quantize_layout_font_size(size_px: f32) -> f32 {
     if !size_px.is_finite() {
         return 16.0;
     }
     size_px.clamp(1.0, MAX_TEXT_SIZE)
+}
+
+fn sanitize_scaled_text_size_px(size_px: f32) -> f32 {
+    if !size_px.is_finite() {
+        return 16.0;
+    }
+    size_px.clamp(1.0, MAX_SCALED_TEXT_SIZE_PX)
 }
 
 fn push_valid_byte_bounds(text: &str, pairs: &[(usize, usize)], bounds: &mut Vec<usize>) {
@@ -5743,9 +5754,9 @@ fn text_layout_safe_scale(text: &str, max_font_size_px: f32, ppp: f32) -> f32 {
     } else {
         MAX_SAFE_OUTLINE_GLYPH_PHYSICAL_PX
     };
-    let physical_px = max_font_size_px * safe_ppp;
-    if physical_px > cap_px {
-        (cap_px / physical_px).clamp(1.0 / 1024.0, 1.0)
+    let logical_cap = (cap_px / safe_ppp).min(MAX_TEXT_SIZE);
+    if max_font_size_px > logical_cap {
+        (logical_cap / max_font_size_px).clamp(1.0 / 1024.0, 1.0)
     } else {
         1.0
     }
@@ -5757,16 +5768,14 @@ fn spec_max_font_size_px(spec: &TextLayoutSpec) -> f32 {
     } else {
         1.0
     };
-    let base = if spec.size_px.is_finite() {
-        spec.size_px.clamp(1.0, MAX_TEXT_SIZE)
-    } else {
-        16.0
-    };
+    let base = sanitize_scaled_text_size_px(spec.size_px);
     spec.spans
         .iter()
         .filter_map(|s| s.size.filter(|sz| sz.is_finite()))
         .fold(base, |acc, s| {
-            acc.max((s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * safe_zoom).clamp(1.0, MAX_TEXT_SIZE))
+            acc.max(sanitize_scaled_text_size_px(
+                s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * safe_zoom,
+            ))
         })
 }
 
@@ -5939,7 +5948,7 @@ fn build_text_layout_job_for_item_scaled(
     color: Color32,
     ink_ctx: Option<TextInkResolveCtx>,
 ) -> (egui::text::LayoutJob, f32) {
-    let size_px = (item.size * zoom).clamp(1.0, MAX_TEXT_SIZE);
+    let size_px = sanitize_scaled_text_size_px(item.size * zoom);
     let max_width_px = item.effective_max_width(doc_width) * zoom.max(0.05);
     let link_spans = item
         .resolved_links()
@@ -6278,7 +6287,7 @@ fn text_selection_geometry_from_size_in_clip(
     clip_rect: Rect,
 ) -> TextSelectionGeometry {
     let safe_zoom = zoom.max(0.05);
-    let size_px = (item.size * zoom).clamp(1.0, MAX_TEXT_SIZE);
+    let size_px = sanitize_scaled_text_size_px(item.size * zoom);
     let line_spacing = item.line_spacing.clamp(0.8, 3.0);
     let min_h = (size_px * line_spacing).max(size_px);
     let content_w = match item.max_width {
@@ -10750,7 +10759,7 @@ fn render_inline_text_editor(
     ));
     let pos = pos2(screen.x as f32, screen.y as f32);
     let safe_zoom = app.view.zoom.max(0.05);
-    let editor_font_size = (app.view.text_size_draft * app.view.zoom).clamp(1.0, MAX_TEXT_SIZE);
+    let editor_font_size = sanitize_scaled_text_size_px(app.view.text_size_draft * app.view.zoom);
     let line_spacing = app.view.text_line_spacing_draft.clamp(0.8, 3.0);
     let letter_spacing_px = app.view.text_letter_spacing_draft.clamp(-4.0, 32.0) * app.view.zoom;
     let has_explicit_max_width = app.view.text_max_width_draft.is_some();
@@ -11770,7 +11779,7 @@ fn sync_mixed_text_galleys(
     for line in &mixed.lines {
         for elem in &line.items {
             if let papercraft_engine::MixedLineItem::Text(run) = elem {
-                let raw_font_size = quantize_layout_font_size(run.size * ctx.layout_zoom);
+                let raw_font_size = sanitize_scaled_text_size_px(run.size * ctx.layout_zoom);
                 let layout_scale = text_layout_safe_scale(&run.text, raw_font_size, ctx.safe_ppp);
                 let font_size = quantize_layout_font_size(raw_font_size * layout_scale);
                 let run_color = to_color32(run.color);
@@ -28616,5 +28625,138 @@ mod tests {
                 "expected unclipped emoji matching reference: ref=({ref_aspect:.3}, {ref_br_fill:.3}) got=({aspect:.3}, {br_fill:.3})"
             );
         }
+    }
+
+    #[test]
+    fn large_emoji_scales_linearly_across_zoom_without_rebake_snap() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "x": 80.0,
+                    "y": 80.0,
+                    "text": "😃",
+                    "size": 686.51,
+                    "font": "Sans",
+                }),
+            )
+            .expect("add large emoji");
+        app.session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "x": 80.0,
+                    "y": 900.0,
+                    "text": "😃 $x$",
+                    "size": 686.51,
+                    "font": "Sans",
+                }),
+            )
+            .expect("add large mixed emoji+math");
+        app.view.zoom = 1.0;
+
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        })
+        .drop_without_applying_deltas();
+
+        let render_at = |app: &mut PaperCraftApp, time: f64, zoom: f32| -> (Vec<Rect>, Rect) {
+            app.view.zoom = zoom;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(4000.0, 4000.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let p = ui.painter();
+                    let xf = Affine2 {
+                        scale: f64::from(zoom),
+                        offset_x: 0.0,
+                        offset_y: 0.0,
+                    };
+                    let tokens = Tokens::light();
+                    let emit_ctx = prepare_committed_text_cache(app, p, &tokens)
+                        .expect("committed text ctx");
+                    let clip = Rect::EVERYTHING;
+                    for i in 0..app.canvas_cache.texts.items.len() {
+                        emit_committed_text_index(app, p, clip, xf, &emit_ctx, i);
+                    }
+                },
+            );
+            let mut bounds = Vec::new();
+            for c in std::mem::take(&mut out.shapes) {
+                if let egui::Shape::Text(ts) = c.shape
+                    && ts.galley.text().contains('😃')
+                {
+                    bounds.push(ts.galley.mesh_bounds);
+                }
+            }
+            out.drop_without_applying_deltas();
+            let item = app.session.doc.texts[0].as_ref();
+            let sel = text_selection_geometry_from_size_in_clip(
+                item,
+                Affine2 {
+                    scale: f64::from(zoom),
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                },
+                zoom,
+                bounds[0].size(),
+                Rect::EVERYTHING,
+            );
+            (
+                bounds,
+                Rect::from_min_size(sel.origin, sel.box_size),
+            )
+        };
+
+        let (base_bounds, _) = render_at(&mut app, 0.0, 1.0);
+        assert_eq!(base_bounds.len(), 2);
+        let base_plain_h = base_bounds[0].height();
+        let base_mixed_h = base_bounds[1].height();
+
+        // Check live zoom before rebake (time delta < 0.075 s) vs after rebake (time delta > 0.085 s)
+        // across zooms above MAX_TEXT_SIZE / 686.51 (~1.49x).
+        for (idx, zoom) in [0.4_f32, 0.5, 1.5, 2.0, 4.0, 6.0].into_iter().enumerate() {
+            let t0 = 1.0 + idx as f64;
+            let (live_bounds, _) = render_at(&mut app, t0, zoom);
+            let (rebaked_bounds, sel_rect) = render_at(&mut app, t0 + 0.2, zoom);
+            assert_eq!(live_bounds.len(), 2);
+            assert_eq!(rebaked_bounds.len(), 2);
+            for (kind, base_h, live_r, rebaked_r) in [
+                ("plain", base_plain_h, live_bounds[0], rebaked_bounds[0]),
+                ("mixed", base_mixed_h, live_bounds[1], rebaked_bounds[1]),
+            ] {
+                let expected_h = base_h * zoom;
+                assert!(
+                    (live_r.height() - expected_h).abs() / expected_h < 0.03,
+                    "{kind} live zoom={zoom}: expected h≈{expected_h:.1}, got {:.1}",
+                    live_r.height()
+                );
+                assert!(
+                    (rebaked_r.height() - expected_h).abs() / expected_h < 0.03,
+                    "{kind} rebaked zoom={zoom}: expected h≈{expected_h:.1}, got {:.1}",
+                    rebaked_r.height()
+                );
+                assert!(
+                    (live_r.height() - rebaked_r.height()).abs() / expected_h < 0.02,
+                    "{kind} zoom={zoom}: snapped on rebake live={:.1} rebaked={:.1}",
+                    live_r.height(),
+                    rebaked_r.height()
+                );
+            }
+            assert!(
+                sel_rect.height() >= 686.51 * zoom,
+                "selection min height must scale with zoom={zoom}: {:?}",
+                sel_rect
+            );
+        }
+
+        // Atlas must stay safely unclipped even at 600% zoom.
+        let atlas = ctx.fonts(|f| f.image());
+        assert!(atlas.size[0] >= 1024);
     }
 }

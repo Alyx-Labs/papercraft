@@ -383,6 +383,9 @@ pub struct Stylus {
     pending_synthetic_touches: VecDeque<(egui::TouchId, egui::TouchPhase, egui::Pos2)>,
     suppressed_proximity_touches: Vec<SuppressedProximityTouch>,
     frame_emulated_non_pen_press_positions: Vec<egui::Pos2>,
+    platform_eraser_end_active: bool,
+    platform_barrel_active: bool,
+    platform_secondary_barrel_active: bool,
     pub telemetry: StylusTelemetry,
     pub clock_ms: f64,
 }
@@ -739,15 +742,16 @@ impl Stylus {
             self.telemetry.tilt_x = s.tilt_x;
             self.telemetry.tilt_y = s.tilt_y;
             self.telemetry.rotation = s.rotation;
-            self.telemetry.eraser_inverted = s.eraser;
-            self.telemetry.barrel_held = s.barrel;
-            self.telemetry.secondary_barrel_held = s.barrel_secondary;
+            self.telemetry.eraser_inverted = s.eraser || self.platform_eraser_end_active;
+            self.telemetry.barrel_held = s.barrel || self.platform_barrel_active;
+            self.telemetry.secondary_barrel_held =
+                s.barrel_secondary || self.platform_secondary_barrel_active;
         } else {
             self.telemetry.hardware_active = false;
             self.telemetry.pressure = 1.0;
-            self.telemetry.eraser_inverted = false;
-            self.telemetry.barrel_held = false;
-            self.telemetry.secondary_barrel_held = false;
+            self.telemetry.eraser_inverted = self.platform_eraser_end_active;
+            self.telemetry.barrel_held = self.platform_barrel_active;
+            self.telemetry.secondary_barrel_held = self.platform_secondary_barrel_active;
         }
     }
 
@@ -1004,6 +1008,10 @@ impl Stylus {
         let barrel_held = sample.is_some_and(|s| s.barrel) || input.platform_barrel;
         let secondary_barrel_held =
             sample.is_some_and(|s| s.barrel_secondary) || input.platform_secondary_barrel;
+
+        self.platform_eraser_end_active = input.platform_end.unwrap_or(false);
+        self.platform_barrel_active = input.platform_barrel;
+        self.platform_secondary_barrel_active = input.platform_secondary_barrel;
 
         self.telemetry.eraser_inverted = eraser_inverted;
         self.telemetry.barrel_held = barrel_held;
@@ -5748,5 +5756,56 @@ mod tests {
         };
         stylus.sanitize_raw_input_with_proximity(&mut frame2, None, false, true);
         assert_eq!(frame2.events.last(), Some(&egui::Event::PointerGone));
+    }
+
+    #[test]
+    fn post_lift_frame_update_preserves_active_platform_button_telemetry() {
+        let mut stylus = Stylus::default();
+        let session = Session::default();
+        let dev = egui::TouchDeviceId(1);
+        let pen_id = egui::TouchId(7);
+        let pos = egui::pos2(120.0, 140.0);
+
+        // Frame 1: Button is held while pen lifts (TouchPhase::End).
+        let _ = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_barrel: true,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        stylus.update_for_frame(
+            1,
+            &[egui::Event::Touch {
+                device_id: dev,
+                id: pen_id,
+                phase: egui::TouchPhase::End,
+                pos,
+                force: Some(0.0),
+            }],
+            1000.0,
+        );
+        assert!(stylus.telemetry.barrel_held);
+
+        // Frame 2: Post-lift update clears feed.latest, but active platform_barrel keeps telemetry alive.
+        stylus.update_for_frame(2, &[], 1016.0);
+        assert!(stylus.telemetry.barrel_held);
+
+        // Once platform_barrel releases, telemetry clears cleanly on the next update.
+        let _ = stylus.evaluate_button_shortcuts(
+            &session,
+            false,
+            StylusButtonInput {
+                platform_barrel: false,
+                allow_shortcuts: true,
+                allow_instant_actions: true,
+                ..Default::default()
+            },
+        );
+        stylus.update_for_frame(3, &[], 1032.0);
+        assert!(!stylus.telemetry.barrel_held);
     }
 }

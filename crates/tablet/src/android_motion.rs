@@ -33,21 +33,52 @@ pub const HOVER_PHANTOM_MAX_PRESSURE: f32 = 0.005;
 pub const BUTTON_PRIMARY: i32 = 1;
 pub const BUTTON_SECONDARY: i32 = 2;
 pub const BUTTON_TERTIARY: i32 = 4;
+pub const BUTTON_BACK: i32 = 8;
+pub const BUTTON_FORWARD: i32 = 16;
 pub const BUTTON_STYLUS_PRIMARY: i32 = 32;
 pub const BUTTON_STYLUS_SECONDARY: i32 = 64;
 
-const STYLUS_PRIMARY_BUTTON_MASK: i32 = BUTTON_STYLUS_PRIMARY | BUTTON_SECONDARY;
-const STYLUS_SECONDARY_BUTTON_MASK: i32 = BUTTON_STYLUS_SECONDARY | BUTTON_TERTIARY;
+const STYLUS_PRIMARY_BUTTON_MASK: i32 = BUTTON_STYLUS_PRIMARY | BUTTON_SECONDARY | BUTTON_BACK;
+const STYLUS_SECONDARY_BUTTON_MASK: i32 = BUTTON_STYLUS_SECONDARY | BUTTON_TERTIARY | BUTTON_FORWARD;
 const EXPLICIT_STYLUS_BUTTON_MASK: i32 = BUTTON_STYLUS_PRIMARY | BUTTON_STYLUS_SECONDARY;
 
 pub const KEY_ACTION_DOWN: i32 = 0;
 pub const KEY_ACTION_UP: i32 = 1;
 
 pub const KEYCODE_UNKNOWN: i32 = 0;
+pub const KEYCODE_CAMERA: i32 = 27;
+pub const KEYCODE_MEDIA_PLAY_PAUSE: i32 = 85;
+pub const KEYCODE_MEDIA_NEXT: i32 = 87;
+pub const KEYCODE_MEDIA_PREVIOUS: i32 = 88;
 pub const KEYCODE_PAGE_UP: i32 = 92;
 pub const KEYCODE_PAGE_DOWN: i32 = 93;
+pub const KEYCODE_BUTTON_A: i32 = 96;
+pub const KEYCODE_BUTTON_B: i32 = 97;
+pub const KEYCODE_BUTTON_C: i32 = 98;
+pub const KEYCODE_BUTTON_X: i32 = 99;
+pub const KEYCODE_BUTTON_Y: i32 = 100;
+pub const KEYCODE_BUTTON_Z: i32 = 101;
+pub const KEYCODE_FORWARD: i32 = 125;
+pub const KEYCODE_F1: i32 = 131;
+pub const KEYCODE_F2: i32 = 132;
+pub const KEYCODE_F3: i32 = 133;
+pub const KEYCODE_F4: i32 = 134;
+pub const KEYCODE_F5: i32 = 135;
+pub const KEYCODE_F6: i32 = 136;
+pub const KEYCODE_F7: i32 = 137;
+pub const KEYCODE_F8: i32 = 138;
+pub const KEYCODE_F9: i32 = 139;
+pub const KEYCODE_F10: i32 = 140;
+pub const KEYCODE_F11: i32 = 141;
+pub const KEYCODE_F12: i32 = 142;
+pub const KEYCODE_PROG_RED: i32 = 183;
+pub const KEYCODE_PROG_GREEN: i32 = 184;
+pub const KEYCODE_PROG_YELLOW: i32 = 185;
+pub const KEYCODE_PROG_BLUE: i32 = 186;
 pub const KEYCODE_BUTTON_1: i32 = 188;
 pub const KEYCODE_BUTTON_2: i32 = 189;
+pub const KEYCODE_BUTTON_16: i32 = 203;
+pub const KEYCODE_ASSIST: i32 = 219;
 pub const KEYCODE_TV_SATELLITE_SERVICE: i32 = 240;
 pub const KEYCODE_STEM_PRIMARY: i32 = 264;
 pub const KEYCODE_STEM_1: i32 = 265;
@@ -326,20 +357,48 @@ fn is_linux_digi_non_button_tool_scan_code(scan_code: i32) -> bool {
 
 fn classify_stylus_source_fallback_key(key_code: i32) -> Option<AndroidStylusKeyTarget> {
     match key_code {
-        KEYCODE_PAGE_UP
+        KEYCODE_CAMERA
+        | KEYCODE_MEDIA_PLAY_PAUSE
+        | KEYCODE_MEDIA_NEXT
+        | KEYCODE_PAGE_UP
+        | KEYCODE_BUTTON_A
+        | KEYCODE_BUTTON_C
+        | KEYCODE_BUTTON_X
+        | KEYCODE_F1
+        | KEYCODE_F3
+        | KEYCODE_F5
+        | KEYCODE_F7
+        | KEYCODE_F9
+        | KEYCODE_F11
+        | KEYCODE_PROG_RED
+        | KEYCODE_PROG_YELLOW
+        | KEYCODE_BUTTON_1
+        | KEYCODE_ASSIST
+        | KEYCODE_TV_SATELLITE_SERVICE
         | KEYCODE_STEM_PRIMARY
         | KEYCODE_STEM_1
-        | KEYCODE_BUTTON_1
-        | KEYCODE_TV_SATELLITE_SERVICE
         | KEYCODE_F13
         | KEYCODE_F15
         | KEYCODE_F17
         | KEYCODE_F18
         | KEYCODE_F20 => Some(AndroidStylusKeyTarget::Primary),
-        KEYCODE_PAGE_DOWN
+        KEYCODE_MEDIA_PREVIOUS
+        | KEYCODE_PAGE_DOWN
+        | KEYCODE_BUTTON_B
+        | KEYCODE_BUTTON_Y
+        | KEYCODE_BUTTON_Z
+        | KEYCODE_FORWARD
+        | KEYCODE_F2
+        | KEYCODE_F4
+        | KEYCODE_F6
+        | KEYCODE_F8
+        | KEYCODE_F10
+        | KEYCODE_F12
+        | KEYCODE_PROG_GREEN
+        | KEYCODE_PROG_BLUE
+        | KEYCODE_BUTTON_2..=KEYCODE_BUTTON_16
         | KEYCODE_STEM_2
         | KEYCODE_STEM_3
-        | KEYCODE_BUTTON_2
         | KEYCODE_F14
         | KEYCODE_F16
         | KEYCODE_F19
@@ -396,8 +455,30 @@ pub fn classify_stylus_key_event(
 #[must_use]
 pub fn is_strong_stylus_device_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    const SUBSTRINGS: [&str; 7] = [
-        "stylus", "pencil", "ts_pen", "spen", "s-pen", "mpen", "m-pen",
+    const SUBSTRINGS: [&str; 23] = [
+        "stylus",
+        "pencil",
+        "ts_pen",
+        "spen",
+        "s-pen",
+        "mpen",
+        "m-pen",
+        "magicpen",
+        "magic-pen",
+        "magic_pen",
+        "honorpen",
+        "honor-pen",
+        "honor_pen",
+        "hn_pen",
+        "hw_pen",
+        "ble_pen",
+        "bt_pen",
+        "smartpen",
+        "smart-pen",
+        "smart_pen",
+        "activepen",
+        "active-pen",
+        "active_pen",
     ];
     SUBSTRINGS.iter().any(|token| lower.contains(token))
 }
@@ -433,6 +514,41 @@ fn is_synthetic_tap_pulse(
     end >= start
         && end.saturating_sub(start) <= SYNTHETIC_KEY_PULSE_MAX_MS
         && !is_within_tap_debounce(last_tap_ms, end)
+}
+
+fn update_motion_button_latch(
+    action: i32,
+    state_down: bool,
+    act_down: bool,
+    motion_down: &mut bool,
+    action_down: &mut bool,
+    motion_stream_seen: &mut bool,
+) {
+    match action {
+        ACTION_BUTTON_PRESS => {
+            *motion_down = state_down;
+            if act_down {
+                *action_down = true;
+                *motion_stream_seen = false;
+            }
+        }
+        ACTION_BUTTON_RELEASE => {
+            *motion_down = state_down && !act_down;
+            if act_down {
+                *action_down = false;
+                *motion_stream_seen = false;
+            }
+        }
+        _ => {
+            *motion_down = state_down;
+            if state_down {
+                *motion_stream_seen = true;
+            } else if *action_down && *motion_stream_seen {
+                *action_down = false;
+                *motion_stream_seen = false;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -518,6 +634,8 @@ pub struct AndroidMotionState {
     motion_secondary_barrel_down: bool,
     action_button_barrel_down: bool,
     action_button_secondary_barrel_down: bool,
+    motion_stream_primary_seen: bool,
+    motion_stream_secondary_seen: bool,
     key_barrel_down: bool,
     key_secondary_barrel_down: bool,
     barrel_press_start_ms: Option<i64>,
@@ -635,6 +753,8 @@ impl AndroidMotionState {
         self.motion_secondary_barrel_down = false;
         self.action_button_barrel_down = false;
         self.action_button_secondary_barrel_down = false;
+        self.motion_stream_primary_seen = false;
+        self.motion_stream_secondary_seen = false;
         if !self.barrel_down() {
             self.barrel_press_start_ms = None;
             self.barrel_press_had_contact = false;
@@ -843,32 +963,22 @@ impl AndroidMotionState {
         let act_primary = (action_button & STYLUS_PRIMARY_BUTTON_MASK) != 0;
         let act_secondary = (action_button & STYLUS_SECONDARY_BUTTON_MASK) != 0;
 
-        match action {
-            ACTION_BUTTON_PRESS => {
-                self.motion_barrel_down = state_primary;
-                self.motion_secondary_barrel_down = state_secondary;
-                if act_primary && !state_primary {
-                    self.action_button_barrel_down = true;
-                }
-                if act_secondary && !state_secondary {
-                    self.action_button_secondary_barrel_down = true;
-                }
-            }
-            ACTION_BUTTON_RELEASE => {
-                self.motion_barrel_down = state_primary && !act_primary;
-                self.motion_secondary_barrel_down = state_secondary && !act_secondary;
-                if act_primary {
-                    self.action_button_barrel_down = false;
-                }
-                if act_secondary {
-                    self.action_button_secondary_barrel_down = false;
-                }
-            }
-            _ => {
-                self.motion_barrel_down = state_primary;
-                self.motion_secondary_barrel_down = state_secondary;
-            }
-        }
+        update_motion_button_latch(
+            action,
+            state_primary,
+            act_primary,
+            &mut self.motion_barrel_down,
+            &mut self.action_button_barrel_down,
+            &mut self.motion_stream_primary_seen,
+        );
+        update_motion_button_latch(
+            action,
+            state_secondary,
+            act_secondary,
+            &mut self.motion_secondary_barrel_down,
+            &mut self.action_button_secondary_barrel_down,
+            &mut self.motion_stream_secondary_seen,
+        );
 
         let event_ms = (event_time_ms >= 0).then_some(event_time_ms);
         let allow_tap = !matches!(
@@ -3115,6 +3225,261 @@ mod tests {
                 classify_stylus_key_event(KEYCODE_UNKNOWN, tool_scan, true),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn split_channel_action_button_press_holds_across_zero_button_state_frames() {
+        let mut state = AndroidMotionState::default();
+
+        // Split-channel stylus sends ACTION_BUTTON_PRESS with both button_state and action_button set.
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 100.0,
+            distance: 4.0,
+            pointer_id: 1,
+            action: ACTION_BUTTON_PRESS,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_PRIMARY,
+            action_button: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 1000,
+            ..RawAndroidSample::default()
+        }));
+        assert!(state.barrel_down());
+        assert_eq!(state.take_barrel_press_count(), 1);
+
+        // Digitizer frames carrying button_state == 0 must NOT drop the hold before ACTION_BUTTON_RELEASE.
+        for (action, pressure, distance, t) in [
+            (ACTION_HOVER_MOVE, 0.0, 4.0, 1004),
+            (ACTION_DOWN, 0.45, 0.0, 1012),
+            (ACTION_MOVE, 0.55, 0.0, 1020),
+            (ACTION_UP, 0.0, 0.0, 1028),
+        ] {
+            state.push_raw_sample(RawAndroidSample {
+                x_px: 110.0,
+                y_px: 120.0,
+                pressure,
+                distance,
+                pointer_id: 1,
+                action,
+                tool_type: TOOL_TYPE_STYLUS,
+                button_state: 0,
+                event_time_ms: t,
+                ..RawAndroidSample::default()
+            });
+            assert!(
+                state.barrel_down(),
+                "hold dropped on action={action} at t={t}"
+            );
+        }
+
+        // ACTION_BUTTON_RELEASE ends the hold cleanly and emits no tap gesture (had contact).
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 110.0,
+            y_px: 120.0,
+            distance: 4.0,
+            pointer_id: 1,
+            action: ACTION_BUTTON_RELEASE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            action_button: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 1040,
+            ..RawAndroidSample::default()
+        }));
+        assert!(!state.barrel_down());
+        assert_eq!(state.take_barrel_tap_gesture_count(), 0);
+    }
+
+    #[test]
+    fn integrated_digitizer_releases_when_motion_stream_button_state_clears() {
+        let mut state = AndroidMotionState::default();
+
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 80.0,
+            y_px: 80.0,
+            distance: 4.0,
+            pointer_id: 3,
+            action: ACTION_BUTTON_PRESS,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_PRIMARY,
+            action_button: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 1000,
+            ..RawAndroidSample::default()
+        });
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 82.0,
+            y_px: 82.0,
+            distance: 4.0,
+            pointer_id: 3,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 1008,
+            ..RawAndroidSample::default()
+        });
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 85.0,
+            y_px: 85.0,
+            pressure: 0.4,
+            distance: 0.0,
+            pointer_id: 3,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 1016,
+            ..RawAndroidSample::default()
+        });
+        assert!(state.barrel_down());
+
+        // Integrated digitizer clears button_state without sending ACTION_BUTTON_RELEASE.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 90.0,
+            y_px: 90.0,
+            pressure: 0.4,
+            distance: 0.0,
+            pointer_id: 3,
+            action: ACTION_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 1024,
+            ..RawAndroidSample::default()
+        });
+        assert!(!state.barrel_down());
+    }
+
+    #[test]
+    fn back_and_forward_buttons_map_only_for_stylus_not_mouse() {
+        let mut state = AndroidMotionState::default();
+
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 60.0,
+            y_px: 70.0,
+            distance: 4.0,
+            pointer_id: 2,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_BACK,
+            event_time_ms: 100,
+            ..RawAndroidSample::default()
+        }));
+        assert!(state.barrel_down());
+        assert!(!state.secondary_barrel_down());
+
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 62.0,
+            y_px: 72.0,
+            distance: 4.0,
+            pointer_id: 2,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_FORWARD,
+            event_time_ms: 120,
+            ..RawAndroidSample::default()
+        }));
+        assert!(!state.barrel_down());
+        assert!(state.secondary_barrel_down());
+
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 62.0,
+            y_px: 72.0,
+            distance: 4.0,
+            pointer_id: 2,
+            action: ACTION_HOVER_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 140,
+            ..RawAndroidSample::default()
+        });
+        assert!(!state.barrel_down());
+        assert!(!state.secondary_barrel_down());
+
+        // Mouse Back/Forward must never promote to stylus or activate barrel buttons.
+        assert!(!is_stylus_sample(&RawAndroidSample {
+            tool_type: TOOL_TYPE_MOUSE,
+            button_state: BUTTON_BACK | BUTTON_FORWARD,
+            action_button: BUTTON_BACK,
+            ..RawAndroidSample::default()
+        }));
+        assert!(!state.push_raw_sample(RawAndroidSample {
+            x_px: 200.0,
+            y_px: 200.0,
+            pointer_id: 5,
+            action: ACTION_BUTTON_PRESS,
+            tool_type: TOOL_TYPE_MOUSE,
+            button_state: BUTTON_BACK | BUTTON_FORWARD,
+            action_button: BUTTON_BACK,
+            event_time_ms: 140 + STALE_HOVER_PROXIMITY_MS + 10,
+            ..RawAndroidSample::default()
+        }));
+        assert!(!state.barrel_down());
+        assert!(!state.secondary_barrel_down());
+    }
+
+    #[test]
+    fn remote_function_and_button_fallback_keys_require_stylus_source_and_skip_nav() {
+        for (key, expected) in [
+            (KEYCODE_CAMERA, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_MEDIA_PLAY_PAUSE, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_MEDIA_NEXT, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_MEDIA_PREVIOUS, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_BUTTON_A, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_BUTTON_B, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_BUTTON_C, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_BUTTON_X, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_BUTTON_Y, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_BUTTON_Z, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_FORWARD, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_F1, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_F2, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_F11, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_F12, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_PROG_RED, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_PROG_GREEN, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_PROG_YELLOW, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_PROG_BLUE, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_BUTTON_1, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_BUTTON_2, AndroidStylusKeyTarget::Secondary),
+            (190, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_BUTTON_16, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_ASSIST, AndroidStylusKeyTarget::Primary),
+        ] {
+            assert_eq!(classify_stylus_key_event(key, 0, true), Some(expected));
+            assert_eq!(classify_stylus_key_event(key, 0, false), None);
+        }
+
+        // Navigation, volume, power, editing, DPAD, and alphanumeric keys stay unmapped even on stylus source.
+        for ignored in [
+            4,   // BACK
+            3,   // HOME
+            24,  // VOLUME_UP
+            25,  // VOLUME_DOWN
+            26,  // POWER
+            66,  // ENTER
+            67,  // DEL
+            19,  // DPAD_UP
+            22,  // DPAD_RIGHT
+            29,  // A
+            54,  // Z
+            7,   // 0
+        ] {
+            assert_eq!(classify_stylus_key_event(ignored, 0, true), None);
+        }
+
+        // Expanded strong stylus device names match while non-stylus names stay rejected.
+        for name in [
+            "MagicPen",
+            "honor-pen-bt",
+            "hn_pen",
+            "hw_pen",
+            "BLE_PEN",
+            "bt_pen",
+            "Smart-Pen",
+            "ActivePen 2",
+        ] {
+            assert!(is_strong_stylus_device_name(name), "expected match for {name}");
+        }
+        for name in ["Bluetooth Keyboard", "Independent Mouse", "OpenPad Touch"] {
+            assert!(!is_strong_stylus_device_name(name), "unexpected match for {name}");
         }
     }
 }
