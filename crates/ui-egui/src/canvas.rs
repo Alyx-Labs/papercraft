@@ -173,11 +173,13 @@ struct CachedCommittedTextItem {
     rough_page_rect: Rect,
     mixed_layout: Option<Arc<papercraft_engine::MixedTextLayout>>,
     mixed_galleys: Vec<Arc<egui::Galley>>,
+    mixed_galley_upscales: Vec<f32>,
     mixed_galleys_key: Option<(u32, u32)>,
     baked_job: Option<Arc<egui::text::LayoutJob>>,
+    baked_upscale: f32,
     galley: Option<Arc<egui::Galley>>,
     prefix_rects: Vec<(usize, ListItemKind, Rect)>,
-    emitted_key: Option<(u32, u32, u32, u32, usize)>,
+    emitted_key: Option<(u32, u32, u32, u32, u32, usize)>,
     emitted_galley: Option<Arc<egui::Galley>>,
 }
 
@@ -5701,13 +5703,94 @@ fn apply_user_highlight_background(
     }
 }
 
+/// Physical font size cap keeping `epaint`'s `3 * font_size_px` color glyph canvas
+/// within `MAX_GLYPH_SIZE` (1024 px) so scaled emojis are never clipped.
+const MAX_SAFE_COLOR_GLYPH_PHYSICAL_PX: f32 = 340.0;
+/// Physical font size cap leaving headroom for wide/tall outline glyphs inside
+/// `epaint`'s `MAX_GLYPH_SIZE` (1024 px) atlas limit.
+const MAX_SAFE_OUTLINE_GLYPH_PHYSICAL_PX: f32 = 680.0;
+
+fn text_may_contain_color_glyph(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '\u{00A9}'
+                | '\u{00AE}'
+                | '\u{200D}'
+                | '\u{203C}'..='\u{2BFF}'
+                | '\u{3030}'
+                | '\u{303D}'
+                | '\u{3297}'
+                | '\u{3299}'
+                | '\u{FE0F}'
+                | '\u{1F000}'..='\u{1FAFF}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+    })
+}
+
+fn text_layout_safe_scale(text: &str, max_font_size_px: f32, ppp: f32) -> f32 {
+    if !max_font_size_px.is_finite() || max_font_size_px <= 0.0 {
+        return 1.0;
+    }
+    let safe_ppp = if ppp.is_finite() && ppp > 0.1 {
+        ppp
+    } else {
+        1.0
+    };
+    let cap_px = if text_may_contain_color_glyph(text) {
+        MAX_SAFE_COLOR_GLYPH_PHYSICAL_PX
+    } else {
+        MAX_SAFE_OUTLINE_GLYPH_PHYSICAL_PX
+    };
+    let physical_px = max_font_size_px * safe_ppp;
+    if physical_px > cap_px {
+        (cap_px / physical_px).clamp(1.0 / 1024.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+fn spec_max_font_size_px(spec: &TextLayoutSpec) -> f32 {
+    let safe_zoom = if spec.zoom.is_finite() {
+        spec.zoom.max(0.05)
+    } else {
+        1.0
+    };
+    let base = if spec.size_px.is_finite() {
+        spec.size_px.clamp(1.0, MAX_TEXT_SIZE)
+    } else {
+        16.0
+    };
+    spec.spans
+        .iter()
+        .filter_map(|s| s.size.filter(|sz| sz.is_finite()))
+        .fold(base, |acc, s| {
+            acc.max((s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * safe_zoom).clamp(1.0, MAX_TEXT_SIZE))
+        })
+}
+
+#[cfg(test)]
 fn build_text_layout_job(text: &str, spec: &TextLayoutSpec) -> egui::text::LayoutJob {
-    let font_size = quantize_layout_font_size(spec.size_px);
+    build_text_layout_job_scaled(text, spec, 1.0)
+}
+
+fn build_text_layout_job_scaled(
+    text: &str,
+    spec: &TextLayoutSpec,
+    layout_scale: f32,
+) -> egui::text::LayoutJob {
+    let safe_scale = if layout_scale.is_finite() {
+        layout_scale.clamp(1.0 / 1024.0, 1.0)
+    } else {
+        1.0
+    };
+    let font_size = quantize_layout_font_size(spec.size_px * safe_scale);
     let line_spacing = spec.line_spacing.clamp(0.8, 3.0);
     let base_format = egui::TextFormat {
         font_id: text_font_id_styled(spec.font, font_size, false, false),
         color: spec.color,
-        extra_letter_spacing: spec.letter_spacing_px,
+        extra_letter_spacing: spec.letter_spacing_px * safe_scale,
         line_height: Some((font_size * line_spacing).max(1.0)),
         ..Default::default()
     };
@@ -5776,7 +5859,7 @@ fn build_text_layout_job(text: &str, spec: &TextLayoutSpec) -> egui::text::Layou
             let eff_font = span_style.font.unwrap_or(spec.font);
             let eff_size_px = span_style.size.map_or(font_size, |s| {
                 quantize_layout_font_size(
-                    s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * spec.zoom.max(0.05),
+                    s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * spec.zoom.max(0.05) * safe_scale,
                 )
             });
             let eff_color = span_style
@@ -5823,20 +5906,39 @@ fn build_text_layout_job(text: &str, spec: &TextLayoutSpec) -> egui::text::Layou
     };
     job.keep_trailing_whitespace = true;
     job.wrap = egui::text::TextWrapping {
-        max_width: spec.max_width_px.max(8.0),
+        max_width: (spec.max_width_px * safe_scale).max(8.0 * safe_scale),
         ..Default::default()
     };
+    if safe_scale < 1.0 - 1e-5 {
+        job.round_output_to_gui = false;
+    }
     job
 }
 
-fn build_text_layout_job_for_item(
+fn layout_text_with_safe_glyph_scale(
+    text: &str,
+    spec: &TextLayoutSpec,
+    ppp: f32,
+    layout_fn: &mut dyn FnMut(egui::text::LayoutJob) -> Arc<egui::Galley>,
+) -> Arc<egui::Galley> {
+    let layout_scale = text_layout_safe_scale(text, spec_max_font_size_px(spec), ppp);
+    let job = build_text_layout_job_scaled(text, spec, layout_scale);
+    let galley = layout_fn(job);
+    if layout_scale < 1.0 - 1e-5 {
+        scale_galley_with_glyphs(&galley, 1.0 / layout_scale, Vec2::ZERO)
+    } else {
+        galley
+    }
+}
+
+fn build_text_layout_job_for_item_scaled(
     p: &egui::Painter,
     doc_width: u32,
     item: &TextItem,
     zoom: f32,
     color: Color32,
     ink_ctx: Option<TextInkResolveCtx>,
-) -> egui::text::LayoutJob {
+) -> (egui::text::LayoutJob, f32) {
     let size_px = (item.size * zoom).clamp(1.0, MAX_TEXT_SIZE);
     let max_width_px = item.effective_max_width(doc_width) * zoom.max(0.05);
     let link_spans = item
@@ -5859,13 +5961,22 @@ fn build_text_layout_job_for_item(
         hide_list_prefix: true,
         highlight_math: None,
     };
+    let layout_scale =
+        text_layout_safe_scale(&item.text, spec_max_font_size_px(&spec), p.pixels_per_point());
     if item.max_width.is_none() && item.alignment != TextAlignment::Left {
         let mut measure_spec = spec.clone();
         measure_spec.alignment = TextAlignment::Left;
-        let measured = p.layout_job(build_text_layout_job(&item.text, &measure_spec));
-        spec.max_width_px = measured.size().x.clamp(24.0, max_width_px.max(24.0));
+        let measured = p.layout_job(build_text_layout_job_scaled(
+            &item.text,
+            &measure_spec,
+            layout_scale,
+        ));
+        spec.max_width_px = (measured.size().x / layout_scale).clamp(24.0, max_width_px.max(24.0));
     }
-    build_text_layout_job(&item.text, &spec)
+    (
+        build_text_layout_job_scaled(&item.text, &spec, layout_scale),
+        1.0 / layout_scale,
+    )
 }
 
 fn layout_text_item_galley(
@@ -5876,9 +5987,14 @@ fn layout_text_item_galley(
     color: Color32,
     ink_ctx: Option<TextInkResolveCtx>,
 ) -> Arc<egui::Galley> {
-    p.layout_job(build_text_layout_job_for_item(
-        p, doc_width, item, zoom, color, ink_ctx,
-    ))
+    let (job, upscale) =
+        build_text_layout_job_for_item_scaled(p, doc_width, item, zoom, color, ink_ctx);
+    let galley = p.layout_job(job);
+    if (upscale - 1.0).abs() > 1e-5 {
+        scale_galley_with_glyphs(&galley, upscale, Vec2::ZERO)
+    } else {
+        galley
+    }
 }
 
 fn text_item_may_have_link(item: &TextItem) -> bool {
@@ -10392,14 +10508,20 @@ fn inline_text_wrap_width(
     spec: &TextLayoutSpec,
     has_explicit_max_width: bool,
     max_width_px: f32,
+    ppp: f32,
     layout_fn: &mut dyn FnMut(egui::text::LayoutJob) -> Arc<egui::Galley>,
 ) -> f32 {
     if !has_explicit_max_width && spec.alignment != TextAlignment::Left {
         let mut measure_spec = spec.clone();
         measure_spec.alignment = TextAlignment::Left;
         measure_spec.max_width_px = max_width_px;
-        let measured = layout_fn(build_text_layout_job(text, &measure_spec));
-        measured.size().x.clamp(24.0, max_width_px.max(24.0))
+        let layout_scale = text_layout_safe_scale(text, spec_max_font_size_px(&measure_spec), ppp);
+        let measured = layout_fn(build_text_layout_job_scaled(
+            text,
+            &measure_spec,
+            layout_scale,
+        ));
+        (measured.size().x / layout_scale).clamp(24.0, max_width_px.max(24.0))
     } else {
         max_width_px
     }
@@ -10677,14 +10799,19 @@ fn render_inline_text_editor(
         hide_list_prefix: false,
         highlight_math: Some(math_highlight_palette),
     };
+    let ppp = p.pixels_per_point();
     spec.max_width_px = inline_text_wrap_width(
         &app.view.text_draft,
         &spec,
         has_explicit_max_width,
         max_width_px,
+        ppp,
         &mut |job| p.layout_job(job),
     );
-    let preview_galley = p.layout_job(build_text_layout_job(&app.view.text_draft, &spec));
+    let preview_galley =
+        layout_text_with_safe_glyph_scale(&app.view.text_draft, &spec, ppp, &mut |job| {
+            p.layout_job(job)
+        });
     let min_box_w = (editor_font_size * 0.55).clamp(16.0, max_width_px.max(16.0));
     let box_w = if has_explicit_max_width {
         max_width_px.max(min_box_w)
@@ -10780,15 +10907,18 @@ fn render_inline_text_editor(
         live_spec.spans = normalize_text_spans(buf.as_str(), &spans_draft);
         live_spec.alignment = alignment_draft;
         live_spec.link_spans = draft_link_byte_spans(buf.as_str(), link_draft.as_deref());
+        let live_ppp = ui.ctx().pixels_per_point();
         live_spec.max_width_px = inline_text_wrap_width(
             buf.as_str(),
             &live_spec,
             has_explicit_max_width,
             max_width_px,
+            live_ppp,
             &mut |j| ui.fonts_mut(|f| f.layout_job(j)),
         );
-        let job = build_text_layout_job(buf.as_str(), &live_spec);
-        ui.fonts_mut(|f| f.layout_job(job))
+        layout_text_with_safe_glyph_scale(buf.as_str(), &live_spec, live_ppp, &mut |j| {
+            ui.fonts_mut(|f| f.layout_job(j))
+        })
     };
     let mut output = egui::TextEdit::multiline(&mut app.view.text_draft)
         .id(editor_id)
@@ -11102,13 +11232,11 @@ fn scale_rect_uniform(rect: Rect, scale: f32) -> Rect {
     )
 }
 
-/// Scales a laid-out [`egui::Galley`] uniformly in point space and folds the subpixel
-/// residual into row positions so `Tessellator`'s `round_text_to_pixels` never snaps
-/// canvas text by ±1px during zoom or pan.
-fn transform_galley_for_subpixel_zoom(
+fn scale_galley_inner(
     base: &Arc<egui::Galley>,
     scale: f32,
     local_offset: Vec2,
+    scale_glyphs: bool,
 ) -> Arc<egui::Galley> {
     let scale_is_one = (scale - 1.0).abs() <= 1e-5;
     if scale_is_one && local_offset.length_sq() <= 1e-8 {
@@ -11129,9 +11257,43 @@ fn transform_galley_for_subpixel_zoom(
             for v in &mut row.visuals.mesh.vertices {
                 v.pos = (v.pos.to_vec2() * scale).to_pos2();
             }
+            if scale_glyphs {
+                for glyph in &mut row.glyphs {
+                    glyph.pos = (glyph.pos.to_vec2() * scale).to_pos2();
+                    glyph.advance_width *= scale;
+                    glyph.line_height *= scale;
+                    glyph.font_ascent *= scale;
+                    glyph.font_height *= scale;
+                    glyph.font_face_ascent *= scale;
+                    glyph.font_face_height *= scale;
+                    glyph.uv_rect.offset *= scale;
+                    glyph.uv_rect.size *= scale;
+                }
+            }
         }
     }
     Arc::new(g)
+}
+
+/// Scales a laid-out [`egui::Galley`] uniformly in point space and folds the subpixel
+/// residual into row positions so `Tessellator`'s `round_text_to_pixels` never snaps
+/// canvas text by ±1px during zoom or pan.
+fn transform_galley_for_subpixel_zoom(
+    base: &Arc<egui::Galley>,
+    scale: f32,
+    local_offset: Vec2,
+) -> Arc<egui::Galley> {
+    scale_galley_inner(base, scale, local_offset, false)
+}
+
+/// Scales a laid-out [`egui::Galley`] including per-glyph cursor and layout metrics so
+/// `TextEdit` and hit-testing match the rendered size of safely downscaled oversized glyphs.
+fn scale_galley_with_glyphs(
+    base: &Arc<egui::Galley>,
+    scale: f32,
+    local_offset: Vec2,
+) -> Arc<egui::Galley> {
+    scale_galley_inner(base, scale, local_offset, true)
 }
 
 fn make_unrounded_text_shape(
@@ -11212,8 +11374,10 @@ fn sync_committed_text_cache(
                 rough_page_rect,
                 mixed_layout,
                 mixed_galleys: Vec::new(),
+                mixed_galley_upscales: Vec::new(),
                 mixed_galleys_key: None,
                 baked_job: None,
+                baked_upscale: 1.0,
                 galley: None,
                 prefix_rects: Vec::new(),
                 emitted_key: None,
@@ -11258,8 +11422,10 @@ fn sync_committed_text_cache(
     if should_rebake {
         for entry in &mut cache.items {
             entry.mixed_galleys.clear();
+            entry.mixed_galley_upscales.clear();
             entry.mixed_galleys_key = None;
             entry.baked_job = None;
+            entry.baked_upscale = 1.0;
             entry.galley = None;
             entry.emitted_key = None;
             entry.emitted_galley = None;
@@ -11416,7 +11582,7 @@ fn emit_committed_text_index(
         }
         fresh
     } else {
-        let job = build_text_layout_job_for_item(
+        let (job, upscale) = build_text_layout_job_for_item_scaled(
             page_painter,
             ctx.doc_width,
             &entry.clean,
@@ -11427,16 +11593,18 @@ fn emit_committed_text_index(
         let built = page_painter.layout_job(job.clone());
         entry.prefix_rects = collect_list_prefix_rects(&built, &entry.clean.text);
         entry.baked_job = Some(Arc::new(job));
+        entry.baked_upscale = upscale;
         entry.galley = Some(Arc::clone(&built));
         entry.emitted_key = None;
         entry.emitted_galley = None;
         built
     };
 
+    let total_scale = ctx.scale_ratio * entry.baked_upscale;
+    let total_scaled_diff = (total_scale - 1.0).abs() > 1e-5;
     let screen = xf.to_screen(Point::new(entry.clean.x, entry.clean.y));
     let top_left = pos2(screen.x as f32, screen.y as f32);
-    let galley_origin =
-        top_left + entry.rot * Vec2::new(-base_galley.rect.left() * ctx.scale_ratio, 0.0);
+    let galley_origin = top_left + entry.rot * Vec2::new(-base_galley.rect.left() * total_scale, 0.0);
     let snapped_pos = egui::emath::GuiRounding::round_to_pixels(galley_origin, ctx.safe_ppp);
     let world_residual = galley_origin - snapped_pos;
     let local_residual = if entry.angle.abs() <= f32::EPSILON {
@@ -11447,6 +11615,7 @@ fn emit_committed_text_index(
 
     let emit_key = (
         ctx.zoom.to_bits(),
+        total_scale.to_bits(),
         ctx.safe_ppp.to_bits(),
         local_residual.x.to_bits(),
         local_residual.y.to_bits(),
@@ -11457,8 +11626,7 @@ fn emit_committed_text_index(
     {
         Arc::clone(cached)
     } else {
-        let built =
-            transform_galley_for_subpixel_zoom(&base_galley, ctx.scale_ratio, local_residual);
+        let built = transform_galley_for_subpixel_zoom(&base_galley, total_scale, local_residual);
         entry.emitted_key = Some(emit_key);
         entry.emitted_galley = Some(Arc::clone(&built));
         built
@@ -11468,11 +11636,11 @@ fn emit_committed_text_index(
         egui::epaint::TextShape::new(snapped_pos, emitted_galley, entry.color)
             .with_angle(entry.angle),
     ));
-    if ctx.scaled_diff && !entry.prefix_rects.is_empty() {
+    if total_scaled_diff && !entry.prefix_rects.is_empty() {
         let scaled_rects: Vec<(usize, ListItemKind, Rect)> = entry
             .prefix_rects
             .iter()
-            .map(|&(p_idx, kind, r)| (p_idx, kind, scale_rect_uniform(r, ctx.scale_ratio)))
+            .map(|&(p_idx, kind, r)| (p_idx, kind, scale_rect_uniform(r, total_scale)))
             .collect();
         paint_list_prefix_markers_from_rects(
             page_painter,
@@ -11594,15 +11762,20 @@ fn sync_mixed_text_galleys(
         return;
     }
     entry.mixed_galleys.clear();
+    entry.mixed_galley_upscales.clear();
     for line in &mixed.lines {
         for elem in &line.items {
             if let papercraft_engine::MixedLineItem::Text(run) = elem {
-                let font_size = quantize_layout_font_size(run.size * ctx.layout_zoom);
+                let raw_font_size = quantize_layout_font_size(run.size * ctx.layout_zoom);
+                let layout_scale = text_layout_safe_scale(&run.text, raw_font_size, ctx.safe_ppp);
+                let font_size = quantize_layout_font_size(raw_font_size * layout_scale);
                 let run_color = to_color32(run.color);
                 let mut fmt = egui::TextFormat {
                     font_id: text_font_id_styled(run.font, font_size, run.bold, run.italic),
                     color: run_color,
-                    extra_letter_spacing: entry.clean.letter_spacing * ctx.layout_zoom,
+                    extra_letter_spacing: entry.clean.letter_spacing
+                        * ctx.layout_zoom
+                        * layout_scale,
                     ..Default::default()
                 };
                 if run.underline || run.is_link {
@@ -11613,7 +11786,11 @@ fn sync_mixed_text_galleys(
                 }
                 let mut job = egui::text::LayoutJob::single_section(run.text.clone(), fmt);
                 job.wrap = egui::text::TextWrapping::no_max_width();
+                if layout_scale < 1.0 - 1e-5 {
+                    job.round_output_to_gui = false;
+                }
                 entry.mixed_galleys.push(page_painter.layout_job(job));
+                entry.mixed_galley_upscales.push(1.0 / layout_scale);
             }
         }
     }
@@ -11805,14 +11982,20 @@ fn emit_committed_mixed_text_item(
                     let Some(base_galley) = entry.mixed_galleys.get(run_idx).cloned() else {
                         continue;
                     };
+                    let run_upscale = entry
+                        .mixed_galley_upscales
+                        .get(run_idx)
+                        .copied()
+                        .unwrap_or(1.0);
                     run_idx += 1;
+                    let total_scale = ctx.scale_ratio * run_upscale;
                     let base_baseline_y = base_galley
                         .rows
                         .first()
                         .and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y))
                         .unwrap_or_else(|| base_galley.size().y * 0.80);
-                    let galley_baseline_y = base_baseline_y * ctx.scale_ratio;
-                    let adv_w = base_galley.size().x * ctx.scale_ratio;
+                    let galley_baseline_y = base_baseline_y * total_scale;
+                    let adv_w = base_galley.size().x * total_scale;
                     let local_x = (run.x as f32 * safe_zoom).max(cursor_x_px);
                     let local_y = line.baseline_y as f32 * safe_zoom - galley_baseline_y;
                     let world_pos = top_left + rot * Vec2::new(local_x, local_y);
@@ -11822,10 +12005,10 @@ fn emit_committed_mixed_text_item(
                         world_pos
                     };
                     if !run.text.is_empty() {
-                        let galley = if ctx.scaled_diff {
+                        let galley = if (total_scale - 1.0).abs() > 1e-5 {
                             transform_galley_for_subpixel_zoom(
                                 &base_galley,
-                                ctx.scale_ratio,
+                                total_scale,
                                 Vec2::ZERO,
                             )
                         } else {
@@ -28100,5 +28283,332 @@ mod tests {
         .drop_without_applying_deltas();
         assert!(app.view.zoom > zoom_before_wheel);
         assert!(app.view.text_editing);
+    }
+
+    fn glyph_atlas_alpha_stats(
+        atlas: &egui::ColorImage,
+        min: [u16; 2],
+        max: [u16; 2],
+    ) -> (usize, usize, f32) {
+        let min_x = usize::from(min[0]);
+        let min_y = usize::from(min[1]);
+        let max_x = usize::from(max[0]);
+        let max_y = usize::from(max[1]);
+        assert!(min_x < max_x && min_y < max_y);
+        assert!(max_x <= atlas.size[0] && max_y <= atlas.size[1]);
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        let mut br_opaque = 0usize;
+        let mut br_total = 0usize;
+        for y in (min_y + height / 2)..max_y {
+            for x in (min_x + width / 2)..max_x {
+                br_total += 1;
+                if atlas.pixels[y * atlas.size[0] + x].a() > 200 {
+                    br_opaque += 1;
+                }
+            }
+        }
+        (width, height, br_opaque as f32 / br_total.max(1) as f32)
+    }
+
+    #[test]
+    fn large_emoji_safe_scale_guards_epaint_color_canvas_limit() {
+        assert!(3.0 * MAX_SAFE_COLOR_GLYPH_PHYSICAL_PX <= epaint::text::MAX_GLYPH_SIZE as f32);
+
+        for sample in ["😃", "❤️", "1️⃣", "🇧🇷", "©", "⭐", "👨‍👩‍👧‍👦"] {
+            assert!(text_may_contain_color_glyph(sample), "{sample:?}");
+        }
+        for sample in ["", "Hello", "Hello, world!", "Olá, ação, café — 100%"] {
+            assert!(!text_may_contain_color_glyph(sample), "{sample:?}");
+        }
+
+        assert_eq!(text_layout_safe_scale("😃", 24.0, 1.0), 1.0);
+        assert_eq!(text_layout_safe_scale("😃", 340.0, 1.0), 1.0);
+        assert!((text_layout_safe_scale("😃", 686.51, 1.0) - (340.0 / 686.51)).abs() < 1e-5);
+        assert!((text_layout_safe_scale("😃", 200.0, 2.0) - (340.0 / 400.0)).abs() < 1e-5);
+        assert_eq!(text_layout_safe_scale("Hello", 600.0, 1.0), 1.0);
+        assert!((text_layout_safe_scale("Hello", 900.0, 1.0) - (680.0 / 900.0)).abs() < 1e-5);
+
+        assert_eq!(text_layout_safe_scale("😃", f32::NAN, 1.0), 1.0);
+        assert_eq!(text_layout_safe_scale("😃", f32::INFINITY, 1.0), 1.0);
+        assert_eq!(text_layout_safe_scale("😃", 0.0, 1.0), 1.0);
+        assert_eq!(text_layout_safe_scale("😃", -12.0, 1.0), 1.0);
+        assert_eq!(text_layout_safe_scale("😃", 200.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn scaled_emoji_text_item_and_inline_editor_render_without_clipping() {
+        let mut app = PaperCraftApp::default();
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        })
+        .drop_without_applying_deltas();
+
+        // Measure an unclipped reference bitmap at 120 px.
+        let ref_size = 120.0_f32;
+        let ref_galley = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "😃".to_owned(),
+                egui::FontId::new(ref_size, egui::FontFamily::Proportional),
+                Color32::WHITE,
+            )
+        });
+        let ref_glyph = &ref_galley.rows[0].row.glyphs[0];
+        assert!(ref_glyph.is_color);
+        let ref_atlas = ctx.fonts(|f| f.image());
+        let (ref_w, ref_h, ref_br_fill) =
+            glyph_atlas_alpha_stats(&ref_atlas, ref_glyph.uv_rect.min, ref_glyph.uv_rect.max);
+        let ref_aspect = ref_w as f32 / ref_h as f32;
+
+        // Reproduce the upstream epaint clipping bug at 686.51 px directly via `layout_no_wrap`
+        // only in a separate context so the main atlas stays clean.
+        let bug_ctx = egui::Context::default();
+        let mut bug_app = PaperCraftApp::default();
+        bug_ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                bug_app.install_rich_fonts_if_needed(ui.ctx());
+            })
+            .drop_without_applying_deltas();
+        let raw_large = bug_ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "😃".to_owned(),
+                egui::FontId::new(686.51, egui::FontFamily::Proportional),
+                Color32::WHITE,
+            )
+        });
+        let raw_atlas = bug_ctx.fonts(|f| f.image());
+        let raw_uv = raw_large.rows[0].row.glyphs[0].uv_rect;
+        let (raw_w, raw_h, raw_br_fill) =
+            glyph_atlas_alpha_stats(&raw_atlas, raw_uv.min, raw_uv.max);
+        assert!(
+            raw_br_fill > ref_br_fill + 0.15 || raw_w < 600 || raw_h < 600,
+            "expected raw epaint 686.51 px emoji to clip: ref=({ref_w}x{ref_h}, br={ref_br_fill:.3}) raw=({raw_w}x{raw_h}, br={raw_br_fill:.3})"
+        );
+
+        // Verify our scaled layout helper across standard, HiDPI, keycap, and ZWJ emojis.
+        for ppp in [1.0_f32, 2.0_f32] {
+            let ppp_ctx = egui::Context::default();
+            let mut ppp_app = PaperCraftApp::default();
+            ppp_ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                        viewports: std::iter::once((
+                            egui::ViewportId::ROOT,
+                            egui::ViewportInfo {
+                                native_pixels_per_point: Some(ppp),
+                                ..Default::default()
+                            },
+                        ))
+                        .collect(),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ppp_app.install_rich_fonts_if_needed(ui.ctx());
+                        let painter = ui.painter();
+                        for sample in ["😃", "1️⃣", "👨‍👩‍👧‍👦"] {
+                            let item = TextItem {
+                                x: 40.0,
+                                y: 40.0,
+                                text: sample.to_owned(),
+                                font: TextFont::Sans,
+                                size: 686.51,
+                                color: papercraft_color::Color::BLACK,
+                                ..Default::default()
+                            };
+                            let galley = layout_text_item_galley(
+                                painter,
+                                1200,
+                                &item,
+                                1.0,
+                                Color32::BLACK,
+                                None,
+                            );
+                            let expected_min = ref_galley.size().x * (686.51 / ref_size) * 0.90;
+                            assert!(
+                                galley.size().x >= expected_min
+                                    && galley.rows[0].row.glyphs[0].advance_width >= expected_min,
+                                "ppp={ppp} {sample:?}: expected full scaled size >= {expected_min}, got size={:?} adv={}",
+                                galley.size(),
+                                galley.rows[0].row.glyphs[0].advance_width
+                            );
+                            assert!(
+                                galley.mesh_bounds.width() >= expected_min * 0.75
+                                    && galley.mesh_bounds.height() >= 686.51 * 0.75,
+                                "ppp={ppp} {sample:?}: mesh_bounds too small: {:?}",
+                                galley.mesh_bounds
+                            );
+                            let glyph = &galley.rows[0].row.glyphs[0];
+                            assert!(glyph.is_color, "ppp={ppp} {sample:?} must stay color");
+                            let atlas = ui.ctx().fonts(|f| f.image());
+                            let (w, h, br_fill) = glyph_atlas_alpha_stats(&atlas, glyph.uv_rect.min, glyph.uv_rect.max);
+                            assert!(
+                                w <= 512 && h <= 512,
+                                "ppp={ppp} {sample:?} should rasterize safely below epaint clamp, got {w}x{h}"
+                            );
+                            if sample == "😃" {
+                                let aspect = w as f32 / h as f32;
+                                assert!(
+                                    (aspect - ref_aspect).abs() < 0.08,
+                                    "ppp={ppp}: emoji aspect mismatch ref={ref_aspect:.3} got={aspect:.3} ({w}x{h})"
+                                );
+                                assert!(
+                                    (br_fill - ref_br_fill).abs() < 0.08,
+                                    "ppp={ppp}: emoji bottom-right fill mismatch ref={ref_br_fill:.3} got={br_fill:.3}"
+                                );
+                            }
+                        }
+                        let editor_spec = TextLayoutSpec {
+                            font: TextFont::Sans,
+                            size_px: 686.51,
+                            zoom: 1.0,
+                            line_spacing: 1.2,
+                            letter_spacing_px: 0.0,
+                            max_width_px: 1200.0,
+                            color: Color32::BLACK,
+                            ink_ctx: None,
+                            alignment: TextAlignment::Left,
+                            spans: Vec::new(),
+                            link_spans: Vec::new(),
+                            hide_list_prefix: false,
+                            highlight_math: None,
+                        };
+                        let editor_galley = layout_text_with_safe_glyph_scale(
+                            "😃",
+                            &editor_spec,
+                            ppp,
+                            &mut |job| painter.layout_job(job),
+                        );
+                        let editor_glyph = &editor_galley.rows[0].row.glyphs[0];
+                        assert!(
+                            editor_glyph.advance_width
+                                >= ref_galley.size().x * (686.51 / ref_size) * 0.90,
+                            "ppp={ppp}: inline editor glyph advance must scale to full size: {}",
+                            editor_glyph.advance_width
+                        );
+                        assert!(
+                            editor_glyph.uv_rect.size.y >= 686.51 * 0.75,
+                            "ppp={ppp}: inline editor uv_rect.size must scale to full size: {:?}",
+                            editor_glyph.uv_rect.size
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn committed_large_emoji_and_mixed_math_render_unclipped_at_full_scale() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "x": 80.0,
+                    "y": 80.0,
+                    "text": "😃",
+                    "size": 686.51,
+                    "font": "Sans",
+                }),
+            )
+            .expect("add large emoji");
+        app.session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "x": 80.0,
+                    "y": 900.0,
+                    "text": "😃 $x$",
+                    "size": 686.51,
+                    "font": "Sans",
+                }),
+            )
+            .expect("add large mixed emoji+math");
+        app.view.zoom = 1.0;
+
+        let ctx = egui::Context::default();
+        let ref_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        });
+        ref_out.drop_without_applying_deltas();
+        let ref_galley = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "😃".to_owned(),
+                egui::FontId::new(120.0, egui::FontFamily::Proportional),
+                Color32::WHITE,
+            )
+        });
+        let ref_atlas = ctx.fonts(|f| f.image());
+        let ref_uv = ref_galley.rows[0].row.glyphs[0].uv_rect;
+        let (ref_w, ref_h, ref_br_fill) =
+            glyph_atlas_alpha_stats(&ref_atlas, ref_uv.min, ref_uv.max);
+        let ref_aspect = ref_w as f32 / ref_h as f32;
+
+        let mut emitted = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 2000.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let p = ui.painter();
+                let xf = Affine2 {
+                    scale: 1.0,
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                };
+                let tokens = Tokens::light();
+                let emit_ctx = prepare_committed_text_cache(&mut app, p, &tokens)
+                    .expect("committed text ctx");
+                let clip = Rect::EVERYTHING;
+                for i in 0..app.canvas_cache.texts.items.len() {
+                    emit_committed_text_index(&mut app, p, clip, xf, &emit_ctx, i);
+                }
+            },
+        );
+        for c in std::mem::take(&mut out.shapes) {
+            if let egui::Shape::Text(ts) = c.shape {
+                emitted.push(ts);
+            }
+        }
+        out.drop_without_applying_deltas();
+
+        let atlas = ctx.fonts(|f| f.image());
+        let emoji_shapes: Vec<_> = emitted
+            .iter()
+            .filter(|ts| ts.galley.text().contains('😃'))
+            .collect();
+        assert_eq!(
+            emoji_shapes.len(),
+            2,
+            "expected both plain and mixed emoji text shapes"
+        );
+        for ts in emoji_shapes {
+            let glyph = ts
+                .galley
+                .rows
+                .iter()
+                .flat_map(|r| &r.row.glyphs)
+                .find(|g| g.chr == '😃')
+                .expect("emoji glyph");
+            assert!(glyph.is_color);
+            assert!(
+                ts.galley.mesh_bounds.width() > 500.0 && ts.galley.mesh_bounds.height() > 500.0,
+                "emitted emoji mesh bounds must stay full-scale: {:?} for {:?}",
+                ts.galley.mesh_bounds,
+                ts.galley.text()
+            );
+            let (w, h, br_fill) = glyph_atlas_alpha_stats(&atlas, glyph.uv_rect.min, glyph.uv_rect.max);
+            let aspect = w as f32 / h as f32;
+            assert!(
+                w <= 512 && h <= 512,
+                "expected safe atlas raster size, got {w}x{h}"
+            );
+            assert!(
+                (aspect - ref_aspect).abs() < 0.08 && (br_fill - ref_br_fill).abs() < 0.08,
+                "expected unclipped emoji matching reference: ref=({ref_aspect:.3}, {ref_br_fill:.3}) got=({aspect:.3}, {br_fill:.3})"
+            );
+        }
     }
 }

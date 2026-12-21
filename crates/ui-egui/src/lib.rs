@@ -618,9 +618,9 @@ pub struct ViewState {
     pub rename_notebook_focus_pending: bool,
     /// Optional custom color selected in the New / Rename / Color Folder dialogs.
     pub folder_dialog_color: Option<papercraft_color::Color>,
-    /// Optional monochrome emoji selected in the New / Rename Folder dialogs.
+    /// Optional folder icon preset (or legacy emoji) selected in the New / Rename Folder dialogs.
     pub folder_dialog_icon: Option<String>,
-    /// Active tab (`Color` or `Emoji`) in the New / Rename Folder dialogs.
+    /// Active tab (`Color` or `Icon`) in the New / Rename Folder dialogs.
     pub folder_dialog_customize_tab: folder_modals::FolderCustomizeTab,
     pub folder_color_draft: folder_modals::FolderColorDraftState,
     /// Existing tag targeted by the Tag Color dialog.
@@ -1945,8 +1945,8 @@ impl Default for PaperCraftApp {
 }
 
 pub(crate) const BRAND_DISPLAY_FAMILY: &str = "BrandDisplay";
-/// Dedicated monochrome emoji family backed by `NotoEmoji-Regular` so folder emojis
-/// can always be tinted cleanly with an automatic light or dark contrast color.
+/// Dedicated monochrome emoji family backed by `NotoEmoji-Regular` so legacy folder
+/// emojis can still be tinted cleanly with an automatic light or dark contrast color.
 pub(crate) const FOLDER_EMOJI_FONT_FAMILY: &str = "FolderEmojiMono";
 pub(crate) const BRAND_DISPLAY_BOLD_TTF: &[u8] =
     include_bytes!("../assets/fonts/BricolageGrotesque-Bold.ttf");

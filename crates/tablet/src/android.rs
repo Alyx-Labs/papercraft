@@ -174,6 +174,26 @@ extern "system" fn native_on_stylus_key_event<'local>(
         .resolve::<LogErrorAndDefault>()
 }
 
+extern "system" fn native_on_stylus_tap_gesture<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    button_index: jint,
+    event_time_ms: jlong,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            let is_primary = button_index == 0;
+            let needs_repaint = state_lock().lock().ok().is_some_and(|mut guard| {
+                guard.motion.push_tap_gesture(is_primary, event_time_ms)
+            });
+            if needs_repaint {
+                request_repaint();
+            }
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
 extern "system" fn native_on_input_reset<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _this: JObject<'local>,
@@ -493,6 +513,14 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
                     jni_str!("nativeOnStylusKeyEvent"),
                     jni_str!("(IIIIZZJJ)Z"),
                     native_on_stylus_key_event as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(IJ)V", and `native_on_stylus_tap_gesture` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnStylusTapGesture"),
+                    jni_str!("(IJ)V"),
+                    native_on_stylus_tap_gesture as *const () as *mut c_void,
                 )
             },
             // SAFETY: Method name, signature "()V", and `native_on_input_reset` ABI match MainActivity.kt.

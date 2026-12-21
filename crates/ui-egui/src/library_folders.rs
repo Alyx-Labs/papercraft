@@ -324,7 +324,7 @@ pub(crate) struct FolderNode {
     pub(crate) total_notebooks: usize,
     /// Optional custom display color assigned by the user.
     pub(crate) color: Option<Color>,
-    /// Optional monochrome emoji icon assigned by the user.
+    /// Optional Lucide icon preset (or legacy emoji) assigned by the user.
     pub(crate) icon: Option<String>,
 }
 
@@ -1337,15 +1337,15 @@ struct NavRowResponse {
     dropped: Option<usize>,
 }
 
-struct MoreSlot {
-    rect: Rect,
-    radius: u8,
-    id: egui::Id,
-    visible: bool,
-    hovered: bool,
+pub(crate) struct MoreSlot {
+    pub(crate) rect: Rect,
+    pub(crate) radius: u8,
+    pub(crate) id: egui::Id,
+    pub(crate) visible: bool,
+    pub(crate) hovered: bool,
 }
 
-fn paint_more_slot(ui: &egui::Ui, slot: MoreSlot, t: &Tokens) -> f32 {
+pub(crate) fn paint_more_slot(ui: &egui::Ui, slot: MoreSlot, t: &Tokens) -> f32 {
     let vis_t = crate::motion::hover_factor(ui.ctx(), slot.id.with("vis"), slot.visible);
     let hov_t = crate::motion::hover_factor(ui.ctx(), slot.id.with("hov"), slot.hovered);
     if vis_t > 0.02 {
@@ -2910,8 +2910,10 @@ fn paint_folder_silhouette_fill(
     );
 }
 
-/// Curated monochrome emoji presets shown in the folder customization modal.
-/// Every entry is verified to exist in the bundled monochrome `NotoEmoji-Regular` font.
+/// Legacy monochrome emoji presets saved by older clients. Each entry maps by index to
+/// the equivalent Lucide preset in `FOLDER_ICON_PRESETS`, so existing folders display the
+/// new icon without rewriting their saved value. Every emoji exists in the bundled
+/// monochrome `NotoEmoji-Regular` font for values outside that preset list.
 pub(crate) const FOLDER_EMOJI_PRESETS: &[(&str, &str)] = &[
     ("Books", "📚"),
     ("Open Book", "📖"),
@@ -2951,6 +2953,105 @@ pub(crate) const FOLDER_EMOJI_PRESETS: &[(&str, &str)] = &[
     ("Sparkles", "✨"),
 ];
 
+/// Prefix that marks a folder icon value as a Lucide preset name instead of a legacy emoji.
+pub(crate) const FOLDER_LUCIDE_PREFIX: &str = "lucide:";
+
+/// Lucide presets shown in the folder customization modal. The first entries mirror the
+/// legacy emoji list by index; the last ones are Lucide-only additions. Stored as
+/// `lucide:<svg-name>` so existing emoji values keep working.
+pub(crate) const FOLDER_ICON_PRESETS: &[(&str, &str, Icon)] = &[
+    ("Books", "lucide:library", Icon::FolderBooks),
+    ("Open Book", "lucide:book-open", Icon::FolderOpenBook),
+    ("Memo", "lucide:notebook-pen", Icon::FolderMemo),
+    ("Pencil", "lucide:pencil", Icon::FolderPencil),
+    ("Ruler", "lucide:ruler", Icon::FolderRuler),
+    ("Abacus", "lucide:calculator", Icon::FolderAbacus),
+    ("Microscope", "lucide:microscope", Icon::FolderMicroscope),
+    ("Test Tube", "lucide:test-tube", Icon::FolderTestTube),
+    ("Atom", "lucide:atom", Icon::FolderAtom),
+    ("Brain", "lucide:brain", Icon::FolderBrain),
+    ("Light Bulb", "lucide:lightbulb", Icon::FolderLightBulb),
+    ("Globe", "lucide:globe", Icon::FolderGlobe),
+    ("Compass", "lucide:compass", Icon::FolderCompass),
+    ("Graduation", "lucide:graduation-cap", Icon::FolderGraduation),
+    ("Briefcase", "lucide:briefcase", Icon::FolderBriefcase),
+    ("Laptop", "lucide:laptop", Icon::FolderLaptop),
+    ("Gear", "lucide:settings-2", Icon::FolderGear),
+    ("Chart", "lucide:chart-column", Icon::FolderChart),
+    ("Calendar", "lucide:calendar", Icon::FolderCalendar),
+    ("Clock", "lucide:clock", Icon::FolderClock),
+    ("Pin", "lucide:pin", Icon::FolderPin),
+    ("Bookmark", "lucide:bookmark", Icon::FolderBookmark),
+    ("Star", "lucide:star", Icon::FolderStar),
+    ("Heart", "lucide:heart", Icon::FolderHeart),
+    ("Fire", "lucide:flame", Icon::FolderFire),
+    ("Lightning", "lucide:zap", Icon::FolderLightning),
+    ("Trophy", "lucide:trophy", Icon::FolderTrophy),
+    ("Target", "lucide:target", Icon::FolderTarget),
+    ("Palette", "lucide:palette", Icon::FolderPalette),
+    ("Music", "lucide:music-2", Icon::FolderMusic),
+    ("Camera", "lucide:camera", Icon::FolderCamera),
+    ("Rocket", "lucide:rocket", Icon::FolderRocket),
+    ("Home", "lucide:house", Icon::FolderHome),
+    ("Coffee", "lucide:coffee", Icon::FolderCoffee),
+    ("Leaf", "lucide:leaf", Icon::FolderLeaf),
+    ("Sparkles", "lucide:sparkles", Icon::FolderSparkles),
+    // Appended after the legacy-emoji equivalents so index-based migration stays stable.
+    ("Cloud", "lucide:cloud", Icon::FolderCloud),
+    ("Lock", "lucide:lock", Icon::FolderLock),
+    ("Bell", "lucide:bell", Icon::FolderBell),
+];
+
+/// Resolves a stored folder icon value to a Lucide preset, if it is a new-format value.
+pub(crate) fn folder_lucide_icon(value: &str) -> Option<Icon> {
+    if !value.starts_with(FOLDER_LUCIDE_PREFIX) {
+        return None;
+    }
+    FOLDER_ICON_PRESETS
+        .iter()
+        .find_map(|&(_, token, icon)| (token == value).then_some(icon))
+}
+
+/// Resolves a stored value to a Lucide icon, including legacy preset emojis. Emoji
+/// values outside the old preset list have no equivalent and keep their emoji rendering.
+pub(crate) fn folder_icon_for_value(value: &str) -> Option<Icon> {
+    folder_lucide_icon(value).or_else(|| {
+        FOLDER_EMOJI_PRESETS
+            .iter()
+            .position(|&(_, emoji)| emoji == value)
+            .and_then(|idx| FOLDER_ICON_PRESETS.get(idx))
+            .map(|&(_, _, icon)| icon)
+    })
+}
+
+/// Whether a selected stored value corresponds to a preset token in the icon picker.
+pub(crate) fn folder_icon_value_matches(selected: Option<&str>, token: &str) -> bool {
+    selected.is_some_and(|value| {
+        value == token || folder_icon_for_value(value) == folder_lucide_icon(token)
+    })
+}
+
+/// Paints a folder icon as Lucide whenever an equivalent preset exists, so folders saved
+/// with legacy emojis show the new icon without any manual change.
+pub(crate) fn paint_folder_icon(
+    ui: &egui::Ui,
+    center: egui::Pos2,
+    visual_size: f32,
+    value: &str,
+    fg: Color32,
+) {
+    if let Some(icon) = folder_icon_for_value(value) {
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(center, Vec2::splat(visual_size)),
+            icon,
+            fg,
+        );
+    } else {
+        paint_folder_emoji(ui, center, visual_size, value, fg);
+    }
+}
+
 /// Returns the font id for rendering monochrome folder emojis at approximately `visual_size` pt.
 /// Compensates for the `0.81` `FontTweak` scale applied to `NotoEmoji-Regular`.
 pub(crate) fn folder_emoji_font_id(ctx: &egui::Context, visual_size: f32) -> FontId {
@@ -2983,26 +3084,26 @@ pub(crate) fn paint_folder_emoji(
 }
 
 /// Paints the folder card SVG tinted with the folder's color (or active theme accent by default)
-/// plus an optional monochrome emoji centered on the front flap in the highest-contrast dark or
-/// light foreground.
+/// plus an optional Lucide preset (or legacy emoji) centered on the front flap in the
+/// highest-contrast dark or light foreground.
 pub(crate) fn paint_folder_card_artwork(
     ui: &egui::Ui,
     svg_rect: Rect,
     color: Option<Color>,
-    emoji: Option<&str>,
+    icon: Option<&str>,
     alpha: f32,
     t: &Tokens,
 ) {
     let tint = folder_card_tint(color, t);
     crate::icons::paint_folder_card_icon(ui.painter(), svg_rect, tint, alpha);
-    if let Some(emoji) = emoji {
+    if let Some(icon) = icon {
         let fg = crate::icons::folder_card_icon_fg(tint).gamma_multiply(alpha.clamp(0.0, 1.0));
         let center = pos2(
             svg_rect.left() + svg_rect.width() * 0.5,
             svg_rect.top() + svg_rect.height() * 0.605,
         );
         let visual_size = (svg_rect.height() * 0.27).clamp(16.0, 44.0);
-        paint_folder_emoji(ui, center, visual_size, emoji, fg);
+        paint_folder_icon(ui, center, visual_size, icon, fg);
     }
 }
 
@@ -3454,8 +3555,8 @@ fn draw_folder_list_row(
             )
         };
         p.rect_filled(badge_rect, CornerRadius::same(8), badge_fill);
-        if let Some(emoji) = node.icon.as_deref() {
-            paint_folder_emoji(ui, badge_rect.center(), 18.0, emoji, vis.emoji_on_icon);
+        if let Some(icon) = node.icon.as_deref() {
+            paint_folder_icon(ui, badge_rect.center(), 18.0, icon, vis.emoji_on_icon);
         } else {
             paint_icon(p, badge_rect.shrink(8.0), Icon::Folder, vis.icon);
         }
@@ -3486,9 +3587,9 @@ fn draw_folder_list_row(
 
         let text_left = badge_rect.right() + 12.0;
         let text_w = (text_right - text_left).max(40.0);
-        let sync_badge_size = crate::home::INLINE_NOTEBOOK_SYNC_BADGE_SIZE;
-        let sync_badge_slot = sync_badge_size + 6.0;
-        let title_w = (text_w - sync_badge_slot).max(20.0);
+        let sync_dot_size = crate::home::INLINE_SYNC_DOT_SIZE;
+        let sync_dot_slot = sync_dot_size + 6.0;
+        let title_w = (text_w - sync_dot_slot).max(20.0);
         let title_color = if has_color {
             crate::motion::lerp_color(t.text, vis.selected_text, 0.35 + 0.35 * active_t)
         } else {
@@ -3498,16 +3599,16 @@ fn draw_folder_list_row(
         let sub_galley = truncated_galley(ui, &node.summary(), 11.0, t.text_muted, text_w);
         let stack_h = title_galley.size().y + 2.0 + sub_galley.size().y;
         let text_top = rect.center().y - stack_h * 0.5;
-        let sync_badge_rect = Rect::from_center_size(
+        let sync_dot_rect = Rect::from_center_size(
             pos2(
-                text_left + sync_badge_size * 0.5,
+                text_left + sync_dot_size * 0.5,
                 crate::home::inline_title_optical_center_y(&title_galley, text_top),
             ),
-            Vec2::splat(sync_badge_size),
+            Vec2::splat(sync_dot_size),
         );
-        crate::home::paint_notebook_sync_icon_badge(p, sync_badge_rect, sync_status, t);
+        crate::home::paint_notebook_sync_dot(p, sync_dot_rect, sync_status, t);
         p.galley(
-            pos2(text_left + sync_badge_slot, text_top),
+            pos2(text_left + sync_dot_slot, text_top),
             title_galley.clone(),
             title_color,
         );
@@ -4732,7 +4833,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_tile_renders_sync_dot_and_list_row_keeps_bordered_icon_badge() {
+    fn folder_tile_and_list_row_render_plain_sync_dots() {
         use papercraft_color::Color;
         use papercraft_doc::{InfiniteThemeConfig, UiTheme};
         use papercraft_sync::EntitySyncStatus;
@@ -4825,11 +4926,17 @@ mod tests {
                         _ => 0,
                     }
                 }
-                fn has_sync_dot(shape: &egui::Shape, fg: Color32) -> bool {
+                fn count_sync_dots(shape: &egui::Shape, fg: Color32) -> usize {
                     match shape {
-                        egui::Shape::Circle(c) => c.fill == fg && (c.radius - 3.5).abs() <= 0.5,
-                        egui::Shape::Vec(items) => items.iter().any(|item| has_sync_dot(item, fg)),
-                        _ => false,
+                        egui::Shape::Circle(c)
+                            if c.fill == fg && (c.radius - 3.5).abs() <= 0.5 =>
+                        {
+                            1
+                        }
+                        egui::Shape::Vec(items) => {
+                            items.iter().map(|item| count_sync_dots(item, fg)).sum()
+                        }
+                        _ => 0,
                     }
                 }
 
@@ -4839,14 +4946,17 @@ mod tests {
                     .map(|c| count_bordered_badges(&c.shape, expected_fill, expected_border))
                     .sum();
                 assert_eq!(
-                    badge_count, 1,
-                    "only the folder list row should keep a bordered sync icon badge for {status:?}"
+                    badge_count, 0,
+                    "neither folder grid tile nor folder list row should render a bordered sync icon badge for {status:?}"
                 );
-                assert!(
-                    out.shapes
-                        .iter()
-                        .any(|c| has_sync_dot(&c.shape, expected_fg)),
-                    "folder grid tile must render a plain sync color dot for {status:?}"
+                let dot_count: usize = out
+                    .shapes
+                    .iter()
+                    .map(|c| count_sync_dots(&c.shape, expected_fg))
+                    .sum();
+                assert_eq!(
+                    dot_count, 2,
+                    "both folder grid tile and folder list row must render a plain sync color dot for {status:?}"
                 );
                 out.drop_without_applying_deltas();
             }
@@ -5292,6 +5402,46 @@ mod tests {
                     "preset '{label}' ({emoji:?}) must render monochrome so contrast tint works"
                 );
             }
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn all_folder_icon_presets_resolve_to_lucide_svgs_and_sanitize() {
+        for &(label, token, icon) in FOLDER_ICON_PRESETS {
+            assert_eq!(
+                folder_lucide_icon(token),
+                Some(icon),
+                "preset '{label}' must resolve its Lucide icon"
+            );
+            assert_eq!(
+                papercraft_doc::sanitize_folder_icon(token).as_deref(),
+                Some(token),
+                "preset '{label}' ({token:?}) must pass sanitize_folder_icon"
+            );
+        }
+        for (idx, &(_, emoji)) in FOLDER_EMOJI_PRESETS.iter().enumerate() {
+            let (_, token, icon) = FOLDER_ICON_PRESETS[idx];
+            assert_eq!(
+                folder_icon_for_value(emoji),
+                Some(icon),
+                "legacy preset '{emoji}' must render as '{token}' automatically"
+            );
+            assert!(folder_icon_value_matches(Some(emoji), token));
+        }
+        assert_eq!(folder_lucide_icon("📚"), None);
+        assert_eq!(folder_lucide_icon("lucide:unknown"), None);
+        assert_eq!(folder_lucide_icon("trophy"), None);
+        assert_eq!(folder_icon_for_value("🎉"), None);
+        assert!(!folder_icon_value_matches(Some("🎉"), "lucide:trophy"));
+
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for &(_, token, _) in FOLDER_ICON_PRESETS {
+                paint_folder_icon(ui, pos2(24.0, 24.0), 18.0, token, Color32::WHITE);
+            }
+            // Legacy emoji values still fall back to the monochrome emoji font.
+            paint_folder_icon(ui, pos2(24.0, 24.0), 18.0, "📚", Color32::WHITE);
         });
         out.drop_without_applying_deltas();
     }

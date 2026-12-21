@@ -7650,6 +7650,7 @@ pub(crate) fn notebook_status_badge_style(
 }
 
 /// Returns the sync icon representing a notebook's sync state (slashed when sync is disabled).
+#[cfg(test)]
 pub(crate) const fn notebook_status_sync_icon(status: EntitySyncStatus) -> Icon {
     match status {
         EntitySyncStatus::LocalOnly => Icon::SyncOff,

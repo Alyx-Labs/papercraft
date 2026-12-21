@@ -31,6 +31,9 @@ const UNIFIED_RIGHT_CONTROLS_W: f32 = 264.0;
 const BRAND_BADGE_SIZE: f32 = HEADER_ROW_HEIGHT;
 const VERTICAL_HOME_HEADER_WIDTH: f32 = 52.0;
 const MIN_CARD_WIDTH: f32 = 232.0;
+/// Phone-width viewports use narrower cards so folders and notebooks render in a 2-column grid.
+const MOBILE_GRID_MAX_W: f32 = 560.0;
+const MOBILE_MIN_CARD_WIDTH: f32 = 120.0;
 const CARD_HEIGHT: f32 = 236.0;
 const TRASH_CARD_HEIGHT: f32 = 272.0;
 const NOTEBOOK_CAPTION_HEIGHT: f32 = 70.0;
@@ -507,9 +510,18 @@ fn compute_grid_layout(avail_w: f32) -> HomeGridLayout {
     } else {
         (avail_w - min_pad * 2.0 - SCROLLBAR_RESERVE).clamp(180.0, max_inner)
     };
-    let cols = ((budget + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP))
+    let is_mobile = avail_w < MOBILE_GRID_MAX_W;
+    let min_card_w = if is_mobile {
+        MOBILE_MIN_CARD_WIDTH
+    } else {
+        MIN_CARD_WIDTH
+    };
+    let cols = ((budget + CARD_GAP) / (min_card_w + CARD_GAP))
         .floor()
         .max(1.0) as usize;
+    // Keep a readable two-column grid on phones instead of letting narrower cards
+    // multiply into three cramped columns just below the desktop breakpoint.
+    let cols = if is_mobile { cols.min(2) } else { cols };
     let total_gaps = cols.saturating_sub(1) as f32 * CARD_GAP;
     let card_w = ((budget - total_gaps) / cols as f32).max(1.0);
     let grid_w = cols as f32 * card_w + total_gaps;
@@ -1667,41 +1679,28 @@ fn draw_section_header_title(
     scope: &LibraryScope,
     badge_text: &str,
     folder_color: Option<papercraft_color::Color>,
-    folder_icon: Option<&str>,
     title_layout: SectionTitleLayout,
     t: &Tokens,
 ) {
     let vis = folder_visual_colors(folder_color, t);
     let row_h = UTILITY_BAR_ROW_HEIGHT;
     let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(row_h), Sense::hover());
-    if let Some(emoji) = folder_icon {
-        ui.painter()
-            .rect_filled(icon_box, CornerRadius::same(8), vis.icon);
-        crate::library_folders::paint_folder_emoji(
-            ui,
-            icon_box.center(),
-            15.0,
-            emoji,
-            vis.emoji_on_icon,
-        );
+    ui.painter()
+        .rect_filled(icon_box, CornerRadius::same(8), vis.soft_fill);
+    let icon = section_header_icon(scope);
+    let icon_rect = icon_box.shrink(6.0);
+    let icon_rect = if icon == Icon::FolderSidebarOpen {
+        Rect::from_center_size(
+            icon_rect.center(),
+            Vec2::new(
+                icon_rect.width(),
+                icon_rect.width() * FOLDER_NAV_ICON_ASPECT,
+            ),
+        )
     } else {
-        ui.painter()
-            .rect_filled(icon_box, CornerRadius::same(8), vis.soft_fill);
-        let icon = section_header_icon(scope);
-        let icon_rect = icon_box.shrink(6.0);
-        let icon_rect = if icon == Icon::FolderSidebarOpen {
-            Rect::from_center_size(
-                icon_rect.center(),
-                Vec2::new(
-                    icon_rect.width(),
-                    icon_rect.width() * FOLDER_NAV_ICON_ASPECT,
-                ),
-            )
-        } else {
-            icon_rect
-        };
-        paint_icon(ui.painter(), icon_rect, icon, vis.icon);
-    }
+        icon_rect
+    };
+    paint_icon(ui.painter(), icon_rect, icon, vis.icon);
 
     let badge_galley = egui::WidgetText::from(
         RichText::new(badge_text)
@@ -1812,10 +1811,6 @@ fn draw_library_section_header(
         LibraryScope::Tag(tag) => app.session.prefs.tag_color(tag),
         _ => None,
     };
-    let scope_icon = match info.scope {
-        LibraryScope::Folder(path) => app.session.prefs.folder_icon(path).map(str::to_string),
-        _ => None,
-    };
 
     let badge_text = scope_badge_text(app, info);
     let show_add_button = include_add_button && !matches!(info.scope, LibraryScope::Trash);
@@ -1837,7 +1832,6 @@ fn draw_library_section_header(
                 info.scope,
                 &badge_text,
                 scope_color,
-                scope_icon.as_deref(),
                 SectionTitleLayout {
                     max_group_w,
                     allow_badge_wrap: false,
@@ -1866,7 +1860,6 @@ fn draw_library_section_header(
                 info.scope,
                 &badge_text,
                 scope_color,
-                scope_icon.as_deref(),
                 SectionTitleLayout {
                     max_group_w,
                     allow_badge_wrap: !show_add_button,
@@ -1886,7 +1879,6 @@ fn draw_library_section_header(
                 info.scope,
                 &badge_text,
                 scope_color,
-                scope_icon.as_deref(),
                 SectionTitleLayout {
                     max_group_w: avail_w,
                     allow_badge_wrap: true,
@@ -2238,8 +2230,10 @@ fn apply_notebook_card_interaction(
     }
 }
 
+#[cfg(test)]
 const NOTEBOOK_SYNC_BADGE_SIZE: f32 = 22.0;
 pub(crate) const INLINE_NOTEBOOK_SYNC_BADGE_SIZE: f32 = 20.0;
+pub(crate) const INLINE_SYNC_DOT_SIZE: f32 = 7.0;
 
 pub(crate) fn inline_title_optical_center_y(galley: &egui::Galley, title_top: f32) -> f32 {
     if let Some(first_row) = galley.rows.first()
@@ -2256,6 +2250,7 @@ pub(crate) fn inline_title_optical_center_y(galley: &egui::Galley, title_top: f3
     }
 }
 
+#[cfg(test)]
 pub(crate) fn paint_notebook_sync_icon_badge(
     painter: &egui::Painter,
     badge_rect: Rect,
@@ -2321,7 +2316,7 @@ pub(crate) fn paint_notebook_sync_dot(
     if !badge_rect.is_positive() || !center.x.is_finite() || !center.y.is_finite() {
         return;
     }
-    painter.circle_filled(center, 3.5, fg);
+    painter.circle_filled(center, INLINE_SYNC_DOT_SIZE * 0.5, fg);
 }
 
 #[cfg(test)]
@@ -2355,6 +2350,7 @@ fn draw_notebooks_section_heading(ui: &mut egui::Ui, t: &Tokens) {
     ui.label(RichText::new("Notebooks").size(15.0).strong().color(t.text));
 }
 
+#[cfg(test)]
 fn draw_notebook_sync_pill(ui: &mut egui::Ui, status: EntitySyncStatus, t: &Tokens) {
     let (label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
     let (badge_rect, resp) =
@@ -2478,8 +2474,11 @@ fn draw_notebook_list_row(
         return Rect::NOTHING;
     };
     let status = app.session.notebook_sync_status(idx);
+    let (sync_label, _, _, _) = crate::account_modal::notebook_status_badge_style(status, t);
     let hover_id = ui.make_persistent_id(("papercraft_home_list_hover", idx));
     let info_id = ui.make_persistent_id(("papercraft_home_list_open", idx));
+    let more_id = ui.make_persistent_id(("papercraft_home_list_more", idx));
+    let more_menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
     let (was_hovered, hover_t) = rect_hover_factor(ui.ctx(), hover_id);
     let drag_vis = notebook_drag_visual(ui.ctx(), info_id, idx, hover_t, 1.4, t);
     let row_h = 64.0_f32;
@@ -2498,108 +2497,186 @@ fn draw_notebook_list_row(
     let inner = rect.shrink2(Vec2::new(12.0, 8.0));
     let mut interaction = CardInteraction::default();
 
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    let more_rect = Rect::from_center_size(
+        pos2(rect.right() - 12.0 - 13.0, rect.center().y),
+        Vec2::splat(26.0),
     );
-    if drag_vis.is_drag_source {
-        child.multiply_opacity(0.45);
-    }
-    child.spacing_mut().item_spacing.x = 10.0;
-
-    let (cover_slot, _) = child.allocate_exact_size(Vec2::new(38.0, 42.0), Sense::hover());
-    let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
-    let cover_rect = crate::cover_art::adaptive_notebook_cover_rect(cover_slot, dims, false, 0.0);
-    crate::cover_art::paint_notebook_cover_with_custom(
-        child.painter(),
-        cover_rect,
-        doc.cover,
-        doc.custom_cover.as_ref(),
-        t.border,
-    );
+    let more_hit = if app.view.touch_ergonomics_active {
+        more_rect.expand(6.0).intersect(rect)
+    } else {
+        more_rect
+    };
+    let more_resp = ui
+        .interact(more_hit, more_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Notebook actions: settings, export, favorite, move, or delete");
 
     let compact_list = list_w < 460.0;
-    let reserved_right = if compact_list { 104.0 } else { 226.0 };
-    let info_w = (inner.width() - 38.0 - 20.0 - reserved_right).max(60.0);
-    let show_chips = !compact_list && info_w >= 140.0;
-    let info_box = child.allocate_ui_with_layout(
-        Vec2::new(info_w, 46.0),
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            ui.set_width(info_w);
-            ui.horizontal(|ui| {
-                ui.set_min_height(20.0);
-                let has_chips = show_chips && !doc.tags.is_empty();
-                let title_max_w = if has_chips {
-                    (info_w * 0.6).max(60.0)
-                } else {
-                    info_w
-                };
-                ui.scope(|ui| {
-                    ui.set_max_width(title_max_w);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&doc.title)
-                                .size(13.5)
-                                .strong()
-                                .color(crate::motion::lerp_color(t.text, t.accent, hover_t)),
-                        )
-                        .truncate(),
-                    );
-                });
-                if show_chips {
-                    for tag in doc.tags.iter().take(3) {
-                        let vis = folder_visual_colors(app.session.prefs.tag_color(tag), t);
-                        egui::Frame::NONE
-                            .fill(vis.soft_fill)
-                            .corner_radius(CornerRadius::same(5))
-                            .inner_margin(Margin::symmetric(5, 2))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("#{tag}"))
-                                            .size(10.0)
-                                            .color(vis.selected_text),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                    }
-                }
-            });
-            let page_count = doc.page_count();
-            let total_strokes = doc.total_stroke_count();
-            let paper_kind = notebook_paper_kind_label(&doc);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!(
-                        "{}  •  {}  •  {}",
-                        plural(page_count, "page", "pages"),
-                        paper_kind,
-                        plural(total_strokes, "stroke", "strokes"),
-                    ))
-                    .size(11.0)
-                    .color(t.text_muted),
-                )
-                .truncate(),
+    let text_right = if compact_list {
+        more_rect.left() - 8.0
+    } else {
+        let open_rect = Rect::from_center_size(
+            pos2(more_rect.left() - 8.0 - 25.0, rect.center().y),
+            Vec2::new(50.0, 26.0),
+        );
+        let open_id = ui.make_persistent_id(("papercraft_home_list_open_btn", idx));
+        let open_resp = ui
+            .interact(open_rect, open_id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if ui.is_rect_visible(open_rect) {
+            let p = ui.painter();
+            let pill_fill = crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, hover_t);
+            let pill_fg = crate::motion::lerp_color(t.accent, t.primary_btn_fg, hover_t);
+            p.rect_filled(open_rect, CornerRadius::same(7), pill_fill);
+            let open_g =
+                p.layout_no_wrap("Open".to_string(), egui::FontId::proportional(11.5), pill_fg);
+            p.galley(
+                pos2(
+                    open_rect.center().x - open_g.size().x * 0.5,
+                    open_rect.center().y - open_g.size().y * 0.5,
+                ),
+                open_g,
+                pill_fg,
             );
-        },
+        }
+        if open_resp.clicked() {
+            interaction.open = true;
+        }
+        open_rect.left() - 10.0
+    };
+
+    let cover_slot = Rect::from_center_size(
+        pos2(inner.left() + 19.0, rect.center().y),
+        Vec2::new(38.0, 42.0),
     );
+    let text_left = cover_slot.right() + 10.0;
+    let info_w = (text_right - text_left).max(40.0);
+    let show_chips = !compact_list && info_w >= 140.0;
+    let info_rect = Rect::from_min_max(pos2(text_left, inner.top()), pos2(text_right, inner.bottom()));
+
+    if ui.is_rect_visible(rect) {
+        let mut content_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(inner.min, pos2(text_right, inner.bottom())))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        if drag_vis.is_drag_source {
+            content_ui.multiply_opacity(0.45);
+        }
+        let cp = content_ui.painter();
+        let dims = doc.page_dimensions(0).unwrap_or((1200, 1600));
+        let cover_rect = crate::cover_art::adaptive_notebook_cover_rect(cover_slot, dims, false, 0.0);
+        crate::cover_art::paint_notebook_cover_with_custom(
+            cp,
+            cover_rect,
+            doc.cover,
+            doc.custom_cover.as_ref(),
+            t.border,
+        );
+
+        let sync_dot_size = INLINE_SYNC_DOT_SIZE;
+        let sync_dot_slot = sync_dot_size + 6.0;
+        let has_chips = show_chips && !doc.tags.is_empty();
+        let title_max_w = if has_chips {
+            ((info_w - sync_dot_slot) * 0.6).max(60.0)
+        } else {
+            (info_w - sync_dot_slot).max(20.0)
+        };
+        let title_color = crate::motion::lerp_color(t.text, t.accent, hover_t);
+        let title_galley = crate::library_folders::truncated_galley(
+            &content_ui,
+            &doc.title,
+            13.5,
+            title_color,
+            title_max_w,
+        );
+        let sub_galley = crate::library_folders::truncated_galley(
+            &content_ui,
+            &format!(
+                "{}  •  {}  •  {}",
+                plural(doc.page_count(), "page", "pages"),
+                notebook_paper_kind_label(&doc),
+                plural(doc.total_stroke_count(), "stroke", "strokes"),
+            ),
+            11.0,
+            t.text_muted,
+            info_w,
+        );
+        let stack_h = title_galley.size().y + 2.0 + sub_galley.size().y;
+        let text_top = rect.center().y - stack_h * 0.5;
+        let title_center_y = inline_title_optical_center_y(&title_galley, text_top);
+        let sync_dot_rect = Rect::from_center_size(
+            pos2(text_left + sync_dot_size * 0.5, title_center_y),
+            Vec2::splat(sync_dot_size),
+        );
+        paint_notebook_sync_dot(cp, sync_dot_rect, status, t);
+        let title_x = text_left + sync_dot_slot;
+        let title_w = title_galley.size().x;
+        let title_h = title_galley.size().y;
+        cp.galley(pos2(title_x, text_top), title_galley, title_color);
+        cp.galley(pos2(text_left, text_top + title_h + 2.0), sub_galley, t.text_muted);
+
+        if has_chips {
+            let mut chip_x = title_x + title_w + 6.0;
+            for tag in doc.tags.iter().take(3) {
+                let avail_chip_w = text_right - chip_x;
+                if avail_chip_w <= 20.0 {
+                    break;
+                }
+                let vis = folder_visual_colors(app.session.prefs.tag_color(tag), t);
+                let chip_galley = crate::library_folders::truncated_galley(
+                    &content_ui,
+                    &format!("#{tag}"),
+                    10.0,
+                    vis.selected_text,
+                    (avail_chip_w - 10.0).max(10.0),
+                );
+                let chip_w = chip_galley.size().x + 10.0;
+                let chip_h = chip_galley.size().y + 4.0;
+                let chip_rect = Rect::from_center_size(
+                    pos2(chip_x + chip_w * 0.5, text_top + title_h * 0.5),
+                    Vec2::new(chip_w, chip_h),
+                );
+                cp.rect_filled(chip_rect, CornerRadius::same(5), vis.soft_fill);
+                cp.galley(
+                    pos2(chip_rect.left() + 5.0, chip_rect.top() + 2.0),
+                    chip_galley,
+                    vis.selected_text,
+                );
+                chip_x += chip_w + 6.0;
+            }
+        }
+
+        let _ = crate::library_folders::paint_more_slot(
+            ui,
+            crate::library_folders::MoreSlot {
+                rect: more_rect,
+                radius: 6,
+                id: more_id,
+                visible: true,
+                hovered: more_resp.hovered() || more_menu_open,
+            },
+            t,
+        );
+    }
+
     let read_only = app.session.is_notebook_read_only(idx);
     let require_hold = crate::touch_drag::use_touch_hold_to_drag(ui, app);
     let info_resp = ui.interact(
-        info_box.response.rect,
+        info_rect,
         info_id,
         crate::touch_drag::item_sense(require_hold, true),
     );
     let tip = if require_hold {
         format!(
-            "Tap to open \"{}\" — press and hold, then drag onto a folder to move",
+            "Tap to open \"{}\" — press and hold, then drag onto a folder to move\nSync status: {sync_label}",
             doc.title
         )
     } else {
-        format!("Open \"{}\" — or drag onto a folder to move", doc.title)
+        format!(
+            "Open \"{}\" — or drag onto a folder to move\nSync status: {sync_label}",
+            doc.title
+        )
     };
     handle_notebook_drag_and_menu(
         app,
@@ -2619,79 +2696,28 @@ fn draw_notebook_list_row(
         &mut interaction,
     );
     let menu_w = clamped_home_popup_width(app, ui.ctx(), 230.0, false);
+    egui::Popup::menu(&more_resp)
+        .width(menu_w)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            draw_notebook_context_menu(
+                ui,
+                NotebookMenuCtx {
+                    idx,
+                    read_only,
+                    doc: &doc,
+                    folder_tree,
+                },
+                t,
+                &mut interaction,
+            );
+        });
 
-    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if compact_list {
-            let more_resp = icon_button(ui, Icon::More, None, false, true, t)
-                .on_hover_text("Notebook actions: settings, export, favorite, move, or delete");
-            egui::Popup::menu(&more_resp)
-                .width(menu_w)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    draw_notebook_context_menu(
-                        ui,
-                        NotebookMenuCtx {
-                            idx,
-                            read_only,
-                            doc: &doc,
-                            folder_tree,
-                        },
-                        t,
-                        &mut interaction,
-                    );
-                });
-            if icon_button(ui, Icon::Star, None, doc.favorite, true, t)
-                .on_hover_text(if doc.favorite {
-                    "Remove from Favorites"
-                } else {
-                    "Mark as Favorite"
-                })
-                .clicked()
-            {
-                interaction.favorite = true;
-            }
-            draw_notebook_sync_pill(ui, status, t);
-        } else {
-            if icon_button(ui, Icon::Settings, None, false, true, t)
-                .on_hover_text("Notebook settings: rename, folder, tags, cover, or delete")
-                .clicked()
-            {
-                interaction.settings = true;
-            }
-            if icon_button(ui, Icon::Star, None, doc.favorite, true, t)
-                .on_hover_text(if doc.favorite {
-                    "Remove from Favorites"
-                } else {
-                    "Mark as Favorite"
-                })
-                .clicked()
-            {
-                interaction.favorite = true;
-            }
-            let move_resp = icon_button(ui, Icon::MoveToFolder, None, false, true, t)
-                .on_hover_text("Move notebook to a folder");
-            egui::Popup::menu(&move_resp)
-                .width(menu_w)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    move_to_folder_menu_contents(
-                        ui,
-                        idx,
-                        &doc.folder_path,
-                        folder_tree,
-                        t,
-                        &mut interaction.deferred,
-                    );
-                });
-            if draw_card_open_pill(ui, hover_t, t).clicked() {
-                interaction.open = true;
-            }
-            draw_notebook_sync_pill(ui, status, t);
-        }
-    });
-
-    update_rect_hover(ui, hover_id, rect, was_hovered);
+    let hovered_now = ui.rect_contains_pointer(rect) || more_menu_open;
+    if hovered_now != was_hovered {
+        ui.ctx().data_mut(|d| d.insert_temp(hover_id, hovered_now));
+        ui.ctx().request_repaint();
+    }
     apply_notebook_card_interaction(app, idx, &doc, interaction);
     rect
 }
@@ -3471,17 +3497,6 @@ fn draw_card_title_and_meta(
             );
         },
     );
-}
-
-fn draw_card_open_pill(ui: &mut egui::Ui, hover_t: f32, t: &Tokens) -> egui::Response {
-    let fill = crate::motion::lerp_color(t.accent_soft, t.primary_btn_bg, hover_t);
-    let text_color = crate::motion::lerp_color(t.accent, t.primary_btn_fg, hover_t);
-    let btn = egui::Button::new(RichText::new("Open").size(11.5).strong().color(text_color))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(7))
-        .min_size(Vec2::new(50.0, 28.0));
-    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn rounded_rect_asym_outline_points(
@@ -4507,6 +4522,50 @@ mod tests {
         assert!(m_narrow.content_rect.width() >= 400.0);
 
         assert_home_overlay_settings_responsive(&mut app);
+    }
+
+    #[test]
+    fn home_library_grid_uses_two_columns_on_phone_widths() {
+        let mut app = PaperCraftApp::default();
+        for path in ["Alpha", "Beta"] {
+            let _ = app
+                .session
+                .execute("library.folder.create", &json!({ "path": path }));
+        }
+        for title in ["First Book", "Second Book"] {
+            let _ = app
+                .session
+                .execute("notebook.create", &json!({ "title": title }));
+        }
+        let notebook_count = app.session.notebooks.len();
+
+        for width in [320.0, 360.0, 390.0, 412.0, 480.0, 540.0] {
+            let m = run_home_frames(&mut app, Vec2::new(width, 844.0), 2);
+            let size = Vec2::new(width, 844.0);
+
+            assert_eq!(m.folder_tile_rects.len(), 2, "folders at {size:?}");
+            let (f0, f1) = (m.folder_tile_rects[0], m.folder_tile_rects[1]);
+            assert!(
+                (f0.top() - f1.top()).abs() <= 1.0 && f0.right() < f1.left(),
+                "expected two side-by-side folder tiles at {size:?}: {f0:?}, {f1:?}"
+            );
+
+            assert!(
+                m.card_rects.len() >= 3
+                    && m.card_rects.len() == notebook_count,
+                "notebooks at {size:?}: expected {notebook_count}, got {}",
+                m.card_rects.len()
+            );
+            let (c0, c1, c2) = (m.card_rects[0], m.card_rects[1], m.card_rects[2]);
+            assert!(
+                (c0.top() - c1.top()).abs() <= 1.0 && c0.right() < c1.left(),
+                "expected two side-by-side notebook cards at {size:?}: {c0:?}, {c1:?}"
+            );
+            assert!(
+                c2.top() >= c0.bottom(),
+                "third notebook should wrap to the next row at {size:?}"
+            );
+        }
     }
 
     fn assert_home_overlay_settings_responsive(app: &mut PaperCraftApp) {
@@ -5812,6 +5871,260 @@ mod tests {
         assert_eq!(
             app.session.prefs.tag_color("example"),
             papercraft_color::Color::from_hex("#DC2626")
+        );
+    }
+
+    #[test]
+    fn folder_section_header_keeps_sidebar_folder_icon_when_custom_emoji_is_set() {
+        fn has_folder_emoji_glyph(shape: &egui::Shape) -> bool {
+            let family = egui::FontFamily::Name(crate::FOLDER_EMOJI_FONT_FAMILY.into());
+            match shape {
+                egui::Shape::Text(txt) => txt
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .any(|s| s.format.font_id.family == family),
+                egui::Shape::Vec(items) => items.iter().any(has_folder_emoji_glyph),
+                _ => false,
+            }
+        }
+
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Sketch" }))
+            .unwrap();
+        app.session
+            .execute(
+                "library.folder.setColor",
+                &json!({ "path": "Sketch", "color_hex": "#2563EB" }),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "library.folder.setIcon",
+                &json!({ "path": "Sketch", "icon": "✏" }),
+            )
+            .unwrap();
+        let scope = LibraryScope::Folder("Sketch".to_string());
+        let folder_color = app.session.prefs.folder_color("Sketch");
+        let t = Tokens::light();
+        let vis = folder_visual_colors(folder_color, &t);
+
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.install_rich_fonts_if_needed(ui.ctx());
+        })
+        .drop_without_applying_deltas();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 120.0))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                ui.horizontal(|ui| {
+                    draw_section_header_title(
+                        ui,
+                        &scope,
+                        "0 notebooks",
+                        folder_color,
+                        SectionTitleLayout {
+                            max_group_w: 500.0,
+                            allow_badge_wrap: false,
+                        },
+                        &t,
+                    );
+                });
+            },
+        );
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|c| has_folder_emoji_glyph(&c.shape)),
+            "folder scope header must render the sidebar folder icon instead of replacing it with the custom emoji"
+        );
+        let has_soft_badge = out.shapes.iter().any(|c| match &c.shape {
+            egui::Shape::Rect(r) => {
+                r.fill == vis.soft_fill
+                    && (r.rect.width() - UTILITY_BAR_ROW_HEIGHT).abs() <= 0.5
+                    && (r.rect.height() - UTILITY_BAR_ROW_HEIGHT).abs() <= 0.5
+            }
+            _ => false,
+        });
+        out.drop_without_applying_deltas();
+        assert!(
+            has_soft_badge,
+            "folder scope header should keep the soft-fill icon container matching other scopes"
+        );
+    }
+
+    #[test]
+    fn notebook_list_rows_match_folder_rows_with_sync_dot_open_pill_and_more_menu() {
+        let mut app = PaperCraftApp::default();
+        app.session
+            .execute("notebook.create", &json!({ "title": "List Book" }))
+            .unwrap();
+        let idx = app.session.notebooks.len() - 1;
+        let t = Tokens::light();
+        let status = app.session.notebook_sync_status(idx);
+        let (_, expected_fg, expected_fill, expected_border) =
+            crate::account_modal::notebook_status_badge_style(status, &t);
+
+        fn count_bordered_badges(shape: &egui::Shape, fill: Color32, border: Color32) -> usize {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.fill == fill
+                        && r.stroke.color == border
+                        && r.stroke.width >= 0.9
+                        && (r.rect.width() - NOTEBOOK_SYNC_BADGE_SIZE).abs() <= 0.5 =>
+                {
+                    1
+                }
+                egui::Shape::Vec(items) => items
+                    .iter()
+                    .map(|item| count_bordered_badges(item, fill, border))
+                    .sum(),
+                _ => 0,
+            }
+        }
+        fn count_sync_dots(shape: &egui::Shape, fg: Color32) -> usize {
+            match shape {
+                egui::Shape::Circle(c) if c.fill == fg && (c.radius - 3.5).abs() <= 0.5 => 1,
+                egui::Shape::Vec(items) => items.iter().map(|item| count_sync_dots(item, fg)).sum(),
+                _ => 0,
+            }
+        }
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(txt) => out.push(txt.galley.text().to_string()),
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_texts(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Wide list row: inline sync dot + Open pill + three-dot menu button, zero bordered sync badge.
+        let ctx = egui::Context::default();
+        let mut row_rect = Rect::NOTHING;
+        let out_wide = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                row_rect = draw_notebook_list_row(&mut app, ui, idx, 720.0, &[], &t);
+            },
+        );
+        let wide_badges: usize = out_wide
+            .shapes
+            .iter()
+            .map(|c| count_bordered_badges(&c.shape, expected_fill, expected_border))
+            .sum();
+        let wide_dots: usize = out_wide
+            .shapes
+            .iter()
+            .map(|c| count_sync_dots(&c.shape, expected_fg))
+            .sum();
+        let mut wide_texts = Vec::new();
+        for c in &out_wide.shapes {
+            collect_texts(&c.shape, &mut wide_texts);
+        }
+        out_wide.drop_without_applying_deltas();
+        assert_eq!(wide_badges, 0, "notebook list row must not draw a bordered sync badge");
+        assert_eq!(wide_dots, 1, "notebook list row must draw one inline sync dot");
+        assert!(wide_texts.iter().any(|s| s == "Open"), "expected Open pill on wide list row");
+
+        // Clicking the three-dot button opens the full notebook actions menu.
+        let more_pos = pos2(row_rect.right() - 12.0 - 13.0, row_rect.center().y);
+        for (time, events) in [
+            (
+                0.10,
+                vec![
+                    egui::Event::PointerMoved(more_pos),
+                    egui::Event::PointerButton {
+                        pos: more_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ),
+            (
+                0.12,
+                vec![egui::Event::PointerButton {
+                    pos: more_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ),
+            (0.16, vec![]),
+        ] {
+            let out_menu = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 480.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    let _ = draw_notebook_list_row(&mut app, ui, idx, 720.0, &[], &t);
+                },
+            );
+            let mut menu_texts = Vec::new();
+            for c in &out_menu.shapes {
+                collect_texts(&c.shape, &mut menu_texts);
+            }
+            out_menu.drop_without_applying_deltas();
+            if time >= 0.16 {
+                for expected in [
+                    "Open Notebook",
+                    "Rename...",
+                    "Notebook Settings...",
+                    "Export Notebook...",
+                    "Mark Favorite",
+                    "Move to Trash...",
+                ] {
+                    assert!(
+                        menu_texts.iter().any(|s| s == expected),
+                        "expected {expected:?} in notebook list more menu, got {menu_texts:?}"
+                    );
+                }
+            }
+        }
+
+        // Compact list row: hides Open pill, keeps sync dot and three-dot menu button.
+        let compact_ctx = egui::Context::default();
+        let out_compact = compact_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                let _ = draw_notebook_list_row(&mut app, ui, idx, 360.0, &[], &t);
+            },
+        );
+        let compact_dots: usize = out_compact
+            .shapes
+            .iter()
+            .map(|c| count_sync_dots(&c.shape, expected_fg))
+            .sum();
+        let mut compact_texts = Vec::new();
+        for c in &out_compact.shapes {
+            collect_texts(&c.shape, &mut compact_texts);
+        }
+        out_compact.drop_without_applying_deltas();
+        assert_eq!(compact_dots, 1, "compact notebook list row must draw one inline sync dot");
+        assert!(
+            !compact_texts.iter().any(|s| s == "Open"),
+            "compact notebook list row should omit Open pill like folder rows"
         );
     }
 

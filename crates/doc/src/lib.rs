@@ -5080,10 +5080,11 @@ pub const MAX_FOLDER_DEPTH: usize = 8;
 
 /// Maximum number of explicitly tracked library folders in studio configuration.
 pub const MAX_LIBRARY_FOLDERS: usize = 128;
-/// Maximum Unicode scalar values allowed in a single folder icon/emoji cluster.
-pub const MAX_FOLDER_ICON_CHARS: usize = 16;
-/// Maximum UTF-8 bytes allowed in a single folder icon/emoji cluster.
-pub const MAX_FOLDER_ICON_BYTES: usize = 64;
+/// Maximum Unicode scalar values allowed in a folder icon value (emoji cluster
+/// or `lucide:<name>` preset token).
+pub const MAX_FOLDER_ICON_CHARS: usize = 32;
+/// Maximum UTF-8 bytes allowed in a folder icon value.
+pub const MAX_FOLDER_ICON_BYTES: usize = 96;
 
 /// Maximum number of tags attached to a single notebook.
 pub const MAX_TAGS_PER_NOTEBOOK: usize = 16;
@@ -5320,8 +5321,8 @@ pub fn sanitize_library_folder_colors(raw: &BTreeMap<String, Color>) -> BTreeMap
     })
 }
 
-/// Validates and trims a single folder icon/emoji string, rejecting empty, path-separator,
-/// whitespace, control, or oversized values.
+/// Validates and trims a single folder icon value (legacy emoji or `lucide:<name>` preset),
+/// rejecting empty, path-separator, whitespace, control, or oversized values.
 #[must_use]
 pub fn sanitize_folder_icon(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -11697,7 +11698,11 @@ mod tests {
         assert_eq!(sanitize_folder_icon("a b"), None);
         assert_eq!(sanitize_folder_icon("a/b"), None);
         assert_eq!(sanitize_folder_icon("a\nb"), None);
-        assert_eq!(sanitize_folder_icon(&"⭐".repeat(20)), None);
+        assert_eq!(sanitize_folder_icon(&"⭐".repeat(40)), None);
+        assert_eq!(
+            sanitize_folder_icon(" lucide:graduation-cap "),
+            Some("lucide:graduation-cap".to_string())
+        );
 
         let mut raw_icons = BTreeMap::new();
         raw_icons.insert(r"..\School\\Math\".to_string(), " 🧮 ".to_string());
@@ -11729,6 +11734,21 @@ mod tests {
         assert!(legacy.library_folder_icons.is_empty());
         let empty_json = serde_json::to_string(&legacy).expect("serialize empty");
         assert!(!empty_json.contains("library_folder_icons"));
+    }
+
+    #[test]
+    fn library_folder_icons_roundtrip_lucide_tokens_and_legacy_emoji() {
+        let mixed_json = r#"{"library_folder_icons":{"school":"lucide:trophy","old":"📚","bad":"a/b"}}"#;
+        let mixed = serde_json::from_str::<UserStudioConfig>(mixed_json)
+            .expect("mixed folder icon json")
+            .sanitized();
+        assert_eq!(mixed.folder_icon("school"), Some("lucide:trophy"));
+        assert_eq!(mixed.folder_icon("old"), Some("📚"));
+        assert_eq!(mixed.folder_icon("bad"), None);
+        let roundtrip = serde_json::to_string(&mixed).expect("serialize mixed");
+        let reparsed: UserStudioConfig = serde_json::from_str(&roundtrip).expect("roundtrip json");
+        assert_eq!(reparsed.folder_icon("school"), Some("lucide:trophy"));
+        assert_eq!(reparsed.folder_icon("old"), Some("📚"));
     }
 
     #[test]

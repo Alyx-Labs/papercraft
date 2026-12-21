@@ -46,6 +46,9 @@ pub const KEY_ACTION_UP: i32 = 1;
 pub const KEYCODE_UNKNOWN: i32 = 0;
 pub const KEYCODE_PAGE_UP: i32 = 92;
 pub const KEYCODE_PAGE_DOWN: i32 = 93;
+pub const KEYCODE_BUTTON_1: i32 = 188;
+pub const KEYCODE_BUTTON_2: i32 = 189;
+pub const KEYCODE_TV_SATELLITE_SERVICE: i32 = 240;
 pub const KEYCODE_STEM_PRIMARY: i32 = 264;
 pub const KEYCODE_STEM_1: i32 = 265;
 pub const KEYCODE_STEM_2: i32 = 266;
@@ -54,6 +57,11 @@ pub const KEYCODE_STYLUS_BUTTON_PRIMARY: i32 = 308;
 pub const KEYCODE_STYLUS_BUTTON_SECONDARY: i32 = 309;
 pub const KEYCODE_STYLUS_BUTTON_TERTIARY: i32 = 310;
 pub const KEYCODE_STYLUS_BUTTON_TAIL: i32 = 311;
+pub const KEYCODE_F13: i32 = 326;
+pub const KEYCODE_F14: i32 = 327;
+pub const KEYCODE_F15: i32 = 328;
+pub const KEYCODE_F16: i32 = 329;
+pub const KEYCODE_F17: i32 = 330;
 pub const KEYCODE_F18: i32 = 331;
 pub const KEYCODE_F19: i32 = 332;
 pub const KEYCODE_F20: i32 = 333;
@@ -63,12 +71,18 @@ pub const KEYCODE_F23: i32 = 336;
 pub const KEYCODE_F24: i32 = 337;
 pub const KEYCODE_OEM_STYLUS_DOUBLE_TAP: i32 = 718;
 
+pub const SCAN_BTN_SIDE: i32 = 0x113;
+pub const SCAN_BTN_EXTRA: i32 = 0x114;
 pub const SCAN_BTN_TOOL_RUBBER: i32 = 0x141;
 pub const SCAN_BTN_STYLUS3: i32 = 0x149;
 pub const SCAN_BTN_STYLUS: i32 = 0x14b;
 pub const SCAN_BTN_STYLUS2: i32 = 0x14c;
+pub const SCAN_OEM_STYLUS_DOUBLE_TAP: i32 = 718;
 
-pub const SYNTHETIC_KEY_PULSE_MAX_MS: i64 = 25;
+const SCAN_LINUX_DIGI_TOOL_MIN: i32 = 0x140;
+const SCAN_LINUX_DIGI_TOOL_MAX: i32 = 0x14f;
+
+pub const SYNTHETIC_KEY_PULSE_MAX_MS: i64 = 60;
 pub const OEM_DOUBLE_TAP_DEBOUNCE_MS: i64 = 120;
 
 pub const MAX_SAMPLE_QUEUE: usize = 256;
@@ -289,20 +303,48 @@ fn classify_stylus_scan_code(scan_code: i32) -> Option<AndroidStylusKeyTarget> {
         SCAN_BTN_STYLUS => Some(AndroidStylusKeyTarget::Primary),
         SCAN_BTN_STYLUS2 | SCAN_BTN_STYLUS3 => Some(AndroidStylusKeyTarget::Secondary),
         SCAN_BTN_TOOL_RUBBER => Some(AndroidStylusKeyTarget::TailEraser),
+        SCAN_OEM_STYLUS_DOUBLE_TAP => Some(AndroidStylusKeyTarget::PrimaryTapGesture),
         _ => None,
     }
 }
 
+fn classify_stylus_source_scan_code(scan_code: i32) -> Option<AndroidStylusKeyTarget> {
+    match scan_code {
+        SCAN_BTN_SIDE => Some(AndroidStylusKeyTarget::Primary),
+        SCAN_BTN_EXTRA => Some(AndroidStylusKeyTarget::Secondary),
+        _ => None,
+    }
+}
+
+fn is_linux_digi_non_button_tool_scan_code(scan_code: i32) -> bool {
+    (SCAN_LINUX_DIGI_TOOL_MIN..=SCAN_LINUX_DIGI_TOOL_MAX).contains(&scan_code)
+        && !matches!(
+            scan_code,
+            SCAN_BTN_TOOL_RUBBER | SCAN_BTN_STYLUS3 | SCAN_BTN_STYLUS | SCAN_BTN_STYLUS2
+        )
+}
+
 fn classify_stylus_source_fallback_key(key_code: i32) -> Option<AndroidStylusKeyTarget> {
     match key_code {
-        KEYCODE_PAGE_UP | KEYCODE_STEM_PRIMARY | KEYCODE_STEM_1 | KEYCODE_F18 | KEYCODE_F20 => {
-            Some(AndroidStylusKeyTarget::Primary)
-        }
+        KEYCODE_PAGE_UP
+        | KEYCODE_STEM_PRIMARY
+        | KEYCODE_STEM_1
+        | KEYCODE_BUTTON_1
+        | KEYCODE_TV_SATELLITE_SERVICE
+        | KEYCODE_F13
+        | KEYCODE_F15
+        | KEYCODE_F17
+        | KEYCODE_F18
+        | KEYCODE_F20 => Some(AndroidStylusKeyTarget::Primary),
         KEYCODE_PAGE_DOWN
         | KEYCODE_STEM_2
         | KEYCODE_STEM_3
+        | KEYCODE_BUTTON_2
+        | KEYCODE_F14
+        | KEYCODE_F16
         | KEYCODE_F19
         | KEYCODE_F21..=KEYCODE_F24 => Some(AndroidStylusKeyTarget::Secondary),
+        k if k > KEYCODE_F24 => Some(AndroidStylusKeyTarget::Primary),
         _ => None,
     }
 }
@@ -332,26 +374,79 @@ pub fn classify_stylus_key_event(
             return by_scan;
         }
     }
-    if from_stylus_source {
-        classify_stylus_source_fallback_key(key_code)
-    } else {
-        None
+    if !from_stylus_source {
+        return None;
     }
+    if let Some(target) = classify_stylus_source_scan_code(scan_code) {
+        return Some(target);
+    }
+    if let Some(target) = classify_stylus_source_fallback_key(key_code) {
+        return Some(target);
+    }
+    if key_code == KEYCODE_UNKNOWN
+        && scan_code > 0
+        && !is_linux_digi_non_button_tool_scan_code(scan_code)
+    {
+        return Some(AndroidStylusKeyTarget::Primary);
+    }
+    None
+}
+
+/// Returns `true` when an Android input device name contains an unambiguous stylus token.
+#[must_use]
+pub fn is_strong_stylus_device_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const SUBSTRINGS: [&str; 7] = [
+        "stylus", "pencil", "ts_pen", "spen", "s-pen", "mpen", "m-pen",
+    ];
+    SUBSTRINGS.iter().any(|token| lower.contains(token))
 }
 
 /// Returns `true` when an Android input device name identifies a stylus or pen digitizer.
 #[must_use]
 pub fn is_stylus_device_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    const SUBSTRINGS: [&str; 7] = [
-        "stylus", "pencil", "ts_pen", "spen", "s-pen", "mpen", "m-pen",
-    ];
-    if SUBSTRINGS.iter().any(|token| lower.contains(token)) {
+    if is_strong_stylus_device_name(name) {
         return true;
     }
+    let lower = name.to_ascii_lowercase();
     lower
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|word| word == "pen")
+}
+
+fn is_within_tap_debounce(last_ms: Option<i64>, event_time_ms: i64) -> bool {
+    event_time_ms >= 0
+        && last_ms.is_some_and(|prev| {
+            event_time_ms >= prev && event_time_ms.saturating_sub(prev) <= OEM_DOUBLE_TAP_DEBOUNCE_MS
+        })
+}
+
+fn is_synthetic_tap_pulse(
+    start_ms: Option<i64>,
+    event_time_ms: Option<i64>,
+    last_tap_ms: Option<i64>,
+) -> bool {
+    let (Some(start), Some(end)) = (start_ms, event_time_ms) else {
+        return false;
+    };
+    end >= start
+        && end.saturating_sub(start) <= SYNTHETIC_KEY_PULSE_MAX_MS
+        && !is_within_tap_debounce(last_tap_ms, end)
+}
+
+#[derive(Clone, Copy)]
+struct BarrelEdgeTiming {
+    press_start_ms: Option<i64>,
+    event_time_ms: Option<i64>,
+    allow_tap_on_release: bool,
+}
+
+#[derive(Clone, Copy)]
+struct BarrelEdgeArgs {
+    prev: bool,
+    next: bool,
+    in_contact: bool,
+    timing: BarrelEdgeTiming,
 }
 
 #[must_use]
@@ -424,15 +519,18 @@ pub struct AndroidMotionState {
     action_button_secondary_barrel_down: bool,
     key_barrel_down: bool,
     key_secondary_barrel_down: bool,
-    key_barrel_down_time_ms: Option<i64>,
-    key_barrel_had_contact: bool,
-    key_secondary_down_time_ms: Option<i64>,
-    key_secondary_had_contact: bool,
+    barrel_press_start_ms: Option<i64>,
+    barrel_press_had_contact: bool,
+    secondary_press_start_ms: Option<i64>,
+    secondary_press_had_contact: bool,
     barrel_press_count: u32,
     secondary_barrel_press_count: u32,
     barrel_tap_gesture_count: u32,
     secondary_barrel_tap_gesture_count: u32,
-    last_oem_double_tap_ms: Option<i64>,
+    last_primary_tap_ms: Option<i64>,
+    last_secondary_tap_ms: Option<i64>,
+    last_explicit_primary_tap_ms: Option<i64>,
+    last_explicit_secondary_tap_ms: Option<i64>,
     last_contact_pressure: f32,
     last_contact_tilt_x: f32,
     last_contact_tilt_y: f32,
@@ -481,11 +579,14 @@ impl AndroidMotionState {
         self.key_barrel_down = false;
         self.key_secondary_barrel_down = false;
         self.key_pen_end_eraser = false;
-        self.key_barrel_down_time_ms = None;
-        self.key_barrel_had_contact = false;
-        self.key_secondary_down_time_ms = None;
-        self.key_secondary_had_contact = false;
-        self.last_oem_double_tap_ms = None;
+        self.barrel_press_start_ms = None;
+        self.barrel_press_had_contact = false;
+        self.secondary_press_start_ms = None;
+        self.secondary_press_had_contact = false;
+        self.last_primary_tap_ms = None;
+        self.last_secondary_tap_ms = None;
+        self.last_explicit_primary_tap_ms = None;
+        self.last_explicit_secondary_tap_ms = None;
     }
 
     fn push_touch_transition(&mut self, ev: AndroidTouchTransition) {
@@ -533,6 +634,14 @@ impl AndroidMotionState {
         self.motion_secondary_barrel_down = false;
         self.action_button_barrel_down = false;
         self.action_button_secondary_barrel_down = false;
+        if !self.barrel_down() {
+            self.barrel_press_start_ms = None;
+            self.barrel_press_had_contact = false;
+        }
+        if !self.secondary_barrel_down() {
+            self.secondary_press_start_ms = None;
+            self.secondary_press_had_contact = false;
+        }
         if self.motion_pen_end_eraser == Some(true) {
             self.motion_pen_end_eraser = Some(false);
         }
@@ -637,19 +746,95 @@ impl AndroidMotionState {
         }
     }
 
-    fn record_rising_button_edges(&mut self, prev_primary: bool, prev_secondary: bool) -> bool {
-        let next_primary = self.barrel_down();
-        let next_secondary = self.secondary_barrel_down();
-        if next_primary && !prev_primary {
-            self.barrel_press_count = self.barrel_press_count.saturating_add(1);
+    fn sync_single_barrel_edge(&mut self, is_primary: bool, args: BarrelEdgeArgs) -> bool {
+        let (start_ms, had_contact, press_count, tap_count, last_tap_ms, last_explicit_ms) =
+            if is_primary {
+                (
+                    &mut self.barrel_press_start_ms,
+                    &mut self.barrel_press_had_contact,
+                    &mut self.barrel_press_count,
+                    &mut self.barrel_tap_gesture_count,
+                    &mut self.last_primary_tap_ms,
+                    &mut self.last_explicit_primary_tap_ms,
+                )
+            } else {
+                (
+                    &mut self.secondary_press_start_ms,
+                    &mut self.secondary_press_had_contact,
+                    &mut self.secondary_barrel_press_count,
+                    &mut self.secondary_barrel_tap_gesture_count,
+                    &mut self.last_secondary_tap_ms,
+                    &mut self.last_explicit_secondary_tap_ms,
+                )
+            };
+        if !args.prev && args.next {
+            *start_ms = args.timing.press_start_ms;
+            *had_contact = args.in_contact;
+            let suppressed_by_explicit_tap = args
+                .timing
+                .event_time_ms
+                .is_some_and(|t| is_within_tap_debounce(*last_explicit_ms, t));
+            if !suppressed_by_explicit_tap {
+                *press_count = press_count.saturating_add(1);
+            }
+            return false;
         }
-        if next_secondary && !prev_secondary {
-            self.secondary_barrel_press_count = self.secondary_barrel_press_count.saturating_add(1);
+        if args.prev && !args.next {
+            let emit_tap = args.timing.allow_tap_on_release
+                && !*had_contact
+                && !args.in_contact
+                && is_synthetic_tap_pulse(*start_ms, args.timing.event_time_ms, *last_tap_ms);
+            *start_ms = None;
+            *had_contact = false;
+            if emit_tap {
+                *last_tap_ms = args.timing.event_time_ms.filter(|&t| t >= 0);
+                *tap_count = tap_count.saturating_add(1);
+                return true;
+            }
         }
-        next_primary != prev_primary || next_secondary != prev_secondary
+        false
     }
 
-    fn update_pen_buttons(&mut self, action: i32, button_state: i32, action_button: i32) -> bool {
+    fn sync_barrel_edges(
+        &mut self,
+        prev_primary: bool,
+        prev_secondary: bool,
+        timing: BarrelEdgeTiming,
+    ) -> (bool, bool) {
+        let in_contact = self.pen_in_contact();
+        let next_primary = self.barrel_down();
+        let next_secondary = self.secondary_barrel_down();
+        let tap_primary = self.sync_single_barrel_edge(
+            true,
+            BarrelEdgeArgs {
+                prev: prev_primary,
+                next: next_primary,
+                in_contact,
+                timing,
+            },
+        );
+        let tap_secondary = self.sync_single_barrel_edge(
+            false,
+            BarrelEdgeArgs {
+                prev: prev_secondary,
+                next: next_secondary,
+                in_contact,
+                timing,
+            },
+        );
+        (
+            next_primary != prev_primary || next_secondary != prev_secondary,
+            tap_primary || tap_secondary,
+        )
+    }
+
+    fn update_pen_buttons(
+        &mut self,
+        action: i32,
+        button_state: i32,
+        action_button: i32,
+        event_time_ms: i64,
+    ) -> (bool, bool) {
         let prev_primary = self.barrel_down();
         let prev_secondary = self.secondary_barrel_down();
         let state_primary = (button_state & STYLUS_PRIMARY_BUTTON_MASK) != 0;
@@ -684,7 +869,49 @@ impl AndroidMotionState {
             }
         }
 
-        self.record_rising_button_edges(prev_primary, prev_secondary)
+        let event_ms = (event_time_ms >= 0).then_some(event_time_ms);
+        let allow_tap = !matches!(
+            action,
+            ACTION_HOVER_EXIT | ACTION_CANCEL | ACTION_DOWN | ACTION_POINTER_DOWN
+        );
+        self.sync_barrel_edges(
+            prev_primary,
+            prev_secondary,
+            BarrelEdgeTiming {
+                press_start_ms: event_ms,
+                event_time_ms: event_ms,
+                allow_tap_on_release: allow_tap,
+            },
+        )
+    }
+
+    /// Records a discrete OEM stylus tap/double-tap gesture (for example from a system broadcast).
+    pub fn push_tap_gesture(&mut self, is_primary: bool, event_time_ms: i64) -> bool {
+        let (last_tap, last_explicit, press_count, tap_count) = if is_primary {
+            (
+                &mut self.last_primary_tap_ms,
+                &mut self.last_explicit_primary_tap_ms,
+                &mut self.barrel_press_count,
+                &mut self.barrel_tap_gesture_count,
+            )
+        } else {
+            (
+                &mut self.last_secondary_tap_ms,
+                &mut self.last_explicit_secondary_tap_ms,
+                &mut self.secondary_barrel_press_count,
+                &mut self.secondary_barrel_tap_gesture_count,
+            )
+        };
+        if is_within_tap_debounce(*last_tap, event_time_ms) {
+            return false;
+        }
+        if event_time_ms >= 0 {
+            *last_tap = Some(event_time_ms);
+            *last_explicit = Some(event_time_ms);
+        }
+        *press_count = press_count.saturating_add(1);
+        *tap_count = tap_count.saturating_add(1);
+        true
     }
 
     fn handle_primary_tap_gesture(&mut self, ev: RawAndroidKeyEvent) -> AndroidKeyDispatchResult {
@@ -694,81 +921,11 @@ impl AndroidMotionState {
                 needs_repaint: false,
             };
         }
-        if ev.event_time_ms >= 0
-            && let Some(last_ms) = self.last_oem_double_tap_ms
-            && ev.event_time_ms >= last_ms
-            && ev.event_time_ms.saturating_sub(last_ms) <= OEM_DOUBLE_TAP_DEBOUNCE_MS
-        {
-            return AndroidKeyDispatchResult {
-                handled: true,
-                needs_repaint: false,
-            };
-        }
-        if ev.event_time_ms >= 0 {
-            self.last_oem_double_tap_ms = Some(ev.event_time_ms);
-        }
-        self.barrel_press_count = self.barrel_press_count.saturating_add(1);
-        self.barrel_tap_gesture_count = self.barrel_tap_gesture_count.saturating_add(1);
+        let needs_repaint = self.push_tap_gesture(true, ev.event_time_ms);
         AndroidKeyDispatchResult {
             handled: true,
-            needs_repaint: true,
+            needs_repaint,
         }
-    }
-
-    fn apply_key_barrel_transition(
-        &mut self,
-        is_primary: bool,
-        pressed: bool,
-        ev: RawAndroidKeyEvent,
-    ) -> bool {
-        let in_contact = self.pen_in_contact();
-        let (key_down, down_time, had_contact, tap_count, motion_held) = if is_primary {
-            (
-                &mut self.key_barrel_down,
-                &mut self.key_barrel_down_time_ms,
-                &mut self.key_barrel_had_contact,
-                &mut self.barrel_tap_gesture_count,
-                self.motion_barrel_down || self.action_button_barrel_down,
-            )
-        } else {
-            (
-                &mut self.key_secondary_barrel_down,
-                &mut self.key_secondary_down_time_ms,
-                &mut self.key_secondary_had_contact,
-                &mut self.secondary_barrel_tap_gesture_count,
-                self.motion_secondary_barrel_down || self.action_button_secondary_barrel_down,
-            )
-        };
-        if pressed {
-            if !*key_down {
-                *key_down = true;
-                *down_time = if ev.down_time_ms >= 0 {
-                    Some(ev.down_time_ms)
-                } else if ev.event_time_ms >= 0 {
-                    Some(ev.event_time_ms)
-                } else {
-                    None
-                };
-                *had_contact = in_contact;
-            }
-            return false;
-        }
-        let emit_tap = *key_down
-            && !ev.canceled
-            && !*had_contact
-            && !in_contact
-            && !motion_held
-            && down_time.is_some_and(|start_ms| {
-                ev.event_time_ms >= start_ms
-                    && ev.event_time_ms.saturating_sub(start_ms) <= SYNTHETIC_KEY_PULSE_MAX_MS
-            });
-        *key_down = false;
-        *down_time = None;
-        *had_contact = false;
-        if emit_tap {
-            *tap_count = tap_count.saturating_add(1);
-        }
-        emit_tap
     }
 
     /// Processes an Android `KeyEvent` for stylus barrel buttons, tail eraser, or tap gestures.
@@ -795,22 +952,33 @@ impl AndroidMotionState {
         let prev_secondary = self.secondary_barrel_down();
         let prev_eraser = self.pen_end() == Some(true);
         let pressed = ev.action == KEY_ACTION_DOWN && !ev.canceled;
-        let tap_gesture_emitted = match target {
-            AndroidStylusKeyTarget::Primary => self.apply_key_barrel_transition(true, pressed, ev),
-            AndroidStylusKeyTarget::Secondary => {
-                self.apply_key_barrel_transition(false, pressed, ev)
-            }
-            AndroidStylusKeyTarget::TailEraser => {
-                self.key_pen_end_eraser = pressed;
-                false
-            }
-            AndroidStylusKeyTarget::PrimaryTapGesture => false,
+        match target {
+            AndroidStylusKeyTarget::Primary => self.key_barrel_down = pressed,
+            AndroidStylusKeyTarget::Secondary => self.key_secondary_barrel_down = pressed,
+            AndroidStylusKeyTarget::TailEraser => self.key_pen_end_eraser = pressed,
+            AndroidStylusKeyTarget::PrimaryTapGesture => {}
+        }
+        let press_start_ms = if ev.down_time_ms >= 0 {
+            Some(ev.down_time_ms)
+        } else if ev.event_time_ms >= 0 {
+            Some(ev.event_time_ms)
+        } else {
+            None
         };
-        let buttons_changed = self.record_rising_button_edges(prev_barrel, prev_secondary);
+        let event_ms = (ev.event_time_ms >= 0).then_some(ev.event_time_ms);
+        let (buttons_changed, tap_gesture_emitted) = self.sync_barrel_edges(
+            prev_barrel,
+            prev_secondary,
+            BarrelEdgeTiming {
+                press_start_ms,
+                event_time_ms: event_ms,
+                allow_tap_on_release: !ev.canceled,
+            },
+        );
         let eraser_changed = (self.pen_end() == Some(true)) != prev_eraser;
         let state_changed = buttons_changed || eraser_changed;
         if state_changed {
-            self.push_synced_button_sample((ev.event_time_ms >= 0).then_some(ev.event_time_ms));
+            self.push_synced_button_sample(event_ms);
         }
         AndroidKeyDispatchResult {
             handled: true,
@@ -1051,8 +1219,12 @@ impl AndroidMotionState {
         let pointer_id = (raw.pointer_id >= 0).then_some(raw.pointer_id as u64);
         let prev_eraser = self.pen_end() == Some(true);
         let tool_eraser = raw.tool_type == TOOL_TYPE_ERASER;
-        let buttons_changed =
-            self.update_pen_buttons(raw.action, raw.button_state, raw.action_button);
+        let (buttons_changed, tap_emitted) = self.update_pen_buttons(
+            raw.action,
+            raw.button_state,
+            raw.action_button,
+            raw.event_time_ms,
+        );
         self.motion_pen_end_eraser = Some(tool_eraser);
 
         let emit_phantom_hover = self.apply_pen_action(&raw, pointer_id);
@@ -1083,11 +1255,11 @@ impl AndroidMotionState {
             };
             self.last_contact_tilt_x = tilt_x;
             self.last_contact_tilt_y = tilt_y;
-            if self.key_barrel_down {
-                self.key_barrel_had_contact = true;
+            if self.barrel_down() {
+                self.barrel_press_had_contact = true;
             }
-            if self.key_secondary_barrel_down {
-                self.key_secondary_had_contact = true;
+            if self.secondary_barrel_down() {
+                self.secondary_press_had_contact = true;
             }
         }
         let sample = Sample {
@@ -1110,7 +1282,7 @@ impl AndroidMotionState {
         };
         self.push_sample_bounded(sample);
 
-        is_hover || emit_phantom_hover || buttons_changed || eraser_changed
+        is_hover || emit_phantom_hover || buttons_changed || tap_emitted || eraser_changed
     }
 
     pub fn drain_samples(&mut self) -> Vec<Sample> {
@@ -2461,7 +2633,7 @@ mod tests {
         });
         assert_eq!(state.take_barrel_tap_gesture_count(), 1);
 
-        // Hold longer than 25ms does NOT emit a tap gesture.
+        // Hold longer than SYNTHETIC_KEY_PULSE_MAX_MS does NOT emit a tap gesture.
         state.push_key_event(RawAndroidKeyEvent {
             key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
             action: KEY_ACTION_DOWN,
@@ -2592,5 +2764,337 @@ mod tests {
         assert!(!is_stylus_device_name("Open Keyboard"));
         assert!(!is_stylus_device_name("Bluetooth Keyboard"));
         assert!(!is_stylus_device_name("Independent Mouse"));
+        assert!(is_strong_stylus_device_name("honor,ts_pen"));
+        assert!(is_strong_stylus_device_name("HONOR Magic-Pencil 4s"));
+        assert!(!is_strong_stylus_device_name("Smart Pen"));
+    }
+
+    #[test]
+    fn push_tap_gesture_broadcast_debounces_duplicates_and_dual_streams() {
+        let mut state = AndroidMotionState::default();
+
+        // Broadcast emits 1 press + 1 tap gesture and debounces duplicate broadcast and 718 key.
+        assert!(state.push_tap_gesture(true, 1000));
+        assert!(!state.push_tap_gesture(true, 1050));
+        assert!(!state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_OEM_STYLUS_DOUBLE_TAP,
+            action: KEY_ACTION_DOWN,
+            down_time_ms: 1080,
+            event_time_ms: 1080,
+            ..RawAndroidKeyEvent::default()
+        }).needs_repaint);
+
+        // Dual broadcast -> synthetic KeyEvent pulse within debounce suppresses both press & tap.
+        state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+            action: KEY_ACTION_DOWN,
+            down_time_ms: 1090,
+            event_time_ms: 1090,
+            ..RawAndroidKeyEvent::default()
+        });
+        state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+            action: KEY_ACTION_UP,
+            down_time_ms: 1090,
+            event_time_ms: 1105,
+            ..RawAndroidKeyEvent::default()
+        });
+        assert_eq!(state.take_barrel_press_count(), 1);
+        assert_eq!(state.take_barrel_tap_gesture_count(), 1);
+
+        // Next broadcast after debounce window succeeds.
+        assert!(state.push_tap_gesture(true, 1000 + OEM_DOUBLE_TAP_DEBOUNCE_MS + 1));
+        assert_eq!(state.take_barrel_press_count(), 1);
+        assert_eq!(state.take_barrel_tap_gesture_count(), 1);
+
+        // Reverse order: synthetic KeyEvent pulse first, broadcast second within debounce.
+        state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+            action: KEY_ACTION_DOWN,
+            down_time_ms: 2000,
+            event_time_ms: 2000,
+            ..RawAndroidKeyEvent::default()
+        });
+        state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+            action: KEY_ACTION_UP,
+            down_time_ms: 2000,
+            event_time_ms: 2020,
+            ..RawAndroidKeyEvent::default()
+        });
+        assert!(!state.push_tap_gesture(true, 2040));
+        assert_eq!(state.take_barrel_press_count(), 1);
+        assert_eq!(state.take_barrel_tap_gesture_count(), 1);
+
+        // Secondary broadcast works independently.
+        assert!(state.push_tap_gesture(false, 2040));
+        assert_eq!(state.take_secondary_barrel_press_count(), 1);
+        assert_eq!(state.take_secondary_barrel_tap_gesture_count(), 1);
+    }
+
+    #[test]
+    fn motion_button_pulse_emits_tap_only_for_short_hover_clicks() {
+        let mut state = AndroidMotionState::default();
+
+        // Short ACTION_BUTTON_PRESS -> ACTION_BUTTON_RELEASE emits 1 press + 1 tap and wakes UI.
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 120.0,
+            distance: 4.0,
+            pointer_id: 2,
+            action: ACTION_BUTTON_PRESS,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_PRIMARY,
+            action_button: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 1000,
+            ..RawAndroidSample::default()
+        }));
+        assert!(state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 120.0,
+            distance: 4.0,
+            pointer_id: 2,
+            action: ACTION_BUTTON_RELEASE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            action_button: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 1000 + SYNTHETIC_KEY_PULSE_MAX_MS,
+            ..RawAndroidSample::default()
+        }));
+        assert_eq!(state.take_barrel_press_count(), 1);
+        assert_eq!(state.take_barrel_tap_gesture_count(), 1);
+
+        // Hold longer than SYNTHETIC_KEY_PULSE_MAX_MS emits press only (preserves EraserHold).
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 120.0,
+            distance: 4.0,
+            pointer_id: 2,
+            action: ACTION_BUTTON_PRESS,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_PRIMARY,
+            action_button: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 2000,
+            ..RawAndroidSample::default()
+        });
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 120.0,
+            distance: 4.0,
+            pointer_id: 2,
+            action: ACTION_BUTTON_RELEASE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            action_button: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 2000 + SYNTHETIC_KEY_PULSE_MAX_MS + 1,
+            ..RawAndroidSample::default()
+        });
+        assert_eq!(state.take_barrel_press_count(), 1);
+        assert_eq!(state.take_barrel_tap_gesture_count(), 0);
+
+        // Short press with screen contact emits 0 tap gestures.
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 120.0,
+            pressure: 0.4,
+            pointer_id: 2,
+            action: ACTION_DOWN,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: BUTTON_STYLUS_PRIMARY,
+            event_time_ms: 3000,
+            ..RawAndroidSample::default()
+        });
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 120.0,
+            pressure: 0.4,
+            pointer_id: 2,
+            action: ACTION_MOVE,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 3010,
+            ..RawAndroidSample::default()
+        });
+        state.push_raw_sample(RawAndroidSample {
+            x_px: 100.0,
+            y_px: 120.0,
+            pressure: 0.0,
+            pointer_id: 2,
+            action: ACTION_UP,
+            tool_type: TOOL_TYPE_STYLUS,
+            button_state: 0,
+            event_time_ms: 3020,
+            ..RawAndroidSample::default()
+        });
+        assert_eq!(state.take_barrel_press_count(), 1);
+        assert_eq!(state.take_barrel_tap_gesture_count(), 0);
+
+        // Release via ACTION_HOVER_EXIT or ACTION_CANCEL never emits a tap gesture.
+        for (idx, release_action) in [ACTION_HOVER_EXIT, ACTION_CANCEL].into_iter().enumerate() {
+            let base = 4000 + (idx as i64) * 500;
+            state.push_raw_sample(RawAndroidSample {
+                x_px: 100.0,
+                y_px: 120.0,
+                distance: 4.0,
+                pointer_id: 2,
+                action: ACTION_BUTTON_PRESS,
+                tool_type: TOOL_TYPE_STYLUS,
+                button_state: BUTTON_STYLUS_PRIMARY,
+                action_button: BUTTON_STYLUS_PRIMARY,
+                event_time_ms: base,
+                ..RawAndroidSample::default()
+            });
+            state.push_raw_sample(RawAndroidSample {
+                x_px: 100.0,
+                y_px: 120.0,
+                distance: 0.0,
+                pointer_id: 2,
+                action: release_action,
+                tool_type: TOOL_TYPE_STYLUS,
+                button_state: 0,
+                event_time_ms: base + 10,
+                ..RawAndroidSample::default()
+            });
+            assert_eq!(state.take_barrel_tap_gesture_count(), 0);
+        }
+    }
+
+    #[test]
+    fn dual_key_and_motion_streams_emit_one_press_and_one_tap_in_both_release_orders() {
+        for key_releases_first in [true, false] {
+            let mut state = AndroidMotionState::default();
+            state.push_key_event(RawAndroidKeyEvent {
+                key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+                action: KEY_ACTION_DOWN,
+                down_time_ms: 1000,
+                event_time_ms: 1000,
+                ..RawAndroidKeyEvent::default()
+            });
+            state.push_raw_sample(RawAndroidSample {
+                x_px: 100.0,
+                y_px: 100.0,
+                distance: 3.0,
+                pointer_id: 1,
+                action: ACTION_BUTTON_PRESS,
+                tool_type: TOOL_TYPE_STYLUS,
+                button_state: BUTTON_STYLUS_PRIMARY,
+                action_button: BUTTON_STYLUS_PRIMARY,
+                event_time_ms: 1002,
+                ..RawAndroidSample::default()
+            });
+            if key_releases_first {
+                state.push_key_event(RawAndroidKeyEvent {
+                    key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+                    action: KEY_ACTION_UP,
+                    down_time_ms: 1000,
+                    event_time_ms: 1020,
+                    ..RawAndroidKeyEvent::default()
+                });
+                state.push_raw_sample(RawAndroidSample {
+                    x_px: 100.0,
+                    y_px: 100.0,
+                    distance: 3.0,
+                    pointer_id: 1,
+                    action: ACTION_BUTTON_RELEASE,
+                    tool_type: TOOL_TYPE_STYLUS,
+                    button_state: 0,
+                    action_button: BUTTON_STYLUS_PRIMARY,
+                    event_time_ms: 1021,
+                    ..RawAndroidSample::default()
+                });
+            } else {
+                state.push_raw_sample(RawAndroidSample {
+                    x_px: 100.0,
+                    y_px: 100.0,
+                    distance: 3.0,
+                    pointer_id: 1,
+                    action: ACTION_BUTTON_RELEASE,
+                    tool_type: TOOL_TYPE_STYLUS,
+                    button_state: 0,
+                    action_button: BUTTON_STYLUS_PRIMARY,
+                    event_time_ms: 1020,
+                    ..RawAndroidSample::default()
+                });
+                state.push_key_event(RawAndroidKeyEvent {
+                    key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+                    action: KEY_ACTION_UP,
+                    down_time_ms: 1000,
+                    event_time_ms: 1021,
+                    ..RawAndroidKeyEvent::default()
+                });
+            }
+            assert_eq!(state.take_barrel_press_count(), 1);
+            assert_eq!(state.take_barrel_tap_gesture_count(), 1);
+        }
+    }
+
+    #[test]
+    fn rapid_intentional_clicks_without_explicit_oem_tap_count_every_press() {
+        let mut state = AndroidMotionState::default();
+        // Click 1: 40ms hold at 1000..=1040
+        state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+            action: KEY_ACTION_DOWN,
+            down_time_ms: 1000,
+            event_time_ms: 1000,
+            ..RawAndroidKeyEvent::default()
+        });
+        state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+            action: KEY_ACTION_UP,
+            down_time_ms: 1000,
+            event_time_ms: 1040,
+            ..RawAndroidKeyEvent::default()
+        });
+        // Click 2: 40ms hold at 1090..=1130 (only 50ms gap)
+        state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+            action: KEY_ACTION_DOWN,
+            down_time_ms: 1090,
+            event_time_ms: 1090,
+            ..RawAndroidKeyEvent::default()
+        });
+        state.push_key_event(RawAndroidKeyEvent {
+            key_code: KEYCODE_STYLUS_BUTTON_PRIMARY,
+            action: KEY_ACTION_UP,
+            down_time_ms: 1090,
+            event_time_ms: 1130,
+            ..RawAndroidKeyEvent::default()
+        });
+        assert_eq!(state.take_barrel_press_count(), 2);
+        assert_eq!(state.take_barrel_tap_gesture_count(), 1);
+    }
+
+    #[test]
+    fn extended_vendor_and_bluetooth_stylus_keys_require_stylus_source_and_ignore_tool_codes() {
+        // Raw OEM scan code 718 with KEYCODE_UNKNOWN maps unconditionally.
+        assert_eq!(
+            classify_stylus_key_event(KEYCODE_UNKNOWN, SCAN_OEM_STYLUS_DOUBLE_TAP, false),
+            Some(AndroidStylusKeyTarget::PrimaryTapGesture)
+        );
+
+        // Extended keys map only when from_stylus_source == true.
+        for (key, scan, expected) in [
+            (KEYCODE_TV_SATELLITE_SERVICE, 0, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_BUTTON_1, 0, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_BUTTON_2, 0, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_F13, 0, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_F14, 0, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_F15, 0, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_F16, 0, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_F17, 0, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_F24 + 10, 0, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_UNKNOWN, SCAN_BTN_SIDE, AndroidStylusKeyTarget::Primary),
+            (KEYCODE_UNKNOWN, SCAN_BTN_EXTRA, AndroidStylusKeyTarget::Secondary),
+            (KEYCODE_UNKNOWN, 599, AndroidStylusKeyTarget::Primary),
+        ] {
+            assert_eq!(classify_stylus_key_event(key, scan, true), Some(expected));
+            assert_eq!(classify_stylus_key_event(key, scan, false), None);
+        }
+
+        // Non-button Linux evdev digitizer tool scan codes never trigger buttons.
+        for tool_scan in [0x140, 0x145, 0x14a, 0x14d] {
+            assert_eq!(classify_stylus_key_event(KEYCODE_UNKNOWN, tool_scan, true), None);
+        }
     }
 }

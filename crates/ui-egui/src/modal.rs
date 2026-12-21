@@ -153,7 +153,7 @@ impl ActiveModal {
             Self::RenameFolder => DialogSpec {
                 icon: Icon::FolderPen,
                 title: "Edit Folder",
-                subtitle: "Change this folder's name, color, or emoji.",
+                subtitle: "Change this folder's name, color, or icon.",
                 width: 440.0,
                 min_body_height: 0.0,
             },
@@ -2586,7 +2586,7 @@ mod tests {
         }
 
         // Edit Folder matches New Folder's controls without the embedded Location tree.
-        for expected in ["Edit Folder", "Name", "Color", "Emoji"] {
+        for expected in ["Edit Folder", "Name", "Color", "Icon"] {
             assert!(
                 !find_unclipped_text_rects(&last_shapes, expected).is_empty(),
                 "expected Edit Folder modal to render '{expected}'"

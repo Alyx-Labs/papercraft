@@ -1,9 +1,11 @@
 package ink.papercraft.app
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.hardware.input.InputManager
 import android.net.Uri
@@ -11,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.print.PageRange
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
@@ -18,6 +21,7 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.OpenableColumns
 import android.text.InputType
+import android.util.Log
 import android.view.Display
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -29,6 +33,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -54,17 +59,31 @@ class MainActivity : GameActivity() {
         private const val IME_SESSION_FLAG_MULTILINE = 2
         private const val KEY_PENDING_SAVE_PATH = "papercraft_pending_save_path"
         private const val PENDING_EXPORT_PREFIX = "pending_export_"
+        private const val TAG_STYLUS = "PaperCraftStylus"
+        private const val ACTION_HONOR_STYLUS_DOUBLE_CLICK =
+            "com.hihonor.stylus.action.STYLUS_DOUBLE_CLICK"
+        private const val ACTION_HUAWEI_STYLUS_DOUBLE_CLICK =
+            "com.huawei.stylus.action.BUTTON_DOUBLE_PRESSED"
+        private const val KEYCODE_BUTTON_1 = 188
+        private const val KEYCODE_BUTTON_2 = 189
+        private const val KEYCODE_TV_SATELLITE_SERVICE = 240
         private const val KEYCODE_STYLUS_BUTTON_PRIMARY = 308
         private const val KEYCODE_STYLUS_BUTTON_SECONDARY = 309
         private const val KEYCODE_STYLUS_BUTTON_TERTIARY = 310
         private const val KEYCODE_STYLUS_BUTTON_TAIL = 311
+        private const val KEYCODE_F13 = 326
         private const val KEYCODE_F18 = 331
         private const val KEYCODE_F24 = 337
         private const val KEYCODE_OEM_STYLUS_DOUBLE_TAP = 718
+        private const val SCAN_BTN_SIDE = 275
+        private const val SCAN_BTN_EXTRA = 276
+        private const val SCAN_LINUX_DIGI_TOOL_MIN = 320
+        private const val SCAN_LINUX_DIGI_TOOL_MAX = 335
         private const val SCAN_BTN_TOOL_RUBBER = 321
         private const val SCAN_BTN_STYLUS3 = 329
         private const val SCAN_BTN_STYLUS = 331
         private const val SCAN_BTN_STYLUS2 = 332
+        private const val SCAN_OEM_STYLUS_DOUBLE_TAP = 718
         private const val TOOL_TYPE_PALM = 5
         private const val EXPLICIT_STYLUS_BUTTON_MASK =
             MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY
@@ -128,6 +147,23 @@ class MainActivity : GameActivity() {
         override fun onInputDeviceChanged(deviceId: Int) = dispatchStylusDeviceInventory()
     }
 
+    private var stylusActionReceiverRegistered: Boolean = false
+
+    private val stylusActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (activityDestroyed || !rustBridgeReady) return
+            val action = intent?.action ?: return
+            if (action == ACTION_HONOR_STYLUS_DOUBLE_CLICK ||
+                action == ACTION_HUAWEI_STYLUS_DOUBLE_CLICK
+            ) {
+                Log.d(TAG_STYLUS, "broadcast action=$action")
+                safeNativeCall {
+                    nativeOnStylusTapGesture(0, SystemClock.uptimeMillis())
+                }
+            }
+        }
+    }
+
     private external fun nativeOnStylusSample(
         xPx: Float,
         yPx: Float,
@@ -155,6 +191,11 @@ class MainActivity : GameActivity() {
         downTimeMs: Long,
         eventTimeMs: Long,
     ): Boolean
+
+    private external fun nativeOnStylusTapGesture(
+        buttonIndex: Int,
+        eventTimeMs: Long,
+    )
 
     private external fun nativeOnInputReset()
 
@@ -263,6 +304,7 @@ class MainActivity : GameActivity() {
 
     override fun onResume() {
         super.onResume()
+        registerStylusActionReceiver()
         requestMaxRefreshRate()
         enableUnbufferedStylusDispatch()
         if (fullscreenEnabled) {
@@ -273,12 +315,16 @@ class MainActivity : GameActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            registerStylusActionReceiver()
             requestMaxRefreshRate()
             if (fullscreenEnabled) {
                 applyFullscreenState()
             }
-        } else if (rustBridgeReady) {
-            safeNativeCall { nativeOnInputReset() }
+        } else {
+            unregisterStylusActionReceiver()
+            if (rustBridgeReady) {
+                safeNativeCall { nativeOnInputReset() }
+            }
         }
     }
 
@@ -294,6 +340,7 @@ class MainActivity : GameActivity() {
     override fun onDestroy() {
         activityDestroyed = true
         pendingExternalUri = null
+        unregisterStylusActionReceiver()
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
         im?.unregisterInputDeviceListener(inputListener)
         val pendingPath = pendingSavePath
@@ -319,6 +366,7 @@ class MainActivity : GameActivity() {
     }
 
     override fun onPause() {
+        unregisterStylusActionReceiver()
         if (rustBridgeReady) {
             safeNativeCall {
                 nativeOnInputReset()
@@ -326,6 +374,34 @@ class MainActivity : GameActivity() {
             }
         }
         super.onPause()
+    }
+
+    private fun registerStylusActionReceiver() {
+        if (stylusActionReceiverRegistered || activityDestroyed) return
+        val filter = IntentFilter().apply {
+            addAction(ACTION_HONOR_STYLUS_DOUBLE_CLICK)
+            addAction(ACTION_HUAWEI_STYLUS_DOUBLE_CLICK)
+        }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                stylusActionReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            stylusActionReceiverRegistered = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterStylusActionReceiver() {
+        if (!stylusActionReceiverRegistered) return
+        try {
+            unregisterReceiver(stylusActionReceiver)
+        } catch (_: Throwable) {
+        } finally {
+            stylusActionReceiverRegistered = false
+        }
     }
 
     override fun onStop() {
@@ -1059,21 +1135,31 @@ class MainActivity : GameActivity() {
         return scanCode == SCAN_BTN_STYLUS ||
             scanCode == SCAN_BTN_STYLUS2 ||
             scanCode == SCAN_BTN_STYLUS3 ||
-            scanCode == SCAN_BTN_TOOL_RUBBER
+            scanCode == SCAN_BTN_TOOL_RUBBER ||
+            scanCode == SCAN_OEM_STYLUS_DOUBLE_TAP
     }
 
-    private fun isStylusDeviceName(name: String): Boolean {
+    private fun isLinuxDigiNonButtonToolScanCode(scanCode: Int): Boolean {
+        return scanCode in SCAN_LINUX_DIGI_TOOL_MIN..SCAN_LINUX_DIGI_TOOL_MAX &&
+            !isStylusScanCode(scanCode)
+    }
+
+    private fun isStrongStylusDeviceName(name: String): Boolean {
         val lower = name.lowercase(java.util.Locale.ROOT)
-        if (lower.contains("stylus") ||
+        return lower.contains("stylus") ||
             lower.contains("pencil") ||
             lower.contains("ts_pen") ||
             lower.contains("spen") ||
             lower.contains("s-pen") ||
             lower.contains("mpen") ||
             lower.contains("m-pen")
-        ) {
+    }
+
+    private fun isStylusDeviceName(name: String): Boolean {
+        if (isStrongStylusDeviceName(name)) {
             return true
         }
+        val lower = name.lowercase(java.util.Locale.ROOT)
         var start = 0
         val len = lower.length
         while (start < len) {
@@ -1101,7 +1187,13 @@ class MainActivity : GameActivity() {
     }
 
     private fun hasStylusButtonKeys(dev: InputDevice): Boolean {
-        if (Build.VERSION.SDK_INT < 34) return false
+        if (Build.VERSION.SDK_INT < 34 ||
+            dev.isVirtual ||
+            dev.id < 0 ||
+            dev.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        ) {
+            return false
+        }
         return try {
             dev.hasKeys(*STYLUS_BUTTON_KEY_CODES).any { it }
         } catch (_: Throwable) {
@@ -1117,10 +1209,14 @@ class MainActivity : GameActivity() {
             return true
         }
         val dev = ev.device ?: return false
+        if (dev.isVirtual || dev.id < 0) {
+            return false
+        }
         val devSources = dev.sources
         if ((devSources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
             (devSources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS ||
-            hasStylusButtonKeys(dev)
+            hasStylusButtonKeys(dev) ||
+            isStrongStylusDeviceName(dev.name)
         ) {
             return true
         }
@@ -1138,18 +1234,43 @@ class MainActivity : GameActivity() {
             keyCode == KEYCODE_OEM_STYLUS_DOUBLE_TAP ||
             (keyCode == KeyEvent.KEYCODE_UNKNOWN && isStylusScanCode(scanCode))
         if (!unconditional) {
+            val fromStylus = isStylusKeySource(ev)
+            if (!fromStylus) {
+                if (keyCode > KEYCODE_F24) {
+                    Log.d(
+                        TAG_STYLUS,
+                        "unhandled key non-stylus keyCode=$keyCode scanCode=$scanCode action=$action src=${ev.source} dev=${ev.device?.name}",
+                    )
+                }
+                return false
+            }
             val isCandidate = keyCode == KeyEvent.KEYCODE_PAGE_UP ||
                 keyCode == KeyEvent.KEYCODE_PAGE_DOWN ||
                 keyCode == KeyEvent.KEYCODE_STEM_PRIMARY ||
                 keyCode == KeyEvent.KEYCODE_STEM_1 ||
                 keyCode == KeyEvent.KEYCODE_STEM_2 ||
                 keyCode == KeyEvent.KEYCODE_STEM_3 ||
-                keyCode in KEYCODE_F18..KEYCODE_F24 ||
-                isStylusScanCode(scanCode)
-            if (!isCandidate || !isStylusKeySource(ev)) {
+                keyCode == KEYCODE_BUTTON_1 ||
+                keyCode == KEYCODE_BUTTON_2 ||
+                keyCode == KEYCODE_TV_SATELLITE_SERVICE ||
+                keyCode in KEYCODE_F13..KEYCODE_F24 ||
+                keyCode > KEYCODE_F24 ||
+                isStylusScanCode(scanCode) ||
+                scanCode == SCAN_BTN_SIDE ||
+                scanCode == SCAN_BTN_EXTRA ||
+                (keyCode == KeyEvent.KEYCODE_UNKNOWN && scanCode > 0 && !isLinuxDigiNonButtonToolScanCode(scanCode))
+            if (!isCandidate) {
+                Log.d(
+                    TAG_STYLUS,
+                    "unforwarded stylus keyCode=$keyCode scanCode=$scanCode action=$action src=${ev.source} dev=${ev.device?.name}",
+                )
                 return false
             }
         }
+        Log.d(
+            TAG_STYLUS,
+            "forward keyCode=$keyCode scanCode=$scanCode action=$action repeat=${ev.repeatCount} uncond=$unconditional src=${ev.source} dev=${ev.device?.name}",
+        )
         return safeNativeCallResult(false) {
             nativeOnStylusKeyEvent(
                 keyCode,
@@ -1287,6 +1408,13 @@ class MainActivity : GameActivity() {
             }
         }
 
+        if (isStylus && isButtonAction) {
+            Log.d(
+                TAG_STYLUS,
+                "motion action=$actionMasked toolType=$toolType buttonState=$buttonState actionButton=$actionButton dev=${ev.device?.name}",
+            )
+        }
+
         safeNativeCall {
             nativeOnStylusSample(
                 ev.getX(pointerIdx) - originX,
@@ -1340,15 +1468,19 @@ class MainActivity : GameActivity() {
     private fun dispatchStylusDeviceInventory() {
         if (!rustBridgeReady) return
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
-        val lines = StringBuilder()
+        val primaryEntries = StringBuilder()
+        val buttonOnlyEntries = StringBuilder()
         val seenNames = HashSet<String>()
         for (id in im.inputDeviceIds) {
+            if (id < 0) continue
             val dev = im.getInputDevice(id) ?: continue
+            if (dev.isVirtual) continue
             val sources = dev.sources
-            val hasStylus = (sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
-                (sources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS ||
-                hasStylusButtonKeys(dev)
-            if (!hasStylus) continue
+            val hasStylusSource =
+                (sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
+                    (sources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS
+            val hasButtonKeys = !hasStylusSource && hasStylusButtonKeys(dev)
+            if (!hasStylusSource && !hasButtonKeys) continue
             val kind = if (Build.VERSION.SDK_INT >= 29 && dev.isExternal) {
                 "external"
             } else {
@@ -1356,10 +1488,14 @@ class MainActivity : GameActivity() {
             }
             val cleanName = dev.name.replace('\n', ' ').replace('|', ' ').trim()
             if (cleanName.isNotEmpty() && seenNames.add(cleanName)) {
-                lines.append(cleanName).append('|').append(kind).append('\n')
+                val target = if (hasStylusSource) primaryEntries else buttonOnlyEntries
+                target.append(cleanName).append('|').append(kind).append('\n')
             }
         }
-        safeNativeCall { nativeOnStylusDevicesChanged(lines.toString()) }
+        primaryEntries.append(buttonOnlyEntries)
+        val summary = primaryEntries.toString()
+        Log.d(TAG_STYLUS, "devices=${summary.replace('\n', ',')}")
+        safeNativeCall { nativeOnStylusDevicesChanged(summary) }
     }
 
     private class PdfBytesPrintDocumentAdapter(
