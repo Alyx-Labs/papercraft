@@ -836,6 +836,8 @@ pub(crate) fn finish_workspace_switch(app: &mut PaperCraftApp, ctx: &egui::Conte
     app.view.library_tag_filter = None;
     app.mesh_cache.clear();
     app.image_textures.clear();
+    app.view.notebook_cameras.clear();
+    app.view.active_camera_notebook_id = None;
     crate::theme::apply_prefs_visuals(ctx, &app.session.prefs);
     crate::sync_view_to_active_notebook(app);
     app.flush_web_storage(true);

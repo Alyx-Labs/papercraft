@@ -509,7 +509,6 @@ pub(crate) fn add_page_with_style_from_draft(app: &mut PaperCraftApp) -> bool {
                 .execute("page.rotate", &json!({ "quarter_turns": turns }));
         }
         app.mesh_cache.clear();
-        app.view.fit_requested = true;
         return true;
     }
     false
@@ -1621,12 +1620,23 @@ pub(crate) fn render_delete_notebook_confirmation_footer(
         if danger_action_button(ui, "Move to Trash", target_exists, t).clicked()
             && let Some(index) = target_index
         {
+            let deleted_id = app
+                .session
+                .notebooks
+                .get(index)
+                .map(|notebook| notebook.id.clone());
             app.flush_pending_autosaves();
             if app
                 .session
                 .execute("notebook.delete", &json!({ "index": index }))
                 .is_ok()
             {
+                if let Some(deleted_id) = deleted_id {
+                    app.view.notebook_cameras.remove(&deleted_id);
+                    if app.view.active_camera_notebook_id.as_deref() == Some(deleted_id.as_str()) {
+                        app.view.active_camera_notebook_id = None;
+                    }
+                }
                 crate::sync_view_to_active_notebook(app);
                 if app.session.notebooks.is_empty() {
                     app.view.screen = crate::AppScreen::Home;

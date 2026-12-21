@@ -53,6 +53,11 @@ fn cancel_camera_glide(app: &mut PaperCraftApp) {
 }
 
 fn advance_canvas_camera(app: &mut PaperCraftApp, ui: &egui::Ui, avail: Rect, dt: f32) {
+    if !app.session.doc.id.is_empty()
+        && app.view.active_camera_notebook_id.as_deref() != Some(app.session.doc.id.as_str())
+    {
+        app.view.active_camera_notebook_id = Some(app.session.doc.id.clone());
+    }
     if avail.width() > 32.0 && avail.height() > 32.0 {
         if app.view.fit_requested {
             fit_page_into_rect(app, avail);

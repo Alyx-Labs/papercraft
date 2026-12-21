@@ -450,6 +450,7 @@ fn draw_folder_appearance_customizer(
                     "folder_color_studio_collapse",
                     selected_color,
                     draft,
+                    true,
                     t,
                 );
             }
@@ -474,27 +475,34 @@ fn draw_color_section(
         "Pick a preset color or craft any custom shade.",
         t,
     );
-    draw_color_controls_body(ui, target_noun, collapse_salt, selected, draft, t);
+    draw_color_controls_body(ui, target_noun, collapse_salt, selected, draft, false, t);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_color_controls_body(
     ui: &mut egui::Ui,
     target_noun: &str,
     collapse_salt: &str,
     selected: &mut Option<Color>,
     draft: &mut FolderColorDraftState,
+    centered: bool,
     t: &Tokens,
 ) {
     let is_custom = selected.is_some_and(|c| !is_preset_folder_color(c));
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
-        let dot_target = if ui.available_width() < 420.0 {
-            28.0
-        } else {
-            24.0
-        };
-        let dot_size = Vec2::splat(dot_target);
+    let avail_w = ui.available_width();
+    let dot_target = if avail_w < 420.0 { 28.0 } else { 24.0 };
+    let dot_size = Vec2::splat(dot_target);
+    let spacing_x = 5.0_f32;
+    let divider_w = 8.0_f32;
+    let dot_count = 2 + FOLDER_COLOR_PRESETS.len();
+    let total_row_w = dot_count as f32 * dot_target + divider_w + dot_count as f32 * spacing_x;
+    let side_pad = if centered && total_row_w <= avail_w {
+        ((avail_w - total_row_w) * 0.5).max(0.0)
+    } else {
+        0.0
+    };
 
+    let mut draw_swatches = |ui: &mut egui::Ui| {
         let custom_preview = selected
             .filter(|c| !is_preset_folder_color(*c))
             .unwrap_or_else(|| draft.current_color());
@@ -516,7 +524,7 @@ fn draw_color_controls_body(
             }
         }
 
-        crate::toolbar::swatch_hairline_divider(ui, Vec2::new(8.0, dot_target), false, t);
+        crate::toolbar::swatch_hairline_divider(ui, Vec2::new(divider_w, dot_target), false, t);
 
         let (def_rect, def_resp) = ui.allocate_exact_size(dot_size, Sense::click());
         if ui.is_rect_visible(def_rect) {
@@ -576,7 +584,21 @@ fn draw_color_controls_body(
                 draft.custom_open = false;
             }
         }
-    });
+    };
+
+    if side_pad > 0.0 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(side_pad);
+            ui.spacing_mut().item_spacing.x = spacing_x;
+            draw_swatches(ui);
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(spacing_x, 6.0);
+            draw_swatches(ui);
+        });
+    }
 
     let custom_id = ui.make_persistent_id(collapse_salt);
     crate::motion::animated_collapse(ui, custom_id, draft.custom_open, 178.0, |ui| {
@@ -2102,5 +2124,117 @@ mod tests {
         assert_eq!(app.session.prefs.folder_icon("Math/Algebra"), None);
         assert_eq!(app.session.prefs.folder_icon("Math/Linear"), None);
         assert_eq!(app.session.prefs.folder_color("Math/Linear"), Some(teal));
+    }
+
+    #[test]
+    fn folder_color_swatch_row_is_horizontally_centered_under_mode_switch() {
+        let mut selected = None;
+        let mut draft = FolderColorDraftState::default();
+        let t = Tokens::dark();
+        let preset_colors: Vec<egui::Color32> = FOLDER_COLOR_PRESETS
+            .iter()
+            .filter_map(|&(_, hex)| Color::from_hex(hex).map(to_color32))
+            .collect();
+        let mut swatch_xs = Vec::new();
+        let mut swatch_ys = Vec::new();
+
+        let container = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(400.0, 200.0));
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(container),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Dark);
+                ui.set_width(container.width());
+                draw_color_controls_body(
+                    ui,
+                    "folder",
+                    "folder_color_studio_collapse_test",
+                    &mut selected,
+                    &mut draft,
+                    true,
+                    &t,
+                );
+            },
+        );
+
+        fn collect_swatches(
+            shape: &egui::Shape,
+            presets: &[egui::Color32],
+            xs: &mut Vec<f32>,
+            ys: &mut Vec<f32>,
+        ) {
+            match shape {
+                egui::Shape::Mesh(mesh) => {
+                    if let Some(hit) = mesh.vertices.iter().find(|v| presets.contains(&v.color)) {
+                        let rgb = [hit.color.r(), hit.color.g(), hit.color.b()];
+                        let bounds = mesh.calc_bounds();
+                        if bounds.width() >= 10.0
+                            && bounds.height() >= 10.0
+                            && mesh
+                                .vertices
+                                .iter()
+                                .filter(|v| v.color.a() > 0)
+                                .all(|v| [v.color.r(), v.color.g(), v.color.b()] == rgb)
+                        {
+                            xs.push(bounds.center().x);
+                            ys.push(bounds.center().y);
+                        }
+                    }
+                }
+                egui::Shape::Circle(c) if c.radius >= 5.0 && presets.contains(&c.fill) => {
+                    xs.push(c.center.x);
+                    ys.push(c.center.y);
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_swatches(item, presets, xs, ys);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            collect_swatches(
+                &clipped.shape,
+                &preset_colors,
+                &mut swatch_xs,
+                &mut swatch_ys,
+            );
+        }
+        out.drop_without_applying_deltas();
+
+        assert!(
+            swatch_xs.len() == preset_colors.len() || swatch_xs.len() == preset_colors.len() + 1,
+            "unexpected swatch count: {} (presets={})",
+            swatch_xs.len(),
+            preset_colors.len()
+        );
+        let y0 = swatch_ys[0];
+        assert!(
+            swatch_ys.iter().all(|&y| (y - y0).abs() <= 0.5),
+            "all color swatch dots should share the same vertical center: {swatch_ys:?}"
+        );
+        let dot_target = 28.0_f32;
+        let first_x = swatch_xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let last_x = swatch_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let row_left = if swatch_xs.len() == preset_colors.len() + 1 {
+            // Includes the custom color wheel's inner preview dot at the far left.
+            first_x - dot_target * 0.5
+        } else {
+            let spacing_x = 5.0_f32;
+            let divider_w = 8.0_f32;
+            let prefix_w = dot_target + spacing_x + divider_w + spacing_x + dot_target + spacing_x;
+            first_x - dot_target * 0.5 - prefix_w
+        };
+        let row_right = last_x + dot_target * 0.5;
+        let row_center = (row_left + row_right) * 0.5;
+        assert!(
+            (row_center - container.center().x).abs() <= 1.5,
+            "color swatch row must be centered: row=[{row_left:.1}, {row_right:.1}] center={row_center:.1} expected={:.1}",
+            container.center().x
+        );
     }
 }

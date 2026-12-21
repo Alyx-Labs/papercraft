@@ -276,12 +276,21 @@ pub(crate) fn show_contents(
     let avail_h = ui.available_height();
     let scroll_h = (avail_h - expected_footer_h - footer_gap - item_gap).max(48.0);
 
-    let current_page_state = (app.session.active_notebook, active_idx, page_count);
+    let current_page_state = LastSidebarPageState {
+        notebook_index: app.session.active_notebook,
+        notebook_id: app.session.doc.id.clone(),
+        active_idx,
+        page_count,
+    };
     let last_page_state_id = ui.make_persistent_id("papercraft_pages_sidebar_last_page_state");
     let last_page_state = ui
         .ctx()
-        .data(|d| d.get_temp::<(usize, usize, usize)>(last_page_state_id));
-    let scroll_to_active = last_page_state != Some(current_page_state);
+        .data(|d| d.get_temp::<LastSidebarPageState>(last_page_state_id));
+    let scroll_to_active = last_page_state.as_ref() != Some(&current_page_state);
+    let jump_immediately = last_page_state.as_ref().is_none_or(|prev| {
+        prev.notebook_index != current_page_state.notebook_index
+            || prev.notebook_id != current_page_state.notebook_id
+    });
     let outer_settled_id = ui.make_persistent_id("papercraft_pages_outer_settled");
     let prev_outer_settled = ui
         .ctx()
@@ -301,12 +310,46 @@ pub(crate) fn show_contents(
 
     let scroll_source = crate::touch_drag::scroll_source(ui, app);
     let compact_scroll = avail_h < expected_footer_h + 64.0;
-    let (footer_layout, scroll_rect, grid_tiles, drag_drop_target) = if compact_scroll {
-        let outer_scroll = egui::ScrollArea::vertical()
-            .id_salt("pages_sidebar_compact_scroll")
+    let scroll_id_salt = if compact_scroll {
+        "pages_sidebar_compact_scroll"
+    } else {
+        "pages_thumbnail_scroll"
+    };
+    let grid_state_base_id = ui.scope_id();
+    let jump_active = scroll_to_active && jump_immediately;
+    let jump_offset_y = if jump_active {
+        let target_viewport_h = if compact_scroll {
+            avail_h.max(48.0)
+        } else {
+            scroll_h
+        };
+        let scroll_id = ui.make_persistent_id(scroll_id_salt);
+        egui::scroll_area::State::default().store(ui.ctx(), scroll_id);
+        estimated_active_scroll_offset(
+            app,
+            ui,
+            grid_state_base_id,
+            &visible_indices,
+            active_idx,
+            target_viewport_h,
+        )
+    } else {
+        None
+    };
+    let build_scroll_area = |id_salt: &'static str, max_h: f32| {
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(id_salt)
             .scroll_source(scroll_source)
-            .max_height(avail_h.max(48.0))
+            .max_height(max_h)
             .auto_shrink([false, false])
+            .animated(!jump_active);
+        if let Some(offset_y) = jump_offset_y {
+            area = area.vertical_scroll_offset(offset_y);
+        }
+        area
+    };
+    let (footer_layout, scroll_rect, grid_tiles, drag_drop_target) = if compact_scroll {
+        let outer_scroll = build_scroll_area("pages_sidebar_compact_scroll", avail_h.max(48.0))
             .show_viewport(ui, |ui, viewport| {
                 let scroll_y_id = ui.make_persistent_id("papercraft_pages_sidebar_scroll_y");
                 let prev_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_y_id));
@@ -319,10 +362,13 @@ pub(crate) fn show_contents(
                 let tiles = draw_thumbnail_grid(
                     app,
                     ui,
-                    page_count,
-                    &visible_indices,
-                    active_idx,
-                    viewport,
+                    ThumbnailGridSpec {
+                        state_base_id: grid_state_base_id,
+                        total_pages: page_count,
+                        visible_indices: &visible_indices,
+                        active_idx,
+                        viewport,
+                    },
                     t,
                 );
                 if scroll_to_active
@@ -352,12 +398,9 @@ pub(crate) fn show_contents(
         let drag_drop = tiles_out.drag_drop_target;
         (footer, outer_scroll.inner_rect, tiles_out, drag_drop)
     } else {
-        let scroll_out = egui::ScrollArea::vertical()
-            .id_salt("pages_thumbnail_scroll")
-            .scroll_source(scroll_source)
-            .max_height(scroll_h)
-            .auto_shrink([false, false])
-            .show_viewport(ui, |ui, viewport| {
+        let scroll_out = build_scroll_area("pages_thumbnail_scroll", scroll_h).show_viewport(
+            ui,
+            |ui, viewport| {
                 let scroll_y_id = ui.make_persistent_id("papercraft_pages_sidebar_scroll_y");
                 let prev_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_y_id));
                 if prev_scroll_y.is_some_and(|y| (y - viewport.min.y).abs() > 0.5) {
@@ -369,10 +412,13 @@ pub(crate) fn show_contents(
                 let tiles = draw_thumbnail_grid(
                     app,
                     ui,
-                    page_count,
-                    &visible_indices,
-                    active_idx,
-                    viewport,
+                    ThumbnailGridSpec {
+                        state_base_id: grid_state_base_id,
+                        total_pages: page_count,
+                        visible_indices: &visible_indices,
+                        active_idx,
+                        viewport,
+                    },
                     t,
                 );
                 if scroll_to_active
@@ -383,7 +429,8 @@ pub(crate) fn show_contents(
                     ui.scroll_to_rect(tiles.active_tile_rect, None);
                 }
                 tiles
-            });
+            },
+        );
 
         ui.add_space(footer_gap);
         let footer_layout = if app.view.pages_select_mode {
@@ -456,6 +503,65 @@ pub(crate) fn show_contents(
     }
     crate::touch_drag::cleanup_if_idle(ui.ctx(), app.view.active_modal.is_some());
     drag_drop_target
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LastSidebarPageState {
+    notebook_index: usize,
+    notebook_id: String,
+    active_idx: usize,
+    page_count: usize,
+}
+
+fn grid_avail_w_id(base_id: egui::Id) -> egui::Id {
+    base_id.with("papercraft_pages_grid_avail_w")
+}
+
+fn estimated_active_scroll_offset(
+    app: &PaperCraftApp,
+    ui: &egui::Ui,
+    grid_state_base_id: egui::Id,
+    visible_indices: &[usize],
+    active_idx: usize,
+    viewport_h: f32,
+) -> Option<f32> {
+    let vis_pos = visible_indices.iter().position(|&idx| idx == active_idx)?;
+    let avail_w = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(grid_avail_w_id(grid_state_base_id)))
+        .filter(|w| w.is_finite() && *w > 16.0)
+        .unwrap_or_else(|| ui.available_width());
+    let (grid_cols, _, _, _, sheet_w, row_gap) = grid_layout_params(ui, avail_w);
+    let cached_chrome_h = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(grid_chrome_h_id(grid_state_base_id)))
+        .unwrap_or(40.0);
+    let (row_tops, row_heights, total_h) = compute_grid_row_metrics(
+        &app.session.doc,
+        visible_indices,
+        grid_cols,
+        sheet_w,
+        cached_chrome_h,
+        row_gap,
+    );
+    let row = vis_pos / grid_cols.max(1);
+    let (&row_top, &row_h) = (row_tops.get(row)?, row_heights.get(row)?);
+    let max_offset = (total_h - viewport_h).max(0.0);
+    Some(((row_top + row_h * 0.5) - viewport_h * 0.5).clamp(0.0, max_offset))
+}
+
+fn grid_layout_params(ui: &egui::Ui, avail_w: f32) -> (usize, f32, f32, f32, f32, f32) {
+    let col_gap = ui.spacing().item_spacing.x;
+    let item_spacing_y = ui.spacing().item_spacing.y;
+    let grid_cols = if avail_w < 190.0 { 1_usize } else { 2_usize };
+    let col_w = if grid_cols == 1 {
+        avail_w.max(16.0)
+    } else {
+        ((avail_w - col_gap).max(16.0)) * 0.5
+    };
+    let sheet_w = (col_w - 14.0).clamp(16.0, 128.0);
+    let row_gap = 6.0 + item_spacing_y;
+    (grid_cols, col_gap, item_spacing_y, col_w, sheet_w, row_gap)
 }
 
 pub(crate) fn finish_drag_ghost(
@@ -856,31 +962,32 @@ fn visible_row_bounds(
     (first, last)
 }
 
-fn grid_chrome_h_id(ui: &egui::Ui) -> egui::Id {
-    ui.make_persistent_id("papercraft_pages_tile_chrome_h")
+fn grid_chrome_h_id(base_id: egui::Id) -> egui::Id {
+    base_id.with("papercraft_pages_tile_chrome_h")
 }
 
 fn update_grid_layout_settled(
     ui: &egui::Ui,
+    grid_state_base_id: egui::Id,
     avail_w: f32,
     bar_expected: bool,
     measured_chrome_h: Option<f32>,
 ) -> bool {
-    let avail_w_id = ui.make_persistent_id("papercraft_pages_grid_avail_w");
+    let avail_w_id = grid_avail_w_id(grid_state_base_id);
     let prev_avail_w = ui.ctx().data(|d| d.get_temp::<f32>(avail_w_id));
     let avail_w_settled = prev_avail_w.is_some_and(|w| (w - avail_w).abs() <= 0.05);
     if !avail_w_settled {
         ui.ctx().data_mut(|d| d.insert_temp(avail_w_id, avail_w));
     }
 
-    let bar_id = ui.make_persistent_id("papercraft_pages_grid_bar_expected");
+    let bar_id = grid_state_base_id.with("papercraft_pages_grid_bar_expected");
     let prev_bar = ui.ctx().data(|d| d.get_temp::<bool>(bar_id));
     let bar_settled = prev_bar == Some(bar_expected);
     if !bar_settled {
         ui.ctx().data_mut(|d| d.insert_temp(bar_id, bar_expected));
     }
 
-    let chrome_id = grid_chrome_h_id(ui);
+    let chrome_id = grid_chrome_h_id(grid_state_base_id);
     let cached_chrome = ui.ctx().data(|d| d.get_temp::<f32>(chrome_id));
     let chrome_ref = cached_chrome.unwrap_or(40.0);
     let chrome_settled =
@@ -957,15 +1064,27 @@ fn page_out_of_bounds_flags(
     flags
 }
 
+struct ThumbnailGridSpec<'a> {
+    state_base_id: egui::Id,
+    total_pages: usize,
+    visible_indices: &'a [usize],
+    active_idx: usize,
+    viewport: egui::Rect,
+}
+
 fn draw_thumbnail_grid(
     app: &mut PaperCraftApp,
     ui: &mut egui::Ui,
-    total_pages: usize,
-    visible_indices: &[usize],
-    active_idx: usize,
-    viewport: egui::Rect,
+    spec: ThumbnailGridSpec<'_>,
     t: &Tokens,
 ) -> GridTiles {
+    let ThumbnailGridSpec {
+        state_base_id: grid_state_base_id,
+        total_pages,
+        visible_indices,
+        active_idx,
+        viewport,
+    } = spec;
     let mut tiles = GridTiles {
         first_tile_rect: egui::Rect::NOTHING,
         active_tile_rect: egui::Rect::NOTHING,
@@ -996,20 +1115,12 @@ fn draw_thumbnail_grid(
     }
 
     let avail_w = ui.available_width();
-    let col_gap = ui.spacing().item_spacing.x;
-    let item_spacing_y = ui.spacing().item_spacing.y;
-    let grid_cols = if avail_w < 190.0 { 1_usize } else { 2_usize };
-    let col_w = if grid_cols == 1 {
-        avail_w.max(16.0)
-    } else {
-        ((avail_w - col_gap).max(16.0)) * 0.5
-    };
-    let sheet_w = (col_w - 14.0).clamp(16.0, 128.0);
-    let row_gap = 6.0 + item_spacing_y;
+    let (grid_cols, col_gap, item_spacing_y, col_w, sheet_w, row_gap) =
+        grid_layout_params(ui, avail_w);
 
     let cached_chrome_h = ui
         .ctx()
-        .data(|d| d.get_temp::<f32>(grid_chrome_h_id(ui)))
+        .data(|d| d.get_temp::<f32>(grid_chrome_h_id(grid_state_base_id)))
         .unwrap_or(40.0);
 
     let metrics_key = GridRowMetricsKey {
@@ -1138,7 +1249,13 @@ fn draw_thumbnail_grid(
     }
 
     let bar_expected = total_h > viewport.height() + 0.5;
-    tiles.layout_settled = update_grid_layout_settled(ui, avail_w, bar_expected, measured_chrome_h);
+    tiles.layout_settled = update_grid_layout_settled(
+        ui,
+        grid_state_base_id,
+        avail_w,
+        bar_expected,
+        measured_chrome_h,
+    );
 
     if tiles.first_tile_rect == egui::Rect::NOTHING && total_rows > 0 {
         tiles.first_tile_rect =
@@ -1567,7 +1684,6 @@ fn handle_page_tile_click(app: &mut PaperCraftApp, ui: &egui::Ui, page_idx: usiz
             .session
             .execute("page.select", &json!({ "index": page_idx }));
         app.mesh_cache.clear();
-        app.view.fit_requested = true;
         ui.ctx().request_repaint();
     }
 }
@@ -2454,7 +2570,6 @@ fn draw_batch_selection_footer(
                     .execute("page.batchRemove", &json!({ "indices": selected }));
                 app.view.selected_page_indices.clear();
                 app.mesh_cache.clear();
-                app.view.fit_requested = true;
             }
         })
         .response
@@ -3129,8 +3244,7 @@ fn paint_thumbnail_foreground_cached(
         for txt in entry.texts.iter() {
             // Re-resolve galleys via egui's cache on paint so font-atlas clears or DPI
             // changes can never leave stale UV coordinates inside thumbnail previews.
-            let layout_scale =
-                crate::canvas::text_layout_safe_scale(&txt.line, txt.font_size, ppp);
+            let layout_scale = crate::canvas::text_layout_safe_scale(&txt.line, txt.font_size, ppp);
             let safe_font_size = (txt.font_size * layout_scale).max(1.0);
             let galley = clipped.layout_no_wrap(
                 txt.line.clone(),
@@ -4153,7 +4267,6 @@ fn draw_active_footer_bottom_row(
             crate::canvas::commit_pending_text(app);
             let _ = app.session.execute("page.remove", &json!({}));
             app.mesh_cache.clear();
-            app.view.fit_requested = true;
             ui.ctx().request_repaint();
         }
 
@@ -5056,6 +5169,94 @@ mod tests {
             m.active_tile_rect,
             m.scroll_rect
         );
+    }
+
+    #[test]
+    fn opening_and_switching_notebooks_jump_sidebar_without_scroll_animation() {
+        let mut app = PaperCraftApp::default();
+        let mut nb_a = papercraft_doc::Document::new(600, 800);
+        nb_a.id = "nb-jump-a".to_owned();
+        for _ in 1..120 {
+            nb_a.add_page(None, None).expect("add page to A");
+        }
+        assert!(nb_a.select_page(0));
+
+        let mut nb_b = papercraft_doc::Document::new(600, 800);
+        nb_b.id = "nb-jump-b".to_owned();
+        for _ in 1..600 {
+            nb_b.add_page(None, None).expect("add page to B");
+        }
+        assert!(nb_b.select_page(550));
+
+        let nb_a = Arc::new(nb_a);
+        let nb_b = Arc::new(nb_b);
+        app.session.notebooks = vec![Arc::clone(&nb_a), Arc::clone(&nb_b)];
+        app.session.active_notebook = 1;
+        app.session.doc = Arc::clone(&nb_b);
+
+        let ctx = egui::Context::default();
+        let assert_instant_jump = |ctx: &egui::Context, app: &mut PaperCraftApp, t0: f64| {
+            let mut landed = false;
+            let mut trace = Vec::new();
+            for step in 0..4 {
+                let mut m = SidebarMetrics::default();
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(t0 + (step as f64) * 0.016),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    ui.ctx().style_mut_of(egui::Theme::Light, |style| {
+                        style.scroll_animation = egui::style::ScrollAnimation::new(
+                            1100.0,
+                            egui::Rangef::new(0.10, 0.24),
+                        );
+                    });
+                    m = show_inner(app, ui);
+                });
+                out.drop_without_applying_deltas();
+                trace.push(format!(
+                    "step={step} active={:?} scroll={:?}",
+                    m.active_tile_rect, m.scroll_rect
+                ));
+                // Even on frame 0, the sidebar must not start thousands of pixels away at Page 1.
+                if step == 0 {
+                    assert!(
+                        (m.active_tile_rect.center().y - m.scroll_rect.center().y).abs() < 2500.0,
+                        "sidebar started far from active page on frame 0: active={:?}, scroll={:?}",
+                        m.active_tile_rect,
+                        m.scroll_rect
+                    );
+                }
+                if m.active_tile_rect.is_positive()
+                    && m.active_tile_rect.top() >= m.scroll_rect.top() - 1.0
+                    && m.active_tile_rect.bottom() <= m.scroll_rect.bottom() + 1.0
+                {
+                    landed = true;
+                    break;
+                }
+            }
+            assert!(
+                landed,
+                "sidebar did not land on the active tile immediately (within 4 frames): {trace:?}"
+            );
+        };
+
+        // Initial open of Notebook B (active page 551) must jump immediately.
+        assert_instant_jump(&ctx, &mut app, 0.0);
+
+        // Switch to Notebook A (page 1), then switch back to Notebook B (page 551).
+        app.session.active_notebook = 0;
+        app.session.doc = Arc::clone(&nb_a);
+        assert_instant_jump(&ctx, &mut app, 0.5);
+
+        app.session.active_notebook = 1;
+        app.session.doc = Arc::clone(&nb_b);
+        assert_instant_jump(&ctx, &mut app, 1.0);
     }
 
     #[test]
@@ -7154,5 +7355,68 @@ mod tests {
         app.session.execute("page.clear", &json!({})).unwrap();
         let (m_cleared, _) = run_sidebar_metrics(&ctx, &mut app, 0.25, vec![]);
         assert_eq!(m_cleared.first_blueprint_badge_rect, egui::Rect::NOTHING);
+    }
+
+    #[test]
+    fn changing_adding_and_removing_pages_preserves_zoom_and_pan() {
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        app.session.execute("page.add", &json!({})).unwrap();
+        app.session.execute("page.add", &json!({})).unwrap();
+        app.session
+            .execute("page.select", &json!({ "index": 2 }))
+            .unwrap();
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert_eq!(app.session.doc.active_page_index(), 2);
+
+        app.view.zoom = 1.9;
+        app.view.pan = [123.5, -48.25];
+        app.session.zoom = 1.9;
+        app.view.fit_requested = false;
+
+        // Selecting a different page via thumbnail click preserves zoom and pan.
+        let (m_initial, _) = run_sidebar_metrics(&ctx, &mut app, 0.05, vec![]);
+        assert!(m_initial.first_tile_rect.is_positive());
+        click_sidebar_point(&ctx, &mut app, m_initial.first_tile_rect.center(), 0.12);
+        assert_eq!(app.session.doc.active_page_index(), 0);
+        assert!(!app.view.fit_requested);
+        assert_eq!(app.view.zoom, 1.9);
+        assert_eq!(app.view.pan, [123.5, -48.25]);
+
+        // Adding a page from the sidebar preserves zoom and pan.
+        let (m_before_add, _) = run_sidebar_metrics(&ctx, &mut app, 0.20, vec![]);
+        click_sidebar_point(
+            &ctx,
+            &mut app,
+            m_before_add.add_page_btn_rect.center(),
+            0.25,
+        );
+        assert_eq!(app.session.doc.page_count(), 4);
+        assert!(!app.view.fit_requested);
+        assert_eq!(app.view.zoom, 1.9);
+        assert_eq!(app.view.pan, [123.5, -48.25]);
+
+        // Removing a page via the sidebar footer Remove button preserves zoom and pan.
+        let (m_before_remove, _) = run_sidebar_metrics(&ctx, &mut app, 0.35, vec![]);
+        click_sidebar_point(
+            &ctx,
+            &mut app,
+            m_before_remove.remove_btn_rect.center(),
+            0.40,
+        );
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert!(!app.view.fit_requested);
+        assert_eq!(app.view.zoom, 1.9);
+        assert_eq!(app.view.pan, [123.5, -48.25]);
+
+        // Batch-removing selected pages preserves zoom and pan.
+        app.view.pages_select_mode = true;
+        app.view.selected_page_indices = vec![2];
+        let (m_batch, _) = run_sidebar_metrics(&ctx, &mut app, 0.50, vec![]);
+        click_sidebar_point(&ctx, &mut app, m_batch.remove_btn_rect.center(), 0.55);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.view.fit_requested);
+        assert_eq!(app.view.zoom, 1.9);
+        assert_eq!(app.view.pan, [123.5, -48.25]);
     }
 }

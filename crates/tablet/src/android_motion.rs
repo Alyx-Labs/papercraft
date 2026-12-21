@@ -39,7 +39,8 @@ pub const BUTTON_STYLUS_PRIMARY: i32 = 32;
 pub const BUTTON_STYLUS_SECONDARY: i32 = 64;
 
 const STYLUS_PRIMARY_BUTTON_MASK: i32 = BUTTON_STYLUS_PRIMARY | BUTTON_SECONDARY | BUTTON_BACK;
-const STYLUS_SECONDARY_BUTTON_MASK: i32 = BUTTON_STYLUS_SECONDARY | BUTTON_TERTIARY | BUTTON_FORWARD;
+const STYLUS_SECONDARY_BUTTON_MASK: i32 =
+    BUTTON_STYLUS_SECONDARY | BUTTON_TERTIARY | BUTTON_FORWARD;
 const EXPLICIT_STYLUS_BUTTON_MASK: i32 = BUTTON_STYLUS_PRIMARY | BUTTON_STYLUS_SECONDARY;
 
 pub const KEY_ACTION_DOWN: i32 = 0;
@@ -3449,18 +3450,18 @@ mod tests {
 
         // Navigation, volume, power, editing, DPAD, and alphanumeric keys stay unmapped even on stylus source.
         for ignored in [
-            4,   // BACK
-            3,   // HOME
-            24,  // VOLUME_UP
-            25,  // VOLUME_DOWN
-            26,  // POWER
-            66,  // ENTER
-            67,  // DEL
-            19,  // DPAD_UP
-            22,  // DPAD_RIGHT
-            29,  // A
-            54,  // Z
-            7,   // 0
+            4,  // BACK
+            3,  // HOME
+            24, // VOLUME_UP
+            25, // VOLUME_DOWN
+            26, // POWER
+            66, // ENTER
+            67, // DEL
+            19, // DPAD_UP
+            22, // DPAD_RIGHT
+            29, // A
+            54, // Z
+            7,  // 0
         ] {
             assert_eq!(classify_stylus_key_event(ignored, 0, true), None);
         }
@@ -3476,10 +3477,16 @@ mod tests {
             "Smart-Pen",
             "ActivePen 2",
         ] {
-            assert!(is_strong_stylus_device_name(name), "expected match for {name}");
+            assert!(
+                is_strong_stylus_device_name(name),
+                "expected match for {name}"
+            );
         }
         for name in ["Bluetooth Keyboard", "Independent Mouse", "OpenPad Touch"] {
-            assert!(!is_strong_stylus_device_name(name), "unexpected match for {name}");
+            assert!(
+                !is_strong_stylus_device_name(name),
+                "unexpected match for {name}"
+            );
         }
     }
 }

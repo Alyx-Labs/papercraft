@@ -544,6 +544,8 @@ pub struct ViewState {
     pub last_trash_cleanup_s: f64,
     pub zoom: f32,
     pub pan: [f64; 2],
+    pub notebook_cameras: std::collections::HashMap<String, NotebookCameraState>,
+    pub active_camera_notebook_id: Option<String>,
     pub fit_requested: bool,
     pub pages_sidebar_open: bool,
     pub inspector_open: bool,
@@ -810,6 +812,8 @@ impl Default for ViewState {
             last_trash_cleanup_s: 0.0,
             zoom: 1.0,
             pan: [40.0, 24.0],
+            notebook_cameras: std::collections::HashMap::new(),
+            active_camera_notebook_id: None,
             fit_requested: true,
             pages_sidebar_open: true,
             inspector_open: false,
@@ -6283,7 +6287,62 @@ fn render_auto_hide_toast(
     painter.galley(text_pos, galley, text_color);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NotebookCameraState {
+    pub zoom: f32,
+    pub pan: [f64; 2],
+}
+
+const MAX_NOTEBOOK_CAMERAS: usize = 256;
+
+fn is_valid_camera_state(zoom: f32, pan: [f64; 2]) -> bool {
+    zoom.is_finite() && zoom > 0.01 && pan[0].is_finite() && pan[1].is_finite()
+}
+
+pub(crate) fn save_active_notebook_camera(app: &mut PaperCraftApp) {
+    let Some(notebook_id) = app.view.active_camera_notebook_id.as_deref() else {
+        return;
+    };
+    if notebook_id.is_empty() || app.view.fit_requested {
+        return;
+    }
+    let (zoom, pan) = if let Some(glide) = &app.view.motion.camera_glide {
+        (glide.target_zoom, glide.target_pan)
+    } else {
+        (app.view.zoom, app.view.pan)
+    };
+    if !is_valid_camera_state(zoom, pan) {
+        return;
+    }
+    if !app.view.notebook_cameras.contains_key(notebook_id)
+        && app.view.notebook_cameras.len() >= MAX_NOTEBOOK_CAMERAS
+        && let Some(evict_key) = app.view.notebook_cameras.keys().next().cloned()
+    {
+        app.view.notebook_cameras.remove(&evict_key);
+    }
+    app.view
+        .notebook_cameras
+        .insert(notebook_id.to_owned(), NotebookCameraState { zoom, pan });
+}
+
+fn restore_active_notebook_camera(app: &mut PaperCraftApp) {
+    let target_id = app.session.doc.id.clone();
+    if !target_id.is_empty()
+        && let Some(&saved) = app.view.notebook_cameras.get(&target_id)
+        && is_valid_camera_state(saved.zoom, saved.pan)
+    {
+        app.view.zoom = saved.zoom;
+        app.view.pan = saved.pan;
+        app.session.zoom = saved.zoom;
+        app.view.fit_requested = false;
+    } else {
+        app.view.fit_requested = true;
+    }
+    app.view.active_camera_notebook_id = (!target_id.is_empty()).then_some(target_id);
+}
+
 pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
+    save_active_notebook_camera(app);
     app.view.text_insert_mode = false;
     app.view.text_editing = false;
     app.view.text_edit_index = None;
@@ -6326,7 +6385,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut PaperCraftApp) {
     app.mesh_cache.clear();
     app.image_textures.clear();
     app.view.paste_requested = false;
-    app.view.fit_requested = true;
+    restore_active_notebook_camera(app);
     app.view.motion.camera_glide = None;
     app.view.motion.fit_glide_requested = false;
     app.view.cached_page_key = (
@@ -7348,6 +7407,12 @@ pub(crate) fn return_to_home(app: &mut PaperCraftApp) {
     app.view.pre_drag_laser_len = None;
     app.session.cancel_live_stroke();
     app.session.cancel_live_eraser();
+    if !app.session.doc.id.is_empty()
+        && app.view.active_camera_notebook_id.as_deref() != Some(app.session.doc.id.as_str())
+    {
+        app.view.active_camera_notebook_id = Some(app.session.doc.id.clone());
+    }
+    save_active_notebook_camera(app);
     app.session.sync_active_notebook_slot();
     let _ = app.session.save_library();
     app.flush_web_storage(true);
@@ -13834,5 +13899,120 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn create_test_notebook(app: &mut PaperCraftApp, title: &str) -> (usize, String) {
+        assert!(
+            app.session
+                .execute("notebook.create", &json!({ "title": title }))
+                .is_ok()
+        );
+        sync_view_to_active_notebook(app);
+        (app.session.active_notebook, app.session.doc.id.clone())
+    }
+
+    fn assert_restored_camera(app: &PaperCraftApp, id: &str, zoom: f32, pan: [f64; 2]) {
+        assert_eq!(app.session.doc.id, id);
+        assert!(!app.view.fit_requested);
+        assert_eq!(app.view.zoom, zoom);
+        assert_eq!(app.view.pan, pan);
+        assert_eq!(app.session.zoom, zoom);
+        assert!(app.view.motion.camera_glide.is_none());
+    }
+
+    #[test]
+    fn switching_notebooks_memorizes_and_restores_camera_state() {
+        let mut app = PaperCraftApp::default();
+        let (nb_a_index, nb_a_id) = create_test_notebook(&mut app, "Notebook A");
+        assert!(!nb_a_id.is_empty());
+        assert!(app.view.fit_requested);
+        app.view.fit_requested = false;
+        app.view.zoom = 1.75;
+        app.view.pan = [142.5, -63.25];
+        app.session.zoom = 1.75;
+
+        let (nb_b_index, nb_b_id) = create_test_notebook(&mut app, "Notebook B");
+        assert_ne!(nb_a_id, nb_b_id);
+        assert!(app.view.fit_requested);
+        assert_eq!(
+            app.view.notebook_cameras.get(&nb_a_id).copied(),
+            Some(NotebookCameraState {
+                zoom: 1.75,
+                pan: [142.5, -63.25],
+            })
+        );
+
+        // First visit to Notebook B completes fit and then glides to a custom camera.
+        app.view.fit_requested = false;
+        app.view.zoom = 1.0;
+        app.view.pan = [10.0, 20.0];
+        app.view.motion.camera_glide = Some(motion::CameraGlide::new(
+            1.0,
+            [10.0, 20.0],
+            2.4,
+            [-28.0, 91.5],
+            [100.0, 100.0],
+        ));
+
+        open_notebook_in_editor(&mut app, nb_a_index);
+        assert_restored_camera(&app, &nb_a_id, 1.75, [142.5, -63.25]);
+
+        open_notebook_in_editor(&mut app, nb_b_index);
+        assert_restored_camera(&app, &nb_b_id, 2.4, [-28.0, 91.5]);
+
+        // Returning to Home and reopening the notebook restores the memorized camera.
+        app.view.zoom = 0.85;
+        app.view.pan = [33.0, 44.0];
+        app.session.zoom = 0.85;
+        return_to_home(&mut app);
+        assert_eq!(app.view.screen, AppScreen::Home);
+
+        open_notebook_in_editor(&mut app, nb_b_index);
+        assert_restored_camera(&app, &nb_b_id, 0.85, [33.0, 44.0]);
+    }
+
+    #[test]
+    fn unfitted_notebook_switch_skips_dummy_camera_cache() {
+        let mut app = PaperCraftApp::default();
+        let (nb_a_index, nb_a_id) = create_test_notebook(&mut app, "Notebook A");
+        app.view.fit_requested = false;
+        app.view.zoom = 1.75;
+        app.view.pan = [142.5, -63.25];
+        app.session.zoom = 1.75;
+
+        let (nb_c_index, nb_c_id) = create_test_notebook(&mut app, "Notebook C");
+        assert!(app.view.fit_requested);
+
+        open_notebook_in_editor(&mut app, nb_a_index);
+        assert!(!app.view.notebook_cameras.contains_key(&nb_c_id));
+        assert_restored_camera(&app, &nb_a_id, 1.75, [142.5, -63.25]);
+
+        open_notebook_in_editor(&mut app, nb_c_index);
+        assert!(app.view.fit_requested);
+    }
+
+    #[test]
+    fn notebook_camera_cache_sanitizes_bounds_and_invalid_values() {
+        let mut app = PaperCraftApp::default();
+        app.view.fit_requested = false;
+        app.view.active_camera_notebook_id = Some("bad-zoom".to_owned());
+        app.view.zoom = f32::NAN;
+        app.view.pan = [0.0, 0.0];
+        save_active_notebook_camera(&mut app);
+        assert!(!app.view.notebook_cameras.contains_key("bad-zoom"));
+
+        app.view.active_camera_notebook_id = Some("bad-pan".to_owned());
+        app.view.zoom = 1.25;
+        app.view.pan = [f64::INFINITY, 10.0];
+        save_active_notebook_camera(&mut app);
+        assert!(!app.view.notebook_cameras.contains_key("bad-pan"));
+
+        for idx in 0..(MAX_NOTEBOOK_CAMERAS + 12) {
+            app.view.active_camera_notebook_id = Some(format!("nb-{idx}"));
+            app.view.zoom = 1.5;
+            app.view.pan = [idx as f64, -(idx as f64)];
+            save_active_notebook_camera(&mut app);
+        }
+        assert!(app.view.notebook_cameras.len() <= MAX_NOTEBOOK_CAMERAS);
     }
 }
