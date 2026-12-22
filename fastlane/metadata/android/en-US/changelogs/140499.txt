@@ -1,0 +1,9 @@
+Features:
+- Added folder browsing and a navigation sidebar on the notebooks home screen, with folder management and quick website/community links.
+- Added an interactive canvas component with text layout caching for smoother editing.
+
+Improvements:
+- Aligned home sidebar footer items on one optical center for crisper icons and labels at every pixel density.
+
+Bug Fixes:
+- Fixed wide text box dragging in Infinite Flow mode so items move past the page midpoint and clamp cleanly at the page edges.
