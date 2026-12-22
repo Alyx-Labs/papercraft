@@ -181,7 +181,9 @@ struct CachedCommittedTextItem {
     mixed_galley_upscales: Vec<f32>,
     mixed_galleys_key: Option<(u32, u32)>,
     baked_job: Option<Arc<egui::text::LayoutJob>>,
+    baked_wrap_width: f32,
     baked_upscale: f32,
+    raw_galley: Option<Arc<egui::Galley>>,
     galley: Option<Arc<egui::Galley>>,
     prefix_rects: Vec<(usize, ListItemKind, Rect)>,
     emitted_key: Option<(u32, u32, u32, u32, u32, usize)>,
@@ -5850,11 +5852,23 @@ fn draft_link_byte_spans(text: &str, link_draft: Option<&str>) -> Vec<(usize, us
 /// Actual rasterization is kept safely bounded by `text_layout_safe_scale`.
 const MAX_SCALED_TEXT_SIZE_PX: f32 = MAX_TEXT_SIZE * 8.0;
 
+/// Minimum logical font size (in egui points) used during canvas text layout so
+/// `epaint`'s `1/32 pt` metric rounding (`round_ui`) cannot shift baselines, line heights,
+/// or wrap breaks when zoomed out.
+const MIN_CANONICAL_LAYOUT_FONT_PX: f32 = 16.0;
+
 fn quantize_layout_font_size(size_px: f32) -> f32 {
     if !size_px.is_finite() {
         return 16.0;
     }
     size_px.clamp(1.0, MAX_TEXT_SIZE)
+}
+
+fn sanitize_raw_scaled_text_size_px(size_px: f32) -> f32 {
+    if !size_px.is_finite() {
+        return 16.0;
+    }
+    size_px.clamp(0.1, MAX_SCALED_TEXT_SIZE_PX)
 }
 
 fn sanitize_scaled_text_size_px(size_px: f32) -> f32 {
@@ -6063,21 +6077,83 @@ pub(crate) fn text_layout_safe_scale(text: &str, max_font_size_px: f32, ppp: f32
     }
 }
 
+fn canvas_text_layout_scale(
+    text: &str,
+    min_font_size_px: f32,
+    max_font_size_px: f32,
+    ppp: f32,
+) -> f32 {
+    let downscale = text_layout_safe_scale(text, max_font_size_px, ppp);
+    if downscale < 1.0 - 1e-5 {
+        return downscale;
+    }
+    if !min_font_size_px.is_finite()
+        || min_font_size_px <= 0.0
+        || min_font_size_px >= MIN_CANONICAL_LAYOUT_FONT_PX
+    {
+        return 1.0;
+    }
+    let safe_ppp = if ppp.is_finite() && ppp > 0.1 {
+        ppp
+    } else {
+        1.0
+    };
+    let cap_px = if text_may_contain_color_glyph(text) {
+        MAX_SAFE_COLOR_GLYPH_PHYSICAL_PX
+    } else {
+        MAX_SAFE_OUTLINE_GLYPH_PHYSICAL_PX
+    };
+    let logical_cap = (cap_px / safe_ppp).min(MAX_TEXT_SIZE);
+    let desired_floor = (MIN_CANONICAL_LAYOUT_FONT_PX / min_font_size_px).clamp(1.0, 64.0);
+    let max_allowed = if max_font_size_px.is_finite() && max_font_size_px > 0.0 {
+        (logical_cap / max_font_size_px).max(1.0)
+    } else {
+        desired_floor
+    };
+    desired_floor.min(max_allowed)
+}
+
+fn spec_min_font_size_px(spec: &TextLayoutSpec) -> f32 {
+    let safe_zoom = if spec.zoom.is_finite() {
+        spec.zoom.max(0.05)
+    } else {
+        1.0
+    };
+    let base = sanitize_raw_scaled_text_size_px(spec.size_px);
+    spec.spans
+        .iter()
+        .filter_map(|s| s.size.filter(|sz| sz.is_finite()))
+        .fold(base, |acc, s| {
+            acc.min(sanitize_raw_scaled_text_size_px(
+                s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * safe_zoom,
+            ))
+        })
+}
+
 fn spec_max_font_size_px(spec: &TextLayoutSpec) -> f32 {
     let safe_zoom = if spec.zoom.is_finite() {
         spec.zoom.max(0.05)
     } else {
         1.0
     };
-    let base = sanitize_scaled_text_size_px(spec.size_px);
+    let base = sanitize_raw_scaled_text_size_px(spec.size_px);
     spec.spans
         .iter()
         .filter_map(|s| s.size.filter(|sz| sz.is_finite()))
         .fold(base, |acc, s| {
-            acc.max(sanitize_scaled_text_size_px(
+            acc.max(sanitize_raw_scaled_text_size_px(
                 s.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) * safe_zoom,
             ))
         })
+}
+
+fn spec_canvas_layout_scale(text: &str, spec: &TextLayoutSpec, ppp: f32) -> f32 {
+    canvas_text_layout_scale(
+        text,
+        spec_min_font_size_px(spec),
+        spec_max_font_size_px(spec),
+        ppp,
+    )
 }
 
 #[cfg(test)]
@@ -6091,7 +6167,7 @@ fn build_text_layout_job_scaled(
     layout_scale: f32,
 ) -> egui::text::LayoutJob {
     let safe_scale = if layout_scale.is_finite() {
-        layout_scale.clamp(1.0 / 1024.0, 1.0)
+        layout_scale.clamp(1.0 / 1024.0, 64.0)
     } else {
         1.0
     };
@@ -6219,10 +6295,630 @@ fn build_text_layout_job_scaled(
         max_width: (spec.max_width_px * safe_scale).max(8.0 * safe_scale),
         ..Default::default()
     };
-    if safe_scale < 1.0 - 1e-5 {
-        job.round_output_to_gui = false;
-    }
+    job.round_output_to_gui = false;
     job
+}
+
+#[inline]
+fn is_cjk_wrap_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3000}'..='\u{303F}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FFEF}'
+            | '\u{20000}'..='\u{2FFFF}'
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+struct UnroundedBreakCandidates {
+    space: Option<usize>,
+    cjk: Option<usize>,
+    pre_cjk: Option<usize>,
+    dash: Option<usize>,
+    punctuation: Option<usize>,
+    any: Option<usize>,
+}
+
+impl UnroundedBreakCandidates {
+    fn add(&mut self, index: usize, glyphs: &[egui::epaint::text::Glyph]) {
+        let Some(first) = glyphs.first() else {
+            return;
+        };
+        let chr = first.chr;
+        const NON_BREAKING_SPACE: char = '\u{00A0}';
+        if chr.is_whitespace() && chr != NON_BREAKING_SPACE {
+            self.space = Some(index);
+        } else if is_cjk_wrap_char(chr) {
+            self.cjk = Some(index);
+        } else if chr == '-' {
+            self.dash = Some(index);
+        } else if chr.is_ascii_punctuation() {
+            self.punctuation = Some(index);
+        } else if glyphs.get(1).is_some_and(|next| is_cjk_wrap_char(next.chr)) {
+            self.pre_cjk = Some(index);
+        }
+        self.any = Some(index);
+    }
+
+    fn word_boundary(&self) -> Option<usize> {
+        [self.space, self.cjk, self.pre_cjk]
+            .into_iter()
+            .max()
+            .flatten()
+    }
+
+    fn get(&self, break_anywhere: bool) -> Option<usize> {
+        if break_anywhere {
+            self.any
+        } else {
+            self.word_boundary()
+                .or(self.dash)
+                .or(self.punctuation)
+                .or(self.any)
+        }
+    }
+
+    fn forget_before(&mut self, index: usize) {
+        if self.space.is_some_and(|s| s < index) {
+            self.space = None;
+        }
+        if self.cjk.is_some_and(|s| s < index) {
+            self.cjk = None;
+        }
+        if self.pre_cjk.is_some_and(|s| s < index) {
+            self.pre_cjk = None;
+        }
+        if self.dash.is_some_and(|s| s < index) {
+            self.dash = None;
+        }
+        if self.punctuation.is_some_and(|s| s < index) {
+            self.punctuation = None;
+        }
+        if self.any.is_some_and(|s| s < index) {
+            self.any = None;
+        }
+    }
+}
+
+fn split_paragraph_unrounded_ranges(
+    glyphs: &[egui::epaint::text::Glyph],
+    exact_x: &[f64],
+    wrap_max_width: f64,
+    break_anywhere: bool,
+) -> Vec<std::ops::Range<usize>> {
+    if glyphs.is_empty() || !wrap_max_width.is_finite() {
+        return std::iter::once(0..glyphs.len()).collect();
+    }
+    let mut out = Vec::new();
+    let mut candidates = UnroundedBreakCandidates::default();
+    let mut row_start_idx = 0usize;
+    let mut row_start_x = 0.0_f64;
+
+    for i in 0..glyphs.len() {
+        let Some(&gx) = exact_x.get(i) else {
+            break;
+        };
+        let adv = f64::from(glyphs[i].advance_width);
+        let potential_w = gx + adv - row_start_x;
+        if wrap_max_width < potential_w
+            && let Some(last_kept) = candidates.get(break_anywhere)
+            && last_kept >= row_start_idx
+            && last_kept < i
+        {
+            out.push(row_start_idx..(last_kept + 1));
+            row_start_idx = last_kept + 1;
+            row_start_x = exact_x.get(row_start_idx).copied().unwrap_or(gx);
+            candidates.forget_before(row_start_idx);
+        }
+        candidates.add(i, &glyphs[i..]);
+    }
+    if row_start_idx < glyphs.len() {
+        out.push(row_start_idx..glyphs.len());
+    }
+    if out.is_empty() {
+        out.push(0..glyphs.len());
+    }
+    out
+}
+
+fn section_index_for_byte(sections: &[egui::text::LayoutSection], byte_pos: usize) -> usize {
+    let idx = sections.partition_point(|s| usize::from(s.byte_range.end) <= byte_pos);
+    idx.min(sections.len().saturating_sub(1))
+}
+
+fn emit_unrounded_row_backgrounds(
+    mesh: &mut Mesh,
+    glyphs: &[egui::epaint::text::Glyph],
+    sec_indices: &[usize],
+    sections: &[egui::text::LayoutSection],
+) {
+    let mut end_run = |start: Option<(Color32, Rect, f32)>, stop_x: f32| {
+        if let Some((color, start_rect, expand)) = start {
+            let rect = Rect::from_min_max(start_rect.left_top(), pos2(stop_x, start_rect.bottom()))
+                .expand(expand);
+            if rect.is_positive() {
+                mesh.add_colored_rect(rect, color);
+            }
+        }
+    };
+    let mut run_start: Option<(Color32, Rect, f32)> = None;
+    let mut last_rect = Rect::ZERO;
+    for (g, &si) in glyphs.iter().zip(sec_indices.iter()) {
+        let Some(fmt) = sections.get(si).map(|s| &s.format) else {
+            continue;
+        };
+        let color = fmt.background;
+        let rect = g.logical_rect();
+        if color == Color32::TRANSPARENT {
+            end_run(run_start.take(), last_rect.right());
+        } else if let Some((existing_color, start, expand)) = run_start {
+            if existing_color != color
+                || (start.top() - rect.top()).abs() > 1e-4
+                || (start.bottom() - rect.bottom()).abs() > 1e-4
+                || (fmt.expand_bg - expand).abs() > 1e-4
+            {
+                end_run(run_start.take(), last_rect.right());
+                run_start = Some((color, rect, fmt.expand_bg));
+            }
+        } else {
+            run_start = Some((color, rect, fmt.expand_bg));
+        }
+        last_rect = rect;
+    }
+    end_run(run_start.take(), last_rect.right());
+}
+
+fn emit_unrounded_row_underlines(
+    mesh: &mut Mesh,
+    glyphs: &[egui::epaint::text::Glyph],
+    sec_indices: &[usize],
+    sections: &[egui::text::LayoutSection],
+) {
+    let mut end_run = |start: Option<(Stroke, f32, f32)>, stop_x: f32| {
+        if let Some((stroke, x0, y)) = start
+            && stop_x > x0
+            && stroke.width > 0.0
+        {
+            let half = stroke.width * 0.5;
+            let rect = Rect::from_min_max(pos2(x0, y - half), pos2(stop_x, y + half));
+            mesh.add_colored_rect(rect, stroke.color);
+        }
+    };
+    let mut run_start: Option<(Stroke, f32, f32)> = None;
+    let mut last_right_x = 0.0_f32;
+    for (g, &si) in glyphs.iter().zip(sec_indices.iter()) {
+        let Some(stroke) = sections.get(si).map(|s| s.format.underline) else {
+            continue;
+        };
+        let y = g.logical_rect().bottom();
+        if stroke.is_empty() {
+            end_run(run_start.take(), last_right_x);
+        } else if let Some((existing_stroke, _x0, existing_y)) = run_start {
+            if existing_stroke != stroke || (existing_y - y).abs() > 1e-4 {
+                end_run(run_start.take(), last_right_x);
+                run_start = Some((stroke, g.pos.x, y));
+            }
+        } else {
+            run_start = Some((stroke, g.pos.x, y));
+        }
+        last_right_x = g.max_x();
+    }
+    end_run(run_start.take(), last_right_x);
+}
+
+fn build_paragraph_exact_x(
+    glyphs: &[egui::epaint::text::Glyph],
+    sec_indices: &[usize],
+    sections: &[egui::text::LayoutSection],
+    ppp: f32,
+) -> Vec<f64> {
+    let safe_ppp = if ppp.is_finite() && ppp > 0.1 {
+        ppp
+    } else {
+        1.0
+    };
+    let preserve_thresh = 0.75 / safe_ppp;
+    let mut exact_x = Vec::with_capacity(glyphs.len());
+    let mut cursor = 0.0_f64;
+    for (gi, g) in glyphs.iter().enumerate() {
+        let is_new_cluster = g.advance_width > 0.0;
+        if gi > 0 && is_new_cluster {
+            let ls = sec_indices
+                .get(gi)
+                .and_then(|&si| sections.get(si))
+                .map_or(0.0, |s| f64::from(s.format.extra_letter_spacing));
+            cursor += ls;
+        }
+        let mut gx = cursor;
+        // Preserve genuine shaper x_offset (e.g., combining marks) while discarding pure pixel rounding.
+        if (g.advance_width == 0.0 && !g.uv_rect.is_nothing())
+            || (g.pos.x - cursor as f32).abs() > preserve_thresh
+        {
+            let raw_offset = f64::from(g.pos.x) - cursor;
+            let max_offset = f64::from(g.font_height.max(16.0));
+            if raw_offset.is_finite() && raw_offset.abs() <= max_offset {
+                gx = cursor + raw_offset;
+            }
+        }
+        exact_x.push(gx);
+        cursor += f64::from(g.advance_width);
+    }
+    exact_x
+}
+
+fn build_glyph_vertex_ranges(
+    glyphs: &[egui::epaint::text::Glyph],
+    glyph_vert_range: &std::ops::Range<usize>,
+    total_verts: usize,
+) -> Vec<Option<(usize, usize)>> {
+    let mut ranges = vec![None; glyphs.len()];
+    let gv_start = glyph_vert_range.start.min(total_verts);
+    let gv_end = glyph_vert_range.end.min(total_verts);
+    let visible_indices: Vec<usize> = glyphs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| {
+            let fv = g.first_vertex as usize;
+            (!g.uv_rect.is_nothing() && fv >= gv_start && fv < gv_end).then_some(i)
+        })
+        .collect();
+    for (pos, &gi) in visible_indices.iter().enumerate() {
+        let v_start = glyphs[gi].first_vertex as usize;
+        let v_end = visible_indices
+            .get(pos + 1)
+            .map_or(gv_end, |&next_gi| glyphs[next_gi].first_vertex as usize)
+            .min(gv_end);
+        if v_start < v_end {
+            ranges[gi] = Some((v_start, v_end));
+        }
+    }
+    ranges
+}
+
+fn compute_unrounded_row_alignment(
+    slice_glyphs: &[egui::epaint::text::Glyph],
+    slice_x: &[f64],
+    halign: egui::Align,
+) -> (f64, f64, f64) {
+    let g0 = if halign == egui::Align::LEFT {
+        0
+    } else {
+        let leading_ws = slice_glyphs
+            .iter()
+            .take_while(|g| g.chr.is_whitespace())
+            .count();
+        if leading_ws == slice_glyphs.len() {
+            0
+        } else {
+            leading_ws
+        }
+    };
+    let start_x = slice_x.get(g0).copied().unwrap_or(0.0);
+    let end_x = slice_x
+        .last()
+        .zip(slice_glyphs.last())
+        .map_or(start_x, |(&x, g)| x + f64::from(g.advance_width));
+    let w = (end_x - start_x).max(0.0);
+    let target_min_x = match halign {
+        egui::Align::Center => -w * 0.5,
+        egui::Align::RIGHT => -w,
+        egui::Align::LEFT => 0.0,
+    };
+    (target_min_x, -start_x, w)
+}
+
+fn copy_shifted_glyph_vertices(
+    new_mesh: &mut Mesh,
+    parent_mesh: &Mesh,
+    parent_glyph_index_start: usize,
+    old_g: &egui::epaint::text::Glyph,
+    new_g: &egui::epaint::text::Glyph,
+    v_range: (usize, usize),
+) {
+    let (v_start, v_end) = v_range;
+    let vert_count = v_end - v_start;
+    let old_left_top = if vert_count == 4 {
+        pos2(
+            parent_mesh.vertices[v_start + 2].pos.x,
+            parent_mesh.vertices[v_start].pos.y,
+        )
+    } else {
+        old_g.pos + old_g.uv_rect.offset
+    };
+    let delta = (new_g.pos + new_g.uv_rect.offset) - old_left_top;
+    let base_idx = new_mesh.vertices.len() as u32;
+    for v in &parent_mesh.vertices[v_start..v_end] {
+        new_mesh.vertices.push(egui::epaint::Vertex {
+            pos: v.pos + delta,
+            uv: v.uv,
+            color: v.color,
+        });
+    }
+    if vert_count == 4 {
+        new_mesh.indices.extend_from_slice(&[
+            base_idx,
+            base_idx + 1,
+            base_idx + 2,
+            base_idx + 2,
+            base_idx + 1,
+            base_idx + 3,
+        ]);
+        return;
+    }
+    let g_idx_start = parent_glyph_index_start.min(parent_mesh.indices.len());
+    let (tris, _) = parent_mesh.indices[g_idx_start..].as_chunks::<3>();
+    for &[a0, b0, c0] in tris {
+        let (a, b, c) = (a0 as usize, b0 as usize, c0 as usize);
+        if (v_start..v_end).contains(&a)
+            && (v_start..v_end).contains(&b)
+            && (v_start..v_end).contains(&c)
+        {
+            new_mesh.indices.extend_from_slice(&[
+                base_idx + (a - v_start) as u32,
+                base_idx + (b - v_start) as u32,
+                base_idx + (c - v_start) as u32,
+            ]);
+        }
+    }
+}
+
+struct DequantRowCtx<'a> {
+    parent_mesh: &'a Mesh,
+    parent_glyph_index_start: usize,
+    sections: &'a [egui::text::LayoutSection],
+    any_bg: bool,
+    any_underline: bool,
+    halign: egui::Align,
+    empty_row_template: &'a egui::epaint::text::Row,
+}
+
+fn build_dequantized_placed_row(
+    ctx: &DequantRowCtx<'_>,
+    slice_glyphs: &[egui::epaint::text::Glyph],
+    slice_x: &[f64],
+    slice_secs: &[usize],
+    slice_v_ranges: &[Option<(usize, usize)>],
+    cursor_y: f64,
+    ends_with_newline: bool,
+) -> (egui::epaint::text::PlacedRow, bool, f64) {
+    let exact_row_h = slice_glyphs
+        .iter()
+        .map(|g| g.line_height)
+        .fold(0.0_f32, f32::max)
+        .max(1.0);
+    let (row_pos_x, translate_x, exact_row_w) =
+        compute_unrounded_row_alignment(slice_glyphs, slice_x, ctx.halign);
+
+    let mut new_glyphs = Vec::with_capacity(slice_glyphs.len());
+    for (li, g) in slice_glyphs.iter().enumerate() {
+        let mut ng = *g;
+        let gx = (slice_x[li] + translate_x) as f32;
+        let gy = g.font_face_ascent
+            + (exact_row_h - g.line_height)
+            + 0.5 * (g.line_height - g.font_height)
+            + 0.5 * (g.font_height - g.font_face_height);
+        ng.pos = pos2(gx, gy);
+        new_glyphs.push(ng);
+    }
+
+    let mut new_mesh = Mesh::default();
+    new_mesh.reserve_vertices(new_glyphs.len() * 4);
+    new_mesh.reserve_triangles(new_glyphs.len() * 2);
+    if ctx.any_bg {
+        emit_unrounded_row_backgrounds(&mut new_mesh, &new_glyphs, slice_secs, ctx.sections);
+    }
+    let glyph_index_start = new_mesh.indices.len();
+    let glyph_vertex_start = new_mesh.vertices.len();
+    for (li, ng) in new_glyphs.iter_mut().enumerate() {
+        ng.first_vertex = new_mesh.vertices.len() as u32;
+        if let Some(v_range) = slice_v_ranges[li] {
+            copy_shifted_glyph_vertices(
+                &mut new_mesh,
+                ctx.parent_mesh,
+                ctx.parent_glyph_index_start,
+                &slice_glyphs[li],
+                ng,
+                v_range,
+            );
+        }
+    }
+    let glyph_vertex_end = new_mesh.vertices.len();
+    if ctx.any_underline {
+        emit_unrounded_row_underlines(&mut new_mesh, &new_glyphs, slice_secs, ctx.sections);
+    }
+
+    let has_mesh_verts = !new_mesh.vertices.is_empty();
+    let mesh_bounds = if has_mesh_verts {
+        new_mesh.calc_bounds()
+    } else {
+        Rect::NOTHING
+    };
+    let mut row_data = ctx.empty_row_template.clone();
+    row_data.glyphs = new_glyphs;
+    row_data.visuals = egui::epaint::text::RowVisuals {
+        mesh: new_mesh,
+        mesh_bounds,
+        glyph_index_start,
+        glyph_vertex_range: glyph_vertex_start..glyph_vertex_end,
+    };
+    row_data.size = Vec2::new(exact_row_w as f32, exact_row_h);
+    let placed = egui::epaint::text::PlacedRow {
+        pos: pos2(row_pos_x as f32, cursor_y as f32),
+        row: Arc::new(row_data),
+        ends_with_newline,
+    };
+    (placed, has_mesh_verts, f64::from(exact_row_h))
+}
+
+fn paragraph_glyph_section_indices(
+    glyph_count: usize,
+    para_str: &str,
+    para_byte_start: usize,
+    para_aligned: bool,
+    sections: &[egui::text::LayoutSection],
+) -> Vec<usize> {
+    if !para_aligned {
+        return vec![0; glyph_count];
+    }
+    let mut sec_indices = Vec::with_capacity(glyph_count);
+    let mut byte_off = para_byte_start;
+    let mut chars = para_str.chars();
+    for _ in 0..glyph_count {
+        sec_indices.push(section_index_for_byte(sections, byte_off));
+        if let Some(ch) = chars.next() {
+            byte_off = byte_off.saturating_add(ch.len_utf8());
+        }
+    }
+    sec_indices
+}
+
+/// Removes `epaint`'s integer-pixel quantization from row heights, baselines, alignment,
+/// glyph quads, backgrounds, and underlines, and applies exact unrounded `f64` word wrapping
+/// so committed and live canvas text stays locked to page coordinates across all zoom levels.
+fn dequantize_and_wrap_galley(
+    base: &Arc<egui::Galley>,
+    wrap_max_width: f32,
+    halign: egui::Align,
+    default_line_height: f32,
+    ppp: f32,
+) -> Arc<egui::Galley> {
+    if base.rows.is_empty() || base.job.sections.is_empty() {
+        return Arc::clone(base);
+    }
+    let sections = &base.job.sections;
+    let text = base.job.text.as_str();
+    let any_bg = sections
+        .iter()
+        .any(|s| s.format.background != Color32::TRANSPARENT);
+    let any_underline = sections.iter().any(|s| !s.format.underline.is_empty());
+    let fallback_lh = if default_line_height.is_finite() && default_line_height > 0.0 {
+        default_line_height
+    } else {
+        16.0
+    };
+    let paragraphs: Vec<&str> = if base.job.break_on_newline {
+        text.split('\n').collect()
+    } else {
+        vec![text]
+    };
+    let para_aligned = paragraphs.len() == base.rows.len();
+    let wrap_w = if wrap_max_width.is_finite() && wrap_max_width > 0.0 {
+        f64::from(wrap_max_width)
+    } else {
+        f64::INFINITY
+    };
+
+    let mut out_rows = Vec::with_capacity(base.rows.len());
+    let mut cursor_y = 0.0_f64;
+    let mut para_byte_start = 0usize;
+    let mut total_rect = Rect::NOTHING;
+    let mut total_mesh_bounds = Rect::NOTHING;
+    let mut total_vertices = 0usize;
+    let mut total_indices = 0usize;
+
+    for (para_idx, placed_para) in base.rows.iter().enumerate() {
+        let para_str = if para_aligned {
+            paragraphs[para_idx]
+        } else {
+            ""
+        };
+        let para_row = placed_para.row.as_ref();
+        let mut empty_row_template = para_row.clone();
+        empty_row_template.glyphs.clear();
+        empty_row_template.visuals = Default::default();
+
+        if para_row.glyphs.is_empty() {
+            let empty_h = sections
+                .get(section_index_for_byte(sections, para_byte_start))
+                .and_then(|s| s.format.line_height)
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .unwrap_or(fallback_lh);
+            empty_row_template.size = Vec2::new(0.0, empty_h);
+            let placed = egui::epaint::text::PlacedRow {
+                pos: pos2(0.0, cursor_y as f32),
+                row: Arc::new(empty_row_template),
+                ends_with_newline: placed_para.ends_with_newline,
+            };
+            total_rect |= placed.rect();
+            cursor_y += f64::from(empty_h);
+            out_rows.push(placed);
+        } else {
+            let sec_indices = paragraph_glyph_section_indices(
+                para_row.glyphs.len(),
+                para_str,
+                para_byte_start,
+                para_aligned,
+                sections,
+            );
+            let exact_x = build_paragraph_exact_x(&para_row.glyphs, &sec_indices, sections, ppp);
+            let glyph_v_ranges = build_glyph_vertex_ranges(
+                &para_row.glyphs,
+                &para_row.visuals.glyph_vertex_range,
+                para_row.visuals.mesh.vertices.len(),
+            );
+            let split_ranges = split_paragraph_unrounded_ranges(
+                &para_row.glyphs,
+                &exact_x,
+                wrap_w,
+                base.job.wrap.break_anywhere,
+            );
+            let last_split_idx = split_ranges.len().saturating_sub(1);
+            let row_ctx = DequantRowCtx {
+                parent_mesh: &para_row.visuals.mesh,
+                parent_glyph_index_start: para_row.visuals.glyph_index_start,
+                sections,
+                any_bg,
+                any_underline,
+                halign,
+                empty_row_template: &empty_row_template,
+            };
+            for (split_idx, range) in split_ranges.into_iter().enumerate() {
+                let (placed, has_mesh_verts, row_h) = build_dequantized_placed_row(
+                    &row_ctx,
+                    &para_row.glyphs[range.clone()],
+                    &exact_x[range.clone()],
+                    &sec_indices[range.clone()],
+                    &glyph_v_ranges[range],
+                    cursor_y,
+                    split_idx == last_split_idx && placed_para.ends_with_newline,
+                );
+                total_rect |= placed.rect();
+                if has_mesh_verts {
+                    total_mesh_bounds |= placed
+                        .row
+                        .visuals
+                        .mesh_bounds
+                        .translate(placed.pos.to_vec2());
+                }
+                total_vertices =
+                    total_vertices.saturating_add(placed.row.visuals.mesh.vertices.len());
+                total_indices = total_indices.saturating_add(placed.row.visuals.mesh.indices.len());
+                cursor_y += row_h;
+                out_rows.push(placed);
+            }
+        }
+        if para_aligned {
+            para_byte_start = para_byte_start
+                .saturating_add(para_str.len())
+                .saturating_add(1);
+        }
+    }
+
+    if !total_rect.min.x.is_finite() {
+        total_rect = Rect::ZERO;
+    }
+    let mut g = (**base).clone();
+    g.rows = out_rows;
+    g.rect = total_rect;
+    g.mesh_bounds = total_mesh_bounds;
+    g.num_vertices = total_vertices;
+    g.num_indices = total_indices;
+    Arc::new(g)
 }
 
 fn layout_text_with_safe_glyph_scale(
@@ -6231,10 +6927,23 @@ fn layout_text_with_safe_glyph_scale(
     ppp: f32,
     layout_fn: &mut dyn FnMut(egui::text::LayoutJob) -> Arc<egui::Galley>,
 ) -> Arc<egui::Galley> {
-    let layout_scale = text_layout_safe_scale(text, spec_max_font_size_px(spec), ppp);
-    let job = build_text_layout_job_scaled(text, spec, layout_scale);
-    let galley = layout_fn(job);
-    if layout_scale < 1.0 - 1e-5 {
+    let layout_scale = spec_canvas_layout_scale(text, spec, ppp);
+    let mut job = build_text_layout_job_scaled(text, spec, layout_scale);
+    let target_halign = job.halign;
+    let wrap_max_width = (spec.max_width_px * layout_scale).max(8.0 * layout_scale);
+    let default_lh = (spec.size_px * layout_scale * spec.line_spacing.clamp(0.8, 3.0)).max(1.0);
+    job.halign = egui::Align::LEFT;
+    job.wrap = egui::text::TextWrapping::no_max_width();
+    job.round_output_to_gui = false;
+    let raw_galley = layout_fn(job);
+    let galley = dequantize_and_wrap_galley(
+        &raw_galley,
+        wrap_max_width,
+        target_halign,
+        default_lh,
+        ppp,
+    );
+    if (layout_scale - 1.0).abs() > 1e-5 {
         scale_galley_with_glyphs(&galley, 1.0 / layout_scale, Vec2::ZERO)
     } else {
         galley
@@ -6248,15 +6957,15 @@ fn build_text_layout_job_for_item_scaled(
     zoom: f32,
     color: Color32,
     ink_ctx: Option<TextInkResolveCtx>,
-) -> (egui::text::LayoutJob, f32) {
-    let size_px = sanitize_scaled_text_size_px(item.size * zoom);
+) -> (egui::text::LayoutJob, f32, f32) {
+    let size_px = sanitize_raw_scaled_text_size_px(item.size * zoom);
     let max_width_px = item.effective_max_width(doc_width) * zoom.max(0.05);
     let link_spans = item
         .resolved_links()
         .into_iter()
         .map(|s| (s.byte_start, s.byte_end))
         .collect();
-    let mut spec = TextLayoutSpec {
+    let spec = TextLayoutSpec {
         font: item.font,
         size_px,
         zoom: zoom.max(0.05),
@@ -6271,25 +6980,21 @@ fn build_text_layout_job_for_item_scaled(
         hide_list_prefix: true,
         highlight_math: None,
     };
-    let layout_scale = text_layout_safe_scale(
-        &item.text,
-        spec_max_font_size_px(&spec),
-        p.pixels_per_point(),
-    );
-    if item.max_width.is_none() && item.alignment != TextAlignment::Left {
-        let mut measure_spec = spec.clone();
-        measure_spec.alignment = TextAlignment::Left;
-        let measured = p.layout_job(build_text_layout_job_scaled(
-            &item.text,
-            &measure_spec,
-            layout_scale,
-        ));
-        spec.max_width_px = (measured.size().x / layout_scale).clamp(24.0, max_width_px.max(24.0));
+    let layout_scale = spec_canvas_layout_scale(&item.text, &spec, p.pixels_per_point());
+    let mut job = build_text_layout_job_scaled(&item.text, &spec, layout_scale);
+    let wrap_max_width_scaled = (max_width_px * layout_scale).max(8.0 * layout_scale);
+    job.halign = egui::Align::LEFT;
+    job.wrap = egui::text::TextWrapping::no_max_width();
+    job.round_output_to_gui = false;
+    (job, wrap_max_width_scaled, 1.0 / layout_scale)
+}
+
+fn text_alignment_to_egui(alignment: TextAlignment) -> egui::Align {
+    match alignment {
+        TextAlignment::Left => egui::Align::LEFT,
+        TextAlignment::Center => egui::Align::Center,
+        TextAlignment::Right => egui::Align::RIGHT,
     }
-    (
-        build_text_layout_job_scaled(&item.text, &spec, layout_scale),
-        1.0 / layout_scale,
-    )
 }
 
 fn layout_text_item_galley(
@@ -6300,9 +7005,20 @@ fn layout_text_item_galley(
     color: Color32,
     ink_ctx: Option<TextInkResolveCtx>,
 ) -> Arc<egui::Galley> {
-    let (job, upscale) =
+    let (job, wrap_max_width_scaled, upscale) =
         build_text_layout_job_for_item_scaled(p, doc_width, item, zoom, color, ink_ctx);
-    let galley = p.layout_job(job);
+    let default_lh = (sanitize_raw_scaled_text_size_px(item.size * zoom)
+        / upscale.max(1e-5)
+        * item.line_spacing.clamp(0.8, 3.0))
+    .max(1.0);
+    let raw_galley = p.layout_job(job);
+    let galley = dequantize_and_wrap_galley(
+        &raw_galley,
+        wrap_max_width_scaled,
+        text_alignment_to_egui(item.alignment),
+        default_lh,
+        p.pixels_per_point(),
+    );
     if (upscale - 1.0).abs() > 1e-5 {
         scale_galley_with_glyphs(&galley, upscale, Vec2::ZERO)
     } else {
@@ -10860,12 +11576,18 @@ fn inline_text_wrap_width(
         let mut measure_spec = spec.clone();
         measure_spec.alignment = TextAlignment::Left;
         measure_spec.max_width_px = max_width_px;
-        let layout_scale = text_layout_safe_scale(text, spec_max_font_size_px(&measure_spec), ppp);
-        let measured = layout_fn(build_text_layout_job_scaled(
-            text,
-            &measure_spec,
-            layout_scale,
-        ));
+        let layout_scale = spec_canvas_layout_scale(text, &measure_spec, ppp);
+        let mut job = build_text_layout_job_scaled(text, &measure_spec, layout_scale);
+        let wrap_max = (max_width_px * layout_scale).max(8.0 * layout_scale);
+        let default_lh =
+            (measure_spec.size_px * layout_scale * measure_spec.line_spacing.clamp(0.8, 3.0))
+                .max(1.0);
+        job.halign = egui::Align::LEFT;
+        job.wrap = egui::text::TextWrapping::no_max_width();
+        job.round_output_to_gui = false;
+        let raw = layout_fn(job);
+        let measured =
+            dequantize_and_wrap_galley(&raw, wrap_max, egui::Align::LEFT, default_lh, ppp);
         (measured.size().x / layout_scale).clamp(24.0, max_width_px.max(24.0))
     } else {
         max_width_px
@@ -11092,7 +11814,8 @@ fn render_inline_text_editor(
     ));
     let pos = pos2(screen.x as f32, screen.y as f32);
     let safe_zoom = app.view.zoom.max(0.05);
-    let editor_font_size = sanitize_scaled_text_size_px(app.view.text_size_draft * app.view.zoom);
+    let editor_font_size =
+        sanitize_raw_scaled_text_size_px(app.view.text_size_draft * app.view.zoom);
     let line_spacing = app.view.text_line_spacing_draft.clamp(0.8, 3.0);
     let letter_spacing_px = app.view.text_letter_spacing_draft.clamp(-4.0, 32.0) * app.view.zoom;
     let has_explicit_max_width = app.view.text_max_width_draft.is_some();
@@ -11722,7 +12445,9 @@ fn sync_committed_text_cache(
                 mixed_galley_upscales: Vec::new(),
                 mixed_galleys_key: None,
                 baked_job: None,
+                baked_wrap_width: f32::INFINITY,
                 baked_upscale: 1.0,
+                raw_galley: None,
                 galley: None,
                 prefix_rects: Vec::new(),
                 emitted_key: None,
@@ -11770,7 +12495,9 @@ fn sync_committed_text_cache(
             entry.mixed_galley_upscales.clear();
             entry.mixed_galleys_key = None;
             entry.baked_job = None;
+            entry.baked_wrap_width = f32::INFINITY;
             entry.baked_upscale = 1.0;
+            entry.raw_galley = None;
             entry.galley = None;
             entry.emitted_key = None;
             entry.emitted_galley = None;
@@ -11794,7 +12521,6 @@ struct TextEmitCtx {
     safe_ppp: f32,
     layout_zoom: f32,
     scale_ratio: f32,
-    scaled_diff: bool,
     zoom: f32,
     reveal: Option<crate::motion::MathRenderReveal>,
 }
@@ -11877,7 +12603,6 @@ fn prepare_committed_text_cache(
         safe_ppp: p.pixels_per_point().max(0.1),
         layout_zoom,
         scale_ratio,
-        scaled_diff: (scale_ratio - 1.0).abs() > 1e-5,
         zoom,
         reveal,
     })
@@ -11926,19 +12651,37 @@ fn emit_committed_text_entry(
     }
     let base_galley = if let Some(job) = &entry.baked_job {
         let fresh = page_painter.layout_job((**job).clone());
-        if entry
-            .galley
+        let needs_deq = entry
+            .raw_galley
             .as_ref()
             .is_none_or(|prev| !Arc::ptr_eq(prev, &fresh))
-        {
-            entry.prefix_rects = collect_list_prefix_rects(&fresh, &entry.clean.text);
-            entry.galley = Some(Arc::clone(&fresh));
+            || entry.galley.is_none();
+        if needs_deq {
+            let default_lh =
+                (sanitize_raw_scaled_text_size_px(entry.clean.size * ctx.layout_zoom)
+                    / entry.baked_upscale.max(1e-5)
+                    * entry.clean.line_spacing.clamp(0.8, 3.0))
+                .max(1.0);
+            let deq = dequantize_and_wrap_galley(
+                &fresh,
+                entry.baked_wrap_width,
+                text_alignment_to_egui(entry.clean.alignment),
+                default_lh,
+                ctx.safe_ppp,
+            );
+            entry.prefix_rects = collect_list_prefix_rects(&deq, &entry.clean.text);
+            entry.raw_galley = Some(fresh);
+            entry.galley = Some(Arc::clone(&deq));
             entry.emitted_key = None;
             entry.emitted_galley = None;
+            deq
+        } else if let Some(cached_deq) = &entry.galley {
+            Arc::clone(cached_deq)
+        } else {
+            fresh
         }
-        fresh
     } else {
-        let (job, upscale) = build_text_layout_job_for_item_scaled(
+        let (job, wrap_max_width_scaled, upscale) = build_text_layout_job_for_item_scaled(
             page_painter,
             ctx.doc_width,
             &entry.clean,
@@ -11946,14 +12689,27 @@ fn emit_committed_text_entry(
             entry.color,
             ctx.ink_ctx,
         );
-        let built = page_painter.layout_job(job.clone());
-        entry.prefix_rects = collect_list_prefix_rects(&built, &entry.clean.text);
+        let fresh = page_painter.layout_job(job.clone());
+        let default_lh = (sanitize_raw_scaled_text_size_px(entry.clean.size * ctx.layout_zoom)
+            / upscale.max(1e-5)
+            * entry.clean.line_spacing.clamp(0.8, 3.0))
+        .max(1.0);
+        let deq = dequantize_and_wrap_galley(
+            &fresh,
+            wrap_max_width_scaled,
+            text_alignment_to_egui(entry.clean.alignment),
+            default_lh,
+            ctx.safe_ppp,
+        );
+        entry.prefix_rects = collect_list_prefix_rects(&deq, &entry.clean.text);
         entry.baked_job = Some(Arc::new(job));
+        entry.baked_wrap_width = wrap_max_width_scaled;
         entry.baked_upscale = upscale;
-        entry.galley = Some(Arc::clone(&built));
+        entry.raw_galley = Some(fresh);
+        entry.galley = Some(Arc::clone(&deq));
         entry.emitted_key = None;
         entry.emitted_galley = None;
-        built
+        deq
     };
 
     let total_scale = ctx.scale_ratio * entry.baked_upscale;
@@ -12123,8 +12879,13 @@ fn sync_mixed_text_galleys(
     for line in &mixed.lines {
         for elem in &line.items {
             if let papercraft_engine::MixedLineItem::Text(run) = elem {
-                let raw_font_size = sanitize_scaled_text_size_px(run.size * ctx.layout_zoom);
-                let layout_scale = text_layout_safe_scale(&run.text, raw_font_size, ctx.safe_ppp);
+                let raw_font_size = sanitize_raw_scaled_text_size_px(run.size * ctx.layout_zoom);
+                let layout_scale = canvas_text_layout_scale(
+                    &run.text,
+                    raw_font_size,
+                    raw_font_size,
+                    ctx.safe_ppp,
+                );
                 let font_size = quantize_layout_font_size(raw_font_size * layout_scale);
                 let run_color = to_color32(run.color);
                 let mut fmt = egui::TextFormat {
@@ -12143,10 +12904,17 @@ fn sync_mixed_text_galleys(
                 }
                 let mut job = egui::text::LayoutJob::single_section(run.text.clone(), fmt);
                 job.wrap = egui::text::TextWrapping::no_max_width();
-                if layout_scale < 1.0 - 1e-5 {
-                    job.round_output_to_gui = false;
-                }
-                entry.mixed_galleys.push(page_painter.layout_job(job));
+                job.round_output_to_gui = false;
+                let raw_galley = page_painter.layout_job(job);
+                let default_lh = (font_size * entry.clean.line_spacing.clamp(0.8, 3.0)).max(1.0);
+                let deq = dequantize_and_wrap_galley(
+                    &raw_galley,
+                    f32::INFINITY,
+                    egui::Align::LEFT,
+                    default_lh,
+                    ctx.safe_ppp,
+                );
+                entry.mixed_galleys.push(deq);
                 entry.mixed_galley_upscales.push(1.0 / layout_scale);
             }
         }
@@ -12213,15 +12981,8 @@ fn emit_mixed_math_quad(
         .clamp(1.0, 2048.0) as u32;
     if let Some(handle) = cached_mixed_math_texture(page_painter.ctx(), &mb.svg, bake_w, bake_h) {
         let mut corners = if pos.unrotated {
-            let min = egui::emath::GuiRounding::round_to_pixels(
-                pos.top_left + Vec2::new(local_x, local_y),
-                ppp,
-            );
-            let exact_sz = if ctx.scaled_diff {
-                Vec2::new(disp_w, disp_h)
-            } else {
-                Vec2::new(bake_w as f32 / ppp, bake_h as f32 / ppp)
-            };
+            let min = pos.top_left + Vec2::new(local_x, local_y);
+            let exact_sz = Vec2::new(disp_w, disp_h);
             [
                 min,
                 min + Vec2::new(exact_sz.x, 0.0),
@@ -12356,23 +13117,21 @@ fn emit_committed_mixed_text_item(
                     let local_x = (run.x as f32 * safe_zoom).max(cursor_x_px);
                     let local_y = line.baseline_y as f32 * safe_zoom - galley_baseline_y;
                     let world_pos = top_left + rot * Vec2::new(local_x, local_y);
-                    let draw_pos = if unrotated {
-                        egui::emath::GuiRounding::round_to_pixels(world_pos, ppp)
+                    let snapped_pos = egui::emath::GuiRounding::round_to_pixels(world_pos, ppp);
+                    let world_residual = world_pos - snapped_pos;
+                    let local_residual = if unrotated {
+                        world_residual
                     } else {
-                        world_pos
+                        rot.inverse() * world_residual
                     };
                     if !run.text.is_empty() {
-                        let galley = if (total_scale - 1.0).abs() > 1e-5 {
-                            transform_galley_for_subpixel_zoom(
-                                &base_galley,
-                                total_scale,
-                                Vec2::ZERO,
-                            )
-                        } else {
-                            base_galley
-                        };
+                        let galley = transform_galley_for_subpixel_zoom(
+                            &base_galley,
+                            total_scale,
+                            local_residual,
+                        );
                         page_painter.add(egui::Shape::Text(
-                            egui::epaint::TextShape::new(draw_pos, galley, to_color32(run.color))
+                            egui::epaint::TextShape::new(snapped_pos, galley, to_color32(run.color))
                                 .with_angle(angle),
                         ));
                     }
@@ -15366,7 +16125,9 @@ fn populate_text_cache_entries(
             mixed_galley_upscales: Vec::new(),
             mixed_galleys_key: None,
             baked_job: None,
+            baked_wrap_width: f32::INFINITY,
             baked_upscale: 1.0,
+            raw_galley: None,
             galley: None,
             prefix_rects: Vec::new(),
             emitted_key: None,
@@ -15896,7 +16657,6 @@ fn paint_sibling_page(
             safe_ppp: p_clipped.pixels_per_point().max(0.1),
             layout_zoom,
             scale_ratio,
-            scaled_diff: (scale_ratio - 1.0).abs() > 1e-5,
             zoom,
             reveal: None,
         };
@@ -30161,5 +30921,328 @@ mod tests {
             .unwrap();
         assert!(app.session.doc.page_has_out_of_bounds_annotations(0));
         assert_eq!(app.session.doc.strokes.len(), 1);
+    }
+
+    #[test]
+    fn canvas_text_layout_scale_guards_small_and_large_fonts() {
+        assert_eq!(canvas_text_layout_scale("Hello", 16.0, 16.0, 1.0), 1.0);
+        assert!(
+            (canvas_text_layout_scale("Hello", 2.4, 2.4, 1.0) - (16.0 / 2.4)).abs() < 1e-4,
+            "small zoomed-out text should floor layout size to 16pt"
+        );
+        assert!(
+            (canvas_text_layout_scale("Hello", 0.9, 0.9, 1.25) - (16.0 / 0.9)).abs() < 1e-4,
+            "6pt text at 0.15x zoom must not clamp to 1.0px"
+        );
+        let mixed_scale = canvas_text_layout_scale("Hello", 6.0, 500.0, 1.0);
+        assert!(
+            500.0 * mixed_scale <= MAX_SAFE_OUTLINE_GLYPH_PHYSICAL_PX + 1e-3,
+            "floor upscale must never push large span past atlas safety cap: {mixed_scale}"
+        );
+        assert!(
+            (canvas_text_layout_scale("😃", 686.51, 686.51, 1.0) - (340.0 / 686.51)).abs() < 1e-5
+        );
+        assert_eq!(canvas_text_layout_scale("Hello", f32::NAN, f32::NAN, 1.0), 1.0);
+    }
+
+    #[test]
+    fn committed_text_stays_page_locked_across_zooms_and_dpi() {
+        let zooms = [0.15_f32, 0.25, 0.35, 0.5, 0.75, 1.0, 1.02, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0];
+        let cases: &[(&str, serde_json::Value, usize, f32, f32)] = &[
+            (
+                "multiline_left_10",
+                serde_json::json!({
+                    "x": 100.0, "y": 100.0,
+                    "text": "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9\nLine 10",
+                    "size": 16.0, "line_spacing": 1.2
+                }),
+                10,
+                2.0,
+                2.0,
+            ),
+            (
+                "wrapped_left",
+                serde_json::json!({
+                    "x": 100.0, "y": 100.0,
+                    "text": "This is a long paragraph that should wrap cleanly inside a fixed box width across zoom levels without jumping lines or shifting horizontally relative to ink annotations.",
+                    "size": 16.0, "max_width": 260.0, "line_spacing": 1.2
+                }),
+                6,
+                2.0,
+                2.0,
+            ),
+            (
+                "center_maxw",
+                serde_json::json!({
+                    "x": 100.0, "y": 100.0,
+                    "text": "Short\nMuch longer centered line\nEnd",
+                    "size": 16.0, "max_width": 280.0, "alignment": "Center"
+                }),
+                3,
+                2.0,
+                1.5,
+            ),
+            (
+                "right_maxw",
+                serde_json::json!({
+                    "x": 100.0, "y": 100.0,
+                    "text": "Short\nMuch longer right line\nEnd",
+                    "size": 16.0, "max_width": 280.0, "alignment": "Right"
+                }),
+                3,
+                2.0,
+                1.5,
+            ),
+            (
+                "small_6pt",
+                serde_json::json!({
+                    "x": 100.0, "y": 100.0,
+                    "text": "Small 6pt text\nLine 2\nLine 3\nLine 4\nLine 5",
+                    "size": 6.0
+                }),
+                5,
+                1.5,
+                1.5,
+            ),
+            (
+                "styled_wrapped_bg_underline",
+                serde_json::json!({
+                    "x": 100.0, "y": 100.0,
+                    "text": "Highlighted underlined wrapped sentence that spans multiple lines cleanly",
+                    "size": 16.0, "max_width": 200.0,
+                    "spans": [{
+                        "start": 0, "end": 42, "underline": true,
+                        "highlight": { "r": 1.0, "g": 0.92, "b": 0.35, "a": 0.85 }
+                    }]
+                }),
+                3,
+                2.5,
+                2.5,
+            ),
+        ];
+
+        for ppp in [1.0_f32, 1.25, 2.0] {
+            for (name, params, expected_rows, max_w_drift, max_h_drift) in cases {
+                let ctx = egui::Context::default();
+                let mut app = setup_editor_app(&ctx);
+                app.session.execute("text.insert", params).unwrap();
+                app.view.pan = [50.0, 50.0];
+                app.view.motion.camera_glide = None;
+                app.view.motion.fit_glide_requested = false;
+
+                let mut time = 1.0_f64;
+                let mut ref_rect: Option<Rect> = None;
+                let mut ref_rows: Option<usize> = None;
+                let needle = params["text"].as_str().unwrap().chars().take(6).collect::<String>();
+
+                for &z in &zooms {
+                    app.view.zoom = z;
+                    app.session.zoom = z;
+                    let make_raw = |t: f64| {
+                        let mut raw = egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(3000.0, 3000.0))),
+                            time: Some(t),
+                            ..Default::default()
+                        };
+                        raw.viewports.insert(
+                            egui::ViewportId::ROOT,
+                            egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() },
+                        );
+                        raw
+                    };
+                    let mut raw1 = make_raw(time);
+                    <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw1);
+                    ctx.run_ui(raw1, |ui| app.show_ui(ui)).drop_without_applying_deltas();
+                    time += 0.25;
+                    let mut raw2 = make_raw(time);
+                    <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw2);
+                    let out = ctx.run_ui(raw2, |ui| app.show_ui(ui));
+                    let xf = page_affine(&app);
+                    let mut found: Option<(Rect, usize)> = None;
+                    for cs in &out.shapes {
+                        if let egui::Shape::Text(ts) = &cs.shape
+                            && ts.galley.text().contains(&needle)
+                        {
+                            let r = ts.galley.mesh_bounds.translate(ts.pos.to_vec2());
+                            let mn = xf.to_page(Point::new(f64::from(r.min.x), f64::from(r.min.y)));
+                            let mx = xf.to_page(Point::new(f64::from(r.max.x), f64::from(r.max.y)));
+                            found = Some((
+                                Rect::from_min_max(pos2(mn.x as f32, mn.y as f32), pos2(mx.x as f32, mx.y as f32)),
+                                ts.galley.rows.len(),
+                            ));
+                            break;
+                        }
+                    }
+                    out.drop_without_applying_deltas();
+
+                    let (rect, rows) = found.unwrap_or_else(|| panic!("{name} ppp={ppp} z={z}: text shape missing"));
+                    if *name != "styled_wrapped_bg_underline" {
+                        assert_eq!(rows, *expected_rows, "{name} ppp={ppp} z={z}: unexpected row wrap count");
+                    }
+                    if let (Some(base), Some(base_rows)) = (ref_rect, ref_rows) {
+                        assert_eq!(rows, base_rows, "{name} ppp={ppp} z={z}: text re-wrapped across zoom");
+                        assert!(
+                            (rect.min.x - base.min.x).abs() <= *max_w_drift
+                                && (rect.max.x - base.max.x).abs() <= *max_w_drift
+                                && (rect.min.y - base.min.y).abs() <= *max_h_drift
+                                && (rect.max.y - base.max.y).abs() <= *max_h_drift,
+                            "{name} ppp={ppp} z={z}: page bounds drifted from {base:?} to {rect:?}"
+                        );
+                    } else {
+                        ref_rect = Some(rect);
+                        ref_rows = Some(rows);
+                    }
+                    time += 0.25;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_math_and_inline_editor_stay_page_locked_across_zooms() {
+        let zooms = [0.15_f32, 0.25, 0.5, 0.75, 1.0, 1.02, 1.5, 2.0, 4.0, 6.0];
+        for ppp in [1.0_f32, 1.25, 2.0] {
+            let ctx = egui::Context::default();
+            let mut app = setup_editor_app(&ctx);
+            app.session
+                .execute(
+                    "text.insert",
+                    &serde_json::json!({
+                        "x": 100.0, "y": 100.0,
+                        "text": "Formula $x^2 + y^2 = r^2$ and more text $a+b$ end",
+                        "size": 16.0
+                    }),
+                )
+                .unwrap();
+            app.view.pan = [50.0, 50.0];
+            app.view.motion.camera_glide = None;
+            app.view.motion.fit_glide_requested = false;
+
+            let mut time = 1.0_f64;
+            let mut ref_math: Option<Vec<(f32, f32)>> = None;
+            let mut ref_text_y: Option<f32> = None;
+            let mut ref_text_end_x: Option<f32> = None;
+
+            for &z in &zooms {
+                app.view.zoom = z;
+                app.session.zoom = z;
+                let make_raw = |t: f64| {
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(3000.0, 3000.0))),
+                        time: Some(t),
+                        ..Default::default()
+                    };
+                    raw.viewports.insert(
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() },
+                    );
+                    raw
+                };
+                let mut raw1 = make_raw(time);
+                <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw1);
+                ctx.run_ui(raw1, |ui| app.show_ui(ui)).drop_without_applying_deltas();
+                time += 0.25;
+                let mut raw2 = make_raw(time);
+                <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw2);
+                let out = ctx.run_ui(raw2, |ui| app.show_ui(ui));
+                let xf = page_affine(&app);
+                let mut math_pts = Vec::new();
+                let mut formula_y: Option<f32> = None;
+                let mut end_max_x: Option<f32> = None;
+                for cs in &out.shapes {
+                    if let egui::Shape::Text(ts) = &cs.shape {
+                        let r = ts.galley.mesh_bounds.translate(ts.pos.to_vec2());
+                        let mn = xf.to_page(Point::new(f64::from(r.min.x), f64::from(r.min.y)));
+                        let mx = xf.to_page(Point::new(f64::from(r.max.x), f64::from(r.max.y)));
+                        if ts.galley.text().contains("Formula") {
+                            formula_y = Some(mn.y as f32);
+                        } else if ts.galley.text().contains("end") {
+                            end_max_x = Some(mx.x as f32);
+                        }
+                    } else if let egui::Shape::Mesh(m) = &cs.shape
+                        && m.texture_id != egui::TextureId::Managed(0)
+                        && m.vertices.len() == 4
+                    {
+                        let mx = m.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+                        let my = m.vertices.iter().map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+                        let mp = xf.to_page(Point::new(f64::from(mx), f64::from(my)));
+                        if mp.y > 70.0 && mp.y < 200.0 && mp.x > 80.0 && mp.x < 600.0 {
+                            math_pts.push((mp.x as f32, mp.y as f32));
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+
+                assert_eq!(math_pts.len(), 2, "ppp={ppp} z={z}: expected 2 math quads");
+                let fy = formula_y.expect("Formula run");
+                let ex = end_max_x.expect("end run");
+                if let (Some(rm), Some(ry), Some(rx)) = (&ref_math, ref_text_y, ref_text_end_x) {
+                    for (idx, (&(mx, my), &(bx, by))) in math_pts.iter().zip(rm.iter()).enumerate() {
+                        assert!(
+                            (mx - bx).abs() < 0.05 && (my - by).abs() < 0.05,
+                            "mixed math quad {idx} drifted at ppp={ppp} z={z}: ({bx},{by}) -> ({mx},{my})"
+                        );
+                    }
+                    assert!((fy - ry).abs() <= 1.0, "Formula Y drifted at ppp={ppp} z={z}: {ry} -> {fy}");
+                    assert!((ex - rx).abs() <= 1.5, "end X drifted at ppp={ppp} z={z}: {rx} -> {ex}");
+                } else {
+                    ref_math = Some(math_pts);
+                    ref_text_y = Some(fy);
+                    ref_text_end_x = Some(ex);
+                }
+                time += 0.25;
+            }
+
+            // Inline editor layouter helper must also keep wrap count and page height invariant.
+            let sample = "This is a long paragraph that should wrap cleanly inside a fixed box width across zoom levels without jumping lines or shifting horizontally relative to ink annotations.";
+            let mut ref_editor_rows: Option<usize> = None;
+            let mut ref_editor_h: Option<f32> = None;
+            for &z in &zooms {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2000.0, 2000.0))),
+                    viewports: std::iter::once((
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() },
+                    ))
+                    .collect(),
+                    ..Default::default()
+                };
+                let mut rows = 0usize;
+                let mut page_h = 0.0_f32;
+                ctx.run_ui(raw, |ui| {
+                    let spec = TextLayoutSpec {
+                        font: TextFont::Sans,
+                        size_px: sanitize_raw_scaled_text_size_px(16.0 * z),
+                        zoom: z,
+                        line_spacing: 1.2,
+                        letter_spacing_px: 0.0,
+                        max_width_px: 260.0 * z,
+                        color: Color32::BLACK,
+                        ink_ctx: None,
+                        alignment: TextAlignment::Left,
+                        spans: Vec::new(),
+                        link_spans: Vec::new(),
+                        hide_list_prefix: false,
+                        highlight_math: None,
+                    };
+                    let g = layout_text_with_safe_glyph_scale(sample, &spec, ppp, &mut |j| {
+                        ui.painter().layout_job(j)
+                    });
+                    rows = g.rows.len();
+                    page_h = g.size().y / z;
+                })
+                .drop_without_applying_deltas();
+                if let (Some(rr), Some(rh)) = (ref_editor_rows, ref_editor_h) {
+                    assert_eq!(rows, rr, "inline editor re-wrapped at ppp={ppp} z={z}");
+                    assert!(
+                        (page_h - rh).abs() < 0.5,
+                        "inline editor page height drifted at ppp={ppp} z={z}: {rh} -> {page_h}"
+                    );
+                } else {
+                    ref_editor_rows = Some(rows);
+                    ref_editor_h = Some(page_h);
+                }
+            }
+        }
     }
 }
