@@ -6936,13 +6936,8 @@ fn layout_text_with_safe_glyph_scale(
     job.wrap = egui::text::TextWrapping::no_max_width();
     job.round_output_to_gui = false;
     let raw_galley = layout_fn(job);
-    let galley = dequantize_and_wrap_galley(
-        &raw_galley,
-        wrap_max_width,
-        target_halign,
-        default_lh,
-        ppp,
-    );
+    let galley =
+        dequantize_and_wrap_galley(&raw_galley, wrap_max_width, target_halign, default_lh, ppp);
     if (layout_scale - 1.0).abs() > 1e-5 {
         scale_galley_with_glyphs(&galley, 1.0 / layout_scale, Vec2::ZERO)
     } else {
@@ -7007,8 +7002,7 @@ fn layout_text_item_galley(
 ) -> Arc<egui::Galley> {
     let (job, wrap_max_width_scaled, upscale) =
         build_text_layout_job_for_item_scaled(p, doc_width, item, zoom, color, ink_ctx);
-    let default_lh = (sanitize_raw_scaled_text_size_px(item.size * zoom)
-        / upscale.max(1e-5)
+    let default_lh = (sanitize_raw_scaled_text_size_px(item.size * zoom) / upscale.max(1e-5)
         * item.line_spacing.clamp(0.8, 3.0))
     .max(1.0);
     let raw_galley = p.layout_job(job);
@@ -7411,6 +7405,40 @@ fn cached_or_compute_mixed_layout(
     .map(Arc::new)
 }
 
+fn cached_committed_text_galley_size_px(
+    app: &PaperCraftApp,
+    index: usize,
+    ppp: f32,
+) -> Option<Vec2> {
+    let doc = &app.session.doc;
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
+    let page_key = (app.session.active_notebook, doc.active_page_index());
+    let color_key = (theme, auto_contrast, eff_paper_color);
+    let cache = &app.canvas_cache.texts;
+    if cache.baked_zoom <= 0.0 || cache.baked_ppp_bits != ppp.to_bits() {
+        return None;
+    }
+    if let Some(ref k) = cache.key
+        && k.page_key == page_key
+        && k.color_key == color_key
+        && k.doc_width == doc.width
+        && let (Some(&cached_ptr), Some(doc_item), Some(entry)) = (
+            cache.text_ptrs.get(index),
+            doc.texts.get(index),
+            cache.items.get(index),
+        )
+        && cached_ptr == Arc::as_ptr(doc_item) as usize
+        && let Some(ref galley) = entry.galley
+    {
+        let scale = (app.view.zoom.max(0.05) / cache.baked_zoom.max(0.05)) * entry.baked_upscale;
+        if scale.is_finite() && scale > 0.0 {
+            return Some(galley.size() * scale);
+        }
+    }
+    None
+}
+
 fn text_selection_geometry_cached(
     app: &PaperCraftApp,
     p: &egui::Painter,
@@ -7424,6 +7452,10 @@ fn text_selection_geometry_cached(
             mixed.content_width as f32 * safe_zoom,
             mixed.total_height as f32 * safe_zoom,
         )
+    } else if let Some(cached_sz) =
+        cached_committed_text_galley_size_px(app, index, p.pixels_per_point())
+    {
+        cached_sz
     } else {
         let galley = layout_text_item_galley(
             p,
@@ -12657,11 +12689,10 @@ fn emit_committed_text_entry(
             .is_none_or(|prev| !Arc::ptr_eq(prev, &fresh))
             || entry.galley.is_none();
         if needs_deq {
-            let default_lh =
-                (sanitize_raw_scaled_text_size_px(entry.clean.size * ctx.layout_zoom)
-                    / entry.baked_upscale.max(1e-5)
-                    * entry.clean.line_spacing.clamp(0.8, 3.0))
-                .max(1.0);
+            let default_lh = (sanitize_raw_scaled_text_size_px(entry.clean.size * ctx.layout_zoom)
+                / entry.baked_upscale.max(1e-5)
+                * entry.clean.line_spacing.clamp(0.8, 3.0))
+            .max(1.0);
             let deq = dequantize_and_wrap_galley(
                 &fresh,
                 entry.baked_wrap_width,
@@ -12880,12 +12911,8 @@ fn sync_mixed_text_galleys(
         for elem in &line.items {
             if let papercraft_engine::MixedLineItem::Text(run) = elem {
                 let raw_font_size = sanitize_raw_scaled_text_size_px(run.size * ctx.layout_zoom);
-                let layout_scale = canvas_text_layout_scale(
-                    &run.text,
-                    raw_font_size,
-                    raw_font_size,
-                    ctx.safe_ppp,
-                );
+                let layout_scale =
+                    canvas_text_layout_scale(&run.text, raw_font_size, raw_font_size, ctx.safe_ppp);
                 let font_size = quantize_layout_font_size(raw_font_size * layout_scale);
                 let run_color = to_color32(run.color);
                 let mut fmt = egui::TextFormat {
@@ -13131,8 +13158,12 @@ fn emit_committed_mixed_text_item(
                             local_residual,
                         );
                         page_painter.add(egui::Shape::Text(
-                            egui::epaint::TextShape::new(snapped_pos, galley, to_color32(run.color))
-                                .with_angle(angle),
+                            egui::epaint::TextShape::new(
+                                snapped_pos,
+                                galley,
+                                to_color32(run.color),
+                            )
+                            .with_angle(angle),
                         ));
                     }
                     cursor_x_px = local_x + adv_w;
@@ -16731,10 +16762,10 @@ fn clamp_move_delta_if_infinite_flow(
     delta: (f64, f64),
 ) -> (f64, f64) {
     if is_infinite_flow_mode(app)
-        && let Some(sb) = start_bounds_page
+        && let Some(rect) = start_bounds_page.and_then(crate::snap::PageRect::from_array)
     {
         let [cx, cy] = crate::canvas_flow::clamp_translation_to_page(
-            sb,
+            [rect.min_x, rect.min_y, rect.width(), rect.height()],
             [delta.0, delta.1],
             app.session.doc.width,
             app.session.doc.height,
@@ -30924,6 +30955,108 @@ mod tests {
     }
 
     #[test]
+    fn infinite_flow_move_clamp_allows_dragging_past_page_midpoint_to_edge() {
+        let ctx = egui::Context::default();
+        let mut app = setup_editor_app(&ctx);
+        let page_w = f64::from(app.session.doc.width);
+        let page_h = f64::from(app.session.doc.height);
+        assert_eq!(
+            app.session.prefs.canvas_page_mode,
+            papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
+        // Bounds stored as PageRect::to_array() = [min_x, min_y, max_x, max_y] where
+        // min_x + max_x > page_w (previously locked/yanked backward when Blueprint was disabled).
+        let rect = crate::snap::PageRect::from_min_max(
+            page_w * 0.45,
+            page_h * 0.45,
+            page_w * 0.75,
+            page_h * 0.60,
+        )
+        .unwrap();
+        let sb = Some(rect.to_array());
+        let (dx, dy) = clamp_move_delta_if_infinite_flow(&app, sb, (100.0, 120.0));
+        assert!((dx - 100.0).abs() < 1e-6, "expected dx=100, got {dx}");
+        assert!((dy - 120.0).abs() < 1e-6, "expected dy=120, got {dy}");
+
+        // Dragging beyond the right/bottom edges clamps cleanly at the page border.
+        let (dx_hi, dy_hi) = clamp_move_delta_if_infinite_flow(&app, sb, (page_w, page_h));
+        assert!(
+            ((rect.max_x + dx_hi) - page_w).abs() < 1e-6,
+            "expected right edge clamped to {page_w}, got {}",
+            rect.max_x + dx_hi
+        );
+        assert!(
+            ((rect.max_y + dy_hi) - page_h).abs() < 1e-6,
+            "expected bottom edge clamped to {page_h}, got {}",
+            rect.max_y + dy_hi
+        );
+
+        // Dragging beyond the left/top edges clamps cleanly at 0.0.
+        let (dx_lo, dy_lo) = clamp_move_delta_if_infinite_flow(&app, sb, (-page_w, -page_h));
+        assert!(((rect.min_x + dx_lo) - 0.0).abs() < 1e-6);
+        assert!(((rect.min_y + dy_lo) - 0.0).abs() < 1e-6);
+
+        // End-to-end wide text box drag past midpoint in InfiniteFlow mode.
+        app.session
+            .execute(
+                "text.insert",
+                &serde_json::json!({
+                    "x": page_w * 0.25,
+                    "y": page_h * 0.45,
+                    "text": "tets",
+                    "size": 16.0,
+                    "max_width": page_w * 0.50,
+                }),
+            )
+            .unwrap();
+        app.view.zoom = 1.0;
+        app.session.zoom = 1.0;
+        app.view.pan = [40.0, 40.0];
+        app.session
+            .execute("tool.select", &serde_json::json!({ "tool": "Select" }))
+            .unwrap();
+        app.view.selected_object = Some(SelectedObject::Text(0));
+        app.view.selected_objects = vec![SelectedObject::Text(0)];
+        app.view.selected_text = Some(0);
+        run_editor_frame_with_hooks(&ctx, &mut app, 0.016, Vec::new())
+            .drop_without_applying_deltas();
+
+        let xf = page_affine(&app);
+        let grab_pt = xf.to_screen(Point::new(page_w * 0.25 + 20.0, page_h * 0.45 + 10.0));
+        let grab = pos2(grab_pt.x as f32, grab_pt.y as f32);
+        let move_right = pos2(grab.x + (page_w * 0.18) as f32, grab.y);
+        run_editor_frame_with_hooks(
+            &ctx,
+            &mut app,
+            0.032,
+            vec![
+                egui::Event::PointerMoved(grab),
+                egui::Event::PointerButton {
+                    pos: grab,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(move_right),
+                egui::Event::PointerButton {
+                    pos: move_right,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+
+        let moved_x = app.session.doc.texts[0].x;
+        assert!(
+            moved_x > page_w * 0.40,
+            "wide text box should move right past min_x+max_x=page_w limit: start={}, moved_x={moved_x}, page_w={page_w}",
+            page_w * 0.25
+        );
+    }
+
+    #[test]
     fn canvas_text_layout_scale_guards_small_and_large_fonts() {
         assert_eq!(canvas_text_layout_scale("Hello", 16.0, 16.0, 1.0), 1.0);
         assert!(
@@ -30942,12 +31075,17 @@ mod tests {
         assert!(
             (canvas_text_layout_scale("😃", 686.51, 686.51, 1.0) - (340.0 / 686.51)).abs() < 1e-5
         );
-        assert_eq!(canvas_text_layout_scale("Hello", f32::NAN, f32::NAN, 1.0), 1.0);
+        assert_eq!(
+            canvas_text_layout_scale("Hello", f32::NAN, f32::NAN, 1.0),
+            1.0
+        );
     }
 
     #[test]
     fn committed_text_stays_page_locked_across_zooms_and_dpi() {
-        let zooms = [0.15_f32, 0.25, 0.35, 0.5, 0.75, 1.0, 1.02, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0];
+        let zooms = [
+            0.15_f32, 0.25, 0.35, 0.5, 0.75, 1.0, 1.02, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0,
+        ];
         let cases: &[(&str, serde_json::Value, usize, f32, f32)] = &[
             (
                 "multiline_left_10",
@@ -31033,26 +31171,38 @@ mod tests {
                 let mut time = 1.0_f64;
                 let mut ref_rect: Option<Rect> = None;
                 let mut ref_rows: Option<usize> = None;
-                let needle = params["text"].as_str().unwrap().chars().take(6).collect::<String>();
+                let needle = params["text"]
+                    .as_str()
+                    .unwrap()
+                    .chars()
+                    .take(6)
+                    .collect::<String>();
 
                 for &z in &zooms {
                     app.view.zoom = z;
                     app.session.zoom = z;
                     let make_raw = |t: f64| {
                         let mut raw = egui::RawInput {
-                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(3000.0, 3000.0))),
+                            screen_rect: Some(Rect::from_min_size(
+                                Pos2::ZERO,
+                                egui::vec2(3000.0, 3000.0),
+                            )),
                             time: Some(t),
                             ..Default::default()
                         };
                         raw.viewports.insert(
                             egui::ViewportId::ROOT,
-                            egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() },
+                            egui::ViewportInfo {
+                                native_pixels_per_point: Some(ppp),
+                                ..Default::default()
+                            },
                         );
                         raw
                     };
                     let mut raw1 = make_raw(time);
                     <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw1);
-                    ctx.run_ui(raw1, |ui| app.show_ui(ui)).drop_without_applying_deltas();
+                    ctx.run_ui(raw1, |ui| app.show_ui(ui))
+                        .drop_without_applying_deltas();
                     time += 0.25;
                     let mut raw2 = make_raw(time);
                     <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw2);
@@ -31067,7 +31217,10 @@ mod tests {
                             let mn = xf.to_page(Point::new(f64::from(r.min.x), f64::from(r.min.y)));
                             let mx = xf.to_page(Point::new(f64::from(r.max.x), f64::from(r.max.y)));
                             found = Some((
-                                Rect::from_min_max(pos2(mn.x as f32, mn.y as f32), pos2(mx.x as f32, mx.y as f32)),
+                                Rect::from_min_max(
+                                    pos2(mn.x as f32, mn.y as f32),
+                                    pos2(mx.x as f32, mx.y as f32),
+                                ),
                                 ts.galley.rows.len(),
                             ));
                             break;
@@ -31075,12 +31228,19 @@ mod tests {
                     }
                     out.drop_without_applying_deltas();
 
-                    let (rect, rows) = found.unwrap_or_else(|| panic!("{name} ppp={ppp} z={z}: text shape missing"));
+                    let (rect, rows) = found
+                        .unwrap_or_else(|| panic!("{name} ppp={ppp} z={z}: text shape missing"));
                     if *name != "styled_wrapped_bg_underline" {
-                        assert_eq!(rows, *expected_rows, "{name} ppp={ppp} z={z}: unexpected row wrap count");
+                        assert_eq!(
+                            rows, *expected_rows,
+                            "{name} ppp={ppp} z={z}: unexpected row wrap count"
+                        );
                     }
                     if let (Some(base), Some(base_rows)) = (ref_rect, ref_rows) {
-                        assert_eq!(rows, base_rows, "{name} ppp={ppp} z={z}: text re-wrapped across zoom");
+                        assert_eq!(
+                            rows, base_rows,
+                            "{name} ppp={ppp} z={z}: text re-wrapped across zoom"
+                        );
                         assert!(
                             (rect.min.x - base.min.x).abs() <= *max_w_drift
                                 && (rect.max.x - base.max.x).abs() <= *max_w_drift
@@ -31128,19 +31288,26 @@ mod tests {
                 app.session.zoom = z;
                 let make_raw = |t: f64| {
                     let mut raw = egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(3000.0, 3000.0))),
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            egui::vec2(3000.0, 3000.0),
+                        )),
                         time: Some(t),
                         ..Default::default()
                     };
                     raw.viewports.insert(
                         egui::ViewportId::ROOT,
-                        egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() },
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(ppp),
+                            ..Default::default()
+                        },
                     );
                     raw
                 };
                 let mut raw1 = make_raw(time);
                 <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw1);
-                ctx.run_ui(raw1, |ui| app.show_ui(ui)).drop_without_applying_deltas();
+                ctx.run_ui(raw1, |ui| app.show_ui(ui))
+                    .drop_without_applying_deltas();
                 time += 0.25;
                 let mut raw2 = make_raw(time);
                 <PaperCraftApp as eframe::App>::raw_input_hook(&mut app, &ctx, &mut raw2);
@@ -31163,8 +31330,16 @@ mod tests {
                         && m.texture_id != egui::TextureId::Managed(0)
                         && m.vertices.len() == 4
                     {
-                        let mx = m.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
-                        let my = m.vertices.iter().map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+                        let mx = m
+                            .vertices
+                            .iter()
+                            .map(|v| v.pos.x)
+                            .fold(f32::INFINITY, f32::min);
+                        let my = m
+                            .vertices
+                            .iter()
+                            .map(|v| v.pos.y)
+                            .fold(f32::INFINITY, f32::min);
                         let mp = xf.to_page(Point::new(f64::from(mx), f64::from(my)));
                         if mp.y > 70.0 && mp.y < 200.0 && mp.x > 80.0 && mp.x < 600.0 {
                             math_pts.push((mp.x as f32, mp.y as f32));
@@ -31177,14 +31352,21 @@ mod tests {
                 let fy = formula_y.expect("Formula run");
                 let ex = end_max_x.expect("end run");
                 if let (Some(rm), Some(ry), Some(rx)) = (&ref_math, ref_text_y, ref_text_end_x) {
-                    for (idx, (&(mx, my), &(bx, by))) in math_pts.iter().zip(rm.iter()).enumerate() {
+                    for (idx, (&(mx, my), &(bx, by))) in math_pts.iter().zip(rm.iter()).enumerate()
+                    {
                         assert!(
                             (mx - bx).abs() < 0.05 && (my - by).abs() < 0.05,
                             "mixed math quad {idx} drifted at ppp={ppp} z={z}: ({bx},{by}) -> ({mx},{my})"
                         );
                     }
-                    assert!((fy - ry).abs() <= 1.0, "Formula Y drifted at ppp={ppp} z={z}: {ry} -> {fy}");
-                    assert!((ex - rx).abs() <= 1.5, "end X drifted at ppp={ppp} z={z}: {rx} -> {ex}");
+                    assert!(
+                        (fy - ry).abs() <= 1.0,
+                        "Formula Y drifted at ppp={ppp} z={z}: {ry} -> {fy}"
+                    );
+                    assert!(
+                        (ex - rx).abs() <= 1.5,
+                        "end X drifted at ppp={ppp} z={z}: {rx} -> {ex}"
+                    );
                 } else {
                     ref_math = Some(math_pts);
                     ref_text_y = Some(fy);
@@ -31202,7 +31384,10 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2000.0, 2000.0))),
                     viewports: std::iter::once((
                         egui::ViewportId::ROOT,
-                        egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() },
+                        egui::ViewportInfo {
+                            native_pixels_per_point: Some(ppp),
+                            ..Default::default()
+                        },
                     ))
                     .collect(),
                     ..Default::default()
