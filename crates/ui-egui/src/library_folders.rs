@@ -23,7 +23,7 @@ use papercraft_doc::{
 use serde_json::json;
 
 use crate::PaperCraftApp;
-use crate::icons::{Icon, compact_icon_button, paint_icon};
+use crate::icons::{Icon, compact_icon_button, paint_icon, snap_icon_rect_to_pixels};
 use crate::modal::{self, ActiveModal};
 use crate::theme::{Tokens, to_color32};
 
@@ -42,7 +42,15 @@ const INDENT: f32 = 16.0;
 const FOLDER_CARD_HEIGHT: f32 = 188.0;
 const FOLDER_CAPTION_HEIGHT: f32 = 50.0;
 const SIDEBAR_FOOTER_HEIGHT: f32 = 28.0;
-const SIDEBAR_FOOTER_ICON_DIM: f32 = 12.5;
+/// Keeps the sidebar footer close to the bottom edge instead of floating above a
+/// wide bottom margin.
+const SIDEBAR_FRAME_MARGIN: Margin = Margin {
+    left: 14,
+    right: 14,
+    top: 14,
+    bottom: 4,
+};
+const SIDEBAR_FOOTER_ICON_DIM: f32 = 12.0;
 const SIDEBAR_FOOTER_ICON_GAP: f32 = 5.0;
 const SIDEBAR_FOOTER_SOCIAL_GAP: f32 = 8.0;
 pub(crate) const FOLDER_NAV_ICON_ASPECT: f32 = 20.0 / 24.0;
@@ -1678,7 +1686,7 @@ pub(crate) fn show_sidebar_panel_in(
 ) -> Rect {
     let frame = egui::Frame::NONE
         .fill(t.toolbar_bg)
-        .inner_margin(Margin::symmetric(14, 14));
+        .inner_margin(SIDEBAR_FRAME_MARGIN);
     let rect = crate::fixed_side_panel_with_peer_in(
         ui,
         egui::Panel::left("papercraft_home_library_sidebar")
@@ -1790,7 +1798,7 @@ pub(crate) fn show_sidebar_overlay(
     let area_id = ui.make_persistent_id("papercraft_home_sidebar_overlay");
     let frame = egui::Frame::NONE
         .fill(t.toolbar_bg)
-        .inner_margin(Margin::symmetric(14, 14));
+        .inner_margin(SIDEBAR_FRAME_MARGIN);
     let notice = current_sidebar_update_notice(app);
     egui::Area::new(area_id)
         .order(egui::Order::Middle)
@@ -2163,6 +2171,17 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> SidebarFooterLink {
         Sense::hover(),
     );
     let row_rect = Rect::from_min_max(pos2(rect.left(), rect.top() + 6.0), rect.right_bottom());
+    // All footer items share one optical center. Galleys have different ascender/descender
+    // boxes per font size, so centering each by its own box leaves the text and icons visibly
+    // at different heights; anchoring every item by its ink bounds fixes that.
+    let center_y = row_rect.center().y;
+    // Icons are snapped onto physical pixels by `paint_icon`; use that exact snapped center
+    // for the text too so fractional DPI/zoom scales cannot leave a subpixel height gap.
+    let snapped_center_y = snap_icon_rect_to_pixels(
+        Rect::from_center_size(pos2(0.0, center_y), Vec2::splat(SIDEBAR_FOOTER_ICON_DIM)),
+        ui.painter().pixels_per_point(),
+    )
+    .map_or(center_y, |placement| placement.paint_rect.center().y);
     let version_text = crate::display_version_label();
     let version_color = t.text_muted.gamma_multiply(0.75);
     let version_galley =
@@ -2171,7 +2190,7 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> SidebarFooterLink {
     let version_size = version_galley.size();
     let version_pos = pos2(
         row_rect.right() - version_size.x,
-        row_rect.center().y - version_size.y * 0.5,
+        snapped_center_y - version_galley.mesh_bounds.center().y,
     );
     let version_rect = Rect::from_min_size(version_pos, version_size);
     ui.interact(
@@ -2199,10 +2218,8 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> SidebarFooterLink {
     } else {
         full_website_w.min(available_w)
     };
-    let website_rect = Rect::from_min_size(
-        row_rect.left_top(),
-        Vec2::new(website_w, row_rect.height()),
-    );
+    let website_rect =
+        Rect::from_min_size(row_rect.left_top(), Vec2::new(website_w, row_rect.height()));
     let website_resp = ui
         .interact(
             website_rect,
@@ -2215,7 +2232,7 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> SidebarFooterLink {
     let community_rect = Rect::from_center_size(
         pos2(
             website_rect.right() + social_gap + icon_dim * 0.5,
-            row_rect.center().y,
+            snapped_center_y,
         ),
         Vec2::splat(icon_dim),
     );
@@ -2252,12 +2269,12 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> SidebarFooterLink {
         p.galley(version_pos, version_galley, version_color);
 
         let icon_rect = Rect::from_center_size(
-            pos2(website_rect.left() + icon_dim * 0.5, row_rect.center().y),
+            pos2(website_rect.left() + icon_dim * 0.5, snapped_center_y),
             Vec2::splat(icon_dim),
         );
         paint_icon(p, icon_rect, Icon::Globe, fg);
         let text_x = icon_rect.right() + icon_gap;
-        let text_y = row_rect.center().y - label_galley.size().y * 0.5;
+        let text_y = snapped_center_y - label_galley.mesh_bounds.center().y;
         let label_w = label_galley.size().x;
         let label_h = label_galley.size().y;
         if text_x + label_w <= website_rect.right() + 0.5 {
@@ -2274,8 +2291,11 @@ fn draw_sidebar_footer(ui: &mut egui::Ui, t: &Tokens) -> SidebarFooterLink {
         if let Some(resp) = community_resp.as_ref() {
             let community_hover =
                 crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
-            let community_fg =
-                crate::motion::lerp_color(t.text_muted.gamma_multiply(0.82), t.text, community_hover);
+            let community_fg = crate::motion::lerp_color(
+                t.text_muted.gamma_multiply(0.82),
+                t.text,
+                community_hover,
+            );
             paint_icon(p, community_rect, Icon::Community, community_fg);
         }
     }
@@ -4261,6 +4281,69 @@ mod tests {
     }
 
     #[test]
+    fn home_sidebar_footer_items_share_one_visual_center() {
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            let t = Tokens::dark();
+            let mut viewports = egui::ViewportIdMap::default();
+            viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    native_pixels_per_point: Some(ppp),
+                    ..Default::default()
+                },
+            );
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(260.0, 800.0),
+                    )),
+                    viewports,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(260.0);
+                    draw_sidebar_footer(ui, &t);
+                },
+            );
+            fn collect(shape: &egui::Shape, centers: &mut Vec<f32>) {
+                match shape {
+                    egui::Shape::Text(s) => {
+                        centers.push(s.pos.y + s.galley.mesh_bounds.center().y);
+                    }
+                    egui::Shape::Mesh(_) => {
+                        centers.push(shape.visual_bounding_rect().center().y);
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            collect(item, centers);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut centers = Vec::new();
+            for clipped in &out.shapes {
+                collect(&clipped.shape, &mut centers);
+            }
+            out.drop_without_applying_deltas();
+
+            assert_eq!(
+                centers.len(),
+                4,
+                "expected two text labels and two icons in the footer"
+            );
+            for center in &centers {
+                assert!(
+                    (center - centers[0]).abs() <= 0.01,
+                    "footer item centers must match at ppp={ppp}: {centers:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn home_sidebar_footer_shows_website_and_community_links_and_version_only_in_sidebar_mode() {
         let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let opened_hook = std::sync::Arc::clone(&opened);
@@ -4335,7 +4418,7 @@ mod tests {
         assert!(sidebar_rect.contains(ver_r.center()));
         assert!(site_r.right() < ver_r.left());
         assert!((site_r.center().y - ver_r.center().y).abs() <= 2.0);
-        assert!(sidebar_rect.bottom() - site_r.bottom() <= 24.0);
+        assert!(sidebar_rect.bottom() - site_r.bottom() <= 12.0);
 
         // The community icon sits between the website label and the version label.
         let community_center = pos2(
