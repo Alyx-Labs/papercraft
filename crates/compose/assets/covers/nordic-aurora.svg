@@ -1,29 +1,41 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
   <defs>
-    <linearGradient id="pcAuroraSky" x1="0" y1="0" x2="0.2" y2="1">
-      <stop offset="0%" stop-color="#0F172A"/>
+    <linearGradient id="auroraSky" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#0B1120"/>
       <stop offset="55%" stop-color="#1E1B4B"/>
       <stop offset="100%" stop-color="#0F172A"/>
     </linearGradient>
-    <linearGradient id="pcAuroraMint" x1="0" y1="0" x2="1" y2="0.4">
-      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.65"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.18"/>
+    <linearGradient id="auroraCurtain1" x1="0" y1="1" x2="0.2" y2="0">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
     </linearGradient>
-    <linearGradient id="pcAuroraViolet" x1="0" y1="0.2" x2="1" y2="0.8">
-      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.58"/>
-      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.2"/>
+    <linearGradient id="auroraCurtain2" x1="0" y1="1" x2="0.1" y2="0">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.62"/>
+      <stop offset="60%" stop-color="#2DD4BF" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <rect width="1536" height="1960" fill="url(#pcAuroraSky)"/>
-  <path d="M 0,1180 C 380,820 820,1040 1536,540 L 1536,960 C 900,1360 440,1180 0,1480 Z" fill="url(#pcAuroraMint)"/>
-  <path d="M 0,1420 C 460,1120 960,1340 1536,900 L 1536,1260 C 980,1640 480,1460 0,1740 Z" fill="url(#pcAuroraViolet)"/>
-  <g fill="#E2E8F0" opacity="0.75">
-    <circle cx="460" cy="310" r="6"/>
-    <circle cx="920" cy="240" r="8"/>
-    <circle cx="1220" cy="430" r="5"/>
-    <circle cx="680" cy="520" r="4"/>
-    <circle cx="1100" cy="180" r="4"/>
-    <circle cx="340" cy="640" r="5"/>
+  <rect width="1536" height="1960" fill="url(#auroraSky)"/>
+  <!-- Layered luminous aurora curtains -->
+  <path d="M 160,1180 C 480,820 880,1040 1536,560 L 1536,1020 C 940,1420 520,1220 160,1520 Z" fill="url(#auroraCurtain1)"/>
+  <path d="M 160,1420 C 540,1120 980,1320 1536,880 L 1536,1300 C 1020,1640 580,1480 160,1740 Z" fill="url(#auroraCurtain2)"/>
+  <!-- Balanced starfield on cover face -->
+  <g fill="#E2E8F0">
+    <circle cx="420" cy="280" r="4.5" opacity="0.85"/>
+    <circle cx="690" cy="190" r="3" opacity="0.65"/>
+    <circle cx="940" cy="260" r="6" opacity="0.9"/>
+    <circle cx="1220" cy="340" r="4" opacity="0.75"/>
+    <circle cx="1360" cy="210" r="3" opacity="0.6"/>
+    <circle cx="560" cy="480" r="3.5" opacity="0.7"/>
+    <circle cx="1080" cy="490" r="4.5" opacity="0.8"/>
+    <circle cx="340" cy="610" r="3" opacity="0.55"/>
+    <circle cx="810" cy="410" r="3" opacity="0.65"/>
   </g>
-  <rect x="0" y="0" width="150" height="1960" fill="#090D16" opacity="0.85"/>
+  <!-- Nordic mountain ridge silhouette grounding the lower third -->
+  <path d="M 160,1760 L 420,1600 L 660,1710 L 960,1540 L 1240,1690 L 1536,1580 L 1536,1960 L 160,1960 Z" fill="#0B1324"/>
+  <path d="M 160,1830 L 520,1690 L 820,1790 L 1140,1650 L 1536,1770 L 1536,1960 L 160,1960 Z" fill="#070C17"/>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#070A12"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#2DD4BF" stroke-width="2" opacity="0.35"/>
 </svg>

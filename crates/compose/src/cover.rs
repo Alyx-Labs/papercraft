@@ -12,6 +12,7 @@ fn cover_artwork_svg(cover: NotebookCover) -> Option<&'static str> {
             Some(include_str!("../assets/covers/brutalist-monolith.svg"))
         }
         NotebookCover::SunburstWaves => Some(include_str!("../assets/covers/sunburst-waves.svg")),
+        NotebookCover::Sunblast => Some(include_str!("../assets/covers/sunblast.svg")),
         NotebookCover::BauhausBalance => Some(include_str!("../assets/covers/bauhaus-balance.svg")),
         NotebookCover::NordicAurora => Some(include_str!("../assets/covers/nordic-aurora.svg")),
         NotebookCover::IsometricCubes => Some(include_str!("../assets/covers/isometric-cubes.svg")),

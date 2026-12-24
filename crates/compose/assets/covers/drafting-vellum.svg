@@ -1,13 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
   <rect width="1536" height="1960" fill="#F3EFE6"/>
-  <g fill="none" stroke="#64748B" opacity="0.46">
-    <line x1="160" y1="1320" x2="1536" y2="280" stroke-width="3"/>
-    <line x1="160" y1="420" x2="1536" y2="1460" stroke-width="3"/>
-    <circle cx="848" cy="800" r="460" stroke-width="3"/>
-    <circle cx="848" cy="800" r="280" stroke-width="2.5" stroke-dasharray="16 12"/>
-    <path d="M 320,1640 L 1380,1640 M 320,1608 L 320,1672 M 585,1622 L 585,1658 M 850,1608 L 850,1672 M 1115,1622 L 1115,1658 M 1380,1608 L 1380,1672" stroke-width="3"/>
+  <!-- Centered geometric drafting composition at (848, 920) -->
+  <g fill="none" stroke="#64748B" opacity="0.52">
+    <!-- Main compass circles -->
+    <circle cx="848" cy="920" r="460" stroke-width="3"/>
+    <circle cx="848" cy="920" r="320" stroke-width="2" stroke-dasharray="14 10"/>
+    <circle cx="848" cy="920" r="180" stroke-width="2"/>
+    <!-- Symmetric 45-degree construction diagonals through (848, 920) -->
+    <line x1="368" y1="440" x2="1328" y2="1400" stroke-width="2.5"/>
+    <line x1="1328" y1="440" x2="368" y2="1400" stroke-width="2.5"/>
+    <!-- Axis lines -->
+    <line x1="308" y1="920" x2="1388" y2="920" stroke-width="2"/>
+    <line x1="848" y1="380" x2="848" y2="1460" stroke-width="2"/>
+    <!-- Protractor arc -->
+    <path d="M 528,920 A 320,320 0 0 1 1168,920" stroke-width="3.5" opacity="0.8"/>
   </g>
-  <circle cx="848" cy="800" r="26" fill="#C25D45"/>
+  <!-- Terracotta focal pivot -->
+  <circle cx="848" cy="920" r="24" fill="#C25D45"/>
+  <circle cx="848" cy="920" r="42" fill="none" stroke="#C25D45" stroke-width="2.5" opacity="0.6"/>
+  <!-- Precision scale ruler centered on x=848 (x=348..1348) -->
+  <g stroke="#475569" stroke-width="2.5" opacity="0.72">
+    <line x1="348" y1="1680" x2="1348" y2="1680"/>
+    <line x1="348" y1="1648" x2="348" y2="1712"/>
+    <line x1="473" y1="1664" x2="473" y2="1696"/>
+    <line x1="598" y1="1656" x2="598" y2="1704"/>
+    <line x1="723" y1="1664" x2="723" y2="1696"/>
+    <line x1="848" y1="1644" x2="848" y2="1716"/>
+    <line x1="973" y1="1664" x2="973" y2="1696"/>
+    <line x1="1098" y1="1656" x2="1098" y2="1704"/>
+    <line x1="1223" y1="1664" x2="1223" y2="1696"/>
+    <line x1="1348" y1="1648" x2="1348" y2="1712"/>
+  </g>
+  <!-- Consistent 160px Spine -->
   <rect x="0" y="0" width="160" height="1960" fill="#334155"/>
   <line x1="160" y1="0" x2="160" y2="1960" stroke="#1E293B" stroke-width="4"/>
 </svg>

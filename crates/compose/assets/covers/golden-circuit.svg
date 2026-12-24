@@ -1,16 +1,41 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
-  <rect width="1536" height="1960" fill="#0F2922"/>
-  <g fill="none" stroke="#EAB308" stroke-width="5" opacity="0.78">
-    <polyline points="320,0 320,420 560,660 560,1240 860,1540 860,1960"/>
-    <polyline points="720,0 720,280 960,520 960,1040 1200,1280 1200,1960"/>
-    <polyline points="1140,0 1140,360 1320,540 1320,940"/>
+  <rect width="1536" height="1960" fill="#0E261F"/>
+  <!-- Balanced PCB traces centered around (848, 980) -->
+  <g fill="none" stroke="#EAB308" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.82">
+    <!-- Left-to-center bus -->
+    <polyline points="260,0 260,440 460,640 460,860 668,860"/>
+    <polyline points="340,0 340,380 540,580 540,920 668,920"/>
+    <polyline points="420,1960 420,1480 580,1320 580,1040 668,1040"/>
+    <polyline points="300,1960 300,1540 500,1340 500,1100 668,1100"/>
+    <!-- Right-to-center bus -->
+    <polyline points="1436,0 1436,440 1236,640 1236,860 1028,860"/>
+    <polyline points="1356,0 1356,380 1156,580 1156,920 1028,920"/>
+    <polyline points="1276,1960 1276,1480 1116,1320 1116,1040 1028,1040"/>
+    <polyline points="1396,1960 1396,1540 1196,1340 1196,1100 1028,1100"/>
+    <!-- Vertical center traces -->
+    <polyline points="788,0 788,800"/>
+    <polyline points="848,0 848,800"/>
+    <polyline points="908,0 908,800"/>
+    <polyline points="788,1160 788,1960"/>
+    <polyline points="848,1160 848,1960"/>
+    <polyline points="908,1160 908,1960"/>
   </g>
-  <g fill="#EAB308">
-    <circle cx="560" cy="660" r="14"/>
-    <circle cx="860" cy="1540" r="14"/>
-    <circle cx="960" cy="520" r="14"/>
-    <circle cx="1200" cy="1280" r="14"/>
-    <circle cx="1320" cy="940" r="14"/>
+  <!-- Central IC chip package at (848, 980) -->
+  <rect x="668" y="800" width="360" height="360" rx="24" fill="#091B16" stroke="#EAB308" stroke-width="5"/>
+  <rect x="708" y="840" width="280" height="280" rx="12" fill="none" stroke="#EAB308" stroke-width="2" opacity="0.5"/>
+  <circle cx="744" cy="876" r="10" fill="#EAB308"/>
+  <!-- Hollow gold via pads -->
+  <g fill="#0E261F" stroke="#EAB308" stroke-width="4.5">
+    <circle cx="460" cy="640" r="13"/>
+    <circle cx="540" cy="580" r="13"/>
+    <circle cx="580" cy="1320" r="13"/>
+    <circle cx="500" cy="1340" r="13"/>
+    <circle cx="1236" cy="640" r="13"/>
+    <circle cx="1156" cy="580" r="13"/>
+    <circle cx="1116" cy="1320" r="13"/>
+    <circle cx="1196" cy="1340" r="13"/>
   </g>
-  <rect x="0" y="0" width="160" height="1960" fill="#091B16"/>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#081713"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#EAB308" stroke-width="3" opacity="0.4"/>
 </svg>

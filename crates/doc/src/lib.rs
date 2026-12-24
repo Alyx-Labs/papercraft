@@ -5736,6 +5736,7 @@ pub enum NotebookCover {
     SoftDusk,
     BrutalistMonolith,
     SunburstWaves,
+    Sunblast,
     BauhausBalance,
     NordicAurora,
     IsometricCubes,
@@ -5774,6 +5775,7 @@ impl NotebookCover {
         Self::SoftDusk,
         Self::BrutalistMonolith,
         Self::SunburstWaves,
+        Self::Sunblast,
         Self::BauhausBalance,
         Self::NordicAurora,
     ];
@@ -5807,6 +5809,7 @@ impl NotebookCover {
         Self::SoftDusk,
         Self::BrutalistMonolith,
         Self::SunburstWaves,
+        Self::Sunblast,
         Self::BauhausBalance,
         Self::NordicAurora,
         Self::IsometricCubes,
@@ -5838,6 +5841,7 @@ impl NotebookCover {
             | Self::SoftDusk
             | Self::BrutalistMonolith
             | Self::SunburstWaves
+            | Self::Sunblast
             | Self::BauhausBalance
             | Self::NordicAurora => Some(CoverCategory::Editorial),
             Self::IsometricCubes
@@ -5904,6 +5908,7 @@ impl NotebookCover {
             Self::SoftDusk => "Soft Dusk",
             Self::BrutalistMonolith => "Brutalist Monolith",
             Self::SunburstWaves => "Sunburst Waves",
+            Self::Sunblast => "Sunblast",
             Self::BauhausBalance => "Bauhaus Balance",
             Self::NordicAurora => "Nordic Aurora",
             Self::IsometricCubes => "Isometric Cubes",
@@ -5956,6 +5961,9 @@ impl NotebookCover {
             }
             Self::SunburstWaves => {
                 "Layered cobalt-to-vermilion circular wave arcs over crisp off-white stock."
+            }
+            Self::Sunblast => {
+                "Rhythmic scalloped retro wave bands over cream stock with a crisp cobalt spine."
             }
             Self::BauhausBalance => {
                 "Primary cobalt, ochre, and vermilion geometric blocks with crisp charcoal lines."
@@ -6016,6 +6024,7 @@ impl NotebookCover {
             Self::SoftDusk => Color::from_rgba8(0xF4, 0x72, 0xB6, 0xFF),
             Self::BrutalistMonolith => Color::from_rgba8(0xD6, 0xD3, 0xCD, 0xFF),
             Self::SunburstWaves => Color::from_rgba8(0xF4, 0xBA, 0x00, 0xFF),
+            Self::Sunblast => Color::from_rgba8(0x28, 0x54, 0x8C, 0xFF),
             Self::BauhausBalance => Color::from_rgba8(0x1D, 0x4E, 0xD8, 0xFF),
             Self::NordicAurora => Color::from_rgba8(0x1E, 0x1B, 0x4B, 0xFF),
             Self::IsometricCubes => Color::from_rgba8(0xCB, 0xD5, 0xE1, 0xFF),
@@ -6047,6 +6056,7 @@ impl NotebookCover {
             Self::SoftDusk => Color::from_rgba8(0x1E, 0x1B, 0x4B, 0xFF),
             Self::BrutalistMonolith => Color::from_rgba8(0x1F, 0x22, 0x28, 0xFF),
             Self::SunburstWaves => Color::from_rgba8(0x28, 0x54, 0x8C, 0xFF),
+            Self::Sunblast => Color::from_rgba8(0x1B, 0x36, 0x5D, 0xFF),
             Self::BauhausBalance => Color::from_rgba8(0x1F, 0x24, 0x2D, 0xFF),
             Self::NordicAurora => Color::from_rgba8(0x09, 0x0D, 0x16, 0xFF),
             Self::IsometricCubes => Color::from_rgba8(0x1E, 0x29, 0x3B, 0xFF),
@@ -11315,17 +11325,16 @@ mod tests {
         // Every built-in cover belongs to a category, has a unique label, and round-trips JSON.
         let mut labels = std::collections::HashSet::new();
         for &category in CoverCategory::ALL {
-            let expected_len = if category == CoverCategory::Classic {
-                7
-            } else {
-                6
+            let expected_len = match category {
+                CoverCategory::Classic | CoverCategory::Editorial => 7,
+                _ => 6,
             };
             assert_eq!(category.covers().len(), expected_len);
             for &cover in category.covers() {
                 assert_eq!(cover.category(), Some(category));
             }
         }
-        assert_eq!(NotebookCover::ALL.len(), 25);
+        assert_eq!(NotebookCover::ALL.len(), 26);
         assert_eq!(
             NotebookCover::NoCover.category(),
             Some(CoverCategory::Classic)

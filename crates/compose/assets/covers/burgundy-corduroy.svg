@@ -1,13 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
   <defs>
-    <pattern id="pcCorduroy" width="28" height="100" patternUnits="userSpaceOnUse">
-      <rect width="28" height="100" fill="#5B2333"/>
-      <rect x="0" width="12" height="100" fill="#6E2D40"/>
-      <rect x="12" width="4" height="100" fill="#421723"/>
+    <pattern id="cordWale" width="24" height="24" patternUnits="userSpaceOnUse" x="160">
+      <rect width="24" height="24" fill="#5A2232"/>
+      <rect x="0" y="0" width="10" height="24" fill="#6D2C3F"/>
+      <rect x="10" y="0" width="3" height="24" fill="#7C364B" opacity="0.6"/>
+      <rect x="13" y="0" width="4" height="24" fill="#3F1521"/>
+      <line x1="0" y1="12" x2="24" y2="12" stroke="#471825" stroke-width="1" opacity="0.25"/>
     </pattern>
   </defs>
-  <rect width="1536" height="1960" fill="url(#pcCorduroy)"/>
-  <rect x="0" y="0" width="200" height="1960" fill="#3D1420" opacity="0.85"/>
-  <line x1="200" y1="0" x2="200" y2="1960" stroke="#280B13" stroke-width="5"/>
-  <rect x="520" y="540" width="520" height="160" rx="16" fill="#421723" stroke="#C5A059" stroke-width="3" opacity="0.9"/>
+  <rect width="1536" height="1960" fill="url(#cordWale)"/>
+  <!-- Centered nameplate cartouche (cx=848, x=548..1148) -->
+  <rect x="548" y="480" width="600" height="184" rx="14" fill="#3B131F" stroke="#C8A45D" stroke-width="3"/>
+  <rect x="562" y="494" width="572" height="156" rx="8" fill="none" stroke="#C8A45D" stroke-width="1.5" opacity="0.65"/>
+  <!-- Corner brass rivets -->
+  <g fill="#C8A45D">
+    <circle cx="582" cy="514" r="5"/>
+    <circle cx="1114" cy="514" r="5"/>
+    <circle cx="582" cy="630" r="5"/>
+    <circle cx="1114" cy="630" r="5"/>
+  </g>
+  <!-- Consistent 160px Spine with stitched edge -->
+  <rect x="0" y="0" width="160" height="1960" fill="#38121D"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#240911" stroke-width="5"/>
+  <line x1="144" y1="0" x2="144" y2="1960" stroke="#C8A45D" stroke-width="2" stroke-dasharray="10 10" opacity="0.45"/>
 </svg>

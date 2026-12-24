@@ -1,14 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
   <defs>
-    <pattern id="pcSageChecker" width="240" height="240" patternUnits="userSpaceOnUse">
-      <rect width="240" height="240" fill="#F5F1E9"/>
-      <rect x="0" y="0" width="120" height="120" fill="#7A918D"/>
-      <rect x="120" y="120" width="120" height="120" fill="#7A918D"/>
-      <circle cx="60" cy="60" r="18" fill="#F5F1E9" opacity="0.25"/>
-      <circle cx="180" cy="180" r="18" fill="#F5F1E9" opacity="0.25"/>
+    <!-- Woven gingham / sage check pattern aligned to x=160 -->
+    <pattern id="sageGingham" width="220" height="220" patternUnits="userSpaceOnUse" x="160">
+      <rect width="220" height="220" fill="#F4F0E8"/>
+      <!-- Horizontal & vertical translucent sage bands creating rich mid-tone intersections -->
+      <rect x="0" y="0" width="110" height="220" fill="#7A918D" opacity="0.45"/>
+      <rect x="0" y="0" width="220" height="110" fill="#7A918D" opacity="0.45"/>
+      <!-- Subtle woven dot accent at solid intersections -->
+      <circle cx="55" cy="55" r="10" fill="#F4F0E8" opacity="0.35"/>
+      <circle cx="165" cy="165" r="7" fill="#7A918D" opacity="0.22"/>
     </pattern>
   </defs>
-  <rect width="1536" height="1960" fill="url(#pcSageChecker)"/>
-  <rect x="0" y="0" width="180" height="1960" fill="#4E615E"/>
-  <line x1="180" y1="0" x2="180" y2="1960" stroke="#364542" stroke-width="4"/>
+  <rect width="1536" height="1960" fill="url(#sageGingham)"/>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#4C5E5B"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#344240" stroke-width="4"/>
+  <line x1="144" y1="0" x2="144" y2="1960" stroke="#F4F0E8" stroke-width="1.5" stroke-dasharray="8 8" opacity="0.3"/>
 </svg>

@@ -1,15 +1,44 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
-  <rect width="1536" height="1960" fill="#2D4A3E"/>
-  <g fill="#E9E4D8" opacity="0.88">
-    <path d="M 850,1520 Q 700,1260 620,1040 Q 820,1140 850,1380 Z"/>
-    <path d="M 860,1520 Q 1020,1260 1100,1040 Q 900,1140 860,1380 Z"/>
-    <path d="M 850,1240 Q 670,1010 580,820 Q 800,900 850,1120 Z"/>
-    <path d="M 860,1240 Q 1040,1010 1130,820 Q 910,900 860,1120 Z"/>
-    <path d="M 850,960 Q 700,770 630,610 Q 800,680 850,860 Z"/>
-    <path d="M 860,960 Q 1010,770 1080,610 Q 910,680 860,860 Z"/>
-    <path d="M 855,660 Q 775,510 855,360 Q 935,510 855,660 Z"/>
+  <rect width="1536" height="1960" fill="#264035"/>
+  <!-- Subtle botanical border frame centered on cover face -->
+  <rect x="248" y="100" width="1200" height="1760" fill="none" stroke="#D9D3C4" stroke-width="2" opacity="0.28"/>
+  <rect x="264" y="116" width="1168" height="1728" fill="none" stroke="#D9D3C4" stroke-width="1" opacity="0.18"/>
+  <!-- Tapering central stem centered at x=848 -->
+  <path d="M 843,1720 L 846,380 L 850,380 L 853,1720 Z" fill="#EAE4D7" opacity="0.9"/>
+  <!-- Apex leaf -->
+  <path d="M 848,430 C 804,350 818,260 848,210 C 878,260 892,350 848,430 Z" fill="#EAE4D7" opacity="0.94"/>
+  <!-- Symmetrical tapered fern pinnae attached cleanly to stem -->
+  <g fill="#EAE4D7">
+    <!-- Pair 1 (top) -->
+    <path d="M 847,560 C 780,530 710,480 680,420 C 745,445 810,490 847,535 Z" opacity="0.9"/>
+    <path d="M 849,560 C 916,530 986,480 1016,420 C 951,445 886,490 849,535 Z" opacity="0.9"/>
+    <!-- Pair 2 -->
+    <path d="M 847,735 C 755,695 655,620 605,535 C 695,565 790,635 847,705 Z" opacity="0.92"/>
+    <path d="M 849,735 C 941,695 1041,620 1091,535 C 1001,565 906,635 849,705 Z" opacity="0.92"/>
+    <!-- Pair 3 -->
+    <path d="M 847,930 C 735,885 615,795 555,695 C 665,725 775,810 847,895 Z" opacity="0.92"/>
+    <path d="M 849,930 C 961,885 1081,795 1141,695 C 1031,725 921,810 849,895 Z" opacity="0.92"/>
+    <!-- Pair 4 -->
+    <path d="M 847,1135 C 725,1085 605,995 545,890 C 660,925 770,1010 847,1098 Z" opacity="0.9"/>
+    <path d="M 849,1135 C 971,1085 1091,995 1151,890 C 1036,925 926,1010 849,1098 Z" opacity="0.9"/>
+    <!-- Pair 5 -->
+    <path d="M 847,1335 C 745,1290 645,1210 595,1115 C 690,1145 785,1220 847,1300 Z" opacity="0.88"/>
+    <path d="M 849,1335 C 951,1290 1051,1210 1101,1115 C 1006,1145 911,1220 849,1300 Z" opacity="0.88"/>
+    <!-- Pair 6 (base) -->
+    <path d="M 847,1515 C 770,1480 700,1420 665,1345 C 735,1370 805,1430 847,1485 Z" opacity="0.84"/>
+    <path d="M 849,1515 C 926,1480 996,1420 1031,1345 C 961,1370 891,1430 849,1485 Z" opacity="0.84"/>
   </g>
-  <line x1="855" y1="540" x2="855" y2="1740" stroke="#E9E4D8" stroke-width="10" stroke-linecap="round" opacity="0.85"/>
-  <rect x="0" y="0" width="164" height="1960" fill="#1D332A"/>
-  <line x1="164" y1="0" x2="164" y2="1960" stroke="#13221C" stroke-width="4"/>
+  <!-- Delicate midrib veins on main fronds -->
+  <g stroke="#264035" stroke-width="2.5" stroke-linecap="round" opacity="0.45" fill="none">
+    <path d="M 840,718 Q 730,640 635,555"/>
+    <path d="M 856,718 Q 966,640 1061,555"/>
+    <path d="M 840,912 Q 710,820 585,718"/>
+    <path d="M 856,912 Q 986,820 1111,718"/>
+    <path d="M 840,1116 Q 710,1020 578,912"/>
+    <path d="M 856,1116 Q 986,1020 1118,912"/>
+  </g>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#182B23"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#0F1C17" stroke-width="4"/>
+  <line x1="164" y1="0" x2="164" y2="1960" stroke="#395B4C" stroke-width="2" opacity="0.5"/>
 </svg>

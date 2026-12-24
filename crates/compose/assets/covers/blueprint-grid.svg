@@ -1,19 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
   <defs>
-    <pattern id="pcBlueprintGrid" width="128" height="128" patternUnits="userSpaceOnUse">
-      <rect width="128" height="128" fill="#1B4965"/>
-      <path d="M 64 0 L 64 128 M 0 64 L 128 64" stroke="#7DD3FC" stroke-width="1.5" opacity="0.22"/>
-      <path d="M 128 0 L 0 0 0 128" fill="none" stroke="#E0F2FE" stroke-width="2.5" opacity="0.34"/>
+    <pattern id="bpGrid" width="128" height="128" patternUnits="userSpaceOnUse" x="160" y="20">
+      <rect width="128" height="128" fill="#18435A"/>
+      <path d="M 32 0 V 128 M 64 0 V 128 M 96 0 V 128 M 0 32 H 128 M 0 64 H 128 M 0 96 H 128" stroke="#7DD3FC" stroke-width="1" opacity="0.14"/>
+      <path d="M 128 0 H 0 V 128" fill="none" stroke="#BAE6FD" stroke-width="2" opacity="0.32"/>
     </pattern>
   </defs>
-  <rect width="1536" height="1960" fill="url(#pcBlueprintGrid)"/>
-  <g fill="none" stroke="#E0F2FE" opacity="0.62">
-    <circle cx="848" cy="960" r="360" stroke-width="4"/>
-    <circle cx="848" cy="960" r="220" stroke-width="2.5" stroke-dasharray="18 12"/>
-    <line x1="360" y1="960" x2="1336" y2="960" stroke-width="2.5"/>
-    <line x1="848" y1="472" x2="848" y2="1448" stroke-width="2.5"/>
-    <rect x="488" y="600" width="720" height="720" stroke-width="2" opacity="0.45"/>
+  <rect width="1536" height="1960" fill="url(#bpGrid)"/>
+  <!-- Outer technical margin frame centered on cover face (160..1536, cx=848) -->
+  <rect x="240" y="84" width="1216" height="1792" fill="none" stroke="#E0F2FE" stroke-width="2.5" opacity="0.45"/>
+  <!-- Corner registration marks -->
+  <g stroke="#7DD3FC" stroke-width="4" opacity="0.7">
+    <path d="M 240,140 V 84 H 296"/>
+    <path d="M 1400,84 H 1456 V 140"/>
+    <path d="M 240,1820 V 1876 H 296"/>
+    <path d="M 1400,1876 H 1456 V 1820"/>
   </g>
-  <rect x="0" y="0" width="160" height="1960" fill="#112F42"/>
+  <!-- Centered architectural compass geometry at (848, 980) -->
+  <g fill="none" stroke="#E0F2FE" opacity="0.78">
+    <circle cx="848" cy="980" r="380" stroke-width="3.5"/>
+    <circle cx="848" cy="980" r="280" stroke-width="2" stroke-dasharray="16 12" opacity="0.7"/>
+    <circle cx="848" cy="980" r="140" stroke-width="2.5"/>
+    <rect x="579" y="711" width="538" height="538" stroke-width="2" opacity="0.5"/>
+    <rect x="579" y="711" width="538" height="538" transform="rotate(45 848 980)" stroke-width="1.5" opacity="0.35"/>
+    <line x1="360" y1="980" x2="1336" y2="980" stroke-width="2"/>
+    <line x1="848" y1="492" x2="848" y2="1468" stroke-width="2"/>
+  </g>
+  <!-- Degree ticks on outer ring -->
+  <g stroke="#7DD3FC" stroke-width="2.5" opacity="0.65">
+    <line x1="848" y1="584" x2="848" y2="616"/>
+    <line x1="848" y1="1344" x2="848" y2="1376"/>
+    <line x1="452" y1="980" x2="484" y2="980"/>
+    <line x1="1212" y1="980" x2="1244" y2="980"/>
+  </g>
+  <circle cx="848" cy="980" r="14" fill="#E0F2FE"/>
+  <!-- Title block cartouche bottom right -->
+  <g fill="none" stroke="#BAE6FD" stroke-width="2" opacity="0.55">
+    <rect x="1080" y="1736" width="340" height="104"/>
+    <line x1="1080" y1="1788" x2="1420" y2="1788"/>
+    <line x1="1250" y1="1788" x2="1250" y2="1840"/>
+  </g>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#0F2D3E"/>
   <line x1="160" y1="0" x2="160" y2="1960" stroke="#7DD3FC" stroke-width="3" opacity="0.55"/>
+  <line x1="166" y1="0" x2="166" y2="1960" stroke="#091D29" stroke-width="3" opacity="0.45"/>
 </svg>

@@ -70,6 +70,7 @@ fn write_cover(out: &mut Vec<u8>, v: NotebookCover) {
         NotebookCover::TerrazzoStone => out.push(23),
         NotebookCover::WovenHerringbone => out.push(24),
         NotebookCover::NoCover => out.push(25),
+        NotebookCover::Sunblast => out.push(26),
     }
 }
 

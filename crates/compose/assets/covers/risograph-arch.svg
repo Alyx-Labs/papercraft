@@ -1,7 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <pattern id="risoDots" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="9" cy="9" r="2" fill="#1D3557" opacity="0.06"/>
+    </pattern>
+  </defs>
   <rect width="1536" height="1960" fill="#F7F2E8"/>
-  <path d="M 280,1960 L 280,820 A 380,380 0 0 1 1040,820 L 1040,1960 Z" fill="#D95D39" opacity="0.82"/>
-  <path d="M 540,1960 L 540,1040 A 360,360 0 0 1 1260,1040 L 1260,1960 Z" fill="#2B59C3" opacity="0.78"/>
-  <circle cx="960" cy="460" r="140" fill="#F4A261" opacity="0.88"/>
-  <rect x="0" y="0" width="140" height="1960" fill="#1D3557"/>
+  <rect x="160" y="0" width="1376" height="1960" fill="url(#risoDots)"/>
+  <!-- Risograph sun disc aligned to optical center-right -->
+  <circle cx="1100" cy="480" r="150" fill="#F4A261" opacity="0.9"/>
+  <!-- Interlocking risograph arches centered around cx=848 -->
+  <path d="M 308,1960 L 308,860 A 380,380 0 0 1 1068,860 L 1068,1960 Z" fill="#D95D39" opacity="0.82"/>
+  <path d="M 628,1960 L 628,1080 A 380,380 0 0 1 1388,1080 L 1388,1960 Z" fill="#2B59C3" opacity="0.78"/>
+  <!-- Subtle risograph registration offset outline -->
+  <path d="M 320,1960 L 320,872 A 380,380 0 0 1 1080,872 L 1080,1960" fill="none" stroke="#1D3557" stroke-width="2" opacity="0.22"/>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#1D3557"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#11223A" stroke-width="4"/>
 </svg>

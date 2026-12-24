@@ -1,16 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
-  <rect width="1536" height="1960" fill="#16181D"/>
-  <g fill="none" stroke="#D99B66" stroke-width="4" opacity="0.65">
-    <ellipse cx="920" cy="640" rx="180" ry="130" transform="rotate(-18 920 640)"/>
-    <ellipse cx="910" cy="650" rx="300" ry="220" transform="rotate(-14 910 650)"/>
-    <ellipse cx="880" cy="670" rx="440" ry="330" transform="rotate(-10 880 670)"/>
-    <ellipse cx="840" cy="700" rx="600" ry="460" transform="rotate(-6 840 700)"/>
-    <ellipse cx="790" cy="740" rx="780" ry="610" transform="rotate(-3 790 740)"/>
-    <ellipse cx="480" cy="1480" rx="220" ry="160" transform="rotate(22 480 1480)"/>
-    <ellipse cx="500" cy="1460" rx="370" ry="270" transform="rotate(18 500 1460)"/>
-    <ellipse cx="530" cy="1430" rx="540" ry="400" transform="rotate(14 530 1430)"/>
-    <ellipse cx="580" cy="1380" rx="740" ry="560" transform="rotate(10 580 1380)"/>
+  <defs>
+    <clipPath id="coverFace">
+      <rect x="160" y="0" width="1376" height="1960"/>
+    </clipPath>
+  </defs>
+  <rect width="1536" height="1960" fill="#15171C"/>
+  <!-- Organic topographic contour lines clipped cleanly to cover face -->
+  <g clip-path="url(#coverFace)" fill="none" stroke="#D99B66">
+    <!-- Upper peak contours -->
+    <path d="M 880,440 C 980,410 1090,460 1100,550 C 1110,640 990,710 870,690 C 760,670 740,560 790,490 C 815,455 845,450 880,440 Z" stroke-width="4" opacity="0.85"/>
+    <path d="M 860,350 C 1020,305 1210,380 1230,545 C 1250,710 1050,820 850,785 C 660,750 610,585 690,455 C 735,385 795,368 860,350 Z" stroke-width="2.5" opacity="0.65"/>
+    <path d="M 840,240 C 1080,180 1350,290 1380,540 C 1410,790 1120,945 830,895 C 550,845 470,610 580,415 C 645,305 740,265 840,240 Z" stroke-width="3.5" opacity="0.78"/>
+    <path d="M 810,115 C 1140,40 1510,185 1550,535 C 1590,885 1210,1080 800,1020 C 420,965 310,650 450,375 C 535,215 670,145 810,115 Z" stroke-width="2" opacity="0.52"/>
+    <path d="M 780,-20 C 1210,-120 1660,70 1720,530 C 1780,990 1300,1240 770,1165 C 290,1095 160,700 320,340 C 420,120 590,25 780,-20 Z" stroke-width="2.5" opacity="0.42"/>
+    <!-- Lower ridge contours -->
+    <path d="M 520,1360 C 610,1320 710,1375 720,1465 C 730,1555 620,1625 510,1600 C 410,1575 390,1475 435,1410 C 460,1375 485,1375 520,1360 Z" stroke-width="4" opacity="0.85"/>
+    <path d="M 505,1260 C 660,1195 840,1285 855,1455 C 870,1625 685,1745 495,1705 C 315,1665 270,1490 345,1365 C 390,1295 445,1285 505,1260 Z" stroke-width="2.5" opacity="0.65"/>
+    <path d="M 485,1140 C 715,1050 985,1180 1010,1445 C 1035,1710 760,1880 475,1825 C 205,1770 135,1515 240,1315 C 305,1205 390,1175 485,1140 Z" stroke-width="3.5" opacity="0.72"/>
+    <path d="M 465,1000 C 780,885 1150,1060 1190,1430 C 1230,1800 860,2030 455,1965 C 80,1905 -20,1550 115,1255 C 200,1085 330,1050 465,1000 Z" stroke-width="2" opacity="0.45"/>
   </g>
-  <rect x="0" y="0" width="160" height="1960" fill="#0E1014" opacity="0.7"/>
-  <line x1="160" y1="0" x2="160" y2="1960" stroke="#D99B66" stroke-width="3" opacity="0.4"/>
+  <!-- Subtle elevation crosshairs -->
+  <g stroke="#D99B66" stroke-width="2" opacity="0.7">
+    <line x1="920" y1="550" x2="948" y2="550"/><line x1="934" y1="536" x2="934" y2="564"/>
+    <line x1="540" y1="1470" x2="568" y2="1470"/><line x1="554" y1="1456" x2="554" y2="1484"/>
+  </g>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#0D0F13"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#D99B66" stroke-width="3" opacity="0.45"/>
 </svg>

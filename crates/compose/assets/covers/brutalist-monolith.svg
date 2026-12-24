@@ -1,6 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
-  <rect width="1536" height="1960" fill="#D6D3CD"/>
-  <polygon points="0,0 920,0 560,1960 0,1960" fill="#1F2228"/>
-  <rect x="760" y="1380" width="776" height="44" fill="#E11D48"/>
-  <circle cx="1060" cy="640" r="180" fill="#F8FAFC" opacity="0.9"/>
+  <rect width="1536" height="1960" fill="#D8D4CC"/>
+  <!-- Architectural diagonal monolith anchored to cover face -->
+  <polygon points="160,0 980,0 560,1960 160,1960" fill="#23262D"/>
+  <!-- Subtle concrete seam grid -->
+  <line x1="160" y1="653" x2="1536" y2="653" stroke="#181A1F" stroke-width="2" opacity="0.16"/>
+  <line x1="160" y1="1306" x2="1536" y2="1306" stroke="#181A1F" stroke-width="2" opacity="0.16"/>
+  <!-- Balanced geometric sun/disc in upper right concrete field -->
+  <circle cx="1140" cy="540" r="170" fill="#F8FAFC"/>
+  <!-- Swiss-brutalist vermilion structural beam aligned to monolith edge -->
+  <rect x="688" y="1306" width="848" height="52" fill="#E11D48"/>
+  <!-- Small counterweight block -->
+  <rect x="300" y="1520" width="120" height="24" fill="#D8D4CC" opacity="0.85"/>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#17191E"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#0D0E12" stroke-width="4"/>
 </svg>
