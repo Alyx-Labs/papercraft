@@ -106,6 +106,7 @@ fn read_cover(r: &mut Reader<'_>) -> Result<NotebookCover, FormatError> {
         23 => Ok(NotebookCover::TerrazzoStone),
         24 => Ok(NotebookCover::WovenHerringbone),
         25 => Ok(NotebookCover::NoCover),
+        26 => Ok(NotebookCover::Sunblast),
         other => Err(FormatError::BinaryCorrupt(format!(
             "unknown cover tag {other}"
         ))),
