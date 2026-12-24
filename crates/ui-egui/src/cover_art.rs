@@ -279,6 +279,22 @@ pub(crate) fn compose_notebook_cover_svg(
     }
     let g = CoverShellGeom::new(w_px, h_px, border);
     let inner_artwork = papercraft_engine::cover_artwork_inner_svg(cover);
+    let classic_base_svg = match cover {
+        NotebookCover::ClassicNavy
+        | NotebookCover::SageGreen
+        | NotebookCover::Terracotta
+        | NotebookCover::SlateGraphite
+        | NotebookCover::WarmSand
+        | NotebookCover::PlumStudio => {
+            let p = crate::theme::to_color32(cover.primary_color());
+            let s = crate::theme::to_color32(cover.spine_color());
+            format!(
+                "<rect x=\"0\" y=\"0\" width=\"1536\" height=\"1960\" fill=\"#{:02X}{:02X}{:02X}\"/><rect x=\"0\" y=\"0\" width=\"160\" height=\"1960\" fill=\"#{:02X}{:02X}{:02X}\"/>",
+                p.r(), p.g(), p.b(), s.r(), s.g(), s.b()
+            )
+        }
+        _ => String::new(),
+    };
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\">\
            <defs>\
@@ -289,7 +305,7 @@ pub(crate) fn compose_notebook_cover_svg(
            {}\
            <g clip-path=\"url(#pcCoverClip)\">\
              <svg x=\"0\" y=\"0\" width=\"{:.2}\" height=\"{:.2}\" viewBox=\"0 0 1536 1960\" preserveAspectRatio=\"xMinYMid slice\">\
-               {inner_artwork}\
+               {classic_base_svg}{inner_artwork}\
              </svg>\
            </g>\
            <path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-opacity=\"{:.2}\" stroke-width=\"{:.2}\"/>\
