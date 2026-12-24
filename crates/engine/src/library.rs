@@ -9,8 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use papercraft_color::Color;
 use papercraft_doc::{
-    Document, NotebookCover, NotebookPreset, UserStudioConfig, sanitize_library_folders,
-    sanitize_library_tag_colors, sanitize_notebook_tags, sanitize_notebook_title,
+    Document, NotebookCover, NotebookPreset, UserStudioConfig, sanitize_library_folder_icons,
+    sanitize_library_folders, sanitize_library_tag_colors, sanitize_notebook_tags,
+    sanitize_notebook_title,
 };
 use papercraft_format::{
     FormatError, load_document_bytes, save_document_bytes, save_document_bytes_fast,
@@ -537,6 +538,9 @@ struct StarterNotebookSpec {
 /// Uses no custom color override so it renders with the active theme's default folder color.
 const STARTER_FOLDERS: &[&str] = &["Notes"];
 
+/// Lucide "Memo" icon shown on the starter folder card in the browser demo.
+const STARTER_FOLDER_ICON: &str = "lucide:notebook-pen";
+
 /// Demo tag seeded exclusively in the WebAssembly browser demo (`Session::open_web_cache`).
 const STARTER_TAG_COLORS: &[(&str, &str)] = &[("example", "#0D9488")];
 
@@ -587,10 +591,15 @@ pub(crate) fn starter_documents() -> Vec<Document> {
 /// Seeds the demo folder and tag color used exclusively in the WebAssembly browser demo.
 pub(crate) fn seed_starter_library_prefs(prefs: &mut UserStudioConfig) {
     let mut folders = prefs.library_folders.clone();
+    let mut icons = prefs.library_folder_icons.clone();
     for folder_path in STARTER_FOLDERS {
         folders.push((*folder_path).to_string());
+        icons
+            .entry((*folder_path).to_ascii_lowercase())
+            .or_insert_with(|| STARTER_FOLDER_ICON.to_string());
     }
     prefs.library_folders = sanitize_library_folders(&folders);
+    prefs.library_folder_icons = sanitize_library_folder_icons(&icons);
 
     let mut tag_colors = prefs.library_tag_colors.clone();
     for (tag, hex) in STARTER_TAG_COLORS {
@@ -3468,6 +3477,7 @@ mod tests {
         assert!(session.notebooks.is_empty());
         assert!(session.prefs.library_folders.is_empty());
         assert!(session.prefs.library_folder_colors.is_empty());
+        assert!(session.prefs.library_folder_icons.is_empty());
         assert!(session.prefs.library_tag_colors.is_empty());
     }
 
@@ -3475,6 +3485,7 @@ mod tests {
         assert_eq!(session.notebooks.len(), 1);
         assert_eq!(session.prefs.library_folders.len(), 1);
         assert!(session.prefs.library_folder_colors.is_empty());
+        assert_eq!(session.prefs.library_folder_icons.len(), 1);
         assert_eq!(session.prefs.library_tag_colors.len(), 1);
         for folder in STARTER_FOLDERS {
             assert!(
@@ -3484,6 +3495,11 @@ mod tests {
             assert!(
                 session.prefs.folder_color(folder).is_none(),
                 "starter folder {folder} should use the default theme color"
+            );
+            assert_eq!(
+                session.prefs.folder_icon(folder),
+                Some(STARTER_FOLDER_ICON),
+                "starter folder {folder} should show the Memo icon"
             );
         }
         for (tag, _) in STARTER_TAG_COLORS {
@@ -3536,6 +3552,18 @@ mod tests {
 
         let web_storage_session = Session::open_web_storage(None);
         assert_starter_prefs_seeded(&web_storage_session);
+    }
+
+    #[test]
+    fn starter_folder_icon_seeds_memo_without_overwriting_existing_choice() {
+        let mut prefs = UserStudioConfig::default();
+        seed_starter_library_prefs(&mut prefs);
+        assert_eq!(prefs.folder_icon("Notes"), Some(STARTER_FOLDER_ICON));
+
+        // Re-seeding is idempotent and never overwrites a user's chosen folder icon.
+        prefs.set_folder_icon("Notes", Some("lucide:star"));
+        seed_starter_library_prefs(&mut prefs);
+        assert_eq!(prefs.folder_icon("Notes"), Some("lucide:star"));
     }
 
     #[test]

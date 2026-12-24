@@ -7272,6 +7272,20 @@ fn area_rect_unoccluded_pointer(
     top_ok.then_some(pos)
 }
 
+/// Explicit, order-independent scopes for the two floating dock columns.
+///
+/// egui derives auto widget IDs from the parent's `next_auto_id_salt`, so drawing the
+/// presets extension before or after the color column (which happens when the dock mirrors
+/// to the right edge) must not change the column widget IDs. Keeping stable IDs preserves
+/// click interaction across hover expansion and column-side swaps.
+fn color_dock_palette_col_scope_id() -> egui::Id {
+    egui::Id::unique("papercraft_color_dock_palette_col")
+}
+
+fn color_dock_preset_ext_scope_id() -> egui::Id {
+    egui::Id::unique("papercraft_color_dock_preset_ext")
+}
+
 struct DockPresetExtArgs {
     pen_kind: PenKind,
     ext_w: f32,
@@ -7335,63 +7349,53 @@ fn draw_color_dock_preset_extension(
     args: DockPresetExtArgs,
     t: &Tokens,
 ) -> bool {
-    ui.push_id("color_dock_preset_ext", |ui| {
-        let (slot_rect, _) =
-            ui.allocate_exact_size(Vec2::new(args.ext_w, args.body_h), Sense::hover());
-        let full_rect = if args.presets_on_left {
-            egui::Rect::from_min_max(
-                egui::pos2(slot_rect.right() - args.full_ext_w, slot_rect.top()),
-                slot_rect.max,
-            )
-        } else {
-            egui::Rect::from_min_max(
-                slot_rect.min,
-                egui::pos2(slot_rect.left() + args.full_ext_w, slot_rect.bottom()),
-            )
-        };
-        let clip_rect = ui.clip_rect().intersect(slot_rect);
-        let mut ext_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(full_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Min)),
-        );
-        ext_ui.set_clip_rect(clip_rect);
-        ext_ui.multiply_opacity(crate::motion::panel_content_opacity(args.expand_t));
-        if !args.want_expanded {
-            ext_ui.disable();
-        }
-        ext_ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let (slot_rect, _) = ui.allocate_exact_size(Vec2::new(args.ext_w, args.body_h), Sense::hover());
+    let full_rect = if args.presets_on_left {
+        egui::Rect::from_min_max(
+            egui::pos2(slot_rect.right() - args.full_ext_w, slot_rect.top()),
+            slot_rect.max,
+        )
+    } else {
+        egui::Rect::from_min_max(
+            slot_rect.min,
+            egui::pos2(slot_rect.left() + args.full_ext_w, slot_rect.bottom()),
+        )
+    };
+    let clip_rect = ui.clip_rect().intersect(slot_rect);
+    let mut ext_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .scope_id(color_dock_preset_ext_scope_id())
+            .max_rect(full_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Min)),
+    );
+    ext_ui.set_clip_rect(clip_rect);
+    ext_ui.multiply_opacity(crate::motion::panel_content_opacity(args.expand_t));
+    if !args.want_expanded {
+        ext_ui.disable();
+    }
+    ext_ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-        let draw_preset_col = |app: &mut PaperCraftApp, ui: &mut egui::Ui| -> bool {
-            ui.allocate_ui_with_layout(
-                Vec2::new(PRESET_DOCK_COL_W, args.body_h),
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| {
-                    ui.set_min_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
-                    ui.set_max_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
-                    ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
-                    draw_preset_dock_column(
-                        app,
-                        ui,
-                        args.pen_kind,
-                        PRESET_DOCK_COL_W,
-                        args.body_h,
-                        t,
-                    )
-                },
-            )
-            .inner
-        };
-        if args.presets_on_left {
-            let dragging = draw_preset_col(app, &mut ext_ui);
-            draw_color_dock_vertical_divider(&mut ext_ui, args.body_h, t);
-            dragging
-        } else {
-            draw_color_dock_vertical_divider(&mut ext_ui, args.body_h, t);
-            draw_preset_col(app, &mut ext_ui)
-        }
-    })
-    .inner
+    let draw_preset_col = |app: &mut PaperCraftApp, ui: &mut egui::Ui| -> bool {
+        ui.allocate_ui_with_layout(
+            Vec2::new(PRESET_DOCK_COL_W, args.body_h),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
+                ui.set_max_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
+                ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                draw_preset_dock_column(app, ui, args.pen_kind, PRESET_DOCK_COL_W, args.body_h, t)
+            },
+        )
+        .inner
+    };
+    if args.presets_on_left {
+        let dragging = draw_preset_col(app, &mut ext_ui);
+        draw_color_dock_vertical_divider(&mut ext_ui, args.body_h, t);
+        dragging
+    } else {
+        draw_color_dock_vertical_divider(&mut ext_ui, args.body_h, t);
+        draw_preset_col(app, &mut ext_ui)
+    }
 }
 
 struct ColorDockSideArgs {
@@ -7474,35 +7478,34 @@ fn draw_color_dock_swapping_body(
     let preset_opacity = ext_opacity * (1.0 - 0.14 * cross_dip);
     let divider_opacity = ext_opacity * (1.0 - 0.65 * cross_dip);
 
-    let preset_scroll_dragging = ui
-        .push_id("color_dock_preset_ext", |ui| {
-            let preset_rect = egui::Rect::from_min_size(
-                egui::pos2(body_rect.left() + preset_x, body_rect.top()),
-                Vec2::new(PRESET_DOCK_COL_W, args.body_h),
-            );
-            let mut preset_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(preset_rect)
-                    .layout(egui::Layout::top_down(egui::Align::Center)),
-            );
-            preset_ui.set_clip_rect(body_clip);
-            preset_ui.set_min_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
-            preset_ui.set_max_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
-            preset_ui.multiply_opacity(preset_opacity);
-            if !args.want_expanded {
-                preset_ui.disable();
-            }
-            preset_ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
-            draw_preset_dock_column(
-                app,
-                &mut preset_ui,
-                args.pen_kind,
-                PRESET_DOCK_COL_W,
-                args.body_h,
-                t,
-            )
-        })
-        .inner;
+    let preset_scroll_dragging = {
+        let preset_rect = egui::Rect::from_min_size(
+            egui::pos2(body_rect.left() + preset_x, body_rect.top()),
+            Vec2::new(PRESET_DOCK_COL_W, args.body_h),
+        );
+        let mut preset_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(color_dock_preset_ext_scope_id())
+                .max_rect(preset_rect)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+        );
+        preset_ui.set_clip_rect(body_clip);
+        preset_ui.set_min_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
+        preset_ui.set_max_size(Vec2::new(PRESET_DOCK_COL_W, args.body_h));
+        preset_ui.multiply_opacity(preset_opacity);
+        if !args.want_expanded {
+            preset_ui.disable();
+        }
+        preset_ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
+        draw_preset_dock_column(
+            app,
+            &mut preset_ui,
+            args.pen_kind,
+            PRESET_DOCK_COL_W,
+            args.body_h,
+            t,
+        )
+    };
 
     if args.body_h > 8.0 && divider_opacity > 0.01 {
         let div_x = body_rect.left() + divider_x + COLOR_DOCK_COL_DIVIDER_W * 0.5;
@@ -7515,31 +7518,30 @@ fn draw_color_dock_swapping_body(
         );
     }
 
-    let preset_toggle_resp = ui
-        .push_id("color_dock_palette_col", |ui| {
-            let color_rect = egui::Rect::from_min_size(
-                egui::pos2(body_rect.left() + color_x, body_rect.top()),
-                Vec2::new(args.layout.color_inner_w, args.body_h),
-            );
-            let mut color_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(color_rect)
-                    .layout(egui::Layout::top_down(egui::Align::Center)),
-            );
-            color_ui.set_clip_rect(body_clip);
-            color_ui.set_width(args.layout.color_inner_w);
-            color_ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
-            draw_palette_dock_controls(
-                app,
-                &mut color_ui,
-                args.layout,
-                args.spec,
-                Some(args.pen_kind),
-                args.presets_pinned,
-                t,
-            )
-        })
-        .inner;
+    let preset_toggle_resp = {
+        let color_rect = egui::Rect::from_min_size(
+            egui::pos2(body_rect.left() + color_x, body_rect.top()),
+            Vec2::new(args.layout.color_inner_w, args.body_h),
+        );
+        let mut color_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(color_dock_palette_col_scope_id())
+                .max_rect(color_rect)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+        );
+        color_ui.set_clip_rect(body_clip);
+        color_ui.set_width(args.layout.color_inner_w);
+        color_ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
+        draw_palette_dock_controls(
+            app,
+            &mut color_ui,
+            args.layout,
+            args.spec,
+            Some(args.pen_kind),
+            args.presets_pinned,
+            t,
+        )
+    };
 
     (preset_toggle_resp, preset_scroll_dragging)
 }
@@ -7570,26 +7572,29 @@ fn draw_color_dock_preset_body(
         };
         let draw_color_col =
             |app: &mut PaperCraftApp, ui: &mut egui::Ui| -> Option<egui::Response> {
-                ui.push_id("color_dock_palette_col", |ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(args.layout.color_inner_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Center),
-                        |ui| {
-                            ui.set_width(args.layout.color_inner_w);
-                            ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
-                            draw_palette_dock_controls(
-                                app,
-                                ui,
-                                args.layout,
-                                args.spec,
-                                Some(args.pen_kind),
-                                args.presets_pinned,
-                                t,
-                            )
-                        },
-                    )
-                    .inner
-                })
+                ui.scope_builder(
+                    egui::UiBuilder::new().scope_id(color_dock_palette_col_scope_id()),
+                    |ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(args.layout.color_inner_w, 0.0),
+                            egui::Layout::top_down(egui::Align::Center),
+                            |ui| {
+                                ui.set_width(args.layout.color_inner_w);
+                                ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
+                                draw_palette_dock_controls(
+                                    app,
+                                    ui,
+                                    args.layout,
+                                    args.spec,
+                                    Some(args.pen_kind),
+                                    args.presets_pinned,
+                                    t,
+                                )
+                            },
+                        )
+                        .inner
+                    },
+                )
                 .inner
             };
         if args.ext_w > 0.05 && settled_presets_on_left {
@@ -23635,5 +23640,103 @@ mod tests {
             thumb_on_click_x > thumb_before_x + 1.0,
             "slider thumb must advance toward Bold on the click frame itself (before={thumb_before_x}, click={thumb_on_click_x})"
         );
+    }
+
+    fn tap_mobile_touch(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        viewport: Vec2,
+        time: &mut f64,
+        pos: egui::Pos2,
+    ) {
+        for (phase, pressed) in [
+            (egui::TouchPhase::Start, true),
+            (egui::TouchPhase::End, false),
+        ] {
+            *time += 0.04;
+            let events = vec![
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(0),
+                    id: egui::TouchId(1),
+                    phase,
+                    pos,
+                    force: Some(1.0),
+                },
+            ];
+            let _ = step_mobile_editor_frame(ctx, app, viewport, *time, 0.04, events);
+        }
+    }
+
+    #[test]
+    fn mobile_floating_dock_presets_toggle_survives_right_side_column_mirror() {
+        let viewport = Vec2::new(390.0, 844.0);
+        for (label, pos, custom_right) in [
+            ("toolbar-left", ToolbarPosition::Left, false),
+            ("toolbar-right", ToolbarPosition::Right, false),
+            ("dock-dragged-right", ToolbarPosition::Left, true),
+        ] {
+            let mut app = make_phone_editor_app(390);
+            crate::apply_toolbar_position(&mut app, pos);
+            let mut ps = papercraft_doc::PenSettings::fountain_pen();
+            ps.size = 7.5;
+            app.session
+                .execute(
+                    "preset.save",
+                    &json!({ "name": "FP · 7.5 pt", "settings": ps, "include_color": true }),
+                )
+                .unwrap();
+            let ctx = egui::Context::default();
+            let mut time = 0.0_f64;
+            for _ in 0..10 {
+                time += 0.04;
+                let _ = step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+            }
+            if custom_right {
+                // Drag the floating dock to the right half of the phone canvas.
+                app.view.color_dock.custom_pos = Some(egui::pos2(320.0, 251.0));
+                for _ in 0..16 {
+                    time += 0.04;
+                    let _ =
+                        step_mobile_editor_frame(&ctx, &mut app, viewport, time, 0.04, Vec::new());
+                }
+            }
+            let on_left = app.view.color_dock.presets_on_left;
+            assert_eq!(
+                on_left,
+                pos == ToolbarPosition::Right || custom_right,
+                "{label}: expected presets column side"
+            );
+            let dock = app.view.color_dock.last_rect;
+            let toggle = dock_preset_toggle_btn_pos(dock, on_left);
+
+            // Single touch tap must pin presets open on both sides (egui widget IDs must stay stable).
+            tap_mobile_touch(&ctx, &mut app, viewport, &mut time, toggle);
+            assert!(
+                app.session.prefs.dock_presets_pinned,
+                "{label}: presets toggle click was lost"
+            );
+            let shapes =
+                step_mobile_editor_frame(&ctx, &mut app, viewport, time + 0.04, 0.04, Vec::new());
+            time += 0.04;
+            assert!(
+                find_text_inside_rect(&shapes, app.view.color_dock.last_rect, "7.5 pt").is_some(),
+                "{label}: pinned presets column must show saved preset"
+            );
+
+            // Tapping the toggle again unpins and collapses presets on both sides.
+            let expanded = app.view.color_dock.last_rect;
+            let toggle2 = dock_preset_toggle_btn_pos(expanded, on_left);
+            tap_mobile_touch(&ctx, &mut app, viewport, &mut time, toggle2);
+            assert!(
+                !app.session.prefs.dock_presets_pinned,
+                "{label}: presets toggle did not unpin"
+            );
+        }
     }
 }

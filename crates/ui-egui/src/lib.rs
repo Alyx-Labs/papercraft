@@ -5249,7 +5249,7 @@ impl PaperCraftApp {
             &tokens,
         );
         render_storage_banner(self, &ctx, banner_bounds, &tokens);
-        render_auto_hide_toast(self, &ctx, banner_bounds, dt, &tokens);
+        render_status_toast(self, &ctx, banner_bounds, dt, &tokens);
         if ctx.output(|o| o.cursor_icon != egui::CursorIcon::None && o.cursor_image.is_some()) {
             ctx.set_cursor_image(None);
         }
@@ -6166,7 +6166,7 @@ fn render_importing_pdf_banner(
         });
 }
 
-fn render_auto_hide_toast(
+fn render_status_toast(
     app: &mut PaperCraftApp,
     ctx: &egui::Context,
     rect: egui::Rect,
@@ -10843,6 +10843,49 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         shapes
+    }
+
+    #[test]
+    fn blueprint_status_toast_renders_the_same_confirmation_pill_as_auto_hide() {
+        fn collect_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+            fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                visit(&clipped.shape, &mut out);
+            }
+            out
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        crate::open_notebook_in_editor(&mut app, 0);
+        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
+        let mut time = 0.1_f64;
+        let _ = step_full_ui_frames(&ctx, &mut app, &mut time, 2);
+
+        for (enabled, expected) in [(true, "Blueprint: On"), (false, "Blueprint: Off")] {
+            app.view.motion.auto_hide_toast = Some(motion::AutoHideToastState::start_kind(
+                motion::StatusToastKind::Blueprint,
+                enabled,
+            ));
+            time += 0.10;
+            let shapes = step_full_ui_frames(&ctx, &mut app, &mut time, 2);
+            let texts = collect_text(&shapes);
+            assert!(
+                texts.iter().any(|s| s == expected),
+                "Blueprint toggle must render confirmation pill {expected:?}, got {texts:?}"
+            );
+        }
     }
 
     fn press_editor_key(

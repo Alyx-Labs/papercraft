@@ -852,9 +852,19 @@ fn draw_pages_header_controls_row(
         blueprint_btn_rect = bp_resp.rect;
         if bp_resp.clicked() {
             crate::canvas::commit_pending_text(app);
-            let _ = app
+            if let Ok(res) = app
                 .session
-                .execute("canvas.setPageMode", &json!({ "toggle": true }));
+                .execute("canvas.setPageMode", &json!({ "toggle": true }))
+            {
+                let enabled = res.get("mode").and_then(serde_json::Value::as_str)
+                    == Some("Blueprint");
+                app.view.motion.auto_hide_toast = Some(
+                    crate::motion::AutoHideToastState::start_kind(
+                        crate::motion::StatusToastKind::Blueprint,
+                        enabled,
+                    ),
+                );
+            }
             ui.ctx().request_repaint();
         }
     });
@@ -7317,10 +7327,20 @@ mod tests {
             app.session.prefs.canvas_page_mode,
             papercraft_doc::CanvasPageMode::Blueprint
         );
+        assert_eq!(
+            app.view.motion.auto_hide_toast.as_ref().map(|t| t.label()),
+            Some("Blueprint: On"),
+            "enabling Blueprint must show the confirmation pill"
+        );
         click_sidebar_point(&ctx, &mut app, m.blueprint_btn_rect.center(), 0.25);
         assert_eq!(
             app.session.prefs.canvas_page_mode,
             papercraft_doc::CanvasPageMode::InfiniteFlow
+        );
+        assert_eq!(
+            app.view.motion.auto_hide_toast.as_ref().map(|t| t.label()),
+            Some("Blueprint: Off"),
+            "disabling Blueprint must show the confirmation pill"
         );
     }
 

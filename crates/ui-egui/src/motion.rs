@@ -1817,9 +1817,17 @@ impl FullscreenHoldState {
     }
 }
 
-/// Transient confirmation pill shown after toggling Auto-hide toolbar from the Fullscreen button.
+/// Which chrome/canvas mode toggle a transient confirmation pill reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusToastKind {
+    AutoHide,
+    Blueprint,
+}
+
+/// Transient confirmation pill shown after toggling Auto-hide toolbar or Blueprint mode.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoHideToastState {
+    pub kind: StatusToastKind,
     pub enabled: bool,
     pub elapsed_s: f32,
     pub last_step_pass_nr: u64,
@@ -1828,7 +1836,13 @@ pub struct AutoHideToastState {
 impl AutoHideToastState {
     #[must_use]
     pub const fn start(enabled: bool) -> Self {
+        Self::start_kind(StatusToastKind::AutoHide, enabled)
+    }
+
+    #[must_use]
+    pub const fn start_kind(kind: StatusToastKind, enabled: bool) -> Self {
         Self {
+            kind,
             enabled,
             elapsed_s: 0.0,
             last_step_pass_nr: u64::MAX,
@@ -1873,10 +1887,11 @@ impl AutoHideToastState {
     /// Concise English confirmation label rendered inside the floating pill.
     #[must_use]
     pub const fn label(&self) -> &'static str {
-        if self.enabled {
-            "Auto-hide: On"
-        } else {
-            "Auto-hide: Off"
+        match (self.kind, self.enabled) {
+            (StatusToastKind::AutoHide, true) => "Auto-hide: On",
+            (StatusToastKind::AutoHide, false) => "Auto-hide: Off",
+            (StatusToastKind::Blueprint, true) => "Blueprint: On",
+            (StatusToastKind::Blueprint, false) => "Blueprint: Off",
         }
     }
 
@@ -2246,6 +2261,14 @@ mod tests {
         }
         assert_eq!(toast.alpha(), 0.0);
         assert_eq!(AutoHideToastState::start(false).label(), "Auto-hide: Off");
+        assert_eq!(
+            AutoHideToastState::start_kind(StatusToastKind::Blueprint, true).label(),
+            "Blueprint: On"
+        );
+        assert_eq!(
+            AutoHideToastState::start_kind(StatusToastKind::Blueprint, false).label(),
+            "Blueprint: Off"
+        );
     }
 
     #[test]
