@@ -1,0 +1,6 @@
+Features:
+- Toggling Blueprint mode now shows a brief "Blueprint: On/Off" confirmation pill.
+- The starter "Notes" folder in the web demo now shows a notebook icon, without overriding icons you pick.
+
+Bug Fixes:
+- Fixed the floating color dock's Presets toggle so it keeps working after you drag the dock to the right edge of the screen.
