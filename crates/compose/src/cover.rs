@@ -3,7 +3,7 @@
 use papercraft_doc::{EmbeddedCoverImage, NotebookCover};
 
 /// Returns the embedded shell-free artwork SVG (`viewBox="0 0 1536 1960"`) for illustrated covers,
-/// or `None` for plain satin covers (`Classic` and `Custom`).
+/// or `None` for `NoCover`. Plain tinted covers share the classic hardcover overlay.
 fn cover_artwork_svg(cover: NotebookCover) -> Option<&'static str> {
     match cover {
         NotebookCover::RisographArch => Some(include_str!("../assets/covers/risograph-arch.svg")),
@@ -48,22 +48,19 @@ fn cover_artwork_svg(cover: NotebookCover) -> Option<&'static str> {
     }
 }
 
-fn rgb_hex(rgb: [u8; 3]) -> String {
-    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
-}
-
-fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    let f = if t.is_finite() {
-        t.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let ch = |x: u8, y: u8| -> u8 {
-        (f32::from(x) + (f32::from(y) - f32::from(x)) * f)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    [ch(a[0], b[0]), ch(a[1], b[1]), ch(a[2], b[2])]
+/// Plain hardcovers that are tinted from `primary_color` / `spine_color` instead of carrying
+/// their own full-colour artwork.
+fn is_plain_tinted_cover(cover: NotebookCover) -> bool {
+    matches!(
+        cover,
+        NotebookCover::ClassicNavy
+            | NotebookCover::SageGreen
+            | NotebookCover::Terracotta
+            | NotebookCover::SlateGraphite
+            | NotebookCover::WarmSand
+            | NotebookCover::PlumStudio
+            | NotebookCover::Custom { .. }
+    )
 }
 
 fn extract_svg_inner(raw: &str) -> &str {
@@ -71,61 +68,6 @@ fn extract_svg_inner(raw: &str) -> &str {
     after_open
         .rfind("</svg>")
         .map_or(after_open, |idx| &after_open[..idx])
-}
-
-/// Generates the dynamic satin-gradient artwork (modeled on the graphite reference cover)
-/// for plain `Classic` and `Custom { r, g, b }` covers.
-fn build_plain_satin_artwork(cover: NotebookCover) -> String {
-    let p_rgba = cover.primary_color().to_rgba8();
-    let s_rgba = cover.spine_color().to_rgba8();
-    let primary = [p_rgba[0], p_rgba[1], p_rgba[2]];
-    let spine = [s_rgba[0], s_rgba[1], s_rgba[2]];
-
-    let (grad_end, spine_left, spine_mid, spine_right, crease_dark, crease_hi) =
-        if cover == NotebookCover::SlateGraphite {
-            (
-                [0x20, 0x23, 0x29],
-                [0x17, 0x19, 0x1E],
-                [0x22, 0x25, 0x2B],
-                [0x13, 0x15, 0x19],
-                [0x0F, 0x11, 0x14],
-                [0x4B, 0x55, 0x63],
-            )
-        } else {
-            (
-                mix_rgb(primary, [0, 0, 0], 0.24),
-                mix_rgb(spine, [0, 0, 0], 0.14),
-                mix_rgb(spine, [255, 255, 255], 0.08),
-                mix_rgb(spine, [0, 0, 0], 0.24),
-                mix_rgb(spine, [0, 0, 0], 0.36),
-                mix_rgb(primary, [255, 255, 255], 0.28),
-            )
-        };
-
-    format!(
-        "<defs>\
-           <linearGradient id=\"pcSatinGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\
-             <stop offset=\"0%\" stop-color=\"{}\"/>\
-             <stop offset=\"100%\" stop-color=\"{}\"/>\
-           </linearGradient>\
-           <linearGradient id=\"pcSatinSpine\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\
-             <stop offset=\"0%\" stop-color=\"{}\"/>\
-             <stop offset=\"80%\" stop-color=\"{}\"/>\
-             <stop offset=\"100%\" stop-color=\"{}\"/>\
-           </linearGradient>\
-         </defs>\
-         <rect width=\"1536\" height=\"1960\" fill=\"url(#pcSatinGrad)\"/>\
-         <rect x=\"0\" y=\"0\" width=\"210\" height=\"1960\" fill=\"url(#pcSatinSpine)\"/>\
-         <line x1=\"210\" y1=\"0\" x2=\"210\" y2=\"1960\" stroke=\"{}\" stroke-width=\"4\" opacity=\"0.85\"/>\
-         <line x1=\"216\" y1=\"0\" x2=\"216\" y2=\"1960\" stroke=\"{}\" stroke-width=\"2\" opacity=\"0.35\"/>",
-        rgb_hex(primary),
-        rgb_hex(grad_end),
-        rgb_hex(spine_left),
-        rgb_hex(spine_mid),
-        rgb_hex(spine_right),
-        rgb_hex(crease_dark),
-        rgb_hex(crease_hi),
-    )
 }
 
 fn build_no_cover_artwork() -> &'static str {
@@ -137,22 +79,10 @@ fn build_no_cover_artwork() -> &'static str {
 /// Returns inner SVG elements (`viewBox="0 0 1536 1960"` coordinates) for `cover`.
 #[must_use]
 pub fn cover_artwork_inner_svg(cover: NotebookCover) -> String {
-    if cover == NotebookCover::NoCover {
-        return build_no_cover_artwork().to_string();
-    }
     match cover_artwork_svg(cover) {
         Some(raw) => {
             let inner = extract_svg_inner(raw);
-            if matches!(
-                cover,
-                NotebookCover::ClassicNavy
-                    | NotebookCover::SageGreen
-                    | NotebookCover::Terracotta
-                    | NotebookCover::SlateGraphite
-                    | NotebookCover::WarmSand
-                    | NotebookCover::PlumStudio
-                    | NotebookCover::Custom { .. }
-            ) {
+            if is_plain_tinted_cover(cover) {
                 let p = cover.primary_color();
                 let s = cover.spine_color();
                 format!(
@@ -168,7 +98,7 @@ pub fn cover_artwork_inner_svg(cover: NotebookCover) -> String {
                 inner.to_string()
             }
         }
-        None => build_plain_satin_artwork(cover),
+        None => build_no_cover_artwork().to_string(),
     }
 }
 
@@ -309,5 +239,48 @@ mod tests {
             corner[0] > 180 && corner[1] < 60,
             "expected red custom cover in PDF: {corner:?}"
         );
+    }
+
+    #[test]
+    fn plain_tinted_covers_match_the_classic_hardcover_artwork() {
+        let classic = include_str!("../assets/covers/classic-hardcover.svg");
+        let mut covers = NotebookCover::ALL.to_vec();
+        covers.push(NotebookCover::Custom { r: 1, g: 2, b: 3 });
+        for cover in covers {
+            let uses_classic = cover_artwork_svg(cover).is_some_and(|svg| svg == classic);
+            assert_eq!(
+                is_plain_tinted_cover(cover),
+                uses_classic,
+                "{cover:?} tinting and artwork selection must agree"
+            );
+        }
+    }
+
+    #[test]
+    fn every_built_in_cover_renders_with_an_opaque_spine_column() {
+        let mut covers = NotebookCover::ALL.to_vec();
+        covers.push(NotebookCover::Custom {
+            r: 200,
+            g: 40,
+            b: 40,
+        });
+        for cover in covers {
+            if cover == NotebookCover::NoCover {
+                continue;
+            }
+            let rgba = render_cover_page_rgba(cover, None, 192, 245).unwrap();
+            let spine_px = &rgba[(122 * 192 + 4) * 4..(122 * 192 + 4) * 4 + 4];
+            let face_px = &rgba[(122 * 192 + 150) * 4..(122 * 192 + 150) * 4 + 4];
+            assert_eq!(spine_px[3], 255, "{cover:?} spine must be opaque");
+            assert!(
+                spine_px[..3] != face_px[..3],
+                "{cover:?} spine must differ from the cover face: {spine_px:?} vs {face_px:?}"
+            );
+            let lum = |px: &[u8]| u32::from(px[0]) * 3 + u32::from(px[1]) * 6 + u32::from(px[2]);
+            assert!(
+                lum(spine_px) < 6 * 200,
+                "{cover:?} spine should be a dark strip, got {spine_px:?}"
+            );
+        }
     }
 }

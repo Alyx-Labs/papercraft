@@ -22,7 +22,7 @@
   <rect x="236" y="76" width="1224" height="1808" rx="18" fill="none" stroke="#000000" stroke-width="2" opacity="0.12"/>
   <rect x="238" y="78" width="1220" height="1804" rx="16" fill="none" stroke="#FFFFFF" stroke-width="1.5" opacity="0.12"/>
 
-  <!-- Classic GoodNotes-style centered title label card (cx=848, y=420..680) -->
+  <!-- Classic centered title label card (cx=848, y=420..680) -->
   <rect x="488" y="424" width="720" height="256" rx="18" fill="#000000" opacity="0.14"/>
   <rect x="488" y="420" width="720" height="256" rx="18" fill="#FAF8F5" opacity="0.94"/>
   <rect x="504" y="436" width="688" height="224" rx="12" fill="none" stroke="#000000" stroke-width="1.5" opacity="0.12"/>
