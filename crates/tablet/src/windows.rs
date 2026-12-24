@@ -1972,60 +1972,75 @@ fn handle_message(message: u32, w_param: usize, read_history: bool, msg_time_ms:
     }
 }
 
+/// Runs a Win32 hook body and swallows any panic so it never unwinds across the OS callback
+/// boundary, which would otherwise abort the whole process with an unhandled exception.
+/// The installed panic hook still records the payload for diagnostics.
+fn run_hook_guarded(body: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+}
+
 unsafe extern "system" fn get_msg_proc(code: i32, w_param: usize, l_param: isize) -> isize {
     // Only record queued pointer messages when removed (`PM_REMOVE`); `PM_NOREMOVE` peeks
     // visit the same queued message multiple times and would duplicate history entries.
     if code >= 0 && (w_param & PM_REMOVE) != 0 && l_param != 0 {
         // SAFETY: Win32 guarantees `l_param` points to a valid `MSG` when `code >= 0`.
         let msg = unsafe { &*(l_param as *const MSG) };
-        if msg.message == WM_KEYDOWN {
-            let initial_press = (msg.l_param & (1 << 30)) == 0;
-            let ctrl_v = msg.w_param == VK_V && is_vk_down(VK_CONTROL) && !is_vk_down(VK_MENU);
-            let shift_insert = msg.w_param == VK_INSERT && is_vk_down(VK_SHIFT);
-            if initial_press && (ctrl_v || shift_insert) {
-                PASTE_REQUESTED.store(true, Ordering::Relaxed);
-            }
-        } else if matches!(
-            msg.message,
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL
-        ) {
-            maybe_clear_stale_pen_on_mouse(msg.time);
-        } else {
-            handle_message(msg.message, msg.w_param, true, Some(msg.time));
-        }
+        run_hook_guarded(|| on_get_message(msg));
     }
     // SAFETY: Passing through to the next hook in the chain per Win32 docs.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param) }
+}
+
+fn on_get_message(msg: &MSG) {
+    if msg.message == WM_KEYDOWN {
+        let initial_press = (msg.l_param & (1 << 30)) == 0;
+        let ctrl_v = msg.w_param == VK_V && is_vk_down(VK_CONTROL) && !is_vk_down(VK_MENU);
+        let shift_insert = msg.w_param == VK_INSERT && is_vk_down(VK_SHIFT);
+        if initial_press && (ctrl_v || shift_insert) {
+            PASTE_REQUESTED.store(true, Ordering::Relaxed);
+        }
+    } else if matches!(
+        msg.message,
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL
+    ) {
+        maybe_clear_stale_pen_on_mouse(msg.time);
+    } else {
+        handle_message(msg.message, msg.w_param, true, Some(msg.time));
+    }
 }
 
 unsafe extern "system" fn call_wnd_proc(code: i32, w_param: usize, l_param: isize) -> isize {
     if code >= 0 && l_param != 0 {
         // SAFETY: Win32 guarantees `l_param` points to a valid `CWPSTRUCT` when `code >= 0`.
         let msg = unsafe { &*(l_param as *const CWPSTRUCT) };
-        match msg.message {
-            WM_POINTERENTER => {
-                // SAFETY: `GetMessageTime` takes no pointers and returns the Win32 message tick.
-                let t = unsafe { GetMessageTime() } as u32;
-                handle_message(msg.message, msg.w_param, true, Some(t));
-            }
-            WM_POINTERLEAVE | WM_POINTERCAPTURECHANGED => {
-                handle_message(msg.message, msg.w_param, false, None);
-            }
-            WM_POINTERDEVICECHANGE | WM_POINTERDEVICEINRANGE => {
-                DEVICES_DIRTY.store(true, Ordering::Relaxed);
-            }
-            WM_KILLFOCUS => {
-                let had_pen = PEN_ID.load(Ordering::Relaxed) != NO_PEN;
-                clear_active_pen();
-                if had_pen {
-                    request_repaint();
-                }
-            }
-            _ => {}
-        }
+        run_hook_guarded(|| on_call_wnd_message(msg));
     }
     // SAFETY: Passing through to the next hook in the chain per Win32 docs.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param) }
+}
+
+fn on_call_wnd_message(msg: &CWPSTRUCT) {
+    match msg.message {
+        WM_POINTERENTER => {
+            // SAFETY: `GetMessageTime` takes no pointers and returns the Win32 message tick.
+            let t = unsafe { GetMessageTime() } as u32;
+            handle_message(msg.message, msg.w_param, true, Some(t));
+        }
+        WM_POINTERLEAVE | WM_POINTERCAPTURECHANGED => {
+            handle_message(msg.message, msg.w_param, false, None);
+        }
+        WM_POINTERDEVICECHANGE | WM_POINTERDEVICEINRANGE => {
+            DEVICES_DIRTY.store(true, Ordering::Relaxed);
+        }
+        WM_KILLFOCUS => {
+            let had_pen = PEN_ID.load(Ordering::Relaxed) != NO_PEN;
+            clear_active_pen();
+            if had_pen {
+                request_repaint();
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Thread-local Windows pointer hook handle. Removed cleanly on drop.
@@ -2798,6 +2813,22 @@ impl Drop for WindowsPrintJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::panic)]
+    fn run_hook_guarded_contains_panics_and_runs_normal_bodies() {
+        let mut ran = false;
+        run_hook_guarded(|| ran = true);
+        assert!(ran);
+
+        let after = std::panic::catch_unwind(|| {
+            run_hook_guarded(|| panic!("simulated hook failure"));
+        });
+        assert!(
+            after.is_ok(),
+            "hook panics must never unwind past the guard"
+        );
+    }
 
     #[test]
     fn pointer_device_info_layout_matches_winuser_abi() {
