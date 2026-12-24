@@ -39,7 +39,9 @@ pub use compatibility::ServerCompatibilityStatus;
 /// silently drop when sanitizing `UserStudioConfig` on push.
 /// v7 adds `UserStudioConfig::canvas_page_mode` (`InfiniteFlow` / `Blueprint`) so older v6
 /// servers cannot silently drop the user's canvas mode preference when re-serializing `studio_prefs`.
-pub const PROTOCOL_VERSION: u32 = 7;
+/// v8 adds `NotebookCover::Sunblast` (binary v2 cover tag `26` and JSON variant `"Sunblast"`)
+/// which older v7 servers would reject on decode.
+pub const PROTOCOL_VERSION: u32 = 8;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.

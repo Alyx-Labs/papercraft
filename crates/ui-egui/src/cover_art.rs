@@ -291,7 +291,12 @@ pub(crate) fn compose_notebook_cover_svg(
             let s = crate::theme::to_color32(cover.spine_color());
             format!(
                 "<rect x=\"0\" y=\"0\" width=\"1536\" height=\"1960\" fill=\"#{:02X}{:02X}{:02X}\"/><rect x=\"0\" y=\"0\" width=\"160\" height=\"1960\" fill=\"#{:02X}{:02X}{:02X}\"/>",
-                p.r(), p.g(), p.b(), s.r(), s.g(), s.b()
+                p.r(),
+                p.g(),
+                p.b(),
+                s.r(),
+                s.g(),
+                s.b()
             )
         }
         _ => String::new(),

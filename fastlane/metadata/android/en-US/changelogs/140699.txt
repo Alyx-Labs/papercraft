@@ -1,0 +1,8 @@
+Features:
+- Added the Sunblast notebook cover and refreshed the artwork for all built-in covers.
+- Classic and custom-color covers now render with a matching spine and artwork.
+
+Bug Fixes:
+- Hardened Windows pen and clipboard input hooks so an unexpected error can no longer close the app.
+
+Note: sync servers must also be updated to this version to sync notebooks that use the new cover.
