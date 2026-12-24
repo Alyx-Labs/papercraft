@@ -1,17 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
-  <rect width="1536" height="1960" fill="#EFEFEF"/>
-  <circle cx="520" cy="660" r="410" fill="#28548C" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="1440" cy="790" r="420" fill="#28548C" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="80" cy="940" r="400" fill="#4B8BBE" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="1010" cy="1080" r="430" fill="#4B8BBE" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="380" cy="1260" r="420" fill="#FFF7D6" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="1390" cy="1290" r="420" fill="#FFF7D6" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="-10" cy="1470" r="420" fill="#F4BA00" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="860" cy="1540" r="420" fill="#F4BA00" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="1640" cy="1660" r="400" fill="#F4BA00" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="160" cy="1780" r="410" fill="#F26E00" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="1220" cy="1820" r="400" fill="#F26E00" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="-100" cy="1980" r="390" fill="#E82C0C" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="660" cy="2000" r="420" fill="#E82C0C" stroke="#FFFFFF" stroke-width="4"/>
-  <circle cx="1520" cy="2100" r="380" fill="#E82C0C" stroke="#FFFFFF" stroke-width="4"/>
+  <defs>
+    <clipPath id="sunCover">
+      <rect x="160" y="0" width="1376" height="1960"/>
+    </clipPath>
+  </defs>
+  <rect width="1536" height="1960" fill="#F2EFE9"/>
+  <!-- Rhythmic scalloped retro wave bands clipped to cover face -->
+  <g clip-path="url(#sunCover)" stroke="#FFFFFF" stroke-width="5">
+    <!-- Band 1: Deep Cobalt -->
+    <path d="M 160,540 Q 504,420 848,540 T 1536,540 L 1536,1960 L 160,1960 Z" fill="#28548C"/>
+    <!-- Band 2: Sky Blue -->
+    <path d="M 160,780 Q 504,660 848,780 T 1536,780 L 1536,1960 L 160,1960 Z" fill="#4B8BBE"/>
+    <!-- Band 3: Warm Cream -->
+    <path d="M 160,1020 Q 504,900 848,1020 T 1536,1020 L 1536,1960 L 160,1960 Z" fill="#FFF7D6"/>
+    <!-- Band 4: Marigold -->
+    <path d="M 160,1260 Q 504,1140 848,1260 T 1536,1260 L 1536,1960 L 160,1960 Z" fill="#F4BA00"/>
+    <!-- Band 5: Tangerine -->
+    <path d="M 160,1500 Q 504,1380 848,1500 T 1536,1500 L 1536,1960 L 160,1960 Z" fill="#F26E00"/>
+    <!-- Band 6: Vermilion -->
+    <path d="M 160,1740 Q 504,1620 848,1740 T 1536,1740 L 1536,1960 L 160,1960 Z" fill="#E82C0C"/>
+  </g>
+  <!-- Consistent 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#1B365D"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#FFFFFF" stroke-width="3" opacity="0.5"/>
 </svg>
