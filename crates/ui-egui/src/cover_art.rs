@@ -285,7 +285,8 @@ pub(crate) fn compose_notebook_cover_svg(
         | NotebookCover::Terracotta
         | NotebookCover::SlateGraphite
         | NotebookCover::WarmSand
-        | NotebookCover::PlumStudio => {
+        | NotebookCover::PlumStudio
+        | NotebookCover::Custom { .. } => {
             let p = crate::theme::to_color32(cover.primary_color());
             let s = crate::theme::to_color32(cover.spine_color());
             format!(

@@ -40,8 +40,9 @@ fn cover_artwork_svg(cover: NotebookCover) -> Option<&'static str> {
         | NotebookCover::Terracotta
         | NotebookCover::SlateGraphite
         | NotebookCover::WarmSand
-        | NotebookCover::PlumStudio => Some(include_str!("../assets/covers/classic-hardcover.svg")),
-        NotebookCover::Custom { .. } | NotebookCover::NoCover => None,
+        | NotebookCover::PlumStudio
+        | NotebookCover::Custom { .. } => Some(include_str!("../assets/covers/classic-hardcover.svg")),
+        NotebookCover::NoCover => None,
     }
 }
 
