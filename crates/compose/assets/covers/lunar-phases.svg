@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <rect width="1536" height="1960" fill="#131A26"/>
+  <!-- Fine vertical celestial axis at cx=848 -->
+  <line x1="848" y1="120" x2="848" y2="1840" stroke="#EDE7D9" stroke-width="2" opacity="0.22"/>
+  <circle cx="848" cy="980" r="320" fill="none" stroke="#EDE7D9" stroke-width="1.5" stroke-dasharray="10 10" opacity="0.2"/>
+  <!-- 7 Lunar Phases along cx=848 -->
+  <!-- 1. New Moon (top) -->
+  <circle cx="848" cy="260" r="68" fill="none" stroke="#EDE7D9" stroke-width="3" opacity="0.65"/>
+  <!-- 2. Waxing Crescent -->
+  <path d="M 848,432 A 68,68 0 1 1 848,568 A 48,68 0 1 0 848,432 Z" fill="#EDE7D9" opacity="0.88"/>
+  <!-- 3. First Quarter -->
+  <path d="M 848,672 A 68,68 0 1 1 848,808 Z" fill="#EDE7D9" opacity="0.92"/>
+  <!-- 4. Full Moon (center) -->
+  <circle cx="848" cy="980" r="88" fill="#EDE7D9"/>
+  <circle cx="848" cy="980" r="112" fill="none" stroke="#EDE7D9" stroke-width="2" opacity="0.35"/>
+  <!-- 5. Last Quarter -->
+  <path d="M 848,1152 A 68,68 0 1 0 848,1288 Z" fill="#EDE7D9" opacity="0.92"/>
+  <!-- 6. Waning Crescent -->
+  <path d="M 848,1392 A 68,68 0 1 0 848,1528 A 48,68 0 1 1 848,1392 Z" fill="#EDE7D9" opacity="0.88"/>
+  <!-- 7. New Moon (bottom) -->
+  <circle cx="848" cy="1700" r="68" fill="none" stroke="#EDE7D9" stroke-width="3" opacity="0.65"/>
+  <!-- Subtle stars -->
+  <g fill="#EDE7D9" opacity="0.55">
+    <circle cx="440" cy="420" r="4"/><circle cx="1260" cy="540" r="5"/>
+    <circle cx="480" cy="1380" r="4.5"/><circle cx="1200" cy="1520" r="4"/>
+  </g>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#0B1018"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#EDE7D9" stroke-width="2.5" opacity="0.35"/>
+</svg>

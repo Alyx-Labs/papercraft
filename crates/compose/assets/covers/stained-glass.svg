@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <rect width="1536" height="1960" fill="#1F242D"/>
+  <!-- Architectural Stained-Glass Mosaic centered on cover face (160..1536) -->
+  <g stroke="#1F242D" stroke-width="10" stroke-linejoin="round">
+    <!-- Top row facets -->
+    <polygon points="220,80 848,80 540,560 220,560" fill="#E9B85B"/>
+    <polygon points="848,80 1476,80 1476,560 1156,560" fill="#4A7C8C"/>
+    <polygon points="540,560 848,80 1156,560" fill="#D9725B"/>
+    <!-- Middle rose/prism -->
+    <polygon points="220,560 540,560 848,980 220,980" fill="#3B6273"/>
+    <polygon points="1156,560 1476,560 1476,980 848,980" fill="#E39B6D"/>
+    <polygon points="540,560 1156,560 848,980" fill="#F2E7D5"/>
+    <!-- Lower prism -->
+    <polygon points="220,980 848,980 540,1400 220,1400" fill="#D9725B"/>
+    <polygon points="848,980 1476,980 1476,1400 1156,1400" fill="#6F9A8D"/>
+    <polygon points="540,1400 848,980 1156,1400" fill="#E9B85B"/>
+    <!-- Bottom base facets -->
+    <polygon points="220,1400 540,1400 848,1880 220,1880" fill="#6F9A8D"/>
+    <polygon points="1156,1400 1476,1400 1476,1880 848,1880" fill="#3B6273"/>
+    <polygon points="540,1400 1156,1400 848,1880" fill="#D4847C"/>
+  </g>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#14171D"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#F2E7D5" stroke-width="2.5" opacity="0.25"/>
+</svg>

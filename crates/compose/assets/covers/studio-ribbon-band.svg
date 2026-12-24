@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960" style="color: #2F5D50;">
+  <defs>
+    <pattern id="ribCloth" width="12" height="12" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="3" x2="12" y2="3" stroke="#FFFFFF" stroke-width="1" opacity="0.04"/>
+      <line x1="0" y1="9" x2="12" y2="9" stroke="#000000" stroke-width="1" opacity="0.04"/>
+      <line x1="3" y1="0" x2="3" y2="12" stroke="#FFFFFF" stroke-width="1" opacity="0.03"/>
+      <line x1="9" y1="0" x2="9" y2="12" stroke="#000000" stroke-width="1" opacity="0.03"/>
+    </pattern>
+    <linearGradient id="ribSheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Single dynamic base color -->
+  <rect id="baseColor" width="1536" height="1960" fill="currentColor"/>
+  <rect width="1536" height="1960" fill="url(#ribCloth)"/>
+  <rect width="1536" height="1960" fill="url(#ribSheen)"/>
+
+  <!-- Vertical elastic closure band on right third -->
+  <rect x="1236" y="0" width="68" height="1960" fill="#000000" opacity="0.22"/>
+  <line x1="1234" y1="0" x2="1234" y2="1960" stroke="#000000" stroke-width="3" opacity="0.24"/>
+  <line x1="1306" y1="0" x2="1306" y2="1960" stroke="#FFFFFF" stroke-width="1.5" opacity="0.16"/>
+
+  <!-- Horizontal wrap-around paper belly-band label (x=160..1536, y=460..740) -->
+  <rect x="160" y="468" width="1376" height="280" fill="#000000" opacity="0.14"/>
+  <rect x="160" y="460" width="1376" height="280" fill="#FAF8F5" opacity="0.95"/>
+  <line x1="160" y1="484" x2="1536" y2="484" stroke="#000000" stroke-width="1.5" opacity="0.12"/>
+  <line x1="160" y1="716" x2="1536" y2="716" stroke="#000000" stroke-width="1.5" opacity="0.12"/>
+  <!-- Writing lines centered on cover face -->
+  <line x1="428" y1="564" x2="1268" y2="564" stroke="#000000" stroke-width="2" opacity="0.14"/>
+  <line x1="428" y1="628" x2="1268" y2="628" stroke="#000000" stroke-width="2" opacity="0.11"/>
+  <line x1="568" y1="684" x2="1128" y2="684" stroke="#000000" stroke-width="1.5" opacity="0.09"/>
+
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#000000" opacity="0.25"/>
+  <line x1="142" y1="0" x2="142" y2="1960" stroke="#FFFFFF" stroke-width="1.5" stroke-dasharray="10 10" opacity="0.18"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#000000" stroke-width="4" opacity="0.34"/>
+  <line x1="164" y1="0" x2="164" y2="1960" stroke="#FFFFFF" stroke-width="2" opacity="0.18"/>
+</svg>

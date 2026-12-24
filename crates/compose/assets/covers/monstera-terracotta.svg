@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <clipPath id="monstCover">
+      <rect x="160" y="0" width="1376" height="1960"/>
+    </clipPath>
+  </defs>
+  <!-- Warm terracotta ground -->
+  <rect width="1536" height="1960" fill="#B85D43"/>
+
+  <g clip-path="url(#monstCover)">
+    <!-- Centered linen arch backdrop (cx=848) -->
+    <path d="M 328,1960 V 740 A 520,520 0 0 1 1368,740 V 1960 Z" fill="#F5EFE6"/>
+    <!-- Subtle terracotta sun disc behind foliage -->
+    <circle cx="848" cy="640" r="220" fill="#D98A6C" opacity="0.35"/>
+
+    <!-- Arching botanical stems -->
+    <g fill="none" stroke="#263F34" stroke-width="14" stroke-linecap="round">
+      <path d="M 740,1960 Q 700,1400 540,920"/>
+      <path d="M 920,1960 Q 980,1420 1040,1040"/>
+    </g>
+
+    <!-- Main Deep-Olive Monstera Deliciosa Leaf (upper-left / center) -->
+    <g transform="translate(560,820) rotate(-14)">
+      <path d="M 0,-360
+               C 90,-360 175,-310 230,-230
+               L 120,-175 L 265,-165
+               C 295,-105 305,-40 295,20
+               L 145,10 L 285,80
+               C 265,160 220,225 160,275
+               L 90,190 L 125,305
+               C 75,335 30,340 0,320
+               C -30,340 -75,335 -125,305
+               L -90,190 L -160,275
+               C -220,225 -265,160 -285,80
+               L -145,10 L -295,20
+               C -305,-40 -295,-105 -265,-165
+               L -120,-175 L -230,-230
+               C -175,-310 -90,-360 0,-360 Z"
+            fill="#263F34"/>
+      <!-- Natural inner fenestration holes -->
+      <ellipse cx="78" cy="-85" rx="36" ry="18" transform="rotate(-18 78 -85)" fill="#F5EFE6"/>
+      <ellipse cx="-78" cy="-85" rx="36" ry="18" transform="rotate(18 -78 -85)" fill="#F5EFE6"/>
+      <ellipse cx="88" cy="105" rx="34" ry="16" transform="rotate(12 88 105)" fill="#F5EFE6"/>
+      <ellipse cx="-88" cy="105" rx="34" ry="16" transform="rotate(-12 -88 105)" fill="#F5EFE6"/>
+      <!-- Midrib vein -->
+      <line x1="0" y1="-290" x2="0" y2="300" stroke="#F5EFE6" stroke-width="6" stroke-linecap="round" opacity="0.35"/>
+    </g>
+
+    <!-- Secondary Sage Monstera Leaf (lower-right) -->
+    <g transform="translate(1060,1260) rotate(22) scale(0.84)">
+      <path d="M 0,-360
+               C 90,-360 175,-310 230,-230
+               L 120,-175 L 265,-165
+               C 295,-105 305,-40 295,20
+               L 145,10 L 285,80
+               C 265,160 220,225 160,275
+               L 90,190 L 125,305
+               C 75,335 30,340 0,320
+               C -30,340 -75,335 -125,305
+               L -90,190 L -160,275
+               C -220,225 -265,160 -285,80
+               L -145,10 L -295,20
+               C -305,-40 -295,-105 -265,-165
+               L -120,-175 L -230,-230
+               C -175,-310 -90,-360 0,-360 Z"
+            fill="#557867"/>
+      <ellipse cx="78" cy="-85" rx="34" ry="16" transform="rotate(-18 78 -85)" fill="#F5EFE6"/>
+      <ellipse cx="-78" cy="-85" rx="34" ry="16" transform="rotate(18 -78 -85)" fill="#F5EFE6"/>
+      <line x1="0" y1="-280" x2="0" y2="290" stroke="#F5EFE6" stroke-width="6" stroke-linecap="round" opacity="0.35"/>
+    </g>
+  </g>
+
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#8C422D"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#6B301F" stroke-width="4"/>
+</svg>

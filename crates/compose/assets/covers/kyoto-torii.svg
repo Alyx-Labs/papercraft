@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <rect width="1536" height="1960" fill="#F5EFE6"/>
+  <!-- Soft rising sun -->
+  <circle cx="848" cy="680" r="240" fill="#E9B872" opacity="0.88"/>
+  <!-- Calm indigo water base -->
+  <rect x="160" y="1360" width="1376" height="600" fill="#274059"/>
+  <g stroke="#F5EFE6" stroke-width="3" opacity="0.35">
+    <line x1="560" y1="1450" x2="1136" y2="1450"/>
+    <line x1="640" y1="1520" x2="1056" y2="1520"/>
+    <line x1="700" y1="1590" x2="996" y2="1590"/>
+  </g>
+  <!-- Minimalist Japanese Torii Gate centered at x=848 -->
+  <g fill="#C94032">
+    <!-- Top Kasagi curved lintel -->
+    <path d="M 428,680 Q 848,740 1268,680 L 1248,732 Q 848,780 448,732 Z"/>
+    <!-- Secondary Nuki beam -->
+    <rect x="498" y="810" width="700" height="36" rx="4"/>
+    <!-- Center strut -->
+    <rect x="830" y="732" width="36" height="90"/>
+    <!-- Left & Right Hashira pillars -->
+    <rect x="578" y="732" width="44" height="628"/>
+    <rect x="1074" y="732" width="44" height="628"/>
+    <!-- Dark stone bases -->
+    <rect x="568" y="1290" width="64" height="70" fill="#1E293B"/>
+    <rect x="1064" y="1290" width="64" height="70" fill="#1E293B"/>
+  </g>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#1E3246"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#13212E" stroke-width="4"/>
+</svg>

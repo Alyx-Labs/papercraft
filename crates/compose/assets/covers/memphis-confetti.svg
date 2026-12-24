@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <pattern id="memphisTile" width="344" height="344" patternUnits="userSpaceOnUse" x="160">
+      <rect width="344" height="344" fill="#EAF2EE"/>
+      <!-- Coral semi-circle -->
+      <path d="M 40,90 A 45,45 0 0 1 130,90 Z" fill="#E06D53"/>
+      <!-- Mustard zigzag -->
+      <polyline points="200,50 230,80 260,50 290,80" fill="none" stroke="#EAB308" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Cobalt circle ring -->
+      <circle cx="260" cy="210" r="36" fill="none" stroke="#2563EB" stroke-width="12"/>
+      <!-- Dark ink squiggle -->
+      <path d="M 46,210 Q 76,170 106,210 T 166,210" fill="none" stroke="#1F242D" stroke-width="9" stroke-linecap="round"/>
+      <!-- Pill confetti -->
+      <rect x="140" y="110" width="44" height="16" rx="8" transform="rotate(-35 162 118)" fill="#1F242D"/>
+      <rect x="70" y="280" width="48" height="16" rx="8" transform="rotate(25 94 288)" fill="#EAB308"/>
+      <circle cx="210" cy="295" r="12" fill="#E06D53"/>
+      <polygon points="300,130 326,170 274,170" fill="#5D8271"/>
+    </pattern>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#memphisTile)"/>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#1F242D"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#EAB308" stroke-width="4"/>
+</svg>

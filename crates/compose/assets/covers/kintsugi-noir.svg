@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <!-- Strictly inset clip so no stroke ever leaks past the spine or outer edges -->
+    <clipPath id="kintFrameClip">
+      <rect x="216" y="56" width="1264" height="1848" rx="4"/>
+    </clipPath>
+
+    <linearGradient id="stoneGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E2026"/>
+      <stop offset="50%" stop-color="#14151A"/>
+      <stop offset="100%" stop-color="#1B1D24"/>
+    </linearGradient>
+
+    <radialGradient id="marbleGlow" cx="55%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#2B2E38" stop-opacity="0.55"/>
+      <stop offset="65%" stop-color="#17181E" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#0E0F13" stop-opacity="0.6"/>
+    </radialGradient>
+
+    <linearGradient id="goldLeaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F6DC8C"/>
+      <stop offset="45%" stop-color="#D9A84E"/>
+      <stop offset="100%" stop-color="#B07E28"/>
+    </linearGradient>
+
+    <linearGradient id="spineGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0B0C10"/>
+      <stop offset="45%" stop-color="#13151B"/>
+      <stop offset="100%" stop-color="#0A0B0E"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base Dark Stone -->
+  <rect width="1536" height="1960" fill="url(#stoneGrad)"/>
+  <rect x="160" y="0" width="1376" height="1960" fill="url(#marbleGlow)"/>
+
+  <!-- Contained Kintsugi Artwork (strictly clipped inside inset frame) -->
+  <g clip-path="url(#kintFrameClip)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Subtle smoky mineral marble veins -->
+    <g stroke="#2C303A" opacity="0.42">
+      <path d="M 216,320 C 480,380 640,260 920,340 C 1180,410 1320,300 1480,360" stroke-width="24"/>
+      <path d="M 216,1240 C 440,1180 720,1340 980,1260 C 1220,1190 1360,1280 1480,1220" stroke-width="28"/>
+      <path d="M 680,56 C 620,420 780,760 660,1120 C 560,1420 700,1680 640,1904" stroke-width="22"/>
+    </g>
+
+    <!-- 1. Stone fracture recessed shadow (all branches share exact junction vertices) -->
+    <g stroke="#08090C" opacity="0.88">
+      <!-- Main Horizontal: (216,560) -> J0(380,622) -> J1(540,680) -> J2(860,740) -> J3(1120,760) -> (1480,810) -->
+      <path d="M 216,560 C 275,575 330,602 380,622 C 435,642 488,665 540,680 C 650,715 760,750 860,740 C 955,730 1040,740 1120,760 C 1240,790 1360,835 1480,810" stroke-width="16"/>
+      <!-- Main Vertical: J2(860,740) -> J4(842,1080) -> J7(805,1340) -> J5(760,1480) -> (640,1904) -->
+      <path d="M 860,740 C 820,860 830,975 842,1080 C 855,1180 835,1265 805,1340 C 788,1390 775,1440 760,1480 C 700,1580 685,1750 640,1904" stroke-width="15"/>
+      <!-- Upper Branch from exact J1(540,680) -->
+      <path d="M 540,680 C 570,480 510,270 640,56" stroke-width="11"/>
+      <!-- Mid-Right Branch from exact J4(842,1080) -->
+      <path d="M 842,1080 C 1030,1135 1240,1045 1480,1190" stroke-width="11"/>
+      <!-- Lower-Left Branch from exact J5(760,1480) -->
+      <path d="M 760,1480 C 560,1440 380,1540 216,1440" stroke-width="10"/>
+      <!-- Hairline shadow from exact J3(1120,760) -->
+      <path d="M 1120,760 C 1170,620 1255,530 1345,460" stroke-width="7"/>
+      <!-- Hairline shadow from exact J0(380,622) -->
+      <path d="M 380,622 C 340,745 310,850 275,940" stroke-width="6"/>
+      <!-- Hairline shadow from exact J7(805,1340) -->
+      <path d="M 805,1340 C 920,1415 1035,1510 1120,1640" stroke-width="7"/>
+    </g>
+
+    <!-- 2. Primary Gold-Leaf Kintsugi Veins (exact shared junctions, zero crossover) -->
+    <g stroke="url(#goldLeaf)">
+      <path d="M 216,560 C 275,575 330,602 380,622 C 435,642 488,665 540,680 C 650,715 760,750 860,740 C 955,730 1040,740 1120,760 C 1240,790 1360,835 1480,810" stroke-width="8"/>
+      <path d="M 860,740 C 820,860 830,975 842,1080 C 855,1180 835,1265 805,1340 C 788,1390 775,1440 760,1480 C 700,1580 685,1750 640,1904" stroke-width="7.5"/>
+      <path d="M 540,680 C 570,480 510,270 640,56" stroke-width="5.5"/>
+      <path d="M 842,1080 C 1030,1135 1240,1045 1480,1190" stroke-width="5.5"/>
+      <path d="M 760,1480 C 560,1440 380,1540 216,1440" stroke-width="5"/>
+      <path d="M 1120,760 C 1170,620 1255,530 1345,460" stroke-width="3.2"/>
+      <path d="M 380,622 C 340,745 310,850 275,940" stroke-width="2.8"/>
+      <path d="M 805,1340 C 920,1415 1035,1510 1120,1640" stroke-width="3.2"/>
+    </g>
+
+    <!-- 3. Bright Gold-Leaf Specular Highlight (unified across all junctions) -->
+    <g stroke="#FDE68A" opacity="0.72">
+      <path d="M 216,560 C 275,575 330,602 380,622 C 435,642 488,665 540,680 C 650,715 760,750 860,740 C 955,730 1040,740 1120,760 C 1240,790 1360,835 1480,810" stroke-width="2"/>
+      <path d="M 860,740 C 820,860 830,975 842,1080 C 855,1180 835,1265 805,1340 C 788,1390 775,1440 760,1480 C 700,1580 685,1750 640,1904" stroke-width="1.8"/>
+      <path d="M 540,680 C 570,480 510,270 640,56" stroke-width="1.4"/>
+      <path d="M 842,1080 C 1030,1135 1240,1045 1480,1190" stroke-width="1.4"/>
+      <path d="M 760,1480 C 560,1440 380,1540 216,1440" stroke-width="1.2"/>
+    </g>
+  </g>
+
+  <!-- Crisp Inset Gold Frame -->
+  <rect x="216" y="56" width="1264" height="1848" rx="4" fill="none" stroke="#D9A84E" stroke-width="2.5" opacity="0.55"/>
+
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="url(#spineGrad)"/>
+  <line x1="138" y1="0" x2="138" y2="1960" stroke="#D9A84E" stroke-width="1.8" opacity="0.4"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#D9A84E" stroke-width="3" opacity="0.65"/>
+</svg>

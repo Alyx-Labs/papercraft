@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <!-- Seamless Japanese Seigaiha wave pattern (200x100) -->
+    <pattern id="seigaiha" width="200" height="100" patternUnits="userSpaceOnUse" x="160">
+      <rect width="200" height="100" fill="#1A2E4C"/>
+      <!-- Row 1 (back) -->
+      <g transform="translate(0,50)">
+        <circle cx="0" cy="0" r="96" fill="#233E66" stroke="#F2ECE1" stroke-width="3"/>
+        <circle cx="0" cy="0" r="72" fill="#1A2E4C" stroke="#D4A853" stroke-width="2.5"/>
+        <circle cx="0" cy="0" r="48" fill="#2E4F7E" stroke="#F2ECE1" stroke-width="2.5"/>
+        <circle cx="0" cy="0" r="24" fill="#1A2E4C" stroke="#F2ECE1" stroke-width="2.5"/>
+        <circle cx="200" cy="0" r="96" fill="#233E66" stroke="#F2ECE1" stroke-width="3"/>
+        <circle cx="200" cy="0" r="72" fill="#1A2E4C" stroke="#D4A853" stroke-width="2.5"/>
+        <circle cx="200" cy="0" r="48" fill="#2E4F7E" stroke="#F2ECE1" stroke-width="2.5"/>
+        <circle cx="200" cy="0" r="24" fill="#1A2E4C" stroke="#F2ECE1" stroke-width="2.5"/>
+      </g>
+      <!-- Row 2 (staggered) -->
+      <g transform="translate(100,100)">
+        <circle cx="0" cy="0" r="96" fill="#233E66" stroke="#F2ECE1" stroke-width="3"/>
+        <circle cx="0" cy="0" r="72" fill="#1A2E4C" stroke="#D4A853" stroke-width="2.5"/>
+        <circle cx="0" cy="0" r="48" fill="#2E4F7E" stroke="#F2ECE1" stroke-width="2.5"/>
+        <circle cx="0" cy="0" r="24" fill="#1A2E4C" stroke="#F2ECE1" stroke-width="2.5"/>
+      </g>
+      <!-- Top wrap -->
+      <g transform="translate(100,0)">
+        <circle cx="0" cy="0" r="96" fill="#233E66" stroke="#F2ECE1" stroke-width="3"/>
+        <circle cx="0" cy="0" r="72" fill="#1A2E4C" stroke="#D4A853" stroke-width="2.5"/>
+        <circle cx="0" cy="0" r="48" fill="#2E4F7E" stroke="#F2ECE1" stroke-width="2.5"/>
+        <circle cx="0" cy="0" r="24" fill="#1A2E4C" stroke="#F2ECE1" stroke-width="2.5"/>
+      </g>
+    </pattern>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#seigaiha)"/>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#101E33"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#D4A853" stroke-width="3" opacity="0.75"/>
+</svg>

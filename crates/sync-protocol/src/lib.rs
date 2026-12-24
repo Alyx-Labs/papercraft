@@ -41,7 +41,9 @@ pub use compatibility::ServerCompatibilityStatus;
 /// servers cannot silently drop the user's canvas mode preference when re-serializing `studio_prefs`.
 /// v8 adds `NotebookCover::Sunblast` (binary v2 cover tag `26` and JSON variant `"Sunblast"`)
 /// which older v7 servers would reject on decode.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// v9 adds the Studio, Specialty Bindings, Editorial, and Textured cover presets (binary v2
+/// cover tags `27..=48` and JSON variant names), which older v8 servers would reject on decode.
+pub const PROTOCOL_VERSION: u32 = 9;
 /// Minimum `papercraft-server` SemVer compatible with this client.
 /// Bump whenever a change to `Document`, `UserStudioConfig`, `.pcraft` binary encoding,
 /// or sync payloads could cause silent field loss or payload rejection on an older server.

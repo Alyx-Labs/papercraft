@@ -35,6 +35,60 @@ fn cover_artwork_svg(cover: NotebookCover) -> Option<&'static str> {
         NotebookCover::WovenHerringbone => {
             Some(include_str!("../assets/covers/woven-herringbone.svg"))
         }
+        NotebookCover::StudioClassicLabel => {
+            Some(include_str!("../assets/covers/studio-classic-label.svg"))
+        }
+        NotebookCover::StudioRibbonBand => {
+            Some(include_str!("../assets/covers/studio-ribbon-band.svg"))
+        }
+        NotebookCover::StudioArchivalIndex => {
+            Some(include_str!("../assets/covers/studio-archival-index.svg"))
+        }
+        NotebookCover::StudioCornerFrame => {
+            Some(include_str!("../assets/covers/studio-corner-frame.svg"))
+        }
+        NotebookCover::StudioCompositionClassic => {
+            Some(include_str!("../assets/covers/studio-composition-classic.svg"))
+        }
+        NotebookCover::StudioOvalCrest => {
+            Some(include_str!("../assets/covers/studio-oval-crest.svg"))
+        }
+        NotebookCover::BindingSpiralWire => {
+            Some(include_str!("../assets/covers/bindings-spiral-wire.svg"))
+        }
+        NotebookCover::BindingJapaneseStabBound => {
+            Some(include_str!("../assets/covers/bindings-japanese-stab-bound.svg"))
+        }
+        NotebookCover::BindingFieldNotesKraft => {
+            Some(include_str!("../assets/covers/bindings-field-notes-kraft.svg"))
+        }
+        NotebookCover::BindingLeatherSnapBinder => {
+            Some(include_str!("../assets/covers/bindings-leather-snap-binder.svg"))
+        }
+        NotebookCover::BindingDieCutTabbed => {
+            Some(include_str!("../assets/covers/bindings-die-cut-tabbed.svg"))
+        }
+        NotebookCover::SolsticeEclipse => Some(include_str!("../assets/covers/solstice-eclipse.svg")),
+        NotebookCover::CalderMobile => Some(include_str!("../assets/covers/calder-mobile.svg")),
+        NotebookCover::StainedGlass => Some(include_str!("../assets/covers/stained-glass.svg")),
+        NotebookCover::MonsteraTerracotta => {
+            Some(include_str!("../assets/covers/monstera-terracotta.svg"))
+        }
+        NotebookCover::SynthwaveHorizon => {
+            Some(include_str!("../assets/covers/synthwave-horizon.svg"))
+        }
+        NotebookCover::KyotoTorii => Some(include_str!("../assets/covers/kyoto-torii.svg")),
+        NotebookCover::LunarPhases => Some(include_str!("../assets/covers/lunar-phases.svg")),
+        NotebookCover::SeigaihaIndigo => {
+            Some(include_str!("../assets/covers/seigaiha-indigo.svg"))
+        }
+        NotebookCover::ArtDecoGatsby => {
+            Some(include_str!("../assets/covers/art-deco-gatsby.svg"))
+        }
+        NotebookCover::KintsugiNoir => Some(include_str!("../assets/covers/kintsugi-noir.svg")),
+        NotebookCover::MemphisConfetti => {
+            Some(include_str!("../assets/covers/memphis-confetti.svg"))
+        }
         NotebookCover::ClassicNavy
         | NotebookCover::SageGreen
         | NotebookCover::Terracotta
@@ -63,11 +117,32 @@ fn is_plain_tinted_cover(cover: NotebookCover) -> bool {
     )
 }
 
-fn extract_svg_inner(raw: &str) -> &str {
-    let after_open = raw.find('>').map_or(raw, |idx| &raw[idx + 1..]);
-    after_open
+fn extract_svg_inner(raw: &str) -> String {
+    let Some(open_end) = raw.find('>') else {
+        return raw.to_string();
+    };
+    let after_open = &raw[open_end + 1..];
+    let inner = after_open
         .rfind("</svg>")
-        .map_or(after_open, |idx| &after_open[..idx])
+        .map_or(after_open, |idx| &after_open[..idx]);
+
+    // The generated cloth and binding covers use `currentColor` for their base layer.
+    // Preserve the root color when embedding only the artwork contents in the shell SVG.
+    let root = &raw[..open_end];
+    let color = root
+        .split_once("style=\"")
+        .and_then(|(_, style)| style.split_once('"').map(|(value, _)| value))
+        .and_then(|style| {
+            style.split(';').find_map(|declaration| {
+                let (property, value) = declaration.split_once(':')?;
+                (property.trim() == "color").then(|| value.trim())
+            })
+        })
+        .filter(|value| !value.is_empty());
+    match color {
+        Some(color) => format!("<g color=\"{color}\">{inner}</g>"),
+        None => inner.to_string(),
+    }
 }
 
 fn build_no_cover_artwork() -> &'static str {
@@ -95,7 +170,7 @@ pub fn cover_artwork_inner_svg(cover: NotebookCover) -> String {
                     (s.b * 255.0) as u8,
                 )
             } else {
-                inner.to_string()
+                inner
             }
         }
         None => build_no_cover_artwork().to_string(),

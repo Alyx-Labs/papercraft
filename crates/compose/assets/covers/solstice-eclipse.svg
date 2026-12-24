@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <linearGradient id="eclipseSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#141326"/>
+      <stop offset="58%" stop-color="#2D2340"/>
+      <stop offset="100%" stop-color="#8C463B"/>
+    </linearGradient>
+    <radialGradient id="coronaGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="35%" stop-color="#FDE68A" stop-opacity="0.9"/>
+      <stop offset="58%" stop-color="#F59E0B" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#eclipseSky)"/>
+  <!-- Corona & Eclipse centered at (848, 760) -->
+  <circle cx="848" cy="760" r="440" fill="url(#coronaGlow)"/>
+  <circle cx="848" cy="760" r="310" fill="none" stroke="#FDE68A" stroke-width="2" opacity="0.35"/>
+  <circle cx="848" cy="760" r="218" fill="#FDE68A"/>
+  <circle cx="848" cy="760" r="204" fill="#141326"/>
+  <!-- Delicate starfield -->
+  <g fill="#FEF3C7" opacity="0.75">
+    <circle cx="380" cy="260" r="4"/><circle cx="1280" cy="310" r="5"/>
+    <circle cx="520" cy="410" r="3"/><circle cx="1160" cy="520" r="3.5"/>
+    <circle cx="720" cy="210" r="3"/><circle cx="1020" cy="240" r="4"/>
+  </g>
+  <!-- Layered desert horizon silhouettes -->
+  <path d="M 160,1520 Q 540,1400 940,1500 T 1536,1440 L 1536,1960 L 160,1960 Z" fill="#592828"/>
+  <path d="M 160,1680 Q 620,1570 1040,1690 T 1536,1640 L 1536,1960 L 160,1960 Z" fill="#2A141A"/>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#0D0C18"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#FDE68A" stroke-width="2.5" opacity="0.45"/>
+</svg>

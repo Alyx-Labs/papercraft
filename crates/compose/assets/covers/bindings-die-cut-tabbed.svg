@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960" style="color: #2B3A4A;">
+  <!-- Stepped Divider Index Tabs on right edge (x=1440..1536) -->
+  <path d="M 1400,260 H 1512 A 24,24 0 0 1 1536,284 V 540 A 24,24 0 0 1 1512,564 H 1400 Z" fill="#EAB308"/>
+  <path d="M 1400,600 H 1512 A 24,24 0 0 1 1536,624 V 880 A 24,24 0 0 1 1512,904 H 1400 Z" fill="#E07A5F"/>
+  <path d="M 1400,940 H 1512 A 24,24 0 0 1 1536,964 V 1220 A 24,24 0 0 1 1512,1244 H 1400 Z" fill="#81B29A"/>
+
+  <!-- Main cover body (x=0..1448) -->
+  <rect id="baseColor" x="0" y="0" width="1448" height="1960" fill="currentColor"/>
+
+  <!-- Architectural Die-Cut Arch Window revealing cream endpaper with writing lines -->
+  <path d="M 444,1220 V 660 A 360,360 0 0 1 1164,660 V 1220 Z" fill="#000000" opacity="0.22"/>
+  <path d="M 456,1220 V 672 A 348,348 0 0 1 1152,672 V 1220 Z" fill="#FAF8F5"/>
+  <!-- Writing lines inside the die-cut window -->
+  <line x1="536" y1="740" x2="1072" y2="740" stroke="#000000" stroke-width="2" opacity="0.16"/>
+  <line x1="536" y1="840" x2="1072" y2="840" stroke="#000000" stroke-width="2" opacity="0.14"/>
+  <line x1="536" y1="940" x2="1072" y2="940" stroke="#000000" stroke-width="2" opacity="0.14"/>
+  <line x1="536" y1="1040" x2="920" y2="1040" stroke="#000000" stroke-width="2" opacity="0.12"/>
+
+  <!-- Minimalist spine fold -->
+  <rect x="0" y="0" width="140" height="1960" fill="#000000" opacity="0.22"/>
+  <line x1="140" y1="0" x2="140" y2="1960" stroke="#000000" stroke-width="4" opacity="0.32"/>
+</svg>

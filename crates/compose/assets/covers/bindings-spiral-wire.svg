@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960" style="color: #2E5A78;">
+  <defs>
+    <linearGradient id="wireMetal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="45%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+    <clipPath id="spiralCover">
+      <path d="M 88,24 H 1468 A 56,56 0 0 1 1524,80 V 1880 A 56,56 0 0 1 1468,1936 H 88 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Rounded-right cover body -->
+  <g clip-path="url(#spiralCover)">
+    <rect id="baseColor" x="88" y="24" width="1436" height="1912" fill="currentColor"/>
+    <rect x="88" y="24" width="1436" height="1912" fill="#FFFFFF" opacity="0.06"/>
+    <!-- Subtle inner ruled grid -->
+    <rect x="196" y="100" width="1248" height="1760" rx="28" fill="none" stroke="#FFFFFF" stroke-width="2" opacity="0.16"/>
+    <!-- Centered writing label -->
+    <rect x="448" y="460" width="760" height="280" rx="20" fill="#000000" opacity="0.14"/>
+    <rect x="448" y="452" width="760" height="280" rx="20" fill="#FAF8F5" opacity="0.95"/>
+    <line x1="518" y1="556" x2="1138" y2="556" stroke="#000000" stroke-width="2" opacity="0.14"/>
+    <line x1="518" y1="628" x2="1138" y2="628" stroke="#000000" stroke-width="2" opacity="0.11"/>
+  </g>
+
+  <!-- Punched holes + Twin-wire metallic spiral rings along left edge -->
+  <g>
+    <!-- 12 twin-wire coils evenly spaced from y=140 to y=1790 -->
+    <g fill="#0F172A" opacity="0.55">
+      <circle cx="144" cy="155" r="22"/><circle cx="144" cy="305" r="22"/><circle cx="144" cy="455" r="22"/>
+      <circle cx="144" cy="605" r="22"/><circle cx="144" cy="755" r="22"/><circle cx="144" cy="905" r="22"/>
+      <circle cx="144" cy="1055" r="22"/><circle cx="144" cy="1205" r="22"/><circle cx="144" cy="1355" r="22"/>
+      <circle cx="144" cy="1505" r="22"/><circle cx="144" cy="1655" r="22"/><circle cx="144" cy="1805" r="22"/>
+    </g>
+    <g fill="url(#wireMetal)" stroke="#334155" stroke-width="2">
+      <rect x="16" y="136" width="138" height="16" rx="8"/><rect x="16" y="158" width="138" height="16" rx="8"/>
+      <rect x="16" y="286" width="138" height="16" rx="8"/><rect x="16" y="308" width="138" height="16" rx="8"/>
+      <rect x="16" y="436" width="138" height="16" rx="8"/><rect x="16" y="458" width="138" height="16" rx="8"/>
+      <rect x="16" y="586" width="138" height="16" rx="8"/><rect x="16" y="608" width="138" height="16" rx="8"/>
+      <rect x="16" y="736" width="138" height="16" rx="8"/><rect x="16" y="758" width="138" height="16" rx="8"/>
+      <rect x="16" y="886" width="138" height="16" rx="8"/><rect x="16" y="908" width="138" height="16" rx="8"/>
+      <rect x="16" y="1036" width="138" height="16" rx="8"/><rect x="16" y="1058" width="138" height="16" rx="8"/>
+      <rect x="16" y="1186" width="138" height="16" rx="8"/><rect x="16" y="1208" width="138" height="16" rx="8"/>
+      <rect x="16" y="1336" width="138" height="16" rx="8"/><rect x="16" y="1358" width="138" height="16" rx="8"/>
+      <rect x="16" y="1486" width="138" height="16" rx="8"/><rect x="16" y="1508" width="138" height="16" rx="8"/>
+      <rect x="16" y="1636" width="138" height="16" rx="8"/><rect x="16" y="1658" width="138" height="16" rx="8"/>
+      <rect x="16" y="1786" width="138" height="16" rx="8"/><rect x="16" y="1808" width="138" height="16" rx="8"/>
+    </g>
+  </g>
+</svg>

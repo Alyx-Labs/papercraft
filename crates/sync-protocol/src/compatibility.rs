@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn defaults_match_initial_protocol_and_min_server_version() {
-        assert_eq!(PROTOCOL_VERSION, 8);
+        assert_eq!(PROTOCOL_VERSION, 9);
         assert_eq!(MIN_COMPATIBLE_SERVER_VERSION, "0.11.0");
     }
 

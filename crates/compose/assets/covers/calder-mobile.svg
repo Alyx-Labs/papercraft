@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <rect width="1536" height="1960" fill="#F4EFE6"/>
+  <!-- Kinetic Calder-style mobile suspended from top center (x=848) -->
+  <g stroke="#1F242D" stroke-width="5" stroke-linecap="round" fill="none">
+    <!-- Main suspension stem -->
+    <line x1="848" y1="0" x2="848" y2="380"/>
+    <!-- Upper balance arm -->
+    <path d="M 460,440 Q 848,320 1240,420"/>
+    <!-- Left vertical drop -->
+    <line x1="460" y1="440" x2="460" y2="740"/>
+    <!-- Right vertical drop -->
+    <line x1="1240" y1="420" x2="1240" y2="860"/>
+    <!-- Lower mid balance arm -->
+    <line x1="848" y1="380" x2="848" y2="940"/>
+    <path d="M 520,1040 Q 848,880 1180,1020"/>
+    <line x1="520" y1="1040" x2="520" y2="1340"/>
+    <line x1="1180" y1="1020" x2="1180" y2="1460"/>
+  </g>
+  <!-- Geometric suspended counterweights -->
+  <!-- Upper left burnt sienna semi-circle -->
+  <path d="M 330,740 A 130,130 0 0 0 590,740 Z" fill="#C8553D"/>
+  <!-- Upper right mustard disc -->
+  <circle cx="1240" cy="920" r="96" fill="#E4A93B"/>
+  <!-- Center pivot black teardrop -->
+  <circle cx="848" cy="380" r="20" fill="#1F242D"/>
+  <!-- Lower left cobalt organic arch -->
+  <path d="M 390,1340 H 650 L 580,1600 H 460 Z" fill="#2B5884"/>
+  <!-- Lower right sage circle & counterweight -->
+  <circle cx="1180" cy="1520" r="140" fill="#5D8271"/>
+  <circle cx="848" cy="940" r="18" fill="#1F242D"/>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#1F242D"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#111419" stroke-width="4"/>
+</svg>

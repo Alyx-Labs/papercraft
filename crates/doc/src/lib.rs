@@ -5678,6 +5678,8 @@ pub fn sanitize_template_id(raw: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CoverCategory {
     Classic,
+    Studio,
+    Bindings,
     Editorial,
     Technical,
     Textured,
@@ -5686,6 +5688,8 @@ pub enum CoverCategory {
 impl CoverCategory {
     pub const ALL: &[Self] = &[
         Self::Classic,
+        Self::Studio,
+        Self::Bindings,
         Self::Editorial,
         Self::Technical,
         Self::Textured,
@@ -5695,6 +5699,8 @@ impl CoverCategory {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Classic => "Classic Hardcovers",
+            Self::Studio => "Studio & Labels",
+            Self::Bindings => "Specialty Bindings",
             Self::Editorial => "Artistic & Editorial",
             Self::Technical => "Technical & Precision",
             Self::Textured => "Textured & Pattern",
@@ -5705,6 +5711,8 @@ impl CoverCategory {
     pub const fn id_key(self) -> &'static str {
         match self {
             Self::Classic => "cover_classic",
+            Self::Studio => "cover_studio",
+            Self::Bindings => "cover_bindings",
             Self::Editorial => "cover_editorial",
             Self::Technical => "cover_technical",
             Self::Textured => "cover_textured",
@@ -5715,6 +5723,8 @@ impl CoverCategory {
     pub const fn covers(self) -> &'static [NotebookCover] {
         match self {
             Self::Classic => NotebookCover::CLASSIC,
+            Self::Studio => NotebookCover::STUDIO,
+            Self::Bindings => NotebookCover::BINDINGS,
             Self::Editorial => NotebookCover::EDITORIAL,
             Self::Technical => NotebookCover::TECHNICAL,
             Self::Textured => NotebookCover::TEXTURED,
@@ -5751,6 +5761,28 @@ pub enum NotebookCover {
     BotanicalFern,
     TerrazzoStone,
     WovenHerringbone,
+    StudioClassicLabel,
+    StudioRibbonBand,
+    StudioArchivalIndex,
+    StudioCornerFrame,
+    StudioCompositionClassic,
+    StudioOvalCrest,
+    BindingSpiralWire,
+    BindingJapaneseStabBound,
+    BindingFieldNotesKraft,
+    BindingLeatherSnapBinder,
+    BindingDieCutTabbed,
+    SolsticeEclipse,
+    CalderMobile,
+    StainedGlass,
+    MonsteraTerracotta,
+    SynthwaveHorizon,
+    KyotoTorii,
+    LunarPhases,
+    SeigaihaIndigo,
+    ArtDecoGatsby,
+    KintsugiNoir,
+    MemphisConfetti,
     Custom {
         r: u8,
         g: u8,
@@ -5778,6 +5810,30 @@ impl NotebookCover {
         Self::Sunblast,
         Self::BauhausBalance,
         Self::NordicAurora,
+        Self::SolsticeEclipse,
+        Self::CalderMobile,
+        Self::StainedGlass,
+        Self::MonsteraTerracotta,
+        Self::SynthwaveHorizon,
+        Self::KyotoTorii,
+        Self::LunarPhases,
+    ];
+
+    pub const STUDIO: &[Self] = &[
+        Self::StudioClassicLabel,
+        Self::StudioRibbonBand,
+        Self::StudioArchivalIndex,
+        Self::StudioCornerFrame,
+        Self::StudioCompositionClassic,
+        Self::StudioOvalCrest,
+    ];
+
+    pub const BINDINGS: &[Self] = &[
+        Self::BindingSpiralWire,
+        Self::BindingJapaneseStabBound,
+        Self::BindingFieldNotesKraft,
+        Self::BindingLeatherSnapBinder,
+        Self::BindingDieCutTabbed,
     ];
 
     pub const TECHNICAL: &[Self] = &[
@@ -5796,6 +5852,10 @@ impl NotebookCover {
         Self::BotanicalFern,
         Self::TerrazzoStone,
         Self::WovenHerringbone,
+        Self::SeigaihaIndigo,
+        Self::ArtDecoGatsby,
+        Self::KintsugiNoir,
+        Self::MemphisConfetti,
     ];
 
     pub const ALL: &[Self] = &[
@@ -5824,6 +5884,28 @@ impl NotebookCover {
         Self::BotanicalFern,
         Self::TerrazzoStone,
         Self::WovenHerringbone,
+        Self::StudioClassicLabel,
+        Self::StudioRibbonBand,
+        Self::StudioArchivalIndex,
+        Self::StudioCornerFrame,
+        Self::StudioCompositionClassic,
+        Self::StudioOvalCrest,
+        Self::BindingSpiralWire,
+        Self::BindingJapaneseStabBound,
+        Self::BindingFieldNotesKraft,
+        Self::BindingLeatherSnapBinder,
+        Self::BindingDieCutTabbed,
+        Self::SolsticeEclipse,
+        Self::CalderMobile,
+        Self::StainedGlass,
+        Self::MonsteraTerracotta,
+        Self::SynthwaveHorizon,
+        Self::KyotoTorii,
+        Self::LunarPhases,
+        Self::SeigaihaIndigo,
+        Self::ArtDecoGatsby,
+        Self::KintsugiNoir,
+        Self::MemphisConfetti,
         Self::NoCover,
     ];
 
@@ -5837,13 +5919,31 @@ impl NotebookCover {
             | Self::WarmSand
             | Self::PlumStudio
             | Self::NoCover => Some(CoverCategory::Classic),
+            Self::StudioClassicLabel
+            | Self::StudioRibbonBand
+            | Self::StudioArchivalIndex
+            | Self::StudioCornerFrame
+            | Self::StudioCompositionClassic
+            | Self::StudioOvalCrest => Some(CoverCategory::Studio),
+            Self::BindingSpiralWire
+            | Self::BindingJapaneseStabBound
+            | Self::BindingFieldNotesKraft
+            | Self::BindingLeatherSnapBinder
+            | Self::BindingDieCutTabbed => Some(CoverCategory::Bindings),
             Self::RisographArch
             | Self::SoftDusk
             | Self::BrutalistMonolith
             | Self::SunburstWaves
             | Self::Sunblast
             | Self::BauhausBalance
-            | Self::NordicAurora => Some(CoverCategory::Editorial),
+            | Self::NordicAurora
+            | Self::SolsticeEclipse
+            | Self::CalderMobile
+            | Self::StainedGlass
+            | Self::MonsteraTerracotta
+            | Self::SynthwaveHorizon
+            | Self::KyotoTorii
+            | Self::LunarPhases => Some(CoverCategory::Editorial),
             Self::IsometricCubes
             | Self::CopperTopography
             | Self::GoldenCircuit
@@ -5855,7 +5955,11 @@ impl NotebookCover {
             | Self::LinenGrid
             | Self::BotanicalFern
             | Self::TerrazzoStone
-            | Self::WovenHerringbone => Some(CoverCategory::Textured),
+            | Self::WovenHerringbone
+            | Self::SeigaihaIndigo
+            | Self::ArtDecoGatsby
+            | Self::KintsugiNoir
+            | Self::MemphisConfetti => Some(CoverCategory::Textured),
             Self::Custom { .. } => None,
         }
     }
@@ -5923,6 +6027,28 @@ impl NotebookCover {
             Self::BotanicalFern => "Botanical Fern",
             Self::TerrazzoStone => "Terrazzo Stone",
             Self::WovenHerringbone => "Woven Herringbone",
+            Self::StudioClassicLabel => "Classic Label",
+            Self::StudioRibbonBand => "Ribbon Band",
+            Self::StudioArchivalIndex => "Archival Index",
+            Self::StudioCornerFrame => "Corner Frame",
+            Self::StudioCompositionClassic => "Composition Classic",
+            Self::StudioOvalCrest => "Oval Crest",
+            Self::BindingSpiralWire => "Spiral Wire",
+            Self::BindingJapaneseStabBound => "Japanese Stab Bound",
+            Self::BindingFieldNotesKraft => "Field Notes Kraft",
+            Self::BindingLeatherSnapBinder => "Leather Snap Binder",
+            Self::BindingDieCutTabbed => "Die-Cut Tabbed",
+            Self::SolsticeEclipse => "Solstice Eclipse",
+            Self::CalderMobile => "Calder Mobile",
+            Self::StainedGlass => "Stained Glass",
+            Self::MonsteraTerracotta => "Monstera Terracotta",
+            Self::SynthwaveHorizon => "Synthwave Horizon",
+            Self::KyotoTorii => "Kyoto Torii",
+            Self::LunarPhases => "Lunar Phases",
+            Self::SeigaihaIndigo => "Seigaiha Indigo",
+            Self::ArtDecoGatsby => "Art Deco Gatsby",
+            Self::KintsugiNoir => "Kintsugi Noir",
+            Self::MemphisConfetti => "Memphis Confetti",
             Self::Custom { .. } => "Custom",
             Self::NoCover => "No Cover",
         }
@@ -6007,6 +6133,72 @@ impl NotebookCover {
             Self::WovenHerringbone => {
                 "Warm oatmeal diagonal herringbone weave paired with an espresso-brown spine."
             }
+            Self::StudioClassicLabel => {
+                "Classic cloth cover with a centered label for tidy project notebooks."
+            }
+            Self::StudioRibbonBand => {
+                "Deep green cloth cover with a clean horizontal ribbon band and title plate."
+            }
+            Self::StudioArchivalIndex => {
+                "Archival cloth cover with a spine index and a quiet reference-book layout."
+            }
+            Self::StudioCornerFrame => {
+                "Slate cloth cover with a restrained corner frame for structured notes."
+            }
+            Self::StudioCompositionClassic => {
+                "Warm classic cover with a balanced label composition for everyday writing."
+            }
+            Self::StudioOvalCrest => {
+                "Blue-gray cloth cover with an oval crest for journals and collections."
+            }
+            Self::BindingSpiralWire => {
+                "Wire-bound notebook cover with a practical label and visible spiral edge."
+            }
+            Self::BindingJapaneseStabBound => {
+                "Japanese stab-bound cover with a calm cloth surface and stitched spine detail."
+            }
+            Self::BindingFieldNotesKraft => {
+                "Kraft field notebook cover with compact labels for quick outdoor notes."
+            }
+            Self::BindingLeatherSnapBinder => {
+                "Leather organizer cover with a snap tab for reference pages and plans."
+            }
+            Self::BindingDieCutTabbed => {
+                "Tabbed notebook cover with an indexed edge for fast section finding."
+            }
+            Self::SolsticeEclipse => {
+                "Dark celestial eclipse artwork with fine orbit lines and a warm golden accent."
+            }
+            Self::CalderMobile => {
+                "Warm modernist mobile with floating geometric forms on a paper-toned ground."
+            }
+            Self::StainedGlass => {
+                "Deep stained-glass composition with jewel tones and geometric lead lines."
+            }
+            Self::MonsteraTerracotta => {
+                "Terracotta botanical cover with bold monstera leaves and a calm editorial feel."
+            }
+            Self::SynthwaveHorizon => {
+                "Retro synthwave horizon with neon gradients and a crisp geometric grid."
+            }
+            Self::KyotoTorii => {
+                "Minimal Kyoto-inspired torii composition in warm cream, red, and charcoal."
+            }
+            Self::LunarPhases => {
+                "Midnight lunar-phase study with a quiet rhythm for reflective writing."
+            }
+            Self::SeigaihaIndigo => {
+                "Indigo seigaiha wave pattern with a calm repeating rhythm and fine texture."
+            }
+            Self::ArtDecoGatsby => {
+                "Black and gold Art Deco fan pattern with a refined geometric finish."
+            }
+            Self::KintsugiNoir => {
+                "Noir marble texture crossed with warm kintsugi-style gold repair lines."
+            }
+            Self::MemphisConfetti => {
+                "Playful Memphis pattern with confetti shapes on a bright editorial background."
+            }
             Self::Custom { .. } => "Custom cover color chosen specifically for this notebook.",
             Self::NoCover => "Open coverless outline with no solid hardcover binding.",
         }
@@ -6039,6 +6231,28 @@ impl NotebookCover {
             Self::BotanicalFern => Color::from_rgba8(0x2D, 0x4A, 0x3E, 0xFF),
             Self::TerrazzoStone => Color::from_rgba8(0xF4, 0xEF, 0xE6, 0xFF),
             Self::WovenHerringbone => Color::from_rgba8(0xE6, 0xDF, 0xD3, 0xFF),
+            Self::StudioClassicLabel => Color::from_rgba8(0x3B, 0x6E, 0x8C, 0xFF),
+            Self::StudioRibbonBand => Color::from_rgba8(0x2F, 0x5D, 0x50, 0xFF),
+            Self::StudioArchivalIndex => Color::from_rgba8(0x6B, 0x3A, 0x44, 0xFF),
+            Self::StudioCornerFrame => Color::from_rgba8(0x3F, 0x4E, 0x5A, 0xFF),
+            Self::StudioCompositionClassic => Color::from_rgba8(0xC4, 0x7B, 0x47, 0xFF),
+            Self::StudioOvalCrest => Color::from_rgba8(0x4A, 0x5D, 0x73, 0xFF),
+            Self::BindingSpiralWire => Color::from_rgba8(0x2E, 0x5A, 0x78, 0xFF),
+            Self::BindingJapaneseStabBound => Color::from_rgba8(0x3D, 0x4E, 0x47, 0xFF),
+            Self::BindingFieldNotesKraft => Color::from_rgba8(0xB8, 0x8B, 0x5E, 0xFF),
+            Self::BindingLeatherSnapBinder => Color::from_rgba8(0x5C, 0x3A, 0x2E, 0xFF),
+            Self::BindingDieCutTabbed => Color::from_rgba8(0x2B, 0x3A, 0x4A, 0xFF),
+            Self::SolsticeEclipse => Color::from_rgba8(0x13, 0x1A, 0x26, 0xFF),
+            Self::CalderMobile => Color::from_rgba8(0xF4, 0xEF, 0xE6, 0xFF),
+            Self::StainedGlass => Color::from_rgba8(0x1F, 0x24, 0x2D, 0xFF),
+            Self::MonsteraTerracotta => Color::from_rgba8(0xB9, 0x67, 0x4A, 0xFF),
+            Self::SynthwaveHorizon => Color::from_rgba8(0x4C, 0x1D, 0x95, 0xFF),
+            Self::KyotoTorii => Color::from_rgba8(0xF5, 0xEF, 0xE6, 0xFF),
+            Self::LunarPhases => Color::from_rgba8(0x13, 0x1A, 0x26, 0xFF),
+            Self::SeigaihaIndigo => Color::from_rgba8(0x1E, 0x3A, 0x5F, 0xFF),
+            Self::ArtDecoGatsby => Color::from_rgba8(0x1B, 0x1B, 0x1B, 0xFF),
+            Self::KintsugiNoir => Color::from_rgba8(0x1A, 0x1A, 0x1A, 0xFF),
+            Self::MemphisConfetti => Color::from_rgba8(0xF2, 0xE8, 0xD5, 0xFF),
             Self::Custom { r, g, b } => Color::from_rgba8(r, g, b, 0xFF),
             Self::NoCover => Color::from_rgba8(0xF8, 0xFA, 0xFC, 0xFF),
         }
@@ -6071,6 +6285,28 @@ impl NotebookCover {
             Self::BotanicalFern => Color::from_rgba8(0x1D, 0x33, 0x2A, 0xFF),
             Self::TerrazzoStone => Color::from_rgba8(0x37, 0x41, 0x51, 0xFF),
             Self::WovenHerringbone => Color::from_rgba8(0x4A, 0x3B, 0x31, 0xFF),
+            Self::StudioClassicLabel => Color::from_rgba8(0x24, 0x45, 0x5C, 0xFF),
+            Self::StudioRibbonBand => Color::from_rgba8(0x1D, 0x3B, 0x32, 0xFF),
+            Self::StudioArchivalIndex => Color::from_rgba8(0x46, 0x25, 0x2D, 0xFF),
+            Self::StudioCornerFrame => Color::from_rgba8(0x26, 0x30, 0x37, 0xFF),
+            Self::StudioCompositionClassic => Color::from_rgba8(0x83, 0x4F, 0x2E, 0xFF),
+            Self::StudioOvalCrest => Color::from_rgba8(0x2E, 0x3A, 0x49, 0xFF),
+            Self::BindingSpiralWire => Color::from_rgba8(0x1C, 0x3B, 0x50, 0xFF),
+            Self::BindingJapaneseStabBound => Color::from_rgba8(0x24, 0x2E, 0x2A, 0xFF),
+            Self::BindingFieldNotesKraft => Color::from_rgba8(0x79, 0x5B, 0x3D, 0xFF),
+            Self::BindingLeatherSnapBinder => Color::from_rgba8(0x3E, 0x27, 0x20, 0xFF),
+            Self::BindingDieCutTabbed => Color::from_rgba8(0x1B, 0x25, 0x31, 0xFF),
+            Self::SolsticeEclipse => Color::from_rgba8(0x0D, 0x0C, 0x18, 0xFF),
+            Self::CalderMobile => Color::from_rgba8(0xA8, 0x9D, 0x8B, 0xFF),
+            Self::StainedGlass => Color::from_rgba8(0x0F, 0x12, 0x18, 0xFF),
+            Self::MonsteraTerracotta => Color::from_rgba8(0x72, 0x3D, 0x32, 0xFF),
+            Self::SynthwaveHorizon => Color::from_rgba8(0x23, 0x0B, 0x4D, 0xFF),
+            Self::KyotoTorii => Color::from_rgba8(0x33, 0x29, 0x26, 0xFF),
+            Self::LunarPhases => Color::from_rgba8(0x08, 0x0B, 0x12, 0xFF),
+            Self::SeigaihaIndigo => Color::from_rgba8(0x0F, 0x24, 0x3D, 0xFF),
+            Self::ArtDecoGatsby => Color::from_rgba8(0x08, 0x08, 0x08, 0xFF),
+            Self::KintsugiNoir => Color::from_rgba8(0x08, 0x08, 0x08, 0xFF),
+            Self::MemphisConfetti => Color::from_rgba8(0x9C, 0x5A, 0x46, 0xFF),
             Self::Custom { r, g, b } => derive_custom_spine_color(r, g, b),
             Self::NoCover => Color::from_rgba8(0xCB, 0xD5, 0xE1, 0xFF),
         }
@@ -11326,15 +11562,19 @@ mod tests {
         let mut labels = std::collections::HashSet::new();
         for &category in CoverCategory::ALL {
             let expected_len = match category {
-                CoverCategory::Classic | CoverCategory::Editorial => 7,
-                _ => 6,
+                CoverCategory::Classic => 7,
+                CoverCategory::Studio => 6,
+                CoverCategory::Bindings => 5,
+                CoverCategory::Editorial => 14,
+                CoverCategory::Technical => 6,
+                CoverCategory::Textured => 10,
             };
             assert_eq!(category.covers().len(), expected_len);
             for &cover in category.covers() {
                 assert_eq!(cover.category(), Some(category));
             }
         }
-        assert_eq!(NotebookCover::ALL.len(), 26);
+        assert_eq!(NotebookCover::ALL.len(), 48);
         assert_eq!(
             NotebookCover::NoCover.category(),
             Some(CoverCategory::Classic)

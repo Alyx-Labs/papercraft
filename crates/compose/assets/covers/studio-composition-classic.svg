@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960" style="color: #C47B47;">
+  <defs>
+    <!-- Neutral composition-book speckle pattern -->
+    <pattern id="compSpeckle" width="120" height="120" patternUnits="userSpaceOnUse" x="160">
+      <circle cx="18" cy="22" r="4" fill="#FFFFFF" opacity="0.12"/>
+      <circle cx="58" cy="14" r="3" fill="#000000" opacity="0.09"/>
+      <circle cx="96" cy="36" r="5" fill="#FFFFFF" opacity="0.1"/>
+      <circle cx="34" cy="68" r="3.5" fill="#000000" opacity="0.08"/>
+      <circle cx="78" cy="74" r="4.5" fill="#FFFFFF" opacity="0.12"/>
+      <circle cx="108" cy="96" r="3" fill="#000000" opacity="0.09"/>
+      <circle cx="22" cy="104" r="4" fill="#FFFFFF" opacity="0.1"/>
+      <circle cx="64" cy="112" r="2.5" fill="#000000" opacity="0.08"/>
+    </pattern>
+    <linearGradient id="compSheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.1"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Single dynamic base color -->
+  <rect id="baseColor" width="1536" height="1960" fill="currentColor"/>
+  <rect x="160" y="0" width="1376" height="1960" fill="url(#compSpeckle)"/>
+  <rect width="1536" height="1960" fill="url(#compSheen)"/>
+
+  <!-- Classic Composition Notebook Rounded Label (cx=848, x=458..1238, y=380..740) -->
+  <rect x="458" y="388" width="780" height="360" rx="36" fill="#000000" opacity="0.16"/>
+  <rect x="458" y="380" width="780" height="360" rx="36" fill="#FAF8F5" opacity="0.96"/>
+  <!-- Double border frame -->
+  <rect x="478" y="400" width="740" height="320" rx="24" fill="none" stroke="#000000" stroke-width="3" opacity="0.22"/>
+  <rect x="488" y="410" width="720" height="300" rx="18" fill="none" stroke="#000000" stroke-width="1.5" opacity="0.14"/>
+  <!-- Writing lines -->
+  <line x1="538" y1="496" x2="1158" y2="496" stroke="#000000" stroke-width="2.5" opacity="0.18"/>
+  <line x1="538" y1="564" x2="1158" y2="564" stroke="#000000" stroke-width="2" opacity="0.14"/>
+  <line x1="538" y1="632" x2="1158" y2="632" stroke="#000000" stroke-width="2" opacity="0.14"/>
+
+  <!-- Standardized 160px Spine (solid cloth binding) -->
+  <rect x="0" y="0" width="160" height="1960" fill="#000000" opacity="0.34"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#000000" stroke-width="4" opacity="0.38"/>
+  <line x1="164" y1="0" x2="164" y2="1960" stroke="#FFFFFF" stroke-width="2" opacity="0.18"/>
+</svg>

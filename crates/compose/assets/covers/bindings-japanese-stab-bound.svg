@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960" style="color: #3D4E47;">
+  <defs>
+    <pattern id="washiFibers" width="60" height="60" patternUnits="userSpaceOnUse">
+      <path d="M 8,12 Q 24,8 38,16" stroke="#FFFFFF" stroke-width="1" fill="none" opacity="0.06"/>
+      <path d="M 14,44 Q 32,50 52,40" stroke="#000000" stroke-width="1" fill="none" opacity="0.05"/>
+      <path d="M 42,10 Q 48,28 40,48" stroke="#FFFFFF" stroke-width="1" fill="none" opacity="0.05"/>
+    </pattern>
+  </defs>
+
+  <!-- Base cover -->
+  <rect id="baseColor" width="1536" height="1960" fill="currentColor"/>
+  <rect width="1536" height="1960" fill="url(#washiFibers)"/>
+
+  <!-- Traditional Japanese vertical title slip (Daisen) in upper-right -->
+  <rect x="1148" y="166" width="220" height="820" fill="#000000" opacity="0.16"/>
+  <rect x="1148" y="160" width="220" height="820" fill="#FAF8F5" opacity="0.95"/>
+  <rect x="1164" y="176" width="188" height="788" fill="none" stroke="#000000" stroke-width="2" opacity="0.16"/>
+  <!-- Vertical writing guide line -->
+  <line x1="1258" y1="240" x2="1258" y2="900" stroke="#000000" stroke-width="1.5" stroke-dasharray="8 8" opacity="0.15"/>
+
+  <!-- Subtle fold crease at x=160 -->
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#000000" stroke-width="3" opacity="0.22"/>
+  <line x1="164" y1="0" x2="164" y2="1960" stroke="#FFFFFF" stroke-width="1.5" opacity="0.14"/>
+
+  <!-- Exposed 4-hole Japanese stab-binding silk cord -->
+  <g stroke="#E8DFC8" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- Top corner wrap -->
+    <path d="M 0,240 H 112 V 0"/>
+    <!-- Vertical spine thread -->
+    <line x1="112" y1="240" x2="112" y2="1720"/>
+    <!-- Horizontal edge wraps at 4 binding points -->
+    <line x1="0" y1="240" x2="112" y2="240"/>
+    <line x1="0" y1="733" x2="112" y2="733"/>
+    <line x1="0" y1="1226" x2="112" y2="1226"/>
+    <line x1="0" y1="1720" x2="112" y2="1720"/>
+    <!-- Bottom corner wrap -->
+    <path d="M 112,1720 V 1960"/>
+  </g>
+  <!-- Thread eyelets -->
+  <g fill="#1F2421">
+    <circle cx="112" cy="240" r="10"/>
+    <circle cx="112" cy="733" r="10"/>
+    <circle cx="112" cy="1226" r="10"/>
+    <circle cx="112" cy="1720" r="10"/>
+  </g>
+</svg>

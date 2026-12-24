@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <linearGradient id="synthSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#140C24"/>
+      <stop offset="60%" stop-color="#3B1254"/>
+      <stop offset="100%" stop-color="#831843"/>
+    </linearGradient>
+    <linearGradient id="synthSun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="55%" stop-color="#FB7185"/>
+      <stop offset="100%" stop-color="#E11D48"/>
+    </linearGradient>
+    <clipPath id="sunSlices">
+      <rect x="160" y="0" width="1376" height="750"/>
+      <rect x="160" y="766" width="1376" height="48"/>
+      <rect x="160" y="834" width="1376" height="42"/>
+      <rect x="160" y="898" width="1376" height="36"/>
+      <rect x="160" y="958" width="1376" height="30"/>
+      <rect x="160" y="1014" width="1376" height="24"/>
+    </clipPath>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#synthSky)"/>
+  <!-- Segmented retro sun centered at (848, 760) -->
+  <circle cx="848" cy="760" r="340" fill="url(#synthSun)" clip-path="url(#sunSlices)"/>
+  <!-- Horizon ground & perspective neon grid -->
+  <rect x="160" y="1120" width="1376" height="840" fill="#0F071C"/>
+  <line x1="160" y1="1120" x2="1536" y2="1120" stroke="#38BDF8" stroke-width="4"/>
+  <g stroke="#38BDF8" stroke-width="2.5" opacity="0.72">
+    <!-- Horizontal receding lines -->
+    <line x1="160" y1="1156" x2="1536" y2="1156"/>
+    <line x1="160" y1="1208" x2="1536" y2="1208"/>
+    <line x1="160" y1="1280" x2="1536" y2="1280"/>
+    <line x1="160" y1="1380" x2="1536" y2="1380"/>
+    <line x1="160" y1="1520" x2="1536" y2="1520"/>
+    <line x1="160" y1="1710" x2="1536" y2="1710"/>
+    <!-- Perspective rays from vanishing point (848, 1120) -->
+    <line x1="848" y1="1120" x2="848" y2="1960"/>
+    <line x1="848" y1="1120" x2="548" y2="1960"/>
+    <line x1="848" y1="1120" x2="1148" y2="1960"/>
+    <line x1="848" y1="1120" x2="220" y2="1960"/>
+    <line x1="848" y1="1120" x2="1476" y2="1960"/>
+    <line x1="848" y1="1120" x2="160" y2="1620"/>
+    <line x1="848" y1="1120" x2="1536" y2="1620"/>
+  </g>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#0B0614"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#FB7185" stroke-width="3" opacity="0.65"/>
+</svg>

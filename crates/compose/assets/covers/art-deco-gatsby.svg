@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960">
+  <defs>
+    <!-- Seamless Art Deco Fan pattern (240x240) -->
+    <pattern id="decoFan" width="240" height="240" patternUnits="userSpaceOnUse" x="160">
+      <rect width="240" height="240" fill="#102B26"/>
+      <g fill="none" stroke="#D9B467" stroke-width="3" opacity="0.82">
+        <!-- Bottom center fan -->
+        <circle cx="120" cy="240" r="120" fill="#102B26"/>
+        <circle cx="120" cy="240" r="96"/>
+        <circle cx="120" cy="240" r="72"/>
+        <circle cx="120" cy="240" r="48"/>
+        <circle cx="120" cy="240" r="24"/>
+        <line x1="120" y1="240" x2="120" y2="120"/>
+        <line x1="120" y1="240" x2="35" y2="155"/>
+        <line x1="120" y1="240" x2="205" y2="155"/>
+        <!-- Staggered middle fans -->
+        <circle cx="0" cy="120" r="120" fill="#102B26"/>
+        <circle cx="0" cy="120" r="96"/>
+        <circle cx="0" cy="120" r="72"/>
+        <circle cx="0" cy="120" r="48"/>
+        <circle cx="0" cy="120" r="24"/>
+        <circle cx="240" cy="120" r="120" fill="#102B26"/>
+        <circle cx="240" cy="120" r="96"/>
+        <circle cx="240" cy="120" r="72"/>
+        <circle cx="240" cy="120" r="48"/>
+        <circle cx="240" cy="120" r="24"/>
+      </g>
+    </pattern>
+  </defs>
+  <rect width="1536" height="1960" fill="url(#decoFan)"/>
+  <!-- Art Deco double frame -->
+  <rect x="236" y="76" width="1224" height="1808" fill="none" stroke="#D9B467" stroke-width="4" opacity="0.7"/>
+  <!-- Standardized 160px Spine -->
+  <rect x="0" y="0" width="160" height="1960" fill="#091B18"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#D9B467" stroke-width="4"/>
+</svg>

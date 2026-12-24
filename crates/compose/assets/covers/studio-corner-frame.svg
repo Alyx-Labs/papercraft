@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1960" width="1536" height="1960" style="color: #3F4E5A;">
+  <defs>
+    <pattern id="corCloth" width="12" height="12" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="3" x2="12" y2="3" stroke="#FFFFFF" stroke-width="1" opacity="0.04"/>
+      <line x1="0" y1="9" x2="12" y2="9" stroke="#000000" stroke-width="1" opacity="0.04"/>
+      <line x1="3" y1="0" x2="3" y2="12" stroke="#FFFFFF" stroke-width="1" opacity="0.03"/>
+      <line x1="9" y1="0" x2="9" y2="12" stroke="#000000" stroke-width="1" opacity="0.03"/>
+    </pattern>
+    <linearGradient id="corSheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Single dynamic base color -->
+  <rect id="baseColor" width="1536" height="1960" fill="currentColor"/>
+  <rect width="1536" height="1960" fill="url(#corCloth)"/>
+  <rect width="1536" height="1960" fill="url(#corSheen)"/>
+
+  <!-- Quarter-cloth hardcover spine wrap (x=0..256) -->
+  <rect x="0" y="0" width="256" height="1960" fill="#000000" opacity="0.16"/>
+  <line x1="256" y1="0" x2="256" y2="1960" stroke="#000000" stroke-width="2" opacity="0.22"/>
+
+  <!-- Centered Editorial Label with Corner Brackets (cx=896 on remaining face, or cx=848) -->
+  <rect x="448" y="406" width="800" height="320" rx="12" fill="#000000" opacity="0.14"/>
+  <rect x="448" y="400" width="800" height="320" rx="12" fill="#FAF8F5" opacity="0.94"/>
+  <!-- Corner framing brackets -->
+  <g fill="none" stroke="#000000" stroke-width="3" opacity="0.22">
+    <path d="M 476,456 V 428 H 504"/>
+    <path d="M 1192,428 H 1220 V 456"/>
+    <path d="M 476,664 V 692 H 504"/>
+    <path d="M 1192,692 H 1220 V 664"/>
+  </g>
+  <!-- Four writing lines -->
+  <line x1="518" y1="486" x2="1178" y2="486" stroke="#000000" stroke-width="2" opacity="0.13"/>
+  <line x1="518" y1="542" x2="1178" y2="542" stroke="#000000" stroke-width="2" opacity="0.13"/>
+  <line x1="518" y1="598" x2="1178" y2="598" stroke="#000000" stroke-width="2" opacity="0.13"/>
+  <line x1="518" y1="654" x2="960" y2="654" stroke="#000000" stroke-width="2" opacity="0.1"/>
+
+  <!-- Standardized 160px Spine crease -->
+  <rect x="0" y="0" width="160" height="1960" fill="#000000" opacity="0.14"/>
+  <line x1="160" y1="0" x2="160" y2="1960" stroke="#000000" stroke-width="4" opacity="0.32"/>
+  <line x1="164" y1="0" x2="164" y2="1960" stroke="#FFFFFF" stroke-width="2" opacity="0.16"/>
+</svg>
