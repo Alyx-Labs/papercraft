@@ -139,7 +139,33 @@ pub fn cover_artwork_inner_svg(cover: NotebookCover) -> String {
         return build_no_cover_artwork().to_string();
     }
     match cover_artwork_svg(cover) {
-        Some(raw) => extract_svg_inner(raw).to_string(),
+        Some(raw) => {
+            let inner = extract_svg_inner(raw);
+            if matches!(
+                cover,
+                NotebookCover::ClassicNavy
+                    | NotebookCover::SageGreen
+                    | NotebookCover::Terracotta
+                    | NotebookCover::SlateGraphite
+                    | NotebookCover::WarmSand
+                    | NotebookCover::PlumStudio
+                    | NotebookCover::Custom { .. }
+            ) {
+                let p = cover.primary_color();
+                let s = cover.spine_color();
+                format!(
+                    "<rect x=\"0\" y=\"0\" width=\"1536\" height=\"1960\" fill=\"#{:02X}{:02X}{:02X}\"/><rect x=\"0\" y=\"0\" width=\"160\" height=\"1960\" fill=\"#{:02X}{:02X}{:02X}\"/>{inner}",
+                    (p.r * 255.0) as u8,
+                    (p.g * 255.0) as u8,
+                    (p.b * 255.0) as u8,
+                    (s.r * 255.0) as u8,
+                    (s.g * 255.0) as u8,
+                    (s.b * 255.0) as u8,
+                )
+            } else {
+                inner.to_string()
+            }
+        }
         None => build_plain_satin_artwork(cover),
     }
 }
