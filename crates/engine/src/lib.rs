@@ -1351,7 +1351,7 @@ fn extract_straight_line_dynamics(raw_points: &[StrokeSample]) -> StraightLineDy
                 total_w += overlap;
             }
         }
-        (total_w > 1e-4).then(|| {
+        (total_w > 1e-4).then_some({
             (
                 (sum_p / total_w) as f32,
                 (sum_tx / total_w) as f32,
@@ -1511,7 +1511,7 @@ pub(crate) fn effective_recognized_shape_width(pen: &PenSettings, samples: &[Str
                 sum_w += overlap;
             }
         }
-        (sum_w > 1e-4).then(|| (sum_d / sum_w) as f32)
+        (sum_w > 1e-4).then_some((sum_d / sum_w) as f32)
     };
     let body_diam = if nodes.len() >= 2 && total_arc > 20.0 {
         weighted_diam(total_arc * 0.10, total_arc * 0.90)
