@@ -118,7 +118,7 @@ pub const SYNTHETIC_KEY_PULSE_MAX_MS: i64 = 60;
 pub const OEM_DOUBLE_TAP_DEBOUNCE_MS: i64 = 120;
 
 pub const MAX_SAMPLE_QUEUE: usize = 256;
-const MAX_FILE_EVENT_QUEUE: usize = 64;
+const MAX_FILE_EVENT_QUEUE: usize = 256;
 const MAX_CONNECTED_DEVICES: usize = 16;
 
 /// Android `smallestScreenWidthDp` threshold below which a device is classified as a compact phone.
@@ -202,6 +202,8 @@ impl AndroidInsets {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AndroidFileEvent {
     Opened { name: String, bytes: Vec<u8> },
+    OpenBatchStarted { count: usize },
+    OpenBatchFinished,
     ExternalOpened { name: String, bytes: Vec<u8> },
     Saved { message: String },
     Cancelled,
@@ -1901,6 +1903,7 @@ mod tests {
     #[test]
     fn file_events_preserve_external_open_payloads_within_queue_bound() {
         let mut state = AndroidMotionState::default();
+        state.push_file_event(AndroidFileEvent::OpenBatchStarted { count: 2 });
         state.push_file_event(AndroidFileEvent::ExternalOpened {
             name: "Backup.pcraftpkg".into(),
             bytes: b"PCPK".to_vec(),
@@ -1909,9 +1912,11 @@ mod tests {
             name: "Local.pcraft".into(),
             bytes: b"PCFT".to_vec(),
         });
+        state.push_file_event(AndroidFileEvent::OpenBatchFinished);
         assert_eq!(
             state.drain_file_events(),
             vec![
+                AndroidFileEvent::OpenBatchStarted { count: 2 },
                 AndroidFileEvent::ExternalOpened {
                     name: "Backup.pcraftpkg".into(),
                     bytes: b"PCPK".to_vec(),
@@ -1920,6 +1925,7 @@ mod tests {
                     name: "Local.pcraft".into(),
                     bytes: b"PCFT".to_vec(),
                 },
+                AndroidFileEvent::OpenBatchFinished,
             ]
         );
     }

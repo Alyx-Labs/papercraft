@@ -160,6 +160,7 @@ class MainActivity : GameActivity() {
     private var pendingDocumentExtensions: Set<String> = emptySet()
 
     private lateinit var openDocLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var openMultipleDocsLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var pickImageLauncher: ActivityResultLauncher<PickVisualMediaRequest>
     private lateinit var createDocLauncher: ActivityResultLauncher<String>
 
@@ -245,6 +246,10 @@ class MainActivity : GameActivity() {
     private external fun nativeOnFileOpened(name: String, bytes: ByteArray)
 
     private external fun nativeOnExternalFileOpened(name: String, bytes: ByteArray)
+
+    private external fun nativeOnFileBatchStarted(count: Int)
+
+    private external fun nativeOnFileBatchFinished()
 
     private external fun nativeOnFileResult(cancelled: Boolean, message: String)
 
@@ -534,7 +539,7 @@ class MainActivity : GameActivity() {
         }
     }
 
-    fun openDocumentPicker(mimeTypesCsv: String, extensionsCsv: String) {
+    fun openDocumentPicker(mimeTypesCsv: String, extensionsCsv: String, allowMultiple: Boolean) {
         val mimes = mimeTypesCsv
             .split(',')
             .map { it.trim() }
@@ -548,7 +553,11 @@ class MainActivity : GameActivity() {
             .toSet()
         runOnUiThread {
             try {
-                openDocLauncher.launch(mimes)
+                if (allowMultiple) {
+                    openMultipleDocsLauncher.launch(mimes)
+                } else {
+                    openDocLauncher.launch(mimes)
+                }
             } catch (t: Throwable) {
                 if (rustBridgeReady) {
                     safeNativeCall {
@@ -851,6 +860,21 @@ class MainActivity : GameActivity() {
             handlePickedUri(uri)
         }
 
+        openMultipleDocsLauncher =
+            registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                if (uris.isNullOrEmpty()) {
+                    if (rustBridgeReady) {
+                        safeNativeCall { nativeOnFileResult(true, "") }
+                    }
+                    return@registerForActivityResult
+                }
+                if (uris.size == 1) {
+                    handlePickedUri(uris[0])
+                    return@registerForActivityResult
+                }
+                handlePickedUris(uris)
+            }
+
         pickImageLauncher = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri == null) {
                 if (rustBridgeReady) {
@@ -984,6 +1008,36 @@ class MainActivity : GameActivity() {
             if (!activityDestroyed && rustBridgeReady) {
                 safeNativeCall {
                     nativeOnFileResult(false, "Error: Could not open file (${t.message ?: "executor error"})")
+                }
+            }
+        }
+    }
+
+    private fun handlePickedUris(uris: List<Uri>) {
+        val expectedExtensions = pendingDocumentExtensions
+        pendingDocumentExtensions = emptySet()
+        if (activityDestroyed) return
+        if (rustBridgeReady) {
+            safeNativeCall { nativeOnFileBatchStarted(uris.size) }
+        }
+        try {
+            fileIoExecutor.execute {
+                try {
+                    for (uri in uris) {
+                        if (activityDestroyed) break
+                        readAndForwardUri(uri, expectedExtensions, isExternalOpen = false)
+                    }
+                } finally {
+                    if (!activityDestroyed && rustBridgeReady) {
+                        safeNativeCall { nativeOnFileBatchFinished() }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            if (!activityDestroyed && rustBridgeReady) {
+                safeNativeCall {
+                    nativeOnFileResult(false, "Error: Could not open files (${t.message ?: "executor error"})")
+                    nativeOnFileBatchFinished()
                 }
             }
         }

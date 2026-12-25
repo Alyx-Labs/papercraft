@@ -424,7 +424,10 @@ impl ComGuid {
 
 const CLSID_FILE_OPEN_DIALOG: ComGuid = ComGuid::from_u128(0xdc1c5a9c_e88a_4dde_a5a1_60f82a20aef7);
 const IID_I_FILE_DIALOG: ComGuid = ComGuid::from_u128(0x42f85136_db7e_439c_85f1_e4075d135fc8);
+const IID_I_FILE_OPEN_DIALOG: ComGuid = ComGuid::from_u128(0xd57c7288_d4ad_4768_be02_9d969532d960);
 const IID_I_SHELL_ITEM: ComGuid = ComGuid::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
+#[cfg(test)]
+const IID_I_SHELL_ITEM_ARRAY: ComGuid = ComGuid::from_u128(0xb63ea76d_1f85_456f_a19c_48159efa858b);
 const FOLDERID_DESKTOP: ComGuid = ComGuid::from_u128(0xb4bfcc3a_db2c_424c_b029_7fe99a87c641);
 const CLSID_SHELL_LINK: ComGuid = ComGuid::from_u128(0x00021401_0000_0000_c000_000000000046);
 const IID_I_SHELL_LINK_W: ComGuid = ComGuid::from_u128(0x000214f9_0000_0000_c000_000000000046);
@@ -439,6 +442,9 @@ const CLSCTX_INPROC_SERVER: u32 = 0x1;
 const FOS_NOCHANGEDIR: u32 = 0x0000_0008;
 const FOS_PICKFOLDERS: u32 = 0x0000_0020;
 const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
+const FOS_ALLOWMULTISELECT: u32 = 0x0000_0200;
+const FOS_PATHMUSTEXIST: u32 = 0x0000_0800;
+const FOS_FILEMUSTEXIST: u32 = 0x0000_1000;
 const SIGDN_FILESYSPATH: i32 = -2_147_123_200; // 0x80058000
 
 const HKEY_CURRENT_USER: *mut std::ffi::c_void =
@@ -458,7 +464,11 @@ const IUNKNOWN_VTBL_LEN: usize = 3;
 #[cfg(test)]
 const IFILE_DIALOG_VTBL_LEN: usize = 27;
 #[cfg(test)]
+const IFILE_OPEN_DIALOG_VTBL_LEN: usize = 29;
+#[cfg(test)]
 const ISHELL_ITEM_VTBL_LEN: usize = 8;
+#[cfg(test)]
+const ISHELL_ITEM_ARRAY_VTBL_LEN: usize = 10;
 #[cfg(test)]
 const ISHELL_LINK_VTBL_LEN: usize = 21;
 #[cfg(test)]
@@ -466,17 +476,29 @@ const IPERSIST_FILE_VTBL_LEN: usize = 9;
 const VTBL_IUNKNOWN_QUERY_INTERFACE: usize = 0;
 const VTBL_IUNKNOWN_RELEASE: usize = 2;
 const VTBL_IMODAL_WINDOW_SHOW: usize = 3;
+const VTBL_IFILE_DIALOG_SET_FILE_TYPES: usize = 4;
+const VTBL_IFILE_DIALOG_SET_FILE_TYPE_INDEX: usize = 5;
 const VTBL_IFILE_DIALOG_SET_OPTIONS: usize = 9;
 const VTBL_IFILE_DIALOG_GET_OPTIONS: usize = 10;
 const VTBL_IFILE_DIALOG_SET_FOLDER: usize = 12;
 const VTBL_IFILE_DIALOG_SET_TITLE: usize = 17;
 const VTBL_IFILE_DIALOG_GET_RESULT: usize = 20;
+const VTBL_IFILE_DIALOG_SET_DEFAULT_EXTENSION: usize = 22;
+const VTBL_IFILE_OPEN_DIALOG_GET_RESULTS: usize = 27;
 const VTBL_ISHELL_ITEM_GET_DISPLAY_NAME: usize = 5;
+const VTBL_ISHELL_ITEM_ARRAY_GET_COUNT: usize = 7;
+const VTBL_ISHELL_ITEM_ARRAY_GET_ITEM_AT: usize = 8;
 const VTBL_ISHELL_LINK_SET_DESCRIPTION: usize = 7;
 const VTBL_ISHELL_LINK_SET_WORKING_DIR: usize = 9;
 const VTBL_ISHELL_LINK_SET_ICON_LOCATION: usize = 17;
 const VTBL_ISHELL_LINK_SET_PATH: usize = 20;
 const VTBL_IPERSIST_FILE_SAVE: usize = 6;
+
+#[repr(C)]
+struct COMDLG_FILTERSPEC {
+    psz_name: *const u16,
+    psz_spec: *const u16,
+}
 
 #[link(name = "comdlg32")]
 unsafe extern "system" {
@@ -816,6 +838,67 @@ pub fn pick_open_file_exts(
     })
 }
 
+fn build_open_filter_spec_strings(filter_label: &str, exts: &[&str]) -> (String, String) {
+    let patterns: Vec<String> = exts
+        .iter()
+        .map(|ext| ext.trim().trim_start_matches('.'))
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| format!("*.{ext}"))
+        .collect();
+    let spec = if patterns.is_empty() {
+        "*.*".to_string()
+    } else {
+        patterns.join(";")
+    };
+    let clean_label = filter_label.trim();
+    let name = if clean_label.is_empty() {
+        format!("Supported Files ({spec})")
+    } else {
+        format!("{clean_label} ({spec})")
+    };
+    (name, spec)
+}
+
+/// Opens the native Windows Explorer multi-select "Open File" dialog (`IFileOpenDialog` with
+/// `FOS_ALLOWMULTISELECT`) and returns all confirmed filesystem paths in selection order.
+pub fn pick_open_files_exts(
+    title: &str,
+    filter_label: &str,
+    exts: &[&str],
+    initial_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let Some(_com) = ComGuard::init() else {
+        return Vec::new();
+    };
+    let Some(dialog) = create_file_open_dialog_with_iid(&IID_I_FILE_OPEN_DIALOG) else {
+        return pick_open_file_exts(title, filter_label, exts, initial_dir)
+            .into_iter()
+            .collect();
+    };
+    if !configure_open_dialog(&dialog, title, filter_label, exts, initial_dir, true) {
+        return Vec::new();
+    }
+    // SAFETY: `GetActiveWindow` takes no pointers; `IModalWindow::Show` is slot 3 and `IFileOpenDialog::GetResults` is slot 27.
+    let items_array = unsafe {
+        let owner = resolve_owner_hwnd();
+        let show: unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32 =
+            std::mem::transmute(dialog.vtable_slot(VTBL_IMODAL_WINDOW_SHOW));
+        if show(dialog.ptr, owner) < 0 {
+            return Vec::new();
+        }
+        let mut array_raw: *mut std::ffi::c_void = std::ptr::null_mut();
+        let get_results: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *mut *mut std::ffi::c_void,
+        ) -> i32 = std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_OPEN_DIALOG_GET_RESULTS));
+        if get_results(dialog.ptr, &mut array_raw) < 0 || array_raw.is_null() {
+            return Vec::new();
+        }
+        ComObject { ptr: array_raw }
+    };
+    read_shell_item_array_paths(&items_array)
+}
+
 /// Opens the native Windows Explorer dialog filtered for supported raster and SVG image formats.
 pub fn pick_open_image_file(title: &str, initial_dir: Option<&Path>) -> Option<PathBuf> {
     let filter_wide = build_multi_filter_wide(
@@ -914,19 +997,125 @@ impl Drop for CoTaskMemWideGuard {
     }
 }
 
-fn create_file_open_dialog() -> Option<ComObject> {
+fn create_file_open_dialog_with_iid(iid: &ComGuid) -> Option<ComObject> {
     let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
-    // SAFETY: `CLSID_FILE_OPEN_DIALOG` and `IID_I_FILE_DIALOG` are valid GUIDs and `raw` is a valid out-pointer.
+    // SAFETY: `CLSID_FILE_OPEN_DIALOG` and `iid` are valid GUIDs and `raw` is a valid out-pointer.
     let hr = unsafe {
         CoCreateInstance(
             &CLSID_FILE_OPEN_DIALOG,
             std::ptr::null_mut(),
             CLSCTX_INPROC_SERVER,
-            &IID_I_FILE_DIALOG,
+            iid,
             &mut raw,
         )
     };
     (hr >= 0 && !raw.is_null()).then_some(ComObject { ptr: raw })
+}
+
+fn create_file_open_dialog() -> Option<ComObject> {
+    create_file_open_dialog_with_iid(&IID_I_FILE_DIALOG)
+}
+
+fn configure_open_dialog(
+    dialog: &ComObject,
+    title: &str,
+    filter_label: &str,
+    exts: &[&str],
+    initial_dir: Option<&Path>,
+    allow_multiple: bool,
+) -> bool {
+    let (primary_name, primary_spec) = build_open_filter_spec_strings(filter_label, exts);
+    let primary_name_w = str_to_wide_null(&primary_name);
+    let primary_spec_w = str_to_wide_null(&primary_spec);
+    let all_name_w = str_to_wide_null("All Files (*.*)");
+    let all_spec_w = str_to_wide_null("*.*");
+    let filter_specs = [
+        COMDLG_FILTERSPEC {
+            psz_name: primary_name_w.as_ptr(),
+            psz_spec: primary_spec_w.as_ptr(),
+        },
+        COMDLG_FILTERSPEC {
+            psz_name: all_name_w.as_ptr(),
+            psz_spec: all_spec_w.as_ptr(),
+        },
+    ];
+    let def_ext = exts
+        .first()
+        .map(|e| e.trim().trim_start_matches('.'))
+        .unwrap_or("");
+    let def_ext_w = str_to_wide_null(def_ext);
+
+    let mut opts: u32 = 0;
+    let extra_opts = FOS_FILEMUSTEXIST
+        | FOS_PATHMUSTEXIST
+        | FOS_FORCEFILESYSTEM
+        | FOS_NOCHANGEDIR
+        | if allow_multiple {
+            FOS_ALLOWMULTISELECT
+        } else {
+            0
+        };
+    // SAFETY: `dialog` is an initialized `IFileDialog`/`IFileOpenDialog`; all slot indices match the
+    // verified Windows SDK `IFileDialogVtbl` layout and wide buffers stay alive through each COM call.
+    unsafe {
+        let get_options: unsafe extern "system" fn(*mut std::ffi::c_void, *mut u32) -> i32 =
+            std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_DIALOG_GET_OPTIONS));
+        if get_options(dialog.ptr, &mut opts) < 0 {
+            return false;
+        }
+        let set_options: unsafe extern "system" fn(*mut std::ffi::c_void, u32) -> i32 =
+            std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_DIALOG_SET_OPTIONS));
+        if set_options(dialog.ptr, opts | extra_opts) < 0 {
+            return false;
+        }
+        let set_file_types: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            u32,
+            *const COMDLG_FILTERSPEC,
+        ) -> i32 = std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_DIALOG_SET_FILE_TYPES));
+        let _ = set_file_types(dialog.ptr, filter_specs.len() as u32, filter_specs.as_ptr());
+        let set_file_type_index: unsafe extern "system" fn(*mut std::ffi::c_void, u32) -> i32 =
+            std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_DIALOG_SET_FILE_TYPE_INDEX));
+        let _ = set_file_type_index(dialog.ptr, 1);
+        if !def_ext.is_empty() {
+            let set_def_ext: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> i32 =
+                std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_DIALOG_SET_DEFAULT_EXTENSION));
+            let _ = set_def_ext(dialog.ptr, def_ext_w.as_ptr());
+        }
+        let title_wide = str_to_wide_null(title);
+        let set_title: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16) -> i32 =
+            std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_DIALOG_SET_TITLE));
+        let _ = set_title(dialog.ptr, title_wide.as_ptr());
+    }
+    set_dialog_initial_folder(dialog, initial_dir);
+    true
+}
+
+fn set_dialog_initial_folder(dialog: &ComObject, initial_dir: Option<&Path>) {
+    if let Some(dir) = initial_dir.filter(|p| p.exists()) {
+        let dir_wide = os_str_to_wide_null(dir.as_os_str());
+        let mut item_raw: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `dir_wide` is NUL-terminated UTF-16 and `item_raw` receives an owned `IShellItem`.
+        let hr = unsafe {
+            SHCreateItemFromParsingName(
+                dir_wide.as_ptr(),
+                std::ptr::null_mut(),
+                &IID_I_SHELL_ITEM,
+                &mut item_raw,
+            )
+        };
+        if hr >= 0 && !item_raw.is_null() {
+            let folder_item = ComObject { ptr: item_raw };
+            // SAFETY: `SetFolder` is at slot 12 on `IFileDialog` and borrows `folder_item.ptr` for this call.
+            unsafe {
+                let set_folder: unsafe extern "system" fn(
+                    *mut std::ffi::c_void,
+                    *mut std::ffi::c_void,
+                ) -> i32 = std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_DIALOG_SET_FOLDER));
+                let _ = set_folder(dialog.ptr, folder_item.ptr);
+            }
+        }
+    }
 }
 
 fn configure_folder_dialog(dialog: &ComObject, title: &str, initial_dir: Option<&Path>) -> bool {
@@ -954,31 +1143,42 @@ fn configure_folder_dialog(dialog: &ComObject, title: &str, initial_dir: Option<
         let _ = set_title(dialog.ptr, title_wide.as_ptr());
     }
 
-    if let Some(dir) = initial_dir.filter(|p| p.exists()) {
-        let dir_wide = os_str_to_wide_null(dir.as_os_str());
+    set_dialog_initial_folder(dialog, initial_dir);
+    true
+}
+
+fn read_shell_item_array_paths(array: &ComObject) -> Vec<PathBuf> {
+    let mut count: u32 = 0;
+    // SAFETY: `array` is an initialized `IShellItemArray`; `GetCount` is at slot 7.
+    let hr = unsafe {
+        let get_count: unsafe extern "system" fn(*mut std::ffi::c_void, *mut u32) -> i32 =
+            std::mem::transmute(array.vtable_slot(VTBL_ISHELL_ITEM_ARRAY_GET_COUNT));
+        get_count(array.ptr, &mut count)
+    };
+    if hr < 0 || count == 0 {
+        return Vec::new();
+    }
+    let bounded = (count as usize).min(4096);
+    let mut paths = Vec::with_capacity(bounded);
+    for idx in 0..bounded {
         let mut item_raw: *mut std::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `dir_wide` is NUL-terminated UTF-16 and `item_raw` receives an owned `IShellItem`.
-        let hr = unsafe {
-            SHCreateItemFromParsingName(
-                dir_wide.as_ptr(),
-                std::ptr::null_mut(),
-                &IID_I_SHELL_ITEM,
-                &mut item_raw,
-            )
+        // SAFETY: `array` is an initialized `IShellItemArray`; `GetItemAt` is at slot 8 and writes an owned `IShellItem`.
+        let item_hr = unsafe {
+            let get_item_at: unsafe extern "system" fn(
+                *mut std::ffi::c_void,
+                u32,
+                *mut *mut std::ffi::c_void,
+            ) -> i32 = std::mem::transmute(array.vtable_slot(VTBL_ISHELL_ITEM_ARRAY_GET_ITEM_AT));
+            get_item_at(array.ptr, idx as u32, &mut item_raw)
         };
-        if hr >= 0 && !item_raw.is_null() {
-            let folder_item = ComObject { ptr: item_raw };
-            // SAFETY: `SetFolder` is at slot 12 on `IFileDialog` and borrows `folder_item.ptr` for this call.
-            unsafe {
-                let set_folder: unsafe extern "system" fn(
-                    *mut std::ffi::c_void,
-                    *mut std::ffi::c_void,
-                ) -> i32 = std::mem::transmute(dialog.vtable_slot(VTBL_IFILE_DIALOG_SET_FOLDER));
-                let _ = set_folder(dialog.ptr, folder_item.ptr);
+        if item_hr >= 0 && !item_raw.is_null() {
+            let item = ComObject { ptr: item_raw };
+            if let Some(path) = read_shell_item_path(&item) {
+                paths.push(path);
             }
         }
     }
-    true
+    paths
 }
 
 fn read_co_task_mem_path(raw_str: *const u16) -> Option<PathBuf> {
@@ -2853,16 +3053,40 @@ mod tests {
         assert_eq!(std::mem::size_of::<ComGuid>(), 16);
         assert_eq!(CLSID_FILE_OPEN_DIALOG.data1, 0xdc1c_5a9c);
         assert_eq!(IID_I_FILE_DIALOG.data1, 0x42f8_5136);
+        assert_eq!(IID_I_FILE_OPEN_DIALOG.data1, 0xd57c_7288);
         assert_eq!(IID_I_SHELL_ITEM.data1, 0x4382_6d1e);
+        assert_eq!(IID_I_SHELL_ITEM_ARRAY.data1, 0xb63e_a76d);
         assert_eq!(FOLDERID_DESKTOP.data1, 0xb4bf_cc3a);
         assert_eq!(CLSID_SHELL_LINK.data1, 0x0002_1401);
         assert_eq!(IID_I_SHELL_LINK_W.data1, 0x0002_14f9);
         assert_eq!(IID_I_PERSIST_FILE.data1, 0x0000_010b);
         assert_eq!(IUNKNOWN_VTBL_LEN, 3);
         assert_eq!(IFILE_DIALOG_VTBL_LEN, 27);
+        assert_eq!(IFILE_OPEN_DIALOG_VTBL_LEN, 29);
         assert_eq!(ISHELL_ITEM_VTBL_LEN, 8);
+        assert_eq!(ISHELL_ITEM_ARRAY_VTBL_LEN, 10);
         assert_eq!(ISHELL_LINK_VTBL_LEN, 21);
         assert_eq!(IPERSIST_FILE_VTBL_LEN, 9);
+        assert_eq!(
+            std::mem::size_of::<COMDLG_FILTERSPEC>(),
+            2 * std::mem::size_of::<usize>()
+        );
+
+        assert_eq!(
+            build_open_filter_spec_strings("PDF Document", &["pdf"]),
+            ("PDF Document (*.pdf)".to_string(), "*.pdf".to_string())
+        );
+        assert_eq!(
+            build_open_filter_spec_strings("PaperCraft Notebook", &[".pcraft", "ncraft"]),
+            (
+                "PaperCraft Notebook (*.pcraft;*.ncraft)".to_string(),
+                "*.pcraft;*.ncraft".to_string()
+            )
+        );
+        assert_eq!(
+            build_open_filter_spec_strings("", &[]),
+            ("Supported Files (*.*)".to_string(), "*.*".to_string())
+        );
     }
 
     #[test]

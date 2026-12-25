@@ -178,6 +178,7 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
     let last_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let save_dir = Arc::clone(&last_dir);
     let open_dir = Arc::clone(&last_dir);
+    let open_multi_dir = Arc::clone(&last_dir);
     let image_dir = Arc::clone(&last_dir);
 
     let hooks = PlatformHooks {
@@ -273,6 +274,20 @@ fn install_platform_hooks() -> (Option<papercraft_tablet::windows::Monitor>, Pla
             )?;
             remember_parent_dir(&open_dir, &chosen);
             Some(PickedOpenFile::Path(chosen))
+        })),
+        pick_open_files: Some(Box::new(move |kind: FileDialogKind| {
+            let init = cached_dir(&open_multi_dir);
+            let title = format!("Open {}", kind.filter_label());
+            let chosen = papercraft_tablet::windows::pick_open_files_exts(
+                &title,
+                kind.filter_label(),
+                kind.open_extensions(),
+                init.as_deref(),
+            );
+            if let Some(first) = chosen.first() {
+                remember_parent_dir(&open_multi_dir, first);
+            }
+            chosen.into_iter().map(PickedOpenFile::Path).collect()
         })),
         pick_image_file: Some(Box::new(move || {
             let init = cached_dir(&image_dir);

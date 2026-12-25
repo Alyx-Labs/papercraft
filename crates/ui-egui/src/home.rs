@@ -1627,7 +1627,7 @@ fn draw_add_to_library_button(
     clicks: &mut SectionHeaderClicks,
 ) {
     let tip = if can_create {
-        "Create a notebook or import a PDF"
+        "Create a notebook or import PDF files"
     } else {
         "Maximum number of notebooks reached"
     };
@@ -1651,7 +1651,10 @@ fn draw_add_to_library_button(
                 clicks.create_notebook = true;
                 ui.close();
             }
-            if menu_item(ui, Icon::AddPage, "Import PDF", true, false, t).clicked() {
+            if menu_item(ui, Icon::AddPage, "Import PDF", true, false, t)
+                .on_hover_text("Select one or more PDF files to import as notebooks")
+                .clicked()
+            {
                 clicks.import_pdf = true;
                 ui.close();
             }
@@ -5242,6 +5245,291 @@ mod tests {
                 crate::PdfImportTarget::NewNotebook
             );
             time += 0.25;
+        }
+    }
+
+    #[test]
+    fn import_pdf_inside_folder_places_notebook_in_that_folder_instead_of_home_page() {
+        fn header_button_rect(
+            shapes: &[egui::epaint::ClippedShape],
+            m: &HomeMetrics,
+            label: &str,
+        ) -> Option<Rect> {
+            fn visit(shape: &egui::Shape, m: &HomeMetrics, label: &str) -> Option<Rect> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let r = text.visual_bounding_rect();
+                        let in_card = m.create_card_rect.is_some_and(|c| c.contains(r.center()));
+                        (!in_card && r.top() >= m.header_rect.bottom() - 1.0).then_some(r)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|item| visit(item, m, label)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, m, label))
+        }
+
+        fn render(
+            ctx: &egui::Context,
+            app: &mut PaperCraftApp,
+            viewport: Vec2,
+            time: f64,
+        ) -> (Vec<egui::epaint::ClippedShape>, HomeMetrics) {
+            let mut metrics = HomeMetrics {
+                header_rect: Rect::NOTHING,
+                sidebar_rect: None,
+                drawer_rect: None,
+                content_rect: Rect::NOTHING,
+                folder_tile_rects: Vec::new(),
+                card_rects: Vec::new(),
+                create_card_rect: None,
+                first_card_actions_rect: Rect::NOTHING,
+            };
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    metrics = show_inner(app, ui);
+                },
+            );
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            (shapes, metrics)
+        }
+
+        let sample_pdf = b"%PDF-1.4\n\
+            1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+            2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+            3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> >>\nendobj\n\
+            xref\n0 4\n\
+            0000000000 65535 f \n\
+            0000000009 00000 n \n\
+            0000000058 00000 n \n\
+            0000000115 00000 n \n\
+            trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n207\n%%EOF\n"
+            .to_vec();
+
+        for (viewport, folder_path, file_name, expected_title) in [
+            (
+                Vec2::new(1280.0, 800.0),
+                "School/Math",
+                "Syllabus.pdf",
+                "Syllabus",
+            ),
+            (
+                Vec2::new(412.0, 915.0),
+                "Lectures",
+                "Handout.pdf",
+                "Handout",
+            ),
+        ] {
+            let pdf_for_hook = sample_pdf.clone();
+            let name_for_hook = file_name.to_string();
+            let hooks = crate::PlatformHooks {
+                pick_open_file: Some(Box::new(move |kind| {
+                    assert_eq!(kind, crate::FileDialogKind::Pdf);
+                    Some(crate::PickedOpenFile::Bytes {
+                        name: name_for_hook.clone(),
+                        bytes: pdf_for_hook.clone(),
+                    })
+                })),
+                ..crate::PlatformHooks::default()
+            };
+            let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+            app.session
+                .execute("library.folder.create", &json!({ "path": folder_path }))
+                .unwrap();
+            crate::library_folders::set_scope(
+                &mut app,
+                LibraryScope::Folder(folder_path.to_string()),
+            );
+
+            let ctx = egui::Context::default();
+            let (shapes, metrics) = render(&ctx, &mut app, viewport, 0.1);
+            let add_rect = header_button_rect(&shapes, &metrics, "New")
+                .expect("New button should appear inside folder");
+            click_home_at(&ctx, &mut app, viewport, add_rect.center(), 0.12);
+            let (menu_shapes, menu_metrics) = render(&ctx, &mut app, viewport, 0.22);
+            let import_rect = header_button_rect(&menu_shapes, &menu_metrics, "Import PDF")
+                .expect("Import PDF menu item should render inside New menu");
+            click_home_at(&ctx, &mut app, viewport, import_rect.center(), 0.24);
+
+            assert_eq!(app.view.screen, crate::AppScreen::Editor);
+            assert_eq!(app.session.doc.title, expected_title);
+            assert_eq!(app.session.doc.folder_path, folder_path);
+            assert_eq!(app.view.notebook_folder_draft, folder_path);
+
+            // Returning Home keeps the user in that folder and shows the imported PDF there.
+            crate::return_to_home(&mut app);
+            assert_eq!(
+                current_scope(&app),
+                LibraryScope::Folder(folder_path.to_string())
+            );
+            let folder_matches = matching_notebook_indices(&app);
+            assert!(
+                folder_matches
+                    .iter()
+                    .any(|&idx| app.session.notebooks[idx].title == expected_title),
+                "imported PDF should appear inside {folder_path}"
+            );
+
+            // Navigating to the Home page (Library / All) or Unfiled must not show the foldered PDF.
+            for root_scope in [LibraryScope::All, LibraryScope::Unfiled] {
+                crate::library_folders::set_scope(&mut app, root_scope.clone());
+                let root_matches = matching_notebook_indices(&app);
+                assert!(
+                    !root_matches
+                        .iter()
+                        .any(|&idx| app.session.notebooks[idx].title == expected_title),
+                    "imported PDF inside {folder_path} must not appear in {root_scope:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bulk_importing_multiple_pdfs_inside_folder_adds_all_notebooks_and_stays_in_home_folder() {
+        fn header_button_rect(
+            shapes: &[egui::epaint::ClippedShape],
+            m: &HomeMetrics,
+            label: &str,
+        ) -> Option<Rect> {
+            fn visit(shape: &egui::Shape, m: &HomeMetrics, label: &str) -> Option<Rect> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let r = text.visual_bounding_rect();
+                        let in_card = m.create_card_rect.is_some_and(|c| c.contains(r.center()));
+                        (!in_card && r.top() >= m.header_rect.bottom() - 1.0).then_some(r)
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|item| visit(item, m, label)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| visit(&c.shape, m, label))
+        }
+
+        fn render(
+            ctx: &egui::Context,
+            app: &mut PaperCraftApp,
+            viewport: Vec2,
+            time: f64,
+        ) -> (Vec<egui::epaint::ClippedShape>, HomeMetrics) {
+            let mut metrics = HomeMetrics {
+                header_rect: Rect::NOTHING,
+                sidebar_rect: None,
+                drawer_rect: None,
+                content_rect: Rect::NOTHING,
+                folder_tile_rects: Vec::new(),
+                card_rects: Vec::new(),
+                create_card_rect: None,
+                first_card_actions_rect: Rect::NOTHING,
+            };
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    metrics = show_inner(app, ui);
+                },
+            );
+            let shapes = out.shapes.clone();
+            out.drop_without_applying_deltas();
+            (shapes, metrics)
+        }
+
+        let sample_pdf = b"%PDF-1.4\n\
+            1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+            2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+            3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> >>\nendobj\n\
+            xref\n0 4\n\
+            0000000000 65535 f \n\
+            0000000009 00000 n \n\
+            0000000058 00000 n \n\
+            0000000115 00000 n \n\
+            trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n207\n%%EOF\n"
+            .to_vec();
+
+        let pick_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pick_calls_hook = std::sync::Arc::clone(&pick_calls);
+        let batch_pdf = sample_pdf.clone();
+        let hooks = crate::PlatformHooks {
+            pick_open_files: Some(Box::new(move |kind| {
+                assert_eq!(kind, crate::FileDialogKind::Pdf);
+                pick_calls_hook.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                vec![
+                    crate::PickedOpenFile::Bytes {
+                        name: "Week1.pdf".to_string(),
+                        bytes: batch_pdf.clone(),
+                    },
+                    crate::PickedOpenFile::Bytes {
+                        name: "Week2.pdf".to_string(),
+                        bytes: batch_pdf.clone(),
+                    },
+                    crate::PickedOpenFile::Bytes {
+                        name: "Week3.pdf".to_string(),
+                        bytes: batch_pdf.clone(),
+                    },
+                ]
+            })),
+            ..crate::PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+        app.session
+            .execute(
+                "library.folder.create",
+                &json!({ "path": "Courses/Physics" }),
+            )
+            .unwrap();
+        crate::library_folders::set_scope(
+            &mut app,
+            LibraryScope::Folder("Courses/Physics".to_string()),
+        );
+
+        let ctx = egui::Context::default();
+        let viewport = Vec2::new(1280.0, 800.0);
+        let (shapes, metrics) = render(&ctx, &mut app, viewport, 0.1);
+        let add_rect = header_button_rect(&shapes, &metrics, "New")
+            .expect("New button should render inside Courses/Physics");
+        click_home_at(&ctx, &mut app, viewport, add_rect.center(), 0.12);
+        let (menu_shapes, menu_metrics) = render(&ctx, &mut app, viewport, 0.22);
+        let import_rect = header_button_rect(&menu_shapes, &menu_metrics, "Import PDF")
+            .expect("Import PDF menu item should render inside New menu");
+        click_home_at(&ctx, &mut app, viewport, import_rect.center(), 0.24);
+
+        assert_eq!(pick_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(app.view.screen, crate::AppScreen::Home);
+        assert_eq!(
+            current_scope(&app),
+            LibraryScope::Folder("Courses/Physics".to_string())
+        );
+        assert_eq!(app.view.pdf_import_error, None);
+        assert_eq!(
+            app.view.motion.auto_hide_toast.as_ref().map(|t| t.label()),
+            Some("Imported 3 PDFs")
+        );
+        // Toast must remain active on Home frames rather than getting cleared like editor chrome toasts.
+        let _ = render(&ctx, &mut app, viewport, 0.30);
+        assert_eq!(
+            app.view.motion.auto_hide_toast.as_ref().map(|t| t.label()),
+            Some("Imported 3 PDFs")
+        );
+        for expected_title in ["Week1", "Week2", "Week3"] {
+            let nb = app
+                .session
+                .notebooks
+                .iter()
+                .find(|d| d.title == expected_title)
+                .unwrap_or_else(|| panic!("missing imported notebook {expected_title}"));
+            assert_eq!(nb.folder_path, "Courses/Physics");
+            assert!(nb.has_cover_page());
         }
     }
 

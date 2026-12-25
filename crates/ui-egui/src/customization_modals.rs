@@ -543,7 +543,12 @@ pub(crate) fn save_notebook_settings_from_draft(app: &mut PaperCraftApp) {
         || custom_cover_selected.is_some_and(|id| Some(id) != current_custom_id);
     let builtin_cover_changed =
         app.view.notebook_cover_draft != app.session.doc.cover && custom_cover_selected.is_none();
-    let cover_changed = custom_cover_changed || builtin_cover_changed;
+    let clearing_stray_cover_for_no_cover = app.view.notebook_cover_draft
+        == papercraft_doc::NotebookCover::NoCover
+        && custom_cover_selected.is_none()
+        && app.session.doc.has_cover_page();
+    let cover_changed =
+        custom_cover_changed || builtin_cover_changed || clearing_stray_cover_for_no_cover;
     if title_changed || cover_changed {
         let mut rename_payload = json!({});
         if !trimmed_title.is_empty() {
@@ -559,7 +564,15 @@ pub(crate) fn save_notebook_settings_from_draft(app: &mut PaperCraftApp) {
                 }
             }
         }
-        let _ = app.session.execute("notebook.rename", &rename_payload);
+        if app
+            .session
+            .execute("notebook.rename", &rename_payload)
+            .is_ok()
+            && cover_changed
+        {
+            app.view.clear_selection();
+            app.mesh_cache.clear();
+        }
     }
 
     // 2. Folder, favorite & inline tags (commit any pending input/edit first)

@@ -331,20 +331,11 @@ pub(crate) fn open(app: &mut PaperCraftApp, target: ActiveModal) {
         ActiveModal::NewNotebook => {
             app.view.new_notebook_step = 0;
             sync_new_notebook_from_preset(app, app.view.new_notebook_preset);
-            app.view.new_notebook_folder =
-                app.view.library_folder_filter.clone().unwrap_or_default();
-            app.view.new_notebook_favorite = false;
-            app.view.new_notebook_tags.clear();
-            // Notebooks started from Favorites or a tag view land back in that same view.
-            match crate::library_folders::current_scope(app) {
-                crate::library_folders::LibraryScope::Favorites => {
-                    app.view.new_notebook_favorite = true;
-                }
-                crate::library_folders::LibraryScope::Tag(tag) => {
-                    app.view.new_notebook_tags.push(tag);
-                }
-                _ => {}
-            }
+            // Notebooks started from a folder, Favorites, or a tag view land back in that same view.
+            let placement = app.current_new_notebook_placement();
+            app.view.new_notebook_folder = placement.folder_path;
+            app.view.new_notebook_favorite = placement.favorite;
+            app.view.new_notebook_tags = placement.tags;
             app.view.new_notebook_tag_input.clear();
             app.view.new_notebook_custom_template_id = None;
             app.view.new_notebook_custom_cover_id = None;

@@ -362,6 +362,42 @@ extern "system" fn native_on_external_file_opened<'local>(
         .resolve::<LogErrorAndDefault>();
 }
 
+extern "system" fn native_on_file_batch_started<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    count: jint,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            let safe_count = usize::try_from(count).unwrap_or(0);
+            if let Ok(mut guard) = state_lock().lock() {
+                guard
+                    .motion
+                    .push_file_event(AndroidFileEvent::OpenBatchStarted { count: safe_count });
+            }
+            request_repaint();
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
+extern "system" fn native_on_file_batch_finished<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+) {
+    unowned_env
+        .with_env(|_env| -> jni::errors::Result<()> {
+            if let Ok(mut guard) = state_lock().lock() {
+                guard
+                    .motion
+                    .push_file_event(AndroidFileEvent::OpenBatchFinished);
+            }
+            request_repaint();
+            Ok(())
+        })
+        .resolve::<LogErrorAndDefault>();
+}
+
 extern "system" fn native_on_file_result<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _this: JObject<'local>,
@@ -578,6 +614,22 @@ pub fn init_bridge(vm_ptr: *mut c_void, activity_ptr: *mut c_void) -> Result<(),
                     jni_str!("nativeOnExternalFileOpened"),
                     jni_str!("(Ljava/lang/String;[B)V"),
                     native_on_external_file_opened as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "(I)V", and `native_on_file_batch_started` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnFileBatchStarted"),
+                    jni_str!("(I)V"),
+                    native_on_file_batch_started as *const () as *mut c_void,
+                )
+            },
+            // SAFETY: Method name, signature "()V", and `native_on_file_batch_finished` ABI match MainActivity.kt.
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeOnFileBatchFinished"),
+                    jni_str!("()V"),
+                    native_on_file_batch_finished as *const () as *mut c_void,
                 )
             },
             // SAFETY: Method name, signature "(ZLjava/lang/String;)V", and `native_on_file_result` ABI match MainActivity.kt.
@@ -848,15 +900,19 @@ pub fn poll_file_events() -> Vec<AndroidFileEvent> {
         .unwrap_or_default()
 }
 
-pub fn open_document_picker(mime_types_csv: &str, extensions_csv: &str) {
+pub fn open_document_picker(mime_types_csv: &str, extensions_csv: &str, allow_multiple: bool) {
     let _ = with_activity(|env, activity| {
         let j_mimes = env.new_string(mime_types_csv)?;
         let j_exts = env.new_string(extensions_csv)?;
         env.call_method(
             activity,
             jni_str!("openDocumentPicker"),
-            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
-            &[JValue::from(&j_mimes), JValue::from(&j_exts)],
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
+            &[
+                JValue::from(&j_mimes),
+                JValue::from(&j_exts),
+                JValue::Bool(allow_multiple),
+            ],
         )?;
         Ok(())
     });

@@ -1817,33 +1817,44 @@ impl FullscreenHoldState {
     }
 }
 
-/// Which chrome/canvas mode toggle a transient confirmation pill reports.
+/// Which chrome/canvas mode toggle or batch action a transient confirmation pill reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusToastKind {
     AutoHide,
     Blueprint,
+    PdfBatchImported { count: usize, inserted: bool },
 }
 
-/// Transient confirmation pill shown after toggling Auto-hide toolbar or Blueprint mode.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Transient confirmation pill shown after toggling Auto-hide toolbar, Blueprint mode, or bulk PDF import.
+#[derive(Clone, Debug, PartialEq)]
 pub struct AutoHideToastState {
     pub kind: StatusToastKind,
     pub enabled: bool,
+    pub custom_label: Option<String>,
     pub elapsed_s: f32,
     pub last_step_pass_nr: u64,
 }
 
 impl AutoHideToastState {
     #[must_use]
-    pub const fn start(enabled: bool) -> Self {
+    pub fn start(enabled: bool) -> Self {
         Self::start_kind(StatusToastKind::AutoHide, enabled)
     }
 
     #[must_use]
-    pub const fn start_kind(kind: StatusToastKind, enabled: bool) -> Self {
+    pub fn start_kind(kind: StatusToastKind, enabled: bool) -> Self {
+        let custom_label = match kind {
+            StatusToastKind::PdfBatchImported { count, inserted } => Some(format!(
+                "{} {count} {}",
+                if inserted { "Inserted" } else { "Imported" },
+                if count == 1 { "PDF" } else { "PDFs" }
+            )),
+            StatusToastKind::AutoHide | StatusToastKind::Blueprint => None,
+        };
         Self {
             kind,
             enabled,
+            custom_label,
             elapsed_s: 0.0,
             last_step_pass_nr: u64::MAX,
         }
@@ -1886,12 +1897,16 @@ impl AutoHideToastState {
 
     /// Concise English confirmation label rendered inside the floating pill.
     #[must_use]
-    pub const fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
+        if let Some(ref custom) = self.custom_label {
+            return custom.as_str();
+        }
         match (self.kind, self.enabled) {
             (StatusToastKind::AutoHide, true) => "Auto-hide: On",
             (StatusToastKind::AutoHide, false) => "Auto-hide: Off",
             (StatusToastKind::Blueprint, true) => "Blueprint: On",
             (StatusToastKind::Blueprint, false) => "Blueprint: Off",
+            (StatusToastKind::PdfBatchImported { .. }, _) => "Imported PDFs",
         }
     }
 
@@ -2268,6 +2283,28 @@ mod tests {
         assert_eq!(
             AutoHideToastState::start_kind(StatusToastKind::Blueprint, false).label(),
             "Blueprint: Off"
+        );
+        assert_eq!(
+            AutoHideToastState::start_kind(
+                StatusToastKind::PdfBatchImported {
+                    count: 3,
+                    inserted: false,
+                },
+                true,
+            )
+            .label(),
+            "Imported 3 PDFs"
+        );
+        assert_eq!(
+            AutoHideToastState::start_kind(
+                StatusToastKind::PdfBatchImported {
+                    count: 2,
+                    inserted: true,
+                },
+                true,
+            )
+            .label(),
+            "Inserted 2 PDFs"
         );
     }
 

@@ -1522,6 +1522,12 @@ struct PdfImportParams {
     mode: Option<PdfImportMode>,
     after_page: Option<usize>,
     replace_active: Option<bool>,
+    #[serde(default)]
+    folder_path: Option<String>,
+    #[serde(default)]
+    favorite: Option<bool>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
 }
 
 fn parse_optional_params<T: Default + for<'de> Deserialize<'de>>(
@@ -3805,21 +3811,21 @@ fn cmd_page_remove(session: &mut Session, id: &str, params: &Value) -> Result<Va
         return Err(invalid(id, "cannot remove the last remaining page"));
     }
     let target = p.index.unwrap_or_else(|| session.doc.active_page_index());
-    if session.doc.has_cover_page() {
-        if target == 0 {
-            return Err(invalid(id, "cannot remove the notebook cover page"));
-        }
-        if session.doc.page_count() <= 2 {
-            return Err(invalid(
-                id,
-                "cannot remove the last writing page; at least one page must follow the cover",
-            ));
-        }
+    if session.doc.has_cover_page() && target != 0 && session.doc.page_count() <= 2 {
+        return Err(invalid(
+            id,
+            "cannot remove the last writing page; at least one page must follow the cover",
+        ));
     }
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
     if !next.remove_page(target) {
         return Err(invalid(id, "page index out of bounds"));
+    }
+    let now = papercraft_sync_protocol::now_unix_ms();
+    next.updated_at_ms = now.max(next.updated_at_ms);
+    if next.cover != before.cover || next.custom_cover != before.custom_cover {
+        next.meta_updated_at_ms = now.max(next.meta_updated_at_ms);
     }
     session.history.record("Remove Page", before);
     session.doc = Arc::new(next);
@@ -4090,21 +4096,19 @@ fn cmd_page_batch_remove(
     session.cancel_live_eraser();
     let count = session.doc.page_count();
     let unique = validate_page_selection(id, &p.indices, count)?;
-    if session.doc.has_cover_page() {
-        if unique.contains(&0) {
-            return Err(invalid(id, "cannot remove the notebook cover page"));
-        }
-        if unique.len() >= count.saturating_sub(1) {
-            return Err(invalid(
-                id,
-                "cannot remove every writing page; at least one page must follow the cover",
-            ));
-        }
-    }
     if unique.len() >= count {
         return Err(invalid(
             id,
             "cannot remove every page; at least one page must remain",
+        ));
+    }
+    if session.doc.has_cover_page()
+        && !unique.contains(&0)
+        && unique.len() >= count.saturating_sub(1)
+    {
+        return Err(invalid(
+            id,
+            "cannot remove every writing page; at least one page must follow the cover",
         ));
     }
     let before = Arc::clone(&session.doc);
@@ -4116,6 +4120,11 @@ fn cmd_page_batch_remove(
         }
     }
     if removed > 0 {
+        let now = papercraft_sync_protocol::now_unix_ms();
+        next.updated_at_ms = now.max(next.updated_at_ms);
+        if next.cover != before.cover || next.custom_cover != before.custom_cover {
+            next.meta_updated_at_ms = now.max(next.meta_updated_at_ms);
+        }
         session.history.record("Remove Pages", before);
         session.doc = Arc::new(next);
         session.mark_active_dirty();
@@ -4377,20 +4386,34 @@ fn cmd_notebook_create(
     doc.updated_at_ms = now;
     doc.meta_updated_at_ms = now;
     doc.sync_active_to_pages();
-    let _ = doc.ensure_cover_page();
+    if doc.cover != NotebookCover::NoCover || doc.custom_cover.is_some() {
+        let _ = doc.ensure_cover_page();
+    }
     if let Some(ref tpl) = custom_tpl {
+        let content_idx = doc.first_content_page_index();
         let override_dims = has_size_override.then_some((doc.width, doc.height));
-        doc.apply_custom_template_to_page(1, tpl)
+        doc.apply_custom_template_to_page(content_idx, tpl)
             .map_err(|reason| invalid(id, reason))?;
         if let Some(c) = p.paper_color {
-            doc.pages[1].paper_color = c;
-            doc.pages[0].paper_color = c;
+            if let Some(content_page) = doc.pages.get_mut(content_idx) {
+                content_page.paper_color = c;
+            }
+            if doc.has_cover_page()
+                && let Some(cover_page) = doc.pages.get_mut(0)
+            {
+                cover_page.paper_color = c;
+            }
         }
         if let Some((w, h)) = override_dims {
-            doc.set_page_dimensions(0, w, h);
-            doc.set_page_dimensions(1, w, h);
-        } else {
-            doc.set_page_dimensions(0, doc.pages[1].width, doc.pages[1].height);
+            if doc.has_cover_page() {
+                doc.set_page_dimensions(0, w, h);
+            }
+            doc.set_page_dimensions(content_idx, w, h);
+        } else if doc.has_cover_page()
+            && let Some(content_page) = doc.pages.get(content_idx)
+        {
+            let (cw, ch) = (content_page.width, content_page.height);
+            doc.set_page_dimensions(0, cw, ch);
         }
     }
     doc.current_page = 0;
@@ -5432,6 +5455,19 @@ fn cmd_notebook_rename(
     } else if p.clear_custom_cover == Some(true) || cover_override.is_some() {
         next.custom_cover = None;
     }
+    if next.cover == NotebookCover::NoCover && next.custom_cover.is_none() {
+        if next.has_cover_page() {
+            next.sync_active_to_pages();
+            if next.pages.len() > 1 && next.pages.first().is_some_and(|pg| !pg.has_annotations()) {
+                let _ = next.remove_page(0);
+            } else if let Some(cover_page) = next.pages.first_mut() {
+                cover_page.is_cover = false;
+                next.load_active_from_pages();
+            }
+        }
+    } else if (cover_override.is_some() || custom_cov.is_some()) && !next.has_cover_page() {
+        let _ = next.ensure_cover_page();
+    }
     if next != *existing_arc {
         let now = papercraft_sync_protocol::now_unix_ms();
         next.meta_updated_at_ms = now.max(next.meta_updated_at_ms);
@@ -5689,6 +5725,9 @@ pub struct PreparedPdfImport {
     pub source_name: Option<String>,
     pub mode: PdfImportMode,
     pub after_page: Option<usize>,
+    pub folder_path: Option<String>,
+    pub favorite: Option<bool>,
+    pub tags: Option<Vec<String>>,
 }
 
 /// Reads and inspects a PDF from disk off the UI thread so importing large PDFs does not block frames.
@@ -5736,6 +5775,9 @@ pub fn prepare_pdf_import_from_bytes(
             .filter(|s| !s.is_empty()),
         mode,
         after_page: None,
+        folder_path: None,
+        favorite: None,
+        tags: None,
     })
 }
 
@@ -5788,6 +5830,9 @@ fn prepare_pdf_import_from_params(
             source_name,
             mode,
             after_page: p.after_page,
+            folder_path: p.folder_path,
+            favorite: p.favorite,
+            tags: p.tags,
         },
         replace_active,
     ))
@@ -5860,6 +5905,15 @@ fn commit_pdf_as_notebook(
     doc.cover = NotebookCover::SlateGraphite;
     doc.paper_template = PaperTemplate::Blank;
     doc.paper_color = PaperColor::PureWhite;
+    if let Some(ref raw_folder) = req.folder_path {
+        doc.folder_path = sanitize_folder_path(raw_folder);
+    }
+    if let Some(fav) = req.favorite {
+        doc.favorite = fav;
+    }
+    if let Some(ref raw_tags) = req.tags {
+        doc.tags = sanitize_notebook_tags(raw_tags);
+    }
     doc.pdf_documents = vec![EmbeddedPdf {
         name: pdf_name.clone(),
         bytes: req.bytes,
@@ -5880,6 +5934,8 @@ fn commit_pdf_as_notebook(
 
     let mut out =
         insert_loaded_document(id, session, doc, source_ref, replace_active, persist_now)?;
+    let tracked_folder = session.doc.folder_path.clone();
+    ensure_folder_tracked_in_prefs(session, &tracked_folder);
     let pdf_page_count = req.summary.pages.len();
     session.last_export_status = Some(format!(
         "Imported PDF \"{}\" ({pdf_page_count} {}).",
@@ -5890,6 +5946,7 @@ fn commit_pdf_as_notebook(
         obj.insert("mode".to_string(), json!("new_notebook"));
         obj.insert("pdfName".to_string(), json!(pdf_name));
         obj.insert("insertedPages".to_string(), json!(pdf_page_count));
+        obj.insert("folderPath".to_string(), json!(session.doc.folder_path));
     }
     Ok(out)
 }
@@ -10908,8 +10965,8 @@ mod tests {
             Some("Ocean Print")
         );
 
-        // Pinning rules reject cover deletion, duplication, reordering, and last writing page removal.
-        assert!(s.execute("page.remove", &json!({ "index": 0 })).is_err());
+        // Pinning rules reject cover duplication, reordering, and last writing page removal,
+        // while allowing the Cover page itself to be removed when a writing page follows.
         assert!(s.execute("page.remove", &json!({ "index": 1 })).is_err());
         assert!(
             s.execute("page.move", &json!({ "from": 0, "to": 1 }))
@@ -10949,6 +11006,60 @@ mod tests {
             .execute("notebook.ensureCoverPage", &json!({}))
             .expect("ensure cover idempotent");
         assert_eq!(ensured_again["changed"], false);
+    }
+
+    #[test]
+    fn cover_page_removal_and_no_cover_rename_support_undo_and_restore() {
+        let mut s = Session::default();
+        s.execute(
+            "notebook.create",
+            &json!({
+                "title": "Minimal Notes",
+                "template": "Dotted",
+                "cover": "SageGreen",
+            }),
+        )
+        .expect("create notebook with cover");
+        assert!(s.doc.has_cover_page());
+        assert_eq!(s.doc.page_count(), 2);
+
+        // Removing the Cover page leaves the writing page on Page 1, switches to NoCover, and supports Undo.
+        let removed_cover = s
+            .execute("page.remove", &json!({ "index": 0 }))
+            .expect("remove cover page");
+        assert_eq!(removed_cover["pageCount"], 1);
+        assert!(!s.doc.has_cover_page());
+        assert_eq!(s.doc.cover, NotebookCover::NoCover);
+        assert_eq!(s.doc.pages[0].paper_template, PaperTemplate::Dotted);
+        assert!(s.execute("edit.undo", &json!({})).is_ok());
+        assert!(s.doc.has_cover_page());
+        assert_eq!(s.doc.cover, NotebookCover::SageGreen);
+
+        // Switching to NoCover via notebook.rename also removes an unannotated Cover page, and restoring a cover brings it back.
+        s.execute("notebook.rename", &json!({ "cover": "NoCover" }))
+            .expect("switch to NoCover");
+        assert!(!s.doc.has_cover_page());
+        assert_eq!(s.doc.page_count(), 1);
+        assert_eq!(s.doc.cover, NotebookCover::NoCover);
+        s.execute("notebook.rename", &json!({ "cover": "ClassicNavy" }))
+            .expect("restore cover");
+        assert!(s.doc.has_cover_page());
+        assert_eq!(s.doc.page_count(), 2);
+
+        // Creating a notebook directly with NoCover creates a coverless single-page notebook.
+        s.execute(
+            "notebook.create",
+            &json!({
+                "title": "Coverless",
+                "template": "Grid",
+                "cover": "NoCover",
+            }),
+        )
+        .expect("create coverless notebook");
+        assert!(!s.doc.has_cover_page());
+        assert_eq!(s.doc.page_count(), 1);
+        assert_eq!(s.doc.cover, NotebookCover::NoCover);
+        assert_eq!(s.doc.pages[0].paper_template, PaperTemplate::Grid);
     }
 
     #[test]

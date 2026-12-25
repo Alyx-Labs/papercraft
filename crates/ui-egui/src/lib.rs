@@ -391,6 +391,14 @@ pub enum PdfImportTarget {
     InsertIntoActive,
 }
 
+/// Library placement metadata captured from the active Library view when creating or importing a notebook.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NewNotebookPlacement {
+    pub(crate) folder_path: String,
+    pub(crate) favorite: bool,
+    pub(crate) tags: Vec<String>,
+}
+
 /// Destination context when importing an image or PDF file as a reusable custom paper template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingTemplateImport {
@@ -574,6 +582,7 @@ pub struct ViewState {
     pub pdf_import_error: Option<String>,
     pub pdf_import_in_flight: Option<String>,
     pub pdf_import_target: PdfImportTarget,
+    pub(crate) pdf_import_placement: Option<NewNotebookPlacement>,
     pub selected_text: Option<usize>,
     pub selected_object: Option<SelectedObject>,
     pub selected_objects: Vec<SelectedObject>,
@@ -842,6 +851,7 @@ impl Default for ViewState {
             pdf_import_error: None,
             pdf_import_in_flight: None,
             pdf_import_target: PdfImportTarget::NewNotebook,
+            pdf_import_placement: None,
             selected_text: None,
             selected_object: None,
             selected_objects: Vec::new(),
@@ -1208,6 +1218,9 @@ pub enum PickedOpenFile {
 #[derive(Clone, Debug)]
 pub enum AsyncFileEvent {
     Opened(PickedOpenFile),
+    OpenedBatch(Vec<PickedOpenFile>),
+    OpenBatchStarted { count: usize },
+    OpenBatchFinished,
     OpenedExternal(PickedOpenFile),
     Saved { message: String },
     Printed { message: String },
@@ -1318,6 +1331,7 @@ pub type PenDevicesDirtyFn = Box<dyn FnMut() -> bool>;
 pub type PickSavePathFn = Box<dyn FnMut(FileDialogKind, &str) -> Option<PathBuf>>;
 pub type SaveBytesDialogFn = Box<dyn FnMut(FileDialogKind, &str, Vec<u8>)>;
 pub type PickOpenFileFn = Box<dyn FnMut(FileDialogKind) -> Option<PickedOpenFile>>;
+pub type PickOpenFilesFn = Box<dyn FnMut(FileDialogKind) -> Vec<PickedOpenFile>>;
 pub type PollFileEventsFn = Box<dyn FnMut() -> Vec<AsyncFileEvent>>;
 pub type OpenDroppedFileFn = Box<dyn FnMut(Arc<dyn egui::DroppedFile + Send + Sync>)>;
 pub type SaveWebCacheFn = Box<dyn FnMut(&str)>;
@@ -1439,6 +1453,7 @@ pub struct PlatformHooks {
     pub pick_save_path: Option<PickSavePathFn>,
     pub save_bytes_dialog: Option<SaveBytesDialogFn>,
     pub pick_open_file: Option<PickOpenFileFn>,
+    pub pick_open_files: Option<PickOpenFilesFn>,
     pub poll_file_events: Option<PollFileEventsFn>,
     pub open_dropped_file: Option<OpenDroppedFileFn>,
     pub save_web_cache: Option<SaveWebCacheFn>,
@@ -1630,9 +1645,43 @@ fn write_jobs_sync(session: &mut Session, jobs: Vec<AutosaveJob>) -> bool {
     had_err
 }
 
+#[derive(Clone, Debug)]
+struct AsyncOpenBatchContext {
+    target: PdfImportTarget,
+    placement: NewNotebookPlacement,
+    stay_in_home: bool,
+    remaining_announced: usize,
+    require_explicit_finish: bool,
+}
+
+#[derive(Clone, Debug)]
+struct QueuedPdfImportItem {
+    picked: PickedOpenFile,
+    target: PdfImportTarget,
+    placement: NewNotebookPlacement,
+    display_name: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PdfBatchProgress {
+    target: PdfImportTarget,
+    stay_in_home: bool,
+    target_notebook_id: Option<String>,
+    total_count: usize,
+    processed_count: usize,
+    imported_count: usize,
+    total_inserted_pages: usize,
+    first_inserted_page: Option<usize>,
+    insert_after_page: Option<usize>,
+    errors: Vec<String>,
+    stopped_at_notebook_limit: bool,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 struct PendingPdfImportState {
     target: PdfImportTarget,
+    placement: NewNotebookPlacement,
+    display_name: String,
     rx: mpsc::Receiver<Result<papercraft_engine::PreparedPdfImport, String>>,
 }
 
@@ -1885,6 +1934,9 @@ pub struct PaperCraftApp {
     startup_desktop_shortcut_synced: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pdf_import_job: Option<PendingPdfImportState>,
+    pdf_import_queue: VecDeque<QueuedPdfImportItem>,
+    pdf_batch_progress: Option<PdfBatchProgress>,
+    async_open_batch: Option<AsyncOpenBatchContext>,
     active_pdf_export: Option<ActivePdfExport>,
     pub(crate) pdf_export_stepped_in_show_ui: bool,
     active_print_job: Option<ActivePrintJob>,
@@ -2015,6 +2067,9 @@ impl PaperCraftApp {
             startup_desktop_shortcut_synced: false,
             #[cfg(not(target_arch = "wasm32"))]
             pdf_import_job: None,
+            pdf_import_queue: VecDeque::new(),
+            pdf_batch_progress: None,
+            async_open_batch: None,
             active_pdf_export: None,
             pdf_export_stepped_in_show_ui: false,
             active_print_job: None,
@@ -2133,9 +2188,19 @@ impl PaperCraftApp {
             return finish_sticker_pack_import_from_picked(self, picked);
         }
         if is_picked_pdf(&picked) {
-            let target = self.view.pdf_import_target;
-            return self.import_pdf_from_picked(picked, target);
+            let target = if self.view.screen == AppScreen::Home {
+                PdfImportTarget::NewNotebook
+            } else {
+                self.view.pdf_import_target
+            };
+            let placement = self
+                .view
+                .pdf_import_placement
+                .take()
+                .unwrap_or_else(|| self.new_notebook_placement_for_screen());
+            return self.import_pdf_from_picked_with_placement(picked, target, placement);
         }
+        self.view.pdf_import_placement = None;
         let result = match picked {
             PickedOpenFile::Path(path) => self
                 .session
@@ -2253,61 +2318,8 @@ impl PaperCraftApp {
         self.import_package_from_picked(PickedOpenFile::Path(PathBuf::from(path)))
     }
 
-    fn apply_prepared_pdf_result(
-        &mut self,
-        res: Result<papercraft_engine::PreparedPdfImport, String>,
-        target: PdfImportTarget,
-        persist_now: bool,
-    ) -> bool {
-        match res.and_then(|prepared| {
-            self.session
-                .apply_prepared_pdf_import(prepared, false, persist_now)
-                .map_err(|err| err.to_string())
-        }) {
-            Ok(_) => {
-                self.view.pdf_import_error = None;
-                match target {
-                    PdfImportTarget::NewNotebook => {
-                        sync_view_to_active_notebook(self);
-                        self.view.inspector_open = false;
-                    }
-                    PdfImportTarget::InsertIntoActive => {
-                        self.mesh_cache.clear();
-                        self.view.clear_selection();
-                        self.view.fit_requested = true;
-                    }
-                }
-                self.view.screen = AppScreen::Editor;
-                tab_strip::sync_open_tabs(self);
-                if self.view.active_modal == Some(modal::ActiveModal::Export) {
-                    modal::close(self);
-                }
-                // Trigger background autosave promptly on the next frame instead of freezing the UI.
-                if !persist_now {
-                    self.view.last_autosave_s = -10.0;
-                }
-                true
-            }
-            Err(msg) => {
-                self.session.last_export_status = Some(msg.clone());
-                self.view.pdf_import_error = Some(msg);
-                false
-            }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn start_async_pdf_import(
-        &mut self,
-        picked: PickedOpenFile,
-        target: PdfImportTarget,
-        ctx: egui::Context,
-    ) -> bool {
-        let mode = match target {
-            PdfImportTarget::NewNotebook => papercraft_engine::PdfImportMode::NewNotebook,
-            PdfImportTarget::InsertIntoActive => papercraft_engine::PdfImportMode::InsertPages,
-        };
-        let display_name = match &picked {
+    fn picked_pdf_display_name(picked: &PickedOpenFile) -> String {
+        match picked {
             PickedOpenFile::Path(path) => path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -2323,6 +2335,362 @@ impl PaperCraftApp {
                     name.clone()
                 }
             }
+        }
+    }
+
+    fn prepare_pdf_item_sync(
+        picked: &PickedOpenFile,
+        target: PdfImportTarget,
+        after_page: Option<usize>,
+    ) -> Result<papercraft_engine::PreparedPdfImport, String> {
+        let mode = match target {
+            PdfImportTarget::NewNotebook => papercraft_engine::PdfImportMode::NewNotebook,
+            PdfImportTarget::InsertIntoActive => papercraft_engine::PdfImportMode::InsertPages,
+        };
+        let mut prepared = match picked {
+            PickedOpenFile::Path(path) => {
+                let source_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string);
+                papercraft_engine::prepare_pdf_import_from_path(path, source_name, mode)
+            }
+            PickedOpenFile::Bytes { name, bytes } => {
+                let clean_name = if name.eq_ignore_ascii_case("dropped.pcraft")
+                    || name.eq_ignore_ascii_case("dropped.ncraft")
+                {
+                    "Imported.pdf"
+                } else {
+                    name.as_str()
+                };
+                papercraft_engine::prepare_pdf_import_from_bytes(
+                    bytes.clone(),
+                    Some(clean_name.to_string()),
+                    mode,
+                )
+            }
+        }
+        .map_err(|err| err.to_string())?;
+        if target == PdfImportTarget::InsertIntoActive {
+            prepared.after_page = after_page;
+        }
+        Ok(prepared)
+    }
+
+    fn ensure_pdf_batch_progress(
+        &mut self,
+        target: PdfImportTarget,
+        add_total: usize,
+        stay_in_home: bool,
+    ) {
+        if let Some(ref mut batch) = self.pdf_batch_progress {
+            batch.total_count = batch.total_count.saturating_add(add_total);
+            batch.stay_in_home |= stay_in_home;
+            return;
+        }
+        let (target_notebook_id, insert_after_page) = if target == PdfImportTarget::InsertIntoActive
+        {
+            (
+                Some(self.session.doc.id.clone()),
+                Some(self.session.doc.active_page_index()),
+            )
+        } else {
+            (None, None)
+        };
+        self.pdf_batch_progress = Some(PdfBatchProgress {
+            target,
+            stay_in_home,
+            target_notebook_id,
+            total_count: add_total,
+            processed_count: 0,
+            imported_count: 0,
+            total_inserted_pages: 0,
+            first_inserted_page: None,
+            insert_after_page,
+            errors: Vec::new(),
+            stopped_at_notebook_limit: false,
+        });
+    }
+
+    fn refresh_pdf_in_flight_status(&mut self, current_name: Option<String>) {
+        let Some(ref batch) = self.pdf_batch_progress else {
+            if self.async_open_batch.is_none() {
+                self.view.pdf_import_in_flight = None;
+            }
+            return;
+        };
+        if let Some(name) = current_name {
+            self.view.pdf_import_in_flight = Some(name);
+            return;
+        }
+        if let Some(front) = self.pdf_import_queue.front() {
+            self.view.pdf_import_in_flight = Some(front.display_name.clone());
+            return;
+        }
+        if self.async_open_batch.is_some() {
+            let step = (batch.processed_count + 1).min(batch.total_count.max(1));
+            self.view.pdf_import_in_flight = Some(if batch.total_count > 1 {
+                format!("PDF {step} of {}", batch.total_count)
+            } else {
+                "PDF".to_string()
+            });
+        }
+    }
+
+    fn pdf_importing_banner_text(&self) -> Option<String> {
+        let raw_name = self.view.pdf_import_in_flight.as_deref()?;
+        if let Some(ref batch) = self.pdf_batch_progress
+            && batch.total_count > 1
+        {
+            let step = (batch.processed_count + 1).min(batch.total_count);
+            if raw_name.starts_with("PDF ") {
+                return Some(format!("Importing PDF {step} of {}...", batch.total_count));
+            }
+            return Some(format!(
+                "Importing PDF {step} of {}: \"{raw_name}\"...",
+                batch.total_count
+            ));
+        }
+        Some(format!("Importing \"{raw_name}\"..."))
+    }
+
+    fn record_remaining_queue_abort(&mut self, summary_msg: &str) {
+        let remaining = self.pdf_import_queue.len();
+        self.pdf_import_queue.clear();
+        if let Some(ref mut batch) = self.pdf_batch_progress {
+            batch.processed_count = batch.processed_count.saturating_add(remaining);
+            if !batch.errors.iter().any(|e| e == summary_msg) {
+                batch.errors.push(summary_msg.to_string());
+            }
+        }
+    }
+
+    fn finalize_pdf_batch_if_idle(&mut self) {
+        if self.async_open_batch.is_some() || !self.pdf_import_queue.is_empty() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pdf_import_job.is_some() {
+            return;
+        }
+
+        let Some(batch) = self.pdf_batch_progress.take() else {
+            self.view.pdf_import_in_flight = None;
+            return;
+        };
+        self.view.pdf_import_in_flight = None;
+
+        if batch.target == PdfImportTarget::InsertIntoActive
+            && batch.imported_count > 1
+            && let Some(first_page) = batch.first_inserted_page
+        {
+            let _ = self
+                .session
+                .execute("page.select", &json!({ "index": first_page }));
+            self.mesh_cache.clear();
+            self.view.clear_selection();
+            self.view.fit_requested = true;
+        }
+
+        if batch.errors.is_empty() {
+            if batch.imported_count > 0 {
+                self.view.pdf_import_error = None;
+                if batch.total_count > 1 || batch.stay_in_home {
+                    self.view.motion.auto_hide_toast =
+                        Some(motion::AutoHideToastState::start_kind(
+                            motion::StatusToastKind::PdfBatchImported {
+                                count: batch.imported_count,
+                                inserted: batch.target == PdfImportTarget::InsertIntoActive,
+                            },
+                            true,
+                        ));
+                    let summary = if batch.target == PdfImportTarget::InsertIntoActive {
+                        let page_noun = if batch.total_inserted_pages == 1 {
+                            "page"
+                        } else {
+                            "pages"
+                        };
+                        format!(
+                            "Inserted {} {} ({} {page_noun}).",
+                            batch.imported_count,
+                            if batch.imported_count == 1 {
+                                "PDF"
+                            } else {
+                                "PDFs"
+                            },
+                            batch.total_inserted_pages
+                        )
+                    } else {
+                        format!(
+                            "Imported {} {}.",
+                            batch.imported_count,
+                            if batch.imported_count == 1 {
+                                "PDF"
+                            } else {
+                                "PDFs"
+                            }
+                        )
+                    };
+                    self.session.last_export_status = Some(summary);
+                }
+            }
+        } else {
+            let msg = if batch.total_count <= 1 && batch.errors.len() == 1 {
+                batch.errors[0].clone()
+            } else {
+                const MAX_ERROR_DETAILS: usize = 2;
+                let preview = batch
+                    .errors
+                    .iter()
+                    .take(MAX_ERROR_DETAILS)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let extra = batch.errors.len().saturating_sub(MAX_ERROR_DETAILS);
+                let suffix = if extra > 0 {
+                    format!(" (+{extra} more)")
+                } else {
+                    String::new()
+                };
+                if batch.imported_count > 0 {
+                    format!(
+                        "{} {} of {} PDFs. {preview}{suffix}",
+                        if batch.target == PdfImportTarget::InsertIntoActive {
+                            "Inserted"
+                        } else {
+                            "Imported"
+                        },
+                        batch.imported_count,
+                        batch.total_count.max(batch.imported_count)
+                    )
+                } else {
+                    format!("Could not import selected PDFs: {preview}{suffix}")
+                }
+            };
+            self.session.last_export_status = Some(msg.clone());
+            self.view.pdf_import_error = Some(msg);
+        }
+
+        if batch.imported_count > 0 && self.last_ctx.is_some() {
+            self.view.last_autosave_s = -10.0;
+        }
+    }
+
+    fn apply_prepared_pdf_result_with_home_option(
+        &mut self,
+        res: Result<papercraft_engine::PreparedPdfImport, String>,
+        display_name: &str,
+        target: PdfImportTarget,
+        placement: NewNotebookPlacement,
+        stay_in_home: bool,
+        persist_now: bool,
+    ) -> bool {
+        let res = res.map(|mut prepared| {
+            if target == PdfImportTarget::NewNotebook {
+                if !placement.folder_path.is_empty() {
+                    prepared.folder_path = Some(placement.folder_path);
+                }
+                if placement.favorite {
+                    prepared.favorite = Some(true);
+                }
+                if !placement.tags.is_empty() {
+                    prepared.tags = Some(placement.tags);
+                }
+            }
+            prepared
+        });
+        let single_file = self
+            .pdf_batch_progress
+            .as_ref()
+            .is_none_or(|b| b.total_count <= 1);
+        match res.and_then(|prepared| {
+            self.session
+                .apply_prepared_pdf_import(prepared, false, persist_now)
+                .map_err(|err| err.to_string())
+        }) {
+            Ok(val) => {
+                self.view.pdf_import_error = None;
+                if let Some(ref mut batch) = self.pdf_batch_progress {
+                    batch.processed_count = batch.processed_count.saturating_add(1);
+                    batch.imported_count = batch.imported_count.saturating_add(1);
+                    if target == PdfImportTarget::InsertIntoActive {
+                        let start_idx = val["startPageIndex"]
+                            .as_u64()
+                            .and_then(|v| usize::try_from(v).ok());
+                        let inserted = val["insertedPages"]
+                            .as_u64()
+                            .and_then(|v| usize::try_from(v).ok())
+                            .unwrap_or(0);
+                        batch.total_inserted_pages =
+                            batch.total_inserted_pages.saturating_add(inserted);
+                        if let Some(start) = start_idx {
+                            if batch.first_inserted_page.is_none() {
+                                batch.first_inserted_page = Some(start);
+                            }
+                            if inserted > 0 {
+                                batch.insert_after_page =
+                                    Some(start.saturating_add(inserted).saturating_sub(1));
+                            }
+                        }
+                    }
+                }
+                match target {
+                    PdfImportTarget::NewNotebook => {
+                        if !stay_in_home {
+                            sync_view_to_active_notebook(self);
+                            self.view.inspector_open = false;
+                            self.view.screen = AppScreen::Editor;
+                        }
+                    }
+                    PdfImportTarget::InsertIntoActive => {
+                        self.mesh_cache.clear();
+                        self.view.clear_selection();
+                        self.view.fit_requested = true;
+                        self.view.screen = AppScreen::Editor;
+                    }
+                }
+                tab_strip::sync_open_tabs(self);
+                if self.view.active_modal == Some(modal::ActiveModal::Export) {
+                    modal::close(self);
+                }
+                // Trigger background autosave promptly on the next frame instead of freezing the UI.
+                if !persist_now {
+                    self.view.last_autosave_s = -10.0;
+                }
+                true
+            }
+            Err(msg) => {
+                let err_entry = if single_file {
+                    msg.clone()
+                } else {
+                    format!("{display_name}: {msg}")
+                };
+                if let Some(ref mut batch) = self.pdf_batch_progress {
+                    batch.processed_count = batch.processed_count.saturating_add(1);
+                    batch.errors.push(err_entry);
+                } else {
+                    self.session.last_export_status = Some(msg.clone());
+                    self.view.pdf_import_error = Some(msg);
+                }
+                false
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_async_pdf_import(
+        &mut self,
+        item: QueuedPdfImportItem,
+        after_page: Option<usize>,
+        ctx: egui::Context,
+    ) -> bool {
+        let target = item.target;
+        let placement = item.placement;
+        let display_name = item.display_name;
+        let picked = item.picked;
+        let mode = match target {
+            PdfImportTarget::NewNotebook => papercraft_engine::PdfImportMode::NewNotebook,
+            PdfImportTarget::InsertIntoActive => papercraft_engine::PdfImportMode::InsertPages,
         };
         let (tx, rx) = mpsc::channel();
         let spawn_name = display_name.clone();
@@ -2343,6 +2711,12 @@ impl PaperCraftApp {
                         )
                     }
                 }
+                .map(|mut prepared| {
+                    if target == PdfImportTarget::InsertIntoActive {
+                        prepared.after_page = after_page;
+                    }
+                    prepared
+                })
                 .map_err(|err| err.to_string());
                 let _ = tx.send(res);
                 ctx.request_repaint();
@@ -2350,12 +2724,100 @@ impl PaperCraftApp {
         match spawned {
             Ok(_) => {
                 self.view.pdf_import_error = None;
-                self.view.pdf_import_in_flight = Some(display_name);
-                self.pdf_import_job = Some(PendingPdfImportState { target, rx });
+                self.refresh_pdf_in_flight_status(Some(display_name.clone()));
+                self.pdf_import_job = Some(PendingPdfImportState {
+                    target,
+                    placement,
+                    display_name,
+                    rx,
+                });
                 true
             }
             Err(_) => false,
         }
+    }
+
+    fn pump_pdf_import_queue(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pdf_import_job.is_some() {
+            return;
+        }
+
+        while let Some(front) = self.pdf_import_queue.front() {
+            if front.target == PdfImportTarget::InsertIntoActive {
+                let expected_id = self
+                    .pdf_batch_progress
+                    .as_ref()
+                    .and_then(|b| b.target_notebook_id.as_deref());
+                let wrong_doc = expected_id.is_some_and(|id| self.session.doc.id != id);
+                if wrong_doc || self.session.is_read_only() {
+                    let msg = if wrong_doc {
+                        "Switched notebooks before PDF insertion finished.".to_string()
+                    } else {
+                        "Read-Only mode is active — unlock the notebook to insert files."
+                            .to_string()
+                    };
+                    self.record_remaining_queue_abort(&msg);
+                    break;
+                }
+            }
+
+            if front.target == PdfImportTarget::NewNotebook
+                && self.session.notebooks.len() >= papercraft_engine::MAX_NOTEBOOKS
+            {
+                if let Some(ref mut batch) = self.pdf_batch_progress {
+                    batch.stopped_at_notebook_limit = true;
+                }
+                let remaining = self.pdf_import_queue.len();
+                let msg = format!(
+                    "Notebook library reached the maximum of {} notebooks; skipped {} {}.",
+                    papercraft_engine::MAX_NOTEBOOKS,
+                    remaining,
+                    if remaining == 1 { "PDF" } else { "PDFs" }
+                );
+                self.record_remaining_queue_abort(&msg);
+                break;
+            }
+
+            let Some(item) = self.pdf_import_queue.pop_front() else {
+                break;
+            };
+            let after_page = if item.target == PdfImportTarget::InsertIntoActive {
+                self.pdf_batch_progress
+                    .as_ref()
+                    .and_then(|b| b.insert_after_page)
+            } else {
+                None
+            };
+
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(ctx) = self.last_ctx.clone() {
+                let should_async = match &item.picked {
+                    PickedOpenFile::Path(_) => true,
+                    PickedOpenFile::Bytes { bytes, .. } => bytes.len() > 256 * 1024,
+                };
+                if should_async && self.start_async_pdf_import(item.clone(), after_page, ctx) {
+                    return;
+                }
+            }
+
+            let stay_in_home = self
+                .pdf_batch_progress
+                .as_ref()
+                .is_some_and(|b| b.stay_in_home);
+            let persist_now = self.last_ctx.is_none();
+            let res = Self::prepare_pdf_item_sync(&item.picked, item.target, after_page);
+            let _ = self.apply_prepared_pdf_result_with_home_option(
+                res,
+                &item.display_name,
+                item.target,
+                item.placement,
+                stay_in_home,
+                persist_now,
+            );
+        }
+
+        self.finalize_pdf_batch_if_idle();
     }
 
     pub(crate) fn is_pdf_export_active(&self) -> bool {
@@ -3075,8 +3537,19 @@ impl PaperCraftApp {
         };
         match job.rx.try_recv() {
             Ok(res) => {
-                self.view.pdf_import_in_flight = None;
-                let _ = self.apply_prepared_pdf_result(res, job.target, false);
+                let stay_in_home = self
+                    .pdf_batch_progress
+                    .as_ref()
+                    .is_some_and(|b| b.stay_in_home);
+                let _ = self.apply_prepared_pdf_result_with_home_option(
+                    res,
+                    &job.display_name,
+                    job.target,
+                    job.placement,
+                    stay_in_home,
+                    false,
+                );
+                self.pump_pdf_import_queue();
                 ctx.request_repaint();
             }
             Err(mpsc::TryRecvError::Empty) => {
@@ -3084,75 +3557,141 @@ impl PaperCraftApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(80));
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.view.pdf_import_in_flight = None;
                 let msg = "PDF import stopped unexpectedly.".to_string();
-                self.session.last_export_status = Some(msg.clone());
-                self.view.pdf_import_error = Some(msg);
+                let err_entry = if self
+                    .pdf_batch_progress
+                    .as_ref()
+                    .is_none_or(|b| b.total_count <= 1)
+                {
+                    msg.clone()
+                } else {
+                    format!("{}: {msg}", job.display_name)
+                };
+                if let Some(ref mut batch) = self.pdf_batch_progress {
+                    batch.processed_count = batch.processed_count.saturating_add(1);
+                    batch.errors.push(err_entry);
+                } else {
+                    self.view.pdf_import_in_flight = None;
+                    self.session.last_export_status = Some(msg.clone());
+                    self.view.pdf_import_error = Some(msg);
+                }
+                self.pump_pdf_import_queue();
+                ctx.request_repaint();
             }
         }
     }
 
-    pub(crate) fn import_pdf_from_picked(
+    pub(crate) fn current_new_notebook_placement(&self) -> NewNotebookPlacement {
+        match library_folders::current_scope(self) {
+            library_folders::LibraryScope::Folder(path) => NewNotebookPlacement {
+                folder_path: path,
+                favorite: false,
+                tags: Vec::new(),
+            },
+            library_folders::LibraryScope::Favorites => NewNotebookPlacement {
+                folder_path: String::new(),
+                favorite: true,
+                tags: Vec::new(),
+            },
+            library_folders::LibraryScope::Tag(tag) => NewNotebookPlacement {
+                folder_path: String::new(),
+                favorite: false,
+                tags: vec![tag],
+            },
+            library_folders::LibraryScope::All
+            | library_folders::LibraryScope::Unfiled
+            | library_folders::LibraryScope::Trash => NewNotebookPlacement::default(),
+        }
+    }
+
+    fn new_notebook_placement_for_screen(&self) -> NewNotebookPlacement {
+        if self.view.screen == AppScreen::Home {
+            self.current_new_notebook_placement()
+        } else {
+            NewNotebookPlacement::default()
+        }
+    }
+
+    fn import_pdf_batch_from_picked(
         &mut self,
-        picked: PickedOpenFile,
+        picked_list: Vec<PickedOpenFile>,
         target: PdfImportTarget,
+        placement: NewNotebookPlacement,
     ) -> bool {
-        let mode = match target {
-            PdfImportTarget::NewNotebook => papercraft_engine::PdfImportMode::NewNotebook,
-            PdfImportTarget::InsertIntoActive => papercraft_engine::PdfImportMode::InsertPages,
-        };
+        if picked_list.is_empty() {
+            return false;
+        }
         if target == PdfImportTarget::InsertIntoActive {
             canvas::commit_pending_text(self);
         }
-
+        let rev_before = self.session.revision;
+        let batch_len = picked_list.len();
+        let stay_in_home = target == PdfImportTarget::NewNotebook
+            && self.view.screen == AppScreen::Home
+            && batch_len > 1;
+        self.ensure_pdf_batch_progress(target, batch_len, stay_in_home);
+        for picked in picked_list {
+            let display_name = Self::picked_pdf_display_name(&picked);
+            self.pdf_import_queue.push_back(QueuedPdfImportItem {
+                picked,
+                target,
+                placement: placement.clone(),
+                display_name,
+            });
+        }
+        self.pump_pdf_import_queue();
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(ctx) = self.last_ctx.clone() {
-            let should_async = match &picked {
-                PickedOpenFile::Path(_) => true,
-                PickedOpenFile::Bytes { bytes, .. } => bytes.len() > 256 * 1024,
-            };
-            if should_async && self.start_async_pdf_import(picked.clone(), target, ctx) {
-                return true;
-            }
+        if self.pdf_import_job.is_some() {
+            return true;
         }
+        self.session.revision > rev_before
+    }
 
-        let res = match picked {
-            PickedOpenFile::Path(path) => {
-                let source_name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_string);
-                papercraft_engine::prepare_pdf_import_from_path(&path, source_name, mode)
-            }
-            PickedOpenFile::Bytes { name, bytes } => {
-                let clean_name = if name.eq_ignore_ascii_case("dropped.pcraft")
-                    || name.eq_ignore_ascii_case("dropped.ncraft")
-                {
-                    "Imported.pdf"
-                } else {
-                    name.as_str()
-                };
-                papercraft_engine::prepare_pdf_import_from_bytes(
-                    bytes,
-                    Some(clean_name.to_string()),
-                    mode,
-                )
-            }
-        }
-        .map_err(|err| err.to_string());
-        let persist_now = self.last_ctx.is_none();
-        self.apply_prepared_pdf_result(res, target, persist_now)
+    fn import_pdf_from_picked_with_placement(
+        &mut self,
+        picked: PickedOpenFile,
+        target: PdfImportTarget,
+        placement: NewNotebookPlacement,
+    ) -> bool {
+        self.import_pdf_batch_from_picked(vec![picked], target, placement)
     }
 
     pub(crate) fn trigger_import_pdf_dialog(&mut self, target: PdfImportTarget) -> bool {
         self.view.pdf_import_target = target;
         self.view.pdf_import_error = None;
+        let placement = if target == PdfImportTarget::NewNotebook {
+            self.new_notebook_placement_for_screen()
+        } else {
+            NewNotebookPlacement::default()
+        };
+        self.view.pdf_import_placement =
+            (target == PdfImportTarget::NewNotebook).then(|| placement.clone());
+        if let Some(pick_many) = self.hooks.pick_open_files.as_mut() {
+            let picked = pick_many(FileDialogKind::Pdf);
+            if picked.is_empty() {
+                if self.hooks.poll_file_events.is_none() {
+                    self.view.pdf_import_placement = None;
+                }
+                return false;
+            }
+            self.view.pdf_import_placement = None;
+            return self.import_pdf_batch_from_picked(picked, target, placement);
+        }
         if let Some(pick) = self.hooks.pick_open_file.as_mut() {
             return match pick(FileDialogKind::Pdf) {
-                Some(picked) => self.import_pdf_from_picked(picked, target),
-                None => false,
+                Some(picked) => {
+                    self.view.pdf_import_placement = None;
+                    self.import_pdf_from_picked_with_placement(picked, target, placement)
+                }
+                None => {
+                    if self.hooks.poll_file_events.is_none() {
+                        self.view.pdf_import_placement = None;
+                    }
+                    false
+                }
             };
         }
+        self.view.pdf_import_placement = None;
         let msg = "No file picker hook available to browse for a PDF file.".to_string();
         self.session.last_export_status = Some(msg.clone());
         self.view.pdf_import_error = Some(msg);
@@ -3160,10 +3699,18 @@ impl PaperCraftApp {
     }
 
     pub(crate) fn trigger_open_notebook_dialog(&mut self) -> bool {
+        let placement = self.new_notebook_placement_for_screen();
         if let Some(pick) = self.hooks.pick_open_file.as_mut() {
+            self.view.pdf_import_target = PdfImportTarget::NewNotebook;
+            self.view.pdf_import_placement = Some(placement);
             return match pick(FileDialogKind::Pcraft) {
                 Some(picked) => self.load_picked_open_file(picked),
-                None => false,
+                None => {
+                    if self.hooks.poll_file_events.is_none() {
+                        self.view.pdf_import_placement = None;
+                    }
+                    false
+                }
             };
         }
         let path = inspector::export_target_with_ext(&self.view.export_path_stem, "pcraft");
@@ -3428,22 +3975,64 @@ impl PaperCraftApp {
     fn handle_opened_file_event(&mut self, picked: PickedOpenFile) {
         if self.view.pending_sticker_pack_import {
             self.view.pending_sticker_pack_import = false;
+            self.view.pdf_import_placement = None;
             let _ = finish_sticker_pack_import_from_picked(self, picked);
             return;
         }
         if let Some(target) = self.view.pending_cover_import.take() {
+            self.view.pdf_import_placement = None;
             let _ = self.finish_cover_import_from_picked(picked, target);
             return;
         }
         if let Some(target) = self.view.pending_template_import.take() {
+            self.view.pdf_import_placement = None;
             let _ = self.finish_template_import_from_picked(picked, target);
             return;
         }
         if is_picked_pdf(&picked) {
+            if let Some(mut open_batch) = self.async_open_batch.take() {
+                let target = open_batch.target;
+                let placement = open_batch.placement.clone();
+                let had_announced = open_batch.remaining_announced > 0;
+                open_batch.remaining_announced = open_batch.remaining_announced.saturating_sub(1);
+                if open_batch.require_explicit_finish || open_batch.remaining_announced > 0 {
+                    self.async_open_batch = Some(open_batch);
+                }
+                let display_name = Self::picked_pdf_display_name(&picked);
+                if !had_announced {
+                    self.ensure_pdf_batch_progress(target, 1, false);
+                }
+                self.pdf_import_queue.push_back(QueuedPdfImportItem {
+                    picked,
+                    target,
+                    placement,
+                    display_name,
+                });
+                self.pump_pdf_import_queue();
+                return;
+            }
             let target = self.view.pdf_import_target;
-            let _ = self.import_pdf_from_picked(picked, target);
+            let placement = self
+                .view
+                .pdf_import_placement
+                .take()
+                .unwrap_or_else(|| self.new_notebook_placement_for_screen());
+            let _ = self.import_pdf_from_picked_with_placement(picked, target, placement);
             return;
         }
+        if let Some(mut open_batch) = self.async_open_batch.take() {
+            let had_announced = open_batch.remaining_announced > 0;
+            open_batch.remaining_announced = open_batch.remaining_announced.saturating_sub(1);
+            if had_announced && let Some(ref mut progress) = self.pdf_batch_progress {
+                progress.total_count = progress.total_count.saturating_sub(1);
+            }
+            if open_batch.require_explicit_finish || open_batch.remaining_announced > 0 {
+                self.async_open_batch = Some(open_batch);
+            } else {
+                self.finalize_pdf_batch_if_idle();
+            }
+        }
+        self.view.pdf_import_placement = None;
         let is_image = match &picked {
             PickedOpenFile::Path(p) => {
                 is_supported_image_path(p) || looks_like_raster_image_path(p)
@@ -3477,9 +4066,14 @@ impl PaperCraftApp {
         self.view.pending_sticker_pack_import = false;
         self.view.pending_cover_import = None;
         self.view.pending_template_import = None;
+        self.view.pdf_import_placement = None;
         self.view.pdf_import_error = None;
         if is_picked_pdf(&picked) {
-            let _ = self.import_pdf_from_picked(picked, PdfImportTarget::NewNotebook);
+            let _ = self.import_pdf_from_picked_with_placement(
+                picked,
+                PdfImportTarget::NewNotebook,
+                NewNotebookPlacement::default(),
+            );
             return;
         }
         if !self.load_picked_open_file(picked)
@@ -3490,7 +4084,12 @@ impl PaperCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn handle_native_dropped_bytes(&mut self, bytes: Vec<u8>, drop_pdf_target: PdfImportTarget) {
+    fn handle_native_dropped_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        drop_pdf_target: PdfImportTarget,
+        drop_pdf_placement: NewNotebookPlacement,
+    ) {
         if papercraft_doc::looks_like_pdf_bytes(&bytes) {
             if self.view.screen == AppScreen::Editor && self.session.is_read_only() {
                 self.session.last_export_status = Some(
@@ -3498,12 +4097,13 @@ impl PaperCraftApp {
                 );
                 return;
             }
-            let _ = self.import_pdf_from_picked(
+            let _ = self.import_pdf_from_picked_with_placement(
                 PickedOpenFile::Bytes {
                     name: "Imported.pdf".to_string(),
                     bytes,
                 },
                 drop_pdf_target,
+                drop_pdf_placement,
             );
         } else if papercraft_engine::looks_like_package_bytes(&bytes) {
             let _ = self.import_package_from_picked(PickedOpenFile::Bytes {
@@ -3529,150 +4129,345 @@ impl PaperCraftApp {
         }
     }
 
-    pub(crate) fn poll_async_file_events_and_drops(&mut self, ctx: &egui::Context) {
-        if let Some(poll) = self.hooks.poll_file_events.as_mut() {
-            let events = poll();
-            for event in events {
-                match event {
-                    AsyncFileEvent::Opened(picked) => self.handle_opened_file_event(picked),
-                    AsyncFileEvent::OpenedExternal(picked) => {
-                        self.handle_external_open_file_event(picked);
-                    }
-                    AsyncFileEvent::Saved { message } | AsyncFileEvent::Printed { message } => {
-                        self.session.last_export_status = Some(message);
-                    }
-                    AsyncFileEvent::Cancelled => {
-                        self.view.pending_sticker_pack_import = false;
-                        self.view.pending_cover_import = None;
-                        self.view.pending_template_import = None;
-                        self.session.last_export_status =
-                            Some("File dialog cancelled.".to_string());
-                    }
-                    AsyncFileEvent::Error(msg) => {
-                        let had_sticker_import =
-                            std::mem::take(&mut self.view.pending_sticker_pack_import);
-                        let had_cover_import = self.view.pending_cover_import.take().is_some();
-                        let had_template_import =
-                            self.view.pending_template_import.take().is_some();
-                        if had_sticker_import {
-                            self.view.sticker_import_error = Some(msg.clone());
-                        } else if had_cover_import {
-                            self.view.cover_import_error = Some(msg.clone());
-                        } else if had_template_import {
-                            self.view.template_import_error = Some(msg.clone());
-                        } else {
-                            self.view.pdf_import_error = Some(msg.clone());
-                        }
-                        self.session.last_export_status = Some(msg);
-                    }
-                }
+    fn begin_async_open_batch(
+        &mut self,
+        count: usize,
+        target: PdfImportTarget,
+        placement: NewNotebookPlacement,
+        require_explicit_finish: bool,
+    ) {
+        if count == 0 {
+            return;
+        }
+        self.view.pdf_import_error = None;
+        let stay_in_home = target == PdfImportTarget::NewNotebook
+            && self.view.screen == AppScreen::Home
+            && count > 1;
+        if target == PdfImportTarget::InsertIntoActive {
+            canvas::commit_pending_text(self);
+        }
+        self.ensure_pdf_batch_progress(target, count, stay_in_home);
+        if let Some(ref mut existing) = self.async_open_batch {
+            existing.remaining_announced = existing.remaining_announced.saturating_add(count);
+            existing.require_explicit_finish |= require_explicit_finish;
+            existing.stay_in_home |= stay_in_home;
+        } else {
+            self.async_open_batch = Some(AsyncOpenBatchContext {
+                target,
+                placement,
+                stay_in_home,
+                remaining_announced: count,
+                require_explicit_finish,
+            });
+        }
+        self.refresh_pdf_in_flight_status(None);
+    }
+
+    fn finish_async_open_batch(&mut self) {
+        if let Some(open_batch) = self.async_open_batch.take()
+            && open_batch.remaining_announced > 0
+            && let Some(ref mut progress) = self.pdf_batch_progress
+        {
+            progress.total_count = progress
+                .total_count
+                .saturating_sub(open_batch.remaining_announced);
+        }
+        self.pump_pdf_import_queue();
+    }
+
+    fn handle_opened_batch_event(&mut self, picked_items: Vec<PickedOpenFile>) {
+        if picked_items.is_empty() {
+            return;
+        }
+        let target = self.view.pdf_import_target;
+        let placement = self
+            .view
+            .pdf_import_placement
+            .take()
+            .unwrap_or_else(|| self.new_notebook_placement_for_screen());
+        let mut pdfs = Vec::new();
+        let mut others = Vec::new();
+        for picked in picked_items {
+            if is_picked_pdf(&picked) {
+                pdfs.push(picked);
+            } else {
+                others.push(picked);
             }
         }
+        if !pdfs.is_empty() {
+            let _ = self.import_pdf_batch_from_picked(pdfs, target, placement);
+        }
+        for picked in others {
+            self.handle_opened_file_event(picked);
+        }
+    }
 
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        let drop_pdf_target = if self.view.screen == AppScreen::Editor {
-            PdfImportTarget::InsertIntoActive
-        } else {
-            PdfImportTarget::NewNotebook
-        };
-        for file in dropped {
-            let path = file.path();
-            let is_notebook = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                e.eq_ignore_ascii_case("pcraft") || e.eq_ignore_ascii_case("ncraft")
-            });
-            let is_pkg = is_package_path(path);
-            if is_notebook || is_pkg {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let path_buf = path.to_path_buf();
-                    if path_buf.as_os_str().is_empty() {
-                        if let Ok(bytes) = file.bytes() {
-                            let default_name = if is_pkg {
-                                "dropped.pcraftpkg"
-                            } else {
-                                "dropped.pcraft"
-                            };
-                            let _ = self.load_picked_open_file(PickedOpenFile::Bytes {
-                                name: default_name.to_string(),
-                                bytes,
-                            });
-                        }
-                    } else {
-                        let _ = self.load_picked_open_file(PickedOpenFile::Path(path_buf));
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                if let Some(open_drop) = self.hooks.open_dropped_file.as_mut() {
-                    open_drop(file);
-                }
-                continue;
+    fn handle_async_file_cancelled(&mut self) {
+        self.view.pending_sticker_pack_import = false;
+        self.view.pending_cover_import = None;
+        self.view.pending_template_import = None;
+        self.view.pdf_import_placement = None;
+        self.async_open_batch = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let worker_busy = self.pdf_import_job.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let worker_busy = false;
+        if !worker_busy
+            && self
+                .pdf_batch_progress
+                .as_ref()
+                .is_some_and(|b| b.processed_count == 0)
+            && self.pdf_import_queue.is_empty()
+        {
+            self.pdf_batch_progress = None;
+            self.view.pdf_import_in_flight = None;
+        }
+        self.session.last_export_status = Some("File dialog cancelled.".to_string());
+    }
+
+    fn handle_async_file_error(&mut self, msg: String) {
+        let had_sticker_import = std::mem::take(&mut self.view.pending_sticker_pack_import);
+        let had_cover_import = self.view.pending_cover_import.take().is_some();
+        let had_template_import = self.view.pending_template_import.take().is_some();
+        self.view.pdf_import_placement = None;
+        if let Some(mut open_batch) = self.async_open_batch.take() {
+            let had_announced = open_batch.remaining_announced > 0;
+            open_batch.remaining_announced = open_batch.remaining_announced.saturating_sub(1);
+            if open_batch.require_explicit_finish || open_batch.remaining_announced > 0 {
+                self.async_open_batch = Some(open_batch);
             }
+            if let Some(ref mut progress) = self.pdf_batch_progress {
+                if !had_announced {
+                    progress.total_count = progress.total_count.saturating_add(1);
+                }
+                progress.processed_count = progress.processed_count.saturating_add(1);
+                progress.errors.push(msg.clone());
+            }
+            if self.async_open_batch.is_none() {
+                self.finalize_pdf_batch_if_idle();
+            }
+        } else if had_sticker_import {
+            self.view.sticker_import_error = Some(msg.clone());
+        } else if had_cover_import {
+            self.view.cover_import_error = Some(msg.clone());
+        } else if had_template_import {
+            self.view.template_import_error = Some(msg.clone());
+        } else {
+            self.view.pdf_import_error = Some(msg.clone());
+        }
+        self.session.last_export_status = Some(msg);
+    }
 
-            let is_pdf = is_pdf_path(path);
-            if is_pdf {
+    fn poll_async_file_events(&mut self) {
+        let Some(events) = self.hooks.poll_file_events.as_mut().map(|poll| poll()) else {
+            return;
+        };
+        for event in events {
+            match event {
+                AsyncFileEvent::Opened(picked) => self.handle_opened_file_event(picked),
+                AsyncFileEvent::OpenedBatch(items) => self.handle_opened_batch_event(items),
+                AsyncFileEvent::OpenBatchStarted { count } => {
+                    let target = self.view.pdf_import_target;
+                    let placement = self
+                        .view
+                        .pdf_import_placement
+                        .take()
+                        .unwrap_or_else(|| self.new_notebook_placement_for_screen());
+                    self.begin_async_open_batch(count, target, placement, true);
+                }
+                AsyncFileEvent::OpenBatchFinished => self.finish_async_open_batch(),
+                AsyncFileEvent::OpenedExternal(picked) => {
+                    self.handle_external_open_file_event(picked)
+                }
+                AsyncFileEvent::Saved { message } | AsyncFileEvent::Printed { message } => {
+                    self.session.last_export_status = Some(message);
+                }
+                AsyncFileEvent::Cancelled => self.handle_async_file_cancelled(),
+                AsyncFileEvent::Error(msg) => self.handle_async_file_error(msg),
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn dispatch_wasm_dropped_file(
+        &mut self,
+        file: Arc<dyn egui::DroppedFile + Send + Sync>,
+        is_pdf_or_unknown: bool,
+        drop_pdf_target: PdfImportTarget,
+        drop_pdf_placement: &Option<NewNotebookPlacement>,
+    ) {
+        if let Some(open_drop) = self.hooks.open_dropped_file.as_mut() {
+            if self.async_open_batch.is_none() {
+                if is_pdf_or_unknown {
+                    self.view.pdf_import_target = drop_pdf_target;
+                    self.view.pdf_import_placement = drop_pdf_placement.clone();
+                } else {
+                    self.view.pdf_import_placement = None;
+                }
+            }
+            open_drop(file);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn handle_native_dropped_file(
+        &mut self,
+        file: Arc<dyn egui::DroppedFile + Send + Sync>,
+        drop_pdf_target: PdfImportTarget,
+        drop_pdf_placement: &Option<NewNotebookPlacement>,
+        dropped_pdfs: &mut Vec<PickedOpenFile>,
+    ) {
+        let path = file.path();
+        let is_notebook = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pcraft") || e.eq_ignore_ascii_case("ncraft"));
+        let is_pkg = is_package_path(path);
+        if is_notebook || is_pkg {
+            let path_buf = path.to_path_buf();
+            if path_buf.as_os_str().is_empty() {
+                if let Ok(bytes) = file.bytes() {
+                    let default_name = if is_pkg {
+                        "dropped.pcraftpkg"
+                    } else {
+                        "dropped.pcraft"
+                    };
+                    let _ = self.load_picked_open_file(PickedOpenFile::Bytes {
+                        name: default_name.to_string(),
+                        bytes,
+                    });
+                }
+            } else {
+                let _ = self.load_picked_open_file(PickedOpenFile::Path(path_buf));
+            }
+            return;
+        }
+        if is_pdf_path(path) {
+            if self.view.screen == AppScreen::Editor && self.session.is_read_only() {
+                self.session.last_export_status = Some(
+                    "Read-Only mode is active — unlock the notebook to insert files.".to_string(),
+                );
+                return;
+            }
+            let path_buf = path.to_path_buf();
+            if path_buf.as_os_str().is_empty() {
+                if let Ok(bytes) = file.bytes() {
+                    dropped_pdfs.push(PickedOpenFile::Bytes {
+                        name: "Imported.pdf".to_string(),
+                        bytes,
+                    });
+                }
+            } else {
+                dropped_pdfs.push(PickedOpenFile::Path(path_buf));
+            }
+            return;
+        }
+        if let Ok(bytes) = file.bytes() {
+            if papercraft_doc::looks_like_pdf_bytes(&bytes) {
                 if self.view.screen == AppScreen::Editor && self.session.is_read_only() {
                     self.session.last_export_status = Some(
                         "Read-Only mode is active — unlock the notebook to insert files."
                             .to_string(),
                     );
-                    continue;
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let path_buf = path.to_path_buf();
-                    if path_buf.as_os_str().is_empty() {
-                        if let Ok(bytes) = file.bytes() {
-                            let _ = self.import_pdf_from_picked(
-                                PickedOpenFile::Bytes {
-                                    name: "Imported.pdf".to_string(),
-                                    bytes,
-                                },
-                                drop_pdf_target,
-                            );
-                        }
-                    } else {
-                        let _ = self.import_pdf_from_picked(
-                            PickedOpenFile::Path(path_buf),
-                            drop_pdf_target,
-                        );
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                if let Some(open_drop) = self.hooks.open_dropped_file.as_mut() {
-                    self.view.pdf_import_target = drop_pdf_target;
-                    open_drop(file);
-                }
-                continue;
-            }
-
-            #[cfg(target_arch = "wasm32")]
-            if let Some(open_drop) = self.hooks.open_dropped_file.as_mut() {
-                self.view.pdf_import_target = drop_pdf_target;
-                open_drop(file);
-                continue;
-            }
-
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Ok(bytes) = file.bytes() {
-                self.handle_native_dropped_bytes(bytes, drop_pdf_target);
-            } else if is_sticker_pack_path(path) {
-                let _ = finish_sticker_pack_import_from_picked(
-                    self,
-                    PickedOpenFile::Path(path.to_path_buf()),
-                );
-            } else if self.view.screen == AppScreen::Editor
-                && (is_supported_image_path(path) || looks_like_raster_image_path(path))
-                && let Ok(bytes) = std::fs::read(path)
-            {
-                if self.session.is_read_only() {
-                    self.session.last_export_status = Some(
-                        "Read-Only mode is active — unlock the notebook to insert files."
-                            .to_string(),
-                    );
                 } else {
-                    let _ = self.insert_image_from_bytes(&bytes);
+                    dropped_pdfs.push(PickedOpenFile::Bytes {
+                        name: "Imported.pdf".to_string(),
+                        bytes,
+                    });
                 }
+            } else {
+                self.handle_native_dropped_bytes(
+                    bytes,
+                    drop_pdf_target,
+                    drop_pdf_placement.clone().unwrap_or_default(),
+                );
             }
+        } else if is_sticker_pack_path(path) {
+            let _ = finish_sticker_pack_import_from_picked(
+                self,
+                PickedOpenFile::Path(path.to_path_buf()),
+            );
+        } else if self.view.screen == AppScreen::Editor
+            && (is_supported_image_path(path) || looks_like_raster_image_path(path))
+            && let Ok(bytes) = std::fs::read(path)
+        {
+            if self.session.is_read_only() {
+                self.session.last_export_status = Some(
+                    "Read-Only mode is active — unlock the notebook to insert files.".to_string(),
+                );
+            } else {
+                let _ = self.insert_image_from_bytes(&bytes);
+            }
+        }
+    }
+
+    pub(crate) fn poll_async_file_events_and_drops(&mut self, ctx: &egui::Context) {
+        self.poll_async_file_events();
+
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() {
+            return;
+        }
+        let drop_pdf_target = if self.view.screen == AppScreen::Editor {
+            PdfImportTarget::InsertIntoActive
+        } else {
+            PdfImportTarget::NewNotebook
+        };
+        let drop_pdf_placement = if drop_pdf_target == PdfImportTarget::NewNotebook {
+            Some(self.new_notebook_placement_for_screen())
+        } else {
+            None
+        };
+        #[cfg(target_arch = "wasm32")]
+        if dropped.len() > 1 && self.hooks.open_dropped_file.is_some() {
+            let potential_pdfs = dropped
+                .iter()
+                .filter(|f| {
+                    let p = f.path();
+                    is_pdf_path(p) || p.as_os_str().is_empty()
+                })
+                .count();
+            if potential_pdfs > 1 {
+                self.begin_async_open_batch(
+                    dropped.len(),
+                    drop_pdf_target,
+                    drop_pdf_placement.clone().unwrap_or_default(),
+                    false,
+                );
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut native_dropped_pdfs: Vec<PickedOpenFile> = Vec::new();
+        for file in dropped {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let path = file.path();
+                let is_nb_or_pkg = is_package_path(path)
+                    || path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        e.eq_ignore_ascii_case("pcraft") || e.eq_ignore_ascii_case("ncraft")
+                    });
+                self.dispatch_wasm_dropped_file(
+                    file,
+                    !is_nb_or_pkg,
+                    drop_pdf_target,
+                    &drop_pdf_placement,
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.handle_native_dropped_file(
+                file,
+                drop_pdf_target,
+                &drop_pdf_placement,
+                &mut native_dropped_pdfs,
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !native_dropped_pdfs.is_empty() {
+            let _ = self.import_pdf_batch_from_picked(
+                native_dropped_pdfs,
+                drop_pdf_target,
+                drop_pdf_placement.unwrap_or_default(),
+            );
         }
     }
 
@@ -5120,7 +5915,11 @@ impl PaperCraftApp {
                 self.view.motion.toolbar_auto_hide.last_step_time_s = None;
                 self.view.motion.toolbar_auto_hide.resize_settle_s = 0.0;
                 self.view.motion.fullscreen_hold.reset();
-                self.view.motion.auto_hide_toast = None;
+                if self.view.motion.auto_hide_toast.as_ref().is_some_and(|t| {
+                    !matches!(t.kind, motion::StatusToastKind::PdfBatchImported { .. })
+                }) {
+                    self.view.motion.auto_hide_toast = None;
+                }
                 home::show(self, ui);
                 tab_strip::paint_active_tab_bridge(ui, &tab_out, &tokens);
                 let home_rect = self
@@ -5242,10 +6041,11 @@ impl PaperCraftApp {
             infinite_theme_modal::maybe_open_release_notice(self);
         }
         let banner_bounds = active_banner_bounds(self, &ctx, editor_tray_rect);
+        let importing_banner_label = self.pdf_importing_banner_text();
         render_importing_pdf_banner(
             &ctx,
             banner_bounds,
-            self.view.pdf_import_in_flight.as_deref(),
+            importing_banner_label.as_deref(),
             &tokens,
         );
         render_storage_banner(self, &ctx, banner_bounds, &tokens);
@@ -6122,14 +6922,14 @@ fn render_storage_banner(
 fn render_importing_pdf_banner(
     ctx: &egui::Context,
     rect: egui::Rect,
-    name: Option<&str>,
+    label_text: Option<&str>,
     t: &theme::Tokens,
 ) {
     let slot_id = egui::Id::unique("papercraft_pdf_importing_banner");
-    let Some(frame) = motion::step_banner_slot(ctx, slot_id, name.map(str::to_string)) else {
+    let Some(frame) = motion::step_banner_slot(ctx, slot_id, label_text.map(str::to_string)) else {
         return;
     };
-    let name = frame.value;
+    let label_text = frame.value;
     let max_w = (rect.width() - 24.0).clamp(160.0, 420.0);
     egui::Area::new(slot_id)
         .order(egui::Order::Foreground)
@@ -6155,9 +6955,7 @@ fn render_importing_pdf_banner(
                         ui.add(egui::Spinner::new().size(14.0).color(t.accent));
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!("Importing \"{name}\"..."))
-                                    .size(12.5)
-                                    .color(t.text),
+                                egui::RichText::new(label_text).size(12.5).color(t.text),
                             )
                             .truncate(),
                         );
@@ -6185,7 +6983,7 @@ fn render_status_toast(
     let alpha = toast.alpha();
     let offset_y = toast.offset_y();
     let enabled = toast.enabled;
-    let label = toast.label();
+    let label = toast.label().to_string();
     let fading = toast.is_fading();
     let fade_out_start =
         (motion::AUTO_HIDE_TOAST_DURATION_S - motion::AUTO_HIDE_TOAST_FADE_OUT_S).max(0.0);
@@ -6246,11 +7044,7 @@ fn render_status_toast(
         egui::Order::Foreground,
         egui::Id::unique("papercraft_auto_hide_toast"),
     ));
-    let galley = painter.layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(12.0),
-        text_color,
-    );
+    let galley = painter.layout_no_wrap(label, egui::FontId::proportional(12.0), text_color);
     let icon_dim = 14.0_f32;
     let gap = 6.0_f32;
     let pad_x = 12.0_f32;
@@ -6417,7 +7211,11 @@ pub(crate) fn open_notebook_in_editor(app: &mut PaperCraftApp, index: usize) {
         .execute("notebook.select", &json!({ "index": index }))
         .is_ok()
     {
-        if !app.session.is_notebook_read_only(index) && !app.session.doc.has_cover_page() {
+        if !app.session.is_notebook_read_only(index)
+            && !app.session.doc.has_cover_page()
+            && (app.session.doc.cover != papercraft_doc::NotebookCover::NoCover
+                || app.session.doc.custom_cover.is_some())
+        {
             let _ = app
                 .session
                 .execute("notebook.ensureCoverPage", &json!({ "index": index }));
@@ -10143,6 +10941,27 @@ mod tests {
             run_frame(&ctx, &mut app, t);
             t += 0.02;
         }
+
+        // Async worker import initiated inside a folder preserves that folder even if scope changes mid-parse.
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Work/Reports" }))
+            .unwrap();
+        return_to_home(&mut app);
+        library_folders::set_scope(
+            &mut app,
+            library_folders::LibraryScope::Folder("Work/Reports".to_string()),
+        );
+        assert!(app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
+        library_folders::set_scope(&mut app, library_folders::LibraryScope::All);
+        let start2 = std::time::Instant::now();
+        while app.view.pdf_import_in_flight.is_some()
+            && start2.elapsed() < std::time::Duration::from_secs(5)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            run_frame(&ctx, &mut app, t);
+            t += 0.02;
+        }
+        assert_eq!(app.session.doc.folder_path, "Work/Reports");
     }
 
     #[test]
@@ -13627,6 +14446,375 @@ mod tests {
         assert_eq!(
             app.view.pdf_import_error.as_deref(),
             Some("Error: Unsupported file \"archive.zip\".")
+        );
+    }
+
+    #[test]
+    fn async_picker_and_home_drop_pdf_import_land_in_active_folder_while_external_stays_at_home() {
+        let pdf_bytes = minimal_two_page_ui_pdf();
+        let queue: std::rc::Rc<std::cell::RefCell<Vec<AsyncFileEvent>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let poll_q = std::rc::Rc::clone(&queue);
+        let hooks = PlatformHooks {
+            // Async picker (Android / Web style) returns None immediately and delivers via poll_file_events.
+            pick_open_file: Some(Box::new(|_| None)),
+            poll_file_events: Some(Box::new(move || std::mem::take(&mut *poll_q.borrow_mut()))),
+            ..PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        app.session
+            .execute("library.folder.create", &json!({ "path": "School/Bio" }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        let step = |ctx: &egui::Context,
+                    app: &mut PaperCraftApp,
+                    t: f64,
+                    dropped_files: Vec<egui::DroppedFileHandle>| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(t),
+                    predicted_dt: 0.02,
+                    dropped_files,
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            out.drop_without_applying_deltas();
+        };
+
+        // 1. Async picker triggered inside "School/Bio" places the imported PDF into "School/Bio".
+        library_folders::set_scope(
+            &mut app,
+            library_folders::LibraryScope::Folder("School/Bio".to_string()),
+        );
+        assert!(!app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
+        assert!(app.view.pdf_import_placement.is_some());
+        queue
+            .borrow_mut()
+            .push(AsyncFileEvent::Opened(PickedOpenFile::Bytes {
+                name: "Genetics.pdf".to_string(),
+                bytes: pdf_bytes.clone(),
+            }));
+        step(&ctx, &mut app, 0.05, Vec::new());
+        assert_eq!(app.view.screen, AppScreen::Editor);
+        assert_eq!(app.session.doc.title, "Genetics");
+        assert_eq!(app.session.doc.folder_path, "School/Bio");
+        assert!(app.view.pdf_import_placement.is_none());
+
+        // 2. Cancelling an async picker inside a folder clears pending placement so a later Home import stays on Home.
+        return_to_home(&mut app);
+        assert!(!app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
+        queue.borrow_mut().push(AsyncFileEvent::Cancelled);
+        step(&ctx, &mut app, 0.10, Vec::new());
+        assert!(app.view.pdf_import_placement.is_none());
+
+        library_folders::set_scope(&mut app, library_folders::LibraryScope::All);
+        assert!(!app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
+        queue
+            .borrow_mut()
+            .push(AsyncFileEvent::Opened(PickedOpenFile::Bytes {
+                name: "HomeRoot.pdf".to_string(),
+                bytes: pdf_bytes.clone(),
+            }));
+        step(&ctx, &mut app, 0.15, Vec::new());
+        assert_eq!(app.session.doc.title, "HomeRoot");
+        assert_eq!(app.session.doc.folder_path, "");
+
+        // 3. Dropping a PDF onto Home while inside "School/Bio" places it inside "School/Bio".
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            #[derive(Debug)]
+            struct TestDroppedPdf {
+                path: PathBuf,
+                bytes: Vec<u8>,
+            }
+            impl egui::DroppedFile for TestDroppedPdf {
+                fn path(&self) -> &std::path::Path {
+                    &self.path
+                }
+                fn bytes(&self) -> Result<Vec<u8>, String> {
+                    Ok(self.bytes.clone())
+                }
+            }
+
+            return_to_home(&mut app);
+            library_folders::set_scope(
+                &mut app,
+                library_folders::LibraryScope::Folder("School/Bio".to_string()),
+            );
+            let dropped: egui::DroppedFileHandle = std::sync::Arc::new(TestDroppedPdf {
+                path: PathBuf::new(),
+                bytes: pdf_bytes.clone(),
+            });
+            step(&ctx, &mut app, 0.20, vec![dropped]);
+            assert_eq!(app.session.doc.folder_path, "School/Bio");
+        }
+
+        // 4. External OS open ("Open With") while inside a folder keeps root placement and clears stale UI placement.
+        return_to_home(&mut app);
+        library_folders::set_scope(
+            &mut app,
+            library_folders::LibraryScope::Folder("School/Bio".to_string()),
+        );
+        assert!(!app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
+        queue
+            .borrow_mut()
+            .push(AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes {
+                name: "SharedExternal.pdf".to_string(),
+                bytes: pdf_bytes,
+            }));
+        step(&ctx, &mut app, 0.25, Vec::new());
+        assert_eq!(app.session.doc.title, "SharedExternal");
+        assert_eq!(app.session.doc.folder_path, "");
+        assert!(app.view.pdf_import_placement.is_none());
+    }
+
+    #[test]
+    fn bulk_pdf_import_handles_async_stream_partial_errors_insert_into_active_and_limit() {
+        let two_page_pdf = minimal_two_page_ui_pdf();
+        let queue: std::rc::Rc<std::cell::RefCell<Vec<AsyncFileEvent>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let poll_q = std::rc::Rc::clone(&queue);
+        let picker_result: std::rc::Rc<std::cell::RefCell<Vec<PickedOpenFile>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let picker_ref = std::rc::Rc::clone(&picker_result);
+
+        let hooks = PlatformHooks {
+            pick_open_files: Some(Box::new(move |kind| {
+                assert_eq!(kind, FileDialogKind::Pdf);
+                std::mem::take(&mut *picker_ref.borrow_mut())
+            })),
+            poll_file_events: Some(Box::new(move || std::mem::take(&mut *poll_q.borrow_mut()))),
+            ..PlatformHooks::default()
+        };
+
+        let mut app = PaperCraftApp::new(Session::default(), hooks);
+        app.session
+            .execute("library.folder.create", &json!({ "path": "Lab/Batch" }))
+            .unwrap();
+        library_folders::set_scope(
+            &mut app,
+            library_folders::LibraryScope::Folder("Lab/Batch".to_string()),
+        );
+
+        let ctx = egui::Context::default();
+        let step = |ctx: &egui::Context,
+                    app: &mut PaperCraftApp,
+                    t: f64,
+                    dropped: Vec<egui::DroppedFileHandle>| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(t),
+                    predicted_dt: 0.02,
+                    dropped_files: dropped,
+                    ..Default::default()
+                },
+                |ui| app.show_ui(ui),
+            );
+            out.drop_without_applying_deltas();
+        };
+        step(&ctx, &mut app, 0.01, Vec::new());
+
+        // 1. Async streamed batch (Android/Web SAF pattern): partial failure preserves valid imports & folder.
+        assert!(!app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
+        let mut q = queue.borrow_mut();
+        q.push(AsyncFileEvent::OpenBatchStarted { count: 3 });
+        q.push(AsyncFileEvent::Opened(PickedOpenFile::Bytes {
+            name: "First.pdf".to_string(),
+            bytes: two_page_pdf.clone(),
+        }));
+        q.push(AsyncFileEvent::Error("broken.pdf: invalid PDF".to_string()));
+        q.push(AsyncFileEvent::Opened(PickedOpenFile::Bytes {
+            name: "Third.pdf".to_string(),
+            bytes: two_page_pdf.clone(),
+        }));
+        q.push(AsyncFileEvent::OpenBatchFinished);
+        drop(q);
+
+        step(&ctx, &mut app, 0.05, Vec::new());
+        assert_eq!(app.view.screen, AppScreen::Home);
+        assert_eq!(app.view.pdf_import_in_flight, None);
+        assert!(
+            app.session
+                .notebooks
+                .iter()
+                .any(|d| d.title == "First" && d.folder_path == "Lab/Batch")
+        );
+        assert!(
+            app.session
+                .notebooks
+                .iter()
+                .any(|d| d.title == "Third" && d.folder_path == "Lab/Batch")
+        );
+        assert!(
+            app.view
+                .pdf_import_error
+                .as_deref()
+                .is_some_and(|e| e.contains("Imported 2 of 3 PDFs")),
+            "expected partial-import summary, got {:?}",
+            app.view.pdf_import_error
+        );
+
+        // 2. Desktop async path queue + InsertIntoActive preserves picked order after active page.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let temp_dir = std::env::temp_dir()
+                .join(format!("papercraft_bulk_pdf_test_{}", std::process::id()));
+            struct CleanupDir(PathBuf);
+            impl Drop for CleanupDir {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            std::fs::create_dir_all(&temp_dir).unwrap();
+            let _cleanup = CleanupDir(temp_dir.clone());
+
+            let path_a = temp_dir.join("PartA.pdf");
+            let path_b = temp_dir.join("PartB.pdf");
+            let mut pdf_b = two_page_pdf.clone();
+            pdf_b.extend_from_slice(b"%distinct-b\n");
+            std::fs::write(&path_a, &two_page_pdf).unwrap();
+            std::fs::write(&path_b, &pdf_b).unwrap();
+
+            app.session
+                .execute("notebook.create", &json!({ "title": "Multi Insert" }))
+                .unwrap();
+            let target_idx = app.session.notebooks.len() - 1;
+            open_notebook_in_editor(&mut app, target_idx);
+            let _ = app.session.execute("page.select", &json!({ "index": 0 }));
+            let initial_pages = app.session.doc.page_count();
+            *picker_result.borrow_mut() = vec![
+                PickedOpenFile::Path(path_a.clone()),
+                PickedOpenFile::Path(path_b.clone()),
+            ];
+            assert!(app.trigger_import_pdf_dialog(PdfImportTarget::InsertIntoActive));
+
+            let start = std::time::Instant::now();
+            let mut t = 0.10;
+            while (app.view.pdf_import_in_flight.is_some() || !app.pdf_import_queue.is_empty())
+                && start.elapsed() < std::time::Duration::from_secs(5)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                step(&ctx, &mut app, t, Vec::new());
+                t += 0.02;
+            }
+            assert_eq!(app.view.pdf_import_error, None);
+            assert_eq!(app.session.doc.page_count(), initial_pages + 4);
+            assert_eq!(
+                app.session
+                    .doc
+                    .pdf_documents
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["PartA.pdf", "PartB.pdf"]
+            );
+            assert_eq!(
+                app.session.doc.pages[1]
+                    .pdf_backdrop
+                    .map(|b| (b.pdf_index, b.page_index)),
+                Some((0, 0))
+            );
+            assert_eq!(
+                app.session.doc.pages[3]
+                    .pdf_backdrop
+                    .map(|b| (b.pdf_index, b.page_index)),
+                Some((1, 0))
+            );
+            assert_eq!(app.session.doc.current_page, 1);
+            assert_eq!(
+                app.view.motion.auto_hide_toast.as_ref().map(|t| t.label()),
+                Some("Inserted 2 PDFs")
+            );
+
+            // 3. Drag-and-drop multiple PDF files onto Home imports all into active folder and stays on Home.
+            #[derive(Debug)]
+            struct TestDroppedPathPdf(PathBuf);
+            impl egui::DroppedFile for TestDroppedPathPdf {
+                fn path(&self) -> &std::path::Path {
+                    &self.0
+                }
+                fn bytes(&self) -> Result<Vec<u8>, String> {
+                    std::fs::read(&self.0).map_err(|e| e.to_string())
+                }
+            }
+
+            return_to_home(&mut app);
+            library_folders::set_scope(
+                &mut app,
+                library_folders::LibraryScope::Folder("Lab/Batch".to_string()),
+            );
+            let before_drop = app.session.notebooks.len();
+            let drops: Vec<egui::DroppedFileHandle> = vec![
+                std::sync::Arc::new(TestDroppedPathPdf(path_a)),
+                std::sync::Arc::new(TestDroppedPathPdf(path_b)),
+            ];
+            step(&ctx, &mut app, t, drops);
+            t += 0.02;
+            let drop_start = std::time::Instant::now();
+            while (app.view.pdf_import_in_flight.is_some() || !app.pdf_import_queue.is_empty())
+                && drop_start.elapsed() < std::time::Duration::from_secs(5)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                step(&ctx, &mut app, t, Vec::new());
+                t += 0.02;
+            }
+            assert_eq!(app.view.screen, AppScreen::Home);
+            assert_eq!(app.session.notebooks.len(), before_drop + 2);
+            assert!(
+                app.session.notebooks[before_drop..]
+                    .iter()
+                    .all(|nb| nb.folder_path == "Lab/Batch")
+            );
+        }
+
+        // 4. Bulk NewNotebook stops cleanly at MAX_NOTEBOOKS without losing earlier imports.
+        return_to_home(&mut app);
+        while app.session.notebooks.len() + 1 < papercraft_engine::MAX_NOTEBOOKS {
+            app.session
+                .execute("notebook.create", &json!({ "title": "Filler" }))
+                .unwrap();
+        }
+        *picker_result.borrow_mut() = vec![
+            PickedOpenFile::Bytes {
+                name: "Fits.pdf".to_string(),
+                bytes: two_page_pdf.clone(),
+            },
+            PickedOpenFile::Bytes {
+                name: "OverLimit1.pdf".to_string(),
+                bytes: two_page_pdf.clone(),
+            },
+            PickedOpenFile::Bytes {
+                name: "OverLimit2.pdf".to_string(),
+                bytes: two_page_pdf,
+            },
+        ];
+        assert!(app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
+        assert_eq!(
+            app.session.notebooks.len(),
+            papercraft_engine::MAX_NOTEBOOKS
+        );
+        assert!(
+            app.session.notebooks.iter().any(|d| d.title == "Fits"),
+            "notebook within limit should still import"
+        );
+        assert!(
+            app.view
+                .pdf_import_error
+                .as_deref()
+                .is_some_and(|e| e.contains("Imported 1 of 3 PDFs") && e.contains("skipped 2 PDFs")),
+            "expected limit skip summary, got {:?}",
+            app.view.pdf_import_error
         );
     }
 

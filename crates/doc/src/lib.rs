@@ -6200,7 +6200,7 @@ impl NotebookCover {
                 "Playful Memphis pattern with confetti shapes on a bright editorial background."
             }
             Self::Custom { .. } => "Custom cover color chosen specifically for this notebook.",
-            Self::NoCover => "Open coverless outline with no solid hardcover binding.",
+            Self::NoCover => "Open coverless style with no cover page on Page 1.",
         }
     }
 
@@ -8106,15 +8106,24 @@ impl Document {
     }
 
     /// Removes the page at `index` if at least two pages exist, keeping `current_page` valid.
+    ///
+    /// Removing the Cover page (`index == 0` when [`Self::has_cover_page`] is `true`) switches the
+    /// notebook to [`NotebookCover::NoCover`] and clears any custom cover while keeping all
+    /// remaining writing or PDF pages intact.
     pub fn remove_page(&mut self, index: usize) -> bool {
         self.sync_active_to_pages();
         if self.pages.len() <= 1 || index >= self.pages.len() {
             return false;
         }
-        if self.has_cover_page() && (index == 0 || self.pages.len() <= 2) {
+        let removing_cover = self.has_cover_page() && index == 0;
+        if self.has_cover_page() && !removing_cover && self.pages.len() <= 2 {
             return false;
         }
         self.pages.remove(index);
+        if removing_cover {
+            self.cover = NotebookCover::NoCover;
+            self.custom_cover = None;
+        }
         if index < self.current_page {
             self.current_page = self.current_page.saturating_sub(1);
         } else if self.current_page >= self.pages.len() {
@@ -11652,7 +11661,7 @@ mod tests {
     }
 
     fn assert_cover_page_pinning_invariants(doc: &mut Document) {
-        assert!(!doc.remove_page(0));
+        // Removing index 1 while only Cover + 1 writing page remain would leave a cover-only book.
         assert!(!doc.remove_page(1));
         assert!(!doc.move_page(0, 1));
         assert!(!doc.move_page(1, 0));
@@ -11673,6 +11682,20 @@ mod tests {
         assert_eq!((doc.pages[0].width, doc.pages[0].height), (900, 1200));
         assert!(doc.pages[0].custom_image_backdrop.is_none());
         assert!(doc.pages[1].custom_image_backdrop.is_some());
+
+        // Removing the Cover page itself succeeds when a writing page follows, switching to NoCover.
+        let mut cover_removable = doc.clone();
+        cover_removable.custom_cover = Some(EmbeddedCoverImage {
+            id: "cov_rm".to_string(),
+            name: "Removable".to_string(),
+            png_bytes: Arc::new(vec![137, 80, 78, 71]),
+        });
+        assert!(cover_removable.remove_page(0));
+        assert!(!cover_removable.has_cover_page());
+        assert_eq!(cover_removable.page_count(), 1);
+        assert_eq!(cover_removable.cover, NotebookCover::NoCover);
+        assert!(cover_removable.custom_cover.is_none());
+        assert!(!cover_removable.remove_page(0));
     }
 
     #[test]

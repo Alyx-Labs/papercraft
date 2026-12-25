@@ -185,6 +185,8 @@ pub fn map_file_event(ev: AndroidFileEvent) -> AsyncFileEvent {
         AndroidFileEvent::Opened { name, bytes } => {
             AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes })
         }
+        AndroidFileEvent::OpenBatchStarted { count } => AsyncFileEvent::OpenBatchStarted { count },
+        AndroidFileEvent::OpenBatchFinished => AsyncFileEvent::OpenBatchFinished,
         AndroidFileEvent::ExternalOpened { name, bytes } => {
             AsyncFileEvent::OpenedExternal(PickedOpenFile::Bytes { name, bytes })
         }
@@ -394,8 +396,14 @@ mod android_entry {
             pick_open_file: Some(Box::new(|kind| {
                 let mimes = mime_types_for_dialog_kind(kind);
                 let exts = kind.open_extensions().join(",");
-                papercraft_tablet::android::open_document_picker(mimes, &exts);
+                papercraft_tablet::android::open_document_picker(mimes, &exts, false);
                 None
+            })),
+            pick_open_files: Some(Box::new(|kind| {
+                let mimes = mime_types_for_dialog_kind(kind);
+                let exts = kind.open_extensions().join(",");
+                papercraft_tablet::android::open_document_picker(mimes, &exts, true);
+                Vec::new()
             })),
             pick_image_file: Some(Box::new(|| {
                 papercraft_tablet::android::open_image_picker();
@@ -603,6 +611,15 @@ mod tests {
             ev,
             AsyncFileEvent::Opened(PickedOpenFile::Bytes { ref name, ref bytes })
                 if name == "notes.pdf" && bytes == &[1, 2, 3]
+        ));
+
+        assert!(matches!(
+            map_file_event(AndroidFileEvent::OpenBatchStarted { count: 4 }),
+            AsyncFileEvent::OpenBatchStarted { count: 4 }
+        ));
+        assert!(matches!(
+            map_file_event(AndroidFileEvent::OpenBatchFinished),
+            AsyncFileEvent::OpenBatchFinished
         ));
 
         let ext_ev = map_file_event(AndroidFileEvent::ExternalOpened {

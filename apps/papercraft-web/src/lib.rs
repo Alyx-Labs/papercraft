@@ -147,6 +147,8 @@ mod web {
                     let save_ctx = Arc::clone(&ctx_slot);
                     let open_events = Arc::clone(&file_events);
                     let open_ctx = Arc::clone(&ctx_slot);
+                    let open_many_events = Arc::clone(&file_events);
+                    let open_many_ctx = Arc::clone(&ctx_slot);
                     let drop_events = Arc::clone(&file_events);
                     let drop_ctx = Arc::clone(&ctx_slot);
                     let image_events = Arc::clone(&file_events);
@@ -209,6 +211,15 @@ mod web {
                                 Arc::clone(&open_ctx),
                             );
                             None
+                        })),
+                        pick_open_files: Some(Box::new(move |kind| {
+                            web_files::trigger_open_files(
+                                kind,
+                                Arc::clone(&open_many_events),
+                                Arc::clone(&open_many_ctx),
+                                true,
+                            );
+                            Vec::new()
                         })),
                         pick_image_file: Some(Box::new(move || {
                             web_files::trigger_open_image_file(

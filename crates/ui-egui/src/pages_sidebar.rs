@@ -1800,6 +1800,32 @@ fn finish_tile_interaction(
     (drag_eval, holding, clicked, Some(r))
 }
 
+fn execute_page_remove_with_view_sync(app: &mut PaperCraftApp, index: Option<usize>) -> bool {
+    crate::canvas::commit_pending_text(app);
+    let prev_dims = (app.session.doc.width, app.session.doc.height);
+    let payload = match index {
+        Some(idx) => json!({ "index": idx }),
+        None => json!({}),
+    };
+    if app.session.execute("page.remove", &payload).is_ok() {
+        if let Some(rm_idx) = index {
+            app.view.selected_page_indices.retain(|&i| i != rm_idx);
+            for sel_idx in &mut app.view.selected_page_indices {
+                if *sel_idx > rm_idx {
+                    *sel_idx = sel_idx.saturating_sub(1);
+                }
+            }
+        }
+        app.view.clear_selection();
+        app.mesh_cache.clear();
+        if (app.session.doc.width, app.session.doc.height) != prev_dims {
+            app.view.fit_requested = true;
+        }
+        return true;
+    }
+    false
+}
+
 fn attach_page_tile_context_menu(
     app: &mut PaperCraftApp,
     resp: &egui::Response,
@@ -1822,7 +1848,7 @@ fn attach_page_tile_context_menu(
                     t,
                 )
                 .on_hover_text(if can_edit {
-                    "Open Notebook Settings to change or upload a cover"
+                    "Open Notebook Settings to change or remove the cover"
                 } else {
                     "Disabled in Read-Only mode"
                 })
@@ -1830,6 +1856,29 @@ fn attach_page_tile_context_menu(
                 {
                     modal::open(app, ActiveModal::NotebookSettings);
                     app.view.notebook_settings_step = 0;
+                    ui.close();
+                }
+                let can_remove_cover = can_edit && app.session.doc.page_count() > 1;
+                if crate::library_folders::menu_item(
+                    ui,
+                    Icon::Trash,
+                    "Remove Cover",
+                    can_remove_cover,
+                    true,
+                    t,
+                )
+                .on_hover_text(if !can_edit {
+                    "Disabled in Read-Only mode"
+                } else if can_remove_cover {
+                    "Delete the Cover page from this notebook"
+                } else {
+                    "A notebook must keep at least one page"
+                })
+                .clicked()
+                {
+                    if execute_page_remove_with_view_sync(app, Some(0)) {
+                        ui.ctx().request_repaint();
+                    }
                     ui.close();
                 }
             }
@@ -2500,8 +2549,8 @@ fn draw_batch_selection_footer(
     let has_sel = count > 0;
     let has_cover = app.session.doc.has_cover_page();
     let cover_selected = has_cover && selected.contains(&0);
-    let removable_pool = page_count.saturating_sub(usize::from(has_cover));
-    let can_delete = has_sel && !cover_selected && count < removable_pool;
+    let leaves_only_cover = has_cover && !cover_selected && count >= page_count.saturating_sub(1);
+    let can_delete = has_sel && count < page_count && !leaves_only_cover;
     let editable = !app.session.is_read_only();
     let mut out = FooterLayout::default();
 
@@ -2551,14 +2600,10 @@ fn draw_batch_selection_footer(
                 "Disabled in Read-Only mode".to_string()
             } else if !has_sel {
                 "Select one or more pages above to remove them".to_string()
-            } else if cover_selected {
-                "Deselect Cover — the Cover page is pinned on Page 1".to_string()
+            } else if leaves_only_cover {
+                "At least one writing page must remain in the notebook".to_string()
             } else if !can_delete {
-                if has_cover {
-                    "At least one writing page must remain in the notebook".to_string()
-                } else {
-                    "At least one page must remain in the notebook".to_string()
-                }
+                "At least one page must remain in the notebook".to_string()
             } else {
                 format!("Delete {count} selected page(s) from this notebook")
             };
@@ -2575,11 +2620,19 @@ fn draw_batch_selection_footer(
             out.remove_rect = rem_resp.rect;
             if rem_resp.clicked() {
                 crate::canvas::commit_pending_text(app);
-                let _ = app
+                let prev_dims = (app.session.doc.width, app.session.doc.height);
+                if app
                     .session
-                    .execute("page.batchRemove", &json!({ "indices": selected }));
-                app.view.selected_page_indices.clear();
-                app.mesh_cache.clear();
+                    .execute("page.batchRemove", &json!({ "indices": selected }))
+                    .is_ok()
+                {
+                    app.view.selected_page_indices.clear();
+                    app.view.clear_selection();
+                    app.mesh_cache.clear();
+                    if (app.session.doc.width, app.session.doc.height) != prev_dims {
+                        app.view.fit_requested = true;
+                    }
+                }
             }
         })
         .response
@@ -3735,7 +3788,9 @@ fn draw_active_footer_action_row(
             t,
         )
         .on_hover_text(if editable {
-            format!("Insert PDF — browse for a PDF file and insert its pages after Page {page_num}")
+            format!(
+                "Insert PDF — select one or more PDF files and insert their pages after Page {page_num}"
+            )
         } else {
             "Disabled in Read-Only mode".to_string()
         });
@@ -4031,7 +4086,7 @@ fn draw_add_page_quick_menu(
     draw_card_hairline(ui, t);
     ui.add_space(4.0);
     if crate::library_folders::menu_item(ui, Icon::PdfFile, "Insert PDF Pages...", true, false, t)
-        .on_hover_text("Browse for a PDF file and insert its pages after the active page")
+        .on_hover_text("Select one or more PDF files and insert their pages after the active page")
         .clicked()
     {
         app.trigger_import_pdf_dialog(crate::PdfImportTarget::InsertIntoActive);
@@ -4236,8 +4291,8 @@ fn draw_active_footer_bottom_row(
     let editable = !app.session.is_read_only();
     let has_cover = app.session.doc.has_cover_page();
     let is_cover = app.session.doc.is_cover;
-    let min_pages = if has_cover { 2 } else { 1 };
-    let can_remove = editable && !is_cover && total_pages > min_pages;
+    let min_pages = if has_cover && !is_cover { 2 } else { 1 };
+    let can_remove = editable && total_pages > min_pages;
     let avail_w = ui.available_width();
     let gap = 6.0_f32;
     let remove_w = 38.0_f32;
@@ -4254,8 +4309,10 @@ fn draw_active_footer_bottom_row(
 
         let remove_tip = if !editable {
             "Disabled in Read-Only mode".to_string()
+        } else if is_cover && can_remove {
+            "Remove Cover — delete the Cover page from this notebook".to_string()
         } else if is_cover {
-            "The Cover page stays pinned on Page 1".to_string()
+            "A notebook must keep at least one page".to_string()
         } else if can_remove {
             format!("Remove Page — delete Page {page_num} from this notebook")
         } else if has_cover {
@@ -4273,10 +4330,7 @@ fn draw_active_footer_bottom_row(
         )
         .on_hover_text(remove_tip);
         remove_rect = rem_resp.rect;
-        if rem_resp.clicked() {
-            crate::canvas::commit_pending_text(app);
-            let _ = app.session.execute("page.remove", &json!({}));
-            app.mesh_cache.clear();
+        if rem_resp.clicked() && execute_page_remove_with_view_sync(app, None) {
             ui.ctx().request_repaint();
         }
 
@@ -7273,9 +7327,8 @@ mod tests {
             "missing Page 2 label: {texts:?}"
         );
 
-        // Remove and Duplicate must be no-ops while Cover is active.
-        click_sidebar_point(&ctx, &mut app, metrics.remove_btn_rect.center(), 0.10);
-        click_sidebar_point(&ctx, &mut app, metrics.duplicate_btn_rect.center(), 0.20);
+        // Duplicate stays disabled while Cover is active, and Remove is disabled on the last writing page.
+        click_sidebar_point(&ctx, &mut app, metrics.duplicate_btn_rect.center(), 0.10);
         assert_eq!(app.session.doc.page_count(), 2);
         assert!(app.session.doc.pages[0].is_cover);
 
@@ -7285,25 +7338,49 @@ mod tests {
             .unwrap();
         assert_eq!(app.session.doc.active_page_index(), 1);
         assert!(!app.session.doc.is_cover);
-        let (p2_metrics, _) = run_sidebar_metrics(&ctx, &mut app, 0.30, vec![]);
-        click_sidebar_point(&ctx, &mut app, p2_metrics.remove_btn_rect.center(), 0.35);
+        let (p2_metrics, _) = run_sidebar_metrics(&ctx, &mut app, 0.20, vec![]);
+        click_sidebar_point(&ctx, &mut app, p2_metrics.remove_btn_rect.center(), 0.25);
         assert_eq!(app.session.doc.page_count(), 2);
         assert!(app.session.doc.pages[0].is_cover);
 
-        // Batch mode selecting Cover disables batch Duplicate and batch Remove.
+        // Batch mode selecting Cover keeps Duplicate disabled, while Remove deletes the Cover page.
         app.session.execute("page.add", &json!({})).unwrap();
         app.view.pages_select_mode = true;
         app.view.selected_page_indices = vec![0];
-        let (batch_metrics, _) = run_sidebar_metrics(&ctx, &mut app, 0.45, vec![]);
+        let (batch_metrics, _) = run_sidebar_metrics(&ctx, &mut app, 0.35, vec![]);
         click_sidebar_point(
             &ctx,
             &mut app,
             batch_metrics.batch_dup_btn_rect.center(),
-            0.50,
+            0.40,
         );
-        click_sidebar_point(&ctx, &mut app, batch_metrics.remove_btn_rect.center(), 0.60);
         assert_eq!(app.session.doc.page_count(), 3);
-        assert!(app.session.doc.pages[0].is_cover);
+        click_sidebar_point(&ctx, &mut app, batch_metrics.remove_btn_rect.center(), 0.50);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
+
+        // Selecting Cover via footer Remove button also deletes it when at least one writing page follows.
+        app.view.pages_select_mode = false;
+        app.session
+            .execute("notebook.rename", &json!({ "cover": "SageGreen" }))
+            .unwrap();
+        assert!(app.session.doc.has_cover_page());
+        assert_eq!(app.session.doc.page_count(), 3);
+        app.session
+            .execute("page.select", &json!({ "index": 0 }))
+            .unwrap();
+        let (cover_metrics, _) = run_sidebar_metrics(&ctx, &mut app, 0.60, vec![]);
+        click_sidebar_point(&ctx, &mut app, cover_metrics.remove_btn_rect.center(), 0.65);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
     }
 
     #[test]
@@ -7438,5 +7515,138 @@ mod tests {
         assert!(!app.view.fit_requested);
         assert_eq!(app.view.zoom, 1.9);
         assert_eq!(app.view.pan, [123.5, -48.25]);
+    }
+
+    #[test]
+    fn pdf_import_cover_page_can_be_removed_via_sidebar_or_no_cover_and_stays_removed_on_reopen() {
+        let sample_pdf = b"%PDF-1.4\n\
+            1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+            2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n\
+            3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> >>\nendobj\n\
+            4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> >>\nendobj\n\
+            xref\n0 5\n\
+            0000000000 65535 f \n\
+            0000000009 00000 n \n\
+            0000000058 00000 n \n\
+            0000000122 00000 n \n\
+            0000000214 00000 n \n\
+            trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n306\n%%EOF\n"
+            .to_vec();
+
+        let hooks = crate::PlatformHooks {
+            pick_open_file: Some(Box::new(move |kind| {
+                assert_eq!(kind, crate::FileDialogKind::Pdf);
+                Some(crate::PickedOpenFile::Bytes {
+                    name: "Slides.pdf".to_string(),
+                    bytes: sample_pdf.clone(),
+                })
+            })),
+            ..crate::PlatformHooks::default()
+        };
+        let mut app = PaperCraftApp::new(papercraft_engine::Session::default(), hooks);
+        assert!(app.trigger_import_pdf_dialog(crate::PdfImportTarget::NewNotebook));
+        let pdf_nb_idx = app.session.active_notebook;
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert!(app.session.doc.has_cover_page());
+        assert!(app.session.doc.is_cover);
+
+        // 1. Delete Cover directly from the Pages sidebar footer Trash button while Cover is active.
+        let ctx = egui::Context::default();
+        let (cover_m, _) = run_sidebar_metrics(&ctx, &mut app, 0.05, vec![]);
+        click_sidebar_point(&ctx, &mut app, cover_m.remove_btn_rect.center(), 0.10);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert!(!app.session.doc.is_cover);
+        assert!(app.session.doc.pages[0].pdf_backdrop.is_some());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
+
+        // Returning Home and reopening the PDF notebook must NOT re-add a Cover page.
+        crate::return_to_home(&mut app);
+        crate::open_notebook_in_editor(&mut app, pdf_nb_idx);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
+
+        // Undo restores the removed Cover page, and selecting No Cover in Notebook Settings removes it too.
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert!(app.session.doc.has_cover_page());
+        crate::modal::open(&mut app, crate::modal::ActiveModal::NotebookSettings);
+        app.view.notebook_cover_draft = papercraft_doc::NotebookCover::NoCover;
+        app.view.notebook_settings_clear_custom_cover = true;
+        crate::customization_modals::save_notebook_settings_from_draft(&mut app);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert!(app.session.doc.pages[0].pdf_backdrop.is_some());
+
+        // 2. Right-clicking / opening the Cover tile context menu shows "Remove Cover" and removes it.
+        app.session
+            .execute("notebook.rename", &json!({ "cover": "SlateGraphite" }))
+            .unwrap();
+        assert_eq!(app.session.doc.page_count(), 3);
+        assert!(app.session.doc.has_cover_page());
+        let (m_with_cover, _) = run_sidebar_metrics(&ctx, &mut app, 0.25, vec![]);
+        let _ = run_sidebar_metrics(
+            &ctx,
+            &mut app,
+            0.30,
+            vec![
+                egui::Event::PointerMoved(m_with_cover.first_tile_rect.center()),
+                egui::Event::PointerButton {
+                    pos: m_with_cover.first_tile_rect.center(),
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: m_with_cover.first_tile_rect.center(),
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let menu_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(0.35),
+                ..Default::default()
+            },
+            |ui| {
+                crate::theme::apply_light_visuals(ui.ctx());
+                let _ = show_inner(&mut app, ui);
+            },
+        );
+        let mut remove_cover_pos = None;
+        fn find_text_rect(shape: &egui::Shape, needle: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => Some(t.visual_bounding_rect()),
+                egui::Shape::Vec(items) => items.iter().find_map(|s| find_text_rect(s, needle)),
+                _ => None,
+            }
+        }
+        for c in &menu_out.shapes {
+            if let Some(r) = find_text_rect(&c.shape, "Remove Cover") {
+                remove_cover_pos = Some(r.center());
+            }
+        }
+        menu_out.drop_without_applying_deltas();
+        let rm_pos = remove_cover_pos.expect("Cover context menu should include Remove Cover");
+        click_sidebar_point(&ctx, &mut app, rm_pos, 0.40);
+        assert_eq!(app.session.doc.page_count(), 2);
+        assert!(!app.session.doc.has_cover_page());
+        assert_eq!(
+            app.session.doc.cover,
+            papercraft_doc::NotebookCover::NoCover
+        );
     }
 }

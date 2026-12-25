@@ -111,30 +111,60 @@ pub fn trigger_save_bytes(
 }
 
 pub fn trigger_open_file(kind: FileDialogKind, events: SharedFileEvents, ctx: SharedEguiCtx) {
-    if let Some(promise) = try_start_open_picker(kind) {
+    trigger_open_files(kind, events, ctx, false);
+}
+
+pub fn trigger_open_files(
+    kind: FileDialogKind,
+    events: SharedFileEvents,
+    ctx: SharedEguiCtx,
+    allow_multiple: bool,
+) {
+    if let Some(promise) = try_start_open_picker(kind, allow_multiple) {
         spawn_local(async move {
             match JsFuture::from(promise).await {
                 Ok(handles_val) => {
                     let array = js_sys::Array::from(&handles_val);
-                    if array.length() == 0 {
+                    let len = array.length() as usize;
+                    if len == 0 {
                         push_file_event(&events, &ctx, AsyncFileEvent::Cancelled);
                         return;
                     }
-                    let handle = array.get(0);
-                    match read_handle_bytes(&handle).await {
-                        Ok((name, bytes)) => push_file_event(
-                            &events,
-                            &ctx,
-                            AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes }),
-                        ),
-                        Err(msg) => push_file_event(&events, &ctx, AsyncFileEvent::Error(msg)),
+                    if len == 1 {
+                        let handle = array.get(0);
+                        match read_handle_bytes(&handle).await {
+                            Ok((name, bytes)) => push_file_event(
+                                &events,
+                                &ctx,
+                                AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes }),
+                            ),
+                            Err(msg) => push_file_event(&events, &ctx, AsyncFileEvent::Error(msg)),
+                        }
+                        return;
                     }
+                    push_file_event(
+                        &events,
+                        &ctx,
+                        AsyncFileEvent::OpenBatchStarted { count: len },
+                    );
+                    for i in 0..array.length() {
+                        let handle = array.get(i);
+                        match read_handle_bytes(&handle).await {
+                            Ok((name, bytes)) => push_file_event(
+                                &events,
+                                &ctx,
+                                AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes }),
+                            ),
+                            Err(msg) => push_file_event(&events, &ctx, AsyncFileEvent::Error(msg)),
+                        }
+                    }
+                    push_file_event(&events, &ctx, AsyncFileEvent::OpenBatchFinished);
                 }
                 Err(err) => {
                     if is_user_abort_error(&err) {
                         push_file_event(&events, &ctx, AsyncFileEvent::Cancelled);
                     } else {
-                        trigger_input_file_picker(kind, events, ctx);
+                        trigger_input_file_picker(kind, events, ctx, allow_multiple);
                     }
                 }
             }
@@ -142,7 +172,7 @@ pub fn trigger_open_file(kind: FileDialogKind, events: SharedFileEvents, ctx: Sh
         return;
     }
 
-    trigger_input_file_picker(kind, events, ctx);
+    trigger_input_file_picker(kind, events, ctx, allow_multiple);
 }
 
 pub fn trigger_open_image_file(events: SharedFileEvents, ctx: SharedEguiCtx) {
@@ -150,6 +180,7 @@ pub fn trigger_open_image_file(events: SharedFileEvents, ctx: SharedEguiCtx) {
         ".png,.svg,.svgz,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.ico,.tif,.tiff,.tga,.qoi,image/png,image/svg+xml,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/tiff",
         events,
         ctx,
+        false,
     );
 }
 
@@ -351,11 +382,11 @@ fn try_start_save_picker(kind: FileDialogKind, default_name: &str) -> Option<js_
     res.dyn_into::<js_sys::Promise>().ok()
 }
 
-fn try_start_open_picker(kind: FileDialogKind) -> Option<js_sys::Promise> {
+fn try_start_open_picker(kind: FileDialogKind, allow_multiple: bool) -> Option<js_sys::Promise> {
     let window = web_sys::window()?;
     let func_val = js_sys::Reflect::get(&window, &JsValue::from_str("showOpenFilePicker")).ok()?;
     let func = func_val.dyn_into::<js_sys::Function>().ok()?;
-    let opts = build_open_picker_options(kind).ok()?;
+    let opts = build_open_picker_options(kind, allow_multiple).ok()?;
     let res = func.call1(&window, &opts).ok()?;
     res.dyn_into::<js_sys::Promise>().ok()
 }
@@ -397,12 +428,19 @@ fn build_save_picker_options(kind: FileDialogKind, default_name: &str) -> Result
     Ok(opts.into())
 }
 
-fn build_open_picker_options(kind: FileDialogKind) -> Result<JsValue, JsValue> {
+fn build_open_picker_options(
+    kind: FileDialogKind,
+    allow_multiple: bool,
+) -> Result<JsValue, JsValue> {
     let types = js_sys::Array::new();
     types.push(&build_type_entry(kind, true)?);
 
     let opts = js_sys::Object::new();
-    js_sys::Reflect::set(&opts, &JsValue::from_str("multiple"), &JsValue::FALSE)?;
+    js_sys::Reflect::set(
+        &opts,
+        &JsValue::from_str("multiple"),
+        &JsValue::from_bool(allow_multiple),
+    )?;
     js_sys::Reflect::set(&opts, &JsValue::from_str("types"), &types)?;
     Ok(opts.into())
 }
@@ -545,12 +583,22 @@ fn trigger_blob_download(filename: &str, mime: &str, bytes: &[u8]) -> Result<(),
     Ok(())
 }
 
-fn trigger_input_file_picker(kind: FileDialogKind, events: SharedFileEvents, ctx: SharedEguiCtx) {
+fn trigger_input_file_picker(
+    kind: FileDialogKind,
+    events: SharedFileEvents,
+    ctx: SharedEguiCtx,
+    allow_multiple: bool,
+) {
     let accept = format!(".{}", kind.extension());
-    trigger_input_accept_picker(&accept, events, ctx);
+    trigger_input_accept_picker(&accept, events, ctx, allow_multiple);
 }
 
-fn trigger_input_accept_picker(accept: &str, events: SharedFileEvents, ctx: SharedEguiCtx) {
+fn trigger_input_accept_picker(
+    accept: &str,
+    events: SharedFileEvents,
+    ctx: SharedEguiCtx,
+    allow_multiple: bool,
+) {
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -565,25 +613,61 @@ fn trigger_input_accept_picker(accept: &str, events: SharedFileEvents, ctx: Shar
     };
     input.set_type("file");
     input.set_accept(accept);
+    if allow_multiple {
+        input.set_multiple(true);
+    }
     let _ = input.set_attribute("style", "display:none");
 
     let input_ref = input.clone();
     let on_change = Closure::once_into_js(move || {
-        let maybe_file = input_ref.files().and_then(|list| list.get(0));
-        input_ref.remove();
-        let Some(file) = maybe_file else {
+        let Some(file_list) = input_ref.files() else {
+            input_ref.remove();
             push_file_event(&events, &ctx, AsyncFileEvent::Cancelled);
             return;
         };
-        spawn_local(async move {
-            match read_web_file_bytes(&file).await {
-                Ok((name, bytes)) => push_file_event(
-                    &events,
-                    &ctx,
-                    AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes }),
-                ),
-                Err(msg) => push_file_event(&events, &ctx, AsyncFileEvent::Error(msg)),
+        let count = file_list.length();
+        let mut files = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            if let Some(f) = file_list.get(i) {
+                files.push(f);
             }
+        }
+        input_ref.remove();
+        if files.is_empty() {
+            push_file_event(&events, &ctx, AsyncFileEvent::Cancelled);
+            return;
+        }
+        if files.len() == 1 {
+            let file = files.remove(0);
+            spawn_local(async move {
+                match read_web_file_bytes(&file).await {
+                    Ok((name, bytes)) => push_file_event(
+                        &events,
+                        &ctx,
+                        AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes }),
+                    ),
+                    Err(msg) => push_file_event(&events, &ctx, AsyncFileEvent::Error(msg)),
+                }
+            });
+            return;
+        }
+        spawn_local(async move {
+            push_file_event(
+                &events,
+                &ctx,
+                AsyncFileEvent::OpenBatchStarted { count: files.len() },
+            );
+            for file in files {
+                match read_web_file_bytes(&file).await {
+                    Ok((name, bytes)) => push_file_event(
+                        &events,
+                        &ctx,
+                        AsyncFileEvent::Opened(PickedOpenFile::Bytes { name, bytes }),
+                    ),
+                    Err(msg) => push_file_event(&events, &ctx, AsyncFileEvent::Error(msg)),
+                }
+            }
+            push_file_event(&events, &ctx, AsyncFileEvent::OpenBatchFinished);
         });
     });
 

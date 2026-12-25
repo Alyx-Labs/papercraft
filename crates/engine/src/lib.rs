@@ -1817,6 +1817,73 @@ mod pdf_command_tests {
         assert!(reloaded.has_cover_page());
         assert_eq!(reloaded.pdf_documents.len(), 1);
     }
+
+    #[test]
+    fn pdf_import_applies_folder_placement_and_cleans_up_on_limit() {
+        let mut s = Session::default();
+        let raw_pdf = sample_two_page_pdf();
+        let res = s
+            .execute(
+                "pdf.import",
+                &json!({
+                    "base64_bytes": papercraft_doc::base64_encode_bytes(&raw_pdf),
+                    "source_name": "Algebra.pdf",
+                    "mode": "new_notebook",
+                    "folder_path": "School\\Math",
+                    "favorite": true,
+                    "tags": ["exam", "  STEM  "],
+                }),
+            )
+            .expect("pdf.import with folder placement should succeed");
+        assert_eq!(res["folderPath"], "School/Math");
+        assert_eq!(s.doc.folder_path, "School/Math");
+        assert!(s.doc.favorite);
+        assert_eq!(s.doc.tags, vec!["exam", "STEM"]);
+        assert!(
+            s.prefs.library_folders.iter().any(|f| f == "School/Math"),
+            "folder should be tracked in library_folders"
+        );
+
+        let saved = papercraft_format::save_document_bytes(&s.doc).unwrap();
+        let reloaded = papercraft_format::load_document_bytes(&saved).unwrap();
+        assert_eq!(reloaded.folder_path, "School/Math");
+
+        // InsertPages mode ignores new-notebook folder placement and preserves the active folder.
+        let insert_res = s
+            .execute(
+                "pdf.import",
+                &json!({
+                    "base64_bytes": papercraft_doc::base64_encode_bytes(&raw_pdf),
+                    "mode": "insert_pages",
+                    "folder_path": "OtherFolder",
+                }),
+            )
+            .expect("insert_pages should succeed");
+        assert_eq!(insert_res["mode"], "insert_pages");
+        assert_eq!(s.doc.folder_path, "School/Math");
+        assert!(!s.prefs.library_folders.iter().any(|f| f == "OtherFolder"));
+
+        // Failing at MAX_NOTEBOOKS must not track an uncreated folder in prefs.
+        while s.notebooks.len() < MAX_NOTEBOOKS {
+            s.execute("notebook.create", &json!({ "title": "Filler" }))
+                .unwrap();
+        }
+        let err = s.execute(
+            "pdf.import",
+            &json!({
+                "base64_bytes": papercraft_doc::base64_encode_bytes(&raw_pdf),
+                "mode": "new_notebook",
+                "folder_path": "RejectedFolder",
+            }),
+        );
+        assert!(err.is_err());
+        assert!(
+            !s.prefs
+                .library_folders
+                .iter()
+                .any(|f| f == "RejectedFolder")
+        );
+    }
 }
 
 #[cfg(test)]

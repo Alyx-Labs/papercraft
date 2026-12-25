@@ -39,6 +39,7 @@ pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
     let last_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let save_dir = Arc::clone(&last_dir);
     let open_dir = Arc::clone(&last_dir);
+    let open_multi_dir = Arc::clone(&last_dir);
     let image_dir = Arc::clone(&last_dir);
 
     let hooks = PlatformHooks {
@@ -63,6 +64,14 @@ pub fn install_platform_hooks() -> (Option<()>, PlatformHooks) {
             let chosen = pick_open_path_unix(kind, init.as_deref())?;
             remember_parent_dir(&open_dir, &chosen);
             Some(PickedOpenFile::Path(chosen))
+        })),
+        pick_open_files: Some(Box::new(move |kind: FileDialogKind| {
+            let init = cached_dir(&open_multi_dir);
+            let chosen = pick_open_paths_unix(kind, init.as_deref());
+            if let Some(first) = chosen.first() {
+                remember_parent_dir(&open_multi_dir, first);
+            }
+            chosen.into_iter().map(PickedOpenFile::Path).collect()
         })),
         pick_image_file: Some(Box::new(move || {
             let init = cached_dir(&image_dir);
@@ -459,6 +468,56 @@ fn run_unix_dialog_output(program: &str, args: &[&str]) -> Option<PathBuf> {
     (!text.is_empty()).then(|| PathBuf::from(text))
 }
 
+fn parse_multi_path_dialog_output(stdout: &[u8]) -> Vec<PathBuf> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn run_unix_multi_dialog_output(program: &str, args: &[&str]) -> Option<Vec<PathBuf>> {
+    let out = Command::new(program).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let paths = parse_multi_path_dialog_output(&out.stdout);
+    (!paths.is_empty()).then_some(paths)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_macos_multi_open_dialog_args(
+    filter_label: &str,
+    exts: &[&str],
+    initial_dir: Option<&Path>,
+) -> Vec<String> {
+    let prompt = format!("Open {filter_label}");
+    let clean_exts: Vec<String> = exts
+        .iter()
+        .map(|ext| ext.trim().trim_start_matches('.').to_string())
+        .filter(|ext| !ext.is_empty())
+        .collect();
+    let has_dir = initial_dir.is_some();
+    let script = if clean_exts.is_empty() {
+        if has_dir {
+            "on run argv\n  set chosenItems to choose file with prompt (item 1 of argv) default location POSIX file (item 2 of argv) with multiple selections allowed\n  set outText to \"\"\n  repeat with f in chosenItems\n    set outText to outText & POSIX path of f & linefeed\n  end repeat\n  return outText\nend run".to_string()
+        } else {
+            "on run argv\n  set chosenItems to choose file with prompt (item 1 of argv) with multiple selections allowed\n  set outText to \"\"\n  repeat with f in chosenItems\n    set outText to outText & POSIX path of f & linefeed\n  end repeat\n  return outText\nend run".to_string()
+        }
+    } else if has_dir {
+        "on run argv\n  set extList to items 3 thru -1 of argv\n  set chosenItems to choose file with prompt (item 1 of argv) of type extList default location POSIX file (item 2 of argv) with multiple selections allowed\n  set outText to \"\"\n  repeat with f in chosenItems\n    set outText to outText & POSIX path of f & linefeed\n  end repeat\n  return outText\nend run".to_string()
+    } else {
+        "on run argv\n  set extList to items 2 thru -1 of argv\n  set chosenItems to choose file with prompt (item 1 of argv) of type extList with multiple selections allowed\n  set outText to \"\"\n  repeat with f in chosenItems\n    set outText to outText & POSIX path of f & linefeed\n  end repeat\n  return outText\nend run".to_string()
+    };
+    let mut args = vec!["-e".to_string(), script, "--".to_string(), prompt];
+    if let Some(dir) = initial_dir {
+        args.push(dir.to_string_lossy().into_owned());
+    }
+    args.extend(clean_exts);
+    args
+}
+
 fn pipe_to_command(program: &str, args: &[&str], text: &str) -> bool {
     let Ok(mut child) = Command::new(program)
         .args(args)
@@ -573,6 +632,54 @@ fn pick_open_path_unix(kind: FileDialogKind, initial_dir: Option<&Path>) -> Opti
             let kfilter = format!("{glob_list}|{}", kind.filter_label());
             run_unix_dialog_output("kdialog", &["--getopenfilename", &dir_str, &kfilter])
         })
+    }
+}
+
+fn pick_open_paths_unix(kind: FileDialogKind, initial_dir: Option<&Path>) -> Vec<PathBuf> {
+    let exts = kind.open_extensions();
+    #[cfg(target_os = "macos")]
+    {
+        let dir_arg = initial_dir.filter(|p| p.exists());
+        let args = build_macos_multi_open_dialog_args(kind.filter_label(), exts, dir_arg);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_unix_multi_dialog_output("osascript", &arg_refs).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let dir_str = initial_dir
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let glob_list = exts
+            .iter()
+            .map(|ext| format!("*.{ext}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let filter = format!("--file-filter={} | {glob_list}", kind.filter_label());
+        run_unix_multi_dialog_output(
+            "zenity",
+            &[
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--filename",
+                &dir_str,
+                &filter,
+            ],
+        )
+        .or_else(|| {
+            let kfilter = format!("{glob_list}|{}", kind.filter_label());
+            run_unix_multi_dialog_output(
+                "kdialog",
+                &[
+                    "--multiple",
+                    "--separate-output",
+                    "--getopenfilename",
+                    &dir_str,
+                    &kfilter,
+                ],
+            )
+        })
+        .unwrap_or_default()
     }
 }
 
@@ -898,6 +1005,21 @@ mod tests {
         assert_eq!(no_dir_args.len(), 5);
         assert_eq!(no_dir_args[2], "--");
         assert_eq!(no_dir_args[4], "-leading-dash.pdf");
+
+        let multi_open_args =
+            build_macos_multi_open_dialog_args("PDF Document", &["pdf"], Some(evil_dir));
+        assert_eq!(multi_open_args[0], "-e");
+        assert!(multi_open_args[1].contains("multiple selections allowed"));
+        assert!(!multi_open_args[1].contains("tmp/x"));
+        assert_eq!(multi_open_args[2], "--");
+        assert_eq!(multi_open_args[3], "Open PDF Document");
+        assert_eq!(multi_open_args[4], evil_dir.to_string_lossy());
+        assert_eq!(multi_open_args[5], "pdf");
+
+        assert_eq!(
+            parse_multi_path_dialog_output(b"\n /tmp/One.pdf \r\n /tmp/Two.pdf \n"),
+            vec![PathBuf::from("/tmp/One.pdf"), PathBuf::from("/tmp/Two.pdf"),]
+        );
     }
 
     #[test]
