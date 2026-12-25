@@ -16234,9 +16234,16 @@ fn paint_ruler(
     );
 }
 
-fn draw_locator_ticks(p: &egui::Painter, center: Pos2, r: f32, fg: Color32, halo: Color32) {
-    let inner = r + 2.5;
-    let outer = r + 6.0;
+fn draw_locator_ticks(
+    p: &egui::Painter,
+    center: Pos2,
+    r: f32,
+    scale: f32,
+    fg: Color32,
+    halo: Color32,
+) {
+    let inner = r + 2.5 * scale;
+    let outer = r + 6.0 * scale;
     let offsets = [
         (Vec2::new(inner, 0.0), Vec2::new(outer, 0.0)),
         (Vec2::new(-inner, 0.0), Vec2::new(-outer, 0.0)),
@@ -16284,9 +16291,7 @@ pub(crate) fn paint_pen_pointer_geometry(
                     );
                 }
             }
-            if r < 6.5 {
-                draw_locator_ticks(p, center, r, palette.ring, palette.halo);
-            }
+            draw_locator_ticks(p, center, r, dot_s, palette.ring, palette.halo);
             p.circle_filled(center, 2.1 * dot_s, palette.halo);
             p.circle_filled(center, 1.35 * dot_s, palette.accent);
         }
@@ -19621,7 +19626,7 @@ mod tests {
                 &serde_json::json!({ "kind": active_kind, "size": 20.0 }),
             )
             .unwrap();
-        // Set 1:1 zoom so NibRing radius (10.0 pt) stays above the 6.5 pt fine-nib tick threshold.
+        // Set 1:1 zoom so NibRing radius is 10.0 pt (well above the old 6.5 pt cutoff).
         app.view.zoom = 1.0;
         app.view.pan = [40.0, 0.0];
         let hover_pos = pos2(640.0, 400.0);
@@ -19653,16 +19658,19 @@ mod tests {
                 .collect();
             let near_segments = segments
                 .into_iter()
-                .filter(|[a, b]| a.distance(hover_pos) < 16.0 && b.distance(hover_pos) < 16.0)
+                .filter(|[a, b]| a.distance(hover_pos) < 32.0 && b.distance(hover_pos) < 32.0)
                 .count();
             (near_circles, near_segments)
         };
 
-        // NibRing: outer halo + inner ring strokes + 2 center dots.
+        // NibRing: outer halo + inner ring strokes + 2 center dots + 8 locator tick segments.
         let (nib_circles, nib_segs) = inspect_style(&mut app, "NibRing", 0.016);
         assert!(nib_circles.iter().any(|c| c.stroke.width > 0.0));
         assert!(nib_circles.iter().any(|c| c.fill.a() > 0 && c.radius < 3.0));
-        assert_eq!(nib_segs, 0);
+        assert_eq!(
+            nib_segs, 8,
+            "NibRing must keep all 4 locator ticks (halo + fg) at larger radii"
+        );
 
         // HollowRing: outer halo + inner ring strokes, no center dot or ticks.
         let (hollow_circles, hollow_segs) = inspect_style(&mut app, "HollowRing", 0.032);

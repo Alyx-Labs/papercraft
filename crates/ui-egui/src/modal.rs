@@ -96,7 +96,7 @@ impl ActiveModal {
                 title: "Export Notebook",
                 subtitle: "Choose an export format or print pages directly.",
                 width: 672.0,
-                min_body_height: 0.0,
+                min_body_height: 474.0,
             },
             Self::NewNotebook => DialogSpec {
                 icon: Icon::Notebook,
@@ -138,35 +138,35 @@ impl ActiveModal {
                 title: "Account & Server Sync",
                 subtitle: "Switch between device-local accounts and Offline-First server accounts.",
                 width: 530.0,
-                min_body_height: 0.0,
+                min_body_height: 445.0,
             },
             Self::AddAccount => DialogSpec {
                 icon: Icon::Account,
                 title: "Add Account",
                 subtitle: "Create a local account on this device or sign in to a sync server.",
                 width: 460.0,
-                min_body_height: 0.0,
+                min_body_height: 397.0,
             },
             Self::TransferPages => DialogSpec {
                 icon: Icon::Transfer,
                 title: "Transfer or Merge Pages",
                 subtitle: "Copy or move selected pages into another notebook, or merge notebooks.",
                 width: 520.0,
-                min_body_height: 0.0,
+                min_body_height: 169.0,
             },
             Self::NewFolder => DialogSpec {
                 icon: Icon::FolderPlus,
                 title: "New Folder",
                 subtitle: "Create a folder to organize related notebooks.",
                 width: 440.0,
-                min_body_height: 0.0,
+                min_body_height: 451.0,
             },
             Self::RenameFolder => DialogSpec {
                 icon: Icon::FolderPen,
                 title: "Edit Folder",
                 subtitle: "Change this folder's name, color, or icon.",
                 width: 440.0,
-                min_body_height: 0.0,
+                min_body_height: 451.0,
             },
             Self::RenameNotebook => DialogSpec {
                 icon: Icon::Edit,
@@ -208,7 +208,7 @@ impl ActiveModal {
                 title: "Choose an Account",
                 subtitle: "Select a local or server account, create a new local workspace, or sign in to a server.",
                 width: 820.0,
-                min_body_height: 240.0,
+                min_body_height: 355.0,
             },
             Self::ConvertLocalAccount => DialogSpec {
                 icon: Icon::Sync,
@@ -257,14 +257,14 @@ impl ActiveModal {
                 title: "New Theme Preset",
                 subtitle: "Customize studio UI colors, icons, primary buttons, and canvas backdrop.",
                 width: 620.0,
-                min_body_height: 0.0,
+                min_body_height: 511.0,
             },
             Self::SaveSticker => DialogSpec {
                 icon: Icon::Sticker,
                 title: "Add 1 element to...",
                 subtitle: "Choose an existing collection or create a new one for this sticker.",
                 width: 480.0,
-                min_body_height: 0.0,
+                min_body_height: 347.0,
             },
             Self::AboutLicenses => DialogSpec {
                 icon: Icon::Info,
@@ -278,7 +278,7 @@ impl ActiveModal {
                 title: "Customize Toolbar",
                 subtitle: "Choose which tools stay visible, drag to reorder them, or move them to the overflow menu.",
                 width: 560.0,
-                min_body_height: 0.0,
+                min_body_height: 679.0,
             },
         }
     }
@@ -1427,11 +1427,28 @@ fn show_adaptive_body(
     ui.ctx()
         .data_mut(|d| d.insert_temp(prev_scroll_id, needs_scroll));
 
-    let base_min = if base_min_body_height > 0.0 {
-        base_min_body_height.min(max_body_height).round_ui()
+    let clean_base_min = if base_min_body_height.is_finite() {
+        base_min_body_height.max(0.0)
     } else {
         0.0
     };
+    // Lock body height to the tallest tab/step/content seen while this modal stays open
+    // so navigating between sections never causes the dialog to grow and shrink repeatedly.
+    let peak_h_id = ui.make_persistent_id((
+        "papercraft_modal_peak_h",
+        tag,
+        app.view.modal_open_seq,
+        w_bucket,
+    ));
+    let cached_peak_h = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(peak_h_id))
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .unwrap_or(0.0);
+    let base_min = clean_base_min
+        .max(cached_peak_h)
+        .min(max_body_height)
+        .round_ui();
     let anim_h_id =
         ui.make_persistent_id(("papercraft_modal_anim_h", tag, app.view.modal_open_seq));
     let prev_anim_h = if motion.animate_flows {
@@ -1513,13 +1530,26 @@ fn show_adaptive_body(
         rect
     };
 
+    let clean_measured_h = if measured_natural_h.is_finite() {
+        measured_natural_h.max(0.0)
+    } else {
+        0.0
+    };
+    let next_peak_h = cached_peak_h
+        .max(base_min)
+        .max(clean_measured_h)
+        .min(max_body_height)
+        .round_ui();
+    if next_peak_h > cached_peak_h + 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(peak_h_id, next_peak_h));
+    }
     ui.ctx()
-        .data_mut(|d| d.insert_temp(height_cache_id, measured_natural_h));
-    if last_natural_h <= 0.0 || needs_scroll != (measured_natural_h > max_body_height + 2.0) {
+        .data_mut(|d| d.insert_temp(height_cache_id, clean_measured_h));
+    if last_natural_h <= 0.0 || needs_scroll != (clean_measured_h > max_body_height + 2.0) {
         ui.ctx().request_repaint();
     }
     if motion.animate_flows {
-        let target_h = measured_natural_h
+        let target_h = clean_measured_h
             .max(base_min)
             .min(max_body_height)
             .round_ui();
@@ -3256,6 +3286,335 @@ mod tests {
         assert!(
             !has_sticker_step2,
             "SaveSticker step 2 (CreateCollection) header must render monochrome FolderPlus"
+        );
+    }
+
+    #[test]
+    fn tabbed_and_stepped_modals_keep_tallest_height_across_tabs_and_steps() {
+        let render_settled = |ctx: &egui::Context,
+                              app: &mut PaperCraftApp,
+                              modal: ActiveModal,
+                              vp: egui::Vec2|
+         -> ModalMetrics {
+            let mut m = ModalMetrics {
+                modal_rect: egui::Rect::NOTHING,
+                close_btn_rect: egui::Rect::NOTHING,
+                body_rect: egui::Rect::NOTHING,
+                footer_rect: egui::Rect::NOTHING,
+                inner_margin: 0.0,
+            };
+            for _ in 0..5 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vp)),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    m = show_inner(app, ui, modal);
+                });
+                out.drop_without_applying_deltas();
+            }
+            m
+        };
+
+        let assert_uniform = |name: &str,
+                              vp: egui::Vec2,
+                              modal: ActiveModal,
+                              steps: &[&dyn Fn(&mut PaperCraftApp)]| {
+            let ctx = egui::Context::default();
+            let mut app = PaperCraftApp::default();
+            let _ = app.session.execute("page.add", &serde_json::json!({}));
+            open(&mut app, modal);
+            let mut heights = Vec::with_capacity(steps.len());
+            for apply in steps {
+                apply(&mut app);
+                let m = render_settled(&ctx, &mut app, modal, vp);
+                assert!(
+                    m.modal_rect.height() >= 300.0 && m.modal_rect.height() <= vp.y - 40.0,
+                    "{name} at {vp:?} height {} out of bounds",
+                    m.modal_rect.height()
+                );
+                heights.push(m.modal_rect.height());
+            }
+            assert!(
+                heights.windows(2).all(|w| (w[0] - w[1]).abs() <= 1.0),
+                "{name} at {vp:?} resized across tabs/steps: {heights:?}"
+            );
+        };
+
+        // Opening CustomizeToolbar directly on any tab must match the tallest tab (Tools).
+        for vp in [egui::vec2(1280.0, 800.0), egui::vec2(1440.0, 1200.0)] {
+            let mut opening_heights = Vec::new();
+            for tab in [
+                crate::ToolbarCustomizeTab::Tools,
+                crate::ToolbarCustomizeTab::Accessories,
+                crate::ToolbarCustomizeTab::Shapes,
+            ] {
+                let ctx = egui::Context::default();
+                let mut app = PaperCraftApp::default();
+                open(&mut app, ActiveModal::CustomizeToolbar);
+                app.view.toolbar_customize_tab = tab;
+                let m = render_settled(&ctx, &mut app, ActiveModal::CustomizeToolbar, vp);
+                opening_heights.push(m.modal_rect.height());
+            }
+            assert!(
+                opening_heights
+                    .windows(2)
+                    .all(|w| (w[0] - w[1]).abs() <= 1.0),
+                "CustomizeToolbar opening height differed by tab at {vp:?}: {opening_heights:?}"
+            );
+
+            assert_uniform(
+                "CustomizeToolbar",
+                vp,
+                ActiveModal::CustomizeToolbar,
+                &[
+                    &|a| a.view.toolbar_customize_tab = crate::ToolbarCustomizeTab::Tools,
+                    &|a| a.view.toolbar_customize_tab = crate::ToolbarCustomizeTab::Accessories,
+                    &|a| a.view.toolbar_customize_tab = crate::ToolbarCustomizeTab::Shapes,
+                    &|a| a.view.toolbar_customize_tab = crate::ToolbarCustomizeTab::Tools,
+                ],
+            );
+        }
+
+        let vp = egui::vec2(1280.0, 800.0);
+        assert_uniform(
+            "Export",
+            vp,
+            ActiveModal::Export,
+            &[
+                &|a| {
+                    a.view.export_print_mode = false;
+                    a.view.export_format = crate::FileDialogKind::Pdf;
+                    a.view.export_page_scope = crate::ExportPageScope::AllPages;
+                },
+                &|a| {
+                    a.view.export_page_scope = crate::ExportPageScope::PageRange;
+                },
+                &|a| {
+                    a.view.export_format = crate::FileDialogKind::Png;
+                    a.view.export_page_scope = crate::ExportPageScope::AllPages;
+                },
+                &|a| {
+                    a.view.export_format = crate::FileDialogKind::Svg;
+                },
+                &|a| {
+                    a.view.export_print_mode = true;
+                },
+                &|a| {
+                    a.view.export_print_mode = false;
+                    a.view.export_format = crate::FileDialogKind::Pcraft;
+                },
+                &|a| {
+                    a.view.export_format = crate::FileDialogKind::Package;
+                },
+                &|a| {
+                    a.view.export_format = crate::FileDialogKind::Pdf;
+                    a.view.export_page_scope = crate::ExportPageScope::AllPages;
+                },
+            ],
+        );
+
+        assert_uniform(
+            "TransferPages",
+            vp,
+            ActiveModal::TransferPages,
+            &[
+                &|a| {
+                    let _ = a
+                        .session
+                        .execute("notebook.create", &serde_json::json!({ "title": "Second" }));
+                    let _ = a
+                        .session
+                        .execute("notebook.switch", &serde_json::json!({ "index": 0 }));
+                    a.view.transfer_merge_whole_notebook = None;
+                    a.view.transfer_pages_list = vec![0];
+                    a.view.transfer_move_mode = false;
+                    a.view.transfer_create_new_notebook = false;
+                },
+                &|a| {
+                    a.view.transfer_create_new_notebook = true;
+                },
+                &|a| {
+                    a.view.transfer_create_new_notebook = false;
+                    a.view.transfer_pages_list = vec![0, 1];
+                },
+                &|a| {
+                    a.view.transfer_pages_list = vec![0];
+                    a.view.transfer_move_mode = true;
+                },
+                &|a| {
+                    a.view.transfer_merge_whole_notebook = Some(0);
+                },
+            ],
+        );
+
+        assert_uniform(
+            "SaveSticker(empty)",
+            vp,
+            ActiveModal::SaveSticker,
+            &[
+                &|a| a.view.save_sticker_step = crate::SaveStickerStep::ChooseCollection,
+                &|a| a.view.save_sticker_step = crate::SaveStickerStep::CreateCollection,
+                &|a| a.view.save_sticker_step = crate::SaveStickerStep::ChooseCollection,
+            ],
+        );
+
+        assert_uniform(
+            "NewFolder",
+            vp,
+            ActiveModal::NewFolder,
+            &[
+                &|a| {
+                    a.view.folder_dialog_customize_tab =
+                        crate::folder_modals::FolderCustomizeTab::Color;
+                },
+                &|a| {
+                    a.view.folder_dialog_customize_tab =
+                        crate::folder_modals::FolderCustomizeTab::Icon;
+                },
+                &|a| {
+                    a.view.folder_dialog_customize_tab =
+                        crate::folder_modals::FolderCustomizeTab::Color;
+                },
+            ],
+        );
+
+        assert_uniform(
+            "RenameFolder",
+            vp,
+            ActiveModal::RenameFolder,
+            &[
+                &|a| {
+                    a.view.folder_dialog_customize_tab =
+                        crate::folder_modals::FolderCustomizeTab::Color;
+                },
+                &|a| {
+                    a.view.folder_dialog_customize_tab =
+                        crate::folder_modals::FolderCustomizeTab::Icon;
+                },
+                &|a| {
+                    a.view.folder_dialog_customize_tab =
+                        crate::folder_modals::FolderCustomizeTab::Color;
+                },
+            ],
+        );
+
+        assert_uniform(
+            "AccountSync",
+            vp,
+            ActiveModal::AccountSync,
+            &[
+                &|a| a.view.account.tab = crate::account_modal::AuthTab::SignIn,
+                &|a| a.view.account.tab = crate::account_modal::AuthTab::CreateAccount,
+                &|a| a.view.account.tab = crate::account_modal::AuthTab::SignIn,
+            ],
+        );
+
+        assert_uniform(
+            "AddAccount",
+            vp,
+            ActiveModal::AddAccount,
+            &[
+                &|a| {
+                    a.view.account.add_account_mode = crate::account_modal::AddAccountMode::Server;
+                    a.view.account.tab = crate::account_modal::AuthTab::SignIn;
+                },
+                &|a| {
+                    a.view.account.tab = crate::account_modal::AuthTab::CreateAccount;
+                },
+                &|a| {
+                    a.view.account.add_account_mode = crate::account_modal::AddAccountMode::Local;
+                },
+                &|a| {
+                    a.view.account.add_account_mode = crate::account_modal::AddAccountMode::Server;
+                    a.view.account.tab = crate::account_modal::AuthTab::SignIn;
+                },
+            ],
+        );
+
+        assert_uniform(
+            "SelectLocalAccount",
+            vp,
+            ActiveModal::SelectLocalAccount,
+            &[
+                &|a| a.view.account.selector_other_server_open = false,
+                &|a| a.view.account.selector_other_server_open = true,
+                &|a| a.view.account.selector_other_server_open = false,
+            ],
+        );
+
+        assert_uniform(
+            "InfinitePresetEditor",
+            vp,
+            ActiveModal::InfinitePresetEditor,
+            &[
+                &|a| {
+                    a.view.infinite_preset_editor.active_tab =
+                        crate::infinite_preset_modal::PresetEditorTab::Ui;
+                },
+                &|a| {
+                    a.view.infinite_preset_editor.active_tab =
+                        crate::infinite_preset_modal::PresetEditorTab::Icon;
+                },
+                &|a| {
+                    a.view.infinite_preset_editor.active_tab =
+                        crate::infinite_preset_modal::PresetEditorTab::Buttons;
+                },
+                &|a| {
+                    a.view.infinite_preset_editor.active_tab =
+                        crate::infinite_preset_modal::PresetEditorTab::Canvas;
+                },
+                &|a| {
+                    a.view.infinite_preset_editor.active_tab =
+                        crate::infinite_preset_modal::PresetEditorTab::Ui;
+                },
+            ],
+        );
+
+        // Dynamic high-water lock: when SaveSticker grows above its baseline due to existing
+        // collections, switching to the shorter CreateCollection step must keep that taller
+        // height for the rest of the open session even with flow animations enabled.
+        let ctx = egui::Context::default();
+        let mut app = PaperCraftApp::default();
+        for name in ["Alpha", "Beta", "Gamma"] {
+            let _ = app
+                .session
+                .execute("element.folderCreate", &serde_json::json!({ "path": name }));
+        }
+        open(&mut app, ActiveModal::SaveSticker);
+        app.view.save_sticker_step = crate::SaveStickerStep::ChooseCollection;
+        let run_animated = |ctx: &egui::Context, app: &mut PaperCraftApp, start_t: f64| -> f32 {
+            let tag = ActiveModal::SaveSticker.id_tag();
+            for i in 0..8 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vp)),
+                    time: Some(start_t + f64::from(i) * 0.05),
+                    predicted_dt: 0.05,
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::theme::apply_light_visuals(ui.ctx());
+                    show(app, ui);
+                });
+                out.drop_without_applying_deltas();
+            }
+            ctx.data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::unique(("papercraft_test_modal_rect", tag)))
+            })
+            .expect("SaveSticker test modal rect")
+            .height()
+        };
+        let choose_h = run_animated(&ctx, &mut app, 0.0);
+        assert!(
+            choose_h > 550.0,
+            "expected SaveSticker with 3 collections to grow above baseline, got {choose_h}"
+        );
+        app.view.save_sticker_step = crate::SaveStickerStep::CreateCollection;
+        let create_h = run_animated(&ctx, &mut app, 0.5);
+        assert!(
+            (create_h - choose_h).abs() <= 1.0,
+            "SaveSticker shrank from {choose_h} to {create_h} on CreateCollection"
         );
     }
 }

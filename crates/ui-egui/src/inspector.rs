@@ -404,21 +404,24 @@ fn draw_pointer_style_tile(
         .fill(fill)
         .stroke(Stroke::new(POINTER_TILE_BORDER_WIDTH, border))
         .corner_radius(POINTER_TILE_CORNER_RADIUS)
-        .inner_margin(Margin::symmetric(7, 5))
+        .inner_margin(Margin::symmetric(7, 6))
         .stroke_pad(POINTER_TILE_STROKE_PAD)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let preview_w = ui.available_width().max(48.0);
+            // Keep the overall tile square-proportioned so scaled cursors and Nib Ring ticks
+            // fit with generous breathing room on all four sides.
+            let swatch_h = (preview_w - 22.0).clamp(68.0, 96.0);
             let (swatch_rect, _) =
-                ui.allocate_exact_size(Vec2::new(preview_w, 28.0), Sense::hover());
+                ui.allocate_exact_size(Vec2::new(preview_w, swatch_h), Sense::hover());
             if ui.is_rect_visible(swatch_rect) && swatch_rect.is_positive() {
                 let p = ui.painter();
                 p.rect_filled(swatch_rect, CornerRadius::same(6), swatch_bg);
                 let rule_color = t.border.gamma_multiply(0.42);
-                for frac in [0.34_f32, 0.68] {
+                for frac in [0.25_f32, 0.50, 0.75] {
                     let y = swatch_rect.top() + swatch_rect.height() * frac;
                     p.hline(
-                        (swatch_rect.left() + 6.0)..=(swatch_rect.right() - 6.0),
+                        (swatch_rect.left() + 8.0)..=(swatch_rect.right() - 8.0),
                         y,
                         Stroke::new(1.0, rule_color),
                     );
@@ -430,8 +433,9 @@ fn draw_pointer_style_tile(
                     PenPointerStyle::HollowRing => 6.6,
                     _ => 5.4,
                 };
+                let clipped_p = p.with_clip_rect(swatch_rect);
                 crate::canvas::paint_pen_pointer_geometry(
-                    p,
+                    &clipped_p,
                     swatch_rect.center(),
                     style,
                     nib_radius,
@@ -450,7 +454,7 @@ fn draw_pointer_style_tile(
                     StrokeKind::Inside,
                 );
             }
-            ui.add_space(3.0);
+            ui.add_space(5.0);
             let label = RichText::new(style.label())
                 .size(11.5)
                 .strong()
@@ -4408,7 +4412,7 @@ mod tests {
                         let bounds = path.visual_bounding_rect();
                         if bounds.width() >= 90.0
                             && bounds.height() >= 20.0
-                            && bounds.height() <= 64.0
+                            && bounds.height() <= 160.0
                             && card_rect.expand(4.0).contains_rect(bounds)
                         {
                             out.push(path.stroke.width);
