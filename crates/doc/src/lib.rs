@@ -10535,8 +10535,11 @@ impl InfiniteThemePreset {
     }
 }
 
-/// Built-in starter preset ID (`Asuka`, formerly `Light Pink`) applied during initial Infinite theme onboarding.
+/// Built-in starter preset ID (`Asuka`, formerly `Light Pink`).
 pub const BUILTIN_INFINITE_LIGHT_PINK_ID: &str = "starter_light_pink";
+
+/// Built-in starter preset ID (`Magenta Pop`).
+pub const BUILTIN_INFINITE_MAGENTA_POP_ID: &str = "starter_magenta_pop";
 
 /// Monotonic revision for starter Infinite theme preset migrations so legacy seeded
 /// presets are removed once from mutable user presets without losing user-created presets.
@@ -10746,7 +10749,7 @@ pub fn starter_infinite_theme_presets() -> Vec<InfiniteThemePreset> {
             canvas_rgb: [0x38, 0xBD, 0xF8],
         }),
         colorful_starter_preset(ColorfulStarterSpec {
-            id: "starter_magenta_pop",
+            id: BUILTIN_INFINITE_MAGENTA_POP_ID,
             name: "Magenta Pop",
             base_theme: UiTheme::Light,
             ui_rgb: [0xD6, 0x10, 0x8D],

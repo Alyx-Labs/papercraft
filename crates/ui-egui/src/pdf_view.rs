@@ -1266,15 +1266,20 @@ pub(crate) fn canvas_pdf_tier_dim(ctx: &egui::Context, page_rect: Rect) -> u32 {
     }
 }
 
-fn paint_backdrop(
-    ctx: &egui::Context,
-    p: &egui::Painter,
+#[derive(Clone, Copy)]
+struct BackdropDrawSpec {
     rect: Rect,
-    pdfs: &[EmbeddedPdf],
-    backdrop: Option<PdfPageBackdrop>,
     rotation: u8,
     max_dim: u32,
     corner_radii: [f32; 4],
+}
+
+fn paint_backdrop(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    pdfs: &[EmbeddedPdf],
+    backdrop: Option<PdfPageBackdrop>,
+    spec: BackdropDrawSpec,
 ) -> bool {
     let Some(backdrop) = backdrop else {
         return false;
@@ -1282,10 +1287,10 @@ fn paint_backdrop(
     let Some(pdf) = pdfs.get(backdrop.pdf_index) else {
         return false;
     };
-    let Some(tex_id) = resolve_backdrop_texture(ctx, pdf, backdrop.page_index, max_dim) else {
+    let Some(tex_id) = resolve_backdrop_texture(ctx, pdf, backdrop.page_index, spec.max_dim) else {
         return false;
     };
-    paint_rotated_texture(p, rect, tex_id, rotation, corner_radii);
+    paint_rotated_texture(p, spec.rect, tex_id, spec.rotation, spec.corner_radii);
     true
 }
 
@@ -1304,12 +1309,14 @@ pub(crate) fn paint_doc_pdf_backdrop_with_rotation_rounded(
     if paint_backdrop(
         ctx,
         p,
-        rect,
         &doc.pdf_documents,
         doc.pdf_backdrop,
-        rotation,
-        max_dim,
-        corner_radii,
+        BackdropDrawSpec {
+            rect,
+            rotation,
+            max_dim,
+            corner_radii,
+        },
     ) {
         return true;
     }
@@ -1477,12 +1484,14 @@ pub(crate) fn paint_page_pdf_backdrop_rounded(
     if paint_backdrop(
         ctx,
         p,
-        rect,
         &doc.pdf_documents,
         page.pdf_backdrop,
-        page.backdrop_rotation,
-        max_dim,
-        corner_radii,
+        BackdropDrawSpec {
+            rect,
+            rotation: page.backdrop_rotation,
+            max_dim,
+            corner_radii,
+        },
     ) {
         return true;
     }

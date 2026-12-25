@@ -5829,8 +5829,7 @@ fn handle_shape_input(
     };
     if released {
         let raw_end = app.view.shape_drag_end.unwrap_or(start);
-        let (start, end) =
-            resolve_shape_release_endpoints(app, start, raw_end, end_pos, modifiers);
+        let (start, end) = resolve_shape_release_endpoints(app, start, raw_end, end_pos, modifiers);
         let border_color = crate::toolbar::effective_shape_insert_border(app)
             .unwrap_or(papercraft_color::Color::TRANSPARENT);
         let fill_color = crate::toolbar::effective_shape_insert_fill(app);

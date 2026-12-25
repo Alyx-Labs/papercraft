@@ -29,9 +29,9 @@ pub const WELCOME_BANNER_NOTICE_REVISION: u32 = 1;
 /// increment only when explicitly reactivating it for everyone in a future release.
 pub const FIRST_NOTEBOOK_DATA_NOTICE_REVISION: u32 = 1;
 /// Explicit presentation revision for the Infinite theme presentation modal.
-/// Keep unchanged across normal app updates so each user sees the modal once;
-/// increment only when explicitly reactivating it for everyone in a future release.
-pub const INFINITE_THEME_NOTICE_REVISION: u32 = 1;
+/// Revision `2` reactivates the modal once for this release; keep unchanged in future
+/// releases so each user sees the modal once.
+pub const INFINITE_THEME_NOTICE_REVISION: u32 = 2;
 
 /// Strict ownership boundary for local profiles and Offline-First server accounts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

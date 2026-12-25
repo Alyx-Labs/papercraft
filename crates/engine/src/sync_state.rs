@@ -6110,28 +6110,51 @@ mod tests {
         );
         drop(reopened_desktop);
 
-        for (seen_version, label) in [(None, "legacy bool"), (Some("0.8.3"), "prior version")] {
-            let mut legacy = papercraft_sync::load_global_state(&dir.0);
-            legacy.infinite_theme_notice_seen = true;
-            legacy.infinite_theme_notice_seen_version = seen_version.map(str::to_string);
-            legacy.infinite_theme_notice_seen_revision = 0;
-            papercraft_sync::save_global_state(&dir.0, &legacy).unwrap();
-            let mut updated = Session::open_desktop_library(dir.0.clone());
+        for (seen_version, seen_revision, label) in [
+            (None, 0, "legacy bool"),
+            (Some("0.8.3"), 0, "prior version"),
+            (Some("0.15.0"), 1, "revision 1"),
+        ] {
+            let mut prior = papercraft_sync::load_global_state(&dir.0);
+            prior.infinite_theme_notice_seen = true;
+            prior.infinite_theme_notice_seen_version = seen_version.map(str::to_string);
+            prior.infinite_theme_notice_seen_revision = seen_revision;
+            papercraft_sync::save_global_state(&dir.0, &prior).unwrap();
+            let mut reactivated = Session::open_desktop_library(dir.0.clone());
             assert!(
-                !updated.should_show_infinite_theme_notice(),
-                "{label} should stay dismissed across normal updates"
+                reactivated.should_show_infinite_theme_notice(),
+                "{label} should reactivate for revision {INFINITE_THEME_NOTICE_REVISION}"
+            );
+            reactivated.dismiss_infinite_theme_notice();
+            assert!(
+                !reactivated.should_show_infinite_theme_notice(),
+                "{label} should stay dismissed once active revision is seen"
+            );
+            assert_eq!(
+                reactivated.infinite_theme_notice_seen_revision(),
+                INFINITE_THEME_NOTICE_REVISION
             );
             assert!(
-                updated.should_show_infinite_theme_notice_for_revision(
+                reactivated.should_show_infinite_theme_notice_for_revision(
                     INFINITE_THEME_NOTICE_REVISION + 1
                 ),
                 "{label} should reactivate when revision is bumped"
             );
-            updated.dismiss_infinite_theme_notice_for_revision(INFINITE_THEME_NOTICE_REVISION + 1);
-            assert!(!updated.should_show_infinite_theme_notice_for_revision(
+            reactivated
+                .dismiss_infinite_theme_notice_for_revision(INFINITE_THEME_NOTICE_REVISION + 1);
+            assert!(!reactivated.should_show_infinite_theme_notice_for_revision(
                 INFINITE_THEME_NOTICE_REVISION + 1
             ));
         }
+
+        let mut current = papercraft_sync::load_global_state(&dir.0);
+        current.infinite_theme_notice_seen = true;
+        current.infinite_theme_notice_seen_version = Some(env!("CARGO_PKG_VERSION").to_string());
+        current.infinite_theme_notice_seen_revision = INFINITE_THEME_NOTICE_REVISION;
+        papercraft_sync::save_global_state(&dir.0, &current).unwrap();
+        let reopened_current = Session::open_desktop_library(dir.0.clone());
+        assert!(!reopened_current.should_show_infinite_theme_notice());
+        drop(reopened_current);
 
         let mut web = Session::open_web_cache(None);
         assert!(web.should_show_infinite_theme_notice());

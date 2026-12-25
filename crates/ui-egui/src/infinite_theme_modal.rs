@@ -81,16 +81,16 @@ pub(crate) fn maybe_open_release_notice(app: &mut PaperCraftApp) {
     }
 }
 
-/// Applies the Asuka onboarding preset when Infinite is not yet enabled or during initial
-/// onboarding before customization, marks the notice seen, opens Appearance settings, and closes.
+/// Applies the Magenta Pop starter preset when Infinite is not yet enabled or whenever the
+/// active release notice is being dismissed, marks the notice seen, opens Appearance settings,
+/// and closes the modal.
 pub(crate) fn activate_and_close(app: &mut PaperCraftApp) {
     let should_apply_onboarding = !app.session.prefs.infinite_theme.enabled
-        || (app.session.should_show_infinite_theme_notice()
-            && !app.session.prefs.infinite_theme.is_customized());
+        || app.session.should_show_infinite_theme_notice();
     if should_apply_onboarding {
         let _ = app.session.execute(
             "theme.applyInfinitePreset",
-            &serde_json::json!({ "id": papercraft_doc::BUILTIN_INFINITE_LIGHT_PINK_ID }),
+            &serde_json::json!({ "id": papercraft_doc::BUILTIN_INFINITE_MAGENTA_POP_ID }),
         );
         app.view.infinite_presets_tab = crate::InfinitePresetTab::Starter;
     }
@@ -369,44 +369,19 @@ mod tests {
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.prefs.infinite_theme.enabled);
 
-        // Re-open and click CTA -> applies Asuka onboarding preset, keeps Appearance open, closes modal.
+        // Re-open and click CTA -> applies Magenta Pop preset, keeps Appearance open, closes modal.
         assert_eq!(app.session.prefs.theme, UiTheme::Dark);
         crate::modal::open(&mut app, ActiveModal::InfiniteTheme);
         let cta_rect =
             settle_and_assert_layout(&ctx, &mut app, viewport, &mut time, "Enable Infinite Theme");
         click_pos(&ctx, &mut app, viewport, &mut time, cta_rect.center());
-        assert_eq!(app.session.prefs.theme, UiTheme::Light);
-        assert!(app.session.prefs.infinite_theme.enabled);
-        assert_eq!(
-            app.session
-                .prefs
-                .infinite_theme
-                .custom_color
-                .map(papercraft_color::Color::to_hex),
-            Some("#FFFFFF".to_string())
-        );
-        assert_eq!(
-            app.session
-                .prefs
-                .infinite_theme
-                .icon_color
-                .map(papercraft_color::Color::to_hex),
-            Some("#CD0909".to_string())
-        );
-        assert_eq!(
-            app.session
-                .prefs
-                .infinite_theme
-                .canvas_color
-                .map(papercraft_color::Color::to_hex),
-            Some("#CD0909".to_string())
-        );
+        assert_magenta_pop_applied(&app);
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_eq!(app.view.active_modal, None);
 
-        // When already enabled and switched back to custom Dark manually, CTA preserves user's
-        // custom theme instead of re-applying onboarding Asuka, and Close X also preserves it.
+        // When already enabled and switched back to custom Dark manually (with no active notice),
+        // CTA preserves user's custom theme, and Close X also preserves it.
         app.session
             .execute(
                 "theme.set",
@@ -537,27 +512,139 @@ mod tests {
         assert!(sidebar_text.contains("New Preset"));
     }
 
-    fn verify_infinite_theme_stays_hidden_across_normal_updates(dir: &std::path::Path) {
-        let mut upgraded = papercraft_sync::load_global_state(dir);
-        upgraded.infinite_theme_notice_seen = true;
-        upgraded.infinite_theme_notice_seen_version = Some("0.7.3".to_string());
-        upgraded.infinite_theme_notice_seen_revision = 0;
-        papercraft_sync::save_global_state(dir, &upgraded).unwrap();
+    fn assert_magenta_pop_applied(app: &PaperCraftApp) {
+        assert_eq!(app.session.prefs.theme, UiTheme::Light);
+        assert!(app.session.prefs.infinite_theme.enabled);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .custom_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#D6108D".to_string())
+        );
+        assert!((app.session.prefs.infinite_theme.tint_intensity - 100.0).abs() < 1e-3);
+        assert_eq!(app.session.prefs.infinite_theme.icon_color, None);
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .button_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#AE0B72".to_string())
+        );
+        assert_eq!(
+            app.session
+                .prefs
+                .infinite_theme
+                .canvas_color
+                .map(papercraft_color::Color::to_hex),
+            Some("#EC2FA4".to_string())
+        );
+    }
 
-        let upgraded_session = Session::open_desktop_library(dir.to_path_buf());
-        let mut upgraded_app =
-            PaperCraftApp::new(upgraded_session, crate::PlatformHooks::default());
-        assert!(!upgraded_app.session.should_show_infinite_theme_notice());
+    fn verify_infinite_theme_reactivation_and_normal_updates(dir: &std::path::Path) {
+        // Users who already completed revision 1 (or legacy seen flag) see the modal again once,
+        // and either Close X or CTA applies Magenta Pop even with a custom theme already set.
+        for (seen_version, seen_revision, use_cta) in [("0.7.3", 0, false), ("0.15.0", 1, true)] {
+            let mut prior = papercraft_sync::load_global_state(dir);
+            prior.infinite_theme_notice_seen = true;
+            prior.infinite_theme_notice_seen_version = Some(seen_version.to_string());
+            prior.infinite_theme_notice_seen_revision = seen_revision;
+            papercraft_sync::save_global_state(dir, &prior).unwrap();
+
+            let reactivated_session = Session::open_desktop_library(dir.to_path_buf());
+            let mut reactivated_app =
+                PaperCraftApp::new(reactivated_session, crate::PlatformHooks::default());
+            reactivated_app
+                .session
+                .execute(
+                    "theme.set",
+                    &serde_json::json!({
+                        "theme": "Dark",
+                        "infinite_color_hex": "#112233"
+                    }),
+                )
+                .unwrap();
+            assert!(reactivated_app.session.should_show_infinite_theme_notice());
+            crate::open_notebook_in_editor(&mut reactivated_app, 0);
+            assert_eq!(reactivated_app.view.screen, crate::AppScreen::Editor);
+            assert_eq!(
+                reactivated_app.view.active_modal,
+                Some(ActiveModal::InfiniteTheme)
+            );
+
+            let ctx = egui::Context::default();
+            let viewport = Vec2::new(1280.0, 800.0);
+            let mut time = 0.0_f64;
+            let cta_rect = settle_and_assert_layout(
+                &ctx,
+                &mut reactivated_app,
+                viewport,
+                &mut time,
+                "Customize Studio Color",
+            );
+            click_pos(
+                &ctx,
+                &mut reactivated_app,
+                viewport,
+                &mut time,
+                pos2(16.0, 16.0),
+            );
+            assert_eq!(
+                reactivated_app.view.active_modal,
+                Some(ActiveModal::InfiniteTheme)
+            );
+            press_escape(&ctx, &mut reactivated_app, viewport, &mut time);
+            assert_eq!(
+                reactivated_app.view.active_modal,
+                Some(ActiveModal::InfiniteTheme)
+            );
+
+            let target = if use_cta {
+                cta_rect.center()
+            } else {
+                close_button_center(
+                    &ctx,
+                    &mut reactivated_app,
+                    viewport,
+                    &mut time,
+                    "Customize Studio Color",
+                )
+            };
+            click_pos(&ctx, &mut reactivated_app, viewport, &mut time, target);
+            assert_eq!(reactivated_app.view.active_modal, None);
+            assert!(!reactivated_app.session.should_show_infinite_theme_notice());
+            assert_eq!(
+                reactivated_app
+                    .session
+                    .infinite_theme_notice_seen_revision(),
+                papercraft_sync::INFINITE_THEME_NOTICE_REVISION
+            );
+            assert_magenta_pop_applied(&reactivated_app);
+        }
+
+        // Once the active revision has been dismissed, subsequent launches stay quiet unless bumped.
+        let mut current = papercraft_sync::load_global_state(dir);
+        current.infinite_theme_notice_seen = true;
+        current.infinite_theme_notice_seen_version = Some(env!("CARGO_PKG_VERSION").to_string());
+        current.infinite_theme_notice_seen_revision =
+            papercraft_sync::INFINITE_THEME_NOTICE_REVISION;
+        papercraft_sync::save_global_state(dir, &current).unwrap();
+
+        let current_session = Session::open_desktop_library(dir.to_path_buf());
+        let mut current_app = PaperCraftApp::new(current_session, crate::PlatformHooks::default());
+        assert!(!current_app.session.should_show_infinite_theme_notice());
         assert!(
-            upgraded_app
+            current_app
                 .session
                 .should_show_infinite_theme_notice_for_revision(
                     papercraft_sync::INFINITE_THEME_NOTICE_REVISION + 1
                 )
         );
-        crate::open_notebook_in_editor(&mut upgraded_app, 0);
-        assert_eq!(upgraded_app.view.screen, crate::AppScreen::Editor);
-        assert_eq!(upgraded_app.view.active_modal, None);
+        crate::open_notebook_in_editor(&mut current_app, 0);
+        assert_eq!(current_app.view.screen, crate::AppScreen::Editor);
+        assert_eq!(current_app.view.active_modal, None);
     }
 
     #[test]
@@ -611,24 +698,7 @@ mod tests {
         click_pos(&ctx, &mut app, viewport, &mut time, close_center);
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.should_show_infinite_theme_notice());
-        assert_eq!(app.session.prefs.theme, UiTheme::Light);
-        assert!(app.session.prefs.infinite_theme.enabled);
-        assert_eq!(
-            app.session
-                .prefs
-                .infinite_theme
-                .icon_color
-                .map(papercraft_color::Color::to_hex),
-            Some("#CD0909".to_string())
-        );
-        assert_eq!(
-            app.session
-                .prefs
-                .infinite_theme
-                .canvas_color
-                .map(papercraft_color::Color::to_hex),
-            Some("#CD0909".to_string())
-        );
+        assert_magenta_pop_applied(&app);
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_appearance_sliders_visible(&ctx, &mut app, viewport, &mut time);
@@ -644,8 +714,8 @@ mod tests {
         assert!(!same_app.view.inspector_open);
         drop(same_app);
 
-        // 3. Updating from a prior release does not re-show InfiniteTheme unless revision is bumped.
-        verify_infinite_theme_stays_hidden_across_normal_updates(&dir);
+        // 3. Prior revision users see it again once with Magenta Pop; current revision stays hidden.
+        verify_infinite_theme_reactivation_and_normal_updates(&dir);
     }
 
     #[test]
@@ -683,24 +753,7 @@ mod tests {
         click_pos(&ctx, &mut app, viewport, &mut time, cta_rect.center());
         assert_eq!(app.view.active_modal, None);
         assert!(!app.session.should_show_infinite_theme_notice());
-        assert_eq!(app.session.prefs.theme, UiTheme::Light);
-        assert!(app.session.prefs.infinite_theme.enabled);
-        assert_eq!(
-            app.session
-                .prefs
-                .infinite_theme
-                .icon_color
-                .map(papercraft_color::Color::to_hex),
-            Some("#CD0909".to_string())
-        );
-        assert_eq!(
-            app.session
-                .prefs
-                .infinite_theme
-                .canvas_color
-                .map(papercraft_color::Color::to_hex),
-            Some("#CD0909".to_string())
-        );
+        assert_magenta_pop_applied(&app);
         assert!(app.view.inspector_open);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
         assert_appearance_sliders_visible(&ctx, &mut app, viewport, &mut time);
