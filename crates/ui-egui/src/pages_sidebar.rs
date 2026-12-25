@@ -3665,7 +3665,10 @@ fn rasterize_thumb_sticky_note_card(
     let corners = [
         (ox, oy),
         (ox + card_w * cos, oy + card_w * sin),
-        (ox + card_w * cos - card_h * sin, oy + card_w * sin + card_h * cos),
+        (
+            ox + card_w * cos - card_h * sin,
+            oy + card_w * sin + card_h * cos,
+        ),
         (ox - card_h * sin, oy + card_h * cos),
     ];
     let mut min_x = f32::INFINITY;
@@ -3757,11 +3760,12 @@ fn append_thumbnail_single_text_asset(
     let sx_img = (tex_w as f32) / page.width.max(1) as f32;
     let sy_img = (tex_h as f32) / page.height.max(1) as f32;
     let item = item.sanitized();
-    let (eff_contrast, eff_paper) = if item.is_sticky_note() || page.pdf_backdrop.is_some() || page.is_cover {
-        (false, papercraft_doc::PaperColor::PureWhite)
-    } else {
-        (auto_contrast, page.paper_color)
-    };
+    let (eff_contrast, eff_paper) =
+        if item.is_sticky_note() || page.pdf_backdrop.is_some() || page.is_cover {
+            (false, papercraft_doc::PaperColor::PureWhite)
+        } else {
+            (auto_contrast, page.paper_color)
+        };
     let color = to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, item.color, false));
     let max_thumb_font = sheet_size
         .x
@@ -3825,7 +3829,10 @@ fn append_thumbnail_single_text_asset(
         return;
     }
     let font_size = raw_font_size.clamp(3.0, max_thumb_font);
-    let rel_pos = egui::vec2((item.x as f32 + pad_page.x) * sx, (item.y as f32 + pad_page.y) * sy);
+    let rel_pos = egui::vec2(
+        (item.x as f32 + pad_page.x) * sx,
+        (item.y as f32 + pad_page.y) * sy,
+    );
     let family = match item.font {
         papercraft_doc::TextFont::Sans => egui::FontFamily::Proportional,
         papercraft_doc::TextFont::Monospace => egui::FontFamily::Monospace,

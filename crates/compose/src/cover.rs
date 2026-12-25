@@ -47,28 +47,30 @@ fn cover_artwork_svg(cover: NotebookCover) -> Option<&'static str> {
         NotebookCover::StudioCornerFrame => {
             Some(include_str!("../assets/covers/studio-corner-frame.svg"))
         }
-        NotebookCover::StudioCompositionClassic => {
-            Some(include_str!("../assets/covers/studio-composition-classic.svg"))
-        }
+        NotebookCover::StudioCompositionClassic => Some(include_str!(
+            "../assets/covers/studio-composition-classic.svg"
+        )),
         NotebookCover::StudioOvalCrest => {
             Some(include_str!("../assets/covers/studio-oval-crest.svg"))
         }
         NotebookCover::BindingSpiralWire => {
             Some(include_str!("../assets/covers/bindings-spiral-wire.svg"))
         }
-        NotebookCover::BindingJapaneseStabBound => {
-            Some(include_str!("../assets/covers/bindings-japanese-stab-bound.svg"))
-        }
-        NotebookCover::BindingFieldNotesKraft => {
-            Some(include_str!("../assets/covers/bindings-field-notes-kraft.svg"))
-        }
-        NotebookCover::BindingLeatherSnapBinder => {
-            Some(include_str!("../assets/covers/bindings-leather-snap-binder.svg"))
-        }
+        NotebookCover::BindingJapaneseStabBound => Some(include_str!(
+            "../assets/covers/bindings-japanese-stab-bound.svg"
+        )),
+        NotebookCover::BindingFieldNotesKraft => Some(include_str!(
+            "../assets/covers/bindings-field-notes-kraft.svg"
+        )),
+        NotebookCover::BindingLeatherSnapBinder => Some(include_str!(
+            "../assets/covers/bindings-leather-snap-binder.svg"
+        )),
         NotebookCover::BindingDieCutTabbed => {
             Some(include_str!("../assets/covers/bindings-die-cut-tabbed.svg"))
         }
-        NotebookCover::SolsticeEclipse => Some(include_str!("../assets/covers/solstice-eclipse.svg")),
+        NotebookCover::SolsticeEclipse => {
+            Some(include_str!("../assets/covers/solstice-eclipse.svg"))
+        }
         NotebookCover::CalderMobile => Some(include_str!("../assets/covers/calder-mobile.svg")),
         NotebookCover::StainedGlass => Some(include_str!("../assets/covers/stained-glass.svg")),
         NotebookCover::MonsteraTerracotta => {
@@ -79,12 +81,8 @@ fn cover_artwork_svg(cover: NotebookCover) -> Option<&'static str> {
         }
         NotebookCover::KyotoTorii => Some(include_str!("../assets/covers/kyoto-torii.svg")),
         NotebookCover::LunarPhases => Some(include_str!("../assets/covers/lunar-phases.svg")),
-        NotebookCover::SeigaihaIndigo => {
-            Some(include_str!("../assets/covers/seigaiha-indigo.svg"))
-        }
-        NotebookCover::ArtDecoGatsby => {
-            Some(include_str!("../assets/covers/art-deco-gatsby.svg"))
-        }
+        NotebookCover::SeigaihaIndigo => Some(include_str!("../assets/covers/seigaiha-indigo.svg")),
+        NotebookCover::ArtDecoGatsby => Some(include_str!("../assets/covers/art-deco-gatsby.svg")),
         NotebookCover::KintsugiNoir => Some(include_str!("../assets/covers/kintsugi-noir.svg")),
         NotebookCover::MemphisConfetti => {
             Some(include_str!("../assets/covers/memphis-confetti.svg"))
@@ -346,6 +344,17 @@ mod tests {
             let rgba = render_cover_page_rgba(cover, None, 192, 245).unwrap();
             let spine_px = &rgba[(122 * 192 + 4) * 4..(122 * 192 + 4) * 4 + 4];
             let face_px = &rgba[(122 * 192 + 150) * 4..(122 * 192 + 150) * 4 + 4];
+            if matches!(
+                cover,
+                NotebookCover::BindingSpiralWire
+                    | NotebookCover::BindingJapaneseStabBound
+                    | NotebookCover::BindingFieldNotesKraft
+            ) {
+                // Specialty exposed bindings (twin-wire spiral, stab cord, saddle-stitch kraft)
+                // intentionally omit the solid dark cloth spine strip.
+                assert_eq!(face_px[3], 255, "{cover:?} face must be opaque");
+                continue;
+            }
             assert_eq!(spine_px[3], 255, "{cover:?} spine must be opaque");
             assert!(
                 spine_px[..3] != face_px[..3],

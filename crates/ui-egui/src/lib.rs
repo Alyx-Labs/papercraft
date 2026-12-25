@@ -3739,8 +3739,7 @@ impl PaperCraftApp {
             return false;
         }
         if self.session.is_read_only() {
-            let msg =
-                "Read-Only mode is active — unlock the notebook to insert files.".to_string();
+            let msg = "Read-Only mode is active — unlock the notebook to insert files.".to_string();
             self.session.last_export_status = Some(msg.clone());
             self.view.pdf_import_error = Some(msg);
             return false;
@@ -3779,8 +3778,7 @@ impl PaperCraftApp {
             return false;
         }
         if self.session.is_read_only() {
-            let msg =
-                "Read-Only mode is active — unlock the notebook to insert files.".to_string();
+            let msg = "Read-Only mode is active — unlock the notebook to insert files.".to_string();
             self.session.last_export_status = Some(msg.clone());
             self.view.pdf_import_error = Some(msg);
             return false;
@@ -14906,6 +14904,157 @@ mod tests {
         assert!(app.view.pdf_import_placement.is_none());
     }
 
+    fn step_bulk_pdf_test_ui(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        t: f64,
+        dropped: Vec<egui::DroppedFileHandle>,
+    ) {
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(t),
+                predicted_dt: 0.02,
+                dropped_files: dropped,
+                ..Default::default()
+            },
+            |ui| app.show_ui(ui),
+        );
+        out.drop_without_applying_deltas();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drain_bulk_pdf_queue_for_test(ctx: &egui::Context, app: &mut PaperCraftApp, t: &mut f64) {
+        let start = std::time::Instant::now();
+        while (app.view.pdf_import_in_flight.is_some() || !app.pdf_import_queue.is_empty())
+            && start.elapsed() < std::time::Duration::from_secs(5)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            step_bulk_pdf_test_ui(ctx, app, *t, Vec::new());
+            *t += 0.02;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn assert_bulk_pdf_desktop_insert_and_drop(
+        ctx: &egui::Context,
+        app: &mut PaperCraftApp,
+        picker_result: &std::rc::Rc<std::cell::RefCell<Vec<PickedOpenFile>>>,
+        two_page_pdf: &[u8],
+    ) {
+        let temp_dir =
+            std::env::temp_dir().join(format!("papercraft_bulk_pdf_test_{}", std::process::id()));
+        struct CleanupDir(PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let _cleanup = CleanupDir(temp_dir.clone());
+
+        let path_a = temp_dir.join("PartA.pdf");
+        let path_b = temp_dir.join("PartB.pdf");
+        let mut pdf_b = two_page_pdf.to_vec();
+        pdf_b.extend_from_slice(b"%distinct-b\n");
+        std::fs::write(&path_a, two_page_pdf).unwrap();
+        std::fs::write(&path_b, &pdf_b).unwrap();
+
+        app.session
+            .execute("notebook.create", &json!({ "title": "Multi Insert" }))
+            .unwrap();
+        let target_idx = app.session.notebooks.len() - 1;
+        open_notebook_in_editor(app, target_idx);
+        let _ = app.session.execute("page.select", &json!({ "index": 0 }));
+        let initial_pages = app.session.doc.page_count();
+        *picker_result.borrow_mut() = vec![
+            PickedOpenFile::Path(path_a.clone()),
+            PickedOpenFile::Path(path_b.clone()),
+        ];
+        assert!(app.trigger_import_pdf_dialog(PdfImportTarget::InsertIntoActive));
+        assert_eq!(
+            app.view.active_modal,
+            Some(modal::ActiveModal::InsertPdfPosition)
+        );
+        assert_eq!(app.session.doc.page_count(), initial_pages);
+        let pending = app
+            .view
+            .pending_pdf_insert
+            .take()
+            .expect("pending multi-pdf insert prompt");
+        assert_eq!(pending.items.len(), 2);
+        assert!(app.confirm_pending_pdf_insert(pending, PdfInsertPosition::AfterCurrent));
+        modal::close(app);
+
+        let mut t = 0.10;
+        drain_bulk_pdf_queue_for_test(ctx, app, &mut t);
+        assert_eq!(app.view.pdf_import_error, None);
+        assert_eq!(app.session.doc.page_count(), initial_pages + 4);
+        assert_eq!(
+            app.session
+                .doc
+                .pdf_documents
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["PartA.pdf", "PartB.pdf"]
+        );
+        assert_eq!(
+            app.session.doc.pages[1]
+                .pdf_backdrop
+                .map(|b| (b.pdf_index, b.page_index)),
+            Some((0, 0))
+        );
+        assert_eq!(
+            app.session.doc.pages[3]
+                .pdf_backdrop
+                .map(|b| (b.pdf_index, b.page_index)),
+            Some((1, 0))
+        );
+        assert_eq!(app.session.doc.current_page, 1);
+        assert_eq!(
+            app.view.motion.auto_hide_toast.as_ref().map(|t| t.label()),
+            Some("Inserted 2 PDFs")
+        );
+
+        // 3. Drag-and-drop multiple PDF files onto Home imports all into active folder and stays on Home.
+        #[derive(Debug)]
+        struct TestDroppedPathPdf(PathBuf);
+        impl egui::DroppedFile for TestDroppedPathPdf {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+
+        return_to_home(app);
+        library_folders::set_scope(
+            app,
+            library_folders::LibraryScope::Folder("Lab/Batch".to_string()),
+        );
+        let before_drop = app.session.notebooks.len();
+        let drops: Vec<egui::DroppedFileHandle> = vec![
+            std::sync::Arc::new(TestDroppedPathPdf(path_a)),
+            std::sync::Arc::new(TestDroppedPathPdf(path_b)),
+        ];
+        step_bulk_pdf_test_ui(ctx, app, t, drops);
+        t += 0.02;
+        drain_bulk_pdf_queue_for_test(ctx, app, &mut t);
+        assert_eq!(app.view.screen, AppScreen::Home);
+        assert_eq!(app.session.notebooks.len(), before_drop + 2);
+        assert!(
+            app.session.notebooks[before_drop..]
+                .iter()
+                .all(|nb| nb.folder_path == "Lab/Batch")
+        );
+    }
+
     #[test]
     fn bulk_pdf_import_handles_async_stream_partial_errors_insert_into_active_and_limit() {
         let two_page_pdf = minimal_two_page_ui_pdf();
@@ -14935,26 +15084,7 @@ mod tests {
         );
 
         let ctx = egui::Context::default();
-        let step = |ctx: &egui::Context,
-                    app: &mut PaperCraftApp,
-                    t: f64,
-                    dropped: Vec<egui::DroppedFileHandle>| {
-            let out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280.0, 800.0),
-                    )),
-                    time: Some(t),
-                    predicted_dt: 0.02,
-                    dropped_files: dropped,
-                    ..Default::default()
-                },
-                |ui| app.show_ui(ui),
-            );
-            out.drop_without_applying_deltas();
-        };
-        step(&ctx, &mut app, 0.01, Vec::new());
+        step_bulk_pdf_test_ui(&ctx, &mut app, 0.01, Vec::new());
 
         // 1. Async streamed batch (Android/Web SAF pattern): partial failure preserves valid imports & folder.
         assert!(!app.trigger_import_pdf_dialog(PdfImportTarget::NewNotebook));
@@ -14972,7 +15102,7 @@ mod tests {
         q.push(AsyncFileEvent::OpenBatchFinished);
         drop(q);
 
-        step(&ctx, &mut app, 0.05, Vec::new());
+        step_bulk_pdf_test_ui(&ctx, &mut app, 0.05, Vec::new());
         assert_eq!(app.view.screen, AppScreen::Home);
         assert_eq!(app.view.pdf_import_in_flight, None);
         assert!(
@@ -14996,132 +15126,9 @@ mod tests {
             app.view.pdf_import_error
         );
 
-        // 2. Desktop async path queue + InsertIntoActive preserves picked order after active page.
+        // 2. Desktop async path queue + InsertIntoActive + drag-and-drop multiple PDFs.
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let temp_dir = std::env::temp_dir()
-                .join(format!("papercraft_bulk_pdf_test_{}", std::process::id()));
-            struct CleanupDir(PathBuf);
-            impl Drop for CleanupDir {
-                fn drop(&mut self) {
-                    let _ = std::fs::remove_dir_all(&self.0);
-                }
-            }
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            std::fs::create_dir_all(&temp_dir).unwrap();
-            let _cleanup = CleanupDir(temp_dir.clone());
-
-            let path_a = temp_dir.join("PartA.pdf");
-            let path_b = temp_dir.join("PartB.pdf");
-            let mut pdf_b = two_page_pdf.clone();
-            pdf_b.extend_from_slice(b"%distinct-b\n");
-            std::fs::write(&path_a, &two_page_pdf).unwrap();
-            std::fs::write(&path_b, &pdf_b).unwrap();
-
-            app.session
-                .execute("notebook.create", &json!({ "title": "Multi Insert" }))
-                .unwrap();
-            let target_idx = app.session.notebooks.len() - 1;
-            open_notebook_in_editor(&mut app, target_idx);
-            let _ = app.session.execute("page.select", &json!({ "index": 0 }));
-            let initial_pages = app.session.doc.page_count();
-            *picker_result.borrow_mut() = vec![
-                PickedOpenFile::Path(path_a.clone()),
-                PickedOpenFile::Path(path_b.clone()),
-            ];
-            assert!(app.trigger_import_pdf_dialog(PdfImportTarget::InsertIntoActive));
-            assert_eq!(
-                app.view.active_modal,
-                Some(modal::ActiveModal::InsertPdfPosition)
-            );
-            assert_eq!(app.session.doc.page_count(), initial_pages);
-            let pending = app
-                .view
-                .pending_pdf_insert
-                .take()
-                .expect("pending multi-pdf insert prompt");
-            assert_eq!(pending.items.len(), 2);
-            assert!(app.confirm_pending_pdf_insert(pending, PdfInsertPosition::AfterCurrent));
-            modal::close(&mut app);
-
-            let start = std::time::Instant::now();
-            let mut t = 0.10;
-            while (app.view.pdf_import_in_flight.is_some() || !app.pdf_import_queue.is_empty())
-                && start.elapsed() < std::time::Duration::from_secs(5)
-            {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                step(&ctx, &mut app, t, Vec::new());
-                t += 0.02;
-            }
-            assert_eq!(app.view.pdf_import_error, None);
-            assert_eq!(app.session.doc.page_count(), initial_pages + 4);
-            assert_eq!(
-                app.session
-                    .doc
-                    .pdf_documents
-                    .iter()
-                    .map(|p| p.name.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["PartA.pdf", "PartB.pdf"]
-            );
-            assert_eq!(
-                app.session.doc.pages[1]
-                    .pdf_backdrop
-                    .map(|b| (b.pdf_index, b.page_index)),
-                Some((0, 0))
-            );
-            assert_eq!(
-                app.session.doc.pages[3]
-                    .pdf_backdrop
-                    .map(|b| (b.pdf_index, b.page_index)),
-                Some((1, 0))
-            );
-            assert_eq!(app.session.doc.current_page, 1);
-            assert_eq!(
-                app.view.motion.auto_hide_toast.as_ref().map(|t| t.label()),
-                Some("Inserted 2 PDFs")
-            );
-
-            // 3. Drag-and-drop multiple PDF files onto Home imports all into active folder and stays on Home.
-            #[derive(Debug)]
-            struct TestDroppedPathPdf(PathBuf);
-            impl egui::DroppedFile for TestDroppedPathPdf {
-                fn path(&self) -> &std::path::Path {
-                    &self.0
-                }
-                fn bytes(&self) -> Result<Vec<u8>, String> {
-                    std::fs::read(&self.0).map_err(|e| e.to_string())
-                }
-            }
-
-            return_to_home(&mut app);
-            library_folders::set_scope(
-                &mut app,
-                library_folders::LibraryScope::Folder("Lab/Batch".to_string()),
-            );
-            let before_drop = app.session.notebooks.len();
-            let drops: Vec<egui::DroppedFileHandle> = vec![
-                std::sync::Arc::new(TestDroppedPathPdf(path_a)),
-                std::sync::Arc::new(TestDroppedPathPdf(path_b)),
-            ];
-            step(&ctx, &mut app, t, drops);
-            t += 0.02;
-            let drop_start = std::time::Instant::now();
-            while (app.view.pdf_import_in_flight.is_some() || !app.pdf_import_queue.is_empty())
-                && drop_start.elapsed() < std::time::Duration::from_secs(5)
-            {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                step(&ctx, &mut app, t, Vec::new());
-                t += 0.02;
-            }
-            assert_eq!(app.view.screen, AppScreen::Home);
-            assert_eq!(app.session.notebooks.len(), before_drop + 2);
-            assert!(
-                app.session.notebooks[before_drop..]
-                    .iter()
-                    .all(|nb| nb.folder_path == "Lab/Batch")
-            );
-        }
+        assert_bulk_pdf_desktop_insert_and_drop(&ctx, &mut app, &picker_result, &two_page_pdf);
 
         // 4. Bulk NewNotebook stops cleanly at MAX_NOTEBOOKS without losing earlier imports.
         return_to_home(&mut app);

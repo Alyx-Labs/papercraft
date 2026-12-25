@@ -35,10 +35,9 @@ use papercraft_doc::{
     UiTheme, UserStudioConfig, base64_decode_bytes_unbounded, base64_decode_bytes_with_limit,
     folder_path_suffix, normalize_sticker_folders_and_elements, sanitize_folder_path,
     sanitize_hidden_toolbar_tools, sanitize_infinite_preset_name, sanitize_library_folders,
-    sanitize_link_url,
-    sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name,
-    sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id, sanitize_preset_name,
-    sanitize_template_id,
+    sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags, sanitize_notebook_title,
+    sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description, sanitize_preset_id,
+    sanitize_preset_name, sanitize_template_id,
 };
 use papercraft_format::{
     PackagedTrashEntry, StickerPack, WorkspacePackage, load_document, load_document_bytes,
@@ -2005,11 +2004,7 @@ fn shift_page_elements_vertically(doc: &mut Document, split_y: f64, delta_y: f64
     }
 }
 
-fn cmd_space_insert(
-    session: &mut Session,
-    id: &str,
-    params: &Value,
-) -> Result<Value, EngineError> {
+fn cmd_space_insert(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: InsertSpaceParams = parse_params(id, params)?;
     if !p.y.is_finite() {
         return Err(invalid(id, "space split coordinate must be finite"));
@@ -2021,10 +2016,16 @@ fn cmd_space_insert(
         return Err(invalid(id, "space color channels must be finite"));
     }
     if session.doc.is_cover {
-        return Err(invalid(id, "cannot insert space on the notebook cover page"));
+        return Err(invalid(
+            id,
+            "cannot insert space on the notebook cover page",
+        ));
     }
     if session.doc.page_spaces.len() >= papercraft_doc::MAX_PAGE_SPACES_PER_PAGE {
-        return Err(invalid(id, "maximum number of space bands reached on this page"));
+        return Err(invalid(
+            id,
+            "maximum number of space bands reached on this page",
+        ));
     }
     let old_h = f64::from(session.doc.height.clamp(64, 8192));
     let max_add = (8192.0 - old_h).max(0.0);
@@ -2042,7 +2043,9 @@ fn cmd_space_insert(
             papercraft_doc::MAX_PAGE_SPACE_HEIGHT,
         )
         .min(max_add);
-    let delta = desired_h.round().clamp(papercraft_doc::MIN_PAGE_SPACE_HEIGHT, max_add);
+    let delta = desired_h
+        .round()
+        .clamp(papercraft_doc::MIN_PAGE_SPACE_HEIGHT, max_add);
     let split_y = p.y.clamp(0.0, old_h);
     let color = p
         .color
@@ -2096,11 +2099,7 @@ fn cmd_space_insert(
     }))
 }
 
-fn cmd_space_resize(
-    session: &mut Session,
-    id: &str,
-    params: &Value,
-) -> Result<Value, EngineError> {
+fn cmd_space_resize(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: ResizeSpaceParams = parse_params(id, params)?;
     if !p.height.is_finite() {
         return Err(invalid(id, "space height must be finite"));
@@ -2114,10 +2113,10 @@ fn cmd_space_resize(
     let old_bottom = target.bottom();
     let old_page_h = f64::from(session.doc.height.clamp(64, 8192));
     let max_new_h = (old_h + (8192.0 - old_page_h)).min(papercraft_doc::MAX_PAGE_SPACE_HEIGHT);
-    let new_h = p
-        .height
-        .round()
-        .clamp(papercraft_doc::MIN_PAGE_SPACE_HEIGHT, max_new_h.max(papercraft_doc::MIN_PAGE_SPACE_HEIGHT));
+    let new_h = p.height.round().clamp(
+        papercraft_doc::MIN_PAGE_SPACE_HEIGHT,
+        max_new_h.max(papercraft_doc::MIN_PAGE_SPACE_HEIGHT),
+    );
     let delta = new_h - old_h;
     if delta.abs() <= 0.01 {
         return Ok(json!({
@@ -2187,11 +2186,7 @@ fn cmd_space_set_color(
     Ok(json!({ "spaceIndex": p.index }))
 }
 
-fn cmd_space_remove(
-    session: &mut Session,
-    id: &str,
-    params: &Value,
-) -> Result<Value, EngineError> {
+fn cmd_space_remove(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: RemoveSpaceParams = parse_params(id, params)?;
     let mut bands =
         papercraft_doc::normalize_page_spaces(&session.doc.page_spaces, session.doc.height);
@@ -2257,7 +2252,10 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
             "sticky note color and min_height must be finite",
         ));
     }
-    let clean_sticky = p.sticky_note.as_ref().map(papercraft_doc::StickyNoteStyle::sanitized);
+    let clean_sticky = p
+        .sticky_note
+        .as_ref()
+        .map(papercraft_doc::StickyNoteStyle::sanitized);
     let link_url = match p.link_url.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
             Some(sanitize_link_url(raw).ok_or_else(|| invalid(id, "invalid link URL"))?)
@@ -8506,10 +8504,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     }
     if let Some(hidden) = &p.hidden_toolbar_tools {
         if hidden.contains(&ToolbarTool::Select) {
-            return Err(invalid(
-                id,
-                "Select cannot be hidden from the toolbar",
-            ));
+            return Err(invalid(id, "Select cannot be hidden from the toolbar"));
         }
         if ToolbarTool::PENS.iter().all(|pen| hidden.contains(pen)) {
             return Err(invalid(
@@ -11720,11 +11715,8 @@ mod tests {
 
         // Reject hiding Select.
         assert!(
-            s.execute(
-                "theme.set",
-                &json!({ "hidden_toolbar_tools": ["Select"] })
-            )
-            .is_err()
+            s.execute("theme.set", &json!({ "hidden_toolbar_tools": ["Select"] }))
+                .is_err()
         );
         // Reject hiding all five pen types.
         assert!(
@@ -11812,7 +11804,10 @@ mod tests {
         let idx = res["textIndex"].as_u64().expect("textIndex") as usize;
         let inserted = &s.doc.texts[idx];
         assert!(inserted.is_sticky_note());
-        assert_eq!(inserted.max_width, Some(papercraft_doc::DEFAULT_STICKY_NOTE_WIDTH));
+        assert_eq!(
+            inserted.max_width,
+            Some(papercraft_doc::DEFAULT_STICKY_NOTE_WIDTH)
+        );
         assert_eq!(inserted.size, papercraft_doc::DEFAULT_STICKY_NOTE_TEXT_SIZE);
         assert_eq!(
             inserted.color,
@@ -11826,11 +11821,8 @@ mod tests {
         )
         .expect("set sticky text");
         assert_eq!(s.doc.texts[idx].text, "Buy coffee");
-        s.execute(
-            "text.update",
-            &json!({ "index": idx, "text": "" }),
-        )
-        .expect("clear sticky text");
+        s.execute("text.update", &json!({ "index": idx, "text": "" }))
+            .expect("clear sticky text");
         assert_eq!(s.doc.texts[idx].text, "");
         assert!(s.doc.texts[idx].is_sticky_note());
 
@@ -11873,7 +11865,10 @@ mod tests {
         .expect("insert below");
 
         // Reject hostile non-finite parameters.
-        assert!(s.execute("space.insert", &json!({ "y": f64::NAN })).is_err());
+        assert!(
+            s.execute("space.insert", &json!({ "y": f64::NAN }))
+                .is_err()
+        );
 
         let cream = Color::from_hex("#FDF6E7").expect("cream");
         let res = s
@@ -11887,20 +11882,14 @@ mod tests {
         assert_eq!(s.doc.texts[0].y, 100.0);
         assert_eq!(s.doc.texts[1].y, 560.0);
 
-        s.execute(
-            "space.resize",
-            &json!({ "index": idx, "height": 220.0 }),
-        )
-        .expect("resize space");
+        s.execute("space.resize", &json!({ "index": idx, "height": 220.0 }))
+            .expect("resize space");
         assert_eq!(s.doc.height, initial_h + 220);
         assert_eq!(s.doc.texts[1].y, 620.0);
 
         let mint = Color::from_hex("#E5F7E0").expect("mint");
-        s.execute(
-            "space.setColor",
-            &json!({ "index": idx, "color": mint }),
-        )
-        .expect("recolor space");
+        s.execute("space.setColor", &json!({ "index": idx, "color": mint }))
+            .expect("recolor space");
         assert_eq!(s.doc.page_spaces[idx].color.to_rgba8(), mint.to_rgba8());
 
         s.execute("space.remove", &json!({ "index": idx }))
@@ -11946,9 +11935,19 @@ mod tests {
         let up = &s.doc.texts[idx];
         let up_w = up.sticky_note_card_width();
         let up_h = up.sticky_note.as_ref().expect("sticky").min_height;
-        assert!((up_w - 330.0).abs() < 1e-3, "expected width 330, got {up_w}");
-        assert!((up_h - 330.0).abs() < 1e-3, "expected min_height 330, got {up_h}");
-        assert!((up.size - 27.0).abs() < 1e-3, "expected size 27, got {}", up.size);
+        assert!(
+            (up_w - 330.0).abs() < 1e-3,
+            "expected width 330, got {up_w}"
+        );
+        assert!(
+            (up_h - 330.0).abs() < 1e-3,
+            "expected min_height 330, got {up_h}"
+        );
+        assert!(
+            (up.size - 27.0).abs() < 1e-3,
+            "expected size 27, got {}",
+            up.size
+        );
         assert!((up.x + f64::from(up_w) - 320.0).abs() < 1e-3);
         assert!((up.y + f64::from(up_h) - 340.0).abs() < 1e-3);
 
@@ -11989,7 +11988,10 @@ mod tests {
             .expect("insert rotated sticky note");
         let rot_idx = res_rot["textIndex"].as_u64().expect("textIndex") as usize;
         let (sin, cos) = 30.0_f64.to_radians().sin_cos();
-        let rot_pivot = Point::new(200.0 + 200.0 * cos - 200.0 * sin, 200.0 + 200.0 * sin + 200.0 * cos);
+        let rot_pivot = Point::new(
+            200.0 + 200.0 * cos - 200.0 * sin,
+            200.0 + 200.0 * sin + 200.0 * cos,
+        );
         s.execute(
             "selection.transform",
             &json!({
@@ -12007,8 +12009,16 @@ mod tests {
         let rh = f64::from(rot.sticky_note.as_ref().expect("sticky").min_height);
         let new_br_x = rot.x + rw * cos - rh * sin;
         let new_br_y = rot.y + rw * sin + rh * cos;
-        assert!((new_br_x - rot_pivot.x).abs() < 1e-4, "rotated br x drifted: {new_br_x} vs {}", rot_pivot.x);
-        assert!((new_br_y - rot_pivot.y).abs() < 1e-4, "rotated br y drifted: {new_br_y} vs {}", rot_pivot.y);
+        assert!(
+            (new_br_x - rot_pivot.x).abs() < 1e-4,
+            "rotated br x drifted: {new_br_x} vs {}",
+            rot_pivot.x
+        );
+        assert!(
+            (new_br_y - rot_pivot.y).abs() < 1e-4,
+            "rotated br y drifted: {new_br_y} vs {}",
+            rot_pivot.y
+        );
 
         // 4. Single image/sticker shrunk past minimum 8.0 keeps bottom-right pivot pinned.
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50" fill="#000"/></svg>"##;

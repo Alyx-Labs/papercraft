@@ -447,22 +447,32 @@ fn draw_sticky_note_card(
     cos: f64,
 ) {
     let clean = style.sanitized();
-    let fold = clean
-        .folded_corner
-        .then(|| f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(card_w as f32, card_h as f32)));
+    let fold = clean.folded_corner.then(|| {
+        f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(
+            card_w as f32,
+            card_h as f32,
+        ))
+    });
     let r = f64::from(papercraft_doc::STICKY_NOTE_CORNER_RADIUS);
-    let to_world = |lx: f64, ly: f64| rotate_about_text_origin(lx, ly, origin_x, origin_y, sin, cos);
+    let to_world =
+        |lx: f64, ly: f64| rotate_about_text_origin(lx, ly, origin_x, origin_y, sin, cos);
 
     // Subtle soft drop shadow offset slightly downward-right.
     let shadow_color = papercraft_color::Color::new(0.0, 0.0, 0.0, 0.12 * clean.color.a);
     let shadow_local =
         sticky_note_card_polygon_local(origin_x + 1.5, origin_y + 2.5, card_w, card_h, r, fold);
-    let shadow_poly: Vec<Point> = shadow_local.into_iter().map(|(lx, ly)| to_world(lx, ly)).collect();
+    let shadow_poly: Vec<Point> = shadow_local
+        .into_iter()
+        .map(|(lx, ly)| to_world(lx, ly))
+        .collect();
     fill_polygon_scanline(surface, &shadow_poly, shadow_color);
 
     // Card fill.
     let card_local = sticky_note_card_polygon_local(origin_x, origin_y, card_w, card_h, r, fold);
-    let card_poly: Vec<Point> = card_local.into_iter().map(|(lx, ly)| to_world(lx, ly)).collect();
+    let card_poly: Vec<Point> = card_local
+        .into_iter()
+        .map(|(lx, ly)| to_world(lx, ly))
+        .collect();
     fill_polygon_scanline(surface, &card_poly, clean.color);
 
     // Subtle border stroke.
@@ -484,7 +494,11 @@ fn draw_sticky_note_card(
         let p_left = to_world(rx - f, by);
         let p_corner = to_world(rx - f, by - f);
         let p_shadow = to_world(rx - f * 0.18, by - f * 0.18);
-        fill_polygon_scanline(surface, &[p_top, p_left, p_shadow], clean.fold_shadow_color());
+        fill_polygon_scanline(
+            surface,
+            &[p_top, p_left, p_shadow],
+            clean.fold_shadow_color(),
+        );
         fill_polygon_scanline(surface, &[p_top, p_corner, p_left], clean.fold_flap_color());
         surface.draw_line_aa(p_corner, p_top, border, 0.9);
         surface.draw_line_aa(p_corner, p_left, border, 0.9);
@@ -518,8 +532,14 @@ fn draw_text_item(surface: &mut Surface, doc_width: u32, item: &TextItem) {
                 sin,
                 cos,
             );
-            let shifted =
-                rotate_about_text_origin(item.x + f64::from(pad), item.y + f64::from(pad), item.x, item.y, sin, cos);
+            let shifted = rotate_about_text_origin(
+                item.x + f64::from(pad),
+                item.y + f64::from(pad),
+                item.x,
+                item.y,
+                sin,
+                cos,
+            );
             draw_item.x = shifted.x;
             draw_item.y = shifted.y;
         }

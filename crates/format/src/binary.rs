@@ -10,11 +10,11 @@ use papercraft_doc::{
     MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES, MAX_PAGE_IMAGES,
     MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES, MAX_TAGS_PER_NOTEBOOK,
     MAX_TEXT_SIZE, MAX_TEXT_SPANS, MIN_TEXT_SIZE, MathEquation, NotebookCover, NotebookPage,
-    PageImage, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point,
-    PressureCurve, QuantizedSample, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizerMode,
-    StickyNoteStyle, StrokeId, StrokeSample, TextAlignment, TextFont, TextItem, TextSpan,
-    PageSpaceBand, normalize_page_spaces, sanitize_folder_path,
-    sanitize_notebook_id, sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
+    PageImage, PageSpaceBand, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenSettings,
+    Point, PressureCurve, QuantizedSample, ShapeKind, ShapeLineStyle, SmoothingConfig,
+    StabilizerMode, StickyNoteStyle, StrokeId, StrokeSample, TextAlignment, TextFont, TextItem,
+    TextSpan, normalize_page_spaces, sanitize_folder_path, sanitize_notebook_id,
+    sanitize_notebook_tags, sanitize_notebook_title, sanitize_template_id,
 };
 
 use crate::FormatError;
@@ -2892,13 +2892,17 @@ mod tests {
         let encoded = encode_binary_v2(&doc).expect("v2 binary encodes sticky notes");
         let decoded = decode_binary_v2(&encoded).expect("v2 binary decodes sticky notes");
         let json_str = crate::save_document(&doc).expect("v1 JSON serializes sticky notes");
-        let json_decoded = crate::load_document(&json_str).expect("v1 JSON deserializes sticky notes");
+        let json_decoded =
+            crate::load_document(&json_str).expect("v1 JSON deserializes sticky notes");
 
         for round in [&decoded, &json_decoded] {
             assert_eq!(round.pages[0].texts.len(), 2);
             let blank = &round.pages[0].texts[0];
             assert!(blank.text.is_empty());
-            let s0 = blank.sticky_note.as_ref().expect("blank sticky note preserved");
+            let s0 = blank
+                .sticky_note
+                .as_ref()
+                .expect("blank sticky note preserved");
             assert_eq!(s0.color.to_rgba8(), mint.to_rgba8());
             assert_eq!(s0.min_height, 220.0);
             assert!(s0.folded_corner);
@@ -2906,7 +2910,10 @@ mod tests {
 
             let dark = &round.pages[0].texts[1];
             assert_eq!(dark.text, "Exam checklist");
-            let s1 = dark.sticky_note.as_ref().expect("dark sticky note preserved");
+            let s1 = dark
+                .sticky_note
+                .as_ref()
+                .expect("dark sticky note preserved");
             assert_eq!(s1.color.to_rgba8(), navy.to_rgba8());
             assert_eq!(s1.min_height, 160.0);
             assert!(!s1.folded_corner);
@@ -2941,7 +2948,8 @@ mod tests {
         let encoded = encode_binary_v2(&doc).expect("v2 binary encodes page spaces");
         let decoded = decode_binary_v2(&encoded).expect("v2 binary decodes page spaces");
         let json_str = crate::save_document(&doc).expect("v1 JSON serializes page spaces");
-        let json_decoded = crate::load_document(&json_str).expect("v1 JSON deserializes page spaces");
+        let json_decoded =
+            crate::load_document(&json_str).expect("v1 JSON deserializes page spaces");
 
         for round in [&decoded, &json_decoded] {
             assert_eq!(round.pages[0].page_spaces.len(), 1);

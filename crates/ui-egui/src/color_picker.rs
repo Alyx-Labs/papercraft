@@ -2269,19 +2269,11 @@ fn apply_color_to_target(app: &mut PaperCraftApp, color: Color) {
 
 fn apply_color_to_target_with_history(app: &mut PaperCraftApp, color: Color, record_history: bool) {
     if crate::toolbar::is_page_space_color_context(app) {
-        crate::toolbar::apply_page_space_color_from_dock_with_history(
-            app,
-            color,
-            record_history,
-        );
+        crate::toolbar::apply_page_space_color_from_dock_with_history(app, color, record_history);
         return;
     }
     if crate::toolbar::is_sticky_note_color_context(app) {
-        crate::toolbar::apply_sticky_note_color_from_dock_with_history(
-            app,
-            color,
-            record_history,
-        );
+        crate::toolbar::apply_sticky_note_color_from_dock_with_history(app, color, record_history);
         return;
     }
     if app.view.text_insert_mode || app.view.text_editing {

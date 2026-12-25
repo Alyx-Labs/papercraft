@@ -151,7 +151,8 @@ impl PageSpaceBand {
             0.0
         };
         let height = if self.height.is_finite() && self.height > 0.0 {
-            self.height.clamp(MIN_PAGE_SPACE_HEIGHT, MAX_PAGE_SPACE_HEIGHT)
+            self.height
+                .clamp(MIN_PAGE_SPACE_HEIGHT, MAX_PAGE_SPACE_HEIGHT)
         } else {
             DEFAULT_PAGE_SPACE_HEIGHT
         };
@@ -1584,7 +1585,11 @@ impl TextItem {
     ///
     /// For plain text items, returns `(self.effective_max_width(page_width), content_height_page, 0.0)`.
     #[must_use]
-    pub fn sticky_note_box_metrics(&self, page_width: u32, content_height_page: f32) -> (f32, f32, f32) {
+    pub fn sticky_note_box_metrics(
+        &self,
+        page_width: u32,
+        content_height_page: f32,
+    ) -> (f32, f32, f32) {
         let Some(ref sticky) = self.sticky_note else {
             return (
                 self.effective_max_width(page_width),
@@ -7305,8 +7310,7 @@ fn texts_out_of_bounds(texts: &[Arc<TextItem>], page_width_u32: u32, w: f64, h: 
             })
             .fold(0.0_f32, f32::max)
             .min(max_w);
-        let content_h =
-            (lines.len().max(1) as f32) * clean.size * clean.line_spacing;
+        let content_h = (lines.len().max(1) as f32) * clean.size * clean.line_spacing;
         let (box_w, box_h) = if clean.is_sticky_note() {
             let (cw, ch, _pad) = clean.sticky_note_box_metrics(page_width_u32, content_h);
             (f64::from(cw), f64::from(ch))
@@ -7657,8 +7661,8 @@ impl Serialize for Document {
             .then_some(self.custom_template_id.as_deref())
             .flatten();
         let is_cover = (!active_synced && self.is_cover).then_some(true);
-        let page_spaces = (!active_synced && !self.page_spaces.is_empty())
-            .then_some(self.page_spaces.as_slice());
+        let page_spaces =
+            (!active_synced && !self.page_spaces.is_empty()).then_some(self.page_spaces.as_slice());
         let clean_id = sanitize_notebook_id(&self.id);
         let wire = DocumentWireSer {
             id: &clean_id,
@@ -9463,11 +9467,7 @@ impl ToolbarTool {
     pub const fn is_pen(self) -> bool {
         matches!(
             self,
-            Self::FountainPen
-                | Self::BallPen
-                | Self::BrushPen
-                | Self::Pencil
-                | Self::Highlighter
+            Self::FountainPen | Self::BallPen | Self::BrushPen | Self::Pencil | Self::Highlighter
         )
     }
 
@@ -9475,11 +9475,7 @@ impl ToolbarTool {
     pub const fn is_accessory(self) -> bool {
         matches!(
             self,
-            Self::StickyNote
-                | Self::InsertSpace
-                | Self::Ruler
-                | Self::Image
-                | Self::Stickers
+            Self::StickyNote | Self::InsertSpace | Self::Ruler | Self::Image | Self::Stickers
         )
     }
 
@@ -9526,7 +9522,9 @@ impl ToolbarTool {
             Self::Image => "Insert photos, scans, or SVG graphics from your device.",
             Self::Stickers => "Stamp saved notes, diagrams, and reusable stickers.",
             Self::StickyNote => "Drop colorful note cards for typed notes or handwritten ink.",
-            Self::InsertSpace => "Split any page or PDF horizontally to insert colored writing space.",
+            Self::InsertSpace => {
+                "Split any page or PDF horizontally to insert colored writing space."
+            }
         }
     }
 
@@ -14342,11 +14340,21 @@ mod tests {
             sticky_note: Some(StickyNoteStyle::default()),
             ..TextItem::default()
         };
-        assert_eq!(note.effective_max_width(800), 220.0 - STICKY_NOTE_PADDING * 2.0);
-        assert_eq!(note.sticky_note_box_metrics(800, 40.0), (220.0, 220.0, STICKY_NOTE_PADDING));
+        assert_eq!(
+            note.effective_max_width(800),
+            220.0 - STICKY_NOTE_PADDING * 2.0
+        );
+        assert_eq!(
+            note.sticky_note_box_metrics(800, 40.0),
+            (220.0, 220.0, STICKY_NOTE_PADDING)
+        );
         assert_eq!(
             note.sticky_note_box_metrics(800, 260.0),
-            (220.0, 260.0 + STICKY_NOTE_PADDING * 2.0, STICKY_NOTE_PADDING)
+            (
+                220.0,
+                260.0 + STICKY_NOTE_PADDING * 2.0,
+                STICKY_NOTE_PADDING
+            )
         );
 
         // Blank sticky note extending beyond page bounds still counts as out-of-bounds.

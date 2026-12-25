@@ -1837,11 +1837,9 @@ fn draw_pdf_insert_option_card(
     let gap = 10.0_f32;
     let text_w = (width - inner_pad * 2.0 - badge_sz - radio_sz - gap * 2.0).max(80.0);
 
-    let title_galley = ui.painter().layout_no_wrap(
-        title.to_string(),
-        egui::FontId::proportional(13.0),
-        t.text,
-    );
+    let title_galley =
+        ui.painter()
+            .layout_no_wrap(title.to_string(), egui::FontId::proportional(13.0), t.text);
     let sub_galley = ui.painter().layout(
         subtitle.to_string(),
         egui::FontId::proportional(11.5),
@@ -1887,8 +1885,11 @@ fn draw_pdf_insert_option_card(
     let text_x = badge_rect.right() + gap;
     let text_top = rect.center().y - (title_galley.size().y + 2.0 + sub_galley.size().y) * 0.5;
     let title_color = crate::motion::lerp_color(t.text, t.accent, sel_t * 0.35);
-    ui.painter()
-        .galley_with_override_text_color(pos2(text_x, text_top), title_galley.clone(), title_color);
+    ui.painter().galley_with_override_text_color(
+        pos2(text_x, text_top),
+        title_galley.clone(),
+        title_color,
+    );
     ui.painter().galley_with_override_text_color(
         pos2(text_x, text_top + title_galley.size().y + 2.0),
         sub_galley,
@@ -1954,15 +1955,12 @@ pub(crate) fn render_insert_pdf_position_body(
                     .color(t.text),
             );
             ui.add_space(6.0);
-            ui.add(
-                egui::Label::new(RichText::new(message).size(12.0).color(t.text_muted)).wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new(message).size(12.0).color(t.text_muted)).wrap());
         });
         return false;
     }
 
-    let (summary_heading, summary_detail, mut choice) = match app.view.pending_pdf_insert.as_ref()
-    {
+    let (summary_heading, summary_detail, mut choice) = match app.view.pending_pdf_insert.as_ref() {
         Some(pending) => {
             let (h, d) = pdf_insert_summary_labels(&pending.items);
             (h, d, pending.placement)

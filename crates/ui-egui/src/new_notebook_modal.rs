@@ -3401,6 +3401,8 @@ mod tests {
             for expected_cat in [
                 "No Cover",
                 "Custom Color",
+                "Specialty Bindings",
+                "Artistic & Editorial",
                 "Technical & Precision",
                 "Textured & Pattern",
             ] {
@@ -3420,7 +3422,7 @@ mod tests {
         for expected in [
             "New Notebook",
             "Classic Hardcovers",
-            "Artistic & Editorial",
+            "Studio & Labels",
             "Create Notebook",
         ] {
             assert!(
@@ -3430,35 +3432,62 @@ mod tests {
         }
         scroll_and_collect(&ctx, &mut app, &joined);
 
+        fn scroll_until_label_visible(
+            ctx: &egui::Context,
+            app: &mut PaperCraftApp,
+            label: &str,
+            delta_y: f32,
+            base_time: f64,
+        ) {
+            for step in 0..10 {
+                let events = vec![
+                    egui::Event::PointerMoved(pos2(800.0, 420.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, delta_y),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                let shapes = run_frame(ctx, app, events, base_time + f64::from(step) * 0.02);
+                if find_label_center(&shapes, label).is_some() {
+                    return;
+                }
+            }
+        }
+
         // Pick an illustrated cover from Artistic & Editorial and verify Square format adapts preview.
         app.view
             .new_notebook_format
             .select_preset(PageResolutionPreset::Square);
         let _ = run_frame(&ctx, &mut app, Vec::new(), 0.56);
-        click_label(&ctx, &mut app, "Risograph Arch", 0.60);
+        scroll_until_label_visible(&ctx, &mut app, "Risograph Arch", -240.0, 0.58);
+        click_label(&ctx, &mut app, "Risograph Arch", 0.80);
         assert_eq!(app.view.new_notebook_cover, NotebookCover::RisographArch);
 
         // Pick a cover from Classic Hardcovers.
-        click_label(&ctx, &mut app, "Sage Green", 0.90);
+        scroll_until_label_visible(&ctx, &mut app, "Sage Green", 240.0, 1.00);
+        click_label(&ctx, &mut app, "Sage Green", 1.25);
         assert_eq!(app.view.new_notebook_cover, NotebookCover::SageGreen);
 
         // Click the multicolor Custom Color card to open the inline color picker, then pick No Cover.
-        click_label(&ctx, &mut app, "Custom Color", 1.20);
+        click_label(&ctx, &mut app, "Custom Color", 1.50);
         assert!(app.view.cover_color_draft.open);
         assert!(app.view.new_notebook_cover.is_custom());
-        click_label(&ctx, &mut app, "No Cover", 1.50);
+        click_label(&ctx, &mut app, "No Cover", 1.75);
         assert_eq!(app.view.new_notebook_cover, NotebookCover::NoCover);
         assert!(!app.view.cover_color_draft.open);
-        click_label(&ctx, &mut app, "Sage Green", 1.80);
+        click_label(&ctx, &mut app, "Sage Green", 2.00);
         assert_eq!(app.view.new_notebook_cover, NotebookCover::SageGreen);
 
         // Switch to Paper gallery via the left Paper preview card.
-        click_label(&ctx, &mut app, PaperTemplate::RuledNarrow.label(), 2.10);
+        click_label(&ctx, &mut app, PaperTemplate::RuledNarrow.label(), 2.25);
         assert_eq!(app.view.new_notebook_step, 1);
 
         let mut paper_texts = Vec::new();
         for i in 0..4 {
-            let shapes = run_frame(&ctx, &mut app, Vec::new(), 2.40 + f64::from(i) * 0.03);
+            let shapes = run_frame(&ctx, &mut app, Vec::new(), 2.50 + f64::from(i) * 0.03);
             paper_texts.clear();
             collect_texts(&shapes, &mut paper_texts);
         }
@@ -3471,7 +3500,7 @@ mod tests {
         }
 
         // Select Cornell paper template, add favorite/tags/custom title, and create in 1 click.
-        click_label(&ctx, &mut app, PaperTemplate::Cornell.label(), 2.70);
+        click_label(&ctx, &mut app, PaperTemplate::Cornell.label(), 2.75);
         assert_eq!(app.view.new_notebook_template, PaperTemplate::Cornell);
 
         app.view.new_notebook_title = "Linear Algebra".to_string();
@@ -3527,7 +3556,7 @@ mod tests {
         let joined = texts.join(" | ");
         assert!(joined.contains("Notebook Settings"), "got: {joined}");
         assert!(joined.contains("Classic Hardcovers"), "got: {joined}");
-        assert!(joined.contains("Artistic & Editorial"), "got: {joined}");
+        assert!(joined.contains("Studio & Labels"), "got: {joined}");
         assert!(!joined.contains("Move to Trash"), "got: {joined}");
         assert!(!joined.contains("Merge..."), "got: {joined}");
         assert!(!joined.contains("Rotate 90°"), "got: {joined}");

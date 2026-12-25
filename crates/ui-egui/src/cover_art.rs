@@ -1258,11 +1258,20 @@ mod tests {
                     continue;
                 }
 
-                let top_left = img[(1, 1)];
-                assert!(
-                    top_left.a() > 220,
-                    "cover {cover:?} at {w}x{h} must have sharp opaque top-left corner, got {top_left:?}"
-                );
+                if cover == NotebookCover::BindingSpiralWire {
+                    // Twin-wire spiral binding leaves the left edge transparent between coils.
+                    let face = img[(w as usize * 3 / 4, h as usize / 2)];
+                    assert!(
+                        face.a() > 220,
+                        "cover {cover:?} at {w}x{h} must have opaque cover face, got {face:?}"
+                    );
+                } else {
+                    let top_left = img[(1, 1)];
+                    assert!(
+                        top_left.a() > 220,
+                        "cover {cover:?} at {w}x{h} must have sharp opaque top-left corner, got {top_left:?}"
+                    );
+                }
 
                 let page_edge = img[(w as usize - 3, h as usize / 2)];
                 assert!(

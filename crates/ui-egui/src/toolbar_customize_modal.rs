@@ -93,7 +93,11 @@ fn paint_row_action_button(
     let hovered = resp.hovered() && matches!(action, RowAction::Hide | RowAction::Show);
     let hover_t = crate::motion::hover_factor(
         ui.ctx(),
-        ui.make_persistent_id(("toolbar_customize_action", tool, matches!(action, RowAction::Show))),
+        ui.make_persistent_id((
+            "toolbar_customize_action",
+            tool,
+            matches!(action, RowAction::Show),
+        )),
         hovered,
     );
     let center = rect.center();
@@ -139,20 +143,10 @@ fn paint_row_action_button(
 }
 
 fn draw_section_label(ui: &mut egui::Ui, text: &str, t: &Tokens) {
-    ui.label(
-        RichText::new(text)
-            .size(11.0)
-            .strong()
-            .color(t.text_muted),
-    );
+    ui.label(RichText::new(text).size(11.0).strong().color(t.text_muted));
 }
 
-fn draw_tool_row(
-    ui: &mut egui::Ui,
-    tool: ToolbarTool,
-    action: RowAction,
-    t: &Tokens,
-) -> bool {
+fn draw_tool_row(ui: &mut egui::Ui, tool: ToolbarTool, action: RowAction, t: &Tokens) -> bool {
     let mut toggled = false;
 
     ui.horizontal(|ui| {
@@ -164,18 +158,34 @@ fn draw_tool_row(
         }
 
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(TOOL_ICON_DIM), Sense::hover());
-        paint_icon_styled(ui.painter(), icon_rect, tool_icon(tool), t.icon_fg, false, None);
+        paint_icon_styled(
+            ui.painter(),
+            icon_rect,
+            tool_icon(tool),
+            t.icon_fg,
+            false,
+            None,
+        );
 
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(ui.available_width().max(40.0));
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.add(
-                egui::Label::new(RichText::new(tool.label()).size(13.0).strong().color(t.text))
-                    .truncate(),
+                egui::Label::new(
+                    RichText::new(tool.label())
+                        .size(13.0)
+                        .strong()
+                        .color(t.text),
+                )
+                .truncate(),
             );
             ui.add(
-                egui::Label::new(RichText::new(tool.description()).size(11.0).color(t.text_muted))
-                    .wrap(),
+                egui::Label::new(
+                    RichText::new(tool.description())
+                        .size(11.0)
+                        .color(t.text_muted),
+                )
+                .wrap(),
             );
         });
     });
@@ -201,8 +211,8 @@ fn draw_tool_card(
             ui.spacing_mut().item_spacing.y = 0.0;
             for (idx, &tool) in tools.iter().enumerate() {
                 if idx > 0 {
-                    let (sep_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                    let (sep_rect, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
                     ui.painter().hline(
                         sep_rect.x_range(),
                         sep_rect.center().y,
@@ -298,11 +308,7 @@ pub(crate) fn render_body(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens
         .filter(|pen| !hidden.contains(pen))
         .count();
 
-    draw_section_label(
-        ui,
-        &format!("VISIBLE IN TOOLBAR ({})", visible.len()),
-        t,
-    );
+    draw_section_label(ui, &format!("VISIBLE IN TOOLBAR ({})", visible.len()), t);
     ui.add_space(4.0);
     let mut toggle_target = draw_tool_card(ui, &visible, true, visible_pen_count, t);
 
@@ -407,7 +413,11 @@ mod tests {
 
             // Select can never be hidden.
             toggle_tool_visibility(&mut app, ToolbarTool::Select);
-            assert!(app.session.prefs.is_toolbar_tool_visible(ToolbarTool::Select));
+            assert!(
+                app.session
+                    .prefs
+                    .is_toolbar_tool_visible(ToolbarTool::Select)
+            );
 
             // Hide every pen except FountainPen; attempting to hide FountainPen must be blocked.
             for &pen in &[
@@ -435,7 +445,11 @@ mod tests {
             // Switch to Accessories tab and render cleanly with a hidden accessory.
             app.view.toolbar_customize_tab = ToolbarCustomizeTab::Accessories;
             toggle_tool_visibility(&mut app, ToolbarTool::Ruler);
-            assert!(!app.session.prefs.is_toolbar_tool_visible(ToolbarTool::Ruler));
+            assert!(
+                !app.session
+                    .prefs
+                    .is_toolbar_tool_visible(ToolbarTool::Ruler)
+            );
             let raw2 = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -451,10 +465,17 @@ mod tests {
 
             // Toggling a hidden tool restores it; reset restores everything.
             toggle_tool_visibility(&mut app, ToolbarTool::Ruler);
-            assert!(app.session.prefs.is_toolbar_tool_visible(ToolbarTool::Ruler));
+            assert!(
+                app.session
+                    .prefs
+                    .is_toolbar_tool_visible(ToolbarTool::Ruler)
+            );
             reset_hidden_tools(&mut app);
             assert!(app.session.prefs.hidden_toolbar_tools.is_empty());
-            assert_eq!(app.session.prefs.visible_pen_count(), ToolbarTool::PENS.len());
+            assert_eq!(
+                app.session.prefs.visible_pen_count(),
+                ToolbarTool::PENS.len()
+            );
         }
     }
 }

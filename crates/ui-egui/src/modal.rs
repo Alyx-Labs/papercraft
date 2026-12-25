@@ -2717,7 +2717,12 @@ mod tests {
                 offsets.push(out.len());
                 out.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
             };
-            push_obj(&mut out, &mut offsets, 1, "<< /Type /Catalog /Pages 2 0 R >>");
+            push_obj(
+                &mut out,
+                &mut offsets,
+                1,
+                "<< /Type /Catalog /Pages 2 0 R >>",
+            );
             push_obj(
                 &mut out,
                 &mut offsets,
@@ -2731,7 +2736,9 @@ mod tests {
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
             );
             let xref_pos = out.len();
-            out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+            out.extend_from_slice(
+                format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+            );
             for off in offsets.iter().skip(1) {
                 out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
             }
@@ -2825,7 +2832,10 @@ mod tests {
         let mut app = PaperCraftApp::default();
         crate::open_notebook_in_editor(&mut app, 0);
         app.session
-            .execute("notebook.rename", &serde_json::json!({ "cover": "NoCover" }))
+            .execute(
+                "notebook.rename",
+                &serde_json::json!({ "cover": "NoCover" }),
+            )
             .unwrap();
         while app.session.doc.page_count() < 3 {
             app.session

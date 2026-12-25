@@ -414,8 +414,12 @@ fn icon_outline_svg(icon: Icon) -> Option<&'static str> {
         Icon::Ruler => Some(include_str!("../assets/icons/tools/outline/ruler.svg")),
         Icon::Image => Some(include_str!("../assets/icons/tools/outline/image.svg")),
         Icon::Sticker => Some(include_str!("../assets/icons/tools/outline/sticker.svg")),
-        Icon::StickyNote => Some(include_str!("../assets/icons/tools/outline/sticky-note.svg")),
-        Icon::InsertSpace => Some(include_str!("../assets/icons/tools/outline/insert-space.svg")),
+        Icon::StickyNote => Some(include_str!(
+            "../assets/icons/tools/outline/sticky-note.svg"
+        )),
+        Icon::InsertSpace => Some(include_str!(
+            "../assets/icons/tools/outline/insert-space.svg"
+        )),
         Icon::Equation => Some(include_str!("../assets/icons/tools/outline/equation.svg")),
         _ => None,
     }

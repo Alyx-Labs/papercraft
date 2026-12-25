@@ -902,11 +902,14 @@ fn append_svg_sticky_note_card(
     style: &papercraft_doc::StickyNoteStyle,
 ) {
     let clean = style.sanitized();
-    let r = f64::from(papercraft_doc::STICKY_NOTE_CORNER_RADIUS)
-        .min((w.min(h) * 0.45).max(0.0));
+    let r = f64::from(papercraft_doc::STICKY_NOTE_CORNER_RADIUS).min((w.min(h) * 0.45).max(0.0));
     let fold = clean
         .folded_corner
-        .then(|| f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(w as f32, h as f32)))
+        .then(|| {
+            f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(
+                w as f32, h as f32,
+            ))
+        })
         .filter(|&f| f > 0.5)
         .map(|f| f.min(w * 0.45).min(h * 0.45));
     let path_d = |ox: f64, oy: f64| -> String {
@@ -1019,11 +1022,14 @@ fn append_pdf_sticky_note_card(
     states: &mut Vec<(bool, u8)>,
 ) {
     let clean = style.sanitized();
-    let r = f64::from(papercraft_doc::STICKY_NOTE_CORNER_RADIUS)
-        .min((w.min(h) * 0.45).max(0.0));
+    let r = f64::from(papercraft_doc::STICKY_NOTE_CORNER_RADIUS).min((w.min(h) * 0.45).max(0.0));
     let fold = clean
         .folded_corner
-        .then(|| f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(w as f32, h as f32)))
+        .then(|| {
+            f64::from(papercraft_doc::StickyNoteStyle::corner_fold_size(
+                w as f32, h as f32,
+            ))
+        })
         .filter(|&f| f > 0.5)
         .map(|f| f.min(w * 0.45).min(h * 0.45));
     let k = 0.552_284_749_8 * r;
@@ -1797,7 +1803,10 @@ fn append_svg_page_spaces_and_sliced_backdrop(out: &mut String, doc: &Document) 
     } else {
         color_hex(doc.paper_color.background_color())
     };
-    let _ = writeln!(out, "  <rect x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" fill=\"{bg}\"/>");
+    let _ = writeln!(
+        out,
+        "  <rect x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\" fill=\"{bg}\"/>"
+    );
 
     if let Some(backdrop) = doc.pdf_backdrop {
         if let Some(pdf_src) = doc.pdf_documents.get(backdrop.pdf_index) {
@@ -1824,7 +1833,11 @@ fn append_svg_page_spaces_and_sliced_backdrop(out: &mut String, doc: &Document) 
                         fmt_number(slice.dst_y0),
                         fmt_number(sh)
                     );
-                    let _ = writeln!(out, "  <g clip-path=\"url(#{clip_id})\"><g transform=\"translate(0 {})\">", fmt_number(dy));
+                    let _ = writeln!(
+                        out,
+                        "  <g clip-path=\"url(#{clip_id})\"><g transform=\"translate(0 {})\">",
+                        fmt_number(dy)
+                    );
                     write_svg_backdrop_image(out, "pdf-backdrop", w, base_h_u32, rot, &b64);
                     let _ = writeln!(out, "  </g></g>");
                 }
@@ -1845,7 +1858,11 @@ fn append_svg_page_spaces_and_sliced_backdrop(out: &mut String, doc: &Document) 
                 fmt_number(slice.dst_y0),
                 fmt_number(sh)
             );
-            let _ = writeln!(out, "  <g clip-path=\"url(#{clip_id})\"><g transform=\"translate(0 {})\">", fmt_number(dy));
+            let _ = writeln!(
+                out,
+                "  <g clip-path=\"url(#{clip_id})\"><g transform=\"translate(0 {})\">",
+                fmt_number(dy)
+            );
             write_svg_backdrop_image(out, "custom-template-backdrop", w, base_h_u32, rot, &b64);
             let _ = writeln!(out, "  </g></g>");
         }
@@ -3221,7 +3238,11 @@ fn build_pdf_page_stream(
             for slice in papercraft_doc::page_backdrop_slices(h, &spaces) {
                 let sh = (slice.dst_y1 - slice.dst_y0).max(0.0);
                 let dy = slice.dst_y0 - slice.src_v0 * base_h;
-                let _ = writeln!(head, "q 0 {:.3} {w} {sh:.3} re W n 1 0 0 1 0 {dy:.3} cm", slice.dst_y0);
+                let _ = writeln!(
+                    head,
+                    "q 0 {:.3} {w} {sh:.3} re W n 1 0 0 1 0 {dy:.3} cm",
+                    slice.dst_y0
+                );
                 let center = base_img.center();
                 let (sin, cos) = base_img.angle_degrees.to_radians().sin_cos();
                 let iw = base_img.width;
@@ -5783,13 +5804,33 @@ mod tests {
             svg.contains("#ffd1a3") || svg.contains("#FFD1A3"),
             "SVG export should emit sticky note fill color: {svg}"
         );
-        assert!(svg.contains("<polygon"), "SVG export should emit folded corner polygon");
-        assert!(svg.contains("Meeting notes"), "SVG export should emit sticky note text");
+        assert!(
+            svg.contains("<polygon"),
+            "SVG export should emit folded corner polygon"
+        );
+        assert!(
+            svg.contains("Meeting notes"),
+            "SVG export should emit sticky note text"
+        );
 
         let mut pdf_stream = String::new();
         let mut pdf_states = Vec::new();
-        append_pdf_text(&mut pdf_stream, doc.width, 0, &doc.texts[0], &[], &mut pdf_states);
-        append_pdf_text(&mut pdf_stream, doc.width, 1, &doc.texts[1], &[], &mut pdf_states);
+        append_pdf_text(
+            &mut pdf_stream,
+            doc.width,
+            0,
+            &doc.texts[0],
+            &[],
+            &mut pdf_states,
+        );
+        append_pdf_text(
+            &mut pdf_stream,
+            doc.width,
+            1,
+            &doc.texts[1],
+            &[],
+            &mut pdf_states,
+        );
         assert!(
             pdf_stream.contains("1.000 0.820 0.639 rg") || pdf_stream.contains("rg"),
             "PDF stream should paint sticky note fill color: {pdf_stream}"
@@ -5805,8 +5846,13 @@ mod tests {
 
         let surface = crate::render_document(&doc, None);
         let center_px_f = surface.pixel(150, 170);
-        let center_px = Color::new(center_px_f[0], center_px_f[1], center_px_f[2], center_px_f[3])
-            .to_rgba8();
+        let center_px = Color::new(
+            center_px_f[0],
+            center_px_f[1],
+            center_px_f[2],
+            center_px_f[3],
+        )
+        .to_rgba8();
         let peach_rgb = peach.to_rgba8();
         assert!(
             (i32::from(center_px[0]) - i32::from(peach_rgb[0])).abs() <= 4
