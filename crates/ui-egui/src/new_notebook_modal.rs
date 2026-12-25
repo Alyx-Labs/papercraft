@@ -556,13 +556,10 @@ fn draw_compact_layout(
             .max_rect(header_rect.shrink2(vec2(EDGE_PAD, EDGE_PAD)))
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let (badge_rect, _) = header_ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-    header_ui
-        .painter()
-        .rect_filled(badge_rect, 7.0, t.accent_soft);
+    let (icon_slot, _) = header_ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
     paint_icon(
         header_ui.painter(),
-        badge_rect.shrink(5.0),
+        icon_slot.shrink(1.0),
         Icon::Notebook,
         t.accent_icon_fg(),
     );
@@ -724,11 +721,10 @@ fn draw_sidebar_header_and_cards(
     // Sidebar Header
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let (badge_rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-        ui.painter().rect_filled(badge_rect, 6.0, t.accent_soft);
+        let (icon_slot, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
         paint_icon(
             ui.painter(),
-            badge_rect.shrink(4.5),
+            icon_slot.shrink(1.0),
             Icon::Notebook,
             t.accent_icon_fg(),
         );

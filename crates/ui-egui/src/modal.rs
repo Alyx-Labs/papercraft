@@ -1,7 +1,7 @@
 //! Standard 3-part modal dialog architecture for PaperCraft.
 //!
 //! Every dialog uses the same structural contract:
-//! 1. **Header**: semantic icon badge + title/subtitle + top-right aligned `X` close button.
+//! 1. **Header**: semantic icon + title/subtitle + top-right aligned `X` close button.
 //! 2. **Body**: adaptive content area that scrolls cleanly only when viewport space is tight.
 //! 3. **Footer**: sticky bottom action bar (`Cancel` + primary CTA, optional left action) separated
 //!    by a full-width divider so actions are always reachable and never occluded by scrollbars.
@@ -1586,12 +1586,11 @@ fn draw_dialog_header(
         egui::Layout::left_to_right(egui::Align::Min),
         |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            let (badge_rect, _) =
+            let (icon_slot, _) =
                 ui.allocate_exact_size(egui::vec2(badge_w, badge_w), egui::Sense::hover());
-            ui.painter().rect_filled(badge_rect, 8.0, t.accent_soft);
             paint_icon_with_active(
                 ui.painter(),
-                badge_rect.shrink(if compact_height { 4.5 } else { 6.0 }),
+                icon_slot.shrink(1.0),
                 spec.icon,
                 t.accent_icon_fg(),
                 spec.icon.is_multicolor(),
@@ -3174,9 +3173,12 @@ mod tests {
         }
 
         let t = Tokens::for_prefs(&app.session.prefs);
-        let mut render_step = |step: crate::SaveStickerStep, base_time: f64| -> bool {
+        let mut render_step = |step: crate::SaveStickerStep,
+                               base_time: f64|
+         -> (bool, Vec<egui::Rect>, Option<egui::Rect>) {
             app.view.save_sticker_step = step;
             let mut shapes = Vec::new();
+            let mut header_zone = egui::Rect::NOTHING;
             for i in 0..4 {
                 let mut out = ctx.run_ui(
                     egui::RawInput {
@@ -3186,7 +3188,14 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        let _ = show_inner(&mut app, ui, ActiveModal::SaveSticker);
+                        let m = show_inner(&mut app, ui, ActiveModal::SaveSticker);
+                        header_zone = egui::Rect::from_min_max(
+                            m.modal_rect.min,
+                            egui::pos2(
+                                m.modal_rect.right(),
+                                m.body_rect.top().max(m.modal_rect.top() + 80.0),
+                            ),
+                        );
                     },
                 );
                 for (tex_id, deltas) in &out.textures_delta.set {
@@ -3209,23 +3218,44 @@ mod tests {
             for cs in &shapes {
                 collect_badge_and_meshes(&cs.shape, t.accent_soft, &mut badges, &mut meshes);
             }
-            let header_badge = badges
-                .first()
-                .copied()
-                .expect("SaveSticker modal header badge");
-            meshes.iter().any(|m| {
-                yellow_textures.contains(&m.texture_id)
-                    && m.vertices.iter().any(|v| header_badge.contains(v.pos))
-            })
+            let yellow_rect = meshes.iter().find_map(|m| {
+                (yellow_textures.contains(&m.texture_id)
+                    && m.vertices.iter().any(|v| header_zone.contains(v.pos)))
+                .then(|| {
+                    let mut r = egui::Rect::NOTHING;
+                    for v in &m.vertices {
+                        r.extend_with(v.pos);
+                    }
+                    r
+                })
+            });
+            (yellow_rect.is_some(), badges, yellow_rect)
         };
 
+        let (has_sticker, step1_badges, step1_rect) =
+            render_step(crate::SaveStickerStep::ChooseCollection, 0.0);
         assert!(
-            render_step(crate::SaveStickerStep::ChooseCollection, 0.0),
-            "SaveSticker step 1 header badge must render the full-color Sticker icon"
+            step1_badges.is_empty(),
+            "SaveSticker modal header must omit the accent_soft icon box: {step1_badges:?}"
         );
         assert!(
-            !render_step(crate::SaveStickerStep::CreateCollection, 0.5),
-            "SaveSticker step 2 (CreateCollection) header badge must render monochrome FolderPlus"
+            has_sticker,
+            "SaveSticker step 1 header must render the full-color Sticker icon"
+        );
+        let icon_r = step1_rect.expect("sticker mesh bounds");
+        assert!(
+            icon_r.width() >= 28.0 && icon_r.height() >= 28.0,
+            "SaveSticker header icon should use the full slot cleanly, got {icon_r:?}"
+        );
+        let (has_sticker_step2, step2_badges, _) =
+            render_step(crate::SaveStickerStep::CreateCollection, 0.5);
+        assert!(
+            step2_badges.is_empty(),
+            "SaveSticker step 2 modal header must omit the accent_soft icon box: {step2_badges:?}"
+        );
+        assert!(
+            !has_sticker_step2,
+            "SaveSticker step 2 (CreateCollection) header must render monochrome FolderPlus"
         );
     }
 }

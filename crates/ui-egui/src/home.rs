@@ -25,9 +25,9 @@ use crate::modal::{self, ActiveModal};
 use crate::theme::Tokens;
 
 const HEADER_ROW_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT;
-const UTILITY_BAR_ROW_HEIGHT: f32 = 28.0;
+const UTILITY_BAR_ROW_HEIGHT: f32 = 36.0;
 const UNIFIED_HEADER_MIN_W: f32 = 820.0;
-const UNIFIED_RIGHT_CONTROLS_W: f32 = 264.0;
+const UNIFIED_RIGHT_CONTROLS_W: f32 = 296.0;
 const BRAND_BADGE_SIZE: f32 = HEADER_ROW_HEIGHT;
 const VERTICAL_HOME_HEADER_WIDTH: f32 = 52.0;
 const MIN_CARD_WIDTH: f32 = 232.0;
@@ -1714,7 +1714,7 @@ fn draw_section_header_title(
     ui.painter()
         .rect_filled(icon_box, CornerRadius::same(8), vis.soft_fill);
     let icon = section_header_icon(scope);
-    let icon_rect = icon_box.shrink(6.0);
+    let icon_rect = icon_box.shrink(7.0);
     let icon_rect = if icon == Icon::FolderSidebarOpen {
         Rect::from_center_size(
             icon_rect.center(),
@@ -1866,7 +1866,7 @@ fn draw_library_section_header(
             );
             if show_add_button {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     draw_add_to_library_button(ui, can_create, t, &mut clicks);
                     draw_library_view_controls_rtl(app, ui, false, t);
                 });
@@ -1969,13 +1969,13 @@ fn draw_library_utility_bar(
             }
         };
 
-    let est_left_w = if show_add_button { 74.0 } else { 0.0 } + if searching { 132.0 } else { 0.0 };
+    let est_left_w = if show_add_button { 90.0 } else { 0.0 } + if searching { 132.0 } else { 0.0 };
     let est_right_w = if show_trash {
         0.0
     } else if compact_controls {
-        148.0
+        162.0
     } else {
-        168.0
+        186.0
     };
     let single_row_fits = if has_left {
         avail_w >= est_left_w + est_right_w + 16.0
@@ -2022,15 +2022,24 @@ fn draw_library_utility_bar(
     apply_section_header_clicks(app, clicks);
 }
 
+const UTILITY_CONTROL_RADIUS: u8 = 7;
+
 fn draw_library_view_toggle(app: &mut PaperCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let view_mode = app.session.prefs.library_view_mode;
     let (icon, tooltip) = match view_mode {
         LibraryViewMode::Grid => (Icon::GridView, "Switch to list view"),
         LibraryViewMode::List => (Icon::ListView, "Switch to grid view"),
     };
-    if compact_icon_button(ui, icon, None, false, true, t)
-        .on_hover_text(tooltip)
-        .clicked()
+    if crate::icons::utility_square_icon_button(
+        ui,
+        icon,
+        UTILITY_BAR_ROW_HEIGHT,
+        18.0,
+        UTILITY_CONTROL_RADIUS,
+        t,
+    )
+    .on_hover_text(tooltip)
+    .clicked()
     {
         let next = match view_mode {
             LibraryViewMode::Grid => "list",
@@ -2051,48 +2060,130 @@ fn draw_library_sort_combo(
     let sort_by = app.session.prefs.library_sort_by;
     let mut selected_sort = sort_by;
     let combo_w = if compact_width {
-        (ui.available_width() * 0.34).clamp(92.0, 114.0)
+        (ui.available_width() * 0.36).clamp(100.0, 120.0)
     } else {
-        128.0
+        136.0
     };
-    // Match the compact grid/list toggle: no fill at rest, a hairline border, and the
-    // theme accent on hover/selection. Keep the popup menu on the regular theme visuals.
-    let original_visuals = ui.visuals().clone();
+    let btn_id = ui.make_persistent_id("home_sort_by_combo");
+    let (_, rect) = ui.allocate_space(Vec2::new(combo_w, UTILITY_BAR_ROW_HEIGHT));
     let response = ui
-        .scope(|ui| {
-            let widgets = &mut ui.visuals_mut().widgets;
-            for visuals in [
-                &mut widgets.inactive,
-                &mut widgets.hovered,
-                &mut widgets.active,
-            ] {
-                visuals.corner_radius = CornerRadius::same(9);
-            }
-            widgets.inactive.bg_fill = Color32::TRANSPARENT;
-            widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            widgets.inactive.bg_stroke = Stroke::new(1.0, t.border);
-            widgets.hovered.bg_fill = t.border.gamma_multiply(0.45);
-            widgets.hovered.weak_bg_fill = t.border.gamma_multiply(0.45);
-            widgets.hovered.bg_stroke = Stroke::new(1.0, t.text_muted.gamma_multiply(0.5));
-            widgets.active.bg_fill = t.accent_soft;
-            widgets.active.weak_bg_fill = t.accent_soft;
-            widgets.active.bg_stroke = Stroke::new(1.0, t.accent);
-            crate::theme::studio_combo_box(
-                ui,
-                "home_sort_by_combo",
-                RichText::new(sort_by.label()).size(11.8).color(t.text),
-                combo_w,
-                |ui| {
-                    *ui.visuals_mut() = original_visuals.clone();
-                    for &opt in LibrarySortBy::ALL {
-                        ui.selectable_value(&mut selected_sort, opt, opt.label());
+        .interact(rect, btn_id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Choose how notebooks are sorted (favorites always appear first)");
+    let popup_open = egui::Popup::is_id_open(ui.ctx(), btn_id);
+    if ui.is_rect_visible(rect) {
+        let hover_t = crate::motion::hover_factor(ui.ctx(), btn_id.with("hov"), response.hovered());
+        let open_t = crate::motion::hover_factor(ui.ctx(), btn_id.with("open"), popup_open);
+        let fill = crate::motion::lerp_color(
+            crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hover_t),
+            t.accent_soft,
+            open_t,
+        );
+        let stroke_color = crate::motion::lerp_color(
+            crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.5), hover_t),
+            t.accent,
+            open_t,
+        );
+        let stroke_w = crate::motion::lerp_f32(1.0, 1.5, open_t);
+        crate::squircle::paint_squircle(
+            ui.painter(),
+            rect,
+            f32::from(UTILITY_CONTROL_RADIUS),
+            fill,
+            Stroke::new(stroke_w, stroke_color),
+        );
+        let label_galley = ui.painter().layout_no_wrap(
+            sort_by.label().to_string(),
+            egui::FontId::proportional(13.0),
+            t.text,
+        );
+        let text_pos = pos2(
+            rect.left() + 13.0,
+            rect.center().y - label_galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, label_galley, t.text);
+        let chevron_rect = Rect::from_center_size(
+            pos2(rect.right() - 18.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        crate::icons::paint_strong_icon(ui.painter(), chevron_rect, Icon::ChevronDown, t.icon_fg);
+    }
+    let menu_margin: i8 = 4;
+    let menu_outer_r: u8 = 10;
+    let menu_row_r: u8 = menu_outer_r.saturating_sub(menu_margin as u8);
+    let menu_inner_w = (combo_w - f32::from(menu_margin) * 2.0).max(80.0);
+    let menu_frame = egui::Frame::NONE
+        .fill(t.field_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(CornerRadius::same(menu_outer_r))
+        .inner_margin(Margin::same(menu_margin))
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 16,
+            spread: 0,
+            color: Color32::from_black_alpha(if t.is_dark { 112 } else { 28 }),
+        });
+    egui::Popup::menu(&response)
+        .gap(4.0)
+        .frame(menu_frame)
+        .width(combo_w)
+        .show(|ui| {
+            ui.set_min_width(menu_inner_w);
+            ui.set_max_width(menu_inner_w);
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+            for &opt in LibrarySortBy::ALL {
+                let is_selected = opt == sort_by;
+                let (row_rect, row_resp) =
+                    ui.allocate_exact_size(Vec2::new(menu_inner_w, 32.0), Sense::click());
+                let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if ui.is_rect_visible(row_rect) {
+                    let row_fill = if is_selected {
+                        t.accent_soft
+                    } else if row_resp.hovered() {
+                        t.border.gamma_multiply(0.42)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if row_fill != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(
+                            row_rect,
+                            CornerRadius::same(menu_row_r),
+                            row_fill,
+                        );
                     }
-                },
-            )
-            .response
-        })
-        .inner;
-    response.on_hover_text("Choose how notebooks are sorted (favorites always appear first)");
+                    let text_color = if is_selected { t.accent } else { t.text };
+                    let galley = ui.painter().layout_no_wrap(
+                        opt.label().to_string(),
+                        egui::FontId::proportional(13.0),
+                        text_color,
+                    );
+                    ui.painter().galley(
+                        pos2(
+                            row_rect.left() + 9.0,
+                            row_rect.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        text_color,
+                    );
+                    if is_selected {
+                        let check_rect = Rect::from_center_size(
+                            pos2(row_rect.right() - 14.0, row_rect.center().y),
+                            Vec2::splat(14.0),
+                        );
+                        crate::icons::paint_strong_icon(
+                            ui.painter(),
+                            check_rect,
+                            Icon::Check,
+                            t.accent,
+                        );
+                    }
+                }
+                if row_resp.clicked() {
+                    selected_sort = opt;
+                    ui.close();
+                }
+            }
+        });
     if selected_sort != sort_by {
         let default_asc = matches!(selected_sort, LibrarySortBy::Type | LibrarySortBy::Name);
         let _ = app.session.execute(
@@ -2108,7 +2199,7 @@ fn draw_library_view_controls_rtl(
     compact_controls: bool,
     t: &Tokens,
 ) {
-    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.spacing_mut().item_spacing.x = 8.0;
     draw_library_view_toggle(app, ui, t);
     draw_library_sort_combo(app, ui, compact_controls, t);
 }
@@ -2119,7 +2210,7 @@ fn draw_library_view_controls_ltr(
     compact_controls: bool,
     t: &Tokens,
 ) {
-    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+    ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
     draw_library_sort_combo(app, ui, compact_controls, t);
     draw_library_view_toggle(app, ui, t);
 }
@@ -4779,11 +4870,11 @@ mod tests {
     }
 
     #[test]
-    fn home_tabs_and_sort_combo_share_uniform_28px_height_and_baseline() {
+    fn home_utility_controls_share_uniform_36px_height_and_baseline() {
         let mut app = PaperCraftApp::default();
         let ctx = egui::Context::default();
         let mut bar_row_rect = Rect::NOTHING;
-        let mut combo_rect = Rect::NOTHING;
+        let mut shapes = Vec::new();
 
         for _ in 0..2 {
             let raw = egui::RawInput {
@@ -4793,45 +4884,58 @@ mod tests {
             let out = ctx.run_ui(raw, |ui| {
                 crate::theme::apply_visuals(ui.ctx(), papercraft_doc::UiTheme::Light);
                 let t = Tokens::light();
+                let mut clicks = SectionHeaderClicks::default();
                 bar_row_rect = ui
                     .horizontal(|ui| {
-                        crate::library_folders::draw_browse_button(&mut app, ui, &t);
+                        ui.set_height(UTILITY_BAR_ROW_HEIGHT);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            draw_library_view_toggle(&mut app, ui, &t);
-                            let resp = crate::theme::studio_combo_box(
-                                ui,
-                                "test_uniform_combo",
-                                "Date",
-                                128.0,
-                                |_| {},
-                            )
-                            .response;
-                            combo_rect = resp.rect;
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            draw_add_to_library_button(ui, true, &t, &mut clicks);
+                            draw_library_view_controls_rtl(&mut app, ui, false, &t);
                         });
                     })
                     .response
                     .rect;
             });
+            shapes = out.shapes.clone();
             out.drop_without_applying_deltas();
         }
 
         assert!(
-            (bar_row_rect.height() - 28.0).abs() <= 1.0,
-            "expected 28px uniform bar height, got {}",
+            (bar_row_rect.height() - UTILITY_BAR_ROW_HEIGHT).abs() <= 1.0,
+            "expected {UTILITY_BAR_ROW_HEIGHT}px uniform bar height, got {}",
             bar_row_rect.height()
         );
+        let mut control_rects = Vec::new();
+        fn collect_squircles(shape: &egui::Shape, h: f32, out: &mut Vec<Rect>) {
+            match shape {
+                egui::Shape::Path(path) if path.closed => {
+                    let r = path.visual_bounding_rect();
+                    if (r.height() - h).abs() <= 1.0 {
+                        out.push(r);
+                    }
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_squircles(item, h, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &shapes {
+            collect_squircles(&cs.shape, UTILITY_BAR_ROW_HEIGHT, &mut control_rects);
+        }
         assert!(
-            (combo_rect.height() - 28.0).abs() <= 1.0,
-            "expected 28px uniform combo height, got {}",
-            combo_rect.height()
+            control_rects.len() >= 3,
+            "expected sort dropdown, grid/list toggle, and + New button at {UTILITY_BAR_ROW_HEIGHT}px height, got {control_rects:?}"
         );
-        assert!(
-            (combo_rect.center().y - bar_row_rect.center().y).abs() <= 0.5,
-            "expected combo ({:?}) vertically centered in bar row ({:?})",
-            combo_rect,
-            bar_row_rect
-        );
+        for r in &control_rects {
+            assert!(
+                (r.center().y - bar_row_rect.center().y).abs() <= 0.5,
+                "expected control ({r:?}) vertically centered in bar row ({bar_row_rect:?})"
+            );
+        }
 
         let m = run_home_frames(&mut app, Vec2::new(1280.0, 800.0), 2);
         let card = m.card_rects[0];

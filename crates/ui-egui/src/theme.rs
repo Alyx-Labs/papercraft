@@ -2133,7 +2133,7 @@ mod tests {
     #[test]
     fn all_starter_infinite_theme_presets_satisfy_contrast_and_distinctness() {
         let starters = papercraft_doc::starter_infinite_theme_presets();
-        assert_eq!(starters.len(), 36);
+        assert_eq!(starters.len(), 20);
         assert_eq!(starters.len() % 2, 0, "starter grid should have full rows");
 
         let mut seen_ids = std::collections::HashSet::new();

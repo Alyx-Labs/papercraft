@@ -12168,31 +12168,21 @@ pub(crate) fn show_elements_popover(app: &mut PaperCraftApp, ui: &mut egui::Ui) 
                         outer_max_h,
                         outer_scroll,
                         |ui| {
-                            // Header with icon badge, title/subtitle, and close button.
+                            // Header with icon, title/subtitle, and close button.
                             ui.horizontal(|ui| {
-                                let (badge_rect, _) =
+                                let (icon_slot, _) =
                                     ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-                                ui.painter().rect(
-                                    badge_rect,
-                                    CornerRadius::same(8),
-                                    t.accent_soft,
-                                    Stroke::new(
-                                        1.0,
-                                        crate::motion::lerp_color(t.accent, t.border, 0.6),
-                                    ),
-                                    StrokeKind::Inside,
-                                );
                                 paint_icon_with_active(
                                     ui.painter(),
                                     egui::Rect::from_center_size(
-                                        badge_rect.center(),
-                                        Vec2::splat(20.0),
+                                        icon_slot.center(),
+                                        Vec2::splat(32.0),
                                     ),
                                     Icon::Sticker,
                                     t.accent_icon_fg(),
                                     true,
                                 );
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 1.0;
                                     ui.label(
@@ -26107,17 +26097,24 @@ mod tests {
         for cs in &shapes {
             collect_header_badge_and_meshes(&cs.shape, t.accent_soft, &mut badges, &mut meshes);
         }
-        let header_badge = badges
-            .first()
-            .copied()
-            .expect("Stickers & Elements header icon badge");
-        let badge_has_yellow_sticker = meshes.iter().any(|m| {
-            yellow_textures.contains(&m.texture_id)
-                && m.vertices.iter().any(|v| header_badge.contains(v.pos))
-        });
         assert!(
-            badge_has_yellow_sticker,
-            "Stickers & Elements header badge must render the full-color Sticker icon"
+            badges.is_empty(),
+            "Stickers & Elements header must render bare icon without an accent_soft box: {badges:?}"
+        );
+        let sticker_mesh_rect = meshes.iter().find_map(|m| {
+            yellow_textures.contains(&m.texture_id).then(|| {
+                let mut r = egui::Rect::NOTHING;
+                for v in &m.vertices {
+                    r.extend_with(v.pos);
+                }
+                r
+            })
+        });
+        let sticker_rect = sticker_mesh_rect
+            .expect("Stickers & Elements header must render full-color Sticker icon");
+        assert!(
+            sticker_rect.width() >= 30.0 && sticker_rect.height() >= 30.0,
+            "Stickers & Elements header icon should fill the header slot cleanly, got {sticker_rect:?}"
         );
     }
 

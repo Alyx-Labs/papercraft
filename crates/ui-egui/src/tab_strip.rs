@@ -44,7 +44,8 @@ const TAB_INFO_ICON_DIM: f32 = 13.0;
 const TAB_INFO_MIN_WIDTH: f32 = 96.0;
 const TAB_FONT_SIZE: f32 = 13.5;
 const TAB_ICON_DIM: f32 = 19.0;
-const NEW_TAB_SIZE: f32 = 32.0;
+const NEW_TAB_ICON_DIM: f32 = 20.0;
+const NEW_TAB_SIZE: f32 = 38.0;
 const SEPARATOR_HALF_H: f32 = 10.0;
 const TAB_DRAG_THRESHOLD: f32 = 6.0;
 /// Upper bound on simultaneously open notebook tabs.
@@ -650,7 +651,7 @@ fn draw_new_tab_button(
     if new_hover_t > 0.01 {
         ui.painter().rect_filled(
             new_rect,
-            CornerRadius::same(8),
+            CornerRadius::same(TAB_RADIUS),
             crate::motion::lerp_color(
                 Color32::TRANSPARENT,
                 t.header_bg.gamma_multiply(0.75),
@@ -658,9 +659,9 @@ fn draw_new_tab_button(
             ),
         );
     }
-    paint_icon(
+    crate::icons::paint_strong_icon(
         ui.painter(),
-        Rect::from_center_size(new_rect.center(), Vec2::splat(TAB_ICON_DIM)),
+        Rect::from_center_size(new_rect.center(), Vec2::splat(NEW_TAB_ICON_DIM)),
         Icon::Plus,
         inactive_tab_fg(new_hover_t, true, t),
     );

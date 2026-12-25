@@ -681,10 +681,26 @@ fn apply_thin_lucide_stroke(svg: &str) -> String {
     }
 }
 
+fn apply_strong_lucide_stroke(svg: &str) -> String {
+    if svg.contains("stroke-width=\"1.35\"") {
+        svg.replace("stroke-width=\"1.35\"", "stroke-width=\"2.15\"")
+    } else {
+        svg.replace("stroke-width=\"2\"", "stroke-width=\"2.15\"")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LucideStroke {
+    Regular,
+    Thin,
+    Strong,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum IconAssetVariant {
     Lucide,
     LucideThin,
+    LucideStrong,
     ToolOutline,
     ToolColor(MulticolorOutline),
     ToolColorDynamic {
@@ -1048,6 +1064,13 @@ fn prepare_icon_svg_and_name(
                 format!("papercraft-lucide-thin-{icon:?}-{w}x{h}"),
             )
         }
+        IconAssetVariant::LucideStrong => {
+            let replaced = icon_svg(icon).replace("currentColor", "#ffffff");
+            (
+                apply_strong_lucide_stroke(&replaced),
+                format!("papercraft-lucide-strong-{icon:?}-{w}x{h}"),
+            )
+        }
     }
 }
 
@@ -1143,7 +1166,15 @@ pub fn paint_icon_styled(
     active: bool,
     dynamic_color: Option<Color32>,
 ) {
-    paint_icon_styled_ex(painter, rect, icon, color, active, dynamic_color, false);
+    paint_icon_styled_ex(
+        painter,
+        rect,
+        icon,
+        color,
+        active,
+        dynamic_color,
+        LucideStroke::Regular,
+    );
 }
 
 fn paint_icon_styled_ex(
@@ -1153,7 +1184,7 @@ fn paint_icon_styled_ex(
     color: Color32,
     active: bool,
     dynamic_color: Option<Color32>,
-    thin_lucide: bool,
+    lucide_stroke: LucideStroke,
 ) {
     let (variant, tint) = if icon.is_multicolor() && active {
         let [_, _, _, alpha] = color.to_srgba_unmultiplied();
@@ -1171,10 +1202,13 @@ fn paint_icon_styled_ex(
         (variant, Color32::from_white_alpha(alpha))
     } else if icon.is_multicolor() {
         (IconAssetVariant::ToolOutline, color)
-    } else if thin_lucide {
-        (IconAssetVariant::LucideThin, color)
     } else {
-        (IconAssetVariant::Lucide, color)
+        let variant = match lucide_stroke {
+            LucideStroke::Regular => IconAssetVariant::Lucide,
+            LucideStroke::Thin => IconAssetVariant::LucideThin,
+            LucideStroke::Strong => IconAssetVariant::LucideStrong,
+        };
+        (variant, color)
     };
     let ppp = painter.pixels_per_point();
     let Some(placement) = snap_icon_rect_to_pixels(rect, ppp) else {
@@ -1211,7 +1245,21 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
 
 /// Paints a Lucide SVG icon centered inside `rect` using PaperCraft's fine toolbar stroke weight.
 pub(crate) fn paint_thin_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
-    paint_icon_styled_ex(painter, rect, icon, color, false, None, true);
+    paint_icon_styled_ex(painter, rect, icon, color, false, None, LucideStroke::Thin);
+}
+
+/// Paints a Lucide SVG icon centered inside `rect` using a crisp medium-bold stroke weight
+/// for primary actions and touch-sized controls.
+pub(crate) fn paint_strong_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    paint_icon_styled_ex(
+        painter,
+        rect,
+        icon,
+        color,
+        false,
+        None,
+        LucideStroke::Strong,
+    );
 }
 
 /// Paints the Library grid folder card SVG (`navigation/folder-card.svg`)
@@ -1388,18 +1436,18 @@ impl ButtonStyle {
         }
     }
 
-    /// Solid theme-accent button with a lightly rounded (rectangular) shape.
+    /// Touch-friendly solid theme-accent button with a crisp strong Lucide icon.
     const fn accent_rect() -> Self {
         Self {
             max_width: None,
-            height: 28.0,
-            min_width: 28.0,
+            height: 36.0,
+            min_width: 36.0,
             corner_radius: 7,
-            icon_dim: 14.0,
-            font_size: 11.8,
-            pad_left: 10.0,
-            gap: 5.0,
-            pad_right: 11.0,
+            icon_dim: 16.0,
+            font_size: 13.0,
+            pad_left: 13.0,
+            gap: 6.5,
+            pad_right: 15.0,
             on_header: false,
             borderless_at_rest: false,
             accent_filled: true,
@@ -1535,7 +1583,7 @@ pub fn icon_button_rejectable(
             enabled,
             opts,
             dynamic_color: None,
-            thin_lucide: false,
+            lucide_stroke: LucideStroke::Regular,
         },
         &style,
         t,
@@ -1634,7 +1682,7 @@ pub fn sized_borderless_icon_button_with_state(
             enabled: state.enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: state.dynamic_color,
-            thin_lucide: false,
+            lucide_stroke: LucideStroke::Regular,
         },
         &ButtonStyle::square(spec.size, spec.icon_dim, spec.corner_radius, true),
         t,
@@ -1701,17 +1749,17 @@ pub fn compact_icon_button_rejectable(
             enabled,
             opts,
             dynamic_color: None,
-            thin_lucide: false,
+            lucide_stroke: LucideStroke::Regular,
         },
         &ButtonStyle::compact(),
         t,
     )
 }
 
-/// Rectangular tactile button filled with the theme's accent color (`28.0` px tall).
+/// Touch-friendly rectangular button filled with the theme's accent color (`36.0` px tall).
 ///
-/// Used for primary create actions so they inherit the active theme color instead of
-/// blending into the toolbar. Supports disabled-click rejection shake and an explicit ID.
+/// Used for primary create actions so they inherit the active theme color with comfortable
+/// tap area and crisp stroke weight. Supports disabled-click rejection shake and an explicit ID.
 pub fn accent_rect_button_rejectable(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -1730,9 +1778,35 @@ pub fn accent_rect_button_rejectable(
             enabled,
             opts,
             dynamic_color: None,
-            thin_lucide: false,
+            lucide_stroke: LucideStroke::Strong,
         },
         &ButtonStyle::accent_rect(),
+        t,
+    )
+}
+
+/// Touch-friendly icon-only square button rendered with the crisp strong Lucide stroke weight.
+pub(crate) fn utility_square_icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    size: f32,
+    icon_dim: f32,
+    corner_radius: u8,
+    t: &Tokens,
+) -> Response {
+    draw_styled_icon_button_with_opts(
+        ui,
+        icon,
+        None,
+        ButtonInteractState {
+            selected: false,
+            icon_active: false,
+            enabled: true,
+            opts: RejectClickOptions::default(),
+            dynamic_color: None,
+            lucide_stroke: LucideStroke::Strong,
+        },
+        &ButtonStyle::square(size, icon_dim, corner_radius, false),
         t,
     )
 }
@@ -1802,7 +1876,7 @@ pub(crate) fn toolbar_thin_icon_button(
             enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: None,
-            thin_lucide: true,
+            lucide_stroke: LucideStroke::Thin,
         },
         &ButtonStyle::toolbar(),
         t,
@@ -1838,7 +1912,7 @@ struct ButtonInteractState {
     enabled: bool,
     opts: RejectClickOptions,
     dynamic_color: Option<Color32>,
-    thin_lucide: bool,
+    lucide_stroke: LucideStroke,
 }
 
 fn draw_styled_icon_button(
@@ -1860,7 +1934,7 @@ fn draw_styled_icon_button(
             enabled,
             opts: RejectClickOptions::default(),
             dynamic_color: None,
-            thin_lucide: false,
+            lucide_stroke: LucideStroke::Regular,
         },
         style,
         t,
@@ -2075,7 +2149,7 @@ fn draw_styled_icon_button_with_opts(
             icon_foreground,
             state.icon_active,
             state.dynamic_color,
-            state.thin_lucide,
+            state.lucide_stroke,
         );
     }
     if enabled {
@@ -4691,6 +4765,30 @@ mod tests {
                 super::apply_thin_lucide_stroke(icon_svg(util_icon))
                     .contains("stroke-width=\"1.15\""),
                 "LucideThin helper must thin {util_icon:?} to 1.15 stroke-width"
+            );
+        }
+        // Strong Lucide stroke variant rasterizes cleanly for touch controls and primary actions.
+        for strong_icon in [
+            Icon::Plus,
+            Icon::GridView,
+            Icon::ListView,
+            Icon::ChevronDown,
+        ] {
+            assert!(
+                icon_texture(
+                    &ctx,
+                    strong_icon,
+                    IconAssetVariant::LucideStrong,
+                    [20, 20],
+                    1.0
+                )
+                .is_some(),
+                "expected LucideStrong texture for {strong_icon:?}"
+            );
+            assert!(
+                super::apply_strong_lucide_stroke(icon_svg(strong_icon))
+                    .contains("stroke-width=\"2.15\""),
+                "LucideStrong helper must strengthen {strong_icon:?} to 2.15 stroke-width"
             );
         }
         out.drop_without_applying_deltas();
