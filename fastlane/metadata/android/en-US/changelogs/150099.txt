@@ -1,0 +1,10 @@
+Features:
+- Sticky Notes tool with pastel cards, note/text colors, auto contrast, and export/sync.
+- Insert Space tool for resizable, colored bands shifting content and slicing PDF/image backdrops.
+- Customize Toolbar modal and overflow menu for tools and accessories.
+- 22 new covers (48 total) and bulk multi-PDF import with placement modal.
+
+Bug Fixes:
+- Fixed dock jitter, page-grid tile shifts, resize drift, and PDF rotation with space bands.
+
+Update sync servers to v0.15.0 (protocol v10).
